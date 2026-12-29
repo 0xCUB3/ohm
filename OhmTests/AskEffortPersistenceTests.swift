@@ -63,45 +63,33 @@ final class AskEffortPersistenceTests: XCTestCase {
         return store.effort(for: model, of: "claude", on: hostID)
     }
 
+    private func makeBackend(levels: [String]) -> TestBrowserAskBackend {
+        let efforts = levels.map { RemoteProviderEffort(id: $0, title: $0) }
+        let models = [
+            RemoteProviderModel(id: "a", title: "A", efforts: efforts, defaultEffortID: "medium", isDefault: true),
+            RemoteProviderModel(id: "b", title: "B", efforts: efforts, defaultEffortID: "low", isDefault: false),
+        ]
+        func snapshot(effortID: String? = nil) -> RemoteProviderSettingsSnapshot {
+            RemoteProviderSettingsSnapshot(
+                defaultProviderID: "claude",
+                providers: [
+                    RemoteProviderStatus(
+                        id: "claude", title: "Claude", symbol: "sparkles", isInstalled: true, isEnabled: true,
+                        authStatus: "authenticated", defaultEffortID: effortID, models: models)
+                ])
+        }
+        let backend = TestBrowserAskBackend()
+        backend.providersHandler = { AskSessionStore.browserProviders(from: snapshot()) }
+        backend.settingsPatchHandler = { snapshot(effortID: $0.defaultEffortID) }
+        return backend
+    }
+
     private func makeStore(levels: [String] = ["low", "medium", "high"]) async -> AskSessionStore {
         let store = AskSessionStore(
-            local: EffortStubBackend(levels: levels), remote: EffortStubBackend(levels: []),
+            local: makeBackend(levels: levels), remote: makeBackend(levels: []),
             deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
             archive: OhmLocalArchive(url: dir.appending(path: "\(UUID().uuidString)/threads.json")))
         await store.refreshProviders()
         return store
     }
-}
-
-/// One provider with model `a`, its default, and model `b`, which starts lower.
-@MainActor
-private final class EffortStubBackend: BrowserAskBackend {
-    private let models: [RemoteProviderModel]
-
-    init(levels: [String]) {
-        let efforts = levels.map { RemoteProviderEffort(id: $0, title: $0) }
-        models = [
-            RemoteProviderModel(id: "a", title: "A", efforts: efforts, defaultEffortID: "medium", isDefault: true),
-            RemoteProviderModel(id: "b", title: "B", efforts: efforts, defaultEffortID: "low", isDefault: false),
-        ]
-    }
-
-    private func snapshot(effortID: String? = nil) -> RemoteProviderSettingsSnapshot {
-        RemoteProviderSettingsSnapshot(
-            defaultProviderID: "claude",
-            providers: [
-                RemoteProviderStatus(
-                    id: "claude", title: "Claude", symbol: "sparkles", isInstalled: true, isEnabled: true,
-                    authStatus: "authenticated", defaultEffortID: effortID, models: models)
-            ])
-    }
-
-    func providers() async -> [BrowserAskProvider] { AskSessionStore.browserProviders(from: snapshot()) }
-    func applyProviderSettingsPatch(_ patch: RemoteProviderSettingsPatch) async -> RemoteProviderSettingsSnapshot? {
-        snapshot(effortID: patch.defaultEffortID)
-    }
-    func run(_: BrowserAskTurnRequest) -> AsyncStream<BrowserAskEvent> { AsyncStream { $0.finish() } }
-    func stop(threadID _: UUID, turnID _: UUID, remoteSessionID _: UUID?, hostDeviceID _: UUID?) async {}
-    func answer(approvalID _: UUID, allowed _: Bool, always _: Bool, hostDeviceID _: UUID?) async -> Bool { false }
-    func shutdown() async {}
 }

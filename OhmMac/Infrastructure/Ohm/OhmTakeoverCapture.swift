@@ -15,20 +15,16 @@ import VideoToolbox
 
 // MARK: - Low-Latency Hardware VideoToolbox Encoder
 
-/// Hardware VideoToolbox encoder (H.264 / HEVC) with low-latency rate control, zero frame reordering,
+/// Hardware H.264 VideoToolbox encoder with low-latency rate control, zero frame reordering,
 /// long GOP (keyframes on demand), dynamic bitrate scaling, and idle text paintover.
 /// Allocated only while a live stream is active.
 final class OhmTakeoverEncoder: @unchecked Sendable {
     // MARK: - Types
 
     struct EncodedFrame: Sendable {
-        let encoding: TakeoverFrameEncoding
-        let codec: MediaCodec
         let isKeyFrame: Bool
         let width: Int
         let height: Int
-        let sps: Data?
-        let pps: Data?
         let parameterSets: [Data]
         let payload: Data
         let captureHostTimeNs: UInt64
@@ -44,24 +40,16 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
         }
     }
 
-    enum EncodeResult: Sendable {
-        case frame(EncodedFrame)
-        case oversized
-        case dropped
-    }
-
     // MARK: - Variables
 
     private let lock = NSLock()
     private var session: VTCompressionSession?
     private var configuredSize = (width: 0, height: 0)
-    private var configuredCodec: MediaCodec = .h264
     private var configuredFPS = 60
     private var targetBitrate = 0
     private var paintoverActive = false
     private var pool: CVPixelBufferPool?
     private var pooledSize = (0, 0)
-    private var lastEncoded: EncodedFrame?
     private var invalidated = false
     private var rateController: MediaRateController?
 
@@ -77,7 +65,6 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
             let current = session
             session = nil
             configuredSize = (0, 0)
-            lastEncoded = nil
             pool = nil
             return current
         }
@@ -98,74 +85,16 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
         }
     }
 
-    func reduceDesktopRate() -> Bool {
-        lock.withLock {
-            guard let session, !invalidated else { return false }
-            if var rc = rateController {
-                let changed = rc.recordSendDrop()
-                rateController = rc
-                targetBitrate = rc.targetBitrate
-                Self.applyBitrate(rc.targetBitrate, to: session)
-                return changed
-            }
-            let minimum = MediaRateController.minBitrate
-            guard targetBitrate > minimum else { return false }
-            targetBitrate = max(minimum, targetBitrate * 3 / 4)
-            Self.applyBitrate(targetBitrate, to: session)
-            return true
-        }
-    }
-
     // MARK: - Actions - Encoding
-
-    /// Synchronous convenience used by unit tests.
-    func encode(image: CGImage, prefersH264: Bool, forceKeyFrame: Bool) -> EncodedFrame? {
-        let width = max(2, (image.width / 2) * 2)
-        let height = max(2, (image.height / 2) * 2)
-        if prefersH264,
-            let buffer = makePixelBuffer(from: image, width: width, height: height),
-            let session = ensureSession(width: width, height: height, codec: .h264, fps: 60)
-        {
-            let pts = CMClockGetTime(CMClockGetHostTimeClock())
-            let props: CFDictionary? =
-                forceKeyFrame ? [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue] as CFDictionary : nil
-            lock.withLock { lastEncoded = nil }
-            let status = VTCompressionSessionEncodeFrame(
-                session, imageBuffer: buffer, presentationTimeStamp: pts,
-                duration: CMTime(value: 1, timescale: 60), frameProperties: props, infoFlagsOut: nil
-            ) { [weak self] callbackStatus, _, sampleBuffer in
-                guard let self, callbackStatus == noErr, let sampleBuffer,
-                    let frame = Self.extractFrame(
-                        from: sampleBuffer, codec: .h264, width: width, height: height,
-                        maxPayloadBytes: TakeoverWire.maxFramePayloadBytes,
-                        captureHostTimeNs: DispatchTime.now().uptimeNanoseconds)
-                else { return }
-                self.lock.withLock { self.lastEncoded = frame }
-            }
-            if status == noErr {
-                VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: pts)
-                if let encoded = lock.withLock({
-                    defer { lastEncoded = nil }
-                    return lastEncoded
-                }) {
-                    return encoded
-                }
-            }
-        }
-        return Self.encodeJPEG(image: image, maxBytes: TakeoverWire.maxFramePayloadBytes)
-    }
 
     /// Encodes a hardware `CVPixelBuffer` (zero-copy IOSurface) asynchronously via VideoToolbox.
     func encode(
-        _ sample: DesktopSample, codec: MediaCodec = .h264, fps: Int = 60,
-        forceKeyFrame: Bool, paintover: Bool = false, maxPayloadBytes: Int? = nil
-    ) async -> EncodeResult {
+        _ sample: DesktopSample, fps: Int = 60, forceKeyFrame: Bool, paintover: Bool = false
+    ) async -> EncodedFrame? {
         let buffer = sample.buffer
         let width = CVPixelBufferGetWidth(buffer)
         let height = CVPixelBufferGetHeight(buffer)
-        guard let session = ensureSession(width: width, height: height, codec: codec, fps: fps) else {
-            return .dropped
-        }
+        guard let session = ensureSession(width: width, height: height, fps: fps) else { return nil }
         lock.withLock {
             if paintoverActive != paintover {
                 paintoverActive = paintover
@@ -184,64 +113,33 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
                 duration: CMTime(value: 1, timescale: Int32(max(1, fps))),
                 frameProperties: props, infoFlagsOut: nil
             ) { result, _, output in
-                guard result == noErr, let output else { return continuation.resume(returning: .dropped) }
-                if let maxPayloadBytes, CMSampleBufferGetTotalSampleSize(output) > maxPayloadBytes {
-                    return continuation.resume(returning: .oversized)
-                }
-                let frame = Self.extractFrame(
-                    from: output, codec: codec, width: width, height: height,
-                    maxPayloadBytes: maxPayloadBytes, captureHostTimeNs: captureNs)
-                continuation.resume(returning: frame.map(EncodeResult.frame) ?? .dropped)
+                guard result == noErr, let output else { return continuation.resume(returning: nil) }
+                continuation.resume(
+                    returning: Self.extractFrame(
+                        from: output, width: width, height: height, captureHostTimeNs: captureNs))
             }
-            if status != noErr { continuation.resume(returning: .dropped) }
+            if status != noErr { continuation.resume(returning: nil) }
         }
     }
 
-    /// Encodes a `CGImage` (used only for redacted browser tabs and Android emulators).
+    /// Encodes a `CGImage` (used for redacted browser tabs and Android emulators).
     func encodeImage(
-        _ image: CGImage, codec: MediaCodec = .h264, fps: Int = 60,
-        forceKeyFrame: Bool, paintover: Bool = false, maxPayloadBytes: Int? = nil,
+        _ image: CGImage, fps: Int = 60, forceKeyFrame: Bool, paintover: Bool = false,
         captureHostTimeNs: UInt64 = DispatchTime.now().uptimeNanoseconds
-    ) async -> EncodeResult {
+    ) async -> EncodedFrame? {
         let width = max(2, image.width / 2 * 2)
         let height = max(2, image.height / 2 * 2)
-        guard let buffer = makePixelBuffer(from: image, width: width, height: height) else { return .dropped }
+        guard let buffer = makePixelBuffer(from: image, width: width, height: height) else { return nil }
         return await encode(
             DesktopSample(buffer: buffer, captureHostTimeNs: captureHostTimeNs),
-            codec: codec, fps: fps, forceKeyFrame: forceKeyFrame, paintover: paintover,
-            maxPayloadBytes: maxPayloadBytes)
-    }
-
-    /// Static JPEG thumbnail helper (used only by surface preview cards, never on the live stream).
-    static func encodeJPEG(image: CGImage, maxBytes: Int, initialQuality: CGFloat = 0.72) -> EncodedFrame? {
-        var quality = initialQuality
-        var current = image
-        for _ in 0..<4 {
-            let output = NSMutableData()
-            if let dest = CGImageDestinationCreateWithData(output, "public.jpeg" as CFString, 1, nil) {
-                let options: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: quality]
-                CGImageDestinationAddImage(dest, current, options as CFDictionary)
-                if CGImageDestinationFinalize(dest), output.length > 0, output.length <= maxBytes {
-                    return EncodedFrame(
-                        encoding: .jpeg, codec: .h264, isKeyFrame: true,
-                        width: current.width, height: current.height, sps: nil, pps: nil,
-                        parameterSets: [], payload: output as Data,
-                        captureHostTimeNs: DispatchTime.now().uptimeNanoseconds)
-                }
-            }
-            quality = max(0.35, quality - 0.14)
-            if current.width > 640, let scaled = downscale(current, factor: 0.75) { current = scaled }
-        }
-        return nil
+            fps: fps, forceKeyFrame: forceKeyFrame, paintover: paintover)
     }
 
     // MARK: - Actions - Session Setup
 
-    private func ensureSession(width: Int, height: Int, codec: MediaCodec, fps: Int) -> VTCompressionSession? {
+    private func ensureSession(width: Int, height: Int, fps: Int) -> VTCompressionSession? {
         let (existing, stale): (VTCompressionSession?, VTCompressionSession?) = lock.withLock {
-            if let session, configuredSize == (width, height), configuredCodec == codec, configuredFPS == fps {
-                return (session, nil)
-            }
+            if let session, configuredSize == (width, height), configuredFPS == fps { return (session, nil) }
             let previous = session
             session = nil
             configuredSize = (0, 0)
@@ -255,23 +153,20 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
                 kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: kCFBooleanTrue!,
                 kVTVideoEncoderSpecification_EnableLowLatencyRateControl: kCFBooleanTrue!,
             ] as CFDictionary
-        let codecType: CMVideoCodecType = codec == .hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264
         var created: VTCompressionSession?
         let status = VTCompressionSessionCreate(
             allocator: kCFAllocatorDefault, width: Int32(width), height: Int32(height),
-            codecType: codecType, encoderSpecification: spec, imageBufferAttributes: nil,
+            codecType: kCMVideoCodecType_H264, encoderSpecification: spec, imageBufferAttributes: nil,
             compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &created)
         guard status == noErr, let created else { return nil }
 
         let rc = MediaRateController(width: width, height: height, fps: fps)
-        let profile: CFString =
-            codec == .hevc ? kVTProfileLevel_HEVC_Main_AutoLevel : kVTProfileLevel_H264_High_AutoLevel
         for (key, value): (CFString, CFTypeRef) in [
             (kVTCompressionPropertyKey_RealTime, kCFBooleanTrue),
             (kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse),
             (kVTCompressionPropertyKey_MaxFrameDelayCount, 0 as CFNumber),
             (kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanTrue),
-            (kVTCompressionPropertyKey_ProfileLevel, profile),
+            (kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel),
             // Long GOP (10s @ 60fps, 5s @ 120fps); keyframes arrive on demand, resize, or loss.
             (kVTCompressionPropertyKey_MaxKeyFrameInterval, 600 as CFNumber),
             (kVTCompressionPropertyKey_ExpectedFrameRate, fps as CFNumber),
@@ -286,7 +181,6 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
             }
             session = created
             configuredSize = (width, height)
-            configuredCodec = codec
             configuredFPS = fps
             rateController = rc
             targetBitrate = rc.targetBitrate
@@ -313,12 +207,11 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
     }
 
     private static func extractFrame(
-        from sampleBuffer: CMSampleBuffer, codec: MediaCodec, width: Int, height: Int,
-        maxPayloadBytes: Int?, captureHostTimeNs: UInt64
+        from sampleBuffer: CMSampleBuffer, width: Int, height: Int, captureHostTimeNs: UInt64
     ) -> EncodedFrame? {
         guard let dataBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return nil }
         let length = CMBlockBufferGetDataLength(dataBuffer)
-        guard length > 0, maxPayloadBytes == nil || length <= maxPayloadBytes! else { return nil }
+        guard length > 0 else { return nil }
         var payload = Data(count: length)
         let status = payload.withUnsafeMutableBytes { bytes in
             CMBlockBufferCopyDataBytes(dataBuffer, atOffset: 0, dataLength: length, destination: bytes.baseAddress!)
@@ -329,26 +222,18 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
         let isKeyFrame = !((attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool) ?? false)
         var params: [Data] = []
         if isKeyFrame, let desc = CMSampleBufferGetFormatDescription(sampleBuffer) {
-            let count = codec == .hevc ? 3 : 2
-            for index in 0..<count {
+            for index in 0..<2 {
                 var ptr: UnsafePointer<UInt8>?
                 var size = 0
-                let psStatus =
-                    codec == .hevc
-                    ? CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(
-                        desc, parameterSetIndex: index, parameterSetPointerOut: &ptr, parameterSetSizeOut: &size,
-                        parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil)
-                    : CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
-                        desc, parameterSetIndex: index, parameterSetPointerOut: &ptr, parameterSetSizeOut: &size,
-                        parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil)
+                let psStatus = CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                    desc, parameterSetIndex: index, parameterSetPointerOut: &ptr, parameterSetSizeOut: &size,
+                    parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil)
                 if psStatus == noErr, let ptr, size > 0 { params.append(Data(bytes: ptr, count: size)) }
             }
         }
-        let sps = codec == .h264 && params.count >= 2 ? params[0] : nil
-        let pps = codec == .h264 && params.count >= 2 ? params[1] : nil
         return EncodedFrame(
-            encoding: .h264AVCC, codec: codec, isKeyFrame: isKeyFrame, width: width, height: height,
-            sps: sps, pps: pps, parameterSets: params, payload: payload, captureHostTimeNs: captureHostTimeNs)
+            isKeyFrame: isKeyFrame, width: width, height: height, parameterSets: params,
+            payload: payload, captureHostTimeNs: captureHostTimeNs)
     }
 
     private func makePixelBuffer(from image: CGImage, width: Int, height: Int) -> CVPixelBuffer? {
@@ -383,7 +268,7 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
         return pixelBuffer
     }
 
-    private static func downscale(_ image: CGImage, factor: CGFloat) -> CGImage? {
+    static func downscale(_ image: CGImage, factor: CGFloat) -> CGImage? {
         let width = max(2, Int((CGFloat(image.width) * factor).rounded()))
         let height = max(2, Int((CGFloat(image.height) * factor).rounded()))
         return makeContext(
@@ -544,10 +429,6 @@ final class OhmTakeoverCapture {
             }
         }
 
-        func take(force: Bool) -> OhmTakeoverEncoder.DesktopSample? {
-            takeMarked(force: force)?.sample
-        }
-
         func takeMarked(force: Bool) -> (sample: OhmTakeoverEncoder.DesktopSample, paintover: Bool)? {
             lock.withLock {
                 guard !invalidated, dirty || force, let latest else { return nil }
@@ -583,7 +464,6 @@ final class OhmTakeoverCapture {
     private var streamTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
     private var sleepTask: Task<Void, Never>?
-    private var waitingForCredit: CheckedContinuation<Void, Never>?
     private var shownFingerprint: SHA256Digest?
     private var shownDeviceFrame: DeviceFrame?
     private(set) var deviceIsWide: Bool?
@@ -606,8 +486,6 @@ final class OhmTakeoverCapture {
     private var maxWidth: CGFloat
     private var maxHeight: CGFloat?
     private var targetFPS: Int = 60
-    private var activeCodec: MediaCodec = .h264
-    private let prefersH264: Bool
     private var residency: CorePage.ResidencyHold?
     private var rendering: EnginePage.RenderingHold?
     private let liveDirtyID = UUID()
@@ -627,27 +505,18 @@ final class OhmTakeoverCapture {
         if case .browserPage(let page) = source { return page.committedNavigationCount }
         return nil
     }
-    var frameIsCurrent: Bool {
-        switch source {
-        case .desktop, .appWindow: return isActive
-        case .browserPage, .device:
-            return isActive && !forceKey.value && capturedBounds == bounds && capturedDocument == document
-        }
-    }
     var isActive: Bool { !isStopped && desktopOutput?.isValid != false }
 
     // MARK: - Initializers
 
     init(
-        source: Source, maxWidth: CGFloat, maxHeight: CGFloat? = nil, prefersH264: Bool,
+        source: Source, maxWidth: CGFloat, maxHeight: CGFloat? = nil,
         audience: SecretFieldCover.Audience = .anyone
     ) {
         self.source = source
         self.audience = audience
         self.maxWidth = max(320, min(3840, maxWidth))
         self.maxHeight = maxHeight.map { max(240, min(3840, $0)) }
-        self.prefersH264 = prefersH264
-        self.activeCodec = .h264
         if case .browserPage(let page) = source {
             residency = page.corePage.acquireResidencyHold()
             isStopped = residency == nil
@@ -656,26 +525,9 @@ final class OhmTakeoverCapture {
 
     // MARK: - Actions - Lifecycle
 
-    /// Legacy v1 start (MainActor callback + credit gating).
-    func start(
-        hasCredit: @escaping @MainActor () -> Bool = { true },
-        onFrame: @escaping @MainActor (OhmTakeoverEncoder.EncodedFrame, Bool) async -> Bool
-    ) {
-        guard !isStopped, captureTask == nil else {
-            if isStopped { onFailure?() }
-            return
-        }
-        startInternal(
-            targetFPS: 60, codec: .h264, maxPayloadBytes: TakeoverWire.maxFramePayloadBytes,
-            hasCapacity: { true },
-            hasCredit: hasCredit,
-            emitFast: nil,
-            emitLegacy: onFrame)
-    }
-
-    /// High-speed QUIC start: encode + send execute off the main actor with zero credit stall and no payload cap.
+    /// Starts the low-latency H.264 capture loop off the main actor for QUIC delivery.
     func startFast(
-        targetFPS: Int, codec: MediaCodec = .h264,
+        targetFPS: Int,
         hasCapacity: @escaping @Sendable () -> Bool,
         onFrame: @escaping @Sendable (OhmTakeoverEncoder.EncodedFrame) -> Bool
     ) {
@@ -683,29 +535,11 @@ final class OhmTakeoverCapture {
             if isStopped { onFailure?() }
             return
         }
-        startInternal(
-            targetFPS: targetFPS >= 120 ? 120 : 60, codec: codec, maxPayloadBytes: nil,
-            hasCapacity: hasCapacity,
-            hasCredit: { true },
-            emitFast: onFrame,
-            emitLegacy: nil)
-    }
-
-    private func startInternal(
-        targetFPS: Int, codec: MediaCodec, maxPayloadBytes: Int?,
-        hasCapacity: @escaping @Sendable () -> Bool,
-        hasCredit: @escaping @MainActor () -> Bool,
-        emitFast: (@Sendable (OhmTakeoverEncoder.EncodedFrame) -> Bool)?,
-        emitLegacy: (@MainActor (OhmTakeoverEncoder.EncodedFrame, Bool) async -> Bool)?
-    ) {
-        self.targetFPS = targetFPS
-        self.activeCodec = codec
+        self.targetFPS = targetFPS >= 120 ? 120 : 60
         switch source {
         case .desktop(let filter):
             let output = DesktopOutput { [weak self] in Task { @MainActor in self?.streamFailed() } }
-            startSCStream(
-                filter: filter, output: output, usedApp: nil, maxPayloadBytes: maxPayloadBytes,
-                hasCapacity: hasCapacity, hasCredit: hasCredit, emitFast: emitFast, emitLegacy: emitLegacy)
+            startSCStream(filter: filter, output: output, hasCapacity: hasCapacity, emitFast: onFrame)
         case .appWindow(let usedApp, let window):
             guard CGPreflightScreenCaptureAccess() else { return streamFailed() }
             let output = DesktopOutput { [weak self] in Task { @MainActor in self?.streamFailed() } }
@@ -716,9 +550,7 @@ final class OhmTakeoverCapture {
                     let filter = try await OhmWindowPictures.filter(of: window)
                     guard !Task.isCancelled, !self.isStopped else { return }
                     usedApp?.setRemoteStreamActive(true)
-                    self.startSCStream(
-                        filter: filter, output: output, usedApp: usedApp, maxPayloadBytes: maxPayloadBytes,
-                        hasCapacity: hasCapacity, hasCredit: hasCredit, emitFast: emitFast, emitLegacy: emitLegacy)
+                    self.startSCStream(filter: filter, output: output, hasCapacity: hasCapacity, emitFast: onFrame)
                 } catch {
                     self.streamFailed()
                 }
@@ -731,26 +563,16 @@ final class OhmTakeoverCapture {
             OhmPagePreviewCoordinator.shared.registerLiveDirtyListener(id: liveDirtyID, page: page) { [weak self] in
                 self?.nudge()
             }
-            captureTask = Task { [weak self] in
-                await self?.runLoop(
-                    maxPayloadBytes: maxPayloadBytes, hasCapacity: hasCapacity, hasCredit: hasCredit,
-                    emitFast: emitFast, emitLegacy: emitLegacy)
-            }
+            captureTask = Task { [weak self] in await self?.runLoop(hasCapacity: hasCapacity, emitFast: onFrame) }
         case .device:
-            captureTask = Task { [weak self] in
-                await self?.runLoop(
-                    maxPayloadBytes: maxPayloadBytes, hasCapacity: hasCapacity, hasCredit: hasCredit,
-                    emitFast: emitFast, emitLegacy: emitLegacy)
-            }
+            captureTask = Task { [weak self] in await self?.runLoop(hasCapacity: hasCapacity, emitFast: onFrame) }
         }
     }
 
     private func startSCStream(
-        filter: SCContentFilter, output: DesktopOutput, usedApp: OhmUsedApp?, maxPayloadBytes: Int?,
+        filter: SCContentFilter, output: DesktopOutput,
         hasCapacity: @escaping @Sendable () -> Bool,
-        hasCredit: @escaping @MainActor () -> Bool,
-        emitFast: (@Sendable (OhmTakeoverEncoder.EncodedFrame) -> Bool)?,
-        emitLegacy: (@MainActor (OhmTakeoverEncoder.EncodedFrame, Bool) async -> Bool)?
+        emitFast: @escaping @Sendable (OhmTakeoverEncoder.EncodedFrame) -> Bool
     ) {
         desktopOutput = output
         activeFilter = filter
@@ -775,60 +597,24 @@ final class OhmTakeoverCapture {
             }
         }
         let encoder = self.encoder
-        let codec = self.activeCodec
         let fps = self.targetFPS
         let forceKey = self.forceKey
-        if let emitFast {
-            // Fast QUIC path: encode + send completely off the main actor.
-            captureTask = Task.detached(priority: .userInteractive) { [weak output] in
-                guard let output else { return }
-                var drops = 0
-                for await _ in output.wake.stream {
-                    guard !Task.isCancelled, output.isValid else { return }
-                    guard hasCapacity(), let taken = output.takeMarked(force: forceKey.value) else {
-                        continue
-                    }
-                    let force = forceKey.take()
-                    let result = await encoder.encode(
-                        taken.sample, codec: codec, fps: fps, forceKeyFrame: force,
-                        paintover: taken.paintover && !force, maxPayloadBytes: nil)
-                    guard !Task.isCancelled, output.isValid else { return }
-                    switch result {
-                    case .frame(let frame):
-                        drops = 0
-                        if !emitFast(frame) { forceKey.set() }
-                    case .oversized, .dropped:
-                        drops += 1
-                        if drops < 5 { forceKey.set() }
-                    }
-                }
-            }
-            return
-        }
-        // Legacy v1 path.
-        captureTask = Task { [weak self] in
-            var first = true
+        captureTask = Task.detached(priority: .userInteractive) { [weak output] in
+            guard let output else { return }
             var drops = 0
             for await _ in output.wake.stream {
-                guard let self, !isStopped, !Task.isCancelled else { return }
-                guard hasCredit(), let taken = output.takeMarked(force: forceKey.value) else { continue }
+                guard !Task.isCancelled, output.isValid else { return }
+                guard hasCapacity(), let taken = output.takeMarked(force: forceKey.value) else { continue }
                 let force = forceKey.take()
-                let result = await encoder.encode(
-                    taken.sample, codec: codec, fps: fps, forceKeyFrame: force,
-                    paintover: taken.paintover && !force, maxPayloadBytes: maxPayloadBytes)
-                guard !isStopped, !Task.isCancelled, output.isValid else { return }
-                switch result {
-                case .oversized:
+                let frame = await encoder.encode(
+                    taken.sample, fps: fps, forceKeyFrame: force, paintover: taken.paintover && !force)
+                guard !Task.isCancelled, output.isValid else { return }
+                if let frame {
                     drops = 0
-                    guard encoder.reduceDesktopRate() else { return streamFailed() }
-                    requestKeyFrame()
-                case .dropped:
+                    if !emitFast(frame) { forceKey.set() }
+                } else {
                     drops += 1
-                    guard drops < 3 else { return streamFailed() }
-                    requestKeyFrame()
-                case .frame(let frame):
-                    drops = 0
-                    if let emitLegacy, await emitLegacy(frame, first) { first = false } else { requestKeyFrame() }
+                    if drops < 5 { forceKey.set() }
                 }
             }
         }
@@ -844,13 +630,6 @@ final class OhmTakeoverCapture {
 
     nonisolated func signalCapacity() {
         outputBox.withLock { $0 }?.wake.continuation.yield()
-    }
-
-    func creditAvailable() {
-        signalCapacity()
-        sleepTask?.cancel()
-        waitingForCredit?.resume()
-        waitingForCredit = nil
     }
 
     private func streamFailed() {
@@ -942,7 +721,7 @@ final class OhmTakeoverCapture {
                 onClosed: onClosed)
         else { return nil }
         startFast(
-            targetFPS: targetFPS, codec: .h264,
+            targetFPS: targetFPS,
             hasCapacity: {
                 fastState.isAuthorized && checkAuthorized()
                     && (!MediaQUICHost.shared.isConnected || MediaQUICHost.shared.hasSendCapacity)
@@ -952,7 +731,7 @@ final class OhmTakeoverCapture {
                     return false
                 }
                 let frame = MediaFrame(
-                    codec: encoded.codec, isKeyFrame: encoded.isKeyFrame, textInputFocused: focused,
+                    codec: .h264, isKeyFrame: encoded.isKeyFrame, textInputFocused: focused,
                     width: encoded.width, height: encoded.height, geometryGeneration: gen, sequence: seq,
                     captureHostTimeNs: encoded.captureHostTimeNs, parameterSets: encoded.parameterSets,
                     payload: encoded.payload)
@@ -964,7 +743,7 @@ final class OhmTakeoverCapture {
     func stop() {
         guard !isStopped else { return }
         isStopped = true
-        creditAvailable()
+        signalCapacity()
         shownFingerprint = nil
         shownDeviceFrame = nil
         streamTask?.cancel()
@@ -1038,25 +817,25 @@ final class OhmTakeoverCapture {
     nonisolated static func encodePreview(
         _ image: CGImage, format: PreviewImageFormat, maxBytes: Int = TakeoverWire.maxPreviewPayloadBytes
     ) -> Data? {
-        switch format {
-        case .jpeg:
-            return OhmTakeoverEncoder.encodeJPEG(image: image, maxBytes: maxBytes, initialQuality: 0.78)?.payload
-        case .heic:
-            var quality: CGFloat = 0.75
-            for _ in 0..<4 {
-                let output = NSMutableData()
-                guard let dest = CGImageDestinationCreateWithData(output, "public.heic" as CFString, 1, nil) else {
-                    return nil
-                }
-                CGImageDestinationAddImage(
-                    dest, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
-                if CGImageDestinationFinalize(dest), output.length > 0, output.length <= maxBytes {
-                    return output as Data
-                }
-                quality = max(0.4, quality - 0.12)
+        let uti: CFString = format == .heic ? "public.heic" as CFString : "public.jpeg" as CFString
+        var quality: CGFloat = format == .heic ? 0.75 : 0.78
+        let minQuality: CGFloat = format == .heic ? 0.4 : 0.35
+        let step: CGFloat = format == .heic ? 0.12 : 0.14
+        var current = image
+        for _ in 0..<4 {
+            let output = NSMutableData()
+            guard let dest = CGImageDestinationCreateWithData(output, uti, 1, nil) else { return nil }
+            CGImageDestinationAddImage(
+                dest, current, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+            if CGImageDestinationFinalize(dest), output.length > 0, output.length <= maxBytes {
+                return output as Data
             }
-            return nil
+            quality = max(minQuality, quality - step)
+            if format == .jpeg, current.width > 640, let scaled = OhmTakeoverEncoder.downscale(current, factor: 0.75) {
+                current = scaled
+            }
         }
+        return nil
     }
 
     nonisolated static func exactPreviewFit(_ image: CGImage, targetWidth: Int, targetHeight: Int) -> CGImage? {
@@ -1133,11 +912,8 @@ final class OhmTakeoverCapture {
     // MARK: - Actions - Tab & Simulator Capture Loop (60 fps)
 
     private func runLoop(
-        maxPayloadBytes: Int?,
         hasCapacity: @escaping @Sendable () -> Bool,
-        hasCredit: @escaping @MainActor () -> Bool,
-        emitFast: (@Sendable (OhmTakeoverEncoder.EncodedFrame) -> Bool)?,
-        emitLegacy: (@MainActor (OhmTakeoverEncoder.EncodedFrame, Bool) async -> Bool)?
+        emitFast: @escaping @Sendable (OhmTakeoverEncoder.EncodedFrame) -> Bool
     ) async {
         let activeInterval: Duration = .nanoseconds(16_666_667)
         var sentFirst = false
@@ -1146,10 +922,6 @@ final class OhmTakeoverCapture {
         var lastSample: OhmTakeoverEncoder.DesktopSample?
 
         while !Task.isCancelled && !isStopped {
-            if emitFast == nil && !hasCredit() {
-                await withCheckedContinuation { waitingForCredit = $0 }
-                continue
-            }
             if !hasCapacity() {
                 try? await Task.sleep(for: .milliseconds(4))
                 continue
@@ -1165,44 +937,35 @@ final class OhmTakeoverCapture {
             // Sharp text paintover pass when a browser tab comes to rest.
             if !force, let due = paintoverDue, due <= .now {
                 paintoverDue = nil
-                let refined: OhmTakeoverEncoder.EncodeResult?
+                let refined: OhmTakeoverEncoder.EncodedFrame?
                 if let lastSample {
-                    refined = await encoder.encode(
-                        lastSample, codec: activeCodec, fps: targetFPS, forceKeyFrame: false, paintover: true,
-                        maxPayloadBytes: maxPayloadBytes)
+                    refined = await encoder.encode(lastSample, fps: targetFPS, forceKeyFrame: false, paintover: true)
                 } else if let lastCGImage {
                     refined = await encoder.encodeImage(
-                        lastCGImage, codec: activeCodec, fps: targetFPS, forceKeyFrame: false, paintover: true,
-                        maxPayloadBytes: maxPayloadBytes, captureHostTimeNs: captureNs)
+                        lastCGImage, fps: targetFPS, forceKeyFrame: false, paintover: true,
+                        captureHostTimeNs: captureNs)
                 } else {
                     refined = nil
                 }
-                if case .frame(let frame) = refined, !isStopped, !Task.isCancelled {
-                    if let emitFast {
-                        _ = emitFast(frame)
-                    } else if let emitLegacy {
-                        _ = await emitLegacy(frame, false)
-                    }
-                }
+                if let frame = refined, !isStopped, !Task.isCancelled { _ = emitFast(frame) }
                 continue
             }
 
             let capture = await captureTabOrDevice(refresh: force, captureNs: captureNs)
             guard !isStopped, !Task.isCancelled else { return }
-            let encoded: OhmTakeoverEncoder.EncodeResult?
+            let encoded: OhmTakeoverEncoder.EncodedFrame?
             switch capture {
             case .sample(let sample):
                 lastSample = sample
                 lastCGImage = nil
                 encoded = await encoder.encode(
-                    sample, codec: activeCodec, fps: targetFPS, forceKeyFrame: force || !sentFirst,
-                    paintover: false, maxPayloadBytes: maxPayloadBytes)
+                    sample, fps: targetFPS, forceKeyFrame: force || !sentFirst, paintover: false)
             case .picture(let image):
                 lastCGImage = image
                 lastSample = nil
                 encoded = await encoder.encodeImage(
-                    image, codec: activeCodec, fps: targetFPS, forceKeyFrame: force || !sentFirst,
-                    paintover: false, maxPayloadBytes: maxPayloadBytes, captureHostTimeNs: captureNs)
+                    image, fps: targetFPS, forceKeyFrame: force || !sentFirst, paintover: false,
+                    captureHostTimeNs: captureNs)
             case .unchanged:
                 encoded = nil
             case .unavailable:
@@ -1210,19 +973,11 @@ final class OhmTakeoverCapture {
                 if force { requestKeyFrame() }
             }
 
-            if case .frame(let frame) = encoded, !isStopped, !Task.isCancelled {
-                let delivered: Bool
-                if let emitFast {
-                    delivered = emitFast(frame)
-                } else if let emitLegacy {
-                    delivered = await emitLegacy(frame, !sentFirst)
-                } else {
-                    delivered = false
-                }
-                if delivered {
+            if let frame = encoded, !isStopped, !Task.isCancelled {
+                if emitFast(frame) {
                     sentFirst = true
                     lastActivity = .now
-                    if prefersH264 { paintoverDue = .now + .milliseconds(160) }
+                    paintoverDue = .now + .milliseconds(160)
                 } else {
                     requestKeyFrame()
                 }

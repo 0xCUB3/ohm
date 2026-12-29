@@ -1187,21 +1187,6 @@ final class OhmMenuBarWatcher: NSObject {
         popover?.close()
         BrowserPermissionGuide.shared.show(permission)
     }
-
-    /// Asks for the microphone, or opens the list in System Settings once macOS won't ask again.
-    func allowMicrophone() {
-        Task {
-            _ = await BrowserSystemPermissionMonitor.shared.request(.microphone)
-            refresh()
-        }
-    }
-
-    func allowSpeechRecognition() {
-        Task {
-            _ = await BrowserSystemPermissionMonitor.shared.request(.speechRecognition)
-            refresh()
-        }
-    }
 }
 
 // MARK: - NSPopoverDelegate
@@ -1791,7 +1776,7 @@ struct ContextEpisodeRow: View, Equatable {
         Rectangle().fill(.separator).frame(width: 1).frame(width: railWidth).padding(.leading, timeWidth + spacing)
     }
 
-    private static let timeFormatter: DateFormatter = {
+    static let timeFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateStyle = .none
         formatter.timeStyle = .short

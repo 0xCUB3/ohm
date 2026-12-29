@@ -110,8 +110,8 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         bridge.releaseRenderingHolds()
         XCTAssertFalse(try unloaded())
         app.browser.selectTab(id)
-        let capture = OhmTakeoverCapture(source: .browserPage(page), maxWidth: 640, prefersH264: false)
-        capture.start(hasCredit: { false }, onFrame: { _, _ in false })
+        let capture = OhmTakeoverCapture(source: .browserPage(page), maxWidth: 640)
+        capture.startFast(targetFPS: 60, hasCapacity: { false }, onFrame: { _ in false })
         defer { capture.stop() }
         app.browser.selectTab(other)
         bridge.release()
@@ -1442,7 +1442,7 @@ private final class LinkedMac {
 
     let app: BrowserMacApplication
     let bridge: OhmDeviceLinkBridge
-    let backend = LinkedChatBackend()
+    let backend = TestBrowserAskBackend()
     let ask: AskSessionStore
     let host: OhmMacDeviceLinkHost
     private(set) var id = UUID()
@@ -1483,24 +1483,6 @@ private final class LinkedMac {
     }
 
     func remove() { try? FileManager.default.removeItem(at: folder) }
-}
-
-/// Keeps the turns a chat was asked for, and runs none.
-@MainActor
-private final class LinkedChatBackend: BrowserAskBackend {
-    private(set) var requests: [BrowserAskTurnRequest] = []
-    private var events: AsyncStream<BrowserAskEvent>.Continuation?
-
-    func providers() async -> [BrowserAskProvider] { [] }
-    func run(_ request: BrowserAskTurnRequest) -> AsyncStream<BrowserAskEvent> {
-        requests.append(request)
-        return AsyncStream { events = $0 }
-    }
-    func waitForRun() async { while requests.isEmpty { await Task.yield() } }
-    func emit(_ event: BrowserAskEvent) { events?.yield(event) }
-    func stop(threadID: UUID, turnID: UUID, remoteSessionID: UUID?, hostDeviceID: UUID?) async {}
-    func answer(approvalID: UUID, allowed: Bool, always: Bool, hostDeviceID: UUID?) async -> Bool { false }
-    func shutdown() async {}
 }
 
 /// Hands each dialed pipe to the listener it reaches, in place of the network.

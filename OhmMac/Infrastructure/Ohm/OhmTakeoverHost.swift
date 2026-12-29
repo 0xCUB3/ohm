@@ -7,9 +7,198 @@ import OhmDeviceLink
 import OhmDeviceLinkHost
 import Synchronization
 
+/// Shared QUIC live-stream session state for both `OhmTakeoverHost` and `OhmScreenShareHost`.
+/// Owns input serialization, focus tracking, geometry updates, response building, and immediate access-loss halt.
+@MainActor
+final class OhmLiveStream {
+    // MARK: - Variables
+
+    let id: UUID
+    let input = OhmTakeoverInput()
+    let target: OhmTakeoverInput.Target
+    let capture: OhmTakeoverCapture
+    let fastState = OhmTakeoverCapture.FastMediaState()
+    var generation: Int
+    var lastHeartbeat = ContinuousClock.Instant.now
+    var lastContentSize: CGSize
+    var usesQUIC = false
+    private(set) var isApplying = false
+    private(set) var focus: OhmTakeoverFocus?
+    private var applyWaiters: [CheckedContinuation<Void, Never>] = []
+    private var revocationTask: Task<Void, Never>?
+    private var isClosed = false
+    private let resolveSize: @MainActor () -> CGSize
+    private let resolveSite: @MainActor () -> (host: String?, origin: String?, supportsCredentialFill: Bool)
+
+    // MARK: - Initializers
+
+    init(
+        id: UUID, generation: Int = 1, target: OhmTakeoverInput.Target, capture: OhmTakeoverCapture,
+        resolveSize: (@MainActor () -> CGSize)? = nil,
+        resolveSite: (@MainActor () -> (host: String?, origin: String?, supportsCredentialFill: Bool))? = nil
+    ) {
+        self.id = id
+        self.generation = generation
+        self.target = target
+        self.capture = capture
+        let sizeFn = resolveSize ?? { Self.defaultContentSize(of: target) }
+        self.resolveSize = sizeFn
+        self.resolveSite = resolveSite ?? { Self.defaultSite(of: target) }
+        self.lastContentSize = sizeFn()
+        fastState.setGeneration(generation)
+        guard case .browserPage(let page) = target else { return }
+        let focus = OhmTakeoverFocus(
+            document: { page.committedNavigationCount },
+            look: { [input] in await input.focusedField(on: .browserPage(page)) })
+        // The viewer opens its keyboard for a field, so the news doesn't wait for the page to look different.
+        focus.onChange = { [weak self, weak capture] in
+            guard let self else { return }
+            self.fastState.setFocused(self.focus?.current != nil)
+            capture?.requestKeyFrame()
+        }
+        self.focus = focus
+    }
+
+    // MARK: - Actions - Shared Helpers
+
+    static func unlockedShareableSpaces(
+        in core: OhmKernel, spaceAccess: BrowserSpaceAccessController
+    ) -> [SpaceModel] {
+        core.state.workspaces.values
+            .filter { $0.kind.keepsAppPreferences && !$0.kind.isPrivate }
+            .flatMap(\.spaces.models)
+            .filter { !spaceAccess.isLocked($0) }
+    }
+
+    static func defaultContentSize(of target: OhmTakeoverInput.Target) -> CGSize {
+        switch target {
+        case .display(let display): return CGDisplayBounds(display).size
+        case .appWindow(let window):
+            let s = window.boundsNow.size
+            return s.width >= 100 && s.height >= 100 ? s : CGSize(width: 1024, height: 700)
+        case .device(let device): return device.size
+        case .browserPage(let page):
+            let s = page.viewportSize
+            return s.width >= 320 && s.height >= 240 ? s : CGSize(width: 1280, height: 800)
+        }
+    }
+
+    static func defaultSite(of target: OhmTakeoverInput.Target) -> (
+        host: String?, origin: String?, supportsCredentialFill: Bool
+    ) {
+        guard case .browserPage(let page) = target else { return (nil, nil, false) }
+        let url = page.live.documentURL
+        return (url?.host(), url.flatMap(CredentialOrigin.init(url:))?.description, true)
+    }
+
+    // MARK: - Actions - State
+
+    func checkSize() {
+        let size = resolveSize()
+        guard size != lastContentSize else { return }
+        lastContentSize = size
+        generation += 1
+        fastState.setGeneration(generation)
+        capture.requestKeyFrame()
+    }
+
+    /// What an update that was taken answers, without asking the page anything.
+    func accepted() -> TakeoverUpdateResponse {
+        let field = focus?.current
+        let blocked = input.isSecureInputBlocked(on: target)
+        let site = resolveSite()
+        return TakeoverUpdateResponse(
+            accepted: true, geometryGeneration: generation, textInputFocused: field != nil,
+            textInputPoint: field?.point, textInputRect: field?.rect, textInputKind: field?.kind,
+            textInputHasUsername: field?.hasUsername, textInputHasPassword: field?.hasPassword,
+            textInputBlocked: blocked ? true : nil, siteHost: site.host, siteOrigin: site.origin,
+            supportsCredentialFill: site.supportsCredentialFill ? true : nil)
+    }
+
+    /// Serializes concurrent input batches strictly in arrival order (baton passing) instead of dropping events.
+    func withSerializedInput<T>(_ body: () async -> T) async -> T {
+        if isApplying {
+            await withCheckedContinuation { applyWaiters.append($0) }
+        } else {
+            isApplying = true
+        }
+        defer {
+            if !applyWaiters.isEmpty {
+                applyWaiters.removeFirst().resume()
+            } else {
+                isApplying = false
+            }
+        }
+        return await body()
+    }
+
+    // MARK: - Actions - QUIC & Revocation
+
+    func startQUIC(
+        requestedMaxFPS: Int?,
+        checkAuthorized: @escaping @Sendable () -> Bool = { true },
+        onClosed: @escaping @Sendable () -> Void
+    ) async -> MediaSessionOffer? {
+        guard
+            let offer = await capture.startMediaSession(
+                requestedMaxFPS: requestedMaxFPS, fastState: fastState,
+                checkAuthorized: checkAuthorized, onClosed: onClosed)
+        else { return nil }
+        usesQUIC = true
+        return offer
+    }
+
+    /// Immediately halts the QUIC stream when any observed authorization condition flips (e.g. Space lock).
+    func observeAccess(
+        allowed: @escaping @MainActor () -> Bool,
+        onRevoked: @escaping @MainActor () -> Void
+    ) {
+        revocationTask?.cancel()
+        revocationTask = Task { [weak self] in
+            while let self, !Task.isCancelled, !self.isClosed {
+                let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+                let ok = withObservationTracking {
+                    allowed()
+                } onChange: {
+                    continuation.yield()
+                    continuation.finish()
+                }
+                guard ok else {
+                    self.haltQUIC()
+                    onRevoked()
+                    return
+                }
+                for await _ in stream { break }
+            }
+        }
+    }
+
+    func haltQUIC() {
+        fastState.revoke()
+        if usesQUIC {
+            usesQUIC = false
+            MediaQUICHost.shared.closeSession()
+        }
+    }
+
+    func close() {
+        guard !isClosed else { return }
+        isClosed = true
+        revocationTask?.cancel()
+        revocationTask = nil
+        haltQUIC()
+        focus?.stop()
+        input.releaseHeldInputs(on: target)
+        capture.stop()
+        let waiters = applyWaiters
+        applyWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+    }
+}
+
 /// Host-side coordinator for remote Live Page takeover and per-thread remote agent surfaces.
-/// Enforces `LinkedTakeoverGate` on every open, frame, input batch, disconnect, lock, and completion,
-/// and emits video frames strictly over unicast to the owning authenticated peer session.
+/// Enforces `LinkedTakeoverGate` on every open, input batch, disconnect, lock, and completion,
+/// and streams video strictly over an authenticated QUIC media session.
 @MainActor
 final class OhmTakeoverHost {
     // MARK: - Actions - Authorization
@@ -83,79 +272,51 @@ final class OhmTakeoverHost {
 
     @MainActor
     private final class ActiveSession {
-        let takeoverID: UUID
         let chatID: UUID
         let turnID: UUID?
         let approvalID: UUID?
         let isWaitingApproval: Bool
         let peer: PeerContext
         var gate: LinkedTakeoverGate
-        var credits = TakeoverCreditWindow(maxInFlight: TakeoverWire.maxUnackedFrames)
-        var geometryGeneration = 1
-        var lastContentSize: CGSize
-        var lastHeartbeat = ContinuousClock.Instant.now
         let target: ResolvedTarget
-        let capture: OhmTakeoverCapture
-        let input = OhmTakeoverInput()
-        var applying = false
-        var applyWaiters: [CheckedContinuation<Void, Never>] = []
+        let stream: OhmLiveStream
         /// Whether the chat still had its simulator when last asked. Only the device controller knows.
         var holdsDevice = true
-        let fastState = OhmTakeoverCapture.FastMediaState()
-        var usesQUIC = false
-        private(set) var focus: OhmTakeoverFocus?
         var watchdogTask: Task<Void, Never>?
+
+        var takeoverID: UUID { stream.id }
+        var geometryGeneration: Int { stream.generation }
+        var capture: OhmTakeoverCapture { stream.capture }
+        var input: OhmTakeoverInput { stream.input }
+        var lastHeartbeat: ContinuousClock.Instant {
+            get { stream.lastHeartbeat }
+            set { stream.lastHeartbeat = newValue }
+        }
 
         init(
             takeoverID: UUID, chatID: UUID, turnID: UUID?, approvalID: UUID?, isWaitingApproval: Bool,
             peer: PeerContext, gate: LinkedTakeoverGate, target: ResolvedTarget, capture: OhmTakeoverCapture
         ) {
-            self.takeoverID = takeoverID
             self.chatID = chatID
             self.turnID = turnID
             self.approvalID = approvalID
             self.isWaitingApproval = isWaitingApproval
             self.peer = peer
             self.gate = gate
-            self.lastContentSize = target.contentSize
             self.target = target
-            self.capture = capture
-            guard case .tab(_, _, let page) = target.source else { return }
-            let focus = OhmTakeoverFocus(
-                document: { page.committedNavigationCount },
-                look: { [input] in await input.focusedField(on: .browserPage(page)) })
-            // The viewer opens its keyboard for a field, so the news doesn't wait for the page to look different.
-            focus.onChange = { [weak self, weak capture] in
-                guard let self else { return }
-                self.fastState.setFocused(self.focus?.current != nil)
-                capture?.requestKeyFrame()
-            }
-            self.focus = focus
+            self.stream = OhmLiveStream(
+                id: takeoverID, target: target.inputTarget, capture: capture,
+                resolveSize: { [weak capture] in
+                    if case .device(let device) = target.source { return device.size(isWide: capture?.deviceIsWide) }
+                    return target.contentSize
+                },
+                resolveSite: {
+                    (target.currentSiteHost, target.currentSiteOrigin, target.supportsCredentialFill)
+                })
         }
 
-        func checkSize() {
-            var size = target.contentSize
-            if case .device(let device) = target.source { size = device.size(isWide: capture.deviceIsWide) }
-            guard size != lastContentSize else { return }
-            lastContentSize = size
-            geometryGeneration += 1
-            fastState.setGeneration(geometryGeneration)
-            credits.requestKeyFrame()
-            capture.requestKeyFrame()
-        }
-
-        /// What an update that was taken answers, without asking the page anything.
-        func accepted() -> TakeoverUpdateResponse {
-            let field = focus?.current
-            let blocked = input.isSecureInputBlocked(on: target.inputTarget)
-            return TakeoverUpdateResponse(
-                accepted: true, geometryGeneration: geometryGeneration, textInputFocused: field != nil,
-                textInputPoint: field?.point, textInputRect: field?.rect, textInputKind: field?.kind,
-                textInputHasUsername: field?.hasUsername, textInputHasPassword: field?.hasPassword,
-                textInputBlocked: blocked ? true : nil, siteHost: target.currentSiteHost,
-                siteOrigin: target.currentSiteOrigin,
-                supportsCredentialFill: target.supportsCredentialFill ? true : nil)
-        }
+        func checkSize() { stream.checkSize() }
+        func accepted() -> TakeoverUpdateResponse { stream.accepted() }
     }
 
     // MARK: - Variables
@@ -369,6 +530,15 @@ final class OhmTakeoverHost {
         let spaces = unlockedShareableSpaces()
         let deviceMap = Dictionary(devices.map { (token(forDevice: $0.id), $0) }) { first, _ in first }
 
+        let emitPreview: @MainActor (PreviewImageEvent) async -> Bool = { [weak self] preview in
+            guard let self, let server = self.server,
+                let wire = try? TakeoverWire.encodePreview(preview)
+            else { return false }
+            return await server.emitUnicastEvent(
+                wire, toPeerFingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID,
+                requiredScope: .approve, requiresRemoteTakeover: true)
+        }
+
         OhmPagePreviewCoordinator.shared.updateRemoteChat(
             peerFingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID, chatID: request.chatID,
             entries: request.entries
@@ -399,14 +569,7 @@ final class OhmTakeoverHost {
                                             && ($0.agentID == liveThread.id || liveWorked.contains($0.id))
                                     }) == true
                             },
-                            emit: { [weak self] preview in
-                                guard let self, let server = self.server,
-                                    let wire = try? TakeoverWire.encodePreview(preview)
-                                else { return false }
-                                return await server.emitUnicastEvent(
-                                    wire, toPeerFingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID,
-                                    requiredScope: .approve, requiresRemoteTakeover: true)
-                            })
+                            emit: emitPreview)
                     )
                 }
             }
@@ -424,14 +587,7 @@ final class OhmTakeoverHost {
                                 $0.id == appID && $0.window != nil
                             }
                         },
-                        emit: { [weak self] preview in
-                            guard let self, let server = self.server,
-                                let wire = try? TakeoverWire.encodePreview(preview)
-                            else { return false }
-                            return await server.emitUnicastEvent(
-                                wire, toPeerFingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID,
-                                requiredScope: .approve, requiresRemoteTakeover: true)
-                        })
+                        emit: emitPreview)
                 )
             }
             if let device = deviceMap[surfaceID] {
@@ -446,14 +602,7 @@ final class OhmTakeoverHost {
                             else { return false }
                             return await Self.devices(of: request.chatID).contains { $0.id == deviceID }
                         },
-                        emit: { [weak self] preview in
-                            guard let self, let server = self.server,
-                                let wire = try? TakeoverWire.encodePreview(preview)
-                            else { return false }
-                            return await server.emitUnicastEvent(
-                                wire, toPeerFingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID,
-                                requiredScope: .approve, requiresRemoteTakeover: true)
-                        })
+                        emit: emitPreview)
                 )
             }
             return nil
@@ -516,7 +665,7 @@ final class OhmTakeoverHost {
         let takeoverID = UUID()
         let capture = OhmTakeoverCapture(
             source: resolved.target.captureSource, maxWidth: CGFloat(request.viewportWidth),
-            maxHeight: CGFloat(request.viewportHeight), prefersH264: request.prefersH264, audience: .personSigningIn)
+            maxHeight: CGFloat(request.viewportHeight), audience: .personSigningIn)
         if let previous { await endSession(previous, reason: .sessionReplaced) }
         guard await holdDevice(of: resolved.target, for: thread.id), await isSessionCurrent(for: peer), active == nil,
             shareableThread(thread.id, for: peer) != nil
@@ -545,37 +694,39 @@ final class OhmTakeoverHost {
                 await self.endSession(session, reason: .hostStopped)
             }
         }
-        let mediaOffer: MediaSessionOffer?
-        if (request.mediaVersion ?? 0) >= MediaWire.version,
-            let offer = await capture.startMediaSession(
-                requestedMaxFPS: request.maxFPS, fastState: session.fastState,
+        guard (request.mediaVersion ?? 0) >= MediaWire.version,
+            let mediaOffer = await session.stream.startQUIC(
+                requestedMaxFPS: request.maxFPS,
                 onClosed: { [weak self, weak session] in
                     Task { @MainActor in
-                        guard let self, let session, self.active === session, session.usesQUIC else { return }
+                        guard let self, let session, self.active === session, session.stream.usesQUIC else { return }
                         await self.endSession(session, reason: .disconnected, notifyPeer: false)
                     }
                 })
-        {
-            session.usesQUIC = true
-            mediaOffer = offer
-        } else {
-            mediaOffer = nil
-            capture.start(
-                hasCredit: { [weak session] in session?.credits.hasCredit == true },
-                onFrame: {
-                    [weak self, weak session] encoded, _ in
-                    guard let self, let session else { return false }
-                    return await self.emitFrame(encoded, for: session)
-                })
+        else {
+            await endSession(session, reason: .hostStopped)
+            throw DeviceLinkError.requestFailed("Could not start the Live Page video stream.")
         }
+        // Immediately halt QUIC when a Space locks, Private Browsing starts, or the thread stops being shareable.
+        session.stream.observeAccess(
+            allowed: { [weak self, weak session] in
+                guard let self, let session, self.active === session else { return false }
+                return self.allowsAccess(session, peer: session.peer)
+            },
+            onRevoked: { [weak self, weak session] in
+                Task { @MainActor in
+                    guard let self, let session, self.active === session else { return }
+                    let shareable = self.ask()?.thread(session.chatID).map(self.isShareable) == true
+                    await self.endSession(session, reason: shareable ? .permissionRevoked : .spaceLocked)
+                }
+            })
         let size = resolved.target.contentSize
         return TakeoverOpenResponse(
             takeoverID: takeoverID, geometryGeneration: session.geometryGeneration,
             contentWidth: Int(size.width.rounded()), contentHeight: Int(size.height.rounded()),
             siteHost: resolved.target.siteHost, title: resolved.target.title,
             hostName: await bridge.identity().name, isWaitingApproval: resolved.isWaitingApproval,
-            signInNeed: resolved.signInNeed, targetKind: resolved.target.kind,
-            initialCredits: TakeoverWire.maxUnackedFrames, media: mediaOffer)
+            signInNeed: resolved.signInNeed, targetKind: resolved.target.kind, media: mediaOffer)
     }
 
     private func update(_ request: TakeoverUpdateRequest, peer: PeerContext) async -> TakeoverUpdateResponse {
@@ -585,53 +736,35 @@ final class OhmTakeoverHost {
         let denied = TakeoverUpdateResponse(accepted: false, geometryGeneration: session.geometryGeneration)
         guard await authorize(session, peer: peer) else { return denied }
         session.lastHeartbeat = .now
-        if let ack = request.ackedFrameSequence, ack <= session.credits.lastSentSequence {
-            let blocked = !session.credits.hasCredit
-            session.credits.acknowledge(ack)
-            if blocked && session.credits.hasCredit { session.capture.creditAvailable() }
-        }
         if let width = request.viewportWidth {
             session.capture.updateViewport(width: CGFloat(width), height: request.viewportHeight.map(CGFloat.init))
         }
         session.checkSize()
-        if request.requestKeyFrame {
-            session.credits.requestKeyFrame()
-            session.capture.requestKeyFrame()
-        }
+        if request.requestKeyFrame { session.capture.requestKeyFrame() }
         // A device has no pointer to move, so hovering over it neither asks for permission nor for new pictures.
         let events =
             session.target.kind == .device ? request.events.filter { $0.kind != .pointerMove } : request.events
         if !events.isEmpty {
-            // Serialize concurrent input batches strictly in arrival order (baton passing) instead of dropping events.
-            if session.applying {
-                await withCheckedContinuation { session.applyWaiters.append($0) }
-            } else {
-                session.applying = true
-            }
-            defer {
-                if !session.applyWaiters.isEmpty {
-                    session.applyWaiters.removeFirst().resume()
-                } else {
-                    session.applying = false
+            return await session.stream.withSerializedInput {
+                guard active === session, await authorize(session, peer: peer) else { return denied }
+                let applied = await session.input.apply(events, to: session.target.inputTarget) {
+                    await self.checkDevice(of: session)
+                    guard await self.authorize(session, peer: peer) else { return false }
+                    session.checkSize()
+                    return session.gate.authorizeInput(
+                        sameTarget: true, sameGeneration: request.geometryGeneration == session.geometryGeneration)
                 }
+                guard applied else {
+                    session.input.releaseActiveInputs(on: session.target.inputTarget)
+                    return .init(
+                        accepted: false, geometryGeneration: session.geometryGeneration,
+                        rejectedStaleGeometry: request.geometryGeneration != session.geometryGeneration)
+                }
+                if events.contains(where: OhmTakeoverInput.canMoveFocus) { session.stream.focus?.inputMovedFocus() }
+                session.capture.nudge()
+                guard await authorize(session, peer: peer) else { return denied }
+                return session.accepted()
             }
-            guard active === session, await authorize(session, peer: peer) else { return denied }
-            let applied = await session.input.apply(events, to: session.target.inputTarget) {
-                await self.checkDevice(of: session)
-                guard await self.authorize(session, peer: peer) else { return false }
-                session.checkSize()
-                return session.gate.authorizeInput(
-                    sameTarget: true, sameGeneration: request.geometryGeneration == session.geometryGeneration)
-            }
-            guard applied else {
-                session.input.releaseActiveInputs(on: session.target.inputTarget)
-                return .init(
-                    accepted: false, geometryGeneration: session.geometryGeneration,
-                    rejectedStaleGeometry: request.geometryGeneration != session.geometryGeneration)
-            }
-            if events.contains(where: OhmTakeoverInput.canMoveFocus) { session.focus?.inputMovedFocus() }
-            session.capture.nudge()
-            guard await authorize(session, peer: peer) else { return denied }
         }
         return session.accepted()
     }
@@ -773,50 +906,7 @@ final class OhmTakeoverHost {
         await endSession(active, reason: reason, notifyPeer: reason != .disconnected)
     }
 
-    // MARK: - Actions - Frame Delivery & Watchdog
-
-    private func emitFrame(_ encoded: OhmTakeoverEncoder.EncodedFrame, for session: ActiveSession) async -> Bool {
-        guard active === session, let server else { return false }
-        guard session.credits.hasCredit else {
-            session.credits.requestKeyFrame()
-            return false
-        }
-        let status = await livePeerStatus(
-            fingerprint: session.peer.publicKeyFingerprint, sessionID: session.peer.sessionID, on: server)
-        guard active === session, self.server === server, session.capture.isActive else { return false }
-        let shareable = ask()?.thread(session.chatID).map(isShareable) ?? false
-        let targetAlive = isTargetStillValid(session)
-        let frameAllowed = session.gate.authorizeFrame(
-            linked: status.linked,
-            permitted: Self.permitsAccess(
-                sameSession: active === session && status.current,
-                permitted: status.permitted && permitted(session.peer), shareable: shareable, owned: targetAlive),
-            currentSession: status.current,
-            isPrivate: application.browser.isPrivateBrowsing || !shareable,
-            isLocked: !shareable, surfaceOwnedByThread: targetAlive)
-        guard frameAllowed else {
-            let reason: TakeoverEndReason =
-                !shareable ? .spaceLocked : !targetAlive ? .targetClosed : .permissionRevoked
-            await endSession(session, reason: reason, notifyPeer: reason == .spaceLocked || reason == .targetClosed)
-            return false
-        }
-        session.checkSize()
-        guard session.capture.frameIsCurrent else { return false }
-        guard let sequence = session.credits.consumeCredit(isKeyFrame: encoded.isKeyFrame) else { return false }
-        let frameEvent = TakeoverFrameEvent(
-            takeoverID: session.takeoverID, sequence: sequence, geometryGeneration: session.geometryGeneration,
-            encoding: encoded.encoding, isKeyFrame: encoded.isKeyFrame, width: encoded.width, height: encoded.height,
-            sps: encoded.sps, pps: encoded.pps, payload: encoded.payload,
-            textInputFocused: session.focus?.current != nil)
-        guard let wire = try? TakeoverWire.encodeFrame(frameEvent) else { return false }
-        // Strict unicast — never broadcastEvent.
-        let sent = await unicast(wire, to: session, requiresTakeover: true)
-        if !sent, active === session {
-            session.gate.disconnect()
-            await endSession(session, reason: .disconnected, notifyPeer: false)
-        }
-        return sent
-    }
+    // MARK: - Actions - Watchdog & Teardown
 
     private func startWatchdog(for session: ActiveSession) {
         session.watchdogTask?.cancel()
@@ -832,6 +922,8 @@ final class OhmTakeoverHost {
                     reason = .timedOut
                 } else if !self.isTargetStillValid(session) {
                     reason = .targetClosed
+                } else if !self.permitted(session.peer) {
+                    reason = .permissionRevoked
                 } else if let thread = self.ask()?.thread(session.chatID), !self.isShareable(thread) {
                     reason = .spaceLocked
                 } else {
@@ -844,18 +936,11 @@ final class OhmTakeoverHost {
 
     private func endSession(_ session: ActiveSession, reason: TakeoverEndReason, notifyPeer: Bool = true) async {
         guard active === session else { return }
-        session.fastState.revoke()
-        if session.usesQUIC { MediaQUICHost.shared.closeSession() }
         active = nil
         if case .tab(_, _, let page) = session.target.source { page.isWatchedRemotely = false }
-        session.focus?.stop()
         session.watchdogTask?.cancel()
         session.watchdogTask = nil
-        session.capture.stop()
-        session.input.releaseHeldInputs(on: session.target.inputTarget)
-        let waiters = session.applyWaiters
-        session.applyWaiters.removeAll()
-        for waiter in waiters { waiter.resume() }
+        session.stream.close()
         if case .device = session.target.source {
             // An action under way can take seconds, and neither the viewer nor a new session waits for it.
             Task {
@@ -1070,10 +1155,7 @@ final class OhmTakeoverHost {
     }
 
     private func unlockedShareableSpaces() -> [SpaceModel] {
-        application.browser.core.state.workspaces.values
-            .filter { $0.kind.keepsAppPreferences && !$0.kind.isPrivate }
-            .flatMap(\.spaces.models)
-            .filter { !application.spaceAccess.isLocked($0) }
+        OhmLiveStream.unlockedShareableSpaces(in: application.browser.core, spaceAccess: application.spaceAccess)
     }
 
     private func tokenForApp(_ app: OhmUsedApp) -> UUID { token(for: app.id) }

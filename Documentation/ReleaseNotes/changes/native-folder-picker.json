@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "native-folder-picker",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "Ask now uses a searchable folder picker with favorites, custom folder icons, and a host rail when multiple Macs are linked."
+    }
+  ]
+}

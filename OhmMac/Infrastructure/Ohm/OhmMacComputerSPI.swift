@@ -8,14 +8,12 @@ enum OhmMacComputerSPI {
     // MARK: - Types
 
     private typealias AXGetWindowFn = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
-    private typealias ResponsiblePIDFn = @convention(c) (pid_t) -> pid_t
     private typealias GetFrontProcessFn = @convention(c) (UnsafeMutablePointer<ProcessSerialNumber>) -> OSStatus
     private typealias GetProcessPIDFn =
         @convention(c) (
             UnsafePointer<ProcessSerialNumber>, UnsafeMutablePointer<pid_t>
         ) -> OSStatus
     private typealias SLSMainConnectionIDFn = @convention(c) () -> Int32
-    private typealias CGSCopySpacesFn = @convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?
     private typealias SLSHWCaptureFn =
         @convention(c) (
             Int32, UnsafePointer<CGWindowID>, Int, UInt32, CGRect
@@ -26,14 +24,10 @@ enum OhmMacComputerSPI {
     private nonisolated(unsafe) static let skyLight = dlopen(
         "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
     private static let axGetWindow = lookup("_AXUIElementGetWindow", as: AXGetWindowFn.self)
-    private static let responsiblePIDFn = lookup(
-        "responsibility_get_pid_responsible_for_pid", as: ResponsiblePIDFn.self)
     private static let frontProcessFn = lookup("GetFrontProcess", as: GetFrontProcessFn.self)
     private static let processPIDFn = lookup("GetProcessPID", as: GetProcessPIDFn.self)
     private static let mainConnectionFn = lookup(
         "SLSMainConnectionID", in: skyLight, as: SLSMainConnectionIDFn.self)
-    private static let copySpacesFn = lookup(
-        "CGSCopySpacesForWindows", in: skyLight, as: CGSCopySpacesFn.self)
     private static let slsCaptureFn = lookup(
         "SLSHWCaptureWindowListInRect", in: skyLight, as: SLSHWCaptureFn.self)
 
@@ -47,13 +41,6 @@ enum OhmMacComputerSPI {
         return id
     }
 
-    /// Responsible owning PID for an XPC helper process (such as Open/Save panels), or nil.
-    static func responsiblePID(for pid: pid_t) -> pid_t? {
-        guard let responsiblePIDFn else { return nil }
-        let owner = responsiblePIDFn(pid)
-        return owner > 0 ? owner : nil
-    }
-
     /// Window-server frontmost application (avoids main-thread lag), falling back to `NSWorkspace`.
     static var frontApp: NSRunningApplication? {
         var psn = ProcessSerialNumber()
@@ -64,15 +51,6 @@ enum OhmMacComputerSPI {
             return NSRunningApplication(processIdentifier: pid)
         }
         return NSWorkspace.shared.frontmostApplication
-    }
-
-    /// Space IDs containing `windowID`, or nil when SkyLight is unavailable.
-    static func spaces(for windowID: CGWindowID) -> [Int]? {
-        guard let mainConnectionFn, let copySpacesFn else { return nil }
-        let cid = mainConnectionFn()
-        let ids = [NSNumber(value: windowID)] as CFArray
-        guard let raw = copySpacesFn(cid, 0x7, ids)?.takeRetainedValue() else { return nil }
-        return (raw as? [NSNumber])?.map(\.intValue)
     }
 
     /// Optional SkyLight fallback capture for off-Space windows when ScreenCaptureKit fails.

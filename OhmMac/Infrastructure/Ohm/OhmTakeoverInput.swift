@@ -46,9 +46,7 @@ final class OhmTakeoverInput {
     private static let mouseUp: [CGEventType] = [.leftMouseUp, .rightMouseUp, .otherMouseUp]
     private static let mouseDrag: [CGEventType] = [.leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
     private static let inputTimeout: Duration = .seconds(2)
-    /// Where the focused text field is and what kind of field it is, through shadow roots and same-origin frames,
-    /// or null for none. Never reads any field value.
-    static let focusQueryScript = """
+    private static let walkActiveElementJS = """
         let el = document.activeElement, x = 0, y = 0;
         while (el) {
           let inner = el.shadowRoot?.activeElement;
@@ -61,6 +59,40 @@ final class OhmTakeoverInput {
           if (!inner) break;
           el = inner;
         }
+        """
+    private static let isVisibleInputJS = """
+        function isVisible(node, docWin) {
+          if (!node || node.disabled || node.readOnly) return false;
+          const r = node.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) return false;
+          const s = (docWin || window).getComputedStyle(node);
+          return s.visibility !== 'hidden' && s.display !== 'none';
+        }
+        """
+    private static let isSearchLikeJS = """
+        function isSearchLike(node) {
+          const t = (node.type || '').toLowerCase();
+          if (t === 'search' || (node.getAttribute('role') || '').toLowerCase() === 'searchbox') return true;
+          const h = ((node.name || '') + ' ' + (node.id || '') + ' ' + (node.placeholder || '') + ' '
+            + (node.getAttribute('aria-label') || '')).toLowerCase();
+          return /\\bsearch\\b/.test(h);
+        }
+        """
+    private static let setInputValueJS = """
+        function setVal(input, text, docWin) {
+          const proto = docWin?.HTMLInputElement?.prototype || HTMLInputElement.prototype;
+          const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+          if (desc && desc.set) desc.set.call(input, text);
+          else input.value = text;
+          const Evt = docWin?.Event || Event;
+          input.dispatchEvent(new Evt('input', { bubbles: true }));
+          input.dispatchEvent(new Evt('change', { bubbles: true }));
+        }
+        """
+    /// Where the focused text field is and what kind of field it is, through shadow roots and same-origin frames,
+    /// or null for none. Never reads any field value.
+    static let focusQueryScript = """
+        \(walkActiveElementJS)
         if (!el) return null;
         const tag = (el.tagName || '').toUpperCase();
         const type = (el.type || 'text').toLowerCase();
@@ -117,22 +149,10 @@ final class OhmTakeoverInput {
         const doc = el.ownerDocument || document;
         const win = doc.defaultView || window;
         const scope = el.form || null;
-        function isVisibleInput(node) {
-          if (!node || node.disabled || node.readOnly) return false;
-          const r = node.getBoundingClientRect();
-          if (r.width <= 0 || r.height <= 0) return false;
-          const s = win.getComputedStyle(node);
-          return s.visibility !== 'hidden' && s.display !== 'none';
-        }
-        function isSearchLike(node) {
-          const t = (node.type || '').toLowerCase();
-          if (t === 'search' || (node.getAttribute('role') || '').toLowerCase() === 'searchbox') return true;
-          const h = ((node.name || '') + ' ' + (node.id || '') + ' ' + (node.placeholder || '') + ' '
-            + (node.getAttribute('aria-label') || '')).toLowerCase();
-          return /\\bsearch\\b/.test(h);
-        }
+        \(isVisibleInputJS)
+        \(isSearchLikeJS)
         const root = scope || doc;
-        const allInputs = Array.from(root.querySelectorAll('input')).filter(isVisibleInput);
+        const allInputs = Array.from(root.querySelectorAll('input')).filter(n => isVisible(n, win));
         const pwInputs = allInputs.filter(i => (i.type || '').toLowerCase() === 'password');
         const userInputs = allInputs.filter(i => {
           const t = (i.type || 'text').toLowerCase();
@@ -163,83 +183,58 @@ final class OhmTakeoverInput {
         const role = String(secretRole ?? '');
         const value = String(secretValue ?? '');
         if (!role || !value) return false;
-        let el = document.activeElement;
-        while (el) {
-          let inner = el.shadowRoot?.activeElement;
-          if (!inner && (el.tagName === 'IFRAME' || el.tagName === 'FRAME')) {
-            try { inner = el.contentDocument?.activeElement; } catch {}
-          }
-          if (!inner) break;
-          el = inner;
-        }
+        \(walkActiveElementJS)
         if (!el || el.tagName !== 'INPUT' || el.disabled || el.readOnly) return false;
         const doc = el.ownerDocument || document;
         const win = doc.defaultView || window;
-        function isVisible(node) {
-          if (!node || node.disabled || node.readOnly) return false;
-          const r = node.getBoundingClientRect();
-          if (r.width <= 0 || r.height <= 0) return false;
-          const s = win.getComputedStyle(node);
-          return s.visibility !== 'hidden' && s.display !== 'none';
-        }
-        function setVal(input, text) {
-          const proto = win.HTMLInputElement?.prototype || HTMLInputElement.prototype;
-          const desc = Object.getOwnPropertyDescriptor(proto, 'value');
-          if (desc && desc.set) desc.set.call(input, text);
-          else input.value = text;
-          input.dispatchEvent(new win.Event('input', { bubbles: true }));
-          input.dispatchEvent(new win.Event('change', { bubbles: true }));
-        }
+        \(isVisibleInputJS)
+        \(isSearchLikeJS)
+        \(setInputValueJS)
         const scope = el.form || null;
         if (role === 'code') {
           const maxLen = parseInt(el.getAttribute('maxlength') || '0', 10);
           if (maxLen === 1) {
             const container = scope || doc;
             const digits = Array.from(container.querySelectorAll('input')).filter(i =>
-              isVisible(i) && parseInt(i.getAttribute('maxlength') || '0', 10) === 1);
+              isVisible(i, win) && parseInt(i.getAttribute('maxlength') || '0', 10) === 1);
             if (digits.length >= value.length) {
               for (let i = 0; i < value.length; i++) {
                 digits[i].focus({ preventScroll: true });
-                setVal(digits[i], value[i]);
+                setVal(digits[i], value[i], win);
               }
               return true;
             }
           }
-          if (!isVisible(el)) return false;
-          setVal(el, value);
+          if (!isVisible(el, win)) return false;
+          setVal(el, value, win);
           return true;
         }
         const activeType = (el.type || 'text').toLowerCase();
         if (role === 'password') {
-          if (activeType === 'password' && isVisible(el)) {
-            setVal(el, value);
+          if (activeType === 'password' && isVisible(el, win)) {
+            setVal(el, value, win);
             return true;
           }
           const root = scope || doc;
-          const passwords = Array.from(root.querySelectorAll('input[type="password"]')).filter(isVisible);
+          const passwords = Array.from(root.querySelectorAll('input[type="password"]')).filter(n => isVisible(n, win));
           const target = scope ? passwords[0] : (passwords.length === 1 ? passwords[0] : null);
           if (!target) return false;
-          setVal(target, value);
+          setVal(target, value, win);
           return true;
         }
         if (role === 'username') {
           const tokens = (el.getAttribute('autocomplete') || '').toLowerCase().split(/\\s+/);
-          if (['text','email','tel',''].includes(activeType) && !tokens.includes('one-time-code') && isVisible(el)) {
-            setVal(el, value);
+          if (['text','email','tel',''].includes(activeType) && !tokens.includes('one-time-code') && isVisible(el, win)) {
+            setVal(el, value, win);
             return true;
           }
           const root = scope || doc;
           const candidates = Array.from(root.querySelectorAll('input')).filter(i => {
-            if (!isVisible(i)) return false;
+            if (!isVisible(i, win)) return false;
             const t = (i.type || 'text').toLowerCase();
-            if (!['text','email','tel',''].includes(t)) return false;
-            if (t === 'search' || (i.getAttribute('role') || '').toLowerCase() === 'searchbox') return false;
-            const h = ((i.name || '') + ' ' + (i.id || '') + ' ' + (i.placeholder || '') + ' '
-              + (i.getAttribute('aria-label') || '')).toLowerCase();
-            if (/\\bsearch\\b/.test(h)) return false;
+            if (!['text','email','tel',''].includes(t) || isSearchLike(i)) return false;
             const ac = (i.getAttribute('autocomplete') || '').toLowerCase();
-            if (ac.includes('one-time-code')) return false;
-            return true;
+            return !ac.includes('one-time-code');
           });
           let target = candidates.find(i => {
             const ac = (i.getAttribute('autocomplete') || '').toLowerCase();
@@ -251,7 +246,7 @@ final class OhmTakeoverInput {
             else if (before.length === 1) target = before[0];
           }
           if (!target) return false;
-          setVal(target, value);
+          setVal(target, value, win);
           return true;
         }
         return false;
@@ -260,21 +255,9 @@ final class OhmTakeoverInput {
     private static let submitCodeScript = """
         const code = String(codeValue ?? '').trim();
         if (!code) return false;
-        function isVisible(el) {
-          if (!el) return false;
-          const r = el.getBoundingClientRect();
-          if (r.width <= 0 || r.height <= 0) return false;
-          const s = getComputedStyle(el);
-          return s.visibility !== 'hidden' && s.display !== 'none';
-        }
-        function setVal(input, value) {
-          const proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
-          if (proto && proto.set) proto.set.call(input, value);
-          else input.value = value;
-          input.dispatchEvent(new Event('input', { bubbles: true }));
-          input.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-        const inputs = Array.from(document.querySelectorAll('input')).filter(el => !el.disabled && !el.readOnly && isVisible(el));
+        \(isVisibleInputJS)
+        \(setInputValueJS)
+        const inputs = Array.from(document.querySelectorAll('input')).filter(el => isVisible(el, window));
         const otpSingle = inputs.find(el => (el.autocomplete || '').toLowerCase() === 'one-time-code')
           || inputs.find(el => /otp|totp|2fa|mfa|code|token|verify|passcode/i.test((el.name || '') + ' ' + (el.id || '') + ' ' + (el.placeholder || '') + ' ' + (el.getAttribute('aria-label') || '')));
         if (otpSingle) {
@@ -284,24 +267,24 @@ final class OhmTakeoverInput {
             if (digits.length >= code.length) {
               for (let i = 0; i < code.length; i++) {
                 digits[i].focus();
-                setVal(digits[i], code[i]);
+                setVal(digits[i], code[i], window);
               }
               return true;
             }
           }
           otpSingle.focus();
-          setVal(otpSingle, code);
+          setVal(otpSingle, code, window);
           return true;
         }
         const active = document.activeElement;
-        if (active && active.tagName === 'INPUT' && isVisible(active)) {
-          setVal(active, code);
+        if (active && active.tagName === 'INPUT' && isVisible(active, window)) {
+          setVal(active, code, window);
           return true;
         }
         const fallback = inputs.find(el => ['text', 'tel', 'number', 'password', ''].includes((el.type || '').toLowerCase()));
         if (fallback) {
           fallback.focus();
-          setVal(fallback, code);
+          setVal(fallback, code, window);
           return true;
         }
         return false;

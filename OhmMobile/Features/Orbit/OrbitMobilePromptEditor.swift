@@ -1,7 +1,6 @@
 import OhmCore
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 
 /// Native `UITextView` prompt editor supporting Return/Command+Return, Dynamic Type, image paste (without triggering
 /// iOS's paste notice on menu checks), and iPad drag-and-drop for pictures and files.
@@ -53,9 +52,6 @@ struct OrbitMobilePromptEditor: UIViewRepresentable {
         }
         view.onEscape = { [weak coordinator = context.coordinator] in
             coordinator?.parent.onEscape() ?? false
-        }
-        view.onStop = { [weak coordinator = context.coordinator] in
-            coordinator?.parent.onStop() ?? false
         }
         view.text = text
         view.updatePlaceholderVisibility()
@@ -112,17 +108,6 @@ struct OrbitMobilePromptEditor: UIViewRepresentable {
             if parent.isFocused { parent.isFocused = false }
         }
 
-        func textView(
-            _ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText replacement: String
-        ) -> Bool {
-            if replacement == "\n", textView.markedTextRange == nil {
-                // Only software Return inserts a newline unless hardware key command took over; on iPhone/iPad Return
-                // in the composer submits via keyCommand on hardware keyboards and behaves natively on touch.
-                return true
-            }
-            return true
-        }
-
         func textDroppableView(
             _ textDroppableView: UIView & UITextDroppable, proposalForDrop drop: any UITextDropRequest
         ) -> UITextDropProposal {
@@ -144,13 +129,6 @@ struct OrbitMobilePromptEditor: UIViewRepresentable {
             guard OrbitMobileAskAttachmentImporter.shouldImportAsAttachments(providers, forPaste: false) else { return }
             parent.onImportProviders(providers)
         }
-
-        func textDroppableView(
-            _ textDroppableView: UIView & UITextDroppable,
-            previewForDroppingAllItemsWithDefault defaultPreview: UITargetedDragPreview
-        ) -> UITargetedDragPreview? {
-            defaultPreview
-        }
     }
 }
 
@@ -163,7 +141,6 @@ final class OrbitMobilePromptTextView: UITextView {
     var onSubmit: ((_ isAlternate: Bool) -> Void)?
     var onMoveSelection: ((_ delta: Int) -> Bool)?
     var onEscape: (() -> Bool)?
-    var onStop: (() -> Bool)?
 
     private let placeholderLabel = UILabel()
 
@@ -238,7 +215,6 @@ final class OrbitMobilePromptTextView: UITextView {
         add(UIKeyCommand.inputUpArrow, [], #selector(handleUpArrow))
         add(UIKeyCommand.inputDownArrow, [], #selector(handleDownArrow))
         add(UIKeyCommand.inputEscape, [], #selector(handleEscape))
-        add(".", .command, #selector(handleStop), String(localized: "Stop"))
         return commands
     }
 
@@ -269,10 +245,6 @@ final class OrbitMobilePromptTextView: UITextView {
 
     @objc private func handleEscape() {
         _ = onEscape?()
-    }
-
-    @objc private func handleStop() {
-        _ = onStop?()
     }
 
     private func moveCursor(by delta: Int) {

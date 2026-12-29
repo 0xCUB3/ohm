@@ -23,7 +23,22 @@ struct OrbitBrowserImportSheet: View {
 
     // MARK: - Static Variables
 
-    private static let agenticSourceNames: Set<String> = ["aside", "dia", "comet"]
+    static let agenticSourceNames: Set<String> = ["aside", "dia", "comet"]
+
+    static func isAgentic(_ source: ImportSource) -> Bool {
+        agenticSourceNames.contains(source.name)
+    }
+
+    nonisolated static func importSummaryTitle(tabCount: Int, spaceCount: Int, sourceTitle: String) -> String {
+        if spaceCount > 1 {
+            return tabCount == 1
+                ? String(localized: "Imported 1 tab in \(spaceCount) Spaces from \(sourceTitle)")
+                : String(localized: "Imported \(tabCount) tabs in \(spaceCount) Spaces from \(sourceTitle)")
+        }
+        return tabCount == 1
+            ? String(localized: "Imported 1 tab from \(sourceTitle)")
+            : String(localized: "Imported \(tabCount) tabs from \(sourceTitle)")
+    }
 
     // MARK: - Variables
 
@@ -198,8 +213,11 @@ struct OrbitBrowserImportSheet: View {
                 .font(.title2)
                 .foregroundStyle(OhmStatusTone.success.color)
             VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: Self.completionTitle(for: summary))
-                    .font(.headline)
+                Text(
+                    verbatim: Self.importSummaryTitle(
+                        tabCount: summary.tabCount, spaceCount: summary.spaceCount, sourceTitle: summary.sourceTitle)
+                )
+                .font(.headline)
                 if let detail = Self.completionDetail(for: summary) {
                     Text(verbatim: detail)
                         .font(.subheadline)
@@ -429,24 +447,6 @@ struct OrbitBrowserImportSheet: View {
                 }
             }
         }
-    }
-
-    private static func isAgentic(_ source: ImportSource) -> Bool {
-        agenticSourceNames.contains(source.name)
-    }
-
-    private static func completionTitle(for summary: ImportSummary) -> String {
-        if summary.spaceCount > 1 {
-            return summary.tabCount == 1
-                ? String(localized: "Imported 1 tab in \(summary.spaceCount) Spaces from \(summary.sourceTitle)")
-                : String(
-                    localized:
-                        "Imported \(summary.tabCount) tabs in \(summary.spaceCount) Spaces from \(summary.sourceTitle)"
-                )
-        }
-        return summary.tabCount == 1
-            ? String(localized: "Imported 1 tab from \(summary.sourceTitle)")
-            : String(localized: "Imported \(summary.tabCount) tabs from \(summary.sourceTitle)")
     }
 
     private static func completionDetail(for summary: ImportSummary) -> String? {

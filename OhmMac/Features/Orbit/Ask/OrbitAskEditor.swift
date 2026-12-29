@@ -193,44 +193,31 @@ struct OrbitAskEditor: Identifiable, Hashable, Sendable {
         id: "antigravity", title: "Antigravity",
         bundleIdentifiers: ["com.google.antigravity-ide", "dev.antigravity.ide"],
         cliRelativePath: "Contents/Resources/app/bin/antigravity-ide", launchStyle: .goto)
-    static let idea = Self(
-        id: "idea", title: "IntelliJ IDEA",
-        bundleIdentifiers: ["com.jetbrains.intellij", "com.jetbrains.intellij.ce"],
-        cliRelativePath: "Contents/MacOS/idea", launchStyle: .lineColumnZeroBased)
-    static let aqua = Self(
-        id: "aqua", title: "Aqua", bundleIdentifiers: ["com.jetbrains.aqua"],
-        cliRelativePath: "Contents/MacOS/aqua", launchStyle: .lineColumnZeroBased)
-    static let clion = Self(
-        id: "clion", title: "CLion", bundleIdentifiers: ["com.jetbrains.CLion"],
-        cliRelativePath: "Contents/MacOS/clion", launchStyle: .lineColumnZeroBased)
-    static let datagrip = Self(
-        id: "datagrip", title: "DataGrip", bundleIdentifiers: ["com.jetbrains.datagrip"],
-        cliRelativePath: "Contents/MacOS/datagrip", launchStyle: .lineColumnZeroBased)
-    static let dataspell = Self(
-        id: "dataspell", title: "DataSpell", bundleIdentifiers: ["com.jetbrains.dataspell"],
-        cliRelativePath: "Contents/MacOS/dataspell", launchStyle: .lineColumnZeroBased)
-    static let goland = Self(
-        id: "goland", title: "GoLand", bundleIdentifiers: ["com.jetbrains.goland"],
-        cliRelativePath: "Contents/MacOS/goland", launchStyle: .lineColumnZeroBased)
-    static let phpstorm = Self(
-        id: "phpstorm", title: "PhpStorm", bundleIdentifiers: ["com.jetbrains.PhpStorm"],
-        cliRelativePath: "Contents/MacOS/phpstorm", launchStyle: .lineColumnZeroBased)
-    static let pycharm = Self(
-        id: "pycharm", title: "PyCharm",
-        bundleIdentifiers: ["com.jetbrains.pycharm", "com.jetbrains.pycharm.ce"],
-        cliRelativePath: "Contents/MacOS/pycharm", launchStyle: .lineColumnZeroBased)
-    static let rider = Self(
-        id: "rider", title: "Rider", bundleIdentifiers: ["com.jetbrains.rider"],
-        cliRelativePath: "Contents/MacOS/rider", launchStyle: .lineColumnZeroBased)
-    static let rubymine = Self(
-        id: "rubymine", title: "RubyMine", bundleIdentifiers: ["com.jetbrains.rubymine"],
-        cliRelativePath: "Contents/MacOS/rubymine", launchStyle: .lineColumnZeroBased)
-    static let rustrover = Self(
-        id: "rustrover", title: "RustRover", bundleIdentifiers: ["com.jetbrains.rustrover"],
-        cliRelativePath: "Contents/MacOS/rustrover", launchStyle: .lineColumnZeroBased)
-    static let webstorm = Self(
-        id: "webstorm", title: "WebStorm", bundleIdentifiers: ["com.jetbrains.WebStorm"],
-        cliRelativePath: "Contents/MacOS/webstorm", launchStyle: .lineColumnZeroBased)
+    static let idea = jetBrains(
+        "idea", title: "IntelliJ IDEA",
+        bundleIdentifiers: ["com.jetbrains.intellij", "com.jetbrains.intellij.ce"])
+    private static let jetBrainsEditors: [Self] = [
+        idea,
+        jetBrains("aqua", title: "Aqua", bundleIdentifiers: ["com.jetbrains.aqua"]),
+        jetBrains("clion", title: "CLion", bundleIdentifiers: ["com.jetbrains.CLion"]),
+        jetBrains("datagrip", title: "DataGrip", bundleIdentifiers: ["com.jetbrains.datagrip"]),
+        jetBrains("dataspell", title: "DataSpell", bundleIdentifiers: ["com.jetbrains.dataspell"]),
+        jetBrains("goland", title: "GoLand", bundleIdentifiers: ["com.jetbrains.goland"]),
+        jetBrains("phpstorm", title: "PhpStorm", bundleIdentifiers: ["com.jetbrains.PhpStorm"]),
+        jetBrains(
+            "pycharm", title: "PyCharm",
+            bundleIdentifiers: ["com.jetbrains.pycharm", "com.jetbrains.pycharm.ce"]),
+        jetBrains("rider", title: "Rider", bundleIdentifiers: ["com.jetbrains.rider"]),
+        jetBrains("rubymine", title: "RubyMine", bundleIdentifiers: ["com.jetbrains.rubymine"]),
+        jetBrains("rustrover", title: "RustRover", bundleIdentifiers: ["com.jetbrains.rustrover"]),
+        jetBrains("webstorm", title: "WebStorm", bundleIdentifiers: ["com.jetbrains.WebStorm"]),
+    ]
+
+    private static func jetBrains(_ id: String, title: String, bundleIdentifiers: [String]) -> Self {
+        Self(
+            id: id, title: title, bundleIdentifiers: bundleIdentifiers,
+            cliRelativePath: "Contents/MacOS/\(id)", launchStyle: .lineColumnZeroBased)
+    }
     static let devin = Self(
         id: "devin", title: "Devin", bundleIdentifiers: ["ai.cognition.devin-desktop"],
         cliRelativePath: "Contents/Resources/app/bin/devin-desktop", launchStyle: .goto)
@@ -263,11 +250,10 @@ struct OrbitAskEditor: Identifiable, Hashable, Sendable {
         id: "terminal", title: "Terminal", bundleIdentifiers: ["com.apple.Terminal"],
         cliRelativePath: nil, launchStyle: .directPath, isTerminal: true)
 
-    static let allEditors: [Self] = [
-        cursor, trae, kiro, vscode, vscodeInsiders, vscodium, zed, antigravity,
-        idea, aqua, clion, datagrip, dataspell, goland, phpstorm, pycharm, rider, rubymine, rustrover, webstorm,
-        devin, xcode, sublimeText, windsurf, nova, bbedit, cotEditor, textMate,
-    ]
+    static let allEditors: [Self] =
+        [cursor, trae, kiro, vscode, vscodeInsiders, vscodium, zed, antigravity]
+        + jetBrainsEditors
+        + [devin, xcode, sublimeText, windsurf, nova, bbedit, cotEditor, textMate]
 
     static let allTerminals: [Self] = [ghostty, terminal]
 
@@ -674,11 +660,6 @@ final class OrbitAskEditorStore {
         NSPasteboard.general.writeObjects([file as NSURL])
     }
 
-    func copyText(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-    }
-
     /// Launches the editor CLI directly using argv without invoking a shell.
     private static func spawn(_ launch: OrbitAskEditorLaunch) -> Bool {
         let process = Process()
@@ -724,6 +705,94 @@ final class OrbitAskEditorStore {
 
     // MARK: - Actions - Menus
 
+    fileprivate enum FileMenuEntry {
+        case action(title: String, symbol: String? = nil, image: NSImage? = nil, handler: () -> Void)
+        case submenu(title: String, symbol: String, items: [FileMenuEntry])
+        case separator
+        case share(URL, handler: ((URL) -> Void)?)
+    }
+
+    fileprivate func fileMenuEntries(
+        for file: URL,
+        link: ChatFileLink?,
+        workspacePath: String?,
+        isRemote: Bool,
+        actions: FileMenuActions,
+        includeShare: Bool = true
+    ) -> [FileMenuEntry] {
+        let path = isRemote ? (link?.path ?? file.path) : file.standardizedFileURL.path(percentEncoded: false)
+        let filename = link?.filename ?? file.lastPathComponent
+        let exists = !isRemote && FileManager.default.fileExists(atPath: path)
+        let safety = exists ? OrbitAskFileSafety.assess(url: file) : .notRegular
+        let opensInTab = link?.opensInBrowserTab == true
+        let primary = exists && !opensInTab && safety.allowsEditor ? primaryApp(for: file) : nil
+        let openAction: (InstalledApp) -> () -> Void = { [weak self] app in
+            {
+                self?.open(
+                    file,
+                    line: link?.lineRange?.lowerBound,
+                    column: link?.column,
+                    workspacePath: workspacePath,
+                    in: app,
+                    rememberChoice: true)
+            }
+        }
+
+        var entries: [FileMenuEntry] = []
+        if let openInTab = actions.openInTab, exists, opensInTab {
+            entries.append(
+                .action(title: String(localized: "Open in New Tab"), symbol: "plus.square", handler: openInTab))
+        } else if let primary {
+            entries.append(
+                .action(
+                    title: String(localized: "Open in \(primary.title)"),
+                    image: icon(forAppAt: primary.url),
+                    handler: openAction(primary)))
+        }
+        if exists {
+            let apps = openWithApps(for: file)
+            if !apps.isEmpty {
+                entries.append(
+                    .submenu(
+                        title: String(localized: "Open With"),
+                        symbol: "arrow.up.forward.app",
+                        items: apps.map { app in
+                            .action(title: app.title, image: icon(forAppAt: app.url), handler: openAction(app))
+                        }))
+            }
+        }
+        entries.append(.action(title: String(localized: "Quick Look"), symbol: "eye", handler: actions.quickLook))
+        if let showChanges = actions.showChanges {
+            entries.append(
+                .action(
+                    title: String(localized: "Show Changes"), symbol: "plus.forwardslash.minus", handler: showChanges))
+        }
+        if exists {
+            entries.append(
+                .action(title: String(localized: "Show in Finder"), symbol: "folder") { [weak self] in
+                    self?.revealInFinder(file)
+                })
+        }
+        entries.append(.separator)
+        if exists {
+            entries.append(
+                .action(title: String(localized: "Copy"), symbol: "doc.on.doc") { [weak self] in
+                    self?.copyFile(file)
+                })
+        }
+        entries.append(
+            .action(title: String(localized: "Copy Path"), symbol: "link") { OrbitAskMarkdownView.copyString(path) })
+        entries.append(
+            .action(title: String(localized: "Copy Name"), symbol: "textformat") {
+                OrbitAskMarkdownView.copyString(filename)
+            })
+        if exists, includeShare {
+            entries.append(.separator)
+            entries.append(.share(file, handler: actions.share))
+        }
+        return entries
+    }
+
     /// Builds a Finder-style `NSMenu` for a file link in a reply (no Quote, Search With Google, Speech, or Services).
     func fileContextMenu(
         for file: URL,
@@ -732,98 +801,34 @@ final class OrbitAskEditorStore {
         isRemote: Bool,
         actions: FileMenuActions
     ) -> NSMenu {
+        Self.makeNSMenu(
+            from: fileMenuEntries(
+                for: file, link: link, workspacePath: workspacePath, isRemote: isRemote, actions: actions,
+                includeShare: actions.share != nil))
+    }
+
+    private static func makeNSMenu(from entries: [FileMenuEntry]) -> NSMenu {
         let menu = NSMenu()
-        let path = isRemote ? link.path : file.standardizedFileURL.path(percentEncoded: false)
-        let exists = !isRemote && FileManager.default.fileExists(atPath: path)
-        let safety = exists ? OrbitAskFileSafety.assess(url: file) : .notRegular
-        let primary = exists && !link.opensInBrowserTab && safety.allowsEditor ? primaryApp(for: file) : nil
-
-        func addItem(
-            title: String,
-            symbol: String? = nil,
-            image: NSImage? = nil,
-            submenu: NSMenu? = nil,
-            handler: (() -> Void)? = nil
-        ) {
-            let item = MenuClosureItem(title: title, handler: handler)
-            item.image =
-                image
-                ?? symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
-            item.submenu = submenu
-            menu.addItem(item)
-        }
-
-        if let openInTab = actions.openInTab, exists, link.opensInBrowserTab {
-            addItem(title: String(localized: "Open in New Tab"), symbol: "plus.square", handler: openInTab)
-        } else if let primary {
-            addItem(
-                title: String(localized: "Open in \(primary.title)"),
-                image: icon(forAppAt: primary.url),
-                handler: { [weak self] in
-                    self?.open(
-                        file,
-                        line: link.lineRange?.lowerBound,
-                        column: link.column,
-                        workspacePath: workspacePath,
-                        in: primary,
-                        rememberChoice: true)
-                })
-        }
-
-        if exists {
-            let apps = openWithApps(for: file)
-            if !apps.isEmpty {
-                let openWith = NSMenu()
-                for app in apps {
-                    let item = MenuClosureItem(title: app.title) { [weak self] in
-                        self?.open(
-                            file,
-                            line: link.lineRange?.lowerBound,
-                            column: link.column,
-                            workspacePath: workspacePath,
-                            in: app,
-                            rememberChoice: true)
-                    }
-                    item.image = icon(forAppAt: app.url)
-                    openWith.addItem(item)
-                }
-                addItem(title: String(localized: "Open With"), symbol: "arrow.up.forward.app", submenu: openWith)
+        for entry in entries {
+            switch entry {
+            case .separator:
+                menu.addItem(.separator())
+            case .action(let title, let symbol, let image, let handler):
+                let item = MenuClosureItem(title: title, handler: handler)
+                item.image = image ?? symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
+                menu.addItem(item)
+            case .submenu(let title, let symbol, let items):
+                let item = MenuClosureItem(title: title, handler: nil)
+                item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+                item.submenu = makeNSMenu(from: items)
+                menu.addItem(item)
+            case .share(let url, let handler):
+                guard let handler else { continue }
+                let item = MenuClosureItem(title: String(localized: "Share…")) { handler(url) }
+                item.image = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: nil)
+                menu.addItem(item)
             }
         }
-
-        addItem(title: String(localized: "Quick Look"), symbol: "eye", handler: actions.quickLook)
-
-        if let showChanges = actions.showChanges {
-            addItem(title: String(localized: "Show Changes"), symbol: "plus.forwardslash.minus", handler: showChanges)
-        }
-
-        if exists {
-            addItem(title: String(localized: "Show in Finder"), symbol: "folder") { [weak self] in
-                self?.revealInFinder(file)
-            }
-        }
-
-        menu.addItem(.separator())
-
-        if exists {
-            addItem(title: String(localized: "Copy"), symbol: "doc.on.doc") { [weak self] in
-                self?.copyFile(file)
-            }
-        }
-        addItem(title: String(localized: "Copy Path"), symbol: "link") { [weak self] in
-            self?.copyText(path)
-        }
-        addItem(title: String(localized: "Copy Name"), symbol: "textformat") { [weak self] in
-            self?.copyText(link.filename)
-        }
-
-        if exists, let share = actions.share {
-            menu.addItem(.separator())
-            addItem(title: String(localized: "Share…"), symbol: "square.and.arrow.up") {
-                share(file)
-            }
-        }
-
         return menu
     }
 }
@@ -903,71 +908,60 @@ struct OrbitAskFileContextMenuItems: View {
     var onShowChanges: (() -> Void)?
 
     var body: some View {
-        let store = OrbitAskEditorStore.shared
-        let link = ChatFileLink(url: file)
-        let safety = OrbitAskFileSafety.assess(url: file)
-        let opensInTab = link?.opensInBrowserTab == true
-        let primary = !opensInTab && safety.allowsEditor ? store.primaryApp(for: file) : nil
-        let apps = store.openWithApps(for: file)
-
+        let entries = OrbitAskEditorStore.shared.fileMenuEntries(
+            for: file,
+            link: ChatFileLink(url: file),
+            workspacePath: workspacePath,
+            isRemote: false,
+            actions: .init(openInTab: onOpenInTab, quickLook: onQuickLook, showChanges: onShowChanges))
         Group {
-            if let onOpenInTab, opensInTab {
-                Button("Open in New Tab", systemImage: "plus.square", action: onOpenInTab)
-            } else if let primary {
-                Button {
-                    store.open(file, workspacePath: workspacePath, in: primary, rememberChoice: true)
-                } label: {
-                    Label {
-                        Text(String(localized: "Open in \(primary.title)"))
-                    } icon: {
-                        Image(nsImage: store.icon(forAppAt: primary.url))
-                    }
-                }
-            }
-
-            if !apps.isEmpty {
-                Menu {
-                    Group {
-                        ForEach(apps) { app in
-                            Button {
-                                store.open(file, workspacePath: workspacePath, in: app, rememberChoice: true)
-                            } label: {
-                                Label {
-                                    Text(verbatim: app.title)
-                                } icon: {
-                                    Image(nsImage: store.icon(forAppAt: app.url))
-                                }
-                            }
-                        }
-                    }
-                    .labelStyle(.titleAndIcon)
-                } label: {
-                    Label("Open With", systemImage: "arrow.up.forward.app")
-                }
-            }
-
-            Button("Quick Look", systemImage: "eye", action: onQuickLook)
-            if let onShowChanges {
-                Button("Show Changes", systemImage: "plus.forwardslash.minus", action: onShowChanges)
-            }
-            Button("Show in Finder", systemImage: "folder") {
-                store.revealInFinder(file)
-            }
-            Divider()
-            Button("Copy", systemImage: "doc.on.doc") {
-                store.copyFile(file)
-            }
-            Button("Copy Path", systemImage: "link") {
-                store.copyText(file.standardizedFileURL.path(percentEncoded: false))
-            }
-            Button("Copy Name", systemImage: "textformat") {
-                store.copyText(file.lastPathComponent)
-            }
-            Divider()
-            ShareLink(item: file) {
-                Label("Share…", systemImage: "square.and.arrow.up")
+            ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
+                row(for: entry)
             }
         }
         .labelStyle(.titleAndIcon)
+    }
+
+    @ViewBuilder
+    private func row(for entry: OrbitAskEditorStore.FileMenuEntry) -> some View {
+        switch entry {
+        case .separator:
+            Divider()
+        case .action(let title, let symbol, let image, let handler):
+            actionButton(title: title, symbol: symbol, image: image, handler: handler)
+        case .submenu(let title, let symbol, let items):
+            Menu {
+                Group {
+                    ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                        if case .action(let itemTitle, let itemSymbol, let itemImage, let handler) = item {
+                            actionButton(title: itemTitle, symbol: itemSymbol, image: itemImage, handler: handler)
+                        }
+                    }
+                }
+                .labelStyle(.titleAndIcon)
+            } label: {
+                Label(title, systemImage: symbol)
+            }
+        case .share(let url, _):
+            ShareLink(item: url) {
+                Label("Share…", systemImage: "square.and.arrow.up")
+            }
+        }
+    }
+
+    private func actionButton(title: String, symbol: String?, image: NSImage?, handler: @escaping () -> Void)
+        -> some View
+    {
+        Button(action: handler) {
+            Label {
+                Text(verbatim: title)
+            } icon: {
+                if let image {
+                    Image(nsImage: image)
+                } else if let symbol {
+                    Image(systemName: symbol)
+                }
+            }
+        }
     }
 }

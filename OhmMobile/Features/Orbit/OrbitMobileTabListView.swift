@@ -537,43 +537,32 @@ struct OrbitUnboxedTabListView: View {
         entries(in: space.sidebar.section(.saved).rows, space: space)
     }
     static func visibleTabs(from rows: [SidebarRow], in space: SpaceModel) -> [TabStateModel] {
-        var tabs: [TabStateModel] = []
-        for row in rows { appendRowTabs(row, in: space, into: &tabs) }
-        return tabs
+        rows.flatMap { row in
+            (row.members.isEmpty ? [row.id] : row.members).compactMap { id -> TabStateModel? in
+                guard let tab = space.shownTab(id), OrbitMobileTokens.isVisibleMobileTab(tab), tab.placement != .pinned
+                else { return nil }
+                return tab
+            }
+        }
     }
     private static func allTabs(_ rows: [SidebarRow], in space: SpaceModel) -> [TabStateModel] {
-        var tabs: [TabStateModel] = []
-        appendAllTabs(rows, in: space, into: &tabs)
-        return tabs
-    }
-    private static func appendAllTabs(_ rows: [SidebarRow], in space: SpaceModel, into tabs: inout [TabStateModel]) {
-        for row in rows {
+        rows.flatMap { row in
             if row.kind.opensList, let folder = space.folders.model(row.id) {
-                appendAllTabs(space.sidebar.inside(folder.id).rows, in: space, into: &tabs)
+                allTabs(space.sidebar.inside(folder.id).rows, in: space)
             } else {
-                appendRowTabs(row, in: space, into: &tabs)
+                visibleTabs(from: [row], in: space)
             }
         }
     }
-    private static func appendRowTabs(_ row: SidebarRow, in space: SpaceModel, into tabs: inout [TabStateModel]) {
-        for id in row.members.isEmpty ? [row.id] : row.members {
-            if let tab = space.shownTab(id), OrbitMobileTokens.isVisibleMobileTab(tab), tab.placement != .pinned {
-                tabs.append(tab)
+    private static func entries(
+        in rows: [SidebarRow], space: SpaceModel, depth: Int = 0
+    ) -> [OrbitMobileTabListRow.Entry] {
+        rows.flatMap { row -> [OrbitMobileTabListRow.Entry] in
+            let entry = [OrbitMobileTabListRow.Entry(row: row, depth: depth)]
+            guard row.kind.opensList, let folder = space.folders.model(row.id), !folder.isCollapsed else {
+                return entry
             }
-        }
-    }
-    private static func entries(in rows: [SidebarRow], space: SpaceModel) -> [OrbitMobileTabListRow.Entry] {
-        var result: [OrbitMobileTabListRow.Entry] = []
-        appendEntries(rows, in: space, depth: 0, into: &result)
-        return result
-    }
-    private static func appendEntries(
-        _ rows: [SidebarRow], in space: SpaceModel, depth: Int, into result: inout [OrbitMobileTabListRow.Entry]
-    ) {
-        for row in rows {
-            result.append(OrbitMobileTabListRow.Entry(row: row, depth: depth))
-            guard row.kind.opensList, let folder = space.folders.model(row.id), !folder.isCollapsed else { continue }
-            appendEntries(space.sidebar.inside(folder.id).rows, in: space, depth: depth + 1, into: &result)
+            return entry + entries(in: space.sidebar.inside(folder.id).rows, space: space, depth: depth + 1)
         }
     }
 

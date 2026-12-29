@@ -160,6 +160,7 @@ struct OrbitMobilePromptOptions: View {
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
+    @State private var showsFolderPicker = false
     @State private var showsModels = false
     @State private var showsEfforts = false
     @State private var editedFolder: AskFolder?
@@ -328,40 +329,34 @@ struct OrbitMobilePromptOptions: View {
         let localHost = ask.hosts.first(where: { $0.id == nil })
         let hostName = mac?.name ?? localHost?.name ?? String(localized: "This Device")
         let deviceLink = model.ohm?.intelligence?.deviceLink
-        return Menu {
-            mobileHostChoices(ask: ask, selected: folder)
-                .labelStyle(.titleAndIcon)
-            if model.pairedMacs.isEmpty, let deviceLink {
-                Divider()
-                Button("Connect to a Mac", systemImage: "desktopcomputer") {
-                    isPairingMac = true
-                    deviceLink.startLinking()
-                }
-                .labelStyle(.titleAndIcon)
-            }
-            if isCompact, let mac, let permissions {
-                Divider()
-                Section("Agent permissions") {
-                    Picker(
-                        "Agent permissions",
-                        selection: Binding(get: { permissions.dial }, set: { model.setPermissions($0, on: mac) })
-                    ) {
-                        ForEach(TrustDialMode.allCases, id: \.self) {
-                            Label($0.title, systemImage: $0.symbolName).tag($0)
-                        }
-                    }
-                    .pickerStyle(.inline).labelsHidden()
-                }
-                .labelStyle(.titleAndIcon)
-                .disabled(!mac.isReachable || ask.silence(of: mac.id) != nil)
-            }
-            if mac != nil, folder.path != nil {
-                Divider()
-                Button("Folder Settings…", systemImage: "gearshape") { editedFolder = folder }
-                    .labelStyle(.titleAndIcon)
-            }
+        let hasStarted = model.shownChat.map { !$0.turns.isEmpty || $0.remoteSessionID != nil } ?? false
+        let lockedToHost = isRunning && model.shownChat?.lifecycleState != .unreachable
+        return Button {
+            showsFolderPicker = true
         } label: {
             folderLabel(ask)
+        }
+        .ohmPopover(isPresented: $showsFolderPicker, arrowEdge: .bottom) {
+            VStack(spacing: 0) {
+                OrbitAskFolderPicker(
+                    ask: ask, selected: folder, isRunning: lockedToHost, onSelect: model.chooseFolder,
+                    chatID: model.shownChat?.id, locksLocalHostSwitch: hasStarted, showsViewScreen: true,
+                    onChooseOther: { browsedMac = $0 },
+                    onEditFolder: { editedFolder = $0 },
+                    onConnectMac: model.pairedMacs.isEmpty && deviceLink != nil
+                        ? {
+                            isPairingMac = true
+                            deviceLink?.startLinking()
+                        } : nil,
+                    onDismiss: { showsFolderPicker = false })
+                if isCompact, let mac, let permissions {
+                    Divider()
+                    compactFolderExtras(mac: mac, permissions: permissions, folder: folder, ask: ask)
+                }
+            }
+        }
+        .contextMenu {
+            folderContextMenu(mac: mac, permissions: permissions, folder: folder, ask: ask)
         }
         .sheet(item: $editedFolder) { OrbitAskFolderSettings($0, ask: ask) }
         .sheet(item: $browsedMac) { OrbitAskFolderBrowser(ask: ask, mac: $0, onChoose: model.chooseFolder) }
@@ -380,14 +375,71 @@ struct OrbitMobilePromptOptions: View {
         )
     }
 
+    private func compactFolderExtras(
+        mac: BrowserLinkedDevice, permissions: AskPermissions, folder: AskFolder, ask: AskSessionStore
+    ) -> some View {
+        HStack(spacing: 8) {
+            Menu {
+                Picker(
+                    "Agent permissions",
+                    selection: Binding(get: { permissions.dial }, set: { model.setPermissions($0, on: mac) })
+                ) {
+                    ForEach(TrustDialMode.allCases, id: \.self) {
+                        Label($0.title, systemImage: $0.symbolName).tag($0)
+                    }
+                }
+                .pickerStyle(.inline).labelsHidden()
+                .labelStyle(.titleAndIcon)
+            } label: {
+                Label(permissions.dial.title, systemImage: permissions.dial.symbolName)
+                    .font(.subheadline)
+                    .lineLimit(1)
+            }
+            .buttonStyle(.plain)
+            .disabled(!mac.isReachable || ask.silence(of: mac.id) != nil)
+            Spacer(minLength: 4)
+            if folder.path != nil {
+                Button("Folder Settings…", systemImage: "gearshape") {
+                    showsFolderPicker = false
+                    editedFolder = folder
+                }
+                .font(.subheadline)
+                .buttonStyle(.plain)
+                .labelStyle(.titleAndIcon)
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: OrbitFlyout.rowHeight)
+    }
+
     @ViewBuilder
-    private func mobileHostChoices(ask: AskSessionStore, selected: AskFolder) -> some View {
-        let hasStarted = model.shownChat.map { !$0.turns.isEmpty || $0.remoteSessionID != nil } ?? false
-        let lockedToHost = isRunning && model.shownChat?.lifecycleState != .unreachable
-        OrbitAskFolderChoices(
-            ask: ask, selected: selected, isRunning: lockedToHost, onSelect: model.chooseFolder,
-            chatID: model.shownChat?.id, locksLocalHostSwitch: hasStarted, showsViewScreen: true,
-            showsAutoOffloadToggle: false, onChooseOther: { browsedMac = $0 })
+    private func folderContextMenu(
+        mac: BrowserLinkedDevice?, permissions: AskPermissions?, folder: AskFolder, ask: AskSessionStore
+    ) -> some View {
+        Group {
+            if isCompact, let mac, let permissions {
+                Menu("Agent permissions", systemImage: permissions.dial.symbolName) {
+                    Picker(
+                        "Agent permissions",
+                        selection: Binding(get: { permissions.dial }, set: { model.setPermissions($0, on: mac) })
+                    ) {
+                        ForEach(TrustDialMode.allCases, id: \.self) {
+                            Label($0.title, systemImage: $0.symbolName).tag($0)
+                        }
+                    }
+                    .pickerStyle(.inline).labelsHidden()
+                    .labelStyle(.titleAndIcon)
+                }
+                .disabled(!mac.isReachable || ask.silence(of: mac.id) != nil)
+            }
+            if let mac, mac.isReachable {
+                OrbitViewScreenButton(macID: mac.id, macName: mac.name)
+            }
+            if mac != nil, folder.path != nil {
+                Button("Folder Settings…", systemImage: "gearshape") { editedFolder = folder }
+            }
+        }
+        .labelStyle(.titleAndIcon)
     }
 
     /// How far agents go on their own on the Mac that answers (that Mac's own setting across all its chats).

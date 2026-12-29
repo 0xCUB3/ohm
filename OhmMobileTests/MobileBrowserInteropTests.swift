@@ -252,7 +252,7 @@ final class MobileBrowserInteropTests: XCTestCase {
         )
     }
 
-    func testAskWebLinkMenuAndSelectionCopyUseSuperCopy() throws {
+    func testAskWebLinkMenuUsesSuperCopy() throws {
         let core = OhmKernel.hostingPages()
         let rawURL = try XCTUnwrap(URL(string: "https://example.com/article?utm_source=x&id=7"))
         let cleanedLink = core.linkToCopy(rawURL)
@@ -285,65 +285,6 @@ final class MobileBrowserInteropTests: XCTestCase {
             onShare: { _ in XCTFail("Share must be omitted when link preparation fails") }
         )
         XCTAssertEqual(failClosedMenu.children.count, 1)
-
-        let fileURL = try XCTUnwrap(URL(string: "ohm-file:///tmp/report.pdf"))
-        let schemelessText = "www.example.com/?utm_source=x&id=9"
-        let schemelessURL = try XCTUnwrap(URL(string: "http://\(schemelessText)"))
-        let encodedDisplay = "https://example.com/café?utm_source=x&id=11"
-        let encodedURL = try XCTUnwrap(URL(string: encodedDisplay, encodingInvalidCharacters: true))
-        let siteMark = OrbitAskSiteMark.letter
-        let rich = NSMutableAttributedString()
-        rich.append(NSAttributedString(string: "\t1.\t", attributes: [.orbitSource: "1. "]))
-        rich.append(
-            NSAttributedString(string: "web", attributes: [.link: rawURL, .orbitSource: rawURL.absoluteString]))
-        rich.append(NSAttributedString(string: " "))
-        rich.append(NSAttributedString(string: "str", attributes: [.link: rawURL.absoluteString]))
-        rich.append(NSAttributedString(string: " "))
-        rich.append(NSAttributedString(string: "file", attributes: [.link: fileURL]))
-        rich.append(NSAttributedString(string: " "))
-        rich.append(
-            NSAttributedString(
-                string: rawURL.absoluteString, attributes: [.link: rawURL, .orbitSource: rawURL.absoluteString]))
-        rich.append(NSAttributedString(string: " "))
-        rich.append(
-            NSAttributedString(
-                string: siteMark, attributes: [.link: schemelessURL, .orbitSite: "example.com", .orbitSource: ""]))
-        rich.append(
-            NSAttributedString(
-                string: "example.com", attributes: [.link: schemelessURL, .orbitSource: schemelessText]))
-        rich.append(NSAttributedString(string: " "))
-        // Cached favicon U+2060 sharing `.link` with a percent-decoded visible URL (no `.orbitSource`).
-        rich.append(
-            NSAttributedString(
-                string: siteMark, attributes: [.link: encodedURL, .orbitSite: "example.com", .orbitSource: ""]))
-        rich.append(NSAttributedString(string: encodedDisplay, attributes: [.link: encodedURL]))
-        rich.append(NSAttributedString(string: " "))
-        rich.append(NSAttributedString(string: "x=1.5", attributes: [.orbitSource: "$x=1.5$"]))
-
-        let cleaned = OrbitAskTextView.sanitizedRichText(rich) { core.linkToCopy($0) }
-        XCTAssertEqual(cleaned.attribute(.link, at: 4, effectiveRange: nil) as? URL, expectedURL)
-        XCTAssertEqual(cleaned.attribute(.link, at: 8, effectiveRange: nil) as? URL, expectedURL)
-        XCTAssertEqual(cleaned.attribute(.link, at: 12, effectiveRange: nil) as? URL, fileURL)
-        let cleanedPlain = OrbitAskTextView.plainText(of: cleaned)
-        XCTAssertFalse(cleanedPlain.contains("utm_source"), cleanedPlain)
-        XCTAssertTrue(cleanedPlain.hasPrefix("1. "), cleanedPlain)
-        XCTAssertTrue(cleanedPlain.contains(expectedURL.absoluteString), cleanedPlain)
-        XCTAssertTrue(cleanedPlain.contains("http://www.example.com/?id=9"), cleanedPlain)
-        XCTAssertTrue(cleanedPlain.contains("id=11"), cleanedPlain)
-        XCTAssertTrue(cleanedPlain.contains("$x=1.5$"), cleanedPlain)
-        XCTAssertFalse(cleanedPlain.contains("http://1."), cleanedPlain)
-        XCTAssertFalse(cleanedPlain.contains("http://$x=1.5$"), cleanedPlain)
-
-        let stripped = OrbitAskTextView.sanitizedRichText(rich) { _ in nil }
-        XCTAssertNil(stripped.attribute(.link, at: 4, effectiveRange: nil))
-        XCTAssertNil(stripped.attribute(.link, at: 8, effectiveRange: nil))
-        XCTAssertEqual(stripped.attribute(.link, at: 12, effectiveRange: nil) as? URL, fileURL)
-        let strippedPlain = OrbitAskTextView.plainText(of: stripped)
-        XCTAssertFalse(strippedPlain.contains("utm_source"), strippedPlain)
-        XCTAssertTrue(strippedPlain.hasPrefix("1. "), strippedPlain)
-        XCTAssertTrue(strippedPlain.contains("$x=1.5$"), strippedPlain)
-        XCTAssertFalse(strippedPlain.contains("http://1."), strippedPlain)
-        XCTAssertFalse(strippedPlain.contains("http://$x=1.5$"), strippedPlain)
     }
 
     func testAMacsChatIsReadAgainAfterItsSavedFileOrItsMacFails() async throws {

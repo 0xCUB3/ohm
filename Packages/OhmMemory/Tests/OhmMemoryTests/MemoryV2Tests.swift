@@ -435,24 +435,18 @@ struct MemoryV2FormatTests {
         #expect(reworded.approvalDigest != note.approvalDigest)
     }
 
-    @Test("v1 cards stay readable and searchable, and that search never sees v2 notes")
-    func legacyCompatibility() async throws {
+    @Test("v2 recall returns approved Space-scoped notes only")
+    func v2RecallRespectsSpaceScope() async throws {
         let store = try Store()
-        let path = "sites/overleaf.com.md"
-        try store.write(path, "# Site Memory\n## host: www.overleaf.com\n- Legacy overleaf tip ^mem-1\n")
-        try await store.index.seedLegacyCards([(path, "www.overleaf.com", "mem-1", "- Legacy overleaf tip")])
         try await store.vault.rememberNote(
             "Space A only v2 note about overleaf", kind: .note, scope: .space(id: "space-a"), context: spaceA(),
             id: "v2-only")
 
-        #expect(try await store.vault.listFiles(isPrivateSpace: false) == [path])
-        #expect(try await store.vault.readFile(relativePath: path, isPrivateSpace: false) == store.file(path))
-        #expect(try await store.vault.search(query: "Space A only", isPrivateSpace: false).isEmpty)
-        for (limit, found) in [(1, ["v2-only"]), (5, ["v2-only", "mem-1"])] {
-            let hits = try await store.vault.searchWithLegacyFallback(
-                query: "overleaf", context: spaceA(), limit: limit)
-            #expect(hits.map(\.blockID) == found)
-        }
+        let hitsA = try await store.vault.recall(query: "overleaf", context: spaceA())
+        #expect(hitsA.map(\.id) == ["memory:v2-only"])
+        let hitsB = try await store.vault.recall(
+            query: "overleaf", context: MemoryAccessContext(spaceID: "space-b", isPrivateSpace: false))
+        #expect(hitsB.isEmpty)
     }
 }
 

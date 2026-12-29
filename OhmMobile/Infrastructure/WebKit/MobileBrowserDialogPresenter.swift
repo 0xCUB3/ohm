@@ -36,7 +36,7 @@ enum MobileBrowserDialogPresenter {
                     settle(choice.answer(alert?.textFields?.map { $0.text ?? "" } ?? []))
                 })
         }
-        guard dismissal?.isDismissed != true, let presenter = topViewController(in: window),
+        guard dismissal?.isDismissed != true, let presenter = UIApplication.shared.topViewController(in: window),
             !presenter.isBeingPresented, !presenter.isBeingDismissed,
             !(presenter is UIAlertController), presenter.presentedViewController == nil,
             let attached = presenter.viewIfLoaded?.window, window == nil || attached === window
@@ -220,7 +220,8 @@ enum MobileBrowserDialogPresenter {
     /// Presents `viewController` over the top view controller. Where it shows
     /// as a popover, it floats at the bottom of the window.
     static func present(_ viewController: UIViewController) {
-        guard let presenter = topViewController(), !presenter.isBeingPresented, !presenter.isBeingDismissed,
+        guard let presenter = UIApplication.shared.topViewController(), !presenter.isBeingPresented,
+            !presenter.isBeingDismissed,
             !(presenter is UIAlertController), presenter.presentedViewController == nil,
             presenter.viewIfLoaded?.window != nil
         else { return }
@@ -232,18 +233,30 @@ enum MobileBrowserDialogPresenter {
         }
         presenter.present(viewController, animated: true)
     }
+}
 
-    private static func topViewController(in window: UIWindow? = nil) -> UIViewController? {
-        let target =
-            window
-            ?? UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .flatMap(\.windows)
-            .first(where: \.isKeyWindow)
-        var current = target?.rootViewController
-        while let presented = current?.presentedViewController {
+// MARK: - Window & Presentation
+
+@MainActor
+extension UIApplication {
+    /// The key window of the foreground-active scene, falling back to any scene's key window.
+    var ohmKeyWindow: UIWindow? {
+        let scenes = connectedScenes.compactMap { $0 as? UIWindowScene }
+        return scenes.first(where: { $0.activationState == .foregroundActive })?.windows.first(where: \.isKeyWindow)
+            ?? scenes.lazy.flatMap(\.windows).first(where: \.isKeyWindow)
+    }
+
+    /// Walks presented view controllers from `window` (or `ohmKeyWindow`).
+    func topViewController(in window: UIWindow? = nil, skippingDismissing: Bool = false) -> UIViewController? {
+        var current = (window ?? ohmKeyWindow)?.rootViewController
+        while let presented = current?.presentedViewController, !skippingDismissing || !presented.isBeingDismissed {
             current = presented
         }
         return current
+    }
+
+    /// Resigns whichever responder currently holds the keyboard.
+    func dismissKeyboard() {
+        sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 }

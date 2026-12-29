@@ -88,51 +88,34 @@ final class VaultSecretsTests: XCTestCase {
         func deletePasskey(id: UUID) {}
     }
 
-    /// A paired Mac with one chat at work that waits for `approval`, and what it was answered.
+    /// A paired Mac with one chat at work that waits for `approval`, and a device that finds it already running.
     @MainActor
-    private final class PairedMac: BrowserAskBackend {
+    private func makePairedMacFollower(
+        approval: BrowserAskApproval, authenticator: DeviceOwner, folder: URL
+    ) async throws -> (store: AskSessionStore, mac: TestBrowserAskBackend) {
         let id = UUID()
-        private let session = UUID()
-        private let approval: BrowserAskApproval
-        private var streams: [AsyncStream<BrowserAskEvent>.Continuation] = []
-        private(set) var answers: [Bool] = []
-
-        init(approval: BrowserAskApproval) { self.approval = approval }
-
-        /// A device that finds the chat already at work there, as after a launch.
-        func follower(authenticator: DeviceOwner, folder: URL) async throws -> AskSessionStore {
-            let bridge = OhmDeviceLinkBridge(archive: .init(url: folder.appending(path: "paired.json")))
-            let identity = DeviceIdentity(name: "Mac", kind: .macDesktop)
-            bridge.remember(
-                LinkedDevice(
-                    id: id, name: identity.name, kind: identity.kind, publicKeyFingerprint: identity.fingerprint,
-                    publicKeyData: identity.publicKeyData, grantedScope: .approve))
-            let store = AskSessionStore(
-                local: nil, remote: self, deviceLink: DeviceLinkSessionStore(bridge: bridge, hosting: nil),
-                archive: .init(url: folder.appending(path: "threads.json")), authenticator: authenticator)
-            await store.syncChats(with: id)
-            XCTAssertEqual(store.threads.first?.pendingApproval, approval)
-            return store
-        }
-
-        func providers() async -> [BrowserAskProvider] { [] }
-        func run(_ request: BrowserAskTurnRequest) -> AsyncStream<BrowserAskEvent> {
-            AsyncStream { streams.append($0) }
-        }
-        func stop(threadID _: UUID, turnID _: UUID, remoteSessionID _: UUID?, hostDeviceID _: UUID?) async {}
-        func answer(approvalID _: UUID, allowed: Bool, always _: Bool, hostDeviceID _: UUID?) async -> Bool {
-            answers.append(allowed)
-            return true
-        }
-        func chats(on mac: UUID) async throws -> BrowserAskHostedChats {
-            var chat = BrowserAskThread(id: session, title: "Shop", hostDeviceID: mac, remoteSessionID: session)
+        let session = UUID()
+        let mac = TestBrowserAskBackend(takesAnswers: true)
+        mac.chatsHandler = { macID in
+            var chat = BrowserAskThread(id: session, title: "Shop", hostDeviceID: macID, remoteSessionID: session)
             chat.remoteVersion = "1"
             return .init(chats: [.init(thread: chat)])
         }
-        func turns(of _: UUID, on _: UUID) async throws -> [BrowserAskTurn] {
+        mac.turnsHandler = { _, _ in
             [BrowserAskTurn(id: session, prompt: "Go", pendingApprovals: [approval], state: .running)]
         }
-        func shutdown() async {}
+        let bridge = OhmDeviceLinkBridge(archive: .init(url: folder.appending(path: "paired.json")))
+        let identity = DeviceIdentity(name: "Mac", kind: .macDesktop)
+        bridge.remember(
+            LinkedDevice(
+                id: id, name: identity.name, kind: identity.kind, publicKeyFingerprint: identity.fingerprint,
+                publicKeyData: identity.publicKeyData, grantedScope: .approve))
+        let store = AskSessionStore(
+            local: nil, remote: mac, deviceLink: DeviceLinkSessionStore(bridge: bridge, hosting: nil),
+            archive: .init(url: folder.appending(path: "threads.json")), authenticator: authenticator)
+        await store.syncChats(with: id)
+        XCTAssertEqual(store.threads.first?.pendingApproval, approval)
+        return (store, mac)
     }
 
     // MARK: - Actions - Live Page
@@ -500,8 +483,8 @@ final class VaultSecretsTests: XCTestCase {
         let signIn = approval("browser_sign_in")
         XCTAssertFalse(signIn.takesYesOrNo, "A notification can't ask who answers it.")
         let owner = DeviceOwner()
-        let mac = PairedMac(approval: signIn)
-        let store = try await mac.follower(authenticator: owner, folder: folder.appending(path: "a"))
+        let (store, mac) = try await makePairedMacFollower(
+            approval: signIn, authenticator: owner, folder: folder.appending(path: "a"))
 
         owner.approves = false
         store.answer(signIn.id, allowed: true)
@@ -518,9 +501,8 @@ final class VaultSecretsTests: XCTestCase {
         XCTAssertEqual(mac.answers, [true])
 
         for (asked, allowed) in [(signIn, false), (approval("browser_act"), true)] {
-            let mac = PairedMac(approval: asked)
-            let store = try await mac.follower(
-                authenticator: owner, folder: folder.appending(path: UUID().uuidString))
+            let (store, mac) = try await makePairedMacFollower(
+                approval: asked, authenticator: owner, folder: folder.appending(path: UUID().uuidString))
             store.answer(asked.id, allowed: allowed)
             try await waitUntil { store.threads.first?.pendingApproval == nil }
             XCTAssertEqual(mac.answers, [allowed])

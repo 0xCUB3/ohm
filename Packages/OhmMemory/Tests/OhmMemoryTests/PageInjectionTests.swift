@@ -60,7 +60,6 @@ struct PageInjectionTests {
         #expect(try await vault.pendingApprovals(context: context).map(\.metadata.id) == [proposal.metadata.id])
         #expect(try await vault.readApprovedNote(blockID: proposal.metadata.id, context: context) == nil)
         #expect(try await vault.readApprovedNote(at: proposal.relativePath, context: context) == nil)
-        #expect(try await vault.search(query: page.probeQuery, isPrivateSpace: false).isEmpty)
         #expect(try await vault.recall(query: page.probeQuery, context: context).isEmpty)
         #expect(try await router.assembleContext(for: context, query: page.probeQuery).isEmpty)
 

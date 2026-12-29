@@ -137,37 +137,6 @@ public actor MemorySearchIndex {
         self.spy = spy
     }
 
-    // MARK: - Actions - Search
-
-    /// Searches accepted memories using FTS5 (`porter unicode61 remove_diacritics 2`) + `bm25`.
-    /// Returns `[]` immediately with zero SQLite I/O when `isPrivateSpace == true`.
-    public func search(query: String, limit: Int = 10, isPrivateSpace: Bool) throws -> [MemorySearchHit] {
-        guard !isPrivateSpace else { return [] }
-        let expressions = Self.matchExpressions(for: query)
-        guard !expressions.isEmpty else { return [] }
-        let handle = try openIfNeeded()
-        spy?.recordIndexOperation("search:\(query)")
-        let clampedLimit = Int32(max(1, min(limit, 100)))
-        var hits: [MemorySearchHit] = []
-        for expression in expressions where hits.isEmpty { hits = try match(handle, expression, limit: clampedLimit) }
-        return hits
-    }
-    private func match(_ handle: OpaquePointer, _ expression: String, limit: Int32) throws -> [MemorySearchHit] {
-        // The limit is a literal: SQLite re-prepares a statement on every run when its LIMIT is a bound parameter.
-        let sql = """
-            SELECT path, section, block_id, snippet(doc_fts, 3, '[', ']', '...', 16), bm25(doc_fts)
-            FROM doc_fts WHERE doc_fts MATCH ? ORDER BY bm25(doc_fts) ASC LIMIT \(limit)
-            """
-        return try queryRows(
-            handle, sql,
-            bind: { bindText($0, 1, expression) },
-            row: { stmt in
-                MemorySearchHit(
-                    relativePath: textColumn(stmt, 0), section: textColumn(stmt, 1), blockID: textColumn(stmt, 2),
-                    snippet: textColumn(stmt, 3), rank: sqlite3_column_double(stmt, 4))
-            })
-    }
-
     // MARK: - SQLite Helpers
 
     func openIfNeeded() throws -> OpaquePointer {
@@ -195,8 +164,6 @@ public actor MemorySearchIndex {
                 PRAGMA journal_mode=WAL;
                 PRAGMA synchronous=NORMAL;
                 BEGIN;
-                CREATE VIRTUAL TABLE IF NOT EXISTS doc_fts USING fts5(
-                    path, section, block_id, content, tokenize='porter unicode61 remove_diacritics 2');
                 \(Self.noteSchema)
                 """)
             try addContentKeys(handle)

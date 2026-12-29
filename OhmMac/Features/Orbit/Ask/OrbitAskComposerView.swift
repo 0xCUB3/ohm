@@ -204,6 +204,8 @@ struct OrbitAskComposerView: View {
     @State private var files: [String] = []
     @State private var mentionTabItems: [OrbitPaletteNavigationItem] = []
     @State private var mentionTabResultKey: MentionTabSearchKey?
+    @State private var showsFolderPicker = false
+    @State private var showsMenuFolderPicker = false
     @State private var showsModels = false
     @State private var showsEffort = false
     @State private var localFocusRequest = 0
@@ -714,7 +716,9 @@ struct OrbitAskComposerView: View {
                     isLocal ? "Attach Files…" : "Attach Pictures…", systemImage: isLocal ? "paperclip" : "photo",
                     action: chooseAttachments)
                 Button("Capture Screen Area…", systemImage: "viewfinder", action: captureScreenArea)
-                Menu("Folder", systemImage: "folder") { folderChoices }
+                Button("Choose Folder…", systemImage: "folder") {
+                    DispatchQueue.main.async { showsMenuFolderPicker = true }
+                }
                 if isLocal {
                     if let path = folder {
                         Button("Reveal Folder in Finder", systemImage: "arrow.up.forward.square") {
@@ -762,6 +766,12 @@ struct OrbitAskComposerView: View {
             Label("Add Context", systemImage: "plus").labelStyle(.iconOnly)
         }
         .menuStyle(.button).buttonStyle(.borderless).menuIndicator(.hidden).fixedSize()
+        .ohmPopover(isPresented: $showsMenuFolderPicker, arrowEdge: .top) {
+            folderPicker { showsMenuFolderPicker = false }
+        }
+        .onChange(of: showsMenuFolderPicker) { wasShown, isShown in
+            if wasShown, !isShown { restoreComposerFocus() }
+        }
         .accessibilityLabel("Add Context").help("Attach files, folder, or current page")
     }
 
@@ -769,10 +779,12 @@ struct OrbitAskComposerView: View {
         AskFolder(hostID: thread?.hostDeviceID, path: thread == nil ? startingFolder : thread?.workspacePath)
     }
 
-    private var folderChoices: some View {
-        OrbitAskFolderChoices(
+    private func folderPicker(onDismiss: @escaping () -> Void) -> some View {
+        OrbitAskFolderPicker(
             ask: ask, selected: askFolder, isRunning: thread?.isRunning == true, onSelect: choose,
-            chatID: thread?.id, onChooseOther: { chooseOtherFolder(on: $0) })
+            chatID: thread?.id, onChooseOther: { chooseOtherFolder(on: $0) },
+            onEditFolder: onEditFolder, canMoveToWorktree: canMoveToWorktree,
+            isMovingToWorktree: isMovingToWorktree, onMoveToWorktree: moveToWorktree, onDismiss: onDismiss)
     }
 
     private func chooseOtherFolder(on mac: BrowserAskHost? = nil) {
@@ -918,26 +930,18 @@ struct OrbitAskComposerView: View {
         .layoutPriority(0)
         return HStack(spacing: 4) {
             if chip.id == "folder" {
-                Menu {
-                    Group {
-                        folderChoices
-                        if let path = askFolder.path {
-                            Divider()
-                            if askFolder.hostID == nil {
-                                OrbitAskOpenFolderMenu(path: path)
-                            }
-                            if canMoveToWorktree {
-                                Button("Move to Worktree", systemImage: "arrow.triangle.branch", action: moveToWorktree)
-                                    .disabled(isMovingToWorktree)
-                            }
-                            Button("Folder Settings…", systemImage: "gearshape") { onEditFolder(askFolder) }
-                        }
-                    }
-                    .labelStyle(.titleAndIcon)
+                Button {
+                    showsFolderPicker.toggle()
                 } label: {
                     content
                 }
-                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).task { await ask.hearFolders() }
+                .buttonStyle(.plain)
+                .ohmPopover(isPresented: $showsFolderPicker, arrowEdge: .top) {
+                    folderPicker { showsFolderPicker = false }
+                }
+                .onChange(of: showsFolderPicker) { wasShown, isShown in
+                    if wasShown, !isShown { restoreComposerFocus() }
+                }
                 .layoutPriority(0)
             } else if let open = chip.open {
                 Button(action: open) { content }.buttonStyle(.plain).layoutPriority(0)
@@ -969,6 +973,20 @@ struct OrbitAskComposerView: View {
         .background(isSelected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.fill.tertiary), in: Capsule())
         .help(chip.fullTitle)
         .contextMenu {
+            if chip.id == "folder", let path = askFolder.path {
+                Group {
+                    if askFolder.hostID == nil {
+                        OrbitAskOpenFolderMenu(path: path)
+                    }
+                    if canMoveToWorktree {
+                        Button("Move to Worktree", systemImage: "arrow.triangle.branch", action: moveToWorktree)
+                            .disabled(isMovingToWorktree)
+                    }
+                    Button("Folder Settings…", systemImage: "gearshape") { onEditFolder(askFolder) }
+                }
+                .labelStyle(.titleAndIcon)
+                if chip.remove != nil { Divider() }
+            }
             if let copy = chip.copy {
                 Button("Copy for Agent", systemImage: "doc.on.doc", action: copy).labelStyle(.titleAndIcon)
             }

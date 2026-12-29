@@ -1140,17 +1140,7 @@ final class AskSessionStore {
     func thread(_ id: UUID) -> BrowserAskThread? {
         access(keyPath: \.threads)
         observeContent(of: id)
-        guard let index = threadIndex(id) else { return nil }
-        let current = _threads[index]
-        guard current.isCold else {
-            touchHydrated(id)
-            return current
-        }
-        guard let turns = loadColdTurns(for: id) else { return current }
-        var hydrated = current
-        hydrated.turns = turns
-        hydrated.coldSummary = nil
-        return hydrated
+        return threadContentSnapshot(id)
     }
 
     func branch(_ id: UUID, after turnID: UUID, quoting quote: ChatQuote? = nil) {
@@ -4250,17 +4240,7 @@ final class AskSessionStore {
 
     /// Incrementally updates only the changed composer key in persisted drafts and enqueues a write only on change.
     private func persistDraft(for id: UUID?) {
-        let textChanged = syncPersistedDraft(for: id)
-        let attachmentsChanged = syncPersistedDraftAttachments(for: id)
-        guard textChanged || attachmentsChanged else { return }
-        if textChanged {
-            draftsDirty = false
-            draftsArchive.writeSoon(persistedDrafts)
-        }
-        if attachmentsChanged {
-            draftAttachmentsDirty = false
-            draftAttachmentsArchive.writeSoon(persistedDraftAttachments)
-        }
+        persistDrafts(for: [id])
     }
 
     private func persistDrafts(for ids: [UUID?]) {

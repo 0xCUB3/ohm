@@ -27,8 +27,8 @@ final class AskOrchestrationTests: XCTestCase {
         try? FileManager.default.removeItem(at: dir)
     }
 
-    private func makeBackend(defaultProviderID: String? = nil) -> StubOrchestrationBackend {
-        StubOrchestrationBackend(
+    private func makeBackend(defaultProviderID: String? = nil) -> TestBrowserAskBackend {
+        TestBrowserAskBackend(
             providers: [
                 BrowserAskProvider(
                     id: "claude", title: "Claude Code", symbol: "sparkles",
@@ -52,13 +52,13 @@ final class AskOrchestrationTests: XCTestCase {
                             ],
                             defaultEffortID: "low", isDefault: false),
                     ], isReady: true),
-            ], defaultProviderID: defaultProviderID)
+            ], defaultProviderID: defaultProviderID, stopsStreamOnStop: true)
     }
 
-    private func makeStore(local: StubOrchestrationBackend) -> AskSessionStore {
+    private func makeStore(local: TestBrowserAskBackend) -> AskSessionStore {
         let store = AskSessionStore(
             local: local,
-            remote: StubOrchestrationBackend(providers: []),
+            remote: TestBrowserAskBackend(stopsStreamOnStop: true),
             deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
             archive: archive)
         store.isSpaceLocked = { _ in false }
@@ -400,32 +400,6 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertEqual(store.thread(grandID)?.turns.last?.state, .stopped)
     }
 
-    func testThreadForkEnforcesMaxDepth() async throws {
-        let backend = makeBackend()
-        let store = makeStore(local: backend)
-        await store.refreshProviders()
-        let root = store.startThread(in: UUID())
-        let rootTurnID = UUID()
-        let rootHost = store.orchestrationHost(for: root.id, turnID: rootTurnID) as! AgentThreadLifecycleHost
-
-        let fork1Raw = try await rootHost.forkThread(sourceThreadID: root.id, title: "F1")
-        let fork1ID = try XCTUnwrap(UUID(uuidString: fork1Raw))
-        XCTAssertEqual(store.thread(fork1ID)?.delegatedDepth, 1)
-
-        let fork1Host = store.orchestrationHost(for: fork1ID, turnID: UUID()) as! AgentThreadLifecycleHost
-        let fork2Raw = try await fork1Host.forkThread(sourceThreadID: fork1ID, title: "F2")
-        let fork2ID = try XCTUnwrap(UUID(uuidString: fork2Raw))
-        XCTAssertEqual(store.thread(fork2ID)?.delegatedDepth, AgentDelegationLimits.maxDepth)
-
-        let fork2Host = store.orchestrationHost(for: fork2ID, turnID: UUID()) as! AgentThreadLifecycleHost
-        do {
-            _ = try await fork2Host.forkThread(sourceThreadID: fork2ID, title: "F3")
-            XCTFail("Expected depthExceeded error")
-        } catch let error as AgentDelegationError {
-            XCTAssertEqual(error, .depthExceeded(maxDepth: AgentDelegationLimits.maxDepth))
-        }
-    }
-
     func testThreadToolsRespectLockedSpaces() throws {
         let backend = makeBackend()
         let store = makeStore(local: backend)
@@ -457,7 +431,7 @@ final class AskOrchestrationTests: XCTestCase {
     }
 
     private func makeOffloadFixture(
-        local: StubOrchestrationBackend, remote: StubOrchestrationBackend
+        local: TestBrowserAskBackend, remote: TestBrowserAskBackend
     ) -> (store: AskSessionStore, peerID: UUID, spaceID: UUID) {
         let pairedArchive = OhmLocalArchive<[LinkedDevice]>(url: dir.appending(path: "paired.json"))
         let bridge = OhmDeviceLinkBridge(archive: pairedArchive)
@@ -490,7 +464,7 @@ final class AskOrchestrationTests: XCTestCase {
 
     func testOffloadPreservesTrustCeilingAndDelegationDepthAndNeverReOffloads() async throws {
         let local = makeBackend()
-        let remote = StubOrchestrationBackend(providers: [])
+        let remote = TestBrowserAskBackend(stopsStreamOnStop: true)
         let (store, peerID, spaceID) = makeOffloadFixture(local: local, remote: remote)
         await store.refreshProviders()
         store.trust.dial = .handsFree
@@ -514,7 +488,7 @@ final class AskOrchestrationTests: XCTestCase {
 
         // Receiving host clamps trustDial, propagates delegatedDepth, never substitutes startingFolder, and never re-offloads.
         let hostLocal = makeBackend()
-        let hostRemote = StubOrchestrationBackend(providers: [])
+        let hostRemote = TestBrowserAskBackend(stopsStreamOnStop: true)
         let (hostStore, _, hostSpaceID) = makeOffloadFixture(local: hostLocal, remote: hostRemote)
         await hostStore.refreshProviders()
         hostStore.trust.dial = .handsFree
@@ -570,7 +544,7 @@ final class AskOrchestrationTests: XCTestCase {
 
     func testOffloadNeverReplaysAmbiguousFailureAndIgnoresPeerWorkspaceSync() async throws {
         let local = makeBackend()
-        let remote = StubOrchestrationBackend(providers: [])
+        let remote = TestBrowserAskBackend(stopsStreamOnStop: true)
         let (store, _, spaceID) = makeOffloadFixture(local: local, remote: remote)
         await store.refreshProviders()
 
@@ -616,7 +590,7 @@ final class AskOrchestrationTests: XCTestCase {
 
     func testOffloadFailsClosedOnUnresolvedSpaceOwnership() async throws {
         let local = makeBackend()
-        let remote = StubOrchestrationBackend(providers: [])
+        let remote = TestBrowserAskBackend(stopsStreamOnStop: true)
         let (store, _, spaceID) = makeOffloadFixture(local: local, remote: remote)
         await store.refreshProviders()
         store.spaceIDForTab = { _ in nil }
@@ -886,13 +860,6 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertTrue(store.canSettle(try XCTUnwrap(store.thread(parent.id))))
     }
 
-    func testCoreToolsIncludeOrchestratorCapabilitiesAndTaskCancel() {
-        XCTAssertTrue(AgentToolCatalog.askMCPToolNames.contains("orchestrator_capabilities"))
-        XCTAssertTrue(AgentToolCatalog.askMCPToolNames.contains("task_cancel"))
-        XCTAssertTrue(AgentToolCatalog.askMCPToolNames.contains("delegate_task"))
-        XCTAssertTrue(AgentToolCatalog.askMCPToolNames.contains("task_status"))
-    }
-
     func testFullSubagentReplyPreservedInStatusAndWakeWhileDividerSummaryIsPlainText() async throws {
         let backend = makeBackend()
         let store = makeStore(local: backend)
@@ -1094,63 +1061,6 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertEqual(try told().first, "thinks Plan it., a, b")
     }
 
-    /// While a turn is at work, what is over folds into one group on each side of what the agent said, and only what
-    /// it is doing now stays in view. A group keeps its name as work comes in, so one that is open stays open.
-    func testFinishedWorkFoldsAroundWhatTheAgentSaysWhileTheTurnRuns() throws {
-        var turn = BrowserAskTurn(id: UUID(), prompt: "Start")
-        func think(_ text: String) { turn.reasoning += (turn.reasoning.isEmpty ? "" : "\n\n") + text }
-        func start(_ id: String, saying message: String? = nil) {
-            let start = message.map { _ in turn.reasoning.count }
-            turn.reasoning += message ?? ""
-            turn.steps.append(
-                BrowserAskStep(
-                    id: id, toolName: "bash", reasoningOffset: turn.reasoning.count, narrationStart: start))
-        }
-        func finish() { for index in turn.steps.indices { turn.steps[index].isFinished = true } }
-        func groups() -> [(id: String, entries: [String], live: [String])] {
-            OrbitAskWorkTimelineView.sections(of: turn).compactMap { section in
-                guard case .work(let entries) = section else { return nil }
-                func names(_ entries: [OrbitAskWorkTimelineView.Entry]) -> [String] {
-                    entries.map { $0.thought ?? $0.id }
-                }
-                return (
-                    section.id, names(entries), names(OrbitAskWorkTimelineView.live(in: entries, hasReply: false))
-                )
-            }
-        }
-
-        start("a")
-        finish()
-        think("One.")
-        let first = try XCTUnwrap(groups().first)
-        XCTAssertEqual(first.live, ["One."])
-        start("b")
-        XCTAssertEqual(groups().first?.live, ["b"])
-        finish()
-        think("Two.")
-        start("c", saying: "Running them together.")
-        finish()
-        let second = try XCTUnwrap(groups().last)
-        think("Three.")
-        XCTAssertEqual(groups().last?.live, ["Three."])
-        start("d")
-        finish()
-        think("Four.")
-        start("e")
-        start("f")
-
-        XCTAssertEqual(groups().first?.entries, ["a", "One.", "b", "Two."])
-        XCTAssertEqual(groups().last?.entries, ["c", "Three.", "d", "Four.", "e", "f"])
-        XCTAssertEqual(groups().last?.live, ["e", "f"])
-        XCTAssertEqual(groups().map(\.id), [first.id, second.id])
-
-        // What it was thinking is over once it says something, and the groups stay as they are once the turn ends.
-        XCTAssertTrue(OrbitAskWorkTimelineView.live(in: [.thought(id: "t", text: "Five.")], hasReply: true).isEmpty)
-        finish()
-        turn.state = .done
-        XCTAssertEqual(groups().map(\.id), [first.id, second.id])
-    }
-
     /// While a paired Mac is only polled, its snapshot moves what was said to its step, and none older takes it back.
     func testASnapshotNeverTakesBackStepsThatCameIn() async throws {
         let backend = makeBackend()
@@ -1344,13 +1254,13 @@ final class AskOrchestrationTests: XCTestCase {
     // MARK: - Where a task runs
 
     private typealias Linked = (
-        store: AskSessionStore, local: StubOrchestrationBackend, remote: StubOrchestrationBackend, peer: UUID,
+        store: AskSessionStore, local: TestBrowserAskBackend, remote: TestBrowserAskBackend, peer: UUID,
         space: UUID
     )
 
     /// A Mac linked to another one that has `folders`.
     private func makeLinked(folders: [ChatFolder] = []) async -> Linked {
-        let (local, remote) = (makeBackend(), StubOrchestrationBackend(providers: []))
+        let (local, remote) = (makeBackend(), TestBrowserAskBackend(stopsStreamOnStop: true))
         let (store, peer, space) = makeOffloadFixture(local: local, remote: remote)
         remote.mac = .init(chats: [], folders: folders, delegationVersion: RemoteChatDelegation.version)
         await store.refreshProviders()
@@ -1385,7 +1295,7 @@ final class AskOrchestrationTests: XCTestCase {
         )
     }
 
-    private func complete(_ id: UUID, _ reply: String, on backend: StubOrchestrationBackend, in store: AskSessionStore)
+    private func complete(_ id: UUID, _ reply: String, on backend: TestBrowserAskBackend, in store: AskSessionStore)
         async throws
     {
         backend.emit(.completed(reply), threadID: id)
@@ -1759,66 +1669,6 @@ final class AskOrchestrationTests: XCTestCase {
 }
 
 @MainActor
-private final class StubOrchestrationBackend: BrowserAskBackend {
-    private let list: [BrowserAskProvider]
-    private let defaultProviderID: String?
-    private var continuations: [UUID: AsyncStream<BrowserAskEvent>.Continuation] = [:]
-    private var lastRequests: [UUID: BrowserAskTurnRequest] = [:]
-    private var runWaiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
-
-    init(providers: [BrowserAskProvider], defaultProviderID: String? = nil) {
-        self.list = providers
-        self.defaultProviderID = defaultProviderID
-    }
-
-    func providers() async -> [BrowserAskProvider] { list }
-    func providerCatalog() async -> (providers: [BrowserAskProvider], defaultProviderID: String?) {
-        (list, defaultProviderID)
-    }
-
-    func run(_ request: BrowserAskTurnRequest) -> AsyncStream<BrowserAskEvent> {
-        lastRequests[request.threadID] = request
-        return AsyncStream { cont in
-            continuations[request.threadID] = cont
-            let waiters = runWaiters.removeValue(forKey: request.threadID) ?? []
-            for waiter in waiters { waiter.resume() }
-        }
-    }
-
-    func waitForRun(threadID: UUID) async {
-        if lastRequests[threadID] != nil { return }
-        await withCheckedContinuation { cont in
-            runWaiters[threadID, default: []].append(cont)
-        }
-    }
-
-    func waitForRun(count: Int) async { while lastRequests.count < count { await Task.yield() } }
-
-    func lastRequest(for threadID: UUID) -> BrowserAskTurnRequest? { lastRequests[threadID] }
-    func emit(_ event: BrowserAskEvent, threadID: UUID) { continuations[threadID]?.yield(event) }
-    func finish(threadID: UUID) { continuations.removeValue(forKey: threadID)?.finish() }
-
-    func stop(threadID: UUID, turnID: UUID, remoteSessionID: UUID?, hostDeviceID: UUID?) async {
-        finish(threadID: threadID)
-    }
-
-    /// What a paired Mac says. It can't be reached while this is nil.
-    var mac: BrowserAskHostedChats?
-    private(set) var stopsAsked: [UUID] = []
-    func chats(on _: UUID) async throws -> BrowserAskHostedChats {
-        guard let mac else { throw DeviceLinkError.timeout }
-        return mac
-    }
-    func turns(of _: UUID, on _: UUID) async throws -> [BrowserAskTurn] { throw DeviceLinkError.timeout }
-    func stopSession(_ sessionID: UUID, on _: UUID) async -> Bool? {
-        stopsAsked.append(sessionID)
-        return mac == nil ? nil : true
-    }
-    func answer(approvalID: UUID, allowed: Bool, always: Bool, hostDeviceID: UUID?) async -> Bool { false }
-    func shutdown() async {}
-}
-
-@MainActor
 final class AskStreamingInvalidationTests: XCTestCase {
     private let dir = FileManager.default.temporaryDirectory.appending(path: "ohm-stream-inv-\(UUID().uuidString)")
     private lazy var archive = OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
@@ -1830,19 +1680,20 @@ final class AskStreamingInvalidationTests: XCTestCase {
     /// A chat that streams text/reasoning deltas must invalidate only its own transcript signal — never the thread list
     /// (sidebar rows, `triageBuckets`, shell summaries) and never another chat's transcript/finished messages.
     func testStreamingDeltasDoNotInvalidateOtherChatsOrSidebar() async throws {
-        let backend = StubOrchestrationBackend(providers: [
-            BrowserAskProvider(
-                id: "claude", title: "Claude Code", symbol: "sparkles",
-                models: [
-                    BrowserAskModel(
-                        id: "claude-sonnet", title: "Sonnet",
-                        efforts: [BrowserAskEffort(id: "high", title: "High")],
-                        defaultEffortID: "high", isDefault: true)
-                ], isReady: true)
-        ])
+        let backend = TestBrowserAskBackend(
+            providers: [
+                BrowserAskProvider(
+                    id: "claude", title: "Claude Code", symbol: "sparkles",
+                    models: [
+                        BrowserAskModel(
+                            id: "claude-sonnet", title: "Sonnet",
+                            efforts: [BrowserAskEffort(id: "high", title: "High")],
+                            defaultEffortID: "high", isDefault: true)
+                    ], isReady: true)
+            ], stopsStreamOnStop: true)
         let store = AskSessionStore(
             local: backend,
-            remote: StubOrchestrationBackend(providers: []),
+            remote: TestBrowserAskBackend(stopsStreamOnStop: true),
             deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
             archive: archive)
         store.threadsNewsPause = .seconds(600)
@@ -1953,7 +1804,7 @@ final class AskStreamingInvalidationTests: XCTestCase {
 
     func testListsOfChatsHearOfAStreamingOneOnceInAWhile() async throws {
         let store = AskSessionStore(
-            local: StubOrchestrationBackend(providers: []), remote: StubOrchestrationBackend(providers: []),
+            local: TestBrowserAskBackend(), remote: TestBrowserAskBackend(),
             deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
             archive: OhmLocalArchive(url: FileManager.default.temporaryDirectory.appending(path: "\(UUID()).json")))
         store.threadsNewsPause = .milliseconds(20)

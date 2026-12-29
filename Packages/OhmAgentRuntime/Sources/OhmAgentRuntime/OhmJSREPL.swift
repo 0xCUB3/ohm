@@ -475,16 +475,24 @@ public final class OhmJSREPL: @unchecked Sendable {
         context policyContext: AgentPolicyContext = AgentPolicyContext(),
         timeoutSeconds overrideTimeout: TimeInterval? = nil
     ) async throws -> JSREPLResult {
-        try await evaluationGate.acquire()
-        defer { evaluationGate.release() }
-        try Task.checkCancellation()
-
         let timeout: TimeInterval =
             if let overrideTimeout, overrideTimeout.isFinite {
                 min(max(overrideTimeout, Self.minTimeoutSeconds), Self.maxTimeoutSeconds)
             } else {
                 self.timeoutSeconds
             }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { try await self.evaluationGate.acquire() }
+            group.addTask {
+                try await Task.sleep(for: .seconds(timeout))
+                throw OhmJSREPLError.executionTimedOut(
+                    seconds: timeout, pending: ["waiting for previous browser_repl"])
+            }
+            defer { group.cancelAll() }
+            try await group.next()
+        }
+        defer { evaluationGate.release() }
+        try Task.checkCancellation()
         let pollLimit = min(timeout, 0.05)
         let box = self.box
         let terminateFlag = TerminateFlag(deadline: Date().addingTimeInterval(timeout), pollLimit: pollLimit)
@@ -1005,7 +1013,7 @@ public final class OhmJSREPL: @unchecked Sendable {
                   return found ? makePage(found.id, found) : null;
                 },
                 openTab: async (url, background) => {
-                  const tab = await __ohmDispatch('browser_open', { url: str(url), background: Boolean(background) });
+                  const tab = await __ohmDispatch('browser_open', { url: str(url), background: background !== false });
                   return makePage(tab?.id, tab);
                 },
                 openBackgroundTab: (url) => globalThis.openTab(url, true),

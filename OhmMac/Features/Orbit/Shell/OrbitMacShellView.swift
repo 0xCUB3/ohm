@@ -1917,24 +1917,10 @@ private struct OrbitDeviceDockHost: View {
             if id != nil { state.openError = nil }
         }
         .onChange(of: model.selectedSpaceIsLocked) { _, isLocked in
-            if isLocked {
-                if let ask, let session = ask.liveSession, session.opensInDevicePanel,
-                    ask.takeover.isShowing(session, in: model.windowID)
-                {
-                    closeRemoteSession(id: session.id)
-                }
-                if state.isPresented { state.close() }
-            }
+            if isLocked { closeDockAndRemote() }
         }
         .onChange(of: OhmAIFeatures.shared.isEnabled) { _, enabled in
-            if !enabled {
-                if let ask, let session = ask.liveSession, session.opensInDevicePanel,
-                    ask.takeover.isShowing(session, in: model.windowID)
-                {
-                    closeRemoteSession(id: session.id)
-                }
-                if state.isPresented { state.close() }
-            }
+            if !enabled { closeDockAndRemote() }
         }
         .onDisappear {
             if let remoteSession { closeRemoteSession(id: remoteSession.id) }
@@ -1943,6 +1929,15 @@ private struct OrbitDeviceDockHost: View {
     }
 
     // MARK: - Actions
+
+    private func closeDockAndRemote() {
+        if let ask, let session = ask.liveSession, session.opensInDevicePanel,
+            ask.takeover.isShowing(session, in: model.windowID)
+        {
+            closeRemoteSession(id: session.id)
+        }
+        if state.isPresented { state.close() }
+    }
 
     private func closeRemoteSession(id: UUID) {
         state.remoteMode = .expanded

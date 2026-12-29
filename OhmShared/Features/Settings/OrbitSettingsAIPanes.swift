@@ -44,6 +44,7 @@ struct OrbitAIMemorySettingsPane: View {
         @AppStorage(OrbitGeneralSettingsPane.workingShelfKey) private var workingShelfEnabled = true
         @AppStorage(AskFollowUpBehavior.storageKey) private var followUpBehavior = AskFollowUpBehavior.standard
         @AppStorage(AskCompactionLimit.storageKey) private var compactTokens = 0
+        @AppStorage(AskSessionStore.autoOffloadDefaultsKey) private var autoOffloadWhenBusy = true
         @State private var chosenScope = ProviderSettingsScope.thisMac
     #else
         let onOpenDevices: () -> Void
@@ -292,6 +293,11 @@ struct OrbitAIMemorySettingsPane: View {
 
         @ViewBuilder
         private func managementRows(_ macs: OrbitAskMacScope) -> some View {
+            if macs.scope == .thisMac, !macs.macs.isEmpty {
+                Toggle("Offload When Busy", isOn: $autoOffloadWhenBusy)
+                    .padding(.leading, OrbitSettingsMetrics.checkboxIndent)
+                    .orbitSettingsGroup()
+            }
             if macs.scope == .thisMac || macs.snapshot?.titleChoice != nil {
                 OrbitSettingsRow("Chats") { Button("Manage…") { showsChats = true } }.orbitSettingsGroup()
             }

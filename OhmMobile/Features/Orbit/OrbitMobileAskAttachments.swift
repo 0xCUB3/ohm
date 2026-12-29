@@ -31,6 +31,11 @@ final class OrbitMobileAskAttachmentImporter {
 
     // MARK: - Static Variables
 
+    static let localAttachmentsUnsupportedMessage = String(
+        localized:
+            "On-device Apple Intelligence doesn’t support file or image attachments. Pair a Mac to attach files."
+    )
+
     private static var associationKey: UInt8 = 0
     nonisolated private static let passthroughTypes: [(type: UTType, ext: String)] = [
         (.heic, "heic"), (.heif, "heif"), (.jpeg, "jpg"), (.png, "png"), (.gif, "gif"), (.webP, "webp"),
@@ -81,7 +86,7 @@ final class OrbitMobileAskAttachmentImporter {
 
     func pickPhotos(in model: MobileBrowserRootModel) {
         guard canAcceptAttachments(in: model) else { return }
-        guard let presenter = Self.topViewController() else { return }
+        guard let presenter = UIApplication.shared.topViewController() else { return }
         var config = PHPickerConfiguration()
         config.filter = .images
         config.selection = .ordered
@@ -89,7 +94,7 @@ final class OrbitMobileAskAttachmentImporter {
         // 0 lets the person select more than the limit so we can show a clear notice instead of capping silently.
         config.selectionLimit = 0
         let picker = PHPickerViewController(configuration: config)
-        let delegate = PhotoPickerDelegate { [weak self, weak model] results in
+        let delegate = MediaPickerDelegate { [weak self, weak model] results in
             self?.activePickerDelegate = nil
             guard let self, let model, !results.isEmpty else { return }
             self.importProviders(results.map(\.itemProvider), in: model)
@@ -119,23 +124,23 @@ final class OrbitMobileAskAttachmentImporter {
             }
         case .denied, .restricted:
             model.pages.notices.show(.failure(String(localized: "Camera access is turned off in Settings.")))
-        @unknown default:
+        default:
             model.pages.notices.show(.failure(String(localized: "Camera access is turned off in Settings.")))
         }
     }
 
     private func presentCamera(in model: MobileBrowserRootModel, draftKey: UUID?) {
-        guard UIImagePickerController.isSourceTypeAvailable(.camera), let presenter = Self.topViewController() else {
-            return
-        }
+        guard UIImagePickerController.isSourceTypeAvailable(.camera),
+            let presenter = UIApplication.shared.topViewController()
+        else { return }
         let camera = UIImagePickerController()
         camera.sourceType = .camera
         camera.mediaTypes = [UTType.image.identifier]
         camera.allowsEditing = false
-        let delegate = CameraPickerDelegate { [weak self, weak model] image in
+        let delegate = MediaPickerDelegate { [weak self, weak model] image in
             self?.activePickerDelegate = nil
             guard let self, let model, let image else { return }
-            self.importImage(image, suggestedName: "Photo", draftKey: draftKey, in: model)
+            self.importImages([image], suggestedName: "Photo", draftKey: draftKey, in: model)
         }
         activePickerDelegate = delegate
         camera.delegate = delegate
@@ -177,69 +182,40 @@ final class OrbitMobileAskAttachmentImporter {
     }
 
     func importProviders(_ providers: [NSItemProvider], in model: MobileBrowserRootModel) {
-        guard !providers.isEmpty else { return }
-        guard canAcceptAttachments(in: model) else { return }
-        guard let ask = model.askStore else { return }
-        let draftKey = model.askDraftKey
-        let existing = ask.attachments(for: draftKey)
-        let mac = model.askMac
-
+        guard !providers.isEmpty, canAcceptAttachments(in: model) else { return }
         if providers.contains(where: { !Self.isImageProvider($0) }) {
-            model.pages.notices.show(.failure(Self.onlyPicturesMessage(macName: mac?.name)))
+            model.pages.notices.show(.failure(Self.onlyPicturesMessage(macName: model.askMac?.name)))
             return
         }
-        let inFlight = loading(for: draftKey).count
-        if existing.count + inFlight + providers.count > RemoteChatAttachment.maxCount {
-            model.pages.notices.show(.failure(Self.tooManyPicturesMessage(macName: mac?.name)))
-            return
-        }
-
-        let placeholders = providers.map { _ in LoadingItem(draftKey: draftKey) }
-        loadingItems.append(contentsOf: placeholders)
         let boxes = providers.map(ProviderBox.init)
-
-        Task { @MainActor [weak self, weak model] in
-            var results: [StagedResult] = []
-            results.reserveCapacity(boxes.count)
-            for box in boxes {
-                let staged = await Self.stageProvider(box)
-                results.append(staged)
-            }
-            guard let self else { return }
-            let finishedIDs = Set(placeholders.map(\.id))
-            self.loadingItems.removeAll { finishedIDs.contains($0.id) }
-            guard let model, let ask = model.askStore else {
-                for url in results.compactMap(\.url) { Self.discardStagedFile(at: url.path) }
-                return
-            }
-            self.applyStagedResults(results, draftKey: draftKey, in: model, ask: ask)
-        }
-    }
-
-    private func importImage(
-        _ image: UIImage, suggestedName: String, draftKey: UUID?, in model: MobileBrowserRootModel
-    ) {
-        importImages([image], suggestedName: suggestedName, draftKey: draftKey, in: model)
+        stageItems(boxes, in: model) { await Self.stageProvider($0) }
     }
 
     private func importImages(
         _ images: [UIImage], suggestedName: String, draftKey: UUID? = nil, in model: MobileBrowserRootModel
     ) {
-        guard !images.isEmpty, canAcceptAttachments(in: model), let ask = model.askStore else { return }
+        stageItems(images, draftKey: draftKey, in: model) {
+            await Self.stageUIImage($0, suggestedName: suggestedName)
+        }
+    }
+
+    private func stageItems<Item: Sendable>(
+        _ items: [Item], draftKey: UUID? = nil, in model: MobileBrowserRootModel,
+        stage: @escaping @MainActor (Item) async -> StagedResult
+    ) {
+        guard !items.isEmpty, canAcceptAttachments(in: model), let ask = model.askStore else { return }
         let targetKey = draftKey ?? model.askDraftKey
-        let existing = ask.attachments(for: targetKey)
         let inFlight = loading(for: targetKey).count
-        if existing.count + inFlight + images.count > RemoteChatAttachment.maxCount {
+        if ask.attachments(for: targetKey).count + inFlight + items.count > RemoteChatAttachment.maxCount {
             model.pages.notices.show(.failure(Self.tooManyPicturesMessage(macName: model.askMac?.name)))
             return
         }
-        let placeholders = images.map { _ in LoadingItem(draftKey: targetKey) }
+        let placeholders = items.map { _ in LoadingItem(draftKey: targetKey) }
         loadingItems.append(contentsOf: placeholders)
         Task { @MainActor [weak self, weak model] in
             var results: [StagedResult] = []
-            for image in images {
-                results.append(await Self.stageUIImage(image, suggestedName: suggestedName))
-            }
+            results.reserveCapacity(items.count)
+            for item in items { results.append(await stage(item)) }
             guard let self else { return }
             let finishedIDs = Set(placeholders.map(\.id))
             self.loadingItems.removeAll { finishedIDs.contains($0.id) }
@@ -285,12 +261,7 @@ final class OrbitMobileAskAttachmentImporter {
 
     private func canAcceptAttachments(in model: MobileBrowserRootModel) -> Bool {
         if model.askMac == nil {
-            model.pages.notices.show(
-                .failure(
-                    String(
-                        localized:
-                            "On-device Apple Intelligence doesn’t support file or image attachments. Pair a Mac to attach files."
-                    )))
+            model.pages.notices.show(.failure(Self.localAttachmentsUnsupportedMessage))
             return false
         }
         return true
@@ -453,53 +424,53 @@ final class OrbitMobileAskAttachmentImporter {
         return folder.appending(path: "\(safeBase).\(safeExt)")
     }
 
-    private static func topViewController() -> UIViewController? {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let keyWindow =
-            scenes.first(where: { $0.activationState == .foregroundActive })?.windows.first(where: \.isKeyWindow)
-            ?? scenes.flatMap(\.windows).first(where: \.isKeyWindow)
-        var top = keyWindow?.rootViewController
-        while let presented = top?.presentedViewController { top = presented }
-        return top
+    @concurrent
+    nonisolated static func decodeImage(at path: String, maxPixels: Int) async -> UIImage? {
+        guard let source = CGImageSourceCreateWithURL(URL(filePath: path) as CFURL, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: cgImage)
     }
 }
 
-// MARK: - Picker Delegates
+// MARK: - Picker Delegate
 
-private final class PhotoPickerDelegate: NSObject, PHPickerViewControllerDelegate {
-    private var onFinish: (([PHPickerResult]) -> Void)?
+private final class MediaPickerDelegate: NSObject, PHPickerViewControllerDelegate,
+    UIImagePickerControllerDelegate, UINavigationControllerDelegate
+{
+    private var onPhotos: (([PHPickerResult]) -> Void)?
+    private var onCamera: ((UIImage?) -> Void)?
 
-    init(onFinish: @escaping ([PHPickerResult]) -> Void) { self.onFinish = onFinish }
+    init(onPhotos: @escaping ([PHPickerResult]) -> Void) { self.onPhotos = onPhotos }
+    init(onCamera: @escaping (UIImage?) -> Void) { self.onCamera = onCamera }
 
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
         picker.dismiss(animated: true)
-        let callback = onFinish
-        onFinish = nil
+        let callback = onPhotos
+        onPhotos = nil
         callback?(results)
     }
-}
-
-private final class CameraPickerDelegate: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
-    private var onFinish: ((UIImage?) -> Void)?
-
-    init(onFinish: @escaping (UIImage?) -> Void) { self.onFinish = onFinish }
 
     func imagePickerController(
         _ picker: UIImagePickerController,
         didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
     ) {
-        let image = (info[.editedImage] ?? info[.originalImage]) as? UIImage
-        picker.dismiss(animated: true)
-        let callback = onFinish
-        onFinish = nil
-        callback?(image)
+        finishCamera(picker, image: (info[.editedImage] ?? info[.originalImage]) as? UIImage)
     }
 
     func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+        finishCamera(picker, image: nil)
+    }
+
+    private func finishCamera(_ picker: UIImagePickerController, image: UIImage?) {
         picker.dismiss(animated: true)
-        let callback = onFinish
-        onFinish = nil
-        callback?(nil)
+        let callback = onCamera
+        onCamera = nil
+        callback?(image)
     }
 }
 
@@ -709,16 +680,10 @@ private struct OrbitMobileDraftThumbnail: View {
     @concurrent
     nonisolated private static func decodeThumbnail(at path: String, maxPixels: Int, key: String) async -> UIImage? {
         if let cached = cache.object(forKey: key as NSString) { return cached }
-        let url = URL(filePath: path)
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixels,
-        ]
-        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        let thumbnail = UIImage(cgImage: cgImage)
-        cache.setObject(thumbnail, forKey: key as NSString, cost: cgImage.bytesPerRow * cgImage.height)
+        guard let thumbnail = await OrbitMobileAskAttachmentImporter.decodeImage(at: path, maxPixels: maxPixels)
+        else { return nil }
+        let cost = thumbnail.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+        cache.setObject(thumbnail, forKey: key as NSString, cost: cost)
         return thumbnail
     }
 }
@@ -839,23 +804,10 @@ private struct OrbitMobileZoomablePicture: View {
             }
         }
         .task(id: path) {
-            let loaded = await Self.decodeFullImage(at: path)
+            let loaded = await OrbitMobileAskAttachmentImporter.decodeImage(at: path, maxPixels: 2_400)
             guard !Task.isCancelled else { return }
             image = loaded
         }
-    }
-
-    @concurrent
-    nonisolated private static func decodeFullImage(at path: String) async -> UIImage? {
-        let url = URL(filePath: path)
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 2_400,
-        ]
-        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        return UIImage(cgImage: cgImage)
     }
 }
 
