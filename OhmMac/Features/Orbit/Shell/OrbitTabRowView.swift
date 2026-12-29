@@ -722,11 +722,16 @@ struct OrbitInlineSplitTabRowView: View {
             max(0, ($0 - CGFloat(max(0, members.count - 1))) / CGFloat(max(1, members.count)))
         }
         let dropSize =
-            measuredSize.width > 0 && measuredSize.height > 0
-            ? measuredSize
-            : (layoutMode == .topbar
-                ? CGSize(width: rowWidth ?? 160, height: OrbitTokens.controlHeight)
-                : CGSize(width: rowWidth ?? 240, height: OrbitSidebarMetrics.rowHeight))
+            rowWidth.map {
+                CGSize(
+                    width: $0,
+                    height: layoutMode == .topbar ? OrbitTokens.controlHeight : OrbitSidebarMetrics.rowHeight)
+            }
+            ?? (measuredSize.width > 0 && measuredSize.height > 0
+                ? measuredSize
+                : (layoutMode == .topbar
+                    ? CGSize(width: 160, height: OrbitTokens.controlHeight)
+                    : CGSize(width: 240, height: OrbitSidebarMetrics.rowHeight)))
         HStack(spacing: 0) {
             ForEach(members) { member in
                 if member.id != firstID { Divider().frame(height: 14) }
@@ -745,10 +750,16 @@ struct OrbitInlineSplitTabRowView: View {
                     .overlay { shape.strokeBorder(Color(nsColor: .separatorColor).opacity(0.55), lineWidth: 0.5) }
             }
         }
-        .onGeometryChange(for: CGSize.self) {
-            $0.size
-        } action: {
-            if measuredSize != $0 { measuredSize = $0 }
+        .background {
+            if rowWidth == nil {
+                Color.clear.onGeometryChange(for: CGSize.self) {
+                    $0.size
+                } action: { next in
+                    if abs(measuredSize.width - next.width) > 0.5 || abs(measuredSize.height - next.height) > 0.5 {
+                        measuredSize = next
+                    }
+                }
+            }
         }
         .orbitTabReorderDrop(
             axis: layoutMode.axis, edge: $dropEdge, reduceMotion: reduceMotion,

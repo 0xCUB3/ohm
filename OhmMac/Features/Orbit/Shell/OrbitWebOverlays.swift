@@ -237,10 +237,15 @@ private struct OrbitLinkHoverOverlay: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-        .onGeometryChange(for: CGFloat.self) {
-            $0.size.width
-        } action: { width in
-            if abs(paneWidth - width) > 0.5 { paneWidth = width }
+        .background {
+            if link != nil {
+                Color.clear
+                    .onGeometryChange(for: CGFloat.self) {
+                        $0.size.width
+                    } action: { width in
+                        if abs(paneWidth - width) > 0.5 { paneWidth = width }
+                    }
+            }
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)

@@ -1,1 +1,1 @@
-Read text, links, media from live tabs (offset/nextOffset).
+Read text, links, media from live tabs (grep, offset).

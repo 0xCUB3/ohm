@@ -6,12 +6,14 @@ extension BrowserRootModel {
     func agentTabGroups(in space: SpaceModel, ask: AskSessionStore?) -> [OrbitAgentTabGroup] {
         guard !browser.isPrivateBrowsing, !spaceAccess.isLocked(space) else { return [] }
         var groups: [OrbitAgentTabGroup] = []
+        var indicesByID: [UUID: Int] = [:]
         for tab in space.tabs.models where tab.placement == .agent {
             guard let agentID = tab.agentID else { continue }
-            if let index = groups.firstIndex(where: { $0.id == agentID }) {
+            if let index = indicesByID[agentID] {
                 groups[index].tabs.append(tab)
             } else {
                 let summary = ask?.shellSummary(for: agentID)
+                indicesByID[agentID] = groups.count
                 groups.append(
                     OrbitAgentTabGroup(
                         id: agentID, title: summary?.title ?? String(localized: "Agent"),

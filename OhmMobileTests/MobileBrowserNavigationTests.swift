@@ -331,6 +331,97 @@ final class MobileBrowserNavigationTests: XCTestCase {
         try await waitUntil(timeout: .seconds(5)) { host.mediaChanges > 0 }
     }
 
+    /// Cold tab restoration reads archived state off the main thread, keeps
+    /// rapid reselection and queued navigation consistent, and never leaks a
+    /// stale page into a locked Space.
+    func testColdTabRestorationDoesNotBlockMainThreadAndGuardsReselectionAndLock() async throws {
+        let root = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("ohm-mobile-cold-restore-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let baseArchive = BrowserTabStateArchive(rootDirectory: root)
+        let firstURL = try XCTUnwrap(URL(string: "https://cold-mobile.ohm.test/one"))
+        let secondURL = try XCTUnwrap(URL(string: "https://cold-mobile.ohm.test/two"))
+        let nextURL = try XCTUnwrap(URL(string: "about:blank#next"))
+
+        var space = makeSpace(index: 210)
+        let firstTab = TabState.Seed(id: UUID(fixed: 2101), title: "First", url: firstURL, placement: .current)
+        let secondTab = TabState.Seed(id: UUID(fixed: 2102), title: "Second", url: secondURL, placement: .current)
+        space.tabs = [firstTab, secondTab]
+
+        let seedBrowser = BrowserStore.hostingPages(
+            SessionState.Seed(spaces: [space]), showing: space.id, tabs: [space.id: firstTab.id])
+        let seedPages = MobileBrowserPageStore(
+            browser: seedBrowser, usesEphemeralWebsiteDataStores: false, tabStateArchive: baseArchive)
+        seedPages.select()
+        try await waitUntil("seed first page opened", timeout: .seconds(5)) { seedPages.activePage != nil }
+        let seedPage = try XCTUnwrap(seedPages.activePage)
+        seedPage.webView.loadSimulatedRequest(URLRequest(url: firstURL), responseHTML: "<p>One</p>")
+        try await waitUntil("seed first page loaded", timeout: .seconds(5)) {
+            seedPage.webView.url == firstURL && !seedPage.webView.isLoading
+        }
+        seedPages.archiveResidentTabStates()
+        await seedPages.flushPendingTabStateWrites()
+        let relaunched = try XCTUnwrap(seedBrowser.spaceModel(space.id)).value.seed
+        seedPages.reconcile(validTabIDs: [])
+
+        let archive = GatedMobileTabStateArchive(baseArchive)
+        let browser = BrowserStore.hostingPages(
+            SessionState.Seed(spaces: [relaunched]), showing: relaunched.id, tabs: [relaunched.id: firstTab.id])
+        let pages = MobileBrowserPageStore(
+            browser: browser, usesEphemeralWebsiteDataStores: false, tabStateArchive: archive)
+        defer { pages.reconcile(validTabIDs: []) }
+
+        archive.close()
+        browser.selectTab(firstTab.id)
+        pages.select()
+        XCTAssertNil(pages.activePage, "Cold tab selection must return immediately without blocking on disk reads.")
+        XCTAssertTrue(pages.selectAndNavigate(to: nextURL.absoluteString))
+        browser.selectTab(secondTab.id)
+        pages.select()
+        browser.selectTab(firstTab.id)
+        pages.select()
+        archive.open()
+
+        try await waitUntil("cold tab restored with queued navigation", timeout: .seconds(5)) {
+            pages.activePage?.tabID == firstTab.id && pages.activePage?.webView.url == nextURL
+        }
+        XCTAssertFalse(archive.readOnMainThread)
+        let residentPage = try XCTUnwrap(pages.activePage)
+        XCTAssertFalse(pages.containsResidentPage(for: secondTab.id))
+
+        // Reselecting an already-resident page is immediate with zero archive read.
+        archive.close()
+        browser.selectTab(firstTab.id)
+        pages.select()
+        XCTAssertTrue(pages.activePage === residentPage)
+        XCTAssertTrue(archive.readTabIDs.isEmpty)
+        archive.open()
+
+        // Locking a Space while a cold read is in flight discards the restoration.
+        var locked = makeSpace(index: 211)
+        let lockedTab = TabState.Seed(id: UUID(fixed: 2111), title: "Secret", url: firstURL, placement: .current)
+        locked.tabs = [lockedTab]
+        locked.settings.accessPolicy = .deviceOwnerAuthentication
+        let lockedBrowser = BrowserStore.hostingPages(
+            SessionState.Seed(spaces: [locked]), showing: locked.id, tabs: [locked.id: lockedTab.id])
+        let lockedAccess = BrowserSpaceAccessController(core: lockedBrowser.core)
+        let lockedPages = MobileBrowserPageStore(
+            browser: lockedBrowser, usesEphemeralWebsiteDataStores: false, tabStateArchive: archive)
+        defer { lockedPages.reconcile(validTabIDs: []) }
+        lockedBrowser.unlockForTesting(locked)
+        archive.close()
+        lockedPages.select()
+        XCTAssertNil(lockedPages.activePage)
+        let waited = await archive.waitForReads(1)
+        XCTAssertTrue(waited)
+        lockedAccess.lockAll()
+        lockedPages.relockProtectedSpace(try XCTUnwrap(lockedBrowser.spaceModel(locked.id)))
+        archive.open()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNil(lockedPages.activePage)
+        XCTAssertFalse(lockedPages.containsResidentPage(for: lockedTab.id))
+    }
+
     /// Has `page` show a document of its own, which the core then holds,
     /// since memory pressure never unloads a page that showed none.
     private func showDocument(in page: MobileBrowserPage) async throws {
@@ -462,4 +553,63 @@ private final class MediaActivityHost: WebKitPageHosting {
     func receiveCredentialMessage(_ message: WKScriptMessage) {}
 
     func receiveCosmeticFilterMessage(_ message: WKScriptMessage) {}
+}
+
+private final class GatedMobileTabStateArchive: BrowserTabStateArchiving, @unchecked Sendable {
+    private let base: BrowserTabStateArchive
+    private let condition = NSCondition()
+    private var isOpen = true
+    private var waiting = 0
+    private var reads: [UUID] = []
+    private var sawMainThread = false
+
+    var readTabIDs: [UUID] { condition.withLock { reads } }
+    var readOnMainThread: Bool { condition.withLock { sawMainThread } }
+
+    init(_ base: BrowserTabStateArchive) { self.base = base }
+
+    func close() {
+        condition.withLock {
+            isOpen = false
+            reads = []
+        }
+    }
+
+    func open() {
+        condition.withLock {
+            isOpen = true
+            condition.broadcast()
+        }
+    }
+
+    @MainActor
+    func waitForReads(_ count: Int) async -> Bool {
+        for _ in 0..<200 {
+            if condition.withLock({ waiting }) >= count { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return false
+    }
+
+    func archivedState(profileID: UUID, tabID: UUID) -> Data? {
+        let isMainThread = Thread.isMainThread
+        condition.withLock {
+            reads.append(tabID)
+            sawMainThread = sawMainThread || isMainThread
+            waiting += 1
+            let deadline = Date(timeIntervalSinceNow: 10)
+            while !isOpen, condition.wait(until: deadline) {}
+            waiting -= 1
+        }
+        return base.archivedState(profileID: profileID, tabID: tabID)
+    }
+
+    func archive(interactionState: Data, url: URL?, history: Data?, profileID: UUID, tabID: UUID) {
+        base.archive(interactionState: interactionState, url: url, history: history, profileID: profileID, tabID: tabID)
+    }
+
+    func removeState(profileID: UUID, tabID: UUID) { base.removeState(profileID: profileID, tabID: tabID) }
+    func removeStates(profileID: UUID) { base.removeStates(profileID: profileID) }
+    func pruneStates(keeping tabIDsByProfileID: [UUID: Set<UUID>]) { base.pruneStates(keeping: tabIDsByProfileID) }
+    func flushPendingWrites() async { await base.flushPendingWrites() }
 }

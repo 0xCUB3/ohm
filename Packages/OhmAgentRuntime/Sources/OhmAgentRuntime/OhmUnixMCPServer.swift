@@ -776,8 +776,18 @@ public actor OhmUnixMCPServer {
             }
             let excluded = await context.excludedToolNamesProvider()
             let isAllowed: (String) -> Bool = { context.toolNames.contains($0) && !excluded.contains($0) }
+            func unknownToolError(_ unknown: String) async -> [String: Any] {
+                let policy = await context.policy(targetTabID: nil)
+                let mode = await policy.currentPermissions().mode
+                let hint = AgentToolDispatcher.unknownToolHint(
+                    for: unknown, allowedToolNames: context.toolNames.subtracting(excluded),
+                    allowInternalAskTools: policy.allowInternalAskTools,
+                    isPrivateSpace: policy.isPrivateSpace, isReadOnlyMode: mode == .look)
+                let msg = hint.map { "Tool not found: \(unknown). \($0)" } ?? "Tool not found: \(unknown)"
+                return OhmMCPProtocol.error(id: id, code: -32601, message: msg)
+            }
             guard isAllowed(name) else {
-                return OhmMCPProtocol.error(id: id, code: -32601, message: "Tool not found: \(name)")
+                return await unknownToolError(name)
             }
             guard !context.registry.isStopped(peer: session.peerPID) else {
                 return OhmMCPProtocol.stoppedReply(id: id, method: method)
@@ -790,7 +800,7 @@ public actor OhmUnixMCPServer {
                 !nestedName.isEmpty
             {
                 guard nestedName != AgentToolCatalog.toolCallToolName, isAllowed(nestedName) else {
-                    return OhmMCPProtocol.error(id: id, code: -32601, message: "Tool not found: \(nestedName)")
+                    return await unknownToolError(nestedName)
                 }
                 var nestedArgs = (args["arguments"] as? [String: Any]) ?? [:]
                 if nestedName == "browser_screenshot"
@@ -815,7 +825,8 @@ public actor OhmUnixMCPServer {
             if !context.allowWorkspaceTools { await dispatcher.restrictTools(to: context.toolNames) }
             let result = await dispatcher.dispatch(
                 AgentToolCall(name: name, argumentsJSON: OhmJSON.string(args)), context: policy)
-            return OhmMCPProtocol.result(id: id, OhmMCPProtocol.toolCallResult(result))
+            let wantsStructured = (params?["structured"] as? Bool) == true
+            return OhmMCPProtocol.result(id: id, OhmMCPProtocol.toolCallResult(result, compact: !wantsStructured))
         case "resources/read":
             guard !context.registry.isStopped(peer: session.peerPID) else {
                 return OhmMCPProtocol.stoppedReply(id: id, method: method)

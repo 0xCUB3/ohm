@@ -97,6 +97,7 @@ struct OrbitResizeSeam: View {
     private struct DragState: Equatable {
         var anchor: CGFloat
         var translation: CGFloat
+        var pixelVisualWidth: CGFloat
         var evaluation: DragEvaluation
     }
 
@@ -108,7 +109,7 @@ struct OrbitResizeSeam: View {
     private let restingEvaluation: DragEvaluation
     private let currentAnchor: () -> CGFloat
     private let evaluateDrag: (_ anchor: CGFloat, _ translation: CGFloat) -> DragEvaluation
-    private let onDragChanged: (_ anchor: CGFloat, _ translation: CGFloat) -> Void
+    private let onDragChanged: (_ anchor: CGFloat, _ translation: CGFloat, _ evaluation: DragEvaluation) -> Void
     private let onDragEnded:
         (
             _ anchor: CGFloat, _ translation: CGFloat, _ evaluation: DragEvaluation, _ reduceMotion: Bool
@@ -119,6 +120,7 @@ struct OrbitResizeSeam: View {
     private let onDoubleClick: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.displayScale) private var displayScale
     @GestureState private var dragState: DragState?
     @State private var isHovered = false
 
@@ -149,6 +151,40 @@ struct OrbitResizeSeam: View {
         anchor: @escaping () -> CGFloat = { 0 },
         evaluate: @escaping (_ anchor: CGFloat, _ translation: CGFloat) -> DragEvaluation,
         onDragChanged: @escaping (_ anchor: CGFloat, _ translation: CGFloat) -> Void,
+        onDragEnded:
+            @escaping (
+                _ anchor: CGFloat, _ translation: CGFloat, _ evaluation: DragEvaluation, _ reduceMotion: Bool
+            ) -> Void,
+        onDragCancelled: @escaping (_ reduceMotion: Bool) -> Void = { _ in },
+        onAdjust: @escaping (CGFloat) -> Void,
+        onDoubleClick: @escaping () -> Void
+    ) {
+        self.init(
+            restingEvaluation: restingEvaluation,
+            minimumDistance: minimumDistance,
+            adjustStep: adjustStep,
+            accessibilityLabel: accessibilityLabel,
+            accessibilityIdentifier: accessibilityIdentifier,
+            anchor: anchor,
+            evaluate: evaluate,
+            onDragChanged: { anchor, translation, _ in onDragChanged(anchor, translation) },
+            onDragEnded: onDragEnded,
+            onDragCancelled: onDragCancelled,
+            onAdjust: onAdjust,
+            onDoubleClick: onDoubleClick
+        )
+    }
+
+    /// Initializer that forwards the already-evaluated drag result to `onDragChanged` to avoid double evaluation.
+    init(
+        restingEvaluation: DragEvaluation,
+        minimumDistance: CGFloat = 1,
+        adjustStep: CGFloat = 0.05,
+        accessibilityLabel: String,
+        accessibilityIdentifier: String? = nil,
+        anchor: @escaping () -> CGFloat = { 0 },
+        evaluate: @escaping (_ anchor: CGFloat, _ translation: CGFloat) -> DragEvaluation,
+        onDragChanged: @escaping (_ anchor: CGFloat, _ translation: CGFloat, _ evaluation: DragEvaluation) -> Void,
         onDragEnded:
             @escaping (
                 _ anchor: CGFloat, _ translation: CGFloat, _ evaluation: DragEvaluation, _ reduceMotion: Bool
@@ -208,12 +244,12 @@ struct OrbitResizeSeam: View {
             evaluate: { anchor, translation in
                 makeEvaluation(evalPanel(anchor, translation))
             },
-            onDragChanged: { anchor, translation in
-                let panel = evalPanel(anchor, translation)
-                liveWidth.wrappedValue = Double(panel.visualWidth)
+            onDragChanged: { _, _, evaluation in
+                let next = Double(evaluation.panel.visualWidth)
+                if liveWidth.wrappedValue != next { liveWidth.wrappedValue = next }
             },
-            onDragEnded: { anchor, translation, _, reduceMotion in
-                let panel = evalPanel(anchor, translation)
+            onDragEnded: { _, _, evaluation, reduceMotion in
+                let panel = evaluation.panel
                 let committed = Double(panel.committedWidth)
                 let commit = {
                     liveWidth.wrappedValue = nil
@@ -270,7 +306,7 @@ struct OrbitResizeSeam: View {
         .gesture(seamDragGesture)
         .onChange(of: dragState) { _, state in
             if let state {
-                onDragChanged(state.anchor, state.translation)
+                onDragChanged(state.anchor, state.translation, state.evaluation)
             } else {
                 onDragCancelled(reduceMotion)
             }
@@ -304,17 +340,34 @@ struct OrbitResizeSeam: View {
             .updating($dragState) { value, state, _ in
                 let captured = state?.anchor ?? currentAnchor()
                 let rawDelta = value.translation.width
-                let previousZone = (state?.evaluation ?? evaluateDrag(captured, 0)).panel.zone
+                let previousZone = state?.evaluation.panel.zone ?? restingEvaluation.panel.zone
                 let evaluation = evaluateDrag(captured, rawDelta)
+                let scale = max(1, displayScale)
+                let pixelVisualWidth = (evaluation.panel.visualWidth * scale).rounded() / scale
                 if evaluation.panel.zone != previousZone && evaluation.panel.zone != .interior {
                     MainActor.assumeIsolated { OrbitHaptics.alignment() }
                 }
-                state = DragState(anchor: captured, translation: rawDelta, evaluation: evaluation)
+                if let existing = state,
+                    existing.pixelVisualWidth == pixelVisualWidth,
+                    existing.evaluation.panel.zone == evaluation.panel.zone,
+                    existing.evaluation.panel.isAtMinLimit == evaluation.panel.isAtMinLimit,
+                    existing.evaluation.panel.isAtMaxLimit == evaluation.panel.isAtMaxLimit
+                {
+                    return
+                }
+                state = DragState(
+                    anchor: captured, translation: rawDelta, pixelVisualWidth: pixelVisualWidth,
+                    evaluation: evaluation)
             }
             .onEnded { value in
                 let captured = dragState?.anchor ?? currentAnchor()
                 let rawDelta = value.translation.width
-                let evaluation = evaluateDrag(captured, rawDelta)
+                let evaluation: DragEvaluation
+                if let existing = dragState, existing.anchor == captured, existing.translation == rawDelta {
+                    evaluation = existing.evaluation
+                } else {
+                    evaluation = evaluateDrag(captured, rawDelta)
+                }
                 onDragEnded(captured, rawDelta, evaluation, reduceMotion)
             }
     }

@@ -926,7 +926,7 @@ public enum ProbeScript {
         if (omitted.items) parts.push(omitted.items + (omitted.items === 1 ? ' list item' : ' list items'));
         if (omitted.text) parts.push(omitted.text + (omitted.text === 1 ? ' text line' : ' text lines'));
         const summary = parts.length ? parts.join(', ') : 'additional lines';
-        treeLines.push('# omitted ' + summary + '; scroll to reveal more, pass selector or rootRef to narrow, or use browser_read for full text');
+        treeLines.push('# omitted ' + summary + '; scroll to reveal more, pass selector or ref to narrow, or use browser_read for full text');
         }
         const tree = treeLines.join('\\n');
         return { generation: REF_GEN, url: location.href || '', title: clean(document.title), origin: topOriginStr, tree, diff: computeDiff(tree), refs, truncated };
@@ -1953,7 +1953,7 @@ public enum ProbeScript {
         """
         (() => {
         const MAX_CHARS = \(max(1_000, maxChars));
-        const MAX_LINKS = \(max(5, maxLinks));
+        const MAX_LINKS = \(max(0, maxLinks));
         const ASKED = \(editors);
         const OFFSET = \(max(0, offset)), WITH_HIDDEN = \(includesHidden), FROM_TOP = \(fromTop);
         const readableRunner = globalThis.\(readableRunnerName) ??= \(readableRunnerSource);

@@ -359,8 +359,8 @@ public enum OhmMCPProtocol {
     private static let pictureToolNames: Set<String> = ["browser_screenshot", "device", "browser_media"]
 
     /// `tools/call` result for a dispatched tool. Pictures become a native MCP image block plus a metadata text
-    /// block, never base64 stuffed in a string.
-    public static func toolCallResult(_ result: AgentToolResult) -> [String: Any] {
+    /// block, never base64 stuffed in a string. Set `compact: false` for machine/socket clients that need lossless JSON.
+    public static func toolCallResult(_ result: AgentToolResult, compact: Bool = true) -> [String: Any] {
         if !result.isError, pictureToolNames.contains(result.toolName),
             var meta = OhmJSON.parseObject(result.contentJSON),
             let image = OhmJSON.extractScreenshotImage(from: &meta)
@@ -375,11 +375,12 @@ public enum OhmMCPProtocol {
             ]
         }
         let formattedText: String? =
-            if result.isError {
+            if result.isError || !compact {
                 nil
             } else {
                 switch result.toolName {
                 case "computer": outline(in: result.contentJSON)
+                case "browser_tabs": compactTabs(in: result.contentJSON)
                 case "browser_snapshot": framedText(in: result.contentJSON, bodyKey: "tree")
                 case "browser_read": framedParagraphs(in: result.contentJSON)
                 default: nil
@@ -406,6 +407,113 @@ public enum OhmMCPProtocol {
         answer["unchanged"] = nil
         let news = answer.isEmpty ? nil : OhmJSON.string(answer)
         return [news, isChange ? "Changed:" : nil, outline].compactMap(\.self).joined(separator: "\n")
+    }
+
+    private static let compactTabsByteBudget = 3_950
+
+    /// Space-grouped compact rows for `browser_tabs` so a 50-tab listing fits well under 4 KB while keeping every ID.
+    private static func compactTabs(in json: String) -> String? {
+        guard let data = json.data(using: .utf8),
+            let items = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]],
+            !items.isEmpty
+        else { return nil }
+
+        struct Group {
+            let header: String
+            var tabs: [[String: Any]]
+        }
+        var groups: [Group] = []
+        var indexByKey: [String: Int] = [:]
+        for item in items {
+            let key: String
+            let header: String
+            if let device = (item["device"] as? String).flatMap({ $0.isEmpty ? nil : $0 }) {
+                key = "peer:\(device)"
+                header = "# Device: \(device)"
+            } else {
+                let spaceID = (item["spaceID"] as? String) ?? ""
+                let spaceName = (item["spaceName"] as? String) ?? ""
+                key = "space:\(spaceID)|\(spaceName)"
+                if !spaceName.isEmpty && !spaceID.isEmpty {
+                    header = "# Space: \(spaceName) (\(spaceID))"
+                } else if !spaceName.isEmpty {
+                    header = "# Space: \(spaceName)"
+                } else if !spaceID.isEmpty {
+                    header = "# Space: (\(spaceID))"
+                } else {
+                    header = "# Tabs"
+                }
+            }
+            if let idx = indexByKey[key] {
+                groups[idx].tabs.append(item)
+            } else {
+                indexByKey[key] = groups.count
+                groups.append(Group(header: header, tabs: [item]))
+            }
+        }
+
+        func markers(for item: [String: Any]) -> String {
+            var m = ""
+            if item["isActive"] as? Bool == true { m += "*" }
+            if item["isAttached"] as? Bool == true || item["isUsedByDefault"] as? Bool == true
+                || item["isAgentTab"] as? Bool == true
+            {
+                m += "@"
+            }
+            if item["isPinned"] as? Bool == true { m += "P" }
+            if item["isMuted"] as? Bool == true { m += "M" }
+            if item["isPlayingAudio"] as? Bool == true { m += "S" }
+            if (item["engine"] as? String)?.lowercased() == "compatibility" { m += "C" }
+            if let split = item["splitSide"] as? String {
+                if split == "leading" { m += "L" } else if split == "trailing" { m += "R" }
+            }
+            if item["isLive"] as? Bool == false { m += "!" }
+            return m
+        }
+
+        func clean(_ text: String, maxChars: Int?) -> String {
+            let flat = text.replacingOccurrences(of: "\t", with: " ")
+                .replacingOccurrences(of: "\n", with: " ")
+                .replacingOccurrences(of: "\r", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let maxChars else { return flat }
+            guard maxChars > 0 else { return "" }
+            guard flat.count > maxChars else { return flat }
+            return maxChars == 1 ? "…" : String(flat.prefix(maxChars - 1)) + "…"
+        }
+
+        func render(titleLimit: Int?, urlLimit: Int?, stripHTTPS: Bool) -> String {
+            var lines: [String] = []
+            lines.reserveCapacity(items.count + groups.count)
+            for group in groups {
+                lines.append(group.header)
+                for item in group.tabs {
+                    let id = (item["id"] as? String) ?? ""
+                    let mark = markers(for: item)
+                    let rawTitle =
+                        (item["customTitle"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                        ?? (item["title"] as? String) ?? ""
+                    var rawURL = (item["urlString"] as? String) ?? ""
+                    if stripHTTPS, rawURL.hasPrefix("https://") {
+                        rawURL.removeFirst("https://".count)
+                    }
+                    let prefix = mark.isEmpty ? id : "\(id) \(mark)"
+                    lines.append(
+                        "\(prefix)\t\(clean(rawTitle, maxChars: titleLimit))\t\(clean(rawURL, maxChars: urlLimit))")
+                }
+            }
+            return lines.joined(separator: "\n")
+        }
+
+        let full = render(titleLimit: nil, urlLimit: nil, stripHTTPS: false)
+        if full.utf8.count <= compactTabsByteBudget { return full }
+        let stripped = render(titleLimit: nil, urlLimit: nil, stripHTTPS: true)
+        if stripped.utf8.count <= compactTabsByteBudget { return stripped }
+        for (titleCap, urlCap) in [(48, 80), (36, 60), (28, 44), (22, 34), (16, 26), (12, 20), (8, 14), (4, 8)] {
+            let candidate = render(titleLimit: titleCap, urlLimit: urlCap, stripHTTPS: true)
+            if candidate.utf8.count <= compactTabsByteBudget { return candidate }
+        }
+        return render(titleLimit: 0, urlLimit: 0, stripHTTPS: true)
     }
 
     /// Plain-text framing (header JSON line + raw body) to avoid JSON `\n`/`\"` escaping bloat.

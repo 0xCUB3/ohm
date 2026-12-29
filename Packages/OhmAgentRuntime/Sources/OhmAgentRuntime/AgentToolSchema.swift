@@ -711,7 +711,7 @@ public enum AgentToolCatalog {
             schema("browser_act", actShot, required: ["action"], additional: false, tab: true, mac: true),
             ro(
                 "browser_read",
-                ["tabIDs": arr(s), "offset": i, "maxChars": i, "hidden": b, "fromTop": b],
+                ["tabIDs": arr(s), "offset": i, "maxChars": i, "maxLinks": z, "grep": s, "hidden": b, "fromTop": b],
                 additional: false, tab: true, mac: true),
             ro(
                 "browser_screenshot",
@@ -741,7 +741,7 @@ public enum AgentToolCatalog {
                 "browser_repl",
                 ["code": s, "timeoutSeconds": n],
                 required: ["code"], additional: false),
-            ro(toolSearchToolName, ["query": s, "queries": arr(s)], additional: false),
+            ro(toolSearchToolName, ["query": s, "queries": arr(s), "detail": s], additional: false),
             schema(toolCallToolName, ["name": s, "arguments": prop("object")], required: ["name"], additional: false),
             schema(
                 "computer",
@@ -847,7 +847,7 @@ public enum AgentToolCatalog {
                 [
                     "action": en(["recall", "search", "read", "remember", "forget"], "recall"),
                     "query": s, "sources": arr(en(RecallHit.Source.allCases.map(\.rawValue))), "limit": int(10),
-                    "id": s, "path": s, "offset": z,
+                    "id": s, "path": s, "offset": z, "maxChars": int(min: 1),
                     "text": s, "host": s,
                     "kind": en(["preference", "convention", "fact", "playbook", "note", "rule"]), "sourceURL": s,
                 ]),
@@ -1280,6 +1280,128 @@ public actor AgentToolDispatcher {
     }
     @TaskLocal private static var reachedTabs: ReachedTabs?
 
+    private static let localBatchReadMaxBytes = 24_000
+
+    private static let replHelperSnippets: [String: String] = [
+        "browser_evaluate": #"browser_repl({code: "return await evaluate('...')"})"#,
+        "browser_console": #"browser_repl({code: "return await console()"})"#,
+        "browser_network": #"browser_repl({code: "return await network()"})"#,
+        "browser_inspect": #"browser_repl({code: "return await inspect({selector: '...'})"})"#,
+        "browser_transcript": #"browser_repl({code: "return await transcript()"})"#,
+        "browser_media": #"browser_repl({code: "return await media()"})"#,
+        "browser_copy": #"browser_repl({code: "return await copy()"})"#,
+        "browser_batch": #"browser_repl({code: "return await batch([...])"})"#,
+        "browser_menu": #"browser_repl({code: "return await menu({list: 'commands'})"})"#,
+        "browser_focus": #"browser_repl({code: "return await tabs.focus(tabID)"})"#,
+        "browser_spaces": #"browser_repl({code: "return await spaces()"})"#,
+        "browser_adblock": #"browser_repl({code: "return await adblock({action: 'status'})"})"#,
+        "vault_new_password": #"browser_repl({code: "return await vault.newPassword()"})"#,
+    ]
+
+    private static let toolNameAliases: [String: String] = [
+        "browser_capture": "browser_screenshot",
+        "browser_snap": "browser_snapshot",
+        "browser_click": "browser_act",
+        "browser_type": "browser_act",
+        "browser_fill": "browser_act",
+        "browser_press": "browser_act",
+        "browser_scroll": "browser_act",
+        "browser_goto": "browser_navigate",
+        "browser_reload": "browser_navigate",
+        "browser_back": "browser_navigate",
+        "browser_forward": "browser_navigate",
+        "browser_pdf": "browser_screenshot",
+        "browser_handoff": "browser_show",
+        "browser_captcha": "browser_show",
+        "browser_signin": "browser_login",
+        "browser_passkey": "browser_login",
+        "browser_js": "browser_repl",
+        "browser_eval": "browser_repl",
+        "screenshot": "browser_screenshot",
+        "snapshot": "browser_snapshot",
+        "navigate": "browser_navigate",
+        "login": "browser_login",
+        "search": "browser_search",
+        "fetch": "browser_fetch",
+        "read": "browser_read",
+        "open": "browser_open",
+        "close": "browser_close",
+        "tabs": "browser_tabs",
+        "repl": "browser_repl",
+        "mac": "computer",
+        "simulator": "device",
+        "memory_search": "memory",
+        "memory_recall": "memory",
+        "memory_read": "memory",
+        "memory_remember": "memory",
+        "memory_forget": "memory",
+        "activity_recent": "activity",
+        "activity_search": "activity",
+        "activity_read": "activity",
+    ]
+
+    private static func editDistance(_ a: String, _ b: String) -> Int {
+        let lhs = Array(a.lowercased())
+        let rhs = Array(b.lowercased())
+        if lhs.isEmpty { return rhs.count }
+        if rhs.isEmpty { return lhs.count }
+        var prev = Array(0...rhs.count)
+        var curr = Array(repeating: 0, count: rhs.count + 1)
+        for (i, lc) in lhs.enumerated() {
+            curr[0] = i + 1
+            for (j, rc) in rhs.enumerated() {
+                curr[j + 1] = min(prev[j + 1] + 1, curr[j] + 1, prev[j] + (lc == rc ? 0 : 1))
+            }
+            swap(&prev, &curr)
+        }
+        return prev[rhs.count]
+    }
+
+    static func unknownToolHint(
+        for name: String, allowedToolNames: Set<String>?, allowInternalAskTools: Bool,
+        isPrivateSpace: Bool = false, isReadOnlyMode: Bool = false
+    ) -> String? {
+        if let snippet = replHelperSnippets[name],
+            allowedToolNames?.contains("browser_repl") ?? true
+        {
+            return "\(name) runs inside browser_repl. Use: \(snippet)"
+        }
+        let eligible = AgentToolCatalog.allTools.map(\.name).filter { candidate in
+            guard allowedToolNames?.contains(candidate) ?? true else { return false }
+            if AgentToolCatalog.selfHealToolNames.contains(candidate) {
+                guard allowInternalAskTools, !isPrivateSpace else { return false }
+                if candidate == "ohm_repair", isReadOnlyMode { return false }
+            }
+            return true
+        }
+        let eligibleSet = Set(eligible)
+        let lower = name.lowercased()
+        if let mapped = toolNameAliases[lower], eligibleSet.contains(mapped) {
+            let callHint =
+                AgentToolCatalog.eagerToolNames.contains(mapped)
+                ? "\(mapped)(...)"
+                : #"tool_call({name: "\#(mapped)", arguments: {}})"#
+            return "Did you mean '\(mapped)'? Use \(callHint)."
+        }
+        var best: (name: String, dist: Int)?
+        for candidate in eligible where candidate != name {
+            let dist = editDistance(lower, candidate)
+            let maxDist = max(2, min(4, candidate.count / 4))
+            guard dist <= maxDist else { continue }
+            if best == nil || dist < best!.dist {
+                best = (candidate, dist)
+            }
+        }
+        if let best {
+            let callHint =
+                AgentToolCatalog.eagerToolNames.contains(best.name)
+                ? "\(best.name)(...)"
+                : #"tool_call({name: "\#(best.name)", arguments: {}})"#
+            return "Did you mean '\(best.name)'? Use \(callHint)."
+        }
+        return nil
+    }
+
     private func ensureToolAllowed(_ name: String, context: AgentPolicyContext, viaREPL: Bool = false) throws {
         if AgentToolCatalog.selfHealToolNames.contains(name), !context.allowInternalAskTools {
             throw AgentDispatchError.blockedByPolicy(
@@ -1291,11 +1413,26 @@ public actor AgentToolDispatcher {
                     && !context.excludedToolNames.contains("browser_repl"))
                 || allowedToolNames?.contains(name) == true
             guard allowed && !context.excludedToolNames.contains(name) else {
+                let effectiveAllowed = allowedToolNames.map { $0.subtracting(context.excludedToolNames) }
+                if !viaREPL,
+                    let hint = Self.unknownToolHint(
+                        for: name, allowedToolNames: effectiveAllowed,
+                        allowInternalAskTools: context.allowInternalAskTools)
+                {
+                    throw AgentDispatchError.unknownTool("\(name). \(hint)")
+                }
                 throw AgentDispatchError.unknownTool(name)
             }
             return
         }
         if (allowedToolNames.map { !$0.contains(name) } ?? false) || context.excludedToolNames.contains(name) {
+            let effectiveAllowed = allowedToolNames.map { $0.subtracting(context.excludedToolNames) }
+            if let hint = Self.unknownToolHint(
+                for: name, allowedToolNames: effectiveAllowed,
+                allowInternalAskTools: context.allowInternalAskTools)
+            {
+                throw AgentDispatchError.unknownTool("\(name). \(hint)")
+            }
             throw AgentDispatchError.unknownTool(name)
         }
     }
@@ -1347,6 +1484,15 @@ public actor AgentToolDispatcher {
                     throw Self.invalid("Nested tool_call is not allowed.")
                 }
                 guard AgentToolCatalog.askMCPToolNames.contains(innerName) else {
+                    let effectiveAllowed = allowedToolNames.map { $0.subtracting(context.excludedToolNames) }
+                    let mode = await context.currentPermissions().mode
+                    if let hint = Self.unknownToolHint(
+                        for: innerName, allowedToolNames: effectiveAllowed,
+                        allowInternalAskTools: context.allowInternalAskTools,
+                        isPrivateSpace: context.isPrivateSpace, isReadOnlyMode: mode == .look)
+                    {
+                        throw AgentDispatchError.unknownTool("\(innerName). \(hint)")
+                    }
                     throw AgentDispatchError.unknownTool(innerName)
                 }
                 if AgentToolCatalog.selfHealToolNames.contains(innerName), !context.allowInternalAskTools {
@@ -1585,39 +1731,59 @@ public actor AgentToolDispatcher {
             let bridge = try requireBridge()
             let asked = Self.readOptions(args)
             let options = try remote?.bounded(asked) ?? asked
+            let grep = Self.optionalTrimmed(Self.str("grep", args))
+            let maxLinks = Self.int("maxLinks", args).map { max(0, $0) }
             guard let rawIDs = args["tabIDs"] as? [String], !rawIDs.isEmpty else {
                 return Self.json(
                     try await readOnePage(
-                        from: args, options: options, bridge: bridge, includeTabID: false, context: context))
+                        from: args, options: options, maxLinks: maxLinks, grep: grep, bridge: bridge,
+                        includeTabID: false, context: context))
             }
+            let aggregateMaxBytes = remote?.maxBatchOutputBytes ?? Self.localBatchReadMaxBytes
+            let perTabOptions: AgentPageReadOptions = {
+                var o = options
+                if remote == nil, o.maxChars == nil {
+                    o.maxChars = max(1_000, (aggregateMaxBytes - 512) / max(1, rawIDs.count))
+                }
+                return o
+            }()
             var outputs: [[String: Any]] = []
             var usedBytes = 0
+            var budgetExhausted = false
+            func appendEntry(_ entry: [String: Any]) {
+                let entryBytes = Self.json(entry).utf8.count + (outputs.isEmpty ? 12 : 1)
+                usedBytes += entryBytes
+                outputs.append(entry)
+            }
             for rawID in rawIDs {
                 try Task.checkCancellation()
-                if let remote, usedBytes >= remote.maxBatchOutputBytes {
-                    outputs.append(["tabID": rawID, "error": "Not read: this answer is full. Read it in another call."])
+                if budgetExhausted || (!outputs.isEmpty && usedBytes >= aggregateMaxBytes) {
+                    appendEntry(["tabID": rawID, "error": "Not read: this answer is full. Read it in another call."])
                     continue
                 }
                 guard let parsed = UUID(uuidString: rawID) else {
-                    outputs.append(["tabID": rawID, "error": "Invalid tabID"])
+                    appendEntry(["tabID": rawID, "error": "Invalid tabID"])
                     continue
                 }
                 do {
                     let page = try await readOnePage(
-                        from: ["tabID": parsed.uuidString], options: options, bridge: bridge, includeTabID: true,
-                        context: context)
-                    if let remote {
-                        usedBytes += Self.json(page).utf8.count
-                        guard usedBytes <= remote.maxBatchOutputBytes else {
-                            outputs.append([
-                                "tabID": rawID,
-                                "error": "Left out: this answer is full. Read it alone, or with a smaller `maxChars`.",
-                            ])
-                            continue
-                        }
+                        from: ["tabID": parsed.uuidString], options: perTabOptions, maxLinks: maxLinks, grep: grep,
+                        bridge: bridge, includeTabID: true, context: context)
+                    let pageBytes = Self.json(page).utf8.count + (outputs.isEmpty ? 12 : 1)
+                    guard usedBytes + pageBytes <= aggregateMaxBytes else {
+                        budgetExhausted = true
+                        appendEntry([
+                            "tabID": rawID,
+                            "error": "Left out: this answer is full. Read it alone, or with a smaller `maxChars`.",
+                        ])
+                        continue
                     }
+                    usedBytes += pageBytes
                     outputs.append(page)
-                } catch { outputs.append(["tabID": rawID, "error": "\(error)"]) }
+                } catch {
+                    let bounded = String("\(error)".prefix(240))
+                    appendEntry(["tabID": rawID, "error": bounded])
+                }
             }
             return Self.json(["pages": outputs])
         case "browser_transcript": return try await executeTranscript(args: args)
@@ -2672,7 +2838,7 @@ public actor AgentToolDispatcher {
         for index in responses.indices where responses[index].fetched != nil {
             await recoverBlockedPages(
                 in: &responses[index].fetched!, context: context, maxChars: maxChars, maxLinks: maxLinks,
-                allowedOrigins: allowedOrigins)
+                grep: grep, offset: 0, allowedOrigins: allowedOrigins)
         }
         finishUntrustedRead(responses.flatMap { $0.hits.map(\.url) }, context: context)
         return args["queries"] != nil
@@ -2766,14 +2932,16 @@ public actor AgentToolDispatcher {
         let isBatch = rawURLs.count > 1
         let maxChars = min(max(Self.int("maxChars", args) ?? (isBatch ? 4_500 : 12_000), 1), 40_000)
         let maxLinks = max(Self.int("maxLinks", args) ?? (isBatch ? 6 : 15), 0)
+        let grep = Self.optionalTrimmed(Self.str("grep", args))
+        let offset = max(0, Self.int("offset", args) ?? 0)
         let allowedOrigins = await redirectOrigins(context: context)
         var pages = await BrowserFetchService.fetchMany(
             urls: rawURLs, maxChars: maxChars, maxLinks: maxLinks,
-            grep: Self.optionalTrimmed(Self.str("grep", args)), offset: max(0, Self.int("offset", args) ?? 0),
+            grep: grep, offset: offset,
             allowedOrigins: allowedOrigins)
         await recoverBlockedPages(
-            in: &pages, context: context, maxChars: max(maxChars, 18_000), maxLinks: maxLinks,
-            allowedOrigins: allowedOrigins)
+            in: &pages, context: context, maxChars: maxChars, maxLinks: maxLinks,
+            grep: grep, offset: offset, allowedOrigins: allowedOrigins)
         finishUntrustedRead(pages.map(\.finalURL), context: context)
         return args["urls"] != nil
             ? OhmJSON.string(pages.map(Self.compactFetchedPage))
@@ -2782,11 +2950,51 @@ public actor AgentToolDispatcher {
     private static func compactFetchedPage(_ page: BrowserFetchService.FetchedPage) -> [String: Any] {
         var obj = OhmJSON.object(page) as? [String: Any] ?? [:]
         if page.finalURL == page.url { obj.removeValue(forKey: "finalURL") }
+        if page.links.isEmpty { obj.removeValue(forKey: "links") }
         return obj
     }
     private static func compactSearchResponse(_ response: BrowserFetchService.SearchResponse) -> [String: Any] {
-        var obj = OhmJSON.object(response) as? [String: Any] ?? [:]
-        if let fetched = response.fetched { obj["fetched"] = fetched.map(compactFetchedPage) }
+        var obj: [String: Any] = ["query": response.query]
+        if let error = response.error { obj["error"] = error }
+        guard let fetched = response.fetched, !fetched.isEmpty else {
+            obj["hits"] = response.hits.map { ["title": $0.title, "url": $0.url, "snippet": $0.snippet] }
+            return obj
+        }
+        var indexByExactURL: [String: Int] = [:]
+        var indexByFinalURL: [String: Int] = [:]
+        for (idx, page) in fetched.enumerated() {
+            if indexByExactURL[page.url] == nil { indexByExactURL[page.url] = idx }
+            if indexByFinalURL[page.finalURL] == nil { indexByFinalURL[page.finalURL] = idx }
+        }
+        var consumedIndices: Set<Int> = []
+        var mergedHits: [[String: Any]] = []
+        for hit in response.hits {
+            var entry: [String: Any] = ["title": hit.title, "url": hit.url, "snippet": hit.snippet]
+            let matchedIndex =
+                indexByExactURL[hit.url].flatMap { consumedIndices.contains($0) ? nil : $0 }
+                ?? indexByFinalURL[hit.url].flatMap { consumedIndices.contains($0) ? nil : $0 }
+            if let idx = matchedIndex {
+                consumedIndices.insert(idx)
+                let page = fetched[idx]
+                if (entry["title"] as? String ?? "").isEmpty, !page.title.isEmpty {
+                    entry["title"] = page.title
+                }
+                if page.finalURL != hit.url { entry["finalURL"] = page.finalURL }
+                entry["status"] = page.status
+                if !page.contentType.isEmpty { entry["contentType"] = page.contentType }
+                if !page.text.isEmpty { entry["text"] = page.text }
+                if !page.links.isEmpty { entry["links"] = OhmJSON.object(page.links) }
+                if page.truncated { entry["truncated"] = true }
+                if let next = page.nextOffset { entry["nextOffset"] = next }
+                if let fallback = page.needsBrowserFallback { entry["needsBrowserFallback"] = fallback }
+                if let err = page.error { entry["fetchError"] = err }
+            }
+            mergedHits.append(entry)
+        }
+        for (idx, page) in fetched.enumerated() where !consumedIndices.contains(idx) {
+            mergedHits.append(compactFetchedPage(page))
+        }
+        obj["hits"] = mergedHits
         return obj
     }
 
@@ -2798,7 +3006,7 @@ public actor AgentToolDispatcher {
     }
     private func recoverBlockedPages(
         in pages: inout [BrowserFetchService.FetchedPage], context: AgentPolicyContext, maxChars: Int, maxLinks: Int,
-        allowedOrigins: Set<String>?
+        grep: String? = nil, offset: Int = 0, allowedOrigins: Set<String>?
     ) async {
         guard let bridge, !context.isPrivateSpace, await context.currentPermissions().mode != .look else { return }
         let allowed = allowedOrigins.map { Set($0.map { $0.lowercased() }) }
@@ -2813,27 +3021,66 @@ public actor AgentToolDispatcher {
             else { return nil }
             return (i, p.url, url)
         }
+        guard !blocked.isEmpty else { return }
+        let grepTerms = BrowserFetchService.parseGrepTerms(grep)
+        let linkCap = offset > 0 ? 0 : max(0, maxLinks)
         let recovered = await blocked.concurrentMap { i, addr, url -> (Int, BrowserFetchService.FetchedPage, Bool)? in
             guard let tab = try? await Self.openUnseen(url, bridge: bridge) else { return nil }
             defer { Task { _ = await bridge.closeTab(id: tab.id) } }
-            guard let read = try? await bridge.readPage(tabID: tab.id),
+            var readOptions = AgentPageReadOptions()
+            if grepTerms.isEmpty {
+                readOptions.offset = max(0, offset)
+                readOptions.maxChars = max(1, maxChars)
+            } else {
+                readOptions.offset = 0
+                readOptions.maxChars = max(maxChars, 18_000)
+            }
+            guard let read = try? await bridge.readPage(tabID: tab.id, options: readOptions),
                 allowed == nil || URL(string: read.url).map(isAllowed) == true
             else { return nil }
-            let text = read.paragraphs.joined(separator: "\n")
-            guard !text.prefix(maxChars).allSatisfy(\.isWhitespace) else { return nil }
+            let rawText = read.paragraphs.joined(separator: "\n")
+            guard !rawText.allSatisfy(\.isWhitespace) else { return nil }
+            let textOut: String
+            let truncatedOut: Bool
+            let nextOut: Int?
+            if grepTerms.isEmpty {
+                let paged = BrowserFetchService.applyGrepIfNeeded(rawText, terms: [], budget: maxChars, offset: 0)
+                textOut = paged.text
+                if paged.truncated {
+                    truncatedOut = true
+                    nextOut = max(0, offset) + paged.text.count
+                } else {
+                    truncatedOut = read.nextOffset != nil
+                    nextOut = read.nextOffset
+                }
+            } else {
+                let paged = BrowserFetchService.applyGrepIfNeeded(
+                    rawText, terms: grepTerms, budget: maxChars, offset: offset)
+                textOut = paged.text
+                truncatedOut = paged.truncated
+                nextOut = paged.next
+            }
             return (
                 i,
                 BrowserFetchService.FetchedPage(
                     url: addr, finalURL: read.url.isEmpty ? addr : read.url, status: 200,
                     contentType: "text/html (browser-fallback)", title: read.title,
-                    text: text.count > maxChars ? String(text.prefix(maxChars)) + "…" : text,
-                    links: Array(read.links.prefix(maxLinks)), truncated: text.count > maxChars, error: nil),
-                SignedInSigns.areShown(in: text, addresses: read.links.map(\.url))
+                    text: textOut,
+                    links: Array(read.links.prefix(linkCap)), truncated: truncatedOut, error: nil,
+                    nextOffset: nextOut),
+                SignedInSigns.areShown(in: rawText, addresses: read.links.map(\.url))
             )
         }
+        var didRecover = false
         for (i, page, cred) in recovered.compactMap({ $0 }) {
             if cred { markCredentialed(origin: Self.strictCanonicalOrigin(forURLString: page.finalURL)) }
             pages[i] = page
+            didRecover = true
+        }
+        if didRecover, pages.count > 1 {
+            let capSum = maxChars > Int.max / pages.count ? Int.max : maxChars * pages.count
+            let sharedBudget = max(1, min(BrowserFetchService.sharedBatchMaxChars, capSum))
+            BrowserFetchService.balanceBatchBudget(&pages, totalBudget: sharedBudget)
         }
     }
     private static func openUnseen(_ url: URL, bridge: any OhmBrowserBridge) async throws -> AgentTabSummary {
@@ -2843,12 +3090,15 @@ public actor AgentToolDispatcher {
     }
     private func executeOpen(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let bridge = try requireBridge()
-        let (returnSnapshot, returnRead) = (Self.flag("returnSnapshot", args, true), Self.flag("returnRead", args))
+        let returnRead = Self.flag("returnRead", args)
+        let returnSnapshot = Self.flag("returnSnapshot", args, !returnRead)
         guard let rawURLs = args["urls"] as? [String], !rawURLs.isEmpty else {
             return try await openTab(
                 rawURL: Self.str("url", args), background: Self.flag("background", args, true),
                 returnSnapshot: returnSnapshot, returnRead: returnRead, bridge: bridge, context: context)
         }
+        let perTabBudget =
+            (returnSnapshot || returnRead) ? max(800, 12_000 / max(1, rawURLs.count)) : 0
         var results = [String](repeating: "", count: rawURLs.count)
         let valid = rawURLs.indices.filter { idx in
             guard Self.address(rawURLs[idx]) == nil else { return true }
@@ -2866,7 +3116,7 @@ public actor AgentToolDispatcher {
                         idx,
                         try await self.openTab(
                             rawURL: rawURLs[idx], background: true, returnSnapshot: returnSnapshot,
-                            returnRead: returnRead, bridge: bridge, context: context)
+                            returnRead: returnRead, previewBudget: perTabBudget, bridge: bridge, context: context)
                     )
                 } catch { return (idx, Self.json(["url": rawURLs[idx], "error": "\(error)"])) }
             }
@@ -3057,13 +3307,33 @@ public actor AgentToolDispatcher {
         return Self.json(["ok": outcome == .shown, "outcome": outcome.rawValue, "tabID": tabID.uuidString])
     }
     private func readOnePage(
-        from args: [String: Any], options: AgentPageReadOptions, bridge: any OhmBrowserBridge, includeTabID: Bool,
-        context: AgentPolicyContext
+        from args: [String: Any], options: AgentPageReadOptions, maxLinks: Int? = nil, grep: String? = nil,
+        bridge: any OhmBrowserBridge, includeTabID: Bool, context: AgentPolicyContext
     ) async throws -> [String: Any] {
         let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
         let page = try await bridge.readPage(tabID: tabID, options: options)
         await recordPageRead(page, in: tabID)
         var output = OhmJSON.object(page) as? [String: Any] ?? [:]
+        if let grep {
+            let terms = BrowserFetchService.parseGrepTerms(grep)
+            if !terms.isEmpty {
+                let rawText = page.paragraphs.joined(separator: "\n")
+                let budget = max(1, options.maxChars ?? 12_000)
+                let filtered = BrowserFetchService.applyGrepIfNeeded(
+                    rawText, terms: terms, budget: budget, offset: options.offset)
+                output["paragraphs"] = [filtered.text]
+                if filtered.truncated { output["truncated"] = true }
+            }
+        }
+        if let maxLinks {
+            if maxLinks == 0 || page.links.isEmpty {
+                output.removeValue(forKey: "links")
+            } else if page.links.count > maxLinks {
+                output["links"] = OhmJSON.object(Array(page.links.prefix(maxLinks)))
+            }
+        } else if page.links.isEmpty {
+            output.removeValue(forKey: "links")
+        }
         if includeTabID { output["tabID"] = tabID.uuidString }
         output["cite"] = citation(of: page.url, tabID: tabID, as: Self.passageCitation)
         return output
@@ -3292,14 +3562,25 @@ public actor AgentToolDispatcher {
             return output
         }
         let lines = snap.tree.split(separator: "\n", omittingEmptySubsequences: false)
-        var (kept, size) = ([Substring](), 0)
-        for line in lines.dropFirst(offset) where size + line.count <= Self.outlineChars || kept.isEmpty {
+        var (kept, size, consumed) = ([Substring](), 0, 0)
+        for line in lines.dropFirst(offset) {
+            let sep = kept.isEmpty ? 0 : 1
+            if !kept.isEmpty, size + sep + line.count > Self.outlineChars { break }
+            if kept.isEmpty, line.count > Self.outlineChars {
+                let marker = "… [line truncated]"
+                let budget = max(1, Self.outlineChars - marker.count)
+                let clipped = String(line.prefix(budget)) + marker
+                kept.append(clipped[...])
+                size = clipped.count
+                consumed = 1
+                break
+            }
             kept.append(line)
-            size += line.count + 1
-            if size > Self.outlineChars { break }
+            size += sep + line.count
+            consumed += 1
         }
         output["tree"] = kept.joined(separator: "\n")
-        if offset + kept.count < lines.count { output["nextOffset"] = offset + kept.count }
+        if offset + consumed < lines.count { output["nextOffset"] = offset + consumed }
         return output
     }
     private func executeBatch(args: [String: Any], context: AgentPolicyContext) async throws -> String {
@@ -3360,7 +3641,8 @@ public actor AgentToolDispatcher {
 
     // MARK: - Memory Tool Implementations
 
-    private static let noteChars = 100_000
+    private static let noteChars = 8_000
+    private static let maxNoteChars = 100_000
     /// Keeps JSON-encoded note pages well under the 4 MB MCP bridge transport limit even for multibyte text.
     private static let noteMaxUTF8Bytes = 1_000_000
 
@@ -3510,7 +3792,20 @@ public actor AgentToolDispatcher {
             lists += await bridge.recall(query: query, sources: browserSources, access: access, limit: limit)
             scopeTaintGate.markReadUntrusted()
         }
-        return try encodeCodable(RecallHit.fuse(lists, limit: limit))
+        return OhmJSON.string(
+            RecallHit.fuse(lists, limit: limit).map { hit in
+                var item: [String: Any] = [
+                    "id": hit.id,
+                    "source": hit.source.rawValue,
+                    "title": hit.title,
+                    "snippet": hit.snippet.count > 240 ? String(hit.snippet.prefix(239)) + "…" : hit.snippet,
+                    "pathOrURL": hit.pathOrURL,
+                    "score": (hit.score * 1_000).rounded() / 1_000,
+                    "updatedAt": hit.updatedAt.timeIntervalSinceReferenceDate,
+                ]
+                if let spaceID = hit.spaceID, !spaceID.isEmpty { item["spaceID"] = spaceID }
+                return item
+            }, fallback: "[]")
     }
     private func executeMemorySearch(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let access = context.effectiveMemoryAccess
@@ -3529,17 +3824,19 @@ public actor AgentToolDispatcher {
     private func executeMemoryRead(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let (memoryVault, access) = try requireMemoryVault(context: context)
         let offset = max(0, Self.int("offset", args) ?? 0)
+        let maxChars = min(max(1, Self.int("maxChars", args) ?? Self.noteChars), Self.maxNoteChars)
         if let rawID = Self.optionalNonEmpty(Self.str("id", args)) {
             // `memory_recall` names a note this way.
             let id = rawID.hasPrefix("memory:") ? String(rawID.dropFirst("memory:".count)) : rawID
             if let file = try await memoryVault.readApprovedNote(blockID: id, context: access) {
-                return Self.encodeNote(file, from: offset)
+                return Self.encodeNote(file, from: offset, maxChars: maxChars)
             }
             guard let note = await memoryVault.readExternalNote(id: id, context: access) else {
                 throw Self.invalid("No approved memory note \(id) in this Space")
             }
             return Self.encodeNote(
-                ["id": id, "path": note.path, "title": note.title], content: note.body, from: offset)
+                ["id": id, "path": note.path, "title": note.title], content: note.body, from: offset,
+                maxChars: maxChars)
         }
         guard let rawPath = Self.optionalNonEmpty(Self.str("path", args)) else {
             throw Self.invalid("Missing 'path'")
@@ -3556,7 +3853,7 @@ public actor AgentToolDispatcher {
         else {
             throw Self.invalid("No approved memory note \(trimmed) in this Space")
         }
-        return Self.encodeNote(file, from: offset)
+        return Self.encodeNote(file, from: offset, maxChars: maxChars)
     }
     private func executeMemoryRemember(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let (memoryVault, access) = try requireMemoryVault(context: context)
@@ -3811,7 +4108,36 @@ public actor AgentToolDispatcher {
         for proposal in report.proposals where proposal.tier == .confirmable {
             issuedRepairProposals[proposal.proposalID] = proposal
         }
-        return try encodeCodable(report)
+        return Self.compactDiagnoseReport(report)
+    }
+
+    private static func compactDiagnoseReport(_ report: AgentDiagnoseReport) -> String {
+        var obj = OhmJSON.object(report) as? [String: Any] ?? [:]
+        for key in ["findings", "settings", "proposals", "humanCards", "recentEvents", "recentRepairs"] {
+            if let arr = obj[key] as? [Any], arr.isEmpty { obj.removeValue(forKey: key) }
+        }
+        if var events = obj["recentEvents"] as? [[String: Any]] {
+            if events.count > 12 { events = Array(events.suffix(12)) }
+            for i in events.indices {
+                if let msg = events[i]["message"] as? String, msg.count > 240 {
+                    events[i]["message"] = String(msg.prefix(239)) + "…"
+                }
+            }
+            obj["recentEvents"] = events
+        }
+        if let repairs = obj["recentRepairs"] as? [[String: Any]], repairs.count > 10 {
+            obj["recentRepairs"] = Array(repairs.suffix(10))
+        }
+        if var findings = obj["findings"] as? [[String: Any]] {
+            if findings.count > 20 { findings = Array(findings.prefix(20)) }
+            for i in findings.indices {
+                if let detail = findings[i]["detail"] as? String, detail.count > 320 {
+                    findings[i]["detail"] = String(detail.prefix(319)) + "…"
+                }
+            }
+            obj["findings"] = findings
+        }
+        return Self.json(obj)
     }
 
     private func runOhmRepair(args: [String: Any], context: AgentPolicyContext) async throws -> String {
@@ -5016,7 +5342,7 @@ public actor AgentToolDispatcher {
     }
     private func openTab(
         rawURL: String?, background: Bool, returnSnapshot: Bool, returnRead: Bool = false,
-        bridge: any OhmBrowserBridge, context: AgentPolicyContext
+        previewBudget: Int = 0, bridge: any OhmBrowserBridge, context: AgentPolicyContext
     ) async throws -> String {
         guard let url = Self.address(rawURL) else {
             throw Self.invalid("browser_open needs a web address or a file's path")
@@ -5041,20 +5367,24 @@ public actor AgentToolDispatcher {
         }
         invalidatePendingGrantsOnMutation()
         return try await describeOpened(
-            tab, returnSnapshot: returnSnapshot, returnRead: returnRead, bridge: bridge, context: context)
+            tab, returnSnapshot: returnSnapshot, returnRead: returnRead, previewBudget: previewBudget,
+            bridge: bridge, context: context)
     }
     private func describeOpened(
-        _ tab: AgentTabSummary, returnSnapshot: Bool, returnRead: Bool, bridge: any OhmBrowserBridge,
-        context: AgentPolicyContext
+        _ tab: AgentTabSummary, returnSnapshot: Bool, returnRead: Bool, previewBudget: Int = 0,
+        bridge: any OhmBrowserBridge, context: AgentPolicyContext
     ) async throws -> String {
         if Task.isCancelled { return try encodeCodable(tab) }
         guard returnSnapshot || returnRead, !context.isPrivateSpace else { return try encodeCodable(tab) }
         var dict = OhmJSON.object(tab) as? [String: Any] ?? [:]
+        let totalBudget = previewBudget > 0 ? previewBudget : (returnSnapshot && returnRead ? 4_000 : 4_000)
+        let snapBudget = returnRead ? totalBudget / 2 : totalBudget
+        let readBudget = returnSnapshot ? totalBudget / 2 : (previewBudget > 0 ? previewBudget : 8_000)
         if returnSnapshot,
             let snap = try? await captureAndRecordSnapshot(tabID: tab.id, bridge: bridge, context: context)
         {
             if !snap.title.isEmpty { dict["title"] = snap.title }
-            dict["tree"] = Self.compactSnapshotTree(snap.tree, maxChars: 4000)
+            dict["tree"] = Self.compactSnapshotTree(snap.tree, maxChars: snapBudget)
             if let loadNote = snap.loadNote { dict["loadNote"] = loadNote }
             (dict["generation"], dict["refsCount"], dict["url"]) = (snap.generation, snap.refsCount, snap.url)
         }
@@ -5062,8 +5392,26 @@ public actor AgentToolDispatcher {
             await recordPageRead(read, in: tab.id)
             if !read.title.isEmpty { dict["title"] = read.title }
             if let loadNote = read.loadNote { dict["loadNote"] = loadNote }
-            dict["paragraphs"] = read.paragraphs
-            if !read.links.isEmpty { dict["links"] = read.links.map { ["text": $0.text, "url": $0.url] } }
+            var kept: [String] = []
+            var used = 0
+            var truncated = false
+            for paragraph in read.paragraphs {
+                let extra = kept.isEmpty ? paragraph.count : paragraph.count + 2
+                if used + extra > readBudget {
+                    if kept.isEmpty {
+                        kept.append(String(paragraph.prefix(readBudget)) + "…")
+                    }
+                    truncated = true
+                    break
+                }
+                kept.append(paragraph)
+                used += extra
+            }
+            dict["paragraphs"] = kept
+            if truncated { dict["readTruncated"] = true }
+            if !read.links.isEmpty {
+                dict["links"] = Array(read.links.prefix(10)).map { ["text": $0.text, "url": $0.url] }
+            }
         }
         return Self.json(dict)
     }
@@ -5429,18 +5777,20 @@ public actor AgentToolDispatcher {
     private func resolveTabURLString(tabID: UUID, bridge: any OhmBrowserBridge) async -> String {
         await visibleTabs(on: bridge).first(where: { $0.id == tabID })?.urlString ?? ""
     }
-    private static func encodeNote(_ file: MemoryNoteFile, from offset: Int) -> String {
+    private static func encodeNote(_ file: MemoryNoteFile, from offset: Int, maxChars: Int = noteChars) -> String {
         encodeNote(
             ["id": file.metadata.id, "path": file.path.relativePath, "title": file.title], content: file.body,
-            from: offset)
+            from: offset, maxChars: maxChars)
     }
     /// A note whole, or in parts when it is too long for one answer to reach an agent.
-    private static func encodeNote(_ about: [String: Any], content: String, from offset: Int) -> String {
+    private static func encodeNote(
+        _ about: [String: Any], content: String, from offset: Int, maxChars: Int = noteChars
+    ) -> String {
         let rest = content.dropFirst(offset)
         var end = rest.startIndex
         var takenChars = 0
         var utf8Bytes = 0
-        while end < rest.endIndex, takenChars < noteChars {
+        while end < rest.endIndex, takenChars < maxChars {
             let next = rest.index(after: end)
             let charBytes = rest[end..<next].utf8.count
             if takenChars > 0, utf8Bytes + charBytes > noteMaxUTF8Bytes { break }
@@ -5752,12 +6102,30 @@ public actor AgentToolDispatcher {
         guard let valid = AgentToolCatalog.validBrowserArguments[toolName] else { return }
         let unknown = args.keys.filter { !valid.contains($0) }.sorted()
         guard !unknown.isEmpty else { return }
-        let hint =
-            unknown.contains("tab") && valid.contains("tabID") ? " Did you mean 'tabID'?" : ""
+        var hints: [String] = []
+        let action = (str("action", args) ?? "").lowercased()
+        for bad in unknown {
+            if bad == "tab" && valid.contains("tabID") {
+                hints.append("Did you mean 'tabID'?")
+            } else if bad == "key" && toolName == "browser_act" {
+                hints.append(action == "press" ? "press uses 'text' for the key name." : "Did you mean 'text'?")
+            } else if bad == "rootRef" && toolName == "browser_snapshot" {
+                hints.append("Did you mean 'ref'?")
+            } else if bad == "value" && toolName == "browser_act" {
+                hints.append("Did you mean 'text'?")
+            } else if bad == "url" && toolName == "browser_act" {
+                hints.append("browser_act acts on a tab; use browser_navigate for URLs.")
+            } else if let close = valid.sorted().min(by: { editDistance(bad, $0) < editDistance(bad, $1) }),
+                editDistance(bad, close) <= 2
+            {
+                hints.append("Did you mean '\(close)'?")
+            }
+        }
+        let hintText = hints.isEmpty ? "" : " " + hints.joined(separator: " ")
         let expected = valid.filter { $0 != "tabId" && $0 != "tab_id" && $0 != "includeRefs" }.sorted()
             .joined(separator: ", ")
         throw Self.invalid(
-            "Unknown argument(s) for \(toolName): \(unknown.joined(separator: ", ")).\(hint) Valid arguments: \(expected)."
+            "Unknown argument(s) for \(toolName): \(unknown.joined(separator: ", ")).\(hintText) Valid arguments: \(expected)."
         )
     }
     static func isEmptyStartPage(_ rawURL: String) -> Bool {
@@ -5814,16 +6182,44 @@ public actor AgentToolDispatcher {
         else { throw Self.invalid("Arguments must be a JSON object") }
         return obj
     }
+    private static func toolSignature(for def: AgentToolDefinition) -> String {
+        guard let schema = OhmJSON.parseObject(def.inputSchemaJSON),
+            let props = schema["properties"] as? [String: Any], !props.isEmpty
+        else { return "\(def.name)()" }
+        let required = Set((schema["required"] as? [String]) ?? [])
+        let parts = props.keys.sorted { lhs, rhs in
+            let lReq = required.contains(lhs)
+            let rReq = required.contains(rhs)
+            return lReq != rReq ? lReq : lhs < rhs
+        }.map { key -> String in
+            let opt = required.contains(key) ? "" : "?"
+            if let prop = props[key] as? [String: Any], let vals = prop["enum"] as? [String], vals.count <= 6 {
+                return "\(key)\(opt):\(vals.joined(separator: "|"))"
+            }
+            return "\(key)\(opt)"
+        }
+        return "\(def.name)(\(parts.joined(separator: ", ")))"
+    }
+
+    private static let compactREPLDescription =
+        "Run sandboxed JS (page, tabs, withTab, fs). Helpers: computer(), batch(), copy(), evaluate(), console(), network(), inspect(), transcript(), media(), menu(), tabs.focus(), spaces(), adblock(), vault.newPassword()."
+
     private func executeToolSearch(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let queries: [String]
+        let isExplicitBatch: Bool
         if let list = args["queries"] as? [String], !list.isEmpty {
             queries = list
+            isExplicitBatch = true
         } else if let single = Self.optionalTrimmed(Self.str("query", args)), !single.isEmpty {
             queries = [single]
+            isExplicitBatch = false
         } else {
             queries = ["*"]
+            isExplicitBatch = false
         }
         let permissionMode = await context.currentPermissions().mode
+        let detail = Self.trimmed(Self.str("detail", args)).lowercased()
+        let wantsFull = detail == "full"
         let eligible = AgentToolCatalog.allTools.filter {
             guard allowedToolNames?.contains($0.name) ?? true, !context.excludedToolNames.contains($0.name) else {
                 return false
@@ -5837,99 +6233,196 @@ public actor AgentToolDispatcher {
         let eligibleByName = Dictionary(uniqueKeysWithValues: eligible.map { ($0.name.lowercased(), $0) })
         let deferred = eligible.filter { AgentToolCatalog.deferredToolNames.contains($0.name) }
 
-        func description(for def: AgentToolDefinition) -> String {
+        func fullDescription(for def: AgentToolDefinition) -> String {
             let base = pack.description(ofTool: def.name)
             return def.name == "browser_repl" ? "\(base)\n\(OhmJSREPL.helperDocs)" : base
         }
-
-        if queries.contains(where: { Self.trimmed($0) == "*" || Self.trimmed($0).lowercased() == "all" }) {
-            let summaries = deferred.map { ["name": $0.name, "description": pack.description(ofTool: $0.name)] }
-            return Self.json(["tools": summaries])
+        func compactDescription(for def: AgentToolDefinition) -> String {
+            if def.name == "browser_repl" { return Self.compactREPLDescription }
+            let raw = pack.description(ofTool: def.name).replacingOccurrences(of: "\n", with: " ")
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let dot = trimmed.firstIndex(of: "."), trimmed.distance(from: trimmed.startIndex, to: dot) <= 110 {
+                return String(trimmed[...dot])
+            }
+            return trimmed.count > 110 ? String(trimmed.prefix(109)) + "…" : trimmed
         }
 
-        var matchedNames: [String] = []
-        var seen: Set<String> = []
-        func appendMatch(_ def: AgentToolDefinition) {
-            if seen.insert(def.name).inserted { matchedNames.append(def.name) }
+        if queries.contains(where: { Self.trimmed($0) == "*" || Self.trimmed($0).lowercased() == "all" }) {
+            let summaries = deferred.map { def -> [String: String] in
+                let desc =
+                    pack.description(ofTool: def.name)
+                    .split(separator: "\n", maxSplits: 1).first.map(String.init) ?? ""
+                let short = desc.count > 56 ? String(desc.prefix(55)) + "…" : desc
+                return ["name": def.name, "description": short]
+            }
+            return Self.json(["tools": summaries])
         }
 
         let aliases: [String: [String]] = [
             "repl": ["browser_repl"],
             "js": ["browser_repl"],
             "javascript": ["browser_repl"],
+            "console": ["browser_repl"],
+            "network": ["browser_repl"],
+            "inspect": ["browser_repl"],
+            "transcript": ["browser_repl"],
+            "captions": ["browser_repl"],
+            "media": ["browser_repl"],
+            "video": ["browser_repl"],
+            "audio": ["browser_repl"],
+            "menu": ["browser_repl"],
+            "download": ["watch", "browser_repl"],
+            "downloads": ["browser_repl", "watch"],
+            "history": ["browser_repl", "activity"],
+            "evaluate": ["browser_repl"],
+            "batch": ["browser_repl"],
+            "spaces": ["browser_repl"],
+            "adblock": ["browser_repl", "ohm_diagnose"],
             "shot": ["browser_screenshot"],
+            "capture": ["browser_screenshot"],
             "image": ["browser_screenshot"],
             "pdf": ["browser_screenshot"],
             "screenshot": ["browser_screenshot"],
+            "captcha": ["browser_show"],
+            "2fa": ["browser_show"],
+            "mfa": ["browser_show"],
+            "handoff": ["browser_show"],
+            "hand": ["browser_show"],
+            "show": ["browser_show"],
+            "reload": ["browser_navigate"],
+            "chromium": ["browser_navigate"],
+            "webkit": ["browser_navigate"],
+            "engine": ["browser_navigate"],
+            "navigate": ["browser_navigate"],
+            "back": ["browser_navigate"],
+            "forward": ["browser_navigate"],
             "login": ["browser_login"],
             "passkey": ["browser_login"],
             "signin": ["browser_login"],
+            "auth": ["browser_login"],
             "secret": [AgentToolCatalog.requestSecretToolName],
+            "token": [AgentToolCatalog.requestSecretToolName],
             "password": ["browser_login", AgentToolCatalog.requestSecretToolName],
             "question": [AgentToolCatalog.askQuestionToolName],
             "ask": [AgentToolCatalog.askQuestionToolName],
             "visual": [AgentToolCatalog.visualsGuideToolName],
+            "visuals": [AgentToolCatalog.visualsGuideToolName],
             "chart": [AgentToolCatalog.visualsGuideToolName],
+            "diagram": [AgentToolCatalog.visualsGuideToolName],
             "subagent": ["delegate_task", "task_status", "task_cancel"],
             "delegate": ["delegate_task", "orchestrator_capabilities"],
+            "parallel": ["delegate_task"],
+            "thread": ["thread"],
             "cron": ["schedule_task"],
             "schedule": ["schedule_task"],
+            "timer": ["schedule_task"],
             "webhook": ["schedule_task"],
             "pr": ["watch"],
-            "download": ["watch"],
+            "watch": ["watch"],
             "sim": ["device"],
             "simulator": ["device"],
             "emulator": ["device"],
+            "ios": ["device"],
+            "android": ["device"],
+            "device": ["device"],
             "mac": ["computer"],
+            "desktop": ["computer"],
+            "app": ["computer"],
+            "window": ["computer"],
+            "computer": ["computer"],
+            "memory": ["memory"],
+            "remember": ["memory"],
+            "recall": ["memory"],
+            "note": ["memory"],
+            "activity": ["activity"],
             "diagnose": ["ohm_diagnose"],
             "repair": ["ohm_repair", "ohm_diagnose"],
             "broken": ["ohm_diagnose"],
-            "adblock": ["ohm_diagnose"],
+            "bug": ["ohm_diagnose"],
             "heal": ["ohm_diagnose", "ohm_repair"],
         ]
+
+        var scoreByName: [String: Int] = [:]
+        var order: [String] = []
+        func bump(_ name: String, by score: Int) {
+            if scoreByName[name] == nil { order.append(name) }
+            scoreByName[name, default: 0] += score
+        }
 
         for rawQuery in queries {
             let trimmed = Self.trimmed(rawQuery).lowercased()
             guard !trimmed.isEmpty else { continue }
             if let exact = eligibleByName[trimmed] {
-                appendMatch(exact)
+                bump(exact.name, by: 100)
                 continue
             }
             let terms = trimmed.split { !$0.isLetter && !$0.isNumber && $0 != "_" }.map(String.init)
-            var nameHits: [AgentToolDefinition] = []
-            var bodyHits: [AgentToolDefinition] = []
+            var matchedStrong = false
             for term in terms {
                 if let mapped = aliases[term] {
-                    for aliasName in mapped {
-                        if let def = eligibleByName[aliasName] { nameHits.append(def) }
+                    for (rank, aliasName) in mapped.enumerated() {
+                        if let def = eligibleByName[aliasName] {
+                            bump(def.name, by: 60 - rank * 10)
+                            matchedStrong = true
+                        }
                     }
                 }
             }
+            var bodyHits: [AgentToolDefinition] = []
             for def in eligible
             where def.name != AgentToolCatalog.toolSearchToolName
                 && def.name != AgentToolCatalog.toolCallToolName
             {
                 let lowerName = def.name.lowercased()
-                let lowerDesc = description(for: def).lowercased()
+                let lowerDesc = fullDescription(for: def).lowercased()
                 let lowerSchema = def.inputSchemaJSON.lowercased()
                 if terms.allSatisfy({ lowerName.contains($0) }) {
-                    nameHits.append(def)
-                } else if terms.allSatisfy({
-                    lowerName.contains($0) || lowerDesc.contains($0) || lowerSchema.contains($0)
-                }) {
+                    bump(def.name, by: 50)
+                    matchedStrong = true
+                } else if !matchedStrong,
+                    terms.allSatisfy({
+                        lowerName.contains($0) || lowerDesc.contains($0) || lowerSchema.contains($0)
+                    })
+                {
                     bodyHits.append(def)
                 }
             }
-            let chosen = nameHits.isEmpty ? bodyHits : nameHits
-            for def in chosen { appendMatch(def) }
+            if !matchedStrong {
+                for def in bodyHits { bump(def.name, by: 15) }
+            }
         }
 
-        let tools = matchedNames.compactMap { name -> [String: Any]? in
-            guard let def = eligibleByName[name.lowercased()] else { return nil }
-            return OhmMCPProtocol.toolSchemaDictionary(
-                for: def, descriptionOverride: description(for: def), pack: pack)
+        let ranked = order.sorted { lhs, rhs in
+            let ls = scoreByName[lhs] ?? 0
+            let rs = scoreByName[rhs] ?? 0
+            return ls != rs ? ls > rs : lhs < rhs
         }
-        return Self.json(["tools": tools])
+        let limit = (wantsFull || isExplicitBatch) ? ranked.count : 4
+        let chosenNames = Array(ranked.prefix(limit))
+
+        let tools = chosenNames.compactMap { name -> [String: Any]? in
+            guard let def = eligibleByName[name.lowercased()] else { return nil }
+            if wantsFull {
+                return OhmMCPProtocol.toolSchemaDictionary(
+                    for: def, descriptionOverride: fullDescription(for: def), pack: pack)
+            }
+            return [
+                "name": def.name,
+                "sig": Self.toolSignature(for: def),
+                "description": compactDescription(for: def),
+            ]
+        }
+        var reply: [String: Any] = ["tools": tools]
+        if !wantsFull, let first = chosenNames.first {
+            reply["example"] =
+                AgentToolCatalog.eagerToolNames.contains(first)
+                ? "\(first)({})"
+                : #"tool_call({name:"\#(first)",arguments:{}})"#
+        }
+        if !wantsFull, ranked.count > chosenNames.count {
+            reply["more"] = ranked.count - chosenNames.count
+        }
+        return Self.json(reply)
     }
 
     private func encodeCodable<T: Encodable>(_ value: T) throws -> String {

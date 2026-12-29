@@ -2,6 +2,148 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+@MainActor
+private final class TopbarStructureCache {
+    struct FolderSnapshot {
+        let id: UUID
+        let rows: [SidebarRow]
+    }
+
+    struct StructuralEntry {
+        let spaceID: UUID
+        let currentRows: [SidebarRow]
+        let folders: [FolderSnapshot]
+        let missingCardIDs: [UUID]
+        let entries: [OrbitTabStripModel.Entry]
+        let entryIDs: [UUID]
+        let entryMemberCounts: [Int]
+        let entryIDByTabID: [UUID: UUID]
+        let entryIndexByID: [UUID: Int]
+        let extraSplitSlots: Int
+    }
+
+    struct WidthCache {
+        let entryMemberCounts: [Int]
+        let visibleWidth: CGFloat
+        let minimumWidth: CGFloat
+        let splitMemberMinimumWidth: CGFloat
+        let heldCount: Int?
+        let extraWidth: CGFloat
+        let selectedIndex: Int?
+        let widths: [CGFloat]
+        let contentWidth: CGFloat
+    }
+
+    private var structure: StructuralEntry?
+    private var widthCache: WidthCache?
+    /// Tracked outside SwiftUI state so scrolling the strip never triggers body re-evaluation.
+    var scrollOffsetX: CGFloat = 0
+
+    func structuralEntry(
+        in space: SpaceModel, shownCards: [TabStateModel], isAgentTabSelected: Bool
+    ) -> StructuralEntry {
+        let currentRows = space.sidebar.section(.current).rows
+        let missingCardIDs =
+            isAgentTabSelected
+            ? []
+            : shownCards.compactMap { $0.placement != .pinned ? $0.id : nil }
+        if let cached = structure,
+            cached.spaceID == space.id,
+            cached.currentRows == currentRows,
+            cached.missingCardIDs == missingCardIDs,
+            Self.foldersMatch(cached.folders, in: space)
+        {
+            return cached
+        }
+        var ordered: [OrbitTabStripModel.Entry] = []
+        var seen: Set<UUID> = []
+        var visitedFolders: Set<UUID> = []
+        var folders: [FolderSnapshot] = []
+        func appendRows(_ rows: [SidebarRow]) {
+            for row in rows {
+                if row.kind == .folder {
+                    guard visitedFolders.insert(row.id).inserted else { continue }
+                    let childRows = space.sidebar.inside(row.id).rows
+                    folders.append(FolderSnapshot(id: row.id, rows: childRows))
+                    appendRows(childRows)
+                } else if row.kind == .split {
+                    let tabs = row.members.compactMap(space.shownTab).filter { seen.insert($0.id).inserted }
+                    if let first = tabs.first {
+                        ordered.append(OrbitTabStripModel.Entry(id: tabs.count > 1 ? row.id : first.id, tabs: tabs))
+                    }
+                } else if seen.insert(row.id).inserted, let tab = space.shownTab(row.id) {
+                    ordered.append(OrbitTabStripModel.Entry(id: tab.id, tabs: [tab]))
+                }
+            }
+        }
+        appendRows(currentRows)
+        if !isAgentTabSelected {
+            let missing = shownCards.filter { $0.placement != .pinned && seen.insert($0.id).inserted }
+            if missing.count > 1, let groupID = missing.first?.splitGroupID,
+                missing.allSatisfy({ $0.splitGroupID == groupID })
+            {
+                ordered.insert(OrbitTabStripModel.Entry(id: groupID, tabs: missing), at: 0)
+            } else {
+                for shown in missing.reversed() {
+                    ordered.insert(
+                        OrbitTabStripModel.Entry(id: shown.id, tabs: [shown]),
+                        at: shown.placement == .saved ? 0 : ordered.endIndex)
+                }
+            }
+        }
+        var entryIDByTabID: [UUID: UUID] = [:]
+        var entryIndexByID: [UUID: Int] = [:]
+        entryIndexByID.reserveCapacity(ordered.count)
+        var extraSplitSlots = 0
+        for (index, entry) in ordered.enumerated() {
+            entryIndexByID[entry.id] = index
+            extraSplitSlots += max(0, entry.tabs.count - 1)
+            for tab in entry.tabs { entryIDByTabID[tab.id] = entry.id }
+        }
+        let built = StructuralEntry(
+            spaceID: space.id, currentRows: currentRows, folders: folders, missingCardIDs: missingCardIDs,
+            entries: ordered, entryIDs: ordered.map(\.id), entryMemberCounts: ordered.map { $0.tabs.count },
+            entryIDByTabID: entryIDByTabID, entryIndexByID: entryIndexByID, extraSplitSlots: extraSplitSlots)
+        structure = built
+        return built
+    }
+
+    func resolvedWidths(
+        entryMemberCounts: [Int], visibleWidth: CGFloat, minimumWidth: CGFloat,
+        splitMemberMinimumWidth: CGFloat, heldCount: Int?, extraWidth: CGFloat, selectedIndex: Int?
+    ) -> (widths: [CGFloat], contentWidth: CGFloat) {
+        if let cached = widthCache,
+            cached.entryMemberCounts == entryMemberCounts,
+            cached.visibleWidth == visibleWidth,
+            cached.minimumWidth == minimumWidth,
+            cached.splitMemberMinimumWidth == splitMemberMinimumWidth,
+            cached.heldCount == heldCount,
+            cached.extraWidth == extraWidth,
+            cached.selectedIndex == selectedIndex
+        {
+            return (cached.widths, cached.contentWidth)
+        }
+        let widths = OrbitTabStripLayout.itemWidths(
+            entryMemberCounts: entryMemberCounts, availableWidth: visibleWidth, minimumWidth: minimumWidth,
+            splitMemberMinimumWidth: splitMemberMinimumWidth, heldCount: heldCount, extraWidth: extraWidth,
+            selectedIndex: selectedIndex)
+        let contentWidth =
+            widths.reduce(0, +) + CGFloat(max(0, widths.count - 1)) * OrbitTabStripLayout.spacing
+        widthCache = WidthCache(
+            entryMemberCounts: entryMemberCounts, visibleWidth: visibleWidth, minimumWidth: minimumWidth,
+            splitMemberMinimumWidth: splitMemberMinimumWidth, heldCount: heldCount, extraWidth: extraWidth,
+            selectedIndex: selectedIndex, widths: widths, contentWidth: contentWidth)
+        return (widths, contentWidth)
+    }
+
+    private static func foldersMatch(_ snapshots: [FolderSnapshot], in space: SpaceModel) -> Bool {
+        for snapshot in snapshots where space.sidebar.inside(snapshot.id).rows != snapshot.rows {
+            return false
+        }
+        return true
+    }
+}
+
 /// Unified value model of the horizontal tab strip's pins, recursively flattened current entries, agents, and selection.
 @MainActor
 private struct OrbitTabStripModel {
@@ -25,11 +167,14 @@ private struct OrbitTabStripModel {
     let space: SpaceModel
     let pins: [TabStateModel]
     let entries: [Entry]
+    let entryIDs: [UUID]
+    let entryMemberCounts: [Int]
+    let entryIDByTabID: [UUID: UUID]
+    let entryIndexByID: [UUID: Int]
+    let extraSplitSlots: Int
     let agents: [OrbitAgentTabGroup]
     let selectedID: UUID?
     let isAgentTabSelected: Bool
-
-    var entryIDs: [UUID] { entries.map(\.id) }
 
     var needsStrip: Bool {
         if !pins.isEmpty { return true }
@@ -40,60 +185,29 @@ private struct OrbitTabStripModel {
 
     // MARK: - Initializers
 
-    static func make(in model: BrowserRootModel, ask: AskSessionStore?) -> OrbitTabStripModel? {
+    static func make(
+        in model: BrowserRootModel, ask: AskSessionStore?, cache: TopbarStructureCache
+    ) -> OrbitTabStripModel? {
         guard let space = model.browser.shownSpace, !model.spaceAccess.isLocked(space) else { return nil }
         let pins = space.shownPins
         let shownTab = model.browser.shownTab
         let shownCards = model.browser.shownCards
         let selectedID = shownTab?.id
         let isAgentSelected = shownCards.count == 1 && shownTab?.placement == .agent
-        let entries = flattenEntries(in: space, shownCards: shownCards, isAgentTabSelected: isAgentSelected)
+        let structure = cache.structuralEntry(
+            in: space, shownCards: shownCards, isAgentTabSelected: isAgentSelected)
         let agents = model.agentTabGroups(in: space, ask: ask)
         return OrbitTabStripModel(
-            space: space, pins: pins, entries: entries, agents: agents, selectedID: selectedID,
-            isAgentTabSelected: isAgentSelected)
-    }
-
-    private static func flattenEntries(
-        in space: SpaceModel, shownCards: [TabStateModel], isAgentTabSelected: Bool
-    ) -> [Entry] {
-        var ordered: [Entry] = []
-        var seen: Set<UUID> = []
-        var visitedFolders: Set<UUID> = []
-        func appendRows(_ rows: [SidebarRow]) {
-            for row in rows {
-                if row.kind == .folder {
-                    guard visitedFolders.insert(row.id).inserted else { continue }
-                    appendRows(space.sidebar.inside(row.id).rows)
-                } else if row.kind == .split {
-                    let tabs = row.members.compactMap(space.shownTab).filter { seen.insert($0.id).inserted }
-                    if let first = tabs.first {
-                        ordered.append(Entry(id: tabs.count > 1 ? row.id : first.id, tabs: tabs))
-                    }
-                } else if seen.insert(row.id).inserted, let tab = space.shownTab(row.id) {
-                    ordered.append(Entry(id: tab.id, tabs: [tab]))
-                }
-            }
-        }
-        appendRows(space.sidebar.section(.current).rows)
-        guard !isAgentTabSelected else { return ordered }
-        let missing = shownCards.filter { $0.placement != .pinned && seen.insert($0.id).inserted }
-        if missing.count > 1, let groupID = missing.first?.splitGroupID,
-            missing.allSatisfy({ $0.splitGroupID == groupID })
-        {
-            ordered.insert(Entry(id: groupID, tabs: missing), at: 0)
-        } else {
-            for shown in missing.reversed() {
-                ordered.insert(Entry(id: shown.id, tabs: [shown]), at: shown.placement == .saved ? 0 : ordered.endIndex)
-            }
-        }
-        return ordered
+            space: space, pins: pins, entries: structure.entries, entryIDs: structure.entryIDs,
+            entryMemberCounts: structure.entryMemberCounts, entryIDByTabID: structure.entryIDByTabID,
+            entryIndexByID: structure.entryIndexByID, extraSplitSlots: structure.extraSplitSlots,
+            agents: agents, selectedID: selectedID, isAgentTabSelected: isAgentSelected)
     }
 
     // MARK: - Actions - Queries
 
     func entryID(for tabID: UUID?) -> UUID? {
-        tabID.flatMap { id in entries.first { $0.tabs.contains { $0.id == id } }?.id }
+        tabID.flatMap { entryIDByTabID[$0] }
     }
 
     func structuralIdentity(compact: Bool, heldCount: Int?) -> StructuralIdentity {
@@ -104,7 +218,7 @@ private struct OrbitTabStripModel {
     }
 }
 
-/// Computes each tab's exact width from the strip's available width without overflow or transition offsets.
+/// Places horizontal strip subviews using pre-resolved widths computed once per input change.
 private struct OrbitTabStripLayout: Layout {
     // MARK: - Static Variables
 
@@ -112,51 +226,11 @@ private struct OrbitTabStripLayout: Layout {
 
     // MARK: - Variables
 
-    let entryMemberCounts: [Int]
-    let availableWidth: CGFloat
+    let widths: [CGFloat]
     let minimumWidth: CGFloat
-    let splitMemberMinimumWidth: CGFloat
-    let heldCount: Int?
-    let extraWidth: CGFloat
-    let selectedIndex: Int?
     let height: CGFloat
 
     // MARK: - Actions - Sizing
-
-    struct Cache {
-        var key: [Int] = []
-        var availableWidth: CGFloat = -1
-        var minimumWidth: CGFloat = -1
-        var splitMemberMinimumWidth: CGFloat = -1
-        var heldCount: Int?
-        var extraWidth: CGFloat = -1
-        var selectedIndex: Int?
-        var widths: [CGFloat] = []
-    }
-
-    func makeCache(subviews: Subviews) -> Cache { Cache() }
-
-    private func widths(using cache: inout Cache) -> [CGFloat] {
-        if cache.key == entryMemberCounts, cache.availableWidth == availableWidth,
-            cache.minimumWidth == minimumWidth, cache.splitMemberMinimumWidth == splitMemberMinimumWidth,
-            cache.heldCount == heldCount, cache.extraWidth == extraWidth, cache.selectedIndex == selectedIndex
-        {
-            return cache.widths
-        }
-        let computed = Self.itemWidths(
-            entryMemberCounts: entryMemberCounts, availableWidth: availableWidth, minimumWidth: minimumWidth,
-            splitMemberMinimumWidth: splitMemberMinimumWidth, heldCount: heldCount, extraWidth: extraWidth,
-            selectedIndex: selectedIndex)
-        cache.key = entryMemberCounts
-        cache.availableWidth = availableWidth
-        cache.minimumWidth = minimumWidth
-        cache.splitMemberMinimumWidth = splitMemberMinimumWidth
-        cache.heldCount = heldCount
-        cache.extraWidth = extraWidth
-        cache.selectedIndex = selectedIndex
-        cache.widths = computed
-        return computed
-    }
 
     static func itemWidths(
         entryMemberCounts: [Int], availableWidth: CGFloat, minimumWidth: CGFloat, splitMemberMinimumWidth: CGFloat,
@@ -194,14 +268,12 @@ private struct OrbitTabStripLayout: Layout {
         return widths
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
-        let widths = widths(using: &cache)
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let totalWidth = widths.reduce(0, +) + CGFloat(max(0, subviews.count - 1)) * Self.spacing
         return CGSize(width: totalWidth, height: height)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
-        let widths = widths(using: &cache)
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         var x = bounds.minX
         for (index, subview) in subviews.enumerated() {
             let width = index < widths.count ? widths[index] : minimumWidth
@@ -238,6 +310,7 @@ struct OrbitTopbarView: View {
     /// Preserves tab widths while closing under the pointer so the next close button lands under it.
     @State private var heldCount: Int?
     @State private var hasAppeared = false
+    @State private var structureCache = TopbarStructureCache()
 
     private var motion: Animation? { OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion) }
     var supportsInlineEditing: Bool { Self.supportsInlineEditing(in: model) }
@@ -289,7 +362,9 @@ struct OrbitTopbarView: View {
     // MARK: - Body
 
     var body: some View {
-        if let stripModel = OrbitTabStripModel.make(in: model, ask: ohm?.intelligence?.ask) {
+        if let stripModel = OrbitTabStripModel.make(
+            in: model, ask: ohm?.intelligence?.ask, cache: structureCache)
+        {
             let entryIDs = stripModel.entryIDs
             let stripHeight = compact ? 36 : OrbitTabTrack.height
             let showsSelectedInline =
@@ -303,8 +378,8 @@ struct OrbitTopbarView: View {
                 let span =
                     compact
                     ? span(
-                        of: stripModel.entries, pins: stripModel.pins.count,
-                        hasAgents: !stripModel.agents.isEmpty, in: room.minX...room.maxX)
+                        entryCount: stripModel.entries.count, extraSplitSlots: stripModel.extraSplitSlots,
+                        pins: stripModel.pins.count, hasAgents: !stripModel.agents.isEmpty, in: room.minX...room.maxX)
                     : room.minX...room.maxX
                 let total = span.upperBound - span.lowerBound
                 let lead = layoutDirection == .rightToLeft ? room.maxX - span.upperBound : span.lowerBound - room.minX
@@ -337,11 +412,10 @@ struct OrbitTopbarView: View {
     // MARK: - Actions - Strip
 
     private func span(
-        of entries: [OrbitTabStripModel.Entry], pins: Int, hasAgents: Bool, in room: ClosedRange<CGFloat>
+        entryCount: Int, extraSplitSlots: Int, pins: Int, hasAgents: Bool, in room: ClosedRange<CGFloat>
     ) -> ClosedRange<CGFloat> {
-        let extraSplitSlots = entries.reduce(0) { $0 + max(0, $1.tabs.count - 1) }
-        let opensBeside = (pins > 0 || hasAgents) && !entries.isEmpty
-        let count = CGFloat(max(1, entries.count, heldCount ?? 0) + extraSplitSlots + (opensBeside ? 1 : 0))
+        let opensBeside = (pins > 0 || hasAgents) && entryCount > 0
+        let count = CGFloat(max(1, entryCount, heldCount ?? 0) + extraSplitSlots + (opensBeside ? 1 : 0))
         let beside = CGFloat(pins) * 37 + (hasAgents ? OrbitAgentTabsButton.width : 0)
         return BrowserToolbarState.stripSpan(
             in: room, around: (page.lowerBound + page.upperBound) / 2,
@@ -461,28 +535,22 @@ struct OrbitTopbarView: View {
         let space = stripModel.space
         // A split's entry has an ID of its own, which none of its tabs has.
         let selectedEntryID = stripModel.entryID(for: selectedID)
-        let selectedEntry = entries.firstIndex { $0.id == selectedEntryID }
+        let selectedEntry = selectedEntryID.flatMap { stripModel.entryIndexByID[$0] }
         let selectedIndex = extra > 0 ? selectedEntry : nil
         let beforeSelection = selectedEntry.flatMap { $0 > 0 ? entries[$0 - 1].id : nil }
         let lastID = entries.last?.id
         let isAlone = entries.count == 1 && available == total
         let horizontalInset = min(2, max(0, available) / 2)
         let visibleWidth = max(0, available - horizontalInset * 2)
-        let entryMemberCounts = entries.map { $0.tabs.count }
         let splitMemberMinimumWidth: CGFloat = 76
-        let widths = OrbitTabStripLayout.itemWidths(
-            entryMemberCounts: entryMemberCounts, availableWidth: visibleWidth, minimumWidth: minimumWidth,
+        let (widths, contentWidth) = structureCache.resolvedWidths(
+            entryMemberCounts: stripModel.entryMemberCounts, visibleWidth: visibleWidth, minimumWidth: minimumWidth,
             splitMemberMinimumWidth: splitMemberMinimumWidth, heldCount: heldCount, extraWidth: extra,
             selectedIndex: selectedIndex)
-        let contentWidth = widths.reduce(0, +) + CGFloat(max(0, entries.count - 1)) * OrbitTabStripLayout.spacing
         let overflows = contentWidth > visibleWidth + 1
         return ScrollViewReader { scroll in
             ScrollView(.horizontal, showsIndicators: false) {
-                OrbitTabStripLayout(
-                    entryMemberCounts: entryMemberCounts, availableWidth: visibleWidth, minimumWidth: minimumWidth,
-                    splitMemberMinimumWidth: splitMemberMinimumWidth, heldCount: heldCount, extraWidth: extra,
-                    selectedIndex: selectedIndex, height: 36
-                ) {
+                OrbitTabStripLayout(widths: widths, minimumWidth: minimumWidth, height: 36) {
                     ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
                         let isSelected = entry.id == selectedEntryID
                         let entryWidth = widths[index]
@@ -508,12 +576,28 @@ struct OrbitTopbarView: View {
             .clipped()
             .padding(.horizontal, horizontalInset)
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .onScrollGeometryChange(for: CGFloat.self) {
+                $0.contentOffset.x
+            } action: { _, offset in
+                structureCache.scrollOffsetX = offset
+            }
             .onAppear {
-                if overflows, let id = stripModel.entryID(for: selectedID) { scroll.scrollTo(id) }
+                if overflows, let id = selectedEntryID,
+                    !isEntryVisible(
+                        index: selectedEntry, widths: widths,
+                        scrollOffsetX: structureCache.scrollOffsetX, visibleWidth: visibleWidth)
+                {
+                    scroll.scrollTo(id)
+                }
                 hasAppeared = true
             }
             .onChange(of: selectedID) { _, selected in
-                guard overflows, let id = stripModel.entryID(for: selected) else { return }
+                guard overflows, let id = stripModel.entryID(for: selected),
+                    let index = stripModel.entryIndexByID[id],
+                    !isEntryVisible(
+                        index: index, widths: widths,
+                        scrollOffsetX: structureCache.scrollOffsetX, visibleWidth: visibleWidth)
+                else { return }
                 if hasAppeared {
                     withAnimation(motion) { scroll.scrollTo(id) }
                 } else {
@@ -521,10 +605,25 @@ struct OrbitTopbarView: View {
                 }
             }
             .onChange(of: visibleWidth) { _, width in
-                guard contentWidth > width + 1, let id = stripModel.entryID(for: selectedID) else { return }
+                guard contentWidth > width + 1, let id = selectedEntryID,
+                    !isEntryVisible(
+                        index: selectedEntry, widths: widths,
+                        scrollOffsetX: structureCache.scrollOffsetX, visibleWidth: width)
+                else { return }
                 scroll.scrollTo(id)
             }
         }
+    }
+
+    private func isEntryVisible(
+        index: Int?, widths: [CGFloat], scrollOffsetX: CGFloat, visibleWidth: CGFloat
+    ) -> Bool {
+        guard let index, widths.indices.contains(index) else { return true }
+        let spacing = OrbitTabStripLayout.spacing
+        var minX: CGFloat = 0
+        for earlier in 0..<index { minX += widths[earlier] + spacing }
+        let maxX = minX + widths[index]
+        return minX >= scrollOffsetX - 0.5 && maxX <= scrollOffsetX + visibleWidth + 0.5
     }
 
     @ViewBuilder

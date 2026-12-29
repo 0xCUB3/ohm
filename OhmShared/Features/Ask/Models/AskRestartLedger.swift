@@ -1,5 +1,6 @@
 import Foundation
 import OhmCore
+import os
 
 /// The turns running on this Mac now, and those a quit or crash cut short, kept in a private file beside the chats.
 /// The file exists only while it lists a turn, so a launch learns from its size alone whether Ask has work to take up.
@@ -41,12 +42,15 @@ final class AskRestartLedger {
     /// The least time between two attempts at one turn, as `AskRestartRecovery` has it.
     static let cooldown: TimeInterval = 10
     private static let heartbeatInterval: Duration = .seconds(5 * 60)
+    /// Serializes all ledger sorting, encoding, atomic writes, and removals off the main actor.
+    private static let writeQueue = DispatchQueue(label: "ohm.ask-restart-ledger", qos: .utility)
 
     // MARK: - Variables
 
     private(set) var entries: [UUID: Entry] = [:]
     var now: () -> Date = Date.init
     private let storeURL: URL
+    private let writeGeneration = OSAllocatedUnfairLock<UInt64>(initialState: 0)
     private var heartbeat: Task<Void, Never>?
 
     /// The turns that were cut short, a chat's delegated children before the chats that wait for them, and the most
@@ -188,25 +192,39 @@ final class AskRestartLedger {
 
     // MARK: - Actions - Saving
 
-    /// Writes the turns at once, or removes the file when there is none.
+    /// Captures an immutable snapshot and writes the turns synchronously on the ledger queue,
+    /// or removes the file when there is none.
     @discardableResult
     func save() -> Bool {
-        for (id, entry) in entries where entry.interruptedAt == nil { entries[id]?.lastSeenAt = now() }
+        let (snapshot, generation) = prepareSnapshot()
+        let url = storeURL
+        let writeGeneration = self.writeGeneration
+        return Self.writeQueue.sync {
+            guard writeGeneration.withLock({ $0 == generation }) else { return true }
+            return Self.persist(snapshot, to: url)
+        }
+    }
+
+    /// Captures an immutable snapshot on the main actor and persists it asynchronously on the ledger queue.
+    private func saveSoon() {
+        let (snapshot, generation) = prepareSnapshot()
+        let url = storeURL
+        let writeGeneration = self.writeGeneration
+        Self.writeQueue.async {
+            guard writeGeneration.withLock({ $0 == generation }) else { return }
+            _ = Self.persist(snapshot, to: url)
+        }
+    }
+
+    private func prepareSnapshot() -> ([Entry], UInt64) {
+        let timestamp = now()
+        for (id, entry) in entries where entry.interruptedAt == nil { entries[id]?.lastSeenAt = timestamp }
         keepSeen()
-        guard !entries.isEmpty else {
-            try? FileManager.default.removeItem(at: storeURL)
-            return true
+        let generation = writeGeneration.withLock { state in
+            state &+= 1
+            return state
         }
-        do {
-            let sorted = entries.values.sorted { $0.threadID.uuidString < $1.threadID.uuidString }
-            let data = try JSONEncoder().encode(sorted)
-            try FileManager.default.createDirectory(
-                at: storeURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try PrivateFile.replace(storeURL, with: data)
-            return true
-        } catch {
-            return false
-        }
+        return (Array(entries.values), generation)
     }
 
     /// Notes now and then that long turns still run, only while there are any.
@@ -221,8 +239,25 @@ final class AskRestartLedger {
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.heartbeatInterval)
                 guard !Task.isCancelled else { return }
-                self?.save()
+                self?.saveSoon()
             }
+        }
+    }
+
+    nonisolated private static func persist(_ snapshot: [Entry], to url: URL) -> Bool {
+        guard !snapshot.isEmpty else {
+            try? FileManager.default.removeItem(at: url)
+            return true
+        }
+        do {
+            let sorted = snapshot.sorted { $0.threadID.uuidString < $1.threadID.uuidString }
+            let data = try JSONEncoder().encode(sorted)
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try PrivateFile.replace(url, with: data)
+            return true
+        } catch {
+            return false
         }
     }
 

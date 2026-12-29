@@ -18,7 +18,15 @@ struct BrowserRuntimeSessionProjection: Equatable, Sendable {
     init(workspace: WorkspaceModel?, images: FaviconAssets, contentBlocking: ContentBlockingPolicy) {
         tabIconState = BrowserTabIconSessionState(workspace: workspace, images: images)
         contentBlockingState = BrowserContentBlockingSessionState(workspace: workspace, policy: contentBlocking)
-        credentialAccessState = Dictionary(
+        credentialAccessState = Self.credentialAccessState(in: workspace)
+    }
+
+    // MARK: - Actions
+
+    /// Each Space's credential-access preference without reading tabs or icons.
+    @MainActor
+    static func credentialAccessState(in workspace: WorkspaceModel?) -> [UUID: Bool] {
+        Dictionary(
             uniqueKeysWithValues: (workspace?.spaces.models ?? []).map {
                 ($0.id, $0.settings.credentialPreferences.isEnabled)
             })

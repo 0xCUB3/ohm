@@ -838,7 +838,7 @@ public enum BrowserFetchService {
 
     // MARK: - Grep & Paging
 
-    private static func parseGrepTerms(_ grep: String?) -> [String] {
+    static func parseGrepTerms(_ grep: String?) -> [String] {
         guard let grep = SubprocessLifecycle.sanitizedNonEmpty(grep) else { return [] }
         return grep.split(separator: "|").compactMap { SubprocessLifecycle.sanitizedNonEmpty(String($0))?.lowercased() }
     }
@@ -870,18 +870,21 @@ public enum BrowserFetchService {
         return (out, hits, truncated)
     }
 
-    private static func applyGrepIfNeeded(_ text: String, terms: [String], budget: Int, offset: Int = 0) -> (
+    static func applyGrepIfNeeded(_ text: String, terms: [String], budget: Int, offset: Int = 0) -> (
         text: String, truncated: Bool, next: Int?
     ) {
+        let clampedBudget = max(0, budget)
         guard !terms.isEmpty else {
-            let rest = text.dropFirst(offset)
-            guard rest.count > budget else { return (String(rest), false, nil) }
-            return (String(rest.prefix(budget)) + "…", true, offset + budget)
+            let safeOffset = max(0, offset)
+            let rest = text.dropFirst(safeOffset)
+            guard rest.count > clampedBudget else { return (String(rest), false, nil) }
+            return (String(rest.prefix(clampedBudget)) + "…", true, safeOffset + clampedBudget)
         }
         var out =
-            String(text.prefix(min(1500, budget / 4)))
+            String(text.prefix(min(1500, clampedBudget / 4)))
             + "\n\n=== GREP MATCHES (\(terms.joined(separator: " | "))) ===\n"
-        let matched = grepLines(in: text, terms: terms, budget: budget, used: out.count, label: { "[\($0 + 1)]" })
+        let matched = grepLines(
+            in: text, terms: terms, budget: clampedBudget, used: out.count, label: { "[\($0 + 1)]" })
         out += matched.hitCount == 0 ? "(no matching lines)\n" : matched.text
         return (out, matched.truncated, nil)
     }

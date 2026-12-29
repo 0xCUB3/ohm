@@ -66,6 +66,76 @@ final class BrowserIdleObservationTests: XCTestCase {
         XCTAssertEqual(invalidations.withLock { $0 }, 1, "Tab A favicon update must still invalidate tab A's observer.")
     }
 
+    func testBackgroundTabMetadataDoesNotInvalidateStructuralReconciliationObservation() throws {
+        let firstTabID = UUID()
+        let secondTabID = UUID()
+        let coldTabID = UUID()
+        let space = SpaceState.Seed(
+            name: "Work",
+            symbol: "circle",
+            accent: .indigo,
+            tabs: [
+                TabState.Seed(
+                    id: firstTabID, title: "Alpha", url: URL(string: "https://alpha.example")!, placement: .current),
+                TabState.Seed(
+                    id: secondTabID, title: "Beta", url: URL(string: "https://beta.example")!, placement: .current),
+                TabState.Seed(
+                    id: coldTabID, title: "Cold", url: URL(string: "https://cold.example")!, placement: .current),
+            ]
+        )
+        let browser = BrowserStore.hostingPages(SessionState.Seed(spaces: [space]), tabs: [space.id: firstTabID])
+        defer { browser.close() }
+        let pages = BrowserPagePool(browser: browser, workspaceKind: .persistent, usesEphemeralWebsiteDataStores: true)
+        pages.select()
+        browser.selectTab(secondTabID)
+        pages.select()
+        browser.selectTab(firstTabID)
+        pages.select()
+
+        let structureInvalidations = Mutex(0)
+        withObservationTracking {
+            BrowserPageReconciliation.observeStructureInputs(of: browser.workspaceModel, host: pages.host)
+        } onChange: {
+            structureInvalidations.withLock { $0 += 1 }
+        }
+
+        let metadataInvalidations = Mutex(0)
+        withObservationTracking {
+            _ = BrowserPageReconciliation.residentMetadata(
+                in: browser.workspaceModel, host: pages.host, images: browser.core.state.favicons)
+        } onChange: {
+            metadataInvalidations.withLock { $0 += 1 }
+        }
+
+        let iconInvalidations = Mutex(0)
+        withObservationTracking {
+            _ = BrowserPageReconciliation.residentTabIcons(
+                in: browser.workspaceModel, host: pages.host, images: browser.core.state.favicons)
+        } onChange: {
+            iconInvalidations.withLock { $0 += 1 }
+        }
+
+        // Updating a non-resident tab's title or favicon must not invalidate any observer.
+        browser.setTabCustomTitle("Cold Updated", for: coldTabID, in: space.id)
+        browser.setTabFavicon(Data([0x89, 0x50, 0x4E, 0x47, 0x01]), iconAccent: nil, for: coldTabID, in: space.id)
+        XCTAssertEqual(structureInvalidations.withLock { $0 }, 0)
+        XCTAssertEqual(metadataInvalidations.withLock { $0 }, 0)
+        XCTAssertEqual(iconInvalidations.withLock { $0 }, 0)
+
+        // Updating a resident background tab's title or favicon must not invalidate structural reconciliation.
+        browser.setTabCustomTitle("Beta Updated", for: secondTabID, in: space.id)
+        browser.setTabFavicon(Data([0x89, 0x50, 0x4E, 0x47, 0x02]), iconAccent: nil, for: secondTabID, in: space.id)
+        XCTAssertEqual(
+            structureInvalidations.withLock { $0 }, 0,
+            "Title and favicon changes must not trigger structural reconciliation.")
+        XCTAssertEqual(metadataInvalidations.withLock { $0 }, 1)
+        XCTAssertEqual(iconInvalidations.withLock { $0 }, 1)
+
+        // Deleting a tab must immediately invalidate structural reconciliation.
+        browser.closeTab(coldTabID)
+        XCTAssertEqual(structureInvalidations.withLock { $0 }, 1)
+    }
+
     // MARK: - CloudKit Coalescing
 
     func testCloudSyncRefreshCooldownDropsRapidActivationBursts() async throws {

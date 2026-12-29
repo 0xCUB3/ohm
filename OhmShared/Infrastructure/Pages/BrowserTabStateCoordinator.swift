@@ -33,6 +33,7 @@ final class BrowserTabStateCoordinator {
         let url: URL
         fileprivate let revision: Int
         private let found: OSAllocatedUnfairLock<BrowserTabStateEnvelope?>
+        private let isFinished: OSAllocatedUnfairLock<Bool>
         private let work: DispatchWorkItem?
         /// Holds `work`, which itself may be waited for only once.
         private let group = DispatchGroup()
@@ -49,6 +50,7 @@ final class BrowserTabStateCoordinator {
             self.url = url
             self.revision = revision
             found = OSAllocatedUnfairLock(initialState: envelope)
+            isFinished = OSAllocatedUnfairLock(initialState: true)
             work = nil
         }
 
@@ -59,7 +61,9 @@ final class BrowserTabStateCoordinator {
             self.url = url
             self.revision = revision
             let found = OSAllocatedUnfairLock(initialState: BrowserTabStateEnvelope?.none)
+            let isFinished = OSAllocatedUnfairLock(initialState: false)
             let work = DispatchWorkItem { @Sendable in
+                defer { isFinished.withLock { $0 = true } }
                 guard let data = archive.archivedState(profileID: assignment.profileID, tabID: assignment.tabID),
                     let envelope = BrowserTabStateEnvelope.decode(data), envelope.isReadable,
                     SamePage.restoresArchivedState(archivedURL: envelope.url, tabURL: url)
@@ -67,6 +71,7 @@ final class BrowserTabStateCoordinator {
                 found.withLock { $0 = envelope }
             }
             self.found = found
+            self.isFinished = isFinished
             self.work = work
             DispatchQueue.global(qos: .userInitiated).async(group: group, execute: work)
         }
@@ -79,15 +84,18 @@ final class BrowserTabStateCoordinator {
 
         /// Returns once the state is in memory, or the read was cancelled.
         func finished() async {
-            guard work != nil else { return }
+            guard work != nil, !isFinished.withLock({ $0 }) else { return }
             await withCheckedContinuation { continuation in
-                group.notify(queue: .main) { continuation.resume() }
+                group.notify(queue: .main) { [isFinished] in
+                    isFinished.withLock { $0 = true }
+                    continuation.resume()
+                }
             }
         }
 
-        /// What the read found, waiting for it when it is still under way.
+        /// What the read found, waiting for it only when it is still under way.
         func restoration() -> Restoration {
-            group.wait()
+            if !isFinished.withLock({ $0 }) { group.wait() }
             return Restoration(assignment: assignment, url: url, envelope: found.withLock { $0 })
         }
 

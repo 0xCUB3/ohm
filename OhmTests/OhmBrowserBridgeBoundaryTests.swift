@@ -251,8 +251,8 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         let host = OhmMacDeviceLinkHost(
             application: app, bridge: OhmDeviceLinkBridge(), ask: { app.ohm.activate().ask })
         for spaceID in [space.id, UUID()] {
-            XCTAssertNotNil(
-                host.send(RemoteChatSendRequest(prompt: "Hi", spaceID: spaceID))?.messages.last?.errorMessage)
+            let reply = await host.send(RemoteChatSendRequest(prompt: "Hi", spaceID: spaceID))
+            XCTAssertNotNil(reply?.messages.last?.errorMessage)
         }
         XCTAssertEqual(app.ohm.activate().ask.threads.count, 0)
     }

@@ -41,6 +41,14 @@ struct BrowserTabIconSessionState: Equatable, Sendable {
         }
         self.init(items: items)
     }
+
+    // MARK: - Actions
+
+    /// What `tabID` in `space` wears as its icon, without walking the rest of the workspace.
+    @MainActor
+    static func item(for tabID: UUID, in space: SpaceModel?, images: FaviconAssets) -> Item? {
+        space?.shownTab(tabID).map { Item($0, images: images) }
+    }
 }
 
 extension BrowserTabIconSessionItem {

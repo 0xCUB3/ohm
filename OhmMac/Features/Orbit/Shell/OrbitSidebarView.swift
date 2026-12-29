@@ -39,8 +39,14 @@ private final class SidebarRowCache {
         let folders: [FolderSnapshot]
         let savedItems: [FlattenedSidebarItem]
         let currentItems: [FlattenedSidebarItem]
+        var listsAgentsTab: Bool
+        var filteredSavedItems: [FlattenedSidebarItem]
+        var filteredCurrentItems: [FlattenedSidebarItem]
+        var hasListedSavedRow: Bool
         var pinIDs: [UUID]
-        var listFingerprint: Int
+        var savedFingerprint: Int
+        var currentFingerprint: Int
+        var pinFingerprint: Int
     }
 
     private var entries: [UUID: Entry] = [:]
@@ -48,28 +54,46 @@ private final class SidebarRowCache {
     var offsets: [UUID: CGFloat] = [:]
 
     func entry(
-        for space: SpaceModel, savedRows: [SidebarRow], currentRows: [SidebarRow], pins: [TabStateModel]
+        for space: SpaceModel, savedRows: [SidebarRow], currentRows: [SidebarRow], pins: [TabStateModel],
+        listsAgentsTab: Bool, isAgentsTab: (SidebarRow) -> Bool
     ) -> Entry {
         if var cached = entries[space.id],
             cached.savedRows == savedRows,
             cached.currentRows == currentRows,
             Self.foldersMatch(cached.folders, in: space)
         {
+            var mutated = false
+            if cached.listsAgentsTab != listsAgentsTab {
+                cached.listsAgentsTab = listsAgentsTab
+                cached.filteredSavedItems = cached.savedItems.filter { listsAgentsTab || !isAgentsTab($0.row) }
+                cached.filteredCurrentItems = cached.currentItems.filter { listsAgentsTab || !isAgentsTab($0.row) }
+                cached.hasListedSavedRow = savedRows.contains { listsAgentsTab || !isAgentsTab($0) }
+                cached.savedFingerprint = Self.itemsFingerprint(cached.filteredSavedItems)
+                cached.currentFingerprint = Self.itemsFingerprint(cached.filteredCurrentItems)
+                mutated = true
+            }
             if !Self.pinIDsMatch(cached.pinIDs, pins: pins) {
                 cached.pinIDs = pins.map(\.id)
-                cached.listFingerprint = Self.fingerprint(savedRows: savedRows, currentRows: currentRows, pins: pins)
-                entries[space.id] = cached
+                cached.pinFingerprint = Self.pinsFingerprint(pins)
+                mutated = true
             }
+            if mutated { entries[space.id] = cached }
             return cached
         }
         var visitedFolders: Set<UUID> = []
         var folders: [FolderSnapshot] = []
         let savedItems = Self.flatten(savedRows, in: space, visited: &visitedFolders, folders: &folders)
         let currentItems = Self.flatten(currentRows, in: space, visited: &visitedFolders, folders: &folders)
+        let filteredSavedItems = savedItems.filter { listsAgentsTab || !isAgentsTab($0.row) }
+        let filteredCurrentItems = currentItems.filter { listsAgentsTab || !isAgentsTab($0.row) }
+        let hasListedSavedRow = savedRows.contains { listsAgentsTab || !isAgentsTab($0) }
         let built = Entry(
             savedRows: savedRows, currentRows: currentRows, folders: folders, savedItems: savedItems,
-            currentItems: currentItems, pinIDs: pins.map(\.id),
-            listFingerprint: Self.fingerprint(savedRows: savedRows, currentRows: currentRows, pins: pins))
+            currentItems: currentItems, listsAgentsTab: listsAgentsTab, filteredSavedItems: filteredSavedItems,
+            filteredCurrentItems: filteredCurrentItems, hasListedSavedRow: hasListedSavedRow,
+            pinIDs: pins.map(\.id), savedFingerprint: Self.itemsFingerprint(filteredSavedItems),
+            currentFingerprint: Self.itemsFingerprint(filteredCurrentItems),
+            pinFingerprint: Self.pinsFingerprint(pins))
         entries[space.id] = built
         return built
     }
@@ -98,12 +122,18 @@ private final class SidebarRowCache {
         return true
     }
 
-    private static func fingerprint(savedRows: [SidebarRow], currentRows: [SidebarRow], pins: [TabStateModel]) -> Int {
+    private static func itemsFingerprint(_ items: [FlattenedSidebarItem]) -> Int {
         var hasher = Hasher()
-        hasher.combine(savedRows.count)
-        for row in savedRows { hasher.combine(row.id) }
-        hasher.combine(currentRows.count)
-        for row in currentRows { hasher.combine(row.id) }
+        hasher.combine(items.count)
+        for item in items {
+            hasher.combine(item.id)
+            hasher.combine(item.depth)
+        }
+        return hasher.finalize()
+    }
+
+    private static func pinsFingerprint(_ pins: [TabStateModel]) -> Int {
+        var hasher = Hasher()
         hasher.combine(pins.count)
         for pin in pins { hasher.combine(pin.id) }
         return hasher.finalize()
@@ -285,28 +315,38 @@ struct OrbitSidebarView: View {
     private func sidebarList(in space: SpaceModel, listsAgentsTab: Bool) -> some View {
         let selectedTabID = model.browser.selectedTabID(in: space.id)
         let cards = model.browser.cards(in: space)
-        let splitCards = cards.count > 1 ? cards : []
+        let splitCardIDs = cards.count > 1 ? Set(cards.map(\.id)) : []
         let savedRows = space.sidebar.section(.saved).rows
         let currentRows = space.sidebar.section(.current).rows
         let pins = space.shownPins
-        let cached = rowCache.entry(for: space, savedRows: savedRows, currentRows: currentRows, pins: pins)
-        let isListed = { (row: SidebarRow) in listsAgentsTab || !isAgentsTab(row, in: space) }
+        let cached = rowCache.entry(
+            for: space, savedRows: savedRows, currentRows: currentRows, pins: pins,
+            listsAgentsTab: listsAgentsTab, isAgentsTab: { isAgentsTab($0, in: space) })
+        let rowMotion = reduceMotion ? nil : OrbitTokens.tabMotion
         return SidebarTabsScroll(spaceID: space.id, cache: rowCache) {
             LazyVStack(spacing: OrbitSidebarMetrics.rowSpacing) {
                 if !pins.isEmpty {
-                    favoritesGrid(pins: pins, in: space, selectedTabID: selectedTabID).padding(.vertical, 4)
+                    favoritesGrid(pins: pins, in: space, selectedTabID: selectedTabID)
+                        .padding(.vertical, 4)
+                        .animation(rowMotion, value: cached.pinFingerprint)
                 }
-                ForEach(cached.savedItems.filter { isListed($0.row) }) { item in
-                    sidebarItemView(item, space: space, selectedTabID: selectedTabID, splitCards: splitCards)
+                Group {
+                    ForEach(cached.filteredSavedItems) { item in
+                        sidebarItemView(item, space: space, selectedTabID: selectedTabID, splitCardIDs: splitCardIDs)
+                    }
                 }
-                if !pins.isEmpty || savedRows.contains(where: isListed) {
+                .animation(rowMotion, value: cached.savedFingerprint)
+                if !pins.isEmpty || cached.hasListedSavedRow {
                     OrbitTabTrailingDropZone(axis: .vertical, placement: .saved, space: space, model: model, length: 20)
                         .overlay { sidebarSeparator }
                 }
                 newTabRow
-                ForEach(cached.currentItems.filter { isListed($0.row) }) { item in
-                    sidebarItemView(item, space: space, selectedTabID: selectedTabID, splitCards: splitCards)
+                Group {
+                    ForEach(cached.filteredCurrentItems) { item in
+                        sidebarItemView(item, space: space, selectedTabID: selectedTabID, splitCardIDs: splitCardIDs)
+                    }
                 }
+                .animation(rowMotion, value: cached.currentFingerprint)
                 OrbitTabTrailingDropZone(axis: .vertical, placement: .current, space: space, model: model, length: 40)
                 let agents = model.agentTabGroups(in: space, ask: ohm?.intelligence?.ask)
                 if !agents.isEmpty { OrbitAgentTabsSection(groups: agents, space: space, model: model) }
@@ -317,13 +357,12 @@ struct OrbitSidebarView: View {
                 if listWidth != width { listWidth = width }
             }
             .padding(.horizontal, 8)
-            .animation(reduceMotion ? nil : OrbitTokens.tabMotion, value: cached.listFingerprint)
         }
     }
 
     @ViewBuilder
     private func sidebarItemView(
-        _ item: FlattenedSidebarItem, space: SpaceModel, selectedTabID: UUID?, splitCards: [TabStateModel]
+        _ item: FlattenedSidebarItem, space: SpaceModel, selectedTabID: UUID?, splitCardIDs: Set<UUID>
     ) -> some View {
         let indent = CGFloat(item.depth) * OrbitSidebarMetrics.folderIndent
         let itemRowWidth = listWidth.map { max(0, $0 - indent) }
@@ -340,10 +379,11 @@ struct OrbitSidebarView: View {
             } else if let tab = space.shownTab(item.row.id) {
                 OrbitTabRowView(
                     tab: tab, space: space, model: model, layoutMode: .sidebar, isActive: tab.id == selectedTabID,
-                    isPartOfActiveSplit: splitCards.contains { $0.id == tab.id }, rowWidth: itemRowWidth)
+                    isPartOfActiveSplit: splitCardIDs.contains(tab.id), rowWidth: itemRowWidth)
             }
         }
         .padding(.leading, indent)
+        .transaction(value: selectedTabID) { $0.animation = nil }
         .transition(.sidebarRow)
     }
 

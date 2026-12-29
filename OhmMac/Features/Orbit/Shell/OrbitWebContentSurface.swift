@@ -156,6 +156,50 @@ private struct OrbitSplitPanesView: View {
         let panel: OrbitResizePhysics.PanelEvaluation
     }
 
+    private struct SplitGeometry: Equatable {
+        let widths: [CGFloat]
+        let dividerOffsets: [CGFloat]
+        let paneCenters: [CGFloat]
+        let gap: CGFloat
+
+        static func compute(usableWidth: CGFloat, gap: CGFloat, fractions: [CGFloat], scale: CGFloat) -> Self {
+            guard !fractions.isEmpty else {
+                return Self(widths: [], dividerOffsets: [], paneCenters: [], gap: gap)
+            }
+            let safeScale = max(1, scale)
+            let align: (CGFloat) -> CGFloat = { ($0 * safeScale).rounded() / safeScale }
+            let minWidth = min(180, usableWidth / CGFloat(fractions.count))
+            let raw = fractions.map { max(minWidth, usableWidth * $0) }
+            let sum = raw.reduce(0, +)
+            let unrounded: [CGFloat]
+            if sum > 0 {
+                unrounded = sum <= usableWidth + 0.01 ? raw : raw.map { $0 * usableWidth / sum }
+            } else {
+                unrounded = Array(repeating: usableWidth / CGFloat(fractions.count), count: fractions.count)
+            }
+            var widths = unrounded.map(align)
+            let targetWidth = align(usableWidth)
+            let remainder = targetWidth - widths.reduce(0, +)
+            if !widths.isEmpty, abs(remainder) >= 0.5 / safeScale {
+                widths[widths.count - 1] = max(0, align(widths[widths.count - 1] + remainder))
+            }
+            var dividerOffsets: [CGFloat] = []
+            dividerOffsets.reserveCapacity(max(0, widths.count - 1))
+            var paneCenters: [CGFloat] = []
+            paneCenters.reserveCapacity(widths.count)
+            var cursor: CGFloat = 0
+            for index in widths.indices {
+                paneCenters.append(align(cursor + widths[index] / 2))
+                cursor += widths[index]
+                if index < widths.count - 1 {
+                    dividerOffsets.append(align(cursor + gap / 2))
+                    cursor += gap
+                }
+            }
+            return Self(widths: widths, dividerOffsets: dividerOffsets, paneCenters: paneCenters, gap: gap)
+        }
+    }
+
     /// A pane being dragged by its handle, and the pane it would land on.
     private struct PaneDrag: Equatable {
         let index: Int
@@ -183,6 +227,7 @@ private struct OrbitSplitPanesView: View {
     let onDockAskToSidebar: (() -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.displayScale) private var displayScale
     @State private var liveSplitFractions: [CGFloat]?
     @GestureState private var paneDrag: PaneDrag?
 
@@ -200,7 +245,8 @@ private struct OrbitSplitPanesView: View {
             let usableWidth = max(1, proxy.size.width - gap * CGFloat(max(0, count - 1)))
             let savedFractions = savedSplitFractions(for: count)
             let fractions = (liveSplitFractions?.count == count ? liveSplitFractions : nil) ?? savedFractions
-            let widths = paneWidths(usableWidth: usableWidth, fractions: fractions)
+            let geometry = SplitGeometry.compute(
+                usableWidth: usableWidth, gap: gap, fractions: fractions, scale: displayScale)
             ZStack(alignment: .leading) {
                 HStack(spacing: gap) {
                     ForEach(cards.indices, id: \.self) { index in
@@ -212,23 +258,22 @@ private struct OrbitSplitPanesView: View {
                             onOpenCommandPalette: onOpenCommandPalette, onOpenSettings: onOpenSettings,
                             onDockAskToSidebar: onDockAskToSidebar
                         )
-                        .equatable().frame(width: widths[index])
+                        .equatable().frame(width: geometry.widths[index])
                     }
                 }
                 ForEach(0..<max(0, count - 1), id: \.self) { index in
                     dividerSeam(
-                        index: index, count: count, widths: widths, gap: gap,
+                        index: index, count: count, geometry: geometry,
                         savedFractions: savedFractions, usableWidth: usableWidth, height: proxy.size.height)
                 }
-                if let paneDrag, paneDrag.target != paneDrag.index, widths.indices.contains(paneDrag.target) {
+                if let paneDrag, paneDrag.target != paneDrag.index, geometry.widths.indices.contains(paneDrag.target) {
                     dropTarget
-                        .frame(width: widths[paneDrag.target], height: proxy.size.height)
-                        .position(
-                            x: paneCenter(paneDrag.target, widths: widths, gap: gap), y: proxy.size.height / 2)
+                        .frame(width: geometry.widths[paneDrag.target], height: proxy.size.height)
+                        .position(x: geometry.paneCenters[paneDrag.target], y: proxy.size.height / 2)
                 }
                 if !isOverlayActive {
                     ForEach(cards.indices, id: \.self) { index in
-                        paneHandle(index: index, widths: widths, gap: gap, isFocused: cards[index].id == focusedTabID)
+                        paneHandle(index: index, geometry: geometry, isFocused: cards[index].id == focusedTabID)
                     }
                 }
             }
@@ -245,7 +290,7 @@ private struct OrbitSplitPanesView: View {
         return shape.fill(Color.accentColor.opacity(0.14)).allowsHitTesting(false).transition(.opacity)
     }
 
-    private func paneHandle(index: Int, widths: [CGFloat], gap: CGFloat, isFocused: Bool) -> some View {
+    private func paneHandle(index: Int, geometry: SplitGeometry, isFocused: Bool) -> some View {
         OrbitSplitPaneHandle(
             dragOffset: paneDrag?.index == index ? paneDrag?.offset : nil, isFocused: isFocused,
             area: Self.handleArea, menu: { paneMenu(for: cards[index]) }
@@ -255,13 +300,13 @@ private struct OrbitSplitPanesView: View {
                 .updating($paneDrag) { value, state, _ in
                     state = PaneDrag(
                         index: index, offset: value.translation.width,
-                        target: paneIndex(at: value.location.x, widths: widths, gap: gap))
+                        target: paneIndex(at: value.location.x, widths: geometry.widths, gap: geometry.gap))
                 }
                 .onEnded { value in
-                    movePane(index, to: paneIndex(at: value.location.x, widths: widths, gap: gap))
+                    movePane(index, to: paneIndex(at: value.location.x, widths: geometry.widths, gap: geometry.gap))
                 }
         )
-        .position(x: paneCenter(index, widths: widths, gap: gap), y: Self.handleArea.height / 2)
+        .position(x: geometry.paneCenters[index], y: Self.handleArea.height / 2)
     }
 
     @ViewBuilder
@@ -277,12 +322,20 @@ private struct OrbitSplitPanesView: View {
     }
 
     private func dividerSeam(
-        index: Int, count: Int, widths: [CGFloat], gap: CGFloat, savedFractions: [CGFloat],
+        index: Int, count: Int, geometry: SplitGeometry, savedFractions: [CGFloat],
         usableWidth: CGFloat, height: CGFloat
     ) -> some View {
-        let xOffset = (0...index).reduce(CGFloat.zero) { $0 + widths[$1] + ($1 < index ? gap : 0) } + gap / 2
+        let safeWidth = max(1, usableWidth)
+        let pairSum = savedFractions[index] + savedFractions[index + 1]
         let evaluate: (CGFloat) -> SplitDragEvaluation = {
-            evaluateSplitDrag(from: savedFractions, dividerIndex: index, deltaX: $0, usableWidth: usableWidth)
+            evaluateSplitDrag(from: savedFractions, dividerIndex: index, deltaX: $0, usableWidth: safeWidth)
+        }
+        let fractionsFromPanel: (CGFloat) -> [CGFloat] = { leftPoints in
+            let left = min(pairSum, max(0, leftPoints / safeWidth))
+            var next = savedFractions
+            next[index] = left
+            next[index + 1] = pairSum - left
+            return next
         }
         let toSeamEvaluation: (SplitDragEvaluation) -> OrbitResizeSeam.DragEvaluation = { eval in
             let shares = eval.committedFractions[index...(count > 2 ? index + 1 : index)]
@@ -295,11 +348,15 @@ private struct OrbitSplitPanesView: View {
             accessibilityIdentifier: "orbit-split-seam-handle",
             anchor: { savedFractions[index] },
             evaluate: { _, translation in toSeamEvaluation(evaluate(translation)) },
-            onDragChanged: { _, translation in liveSplitFractions = evaluate(translation).visualFractions },
-            onDragEnded: { _, translation, evaluation, reduceMotion in
+            onDragChanged: { _, _, evaluation in
+                let next = fractionsFromPanel(evaluation.panel.visualWidth)
+                if liveSplitFractions != next { liveSplitFractions = next }
+            },
+            onDragEnded: { _, _, evaluation, reduceMotion in
+                let committed = fractionsFromPanel(evaluation.panel.committedWidth)
                 let commit = {
                     liveSplitFractions = nil
-                    commitSplitFractions(evaluate(translation).committedFractions)
+                    commitSplitFractions(committed)
                 }
                 if evaluation.panel.zone == .minLimit || evaluation.panel.zone == .maxLimit {
                     withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring, commit)
@@ -311,13 +368,13 @@ private struct OrbitSplitPanesView: View {
                 guard liveSplitFractions != nil else { return }
                 withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring) { liveSplitFractions = nil }
             },
-            onAdjust: { commitSplitFractions(evaluate($0 * usableWidth).committedFractions) },
+            onAdjust: { commitSplitFractions(evaluate($0 * safeWidth).committedFractions) },
             onDoubleClick: {
                 liveSplitFractions = nil
                 equalizeSplitFractions(count: count)
             }
         )
-        .position(x: xOffset, y: height / 2)
+        .position(x: geometry.dividerOffsets[index], y: height / 2)
     }
 
     // MARK: - Actions - Moving Panes
@@ -327,10 +384,6 @@ private struct OrbitSplitPanesView: View {
             model.browser.moveSplitMember(cards[index].id, by: target - index, matching: assignment)
         else { return }
         OrbitHaptics.alignment()
-    }
-
-    private func paneCenter(_ index: Int, widths: [CGFloat], gap: CGFloat) -> CGFloat {
-        widths[..<index].reduce(0) { $0 + $1 + gap } + widths[index] / 2
     }
 
     private func paneIndex(at x: CGFloat, widths: [CGFloat], gap: CGFloat) -> Int {
@@ -343,16 +396,6 @@ private struct OrbitSplitPanesView: View {
     }
 
     // MARK: - Actions - Layout
-
-    /// Clamps pane widths proportionally so their sum never exceeds `usableWidth`.
-    private func paneWidths(usableWidth: CGFloat, fractions: [CGFloat]) -> [CGFloat] {
-        guard !fractions.isEmpty else { return [] }
-        let minWidth = min(180, usableWidth / CGFloat(fractions.count))
-        let raw = fractions.map { max(minWidth, usableWidth * $0) }
-        let sum = raw.reduce(0, +)
-        guard sum > 0 else { return Array(repeating: usableWidth / CGFloat(fractions.count), count: fractions.count) }
-        return sum <= usableWidth + 0.01 ? raw : raw.map { $0 * usableWidth / sum }
-    }
 
     private func savedSplitFractions(for count: Int) -> [CGFloat] {
         guard count > 1 else { return count == 1 ? [1.0] : [] }
