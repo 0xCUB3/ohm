@@ -34,7 +34,9 @@ struct AgentActivityCard: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             AgentActivityMark(phase: .of(state.lead, isStale: isStale))
             AgentActivityTitle(run: state.lead).frame(maxWidth: .infinity, alignment: .leading)
-            AgentActivityTime(state: state, isStale: isStale).font(.subheadline)
+            if state.showsElapsed != false || AgentActivityPhase.of(state.lead, isStale: isStale).brief != nil {
+                AgentActivityTime(state: state, isStale: isStale).font(.subheadline)
+            }
         }
     }
 }

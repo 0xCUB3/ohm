@@ -481,6 +481,7 @@ extension MobileBrowserRootModel {
         let chat = askStore.startThread(
             in: browser.shownSpace?.id, on: macID, select: false, adoptsUnsavedComposer: true)
         if let page { askStore.bindThread(chat.id, toTab: page.id) }
+        MobileAgentRuns.current?.markEngaged(chat.id)
         return chat
     }
 }

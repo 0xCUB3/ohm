@@ -137,7 +137,10 @@ struct OrbitSettingsView: View {
                 case .extensions:
                     ["extension", "extensions", "add-on", "addon", "chrome", "web store", "plugin", "plugins"]
                 case .aiAndMemory:
-                    ["ai", "ask", "agent", "agents", "ohm agent", "memory", "vault", "notes", "mac", "default mac"]
+                    [
+                        "ai", "ask", "agent", "agents", "ohm agent", "memory", "vault", "notes", "mac", "default mac",
+                        "live activity", "live activities", "dynamic island", "lock screen",
+                    ]
                 case .devices:
                     [
                         "device", "devices", "sync", "icloud", "cloud", "conflict", "link", "device link", "pair",

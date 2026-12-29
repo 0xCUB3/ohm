@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "live-activity-settings",
+      "category": "new",
+      "platforms": ["ios"],
+      "message": "Added Live Activity settings on iPhone and iPad with a live preview, triggers, layout, privacy controls, and post-finish duration. Hidden details are also omitted from pushed agent updates."
+    }
+  ]
+}

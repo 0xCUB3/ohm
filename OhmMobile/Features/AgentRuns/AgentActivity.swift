@@ -24,6 +24,8 @@ struct AgentActivity: ActivityAttributes {
         var others = 0
         /// Whether to name the Mac, which only matters with several.
         var namesMac = false
+        /// Nil in cards made before this choice existed (shown by default).
+        var showsElapsed: Bool?
         /// When the lead was last known to be so.
         var updatedAt = Date()
 
@@ -50,24 +52,30 @@ struct AgentActivity: ActivityAttributes {
         // MARK: - Initializers
 
         /// Nil without any run.
-        init?(of runs: [AgentRun], at now: Date = .now) {
+        init?(of runs: [AgentRun], at now: Date = .now, settings: AgentActivitySettings = .standard) {
             let ranked = AgentRun.ranked(runs)
             guard let first = ranked.first else { return nil }
-            lead = first.clipped(title: 160, words: 480)
-            others = ranked.count - 1
-            namesMac = Set(runs.map(\.macID)).count > 1
+            let redactedLead = settings.redacted(first)
+            lead = redactedLead.clipped(title: 160, words: 480)
+            let showsList = settings.layout == .list
+            others = showsList ? ranked.count - 1 : 0
+            namesMac = settings.effectiveShowsMac && Set(runs.map(\.macID)).count > 1
+            showsElapsed = settings.effectiveShowsElapsed ? nil : false
             updatedAt = first.quietSince ?? now
-            var rows = ranked.dropFirst().prefix(Self.rowLimit).map { run in
-                var row = run.clipped(title: 120, words: 160)
-                (row.stepCount, row.providerTitle) = (nil, nil)
-                return row
-            }
+            var rows: [AgentRun] =
+                showsList
+                ? ranked.dropFirst().prefix(Self.rowLimit).map { run in
+                    var row = settings.redacted(run).clipped(title: 120, words: 160)
+                    (row.stepCount, row.providerTitle) = (nil, nil)
+                    return row
+                }
+                : []
             self.rows = rows
             while !fits, !rows.isEmpty {
                 rows.removeLast()
                 self.rows = rows
             }
-            if !fits { lead.words = "" }
+            if !fits || !settings.effectiveShowsStatusText { lead.words = "" }
         }
     }
 }

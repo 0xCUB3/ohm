@@ -389,17 +389,23 @@ targets:
     sources:
       - path: OhmShared
       - path: OhmMobile
+      - path: OhmWidgetExtension/AgentActivityCard.swift
+      - path: OhmWidgetExtension/AgentActivityIsland.swift
+      - path: OhmWidgetExtension/AgentActivityParts.swift
+      - path: OhmWidgetExtension/AgentActivityPhase.swift
     dependencies:
       - target: OhmShareExtension
       - target: OhmCredentialProviderExtensionMobile
       - target: OhmNoticeExtension
       - target: OhmWidgetExtension
+      - sdk: ActivityKit.framework
       - sdk: AuthenticationServices.framework
       - sdk: AVKit.framework
       - sdk: CloudKit.framework
       - sdk: CoreLocation.framework
       - sdk: LocalAuthentication.framework
       - sdk: WebKit.framework
+      - sdk: WidgetKit.framework
       - sdk: Security.framework
     settings:
       base:
@@ -444,6 +450,7 @@ targets:
     sources:
       - path: OhmNoticeExtension
       - path: OhmMobile/Features/AgentRuns/AgentNotice.swift
+      - path: OhmMobile/Features/AgentRuns/AgentActivitySettings.swift
       - path: OhmShared/Features/Ask/Models/AgentRun.swift
       - path: OhmShared/Infrastructure/AgentRuns
       - path: OhmShared/Resources/Localizable.xcstrings
@@ -471,7 +478,9 @@ targets:
       - path: OhmWidgetExtension
       - path: OhmMobile/Features/AgentRuns/AgentActivity.swift
       - path: OhmMobile/Features/AgentRuns/AgentActivityIntents.swift
+      - path: OhmMobile/Features/AgentRuns/AgentActivitySettings.swift
       - path: OhmShared/Features/Ask/Models/AgentRun.swift
+      - path: OhmShared/Infrastructure/AgentRuns/AgentRunReport.swift
       - path: OhmShared/Resources/Localizable.xcstrings
       - path: OhmMobile/Resources/Assets.xcassets
     dependencies:

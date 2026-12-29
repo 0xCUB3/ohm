@@ -71,6 +71,10 @@ final class MobileAgentRuns {
     /// What iCloud last said, which stands in for a Mac that can't be reached.
     private var cloudReports: [AgentRunReport] = []
     private let activity = AgentActivityPresenter()
+    private let activityPreferences = AgentActivityPreferences.shared
+    /// Chat IDs started or opened on this device (most recent last, capped) for the `thisDevice` Live Activity trigger.
+    private var engagedChatIDs: [UUID] = []
+    private static let engagedChatLimit = 200
     /// What was answered and stopped here, which its Mac may not have said yet.
     private var replies = AgentRunReplies()
     /// Tracks runs seen over DeviceLink so transitions fire local notifications even without an iCloud push.
@@ -128,6 +132,15 @@ final class MobileAgentRuns {
                 ? AgentRunCloud() : nil
         }
         Self.current = self
+        engagedChatIDs = (UserDefaults.standard.stringArray(forKey: AgentActivitySettings.engagedChatsKey) ?? [])
+            .compactMap(UUID.init(uuidString:))
+        activityPreferences.onChange = { [weak self] _ in
+            guard let self else { return }
+            Task {
+                let delivered = await AgentNotice.delivered()
+                await self.show(self.news, over: delivered)
+            }
+        }
         AgentAnswerIntent.answer = { [weak self] run, isAllowed in await self?.answer(run, isAllowed: isAllowed) }
         AgentStopIntent.stop = { [weak self] run in await self?.stop(run) }
         OhmMobileDelegate.drainPendingActions(into: self)
@@ -158,7 +171,9 @@ final class MobileAgentRuns {
         let chat = ask.chat(for: run.destination, allowingParent: false)
         let hidden = chat.map { isLocked($0, in: ask) || !ask.isVisible($0) } ?? true
         let content = UNMutableNotificationContent()
-        AgentNotice.fill(content, with: hidden ? run.redacted : run, among: news.runs ?? [run])
+        AgentNotice.fill(
+            content, with: hidden ? run.redacted : run, among: news.runs ?? [run],
+            settings: activityPreferences.settings)
         do {
             try await center.add(.init(identifier: run.deliveryID, content: content, trigger: nil))
             if isShowing(run) { await AgentNotice.dismiss(run) }
@@ -207,6 +222,7 @@ final class MobileAgentRuns {
                     continuation.yield()
                 }
                 if hasPairedMac { await askToNotify() }
+                if let ask { recordEngaged(in: ask) }
                 if news != shown {
                     let due = news.runs.map { bell.rings(for: $0) }?.filter { run in
                         ask?.heardMacs.contains(run.macID) == true && ask?.routingHosts.contains(run.macID) == false
@@ -267,13 +283,15 @@ final class MobileAgentRuns {
         let next = Task {
             await earlier?.value
             guard !Task.isCancelled, OhmAIFeatures.shared.isEnabled else { return }
+            let settings = activityPreferences.settings
             if let delivered, let runs = news.runs {
-                await AgentNotice.clear(delivered, except: runs)
+                await AgentNotice.clear(delivered, except: runs, settings: settings)
                 await ring(due, among: runs, over: delivered)
             }
             guard !Task.isCancelled, OhmAIFeatures.shared.isEnabled else { return }
             let nextLook = await activity.present(
-                news.reports, from: news.macs, replies: replies, canStart: canStartActivity, isRead: isShowing)
+                news.reports, from: news.macs, replies: replies, canStart: canStartActivity,
+                engagedChatIDs: Set(engagedChatIDs), isRead: isShowing)
             lookAgain(at: nextLook)
         }
         showing = next
@@ -286,7 +304,7 @@ final class MobileAgentRuns {
         for run in due where !isShowing(run) && !alreadyShown.contains(run.deliveryID) {
             guard !Task.isCancelled, OhmAIFeatures.shared.isEnabled else { return }
             let content = UNMutableNotificationContent()
-            AgentNotice.fill(content, with: run, among: runs)
+            AgentNotice.fill(content, with: run, among: runs, settings: activityPreferences.settings)
             try? await center.add(UNNotificationRequest(identifier: run.deliveryID, content: content, trigger: nil))
         }
     }
@@ -340,6 +358,7 @@ final class MobileAgentRuns {
 
     func open(_ target: AgentNotificationDestination) async {
         guard OhmAIFeatures.shared.isEnabled else { return }
+        markEngaged(target.sessionID)
         let ask = ohm.activate().ask
         ask.requestedChatID = nil
         ask.notificationDestination = target
@@ -528,6 +547,25 @@ final class MobileAgentRuns {
     }
 
     // MARK: - Mutators
+
+    /// Records a chat as started or opened on this device for the `thisDevice` Live Activity trigger.
+    func markEngaged(_ id: UUID) {
+        if let index = engagedChatIDs.firstIndex(of: id) {
+            engagedChatIDs.remove(at: index)
+        }
+        engagedChatIDs.append(id)
+        if engagedChatIDs.count > Self.engagedChatLimit {
+            engagedChatIDs.removeFirst(engagedChatIDs.count - Self.engagedChatLimit)
+        }
+        UserDefaults.standard.set(engagedChatIDs.map(\.uuidString), forKey: AgentActivitySettings.engagedChatsKey)
+    }
+
+    private func recordEngaged(in ask: AskSessionStore) {
+        for chat in ask.threads where ask.isViewedOnScreen(chat.id) {
+            if !engagedChatIDs.contains(chat.id) { markEngaged(chat.id) }
+            if let remoteID = chat.remoteSessionID, !engagedChatIDs.contains(remoteID) { markEngaged(remoteID) }
+        }
+    }
 
     private func linkedRuns(of mac: BrowserLinkedDevice, in ask: AskSessionStore) -> [AgentRun] {
         ask.threads.filter { $0.hostDeviceID == mac.id }.compactMap { chat in
