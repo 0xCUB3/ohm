@@ -3,7 +3,7 @@ import CryptoKit
 import OhmCore
 
 /// What a folder says about itself: the repository it is a checkout of, its icon and its rules for agents.
-public enum WorkspaceFolderFacts {
+public struct WorkspaceFolderFacts: Codable, Sendable, Hashable {
     // MARK: - Static Variables
 
     private static let ruleNames = ["AGENTS.md", "CLAUDE.md"]
@@ -18,6 +18,20 @@ public enum WorkspaceFolderFacts {
         "Resources/AppIcon.icns", "AppIcon.icns", "static/favicon.svg", "static/favicon.png",
     ]
 
+    // MARK: - Variables
+
+    /// Digest of the normalized hosted `origin` URL and checkout subfolder, matching `ChatFolder.repository`.
+    public let repositoryFingerprint: String?
+    /// Deterministic root commit SHA from `git rev-list --max-parents=0 HEAD` for originless or mirrored repos.
+    public let rootCommitSHA: String?
+
+    // MARK: - Initializers
+
+    public init(repositoryFingerprint: String? = nil, rootCommitSHA: String? = nil) {
+        self.repositoryFingerprint = repositoryFingerprint
+        self.rootCommitSHA = rootCommitSHA
+    }
+
     // MARK: - Actions
 
     @concurrent
@@ -28,18 +42,62 @@ public enum WorkspaceFolderFacts {
             rules: ruleNames.filter { FileManager.default.fileExists(atPath: folder.appending(path: $0).path) })
     }
 
+    /// Reads the repository identity (normalized hosted `origin` fingerprint and root commit fallback) of `path`.
+    @concurrent
+    public static func identity(of path: String) async -> WorkspaceFolderFacts {
+        identity(of: URL(filePath: path, directoryHint: .isDirectory))
+    }
+
+    /// Reads the repository identity (normalized hosted `origin` fingerprint and root commit fallback) of `folder`.
+    public static func identity(of folder: URL) -> WorkspaceFolderFacts {
+        WorkspaceFolderFacts(repositoryFingerprint: repository(of: folder), rootCommitSHA: rootCommit(of: folder))
+    }
+
     // MARK: - Actions - Repository
+
+    /// Matches two checkouts by normalized hosted `origin` fingerprint, or by `rootCommitSHA` when origin is missing
+    /// or differs across mirrors or remote names.
+    public func matchesRepository(_ other: WorkspaceFolderFacts) -> Bool {
+        if let lhs = repositoryFingerprint, !lhs.isEmpty,
+            let rhs = other.repositoryFingerprint, !rhs.isEmpty,
+            lhs == rhs
+        {
+            return true
+        }
+        if let lhs = rootCommitSHA, !lhs.isEmpty,
+            let rhs = other.rootCommitSHA, !rhs.isEmpty
+        {
+            return lhs == rhs
+        }
+        return false
+    }
 
     /// Names the repository `folder` is a checkout of and the place in it, the same on every Mac, without saying which.
     static func repository(of folder: URL) -> String? {
+        guard let root = gitRoot(of: folder) else { return nil }
+        guard let remote = remote(in: root.appending(path: ".git")) else { return nil }
+        let place = folder.standardizedFileURL.path.dropFirst(root.path.count)
+        let digest = SHA256.hash(data: Data("\(remote)\n\(place)".utf8))
+        return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Returns the deterministic root commit SHA (`git rev-list --max-parents=0 HEAD`, sorted) for `folder`.
+    static func rootCommit(of folder: URL) -> String? {
+        guard let root = gitRoot(of: folder),
+            let output = try? Git(root.path)("rev-list", "--max-parents=0", "HEAD")
+        else { return nil }
+        return output.split(whereSeparator: \.isNewline)
+            .map(String.init)
+            .filter(DelegatedGitTransfer.isValidCommitSHA)
+            .sorted()
+            .first
+    }
+
+    private static func gitRoot(of folder: URL) -> URL? {
         var root = folder.standardizedFileURL
         while root.path != "/" {
-            let git = root.appending(path: ".git")
-            if FileManager.default.fileExists(atPath: git.path) {
-                guard let remote = remote(in: git) else { return nil }
-                let place = folder.standardizedFileURL.path.dropFirst(root.path.count)
-                let digest = SHA256.hash(data: Data("\(remote)\n\(place)".utf8))
-                return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+            if FileManager.default.fileExists(atPath: root.appending(path: ".git").path) {
+                return root
             }
             root.deleteLastPathComponent()
         }
