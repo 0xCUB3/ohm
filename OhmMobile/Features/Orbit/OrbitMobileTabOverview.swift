@@ -32,7 +32,7 @@ struct OrbitMobileTabOverview: View {
     private var showsAgentsSide: Bool { canShowAgents && activeSide == .agents }
     /// Whether one bar along the top holds everything.
     private var hasOneBar: Bool { model.isWide || verticalSizeClass == .compact }
-    private var controlSize: CGFloat { model.isWide ? 42 : 44 }
+    private var controlSize: CGFloat { 44 }
 
     // MARK: - Body
 
@@ -123,7 +123,8 @@ struct OrbitMobileTabOverview: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     if hasOneBar {
-                        OrbitMobileOverviewSwitcher(model: model, side: activeSide).layoutPriority(1)
+                        OrbitMobileOverviewSwitcher(model: model, side: activeSide, height: controlSize)
+                            .layoutPriority(1)
                     } else if canShowAgents {
                         sideToggle.layoutPriority(1)
                     }
@@ -147,12 +148,14 @@ struct OrbitMobileTabOverview: View {
 
     /// New Tab or New Chat, the Spaces and Done along the bottom of an upright phone.
     private var bottomBar: some View {
-        HStack(spacing: 12) {
-            primaryCreateButton
-            Spacer(minLength: 0)
-            OrbitMobileOverviewSwitcher(model: model, side: activeSide)
-            Spacer(minLength: 0)
-            doneButton
+        GlassEffectContainer {
+            HStack(spacing: 12) {
+                primaryCreateButton
+                Spacer(minLength: 0)
+                OrbitMobileOverviewSwitcher(model: model, side: activeSide, height: controlSize)
+                Spacer(minLength: 0)
+                doneButton
+            }
         }
         .frame(maxWidth: OrbitMobileTokens.iphoneBarWidth + 24)
         .padding(.top, 6)
@@ -178,13 +181,13 @@ struct OrbitMobileTabOverview: View {
                 if !query.isEmpty {
                     Button("Clear", systemImage: "xmark.circle.fill") { query = "" }
                         .foregroundStyle(.secondary)
-                        .frame(width: 32, height: controlSize)
-                        .contentShape(.rect)
+                        .frame(width: controlSize, height: controlSize)
+                        .contentShape(.circle)
                 }
             }
             .font(.body)
             .padding(.leading, 14)
-            .padding(.trailing, 6)
+            .padding(.trailing, query.isEmpty ? 14 : 0)
             .frame(height: controlSize)
             .glassEffect(.regular.interactive(), in: .capsule)
             control("Cancel", "xmark", action: endSearch)

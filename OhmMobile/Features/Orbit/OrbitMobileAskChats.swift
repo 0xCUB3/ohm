@@ -1,8 +1,7 @@
 import SwiftUI
 
 /// This Space's chats: embedded in the compact Agents switcher, an iPad's sidebar, or the Ask header popover.
-/// Places live running/waiting rows with inline Stop and Approve controls at the top so it supersedes the legacy
-/// `OrbitMobileAgentsSheet`.
+/// Places live running/waiting rows with inline Stop and Approve controls at the top.
 struct OrbitMobileAskChatList: View {
     // MARK: - Types
 
@@ -21,7 +20,7 @@ struct OrbitMobileAskChatList: View {
         let now: Date
     }
 
-    private struct RowKey: Equatable {
+    private struct RowKey: Equatable, Sendable {
         let snapshot: OrbitAskSidebarRowSnapshot
         let showHost: Bool
         let isShown: Bool
@@ -353,24 +352,23 @@ private struct OrbitMobileAskLiveRow: View {
     @ViewBuilder
     private var quickStopButton: some View {
         if thread.isRunning {
-            Button("Stop", systemImage: "stop.fill") { ask.stop(thread.id) }
-                .labelStyle(.iconOnly)
-                .font(.caption.weight(.bold))
-                .foregroundStyle(OhmStatusTone.danger.color)
-                .frame(width: 32, height: 32)
-                .contentShape(.circle)
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .circle)
+            stopControl("Stop") { ask.stop(thread.id) }
         } else if ask.canCancelPendingWork(in: thread) {
-            Button("Cancel", systemImage: "stop.fill") { ask.cancelAllPendingWork(in: thread.id) }
-                .labelStyle(.iconOnly)
-                .font(.caption.weight(.bold))
-                .foregroundStyle(OhmStatusTone.danger.color)
-                .frame(width: 32, height: 32)
-                .contentShape(.circle)
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .circle)
+            stopControl("Cancel") { ask.cancelAllPendingWork(in: thread.id) }
         }
+    }
+
+    private func stopControl(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        Button(title, systemImage: "stop.fill", action: action)
+            .labelStyle(.iconOnly)
+            .font(.caption.weight(.bold))
+            .foregroundStyle(OhmStatusTone.danger.color)
+            .frame(width: 32, height: 32)
+            .glassEffect(.regular.interactive(), in: .circle)
+            .frame(width: 44, height: 44)
+            .contentShape(.circle)
+            .buttonStyle(.plain)
+            .padding(-6)
     }
 
     @ViewBuilder
@@ -413,8 +411,8 @@ private struct OrbitMobileAskLiveRow: View {
     }
 }
 
-private struct OrbitMobileAskKeptRow<Key: Equatable, Content: View>: View, Equatable {
-    let key: Key
+private struct OrbitMobileAskKeptRow<Key: Equatable & Sendable, Content: View>: View, Equatable {
+    nonisolated let key: Key
     @ViewBuilder let content: () -> Content
     nonisolated static func == (left: Self, right: Self) -> Bool { left.key == right.key }
     var body: some View { content() }
@@ -438,22 +436,26 @@ private struct OrbitMobileAskChatHeader: View {
             HStack(spacing: 8) {
                 titleControl
                 Spacer(minLength: 4)
-                if let ask = model.askStore,
-                    case let folders = ask.folderChoices(in: model.browser.shownSpace?.id), !folders.isEmpty
-                {
-                    OrbitAskFolderFilter(ask: ask, choices: folders)
-                        .frame(width: 44, height: 44)
-                }
-                if showsNewChat {
-                    Button("New Chat", systemImage: "square.and.pencil") {
-                        onChoose()
-                        model.startNewChat()
+                GlassEffectContainer(spacing: 8) {
+                    HStack(spacing: 8) {
+                        if let ask = model.askStore,
+                            case let folders = ask.folderChoices(in: model.browser.shownSpace?.id), !folders.isEmpty
+                        {
+                            OrbitAskFolderFilter(ask: ask, choices: folders)
+                                .frame(width: 44, height: 44)
+                        }
+                        if showsNewChat {
+                            Button("New Chat", systemImage: "square.and.pencil") {
+                                onChoose()
+                                model.startNewChat()
+                            }
+                            .labelStyle(.iconOnly)
+                            .frame(width: 44, height: 44)
+                            .contentShape(.circle)
+                            .buttonStyle(.plain)
+                            .glassEffect(.regular.interactive(), in: .circle)
+                        }
                     }
-                    .labelStyle(.iconOnly)
-                    .frame(width: 44, height: 44)
-                    .contentShape(.circle)
-                    .buttonStyle(.plain)
-                    .glassEffect(.regular.interactive(), in: .circle)
                 }
             }
             .frame(minHeight: 44)
@@ -525,7 +527,7 @@ private struct OrbitMobileAskSearchField: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.secondary)
-                        .frame(width: 32, height: 36)
+                        .frame(width: 38, height: 36)
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
@@ -533,7 +535,7 @@ private struct OrbitMobileAskSearchField: View {
             }
         }
         .padding(.leading, 12)
-        .padding(.trailing, query.isEmpty ? 12 : 4)
+        .padding(.trailing, query.isEmpty ? 12 : 0)
         .frame(height: 36)
         .background(fill, in: .capsule)
     }

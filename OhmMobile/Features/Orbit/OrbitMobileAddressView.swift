@@ -390,7 +390,7 @@ struct OrbitMobileAddressView: View {
                     askCount += 1
                     model.askOhm()
                 }
-                .labelStyle(.iconOnly).frame(width: 36, height: fieldHeight).contentShape(.rect).buttonStyle(.plain)
+                .labelStyle(.iconOnly).frame(width: 44, height: fieldHeight).contentShape(.rect).buttonStyle(.plain)
             }
         }
         .frame(height: fieldHeight)
@@ -577,7 +577,7 @@ private struct OrbitMobileSearchField: View {
             if !text.isEmpty {
                 Button("Clear", systemImage: "xmark.circle.fill") { model.send(.typedSearch("")) }
                     .labelStyle(.iconOnly).font(.body).foregroundStyle(.secondary)
-                    .frame(width: 32, height: 32)
+                    .frame(width: 40, height: 40)
                     .contentShape(.circle).buttonStyle(.plain)
             }
         }

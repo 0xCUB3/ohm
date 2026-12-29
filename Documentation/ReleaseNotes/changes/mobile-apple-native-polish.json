@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "mobile-liquid-glass-polish",
+      "category": "improved",
+      "platforms": [
+        "ios"
+      ],
+      "message": "Refined iPhone and iPad Agents controls, switcher bars, and tap targets with unified Liquid Glass groups and tighter alignment."
+    }
+  ]
+}

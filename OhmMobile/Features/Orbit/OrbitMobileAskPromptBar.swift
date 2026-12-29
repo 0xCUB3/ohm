@@ -201,16 +201,18 @@ struct OrbitMobilePromptOptions: View {
         let isRefreshing = macID.map { ask?.refreshingRemoteHosts.contains($0) == true } ?? false
         let silence = macID.flatMap { ask?.silence(of: $0) }
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: isInCard ? 0 : 8) {
-                ForEach(visible) { kind in
-                    optionView(for: kind, selection: resolvedSelection, permissions: permissions)
-                }
-                if resolvedSelection == nil, isRefreshing, silence == nil { ProgressView().controlSize(.small) }
-                if let macID, let silence {
-                    Button(silence, systemImage: "arrow.clockwise") {
-                        Task { await ask?.refreshRemoteProviders(for: macID, forceRefresh: true) }
+            GlassEffectContainer(spacing: isInCard ? 0 : 8) {
+                HStack(spacing: isInCard ? 0 : 8) {
+                    ForEach(visible) { kind in
+                        optionView(for: kind, selection: resolvedSelection, permissions: permissions)
                     }
-                    .disabled(isRefreshing)
+                    if resolvedSelection == nil, isRefreshing, silence == nil { ProgressView().controlSize(.small) }
+                    if let macID, let silence {
+                        Button(silence, systemImage: "arrow.clockwise") {
+                            Task { await ask?.refreshRemoteProviders(for: macID, forceRefresh: true) }
+                        }
+                        .disabled(isRefreshing)
+                    }
                 }
             }
             .font(.subheadline)
@@ -622,18 +624,20 @@ struct OrbitMobileAskDraftAttachments: View {
                     }
                     if !elements.isEmpty || !otherFiles.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                ForEach(elements) { element in
-                                    chip(
-                                        title: element.title,
-                                        symbol: "chevron.left.forwardslash.chevron.right"
-                                    ) {
-                                        ask.setElements(elements.filter { $0.id != element.id }, for: key)
+                            GlassEffectContainer(spacing: 8) {
+                                HStack(spacing: 8) {
+                                    ForEach(elements) { element in
+                                        chip(
+                                            title: element.title,
+                                            symbol: "chevron.left.forwardslash.chevron.right"
+                                        ) {
+                                            ask.setElements(elements.filter { $0.id != element.id }, for: key)
+                                        }
                                     }
-                                }
-                                ForEach(otherFiles) { file in
-                                    chip(title: file.filename, symbol: file.symbolName) {
-                                        model.removeDraftAttachment(file)
+                                    ForEach(otherFiles) { file in
+                                        chip(title: file.filename, symbol: file.symbolName) {
+                                            model.removeDraftAttachment(file)
+                                        }
                                     }
                                 }
                             }
@@ -662,13 +666,13 @@ struct OrbitMobileAskDraftAttachments: View {
             Button("Remove \(title)", systemImage: "xmark", action: onRemove)
                 .labelStyle(.iconOnly)
                 .font(.caption.weight(.semibold))
-                .frame(width: 28, height: 34)
-                .contentShape(.rect)
+                .frame(width: 34, height: 34)
+                .contentShape(.circle)
                 .buttonStyle(.plain)
         }
         .font(.subheadline)
         .padding(.leading, 12)
-        .padding(.trailing, 4)
+        .padding(.trailing, 2)
         .frame(minHeight: 34)
         .glassEffect(.regular.interactive(), in: .capsule)
         .accessibilityElement(children: .contain)
