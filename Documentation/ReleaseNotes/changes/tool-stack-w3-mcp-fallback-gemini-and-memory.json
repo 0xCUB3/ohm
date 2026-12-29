@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "external-mcp-gemini-cli-and-cli-fallback",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Added standalone Gemini CLI to external MCP setup, fell back cleanly to Ohm's bundled CLI binary when a user's ohm path is occupied, and tightened MCP memory search excerpts for lower token use."
+    }
+  ]
+}

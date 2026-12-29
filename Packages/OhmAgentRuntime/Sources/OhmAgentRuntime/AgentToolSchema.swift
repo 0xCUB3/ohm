@@ -3641,7 +3641,8 @@ public actor AgentToolDispatcher {
 
     // MARK: - Memory Tool Implementations
 
-    private static let noteChars = 8_000
+    private static let searchExcerptChars = 480
+    private static let noteChars = 6_000
     private static let maxNoteChars = 100_000
     /// Keeps JSON-encoded note pages well under the 4 MB MCP bridge transport limit even for multibyte text.
     private static let noteMaxUTF8Bytes = 1_000_000
@@ -3814,7 +3815,10 @@ public actor AgentToolDispatcher {
         let hits = try await memoryVault.recall(query: try Self.req("query", args), context: access, limit: limit)
         return OhmJSON.string(
             hits.map { hit in
-                var item = ["path": hit.pathOrURL, "title": hit.title, "excerpt": hit.snippet]
+                var item = [
+                    "path": hit.pathOrURL, "title": hit.title,
+                    "excerpt": Self.boundedExcerpt(hit.snippet, maxChars: Self.searchExcerptChars),
+                ]
                 if hit.id.hasPrefix("memory:") {
                     item["id"] = String(hit.id.dropFirst("memory:".count))
                 }
@@ -5776,6 +5780,16 @@ public actor AgentToolDispatcher {
     }
     private func resolveTabURLString(tabID: UUID, bridge: any OhmBrowserBridge) async -> String {
         await visibleTabs(on: bridge).first(where: { $0.id == tabID })?.urlString ?? ""
+    }
+    private static func boundedExcerpt(_ text: String, maxChars: Int) -> String {
+        guard maxChars > 0 else { return "" }
+        guard text.count > maxChars else { return text }
+        guard maxChars > 1 else { return "…" }
+        let cut = text.prefix(maxChars - 1)
+        let midpoint = cut.index(cut.startIndex, offsetBy: maxChars / 2)
+        let piece = cut.lastIndex(of: "\n").flatMap { $0 >= midpoint ? cut[..<$0] : nil } ?? cut
+        let trimmed = piece.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (trimmed.isEmpty ? String(cut) : trimmed) + "…"
     }
     private static func encodeNote(_ file: MemoryNoteFile, from offset: Int, maxChars: Int = noteChars) -> String {
         encodeNote(
