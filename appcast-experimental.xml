@@ -3,9 +3,18 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
 --><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/" version="2.0">
   <channel>
     <title>Ohm Experimental Updates</title>
-    <link>https://github.com/0xCUB3/ohm/releases/tag/experimental-0.11.165-2026-12-29-5ca9c03b</link>
+    <link>https://github.com/0xCUB3/ohm/releases/tag/experimental-0.11.196-2026-12-29-f1dec20c</link>
     <description>Signed experimental builds of Ohm for macOS.</description>
     <language>en</language>
+    <item>
+      <title>Ohm 0.11.196 (Build 184)</title>
+      <pubDate>Tue, 29 Dec 2026 23:43:41 +0000</pubDate>
+      <sparkle:version>184</sparkle:version>
+      <sparkle:shortVersionString>0.11.196</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<ul><li>Agents start with a much smaller 10-tool MCP catalog (down about 84% in size) with on-demand tool discovery, leaner outputs, standalone Gemini CLI setup, and fixed async IIFE support in the JS REPL.</li><li>Memory dreaming is now durable and incremental with a 4-second foreground budget and zero token use when nothing changed. Linked Obsidian and Git note vaults scale with incremental full-text search and live file watching.</li><li>Scheduled routines now support quiet checks, staying silent unless something actually needs your attention.</li><li>Multi-Mac delegation can auto-route same-repo tasks across paired Macs with incremental Git bundle sync and isolated worktrees, cleaner remote handoffs without duplicate chats, and Offload When Busy set to opt-in.</li><li>Agents are now first-class on iPhone and iPad with a fixed one-tap Agents button, a two-sided Tabs and Agents switcher, a live agent strip, and 120 Hz ProMotion on iPhone.</li><li>Eliminated iPhone scroll-tuck, keyboard, and iPad side-panel jitter, moved cold chat hydration and tab restoration off the main thread, cut Device Link sync deltas by over 99%, and fixed Mac-to-Mac 120 fps screen sharing hangs.</li><li>Removed the recurring "Ask is using this page" popup, cleaned up Mac New Chat into a single centered composer, and polished Liquid Glass legibility, contrast, alignment, and touch targets across Mac, iPhone, and iPad.</li><li>Removed over 186,000 net lines of dead and legacy code and reduced idle memory usage by about 26%.</li></ul>]]></description>
+      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/experimental-0.11.196-2026-12-29-f1dec20c/Ohm-0.11.196-b184-f1dec20c-arm64.dmg" sparkle:edSignature="hUIJC3sGX828CZChwPktRSva8qecepkqm1Dk5oVF0I4m2Fb6+95ADcBPuGwYhoajxGYF2lTWm0gWj9T8R71PBA==" length="241332507" type="application/octet-stream"></enclosure>
+    </item>
     <item>
       <title>Ohm 0.11.165 (Build 180)</title>
       <pubDate>Tue, 29 Dec 2026 10:52:24 +0000</pubDate>
@@ -78,6 +87,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: jACPEwrD+gHmtWhNF2nQSs3IkCueX/VNDizXMLXIKStgkSqG6JDsojh0xcz0FZuG1BnCfk8rRiErNMHEWTMMDw==
-length: 7629
+edSignature: 11wtt51mW4tKNVhmbAbNI3ZRBuXzfDQlMEmWU2HOpcPDVqhyTyfj2H57FlCZXHWh3g2dEvCW27kVhU13Z/4ZCw==
+length: 9848
 -->
