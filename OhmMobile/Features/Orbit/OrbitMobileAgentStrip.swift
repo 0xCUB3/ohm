@@ -87,7 +87,7 @@ struct OrbitMobileAgentStrip: View {
 
     private var newChatButton: some View {
         Button("New Chat", systemImage: "plus") {
-            model.goTo(.new)
+            model.startNewChat()
         }
         .labelStyle(.iconOnly)
         .font(.footnote.weight(.semibold))

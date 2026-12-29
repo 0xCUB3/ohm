@@ -139,7 +139,7 @@ struct OrbitMobileAskPane: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             if model.canChat {
                 headerButton("New Chat", systemImage: "square.and.pencil") {
-                    model.goTo(.new)
+                    model.startNewChat()
                 }
             }
             if let summary = shownChatSummary {

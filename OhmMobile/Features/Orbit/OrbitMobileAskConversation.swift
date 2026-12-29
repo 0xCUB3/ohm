@@ -128,6 +128,17 @@ struct OrbitMobileAskConversation: View {
 
     private func open(_ chat: BrowserAskThread) { model.showAsk(.chat(chat.id)) }
 
+    /// Where the person reads in chat `id`, kept on the session store so returning restores it.
+    private func reading(of id: UUID, in ask: AskSessionStore) -> OrbitAskReading {
+        OrbitAskReading(
+            turnID: { index in
+                let turns = ask.threadMetadataSnapshot(id)?.turns ?? []
+                return turns.indices.contains(index) ? turns[index].id : nil
+            },
+            saved: { ask.readingPlaces[id] },
+            save: { if ask.readingPlaces[id] != $0 { ask.readingPlaces[id] = $0 } })
+    }
+
     /// Puts `words` in the message field of `chat`, which an Undo may find left for another.
     private func edit(_ words: String, in chat: BrowserAskThread) {
         // A notice stays up after its action.
@@ -272,6 +283,7 @@ struct OrbitMobileAskConversation: View {
                 finder: model.askFinder,
                 quoting: model.askQuoting,
                 pace: pace,
+                reading: reading(of: chat.id, in: ask),
                 places: places
             ) {
                 OrbitAskTurns(turns: chat.turns, places: places, spacing: 20) { index, turn in

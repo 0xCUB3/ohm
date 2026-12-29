@@ -221,7 +221,7 @@ struct OrbitMobileTabOverview: View {
     private var primaryCreateButton: some View {
         if showsAgentsSide {
             control("New Chat", "square.and.pencil") {
-                model.showAsk(.new, attaching: nil, focus: true)
+                model.startNewChat()
             }
         } else {
             newTabButton
