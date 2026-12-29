@@ -479,6 +479,10 @@ public final class OhmJSREPL: @unchecked Sendable {
         "return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else",
         "yield", "await",
     ]
+    private static let controlFlowKeywords: Set<String> = ["if", "while", "for", "with", "switch", "catch"]
+    private static let awaitDeclarationKeywords: Set<String> = ["const", "let", "var", "function", "class"]
+    private static let awaitMethodPrefixes: Set<String> = ["async", "get", "set", "static"]
+    private static let awaitContinuationKeywords: Set<String> = ["in", "instanceof", "of"]
     private static let topLevelDeclaration = try! NSRegularExpression(
         pattern: #"[ \t]*(?:const|let|var)[ \t]+(?=[A-Za-z_$][A-Za-z0-9_$]*[ \t]*=(?!=))"#)
 
@@ -1344,11 +1348,13 @@ public final class OhmJSREPL: @unchecked Sendable {
 
     /// Top-level `const/let/var name =` become `globalThis` assignments so bindings persist and re-running a
     /// snippet doesn't redeclare them. A plain script then runs as-is (its completion value is the result);
-    /// one with top-level `await` or `return` runs in an async function that returns its trailing expression.
+    /// one with top-level `await` (including `await (async () => ...)()` which JSC otherwise parses as a call to
+    /// a variable named `await`) or `return` runs in an async function that returns its trailing expression.
     static func prepareScript(_ raw: String, in ctx: JSContext) -> String {
         guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "undefined" }
         let body = hoistTopLevelDeclarations(raw)
-        if hasValidSyntax(body, in: ctx) { return body }
+        let bodyIsValid = hasValidSyntax(body, in: ctx)
+        if bodyIsValid && !hasTopLevelAwait(raw) { return body }
 
         var core = body.trimmingCharacters(in: .whitespacesAndNewlines)
         while core.hasSuffix(";") { core = core.dropLast().trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -1367,7 +1373,513 @@ public final class OhmJSREPL: @unchecked Sendable {
             return "\(head)\nreturn (\(tail)\n);"
         }
         let wrapped = (returning + [body]).map { "(async () => {\n\($0)\n})()" }
-        return wrapped.first { hasValidSyntax($0, in: ctx) } ?? wrapped[wrapped.count - 1]
+        if let valid = wrapped.first(where: { hasValidSyntax($0, in: ctx) }) { return valid }
+        return bodyIsValid ? body : wrapped[wrapped.count - 1]
+    }
+
+    private enum JSScope {
+        case body(depth: Int)
+        case arrowExpression(depth: Int, hasToken: Bool)
+    }
+
+    /// Detects top-level `await` forms that are still syntactically valid in non-async script mode because JS parses
+    /// `await` as an identifier there (such as `await (async () => {})()`, `await (expr)`, `` await `tpl` ``,
+    /// `await [expr]`, or `await +expr`).
+    static func hasTopLevelAwait(_ code: String) -> Bool {
+        let s = Array(code.utf16)
+        let dot = UInt16(UInt8(ascii: "."))
+        let lparen = UInt16(UInt8(ascii: "("))
+        let rparen = UInt16(UInt8(ascii: ")"))
+        let lbrace = UInt16(UInt8(ascii: "{"))
+        let rbrace = UInt16(UInt8(ascii: "}"))
+        let lbracket = UInt16(UInt8(ascii: "["))
+        let rbracket = UInt16(UInt8(ascii: "]"))
+        let comma = UInt16(UInt8(ascii: ","))
+        let equal = UInt16(UInt8(ascii: "="))
+        let gt = UInt16(UInt8(ascii: ">"))
+        let plus = UInt16(UInt8(ascii: "+"))
+        let minus = UInt16(UInt8(ascii: "-"))
+        let star = UInt16(UInt8(ascii: "*"))
+        let slash = UInt16(UInt8(ascii: "/"))
+        let singleQuote = UInt16(UInt8(ascii: "'"))
+        let doubleQuote = UInt16(UInt8(ascii: "\""))
+        let backtick = UInt16(UInt8(ascii: "`"))
+
+        var i = 0
+        var depth = 0
+        var templateBraceDepths: [Int] = []
+        var parenPrevWords: [String?] = []
+        var scopes: [JSScope] = []
+        var inFunctionHeaderDepth: Int?
+        var pendingClassBodyDepth: Int?
+        var pendingMethodBraceDepth: Int?
+        var prevWord: String?
+        var prevChar: UInt16 = 0
+        var prevEndsExpression = false
+        var previousIndex: Int?
+
+        func markArrowToken() {
+            if case .arrowExpression(let arrowDepth, false) = scopes.last, depth == arrowDepth {
+                scopes[scopes.count - 1] = .arrowExpression(depth: arrowDepth, hasToken: true)
+            }
+        }
+
+        while i < s.count {
+            let trivia = skipTrivia(in: s, from: i)
+            i = trivia.index
+            guard i < s.count else { break }
+
+            if trivia.sawNewline,
+                case .arrowExpression(let arrowDepth, true) = scopes.last,
+                depth == arrowDepth, prevEndsExpression,
+                !continuesExpression(startingAt: i, in: s)
+            {
+                scopes.removeLast()
+            }
+
+            let ch = s[i]
+            let next = i + 1 < s.count ? s[i + 1] : 0
+
+            if ch == singleQuote || ch == doubleQuote {
+                markArrowToken()
+                pendingMethodBraceDepth = nil
+                i = skipQuotedString(in: s, from: i)
+                prevWord = nil
+                prevChar = ch
+                prevEndsExpression = true
+                previousIndex = min(i - 1, s.count - 1)
+                continue
+            }
+
+            if ch == backtick {
+                markArrowToken()
+                pendingMethodBraceDepth = nil
+                let chunk = skipTemplateChunk(in: s, from: i + 1)
+                i = chunk.index
+                if chunk.openedExpression {
+                    depth += 1
+                    templateBraceDepths.append(depth)
+                    prevWord = nil
+                    prevChar = lbrace
+                    prevEndsExpression = false
+                } else {
+                    prevWord = nil
+                    prevChar = backtick
+                    prevEndsExpression = true
+                }
+                previousIndex = min(max(i - 1, 0), s.count - 1)
+                continue
+            }
+
+            if ch == slash && slashStartsRegex(s, previous: previousIndex) {
+                markArrowToken()
+                pendingMethodBraceDepth = nil
+                i = skipRegexLiteral(in: s, from: i)
+                prevWord = nil
+                prevChar = slash
+                prevEndsExpression = true
+                previousIndex = min(i - 1, s.count - 1)
+                continue
+            }
+
+            if isIdentifierStart(ch) {
+                let start = i
+                i += 1
+                while i < s.count, isIdentifierPart(s[i]) { i += 1 }
+                let word = String(decoding: s[start..<i], as: UTF16.self)
+
+                if scopes.isEmpty && inFunctionHeaderDepth == nil && prevChar != dot {
+                    if word == "await" {
+                        if let prev = prevWord, awaitDeclarationKeywords.contains(prev) { return false }
+                        let isMethodShorthand =
+                            prevChar == lbrace || prevChar == comma || prevChar == star
+                            || prevWord.map { awaitMethodPrefixes.contains($0) } == true
+                        if isTopLevelAwaitOperand(in: s, after: i, checkMethodShorthand: isMethodShorthand) {
+                            return true
+                        }
+                    } else if word == "function" {
+                        inFunctionHeaderDepth = depth
+                    } else if word == "class" {
+                        pendingClassBodyDepth = depth
+                    }
+                }
+
+                markArrowToken()
+                pendingMethodBraceDepth = nil
+                prevWord = word
+                prevChar = s[i - 1]
+                prevEndsExpression = !awaitDeclarationKeywords.contains(word) && word != "return" && word != "await"
+                previousIndex = i - 1
+                continue
+            }
+
+            if ch == equal && next == gt {
+                pendingMethodBraceDepth = nil
+                scopes.append(.arrowExpression(depth: depth, hasToken: false))
+                prevWord = nil
+                prevChar = gt
+                prevEndsExpression = false
+                previousIndex = i + 1
+                i += 2
+                continue
+            }
+
+            if ch == lparen {
+                markArrowToken()
+                pendingMethodBraceDepth = nil
+                parenPrevWords.append(prevWord)
+                depth += 1
+                prevWord = nil
+                prevChar = lparen
+                prevEndsExpression = false
+                previousIndex = i
+                i += 1
+                continue
+            }
+
+            if ch == rparen {
+                depth = max(0, depth - 1)
+                let openerWord = parenPrevWords.popLast() ?? nil
+                while case .arrowExpression(let arrowDepth, _) = scopes.last, depth < arrowDepth {
+                    scopes.removeLast()
+                }
+                if let openerWord, !controlFlowKeywords.contains(openerWord) {
+                    pendingMethodBraceDepth = depth
+                } else {
+                    pendingMethodBraceDepth = nil
+                }
+                prevWord = nil
+                prevChar = rparen
+                prevEndsExpression = true
+                previousIndex = i
+                i += 1
+                continue
+            }
+
+            if ch == lbrace {
+                var pushedBody = false
+                if case .arrowExpression(let arrowDepth, false) = scopes.last, depth == arrowDepth {
+                    scopes[scopes.count - 1] = .body(depth: depth + 1)
+                    pushedBody = true
+                } else if inFunctionHeaderDepth == depth {
+                    inFunctionHeaderDepth = nil
+                    scopes.append(.body(depth: depth + 1))
+                    pushedBody = true
+                } else if pendingClassBodyDepth == depth {
+                    pendingClassBodyDepth = nil
+                    scopes.append(.body(depth: depth + 1))
+                    pushedBody = true
+                } else if pendingMethodBraceDepth == depth && !trivia.sawNewline {
+                    scopes.append(.body(depth: depth + 1))
+                    pushedBody = true
+                }
+                if !pushedBody { markArrowToken() }
+                pendingMethodBraceDepth = nil
+                depth += 1
+                prevWord = nil
+                prevChar = lbrace
+                prevEndsExpression = false
+                previousIndex = i
+                i += 1
+                continue
+            }
+
+            if ch == rbrace {
+                if templateBraceDepths.last == depth {
+                    templateBraceDepths.removeLast()
+                    let chunk = skipTemplateChunk(in: s, from: i + 1)
+                    i = chunk.index
+                    if chunk.openedExpression {
+                        templateBraceDepths.append(depth)
+                        prevWord = nil
+                        prevChar = lbrace
+                        prevEndsExpression = false
+                    } else {
+                        depth = max(0, depth - 1)
+                        prevWord = nil
+                        prevChar = backtick
+                        prevEndsExpression = true
+                    }
+                    previousIndex = min(max(i - 1, 0), s.count - 1)
+                    continue
+                }
+                let closedDepth = depth
+                depth = max(0, depth - 1)
+                popping: while let last = scopes.last {
+                    switch last {
+                    case .body(let bodyDepth) where bodyDepth == closedDepth:
+                        scopes.removeLast()
+                    case .arrowExpression(let arrowDepth, _) where depth < arrowDepth:
+                        scopes.removeLast()
+                    default:
+                        break popping
+                    }
+                }
+                pendingMethodBraceDepth = nil
+                prevWord = nil
+                prevChar = rbrace
+                prevEndsExpression = true
+                previousIndex = i
+                i += 1
+                continue
+            }
+
+            if ch == lbracket {
+                markArrowToken()
+                pendingMethodBraceDepth = nil
+                depth += 1
+                prevWord = nil
+                prevChar = lbracket
+                prevEndsExpression = false
+                previousIndex = i
+                i += 1
+                continue
+            }
+
+            if ch == rbracket {
+                depth = max(0, depth - 1)
+                while case .arrowExpression(let arrowDepth, _) = scopes.last, depth < arrowDepth {
+                    scopes.removeLast()
+                }
+                pendingMethodBraceDepth = nil
+                prevWord = nil
+                prevChar = rbracket
+                prevEndsExpression = true
+                previousIndex = i
+                i += 1
+                continue
+            }
+
+            if ch == semicolon || ch == comma {
+                if case .arrowExpression(let arrowDepth, _) = scopes.last, depth == arrowDepth {
+                    scopes.removeLast()
+                }
+                pendingMethodBraceDepth = nil
+                prevWord = nil
+                prevChar = ch
+                prevEndsExpression = false
+                previousIndex = i
+                i += 1
+                continue
+            }
+
+            markArrowToken()
+            pendingMethodBraceDepth = nil
+            prevWord = nil
+            prevChar = ch
+            prevEndsExpression = ch >= UInt16(UInt8(ascii: "0")) && ch <= UInt16(UInt8(ascii: "9"))
+            if ch == plus || ch == minus {
+                if next == ch {
+                    prevEndsExpression = true
+                    previousIndex = i + 1
+                    i += 2
+                    continue
+                }
+            }
+            previousIndex = i
+            i += 1
+        }
+        return false
+    }
+
+    private static func isTopLevelAwaitOperand(in s: [UInt16], after index: Int, checkMethodShorthand: Bool) -> Bool {
+        let j = skipTrivia(in: s, from: index).index
+        guard j < s.count else { return false }
+        let next = s[j]
+        let after = j + 1 < s.count ? s[j + 1] : 0
+        switch next {
+        case UInt16(UInt8(ascii: "(")):
+            if checkMethodShorthand, let close = matchClosingParen(in: s, from: j) {
+                let afterParen = skipTrivia(in: s, from: close + 1).index
+                if afterParen < s.count, s[afterParen] == UInt16(UInt8(ascii: "{")) { return false }
+            }
+            return true
+        case UInt16(UInt8(ascii: "[")), UInt16(UInt8(ascii: "`")):
+            return true
+        case UInt16(UInt8(ascii: "+")), UInt16(UInt8(ascii: "-")):
+            return after != next && after != UInt16(UInt8(ascii: "="))
+        default:
+            return false
+        }
+    }
+
+    private static func skipTrivia(in s: [UInt16], from start: Int) -> (index: Int, sawNewline: Bool) {
+        let slash = UInt16(UInt8(ascii: "/"))
+        let star = UInt16(UInt8(ascii: "*"))
+        let space = UInt16(UInt8(ascii: " "))
+        let tab = UInt16(UInt8(ascii: "\t"))
+        let cr = UInt16(UInt8(ascii: "\r"))
+        var i = start
+        var sawNewline = false
+        while i < s.count {
+            let ch = s[i]
+            let next = i + 1 < s.count ? s[i + 1] : 0
+            if ch == space || ch == tab {
+                i += 1
+            } else if ch == newline || ch == cr {
+                sawNewline = true
+                i += 1
+            } else if ch == slash && next == slash {
+                i += 2
+                while i < s.count, s[i] != newline && s[i] != cr { i += 1 }
+            } else if ch == slash && next == star {
+                i += 2
+                while i + 1 < s.count, !(s[i] == star && s[i + 1] == slash) {
+                    if s[i] == newline || s[i] == cr { sawNewline = true }
+                    i += 1
+                }
+                i = min(i + 2, s.count)
+            } else {
+                break
+            }
+        }
+        return (i, sawNewline)
+    }
+
+    private static func skipQuotedString(in s: [UInt16], from quoteIndex: Int) -> Int {
+        let quote = s[quoteIndex]
+        let bs = UInt16(UInt8(ascii: "\\"))
+        var i = quoteIndex + 1
+        while i < s.count {
+            if s[i] == bs {
+                i += 2
+            } else if s[i] == quote {
+                return i + 1
+            } else {
+                i += 1
+            }
+        }
+        return s.count
+    }
+
+    private static func skipTemplateChunk(in s: [UInt16], from start: Int) -> (index: Int, openedExpression: Bool) {
+        let bs = UInt16(UInt8(ascii: "\\"))
+        let backtick = UInt16(UInt8(ascii: "`"))
+        let dollar = UInt16(UInt8(ascii: "$"))
+        let lbrace = UInt16(UInt8(ascii: "{"))
+        var i = start
+        while i < s.count {
+            if s[i] == bs {
+                i += 2
+            } else if s[i] == backtick {
+                return (i + 1, false)
+            } else if s[i] == dollar && i + 1 < s.count && s[i + 1] == lbrace {
+                return (i + 2, true)
+            } else {
+                i += 1
+            }
+        }
+        return (s.count, false)
+    }
+
+    private static func skipRegexLiteral(in s: [UInt16], from slashIndex: Int) -> Int {
+        let bs = UInt16(UInt8(ascii: "\\"))
+        let slash = UInt16(UInt8(ascii: "/"))
+        let lbr = UInt16(UInt8(ascii: "["))
+        let rbr = UInt16(UInt8(ascii: "]"))
+        var inClass = false
+        var i = slashIndex + 1
+        while i < s.count, s[i] != newline, inClass || s[i] != slash {
+            switch s[i] {
+            case bs: i += 1
+            case lbr: inClass = true
+            case rbr: inClass = false
+            default: break
+            }
+            i += 1
+        }
+        return min(i + 1, s.count)
+    }
+
+    private static func matchClosingParen(in s: [UInt16], from openIndex: Int) -> Int? {
+        let lparen = UInt16(UInt8(ascii: "("))
+        let rparen = UInt16(UInt8(ascii: ")"))
+        let lbrace = UInt16(UInt8(ascii: "{"))
+        let rbrace = UInt16(UInt8(ascii: "}"))
+        let singleQuote = UInt16(UInt8(ascii: "'"))
+        let doubleQuote = UInt16(UInt8(ascii: "\""))
+        let backtick = UInt16(UInt8(ascii: "`"))
+        let slash = UInt16(UInt8(ascii: "/"))
+        var i = openIndex + 1
+        var parenDepth = 1
+        var braceDepth = 0
+        var templateBraceDepths: [Int] = []
+        var previousIndex: Int? = openIndex
+        while i < s.count {
+            i = skipTrivia(in: s, from: i).index
+            guard i < s.count else { break }
+            let ch = s[i]
+            if ch == singleQuote || ch == doubleQuote {
+                i = skipQuotedString(in: s, from: i)
+                previousIndex = min(i - 1, s.count - 1)
+                continue
+            }
+            if ch == backtick {
+                let chunk = skipTemplateChunk(in: s, from: i + 1)
+                i = chunk.index
+                if chunk.openedExpression {
+                    braceDepth += 1
+                    templateBraceDepths.append(braceDepth)
+                }
+                previousIndex = min(max(i - 1, 0), s.count - 1)
+                continue
+            }
+            if ch == slash && slashStartsRegex(s, previous: previousIndex) {
+                i = skipRegexLiteral(in: s, from: i)
+                previousIndex = min(i - 1, s.count - 1)
+                continue
+            }
+            if ch == lparen {
+                parenDepth += 1
+            } else if ch == rparen {
+                parenDepth -= 1
+                if parenDepth == 0 { return i }
+            } else if ch == lbrace {
+                braceDepth += 1
+            } else if ch == rbrace {
+                if templateBraceDepths.last == braceDepth {
+                    templateBraceDepths.removeLast()
+                    let chunk = skipTemplateChunk(in: s, from: i + 1)
+                    i = chunk.index
+                    if chunk.openedExpression {
+                        templateBraceDepths.append(braceDepth)
+                    } else {
+                        braceDepth = max(0, braceDepth - 1)
+                    }
+                    previousIndex = min(max(i - 1, 0), s.count - 1)
+                    continue
+                }
+                braceDepth = max(0, braceDepth - 1)
+            }
+            previousIndex = i
+            i += 1
+        }
+        return nil
+    }
+
+    private static func continuesExpression(startingAt index: Int, in s: [UInt16]) -> Bool {
+        let ch = s[index]
+        let next = index + 1 < s.count ? s[index + 1] : 0
+        if ch == UInt16(UInt8(ascii: "+")) || ch == UInt16(UInt8(ascii: "-")), next == ch { return false }
+        if isIdentifierStart(ch) {
+            var end = index + 1
+            while end < s.count, isIdentifierPart(s[end]) { end += 1 }
+            return awaitContinuationKeywords.contains(String(decoding: s[index..<end], as: UTF16.self))
+        }
+        guard let scalar = Unicode.Scalar(ch) else { return false }
+        return "?:.([,;)]}+-*/%<>=!&|^`".contains(Character(scalar))
+    }
+
+    private static func isIdentifierStart(_ unit: UInt16) -> Bool {
+        guard let scalar = Unicode.Scalar(unit) else { return false }
+        let ch = Character(scalar)
+        return ch.isLetter || ch == "_" || ch == "$"
+    }
+
+    private static func isIdentifierPart(_ unit: UInt16) -> Bool {
+        guard let scalar = Unicode.Scalar(unit) else { return false }
+        let ch = Character(scalar)
+        return ch.isLetter || ch.isNumber || ch == "_" || ch == "$"
     }
 
     private static func hoistTopLevelDeclarations(_ code: String) -> String {

@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import JavaScriptCore
 import OhmPageProbe
 import Synchronization
 import Testing
@@ -542,6 +543,92 @@ struct ReplErrorTextAndContextCutTests {
                 == #"loopBreakerTripped(tool: "browser_snapshot", consecutiveCount: 3)"#)
         #expect(OhmSocketClient.plainMessage(#"outer(invalidArguments("Say \"hi\""))"#) == #"Say "hi""#)
         #expect(OhmSocketClient.plainMessage("privateSpaceReadBlocked") == "privateSpaceReadBlocked")
+    }
+}
+
+@Suite("OhmJSREPL top-level await preparation")
+struct OhmJSREPLTopLevelAwaitTests {
+    @Test("Executes await (async () => ...)(), await (async function() ...)(), and mixed top-level await forms")
+    func executesAsyncIIFEAndMixedForms() async throws {
+        let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: MockBrowserBridge()), timeoutSeconds: 5)
+
+        let arrow = try await repl.evaluate(
+            """
+            await (async () => {
+              const a = await Promise.resolve(20);
+              return a + 22;
+            })()
+            """)
+        #expect(arrow.valueJSON == "42")
+
+        let fnExpr = try await repl.evaluate(
+            """
+            await (async function() {
+              const label = await Promise.resolve('ok');
+              return { label, n: 7 };
+            })();
+            """)
+        #expect(fnExpr.valueJSON == #"{"label":"ok","n":7}"#)
+
+        let bound = try await repl.evaluate(
+            """
+            const total = await (async () => 10)() + await (Promise.resolve(5));
+            total
+            """)
+        #expect(bound.valueJSON == "15")
+        #expect(try await repl.evaluate("total").valueJSON == "15")
+
+        let withReturn = try await repl.evaluate(
+            """
+            const doubled = await (async () => total * 2)();
+            return doubled;
+            """)
+        #expect(withReturn.valueJSON == "30")
+
+        let templated = try await repl.evaluate("`sum=${await (async () => 3 + 4)()}`")
+        #expect(templated.valueJSON == #""sum=7""#)
+
+        let afterSyncArrow = try await repl.evaluate(
+            """
+            const helper = async () => await (Promise.resolve(9))
+            await (helper())
+            """)
+        #expect(afterSyncArrow.valueJSON == "9")
+    }
+
+    @Test("Does not wrap strings, comments, regexes, property names, or nested async functions mentioning await")
+    func doesNotMisfireOnNonAwaitUses() async throws {
+        let ctx = JSContext()!
+        let syncScripts = [
+            #"const s = "await (async () => 1)()"; s"#,
+            "const s = 'await (async function() { return 1; })()'; s",
+            "const s = `await (async () => 1)()`; s",
+            "// await (async () => 1)()\n42",
+            "/* await (async () => 1)() */ 42",
+            "const re = /await \\(/; re.test('await (')",
+            "const obj = { await: (n) => n + 1 }; obj.await(4)",
+            "const obj = { await(n) { return n + 2; } }; obj.await(4)",
+            "const fn = async () => await (Promise.resolve(1)); typeof fn",
+            "const fn = async function() { return await (Promise.resolve(1)); }; typeof fn",
+            "const obj = { async m() { return await (Promise.resolve(1)); } }; typeof obj.m",
+            "({ a: 1 })",
+        ]
+        for script in syncScripts {
+            #expect(!OhmJSREPL.hasTopLevelAwait(script), "\(script)")
+            let prepared = OhmJSREPL.prepareScript(script, in: ctx)
+            #expect(!prepared.hasPrefix("(async () => {"), "\(script) -> \(prepared)")
+        }
+
+        let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: MockBrowserBridge()), timeoutSeconds: 5)
+        #expect(try await repl.evaluate("const obj = { await: (n) => n + 1 }; obj.await(4)").valueJSON == "5")
+        #expect(try await repl.evaluate("const obj2 = { await(n) { return n + 2; } }; obj2.await(4)").valueJSON == "6")
+        let fnType = try await repl.evaluate("const fn = async () => await (Promise.resolve(1)); typeof fn")
+        #expect(fnType.valueJSON == #""function""#)
+        #expect(try await repl.evaluate("const a = { a: 1 }; a").valueJSON == #"{"a":1}"#)
+        #expect(try await repl.evaluate("{ a: 1 }").valueJSON == "1")
+        #expect(try await repl.evaluate("// await (async () => 1)()\n42").valueJSON == "42")
+        #expect(try await repl.evaluate(#"const awaitFn = (x) => x + 1; awaitFn(10)"#).valueJSON == "11")
+        #expect(try await repl.evaluate("const await = (x) => x + 1; await(10)").valueJSON == "11")
     }
 }
 
