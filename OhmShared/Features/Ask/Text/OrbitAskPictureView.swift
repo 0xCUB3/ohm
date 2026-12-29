@@ -367,7 +367,7 @@ struct OrbitAskPictureView: View {
             if copy == nil { load = files.macName.map(Load.away) ?? .missing }
             guard files.isReachable, (try? await Task.sleep(for: .seconds(10))) != nil else { return }
             await read()
-        case .refused: if !files.isRunning { (copy, load) = (nil, .missing) }
+        case .refused: (copy, load) = (nil, .missing)
         }
     }
 

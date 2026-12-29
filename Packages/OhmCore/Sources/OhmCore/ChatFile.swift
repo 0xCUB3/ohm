@@ -7,7 +7,7 @@ import Foundation
 /// Asks a Mac for the next piece of a picture, video or sound that a reply of one of its chats shows.
 public struct ChatFileRequest: Codable, Sendable, Equatable {
     public let sessionID: UUID
-    public let path: String
+    public var path: String
     /// How many pixels a picture's longer side needs at most, or nil for the file as it is.
     public let pixels: Int?
     /// How much of the file the device has, and when that version of it was made.

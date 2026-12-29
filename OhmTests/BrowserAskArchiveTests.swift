@@ -2924,6 +2924,9 @@ final class BrowserAskArchiveTests: XCTestCase {
         let keptPiece = LinkedFileReader.piece(
             for: ChatFileRequest(sessionID: thread.id, path: finalPath), shown: allowed)
         XCTAssertNotNil(keptPiece, "Linked device may fetch a picture the chat's own step kept.")
+        // A device following the running turn asks by where the agent found it.
+        XCTAssertEqual(thread.keptPicture(of: tempFile.path(percentEncoded: false)), finalPath)
+        XCTAssertNil(thread.keptPicture(of: otherFile.path(percentEncoded: false)))
         let refusedPiece = LinkedFileReader.piece(
             for: ChatFileRequest(sessionID: thread.id, path: otherFile.path(percentEncoded: false)), shown: allowed)
         XCTAssertNil(refusedPiece, "Linked device must still be refused a file the chat never showed.")

@@ -488,6 +488,12 @@ extension BrowserAskThread {
     /// Every file its replies embed, inspect, or link to, which a paired device may fetch piece by piece.
     @MainActor var shareableFiles: [String] { turnFiles(includeLinks: true) }
 
+    /// The copy kept of the picture an agent last found at `path`, if any.
+    func keptPicture(of path: String) -> String? {
+        turns.lazy.flatMap(\.steps).last { $0.keptPicture != nil && $0.originalPicture(in: workspacePath) == path }?
+            .keptPicture
+    }
+
     @MainActor
     private func turnFiles(includeLinks: Bool) -> [String] {
         var result: [String] = []

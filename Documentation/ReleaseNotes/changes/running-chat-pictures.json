@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "running-chat-pictures",
+      "category": "fixed",
+      "platforms": ["mac", "ios"],
+      "message": "Pictures an agent looks at on another Mac show while it works, instead of a row of spinners."
+    }
+  ]
+}
