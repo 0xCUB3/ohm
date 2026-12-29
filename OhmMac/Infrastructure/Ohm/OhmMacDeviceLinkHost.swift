@@ -192,8 +192,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     // MARK: - Variables
 
     private unowned let application: BrowserMacApplication
-    private let bridge: OhmDeviceLinkBridge
-    private let ask: @MainActor () -> AskSessionStore?
+    let bridge: OhmDeviceLinkBridge
+    let ask: @MainActor () -> AskSessionStore?
     private let transport: (DeviceIdentity) -> any LinkListenerTransport
     private let accessApprovals = BrowserAgentApprovals()
     private var pendingAccessRequests: Set<String> = []
@@ -201,9 +201,10 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     private let mover: OhmChatMover
     private let takeover: OhmTakeoverHost
     private let screenShare: OhmScreenShareHost
+    let delegation = DelegatedRepoHost()
     private var reports: [UUID: (peer: PeerContext, state: DevicePresenceReport, received: Date)] = [:]
     private var receipts: [UUID: (session: UUID, result: AsyncStream<Bool>.Continuation)] = [:]
-    private var server: DeviceLinkHostServer?
+    var server: DeviceLinkHostServer?
     /// By session, so what one session began never goes on in the next.
     private var remoteBrowserClients: [UUID: RemoteBrowserClient] = [:]
     private var streamSequenceByThread: [UUID: (turnID: UUID, sequence: Int)] = [:]
@@ -281,6 +282,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         accessApprovals.dismissAll()
         pendingAccessRequests.removeAll()
         screenShare.end(.hostStopped)
+        delegation.cancelAll()
         await takeover.stopAll(reason: .hostStopped)
         for client in remoteBrowserClients.values { client.end() }
         remoteBrowserClients.removeAll()
@@ -308,6 +310,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     func broadcastSyncChanged() async { await server?.broadcastSyncChanged() }
     func revoke(_ id: UUID) async {
         for (sessionID, client) in remoteBrowserClients where client.peerID == id { endRemoteBrowserClient(sessionID) }
+        delegation.handlePeerRevoked(peerID: id)
         if let session = reports[id]?.peer.sessionID { ended(session, on: id) }
         ask()?.setViewedThreads([], onDevice: id)
         await server?.revokePeer(id: id)
@@ -395,6 +398,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             },
             onSessionEnded: { [weak self] fp, sid, pid in
                 await self?.ended(sid, on: pid)
+                await self?.delegation.handleSessionEnded(sessionID: sid, peerID: pid)
                 await self?.endRemoteBrowserClient(sid)
                 await self?.screenShare.handleSessionEnded(fingerprint: fp, sessionID: sid, peerID: pid)
                 await self?.takeover.handleSessionEnded(fingerprint: fp, sessionID: sid, peerID: pid)
@@ -488,6 +492,24 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                         await self.shareableThread(sessionID)?.ask.adoptTitle(title, for: sessionID)
                     }
                     return title
+                },
+                onPrepareDelegatedRepo: { [weak self] req, peer in
+                    guard let self else {
+                        return DelegatedRepoSyncResponse(status: .refused, message: "Host is unavailable.")
+                    }
+                    return await self.prepareDelegatedRepo(req, from: peer)
+                },
+                onUploadDelegatedChunk: { [weak self] chunk, peer in
+                    await self?.receiveDelegatedBundleChunk(chunk, from: peer)
+                },
+                onExportDelegatedResult: { [weak self] req, peer in
+                    guard let self else {
+                        return DelegatedResultExportResponse(status: .refused, message: "Host is unavailable.")
+                    }
+                    return await self.exportDelegatedResult(req, from: peer)
+                },
+                onFetchDelegatedChunk: { [weak self] req, peer in
+                    await self?.fetchDelegatedResultChunk(req, from: peer)
                 },
                 onRequestAskAccess: { [weak self] peer in
                     guard let self else {
@@ -903,7 +925,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         }
     }
 
-    private func isShareableThread(_ thread: BrowserAskThread) -> Bool {
+    func isShareableThread(_ thread: BrowserAskThread) -> Bool {
         Self.isShareableThread(
             thread, in: application.browser.core, spaceAccess: application.spaceAccess,
             isPassedOn: ask()?.passesOn(thread) == true)
@@ -1002,7 +1024,12 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             }
             if thread.hostDeviceID == nil {
                 if thread.isRunning { activeShareableTurns += 1 }
-                if let path = thread.workspacePath { folderPaths.insert(path) }
+                if thread.delegatedWorktreePath == nil,
+                    let path = thread.workspacePath,
+                    !DelegatedRepoHost.isManagedWorktreePath(path)
+                {
+                    folderPaths.insert(path)
+                }
             }
             chats.append(summary(thread))
         }
@@ -1010,6 +1037,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         if store != nil {
             list.notificationRoutingVersion = 1
             list.delegationVersion = RemoteChatDelegation.version
+            list.delegatedGitVersion = DelegatedGitWire.version
             list.handoffContextVersion = 1
             list.deltaSyncVersion = 1
         }
@@ -1019,7 +1047,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 let known = store.entry(of: AskFolder(path: path))
                 return ChatFolder(
                     path: path, repository: known.repository, icon: known.icon, rules: known.rules,
-                    settings: known.settings)
+                    settings: known.settings,
+                    rootCommitSHA: known.rootCommitSHA ?? delegation.rootCommitSHA(for: path))
             }
         }
         return list
@@ -1032,6 +1061,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         guard !used.isSubset(of: foldersRead) else { return }
         foldersRead = used
         await ask.readFolders()
+        await delegation.cacheRootCommitSHA(for: used.sorted())
     }
 
     private func changeFolder(_ path: String, _ settings: ChatFolderSettings) -> Bool {
@@ -1240,14 +1270,42 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             return refusal(of: request, message: String(localized: "The folder \(folder) isn’t on this Mac."))
         }
         guard delegation.usesWorktree else { return await send(request, from: peer) }
-        let making = worktrees[id] ?? Task { try await ask.createWorktree(for: delegation, in: folder) }
+        let auth = delegatedAuthorizationCheck()
+        if let prepared = self.delegation.consumePreparedWorktree(
+            for: delegation.delegatedTaskID, peer: peer, expectedBaseCommit: delegation.baseCommit, auth: auth)
+        {
+            let answer = await send(request, from: peer, worktree: (path: prepared.path, branch: prepared.branch))
+            if ask.thread(id) == nil {
+                await self.delegation.rollbackPreparedWorktree(prepared, revokeApproval: auth.revokeTemporaryApproval)
+            }
+            return answer
+        }
+        if delegation.baseCommit != nil {
+            return refusal(
+                of: request,
+                message: String(
+                    localized:
+                        "The prepared exact-commit worktree is no longer available. Retry the delegation."
+                ))
+        }
+        let canonicalFolder = AgentWorktreeManager.canonicalPath(folder)
+        guard let topLevel = await DelegatedGitTransfer.gitTopLevel(of: canonicalFolder),
+            AgentWorktreeManager.isInsideOrEqual(topLevel, root: canonicalFolder),
+            isApprovedAndShareableWorkspace(topLevel)
+        else {
+            return refusal(
+                of: request,
+                message: String(localized: "The folder \(folder) isn’t authorized on this Mac."))
+        }
+        let making = worktrees[id] ?? Task { try await ask.createWorktree(for: delegation, in: topLevel) }
         worktrees[id] = making
         defer { worktrees[id] = nil }
         do {
             let worktree = try await making.value
             let answer = await send(request, from: peer, worktree: worktree)
             if ask.thread(id) == nil {
-                await AgentWorktreeManager.removeWorktree(at: worktree.path, repoRoot: folder, branch: worktree.branch)
+                await AgentWorktreeManager.removeWorktree(
+                    at: worktree.path, repoRoot: topLevel, branch: worktree.branch)
             }
             return answer
         } catch {

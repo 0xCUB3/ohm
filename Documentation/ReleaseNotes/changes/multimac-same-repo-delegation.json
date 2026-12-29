@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "multimac-same-repo-delegation",
+      "category": "new",
+      "platforms": [
+        "mac"
+      ],
+      "message": "Agents can automatically route delegated tasks to paired Macs with the same Git repository, syncing commits incrementally and returning results to the parent chat."
+    }
+  ]
+}

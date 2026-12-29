@@ -1471,7 +1471,7 @@ final class AskOrchestrationTests: XCTestCase {
 
         let count = store.threads.count
         for (name, isolation, from) in [
-            ("auto", AgentDelegationIsolation.shared, parent), ("Nowhere", .shared, parent), (nil, .worktree, bare),
+            ("Nowhere", AgentDelegationIsolation.shared, parent), (nil, .worktree, bare),
         ] {
             do {
                 _ = try await give(
@@ -1481,6 +1481,99 @@ final class AskOrchestrationTests: XCTestCase {
         }
         XCTAssertEqual(store.threads.count, count)
         XCTAssertNotNil(peer)
+    }
+
+    func testAutoRoutingUsesLocalLoadAndFallsBackLocally() async throws {
+        let folder = try makeCheckout("trip", of: "https://example.com/me/trip.git")
+        let other = try makeCheckout("other", of: "https://example.com/me/other.git")
+        let tripRepo = await WorkspaceFolderFacts.facts(of: folder).repository
+        let otherRepo = await WorkspaceFolderFacts.facts(of: other).repository
+        let (store, local, remote, peer, space) = await makeLinked()
+        store.localHostLoadProvider = {
+            DeviceHostLoad(loadRatio: 0.95, memoryPressure: .warning, activeTurns: 4, maxConcurrentTurns: 4)
+        }
+        let (parent, turn) = try start(store, in: space, folder: folder)
+
+        // When no paired Mac holds the same repo, "auto" stays local.
+        remote.mac = .init(
+            chats: [],
+            folders: [ChatFolder(path: "/there/other", repository: otherRepo)],
+            hostLoad: DeviceHostLoad(loadRatio: 0.05, memoryPressure: .normal, activeTurns: 0, maxConcurrentTurns: 4),
+            delegationVersion: RemoteChatDelegation.version)
+        let localFallback = try await give("Stay local", from: parent, turn: turn, in: store, mac: "auto")
+        await local.waitForRun(threadID: localFallback.child)
+        XCTAssertNil(store.thread(localFallback.child)?.hostDeviceID)
+        XCTAssertEqual(store.thread(localFallback.child)?.workspacePath, folder)
+
+        // When an idle paired Mac holds the same repo and this Mac is overloaded, "auto" routes there.
+        remote.mac = .init(
+            chats: [],
+            folders: [ChatFolder(path: "/there/trip", repository: tripRepo)],
+            hostLoad: DeviceHostLoad(loadRatio: 0.05, memoryPressure: .normal, activeTurns: 0, maxConcurrentTurns: 4),
+            delegationVersion: RemoteChatDelegation.version)
+        let routed = try await give("Go remote", from: parent, turn: turn, in: store, mac: "auto")
+        await remote.waitForRun(threadID: routed.child)
+        XCTAssertEqual(store.thread(routed.child)?.hostDeviceID, peer)
+        XCTAssertEqual(store.thread(routed.child)?.workspacePath, "/there/trip")
+    }
+
+    func testConcurrentDelegationEnforcesActiveLimit() async throws {
+        let folder = try makeCheckout("trip", of: "https://example.com/me/trip.git")
+        let repo = await WorkspaceFolderFacts.facts(of: folder).repository
+        let (store, _, remote, _, space) = await makeLinked(
+            folders: [ChatFolder(path: "/there/trip", repository: repo)])
+        let (parent, turn) = try start(store, in: space, folder: folder)
+        let total = AgentDelegationLimits.maxActiveSubagents + 4
+        var tasks: [Task<Bool, Never>] = []
+        for idx in 0..<total {
+            tasks.append(
+                Task { @MainActor in
+                    do {
+                        _ = try await store.delegateTask(
+                            AgentDelegateTaskRequest(
+                                task: "Work \(idx)", target: .init(mac: "Peer Mac"), title: "Work \(idx)",
+                                isolation: .shared, mode: .async, callerTrustDial: .handsFree),
+                            from: parent, turn: turn)
+                        return true
+                    } catch AgentDelegationError.tooManyActive {
+                        return false
+                    } catch {
+                        return false
+                    }
+                })
+        }
+        var outcomes = 0
+        for task in tasks where await task.value { outcomes += 1 }
+        XCTAssertEqual(outcomes, AgentDelegationLimits.maxActiveSubagents)
+        XCTAssertEqual(
+            store.thread(parent)?.delegatedTasks.filter(\.isOpen).count,
+            AgentDelegationLimits.maxActiveSubagents)
+        XCTAssertEqual(store.orchestration.reservedDelegationsByParent[parent], nil)
+        XCTAssertNotNil(remote)
+    }
+
+    func testTaskStatusStaysWorkingWhileResultImportIsPending() async throws {
+        let (store, _, _, _, space) = await makeLinked()
+        let (parent, turn) = try start(store, in: space)
+        let given = try await give("Pending import", from: parent, turn: turn, in: store)
+        store.changeTask(given.task, in: parent) {
+            $0.gitImportPending = true
+            $0.baseCommit = String(repeating: "a", count: 40)
+        }
+        let pendingStatus = try store.delegatedTaskStatus(taskID: given.task, readBy: parent)
+        XCTAssertEqual(pendingStatus.workState, DelegatedTaskProgress.working.rawValue)
+        XCTAssertEqual(pendingStatus.status, "running")
+        XCTAssertEqual(store.delegatedTask(given.task)?.task.delivery.state, .pending)
+
+        store.changeTask(given.task, in: parent) {
+            $0.gitImportPending = false
+            $0.resultDeliveryNote = "[Result Git ref: refs/ohm/results/\(given.task.uuidString.lowercased())]"
+            $0.finish(.init(status: "done", summary: "Finished"))
+        }
+        let finishedStatus = try store.delegatedTaskStatus(taskID: given.task, readBy: parent)
+        XCTAssertEqual(finishedStatus.workState, DelegatedTaskProgress.resultAvailable.rawValue)
+        XCTAssertEqual(finishedStatus.status, "done")
+        XCTAssertTrue(finishedStatus.summary?.contains("refs/ohm/results/") == true)
     }
 
     func testATaskForAnotherMacFindsItsRepositoryThereOrIsRefused() async throws {

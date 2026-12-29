@@ -102,6 +102,7 @@ public struct FileFingerprint: Sendable, Equatable, Codable {
 public protocol WorkspaceApprovalStore: Sendable {
     func approvedPaths() -> Set<String>
     func approve(_ path: String)
+    func remove(_ path: String)
 }
 
 extension WorkspaceApprovalStore {
@@ -122,6 +123,12 @@ public struct UserDefaultsWorkspaceApprovalStore: WorkspaceApprovalStore {
         guard paths.insert(path).inserted else { return }
         defaults.set(paths.sorted(), forKey: Self.key)
     }
+
+    public func remove(_ path: String) {
+        var paths = approvedPaths()
+        guard paths.remove(path) != nil else { return }
+        defaults.set(paths.sorted(), forKey: Self.key)
+    }
 }
 
 public final class InMemoryWorkspaceApprovalStore: WorkspaceApprovalStore {
@@ -130,6 +137,7 @@ public final class InMemoryWorkspaceApprovalStore: WorkspaceApprovalStore {
     public init(_ paths: Set<String> = []) { self.paths = Mutex(paths) }
     public func approvedPaths() -> Set<String> { paths.withLock { $0 } }
     public func approve(_ path: String) { paths.withLock { _ = $0.insert(path) } }
+    public func remove(_ path: String) { paths.withLock { _ = $0.remove(path) } }
 }
 
 public enum WorkspaceError: Error, Sendable, Equatable, CustomStringConvertible {
@@ -361,6 +369,20 @@ public actor OhmWorkspaceService {
         guard let canonical = try? candidateDirectory(rawPath) else { return nil }
         approvalStore.approve(canonical)
         return canonical
+    }
+
+    public func approveTemporaryFolder(_ rawPath: String) -> (canonical: String, addedApproval: Bool)? {
+        guard let canonical = try? candidateDirectory(rawPath) else { return nil }
+        let alreadyApproved = approvalStore.isApproved(canonical)
+        if !alreadyApproved {
+            approvalStore.approve(canonical)
+        }
+        return (canonical, !alreadyApproved)
+    }
+
+    public func revokeTemporaryFolder(_ rawPath: String) {
+        let canonical = AgentWorktreeManager.canonicalPath(rawPath)
+        approvalStore.remove(canonical)
     }
 
     func folderForChat(_ path: String) throws -> (path: String, isApproved: Bool) {

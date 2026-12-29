@@ -26,7 +26,9 @@ extension AskSessionStore {
         pendingRestarts = restartLedger.interruptions.map(\.threadID)
         guard
             !pendingRestarts.isEmpty
-                || threads.contains(where: { $0.owesWake || $0.delegatedTasks.contains(where: \.isOpen) })
+                || threads.contains(where: {
+                    $0.owesWake || $0.delegatedTasks.contains(where: { $0.isOpen || $0.hasPendingGitImport })
+                })
         else { return }
         guard allowsRestartResume() else { return cancelRestarts() }
         restartedAt = restartLedger.now()
@@ -121,7 +123,9 @@ extension AskSessionStore {
                     }
                 }
             }
-            for task in chat.delegatedTasks where task.isOpen { sync(task, in: chat.id) }
+            for task in chat.delegatedTasks where task.isOpen || task.hasPendingGitImport {
+                sync(task, in: chat.id)
+            }
             flushPendingWakes(in: chat.id)
         }
     }

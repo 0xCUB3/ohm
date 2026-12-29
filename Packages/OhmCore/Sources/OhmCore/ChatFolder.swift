@@ -26,6 +26,8 @@ public struct ChatFolder: Codable, Sendable, Hashable {
     public let path: String
     /// The same for two checkouts of one repository, and nothing to read it by: a digest of where it is hosted.
     public var repository: String?
+    /// Deterministic root commit SHA fallback for originless or mirrored repositories.
+    public var rootCommitSHA: String?
     /// The folder's own icon as a small PNG.
     public var icon: Data?
     /// The files in it that tell agents its rules.
@@ -36,10 +38,11 @@ public struct ChatFolder: Codable, Sendable, Hashable {
 
     public init(
         path: String, repository: String? = nil, icon: Data? = nil, rules: [String] = [],
-        settings: ChatFolderSettings = ChatFolderSettings()
+        settings: ChatFolderSettings = ChatFolderSettings(), rootCommitSHA: String? = nil
     ) {
         self.path = path
         self.repository = repository
+        self.rootCommitSHA = rootCommitSHA
         self.icon = icon
         self.rules = rules
         self.settings = settings

@@ -510,7 +510,8 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         return .init(
             chats: list.chats.map { Self.chat($0, on: hostDeviceID) }, spaceIDs: list.spaceIDs,
             folders: list.folders ?? [], hostLoad: list.hostLoad,
-            allowsRemoteTakeover: list.allowsRemoteTakeover, delegationVersion: list.delegationVersion)
+            allowsRemoteTakeover: list.allowsRemoteTakeover, delegationVersion: list.delegationVersion,
+            delegatedGitVersion: list.delegatedGitVersion)
     }
 
     func turns(of sessionID: UUID, on hostDeviceID: UUID) async throws -> [BrowserAskTurn] {

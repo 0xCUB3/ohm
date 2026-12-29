@@ -3,6 +3,15 @@ import OhmAgentRuntime
 import OhmCore
 import OhmDeviceLink
 
+/// Exact-commit Git sync state tracked by the coordinator for a remote delegated task.
+struct DelegatedGitRecord: Sendable, Equatable {
+    let taskID: UUID
+    let hostDeviceID: UUID
+    let localRepoPath: String
+    let remoteWorktreePath: String
+    let baseCommit: String
+}
+
 /// Cross-provider, multi-Mac subagent delegation and thread orchestration backed by `AskSessionStore`.
 extension AskSessionStore {
     // MARK: - Static Variables
@@ -67,6 +76,102 @@ extension AskSessionStore {
         return trimmed
     }
 
+    /// Returns true when `rawMac` asks the coordinator to pick the least-loaded reachable Mac holding the same repo.
+    private static func isAutoMac(_ rawMac: String?) -> Bool {
+        nonEmpty(rawMac)?.lowercased() == "auto"
+    }
+
+    /// Matches a remote `ChatFolder` against `identity` using normalized origin fingerprint or root commit SHA.
+    static func matchesRepository(_ folder: ChatFolder, identity: WorkspaceFolderFacts) -> Bool {
+        guard folder.settings.isRemoved != true, !DelegatedRepoHost.isManagedWorktreePath(folder.path) else {
+            return false
+        }
+        return WorkspaceFolderFacts(
+            repositoryFingerprint: folder.repository, rootCommitSHA: folder.rootCommitSHA
+        ).matchesRepository(identity)
+    }
+
+    /// Deterministic load rank for `mac: "auto"`: avoids overloaded hosts first, then prefers lower routing score.
+    static func autoRouteSortKey(
+        for host: BrowserAskHost, hasDelegatedGit: Bool
+    ) -> (overloadedRank: Int, routingScore: Double, remoteBonus: Int, name: String) {
+        let load = host.load
+        let overloadedRank = (load?.isOverloaded == true) ? 1 : 0
+        let score = load?.routingScore ?? (host.isLocal ? 0.5 : 0.75)
+        let remoteBonus = (!host.isLocal && hasDelegatedGit) ? 0 : 1
+        return (overloadedRank, score, remoteBonus, host.name.lowercased())
+    }
+
+    /// Resolves `mac: "auto"` to the least-loaded reachable Mac with a unique matching checkout (or local fallback).
+    private func resolveAutoHost(
+        for caller: BrowserAskThread,
+        localIdentity: WorkspaceFolderFacts?,
+        explicitWorkspace: String?,
+        localLoadOverride: DeviceHostLoad? = nil
+    ) async throws -> (host: BrowserAskHost, workspacePath: String?, list: BrowserAskHostedChats?) {
+        guard !touchesPrivateSpace(caller) else { throw AgentDelegationError.privateOrLocked }
+        struct Candidate {
+            let host: BrowserAskHost
+            let workspacePath: String?
+            let list: BrowserAskHostedChats?
+            let key: (overloadedRank: Int, routingScore: Double, remoteBonus: Int, name: String)
+        }
+        var candidates: [Candidate] = []
+        for host in hosts where host.isReachable {
+            if host.id == caller.hostDeviceID {
+                var enrichedLocal = host
+                if host.isLocal {
+                    enrichedLocal.load = localLoadOverride ?? localHostLoad()
+                }
+                candidates.append(
+                    Candidate(
+                        host: enrichedLocal, workspacePath: caller.workspacePath, list: nil,
+                        key: Self.autoRouteSortKey(for: enrichedLocal, hasDelegatedGit: true)))
+                continue
+            }
+            guard let id = host.id, host.access != .tabsOnly else { continue }
+            guard let list = try? await remote.chats(on: id),
+                (list.delegationVersion ?? 0) >= RemoteChatDelegation.version
+            else { continue }
+            var enrichedHost = host
+            enrichedHost.load = list.hostLoad ?? host.load
+            let matchedPath: String?
+            if let explicit = Self.nonEmpty(explicitWorkspace) {
+                matchedPath = explicit
+            } else if caller.workspacePath == nil {
+                matchedPath = nil
+            } else if let localIdentity {
+                let matches = list.folders.filter { Self.matchesRepository($0, identity: localIdentity) }
+                guard DelegatedWorkspace().permits(matches: matches.count) else { continue }
+                matchedPath = matches[0].path
+            } else {
+                continue
+            }
+            let hasGit = (list.delegatedGitVersion ?? 0) >= DelegatedGitWire.version
+            candidates.append(
+                Candidate(
+                    host: enrichedHost, workspacePath: matchedPath, list: list,
+                    key: Self.autoRouteSortKey(for: enrichedHost, hasDelegatedGit: hasGit)))
+        }
+        guard
+            let chosen = candidates.min(by: { lhs, rhs in
+                if lhs.key.overloadedRank != rhs.key.overloadedRank {
+                    return lhs.key.overloadedRank < rhs.key.overloadedRank
+                }
+                if abs(lhs.key.routingScore - rhs.key.routingScore) > 0.001 {
+                    return lhs.key.routingScore < rhs.key.routingScore
+                }
+                if lhs.key.remoteBonus != rhs.key.remoteBonus {
+                    return lhs.key.remoteBonus < rhs.key.remoteBonus
+                }
+                return lhs.key.name < rhs.key.name
+            })
+        else {
+            throw AgentDelegationError.macNotFoundOrUnreachable("auto")
+        }
+        return (chosen.host, chosen.workspacePath, chosen.list)
+    }
+
     /// The Mac an agent named, or the one the chat that calls runs on. None is ever picked for it.
     private func resolveHost(named rawMac: String?, for caller: BrowserAskThread? = nil) throws -> BrowserAskHost {
         let name = Self.nonEmpty(rawMac)
@@ -84,14 +189,19 @@ extension AskSessionStore {
 
     /// The folder work for `caller` goes to on `mac`, another Mac: the one the agent named, or else the one there that
     /// is a checkout of the caller's own repository. Anything but exactly one is refused, and says why.
-    private func workspace(on mac: BrowserAskHost, for caller: BrowserAskThread, named path: String?) async throws
-        -> String?
-    {
+    private func workspace(
+        on mac: BrowserAskHost, for caller: BrowserAskThread, named path: String?,
+        knownList: BrowserAskHostedChats? = nil, localIdentity: WorkspaceFolderFacts? = nil
+    ) async throws -> String? {
         guard let id = mac.id else { throw AgentDelegationError.invalidTarget("This chat runs on another Mac.") }
         guard !touchesPrivateSpace(caller) else { throw AgentDelegationError.privateOrLocked }
         let list: BrowserAskHostedChats
-        do { list = try await remote.chats(on: id) } catch {
-            throw AgentDelegationError.macNotFoundOrUnreachable(mac.name)
+        if let knownList {
+            list = knownList
+        } else {
+            do { list = try await remote.chats(on: id) } catch {
+                throw AgentDelegationError.macNotFoundOrUnreachable(mac.name)
+            }
         }
         guard list.delegationVersion ?? 0 >= RemoteChatDelegation.version else {
             throw AgentDelegationError.invalidTarget("Update Ohm on \(mac.name) before giving it tasks.")
@@ -101,14 +211,17 @@ extension AskSessionStore {
         guard let own = caller.workspacePath else { return nil }
         let advice =
             "Nothing was started. Leave out the Mac to work here, or call thread(action: \"launch\") with its folder there."
-        guard let repository = await WorkspaceFolderFacts.facts(of: own).repository else {
+        let identity: WorkspaceFolderFacts
+        if let localIdentity {
+            identity = localIdentity
+        } else {
+            identity = await WorkspaceFolderFacts.identity(of: own)
+        }
+        guard identity.repositoryFingerprint != nil || identity.rootCommitSHA != nil else {
             throw AgentDelegationError.invalidTarget(
-                "This chat's folder has no Git origin to find it by on \(mac.name). \(advice)")
+                "This chat's folder has no Git origin or root commit to find it by on \(mac.name). \(advice)")
         }
-        let matches = list.folders.filter {
-            $0.repository == repository && $0.settings.isRemoved != true
-                && !$0.path.contains("/.ohm/worktrees/")
-        }
+        let matches = list.folders.filter { Self.matchesRepository($0, identity: identity) }
         guard DelegatedWorkspace().permits(matches: matches.count) else {
             throw AgentDelegationError.invalidTarget(
                 matches.isEmpty
@@ -174,30 +287,145 @@ extension AskSessionStore {
         if parent.delegatedDepth >= AgentDelegationLimits.maxDepth {
             throw AgentDelegationError.depthExceeded(maxDepth: AgentDelegationLimits.maxDepth)
         }
-        if parent.delegatedTasks.filter(\.isOpen).count >= AgentDelegationLimits.maxActiveSubagents {
+        let activeCount =
+            parent.delegatedTasks.filter(\.isOpen).count
+            + orchestration.reservedDelegationsByParent[parentThreadID, default: 0]
+        if activeCount >= AgentDelegationLimits.maxActiveSubagents {
             throw AgentDelegationError.tooManyActive(max: AgentDelegationLimits.maxActiveSubagents)
         }
-        let host = try resolveHost(named: request.target?.mac, for: parent)
+        let localLoadBeforeReservation = parent.hostDeviceID == nil ? localHostLoad() : nil
+        orchestration.reservedDelegationsByParent[parentThreadID, default: 0] += 1
+        var holdsCapacitySlot = true
+        let mayRunLocally =
+            parent.hostDeviceID == nil
+            && (Self.nonEmpty(request.target?.mac) == nil || Self.isAutoMac(request.target?.mac))
+        var holdsLocalLoadSlot = mayRunLocally
+        if holdsLocalLoadSlot {
+            orchestration.reservedLocalDelegations += 1
+        }
+        func releaseCapacitySlot() {
+            guard holdsCapacitySlot else { return }
+            holdsCapacitySlot = false
+            let remaining = orchestration.reservedDelegationsByParent[parentThreadID, default: 1] - 1
+            if remaining <= 0 {
+                orchestration.reservedDelegationsByParent.removeValue(forKey: parentThreadID)
+            } else {
+                orchestration.reservedDelegationsByParent[parentThreadID] = remaining
+            }
+        }
+        func releaseLocalLoadSlot() {
+            guard holdsLocalLoadSlot else { return }
+            holdsLocalLoadSlot = false
+            orchestration.reservedLocalDelegations = max(0, orchestration.reservedLocalDelegations - 1)
+        }
+        defer {
+            releaseCapacitySlot()
+            releaseLocalLoadSlot()
+        }
+
+        let localIdentity: WorkspaceFolderFacts? =
+            if let own = parent.workspacePath, parent.hostDeviceID == nil,
+                request.target?.mac != nil
+            {
+                await WorkspaceFolderFacts.identity(of: own)
+            } else { nil }
+        let host: BrowserAskHost
+        let preResolvedWorkspace: String?
+        let preResolvedList: BrowserAskHostedChats?
+        if Self.isAutoMac(request.target?.mac) {
+            let resolved = try await resolveAutoHost(
+                for: parent, localIdentity: localIdentity, explicitWorkspace: request.target?.workspace,
+                localLoadOverride: localLoadBeforeReservation)
+            (host, preResolvedWorkspace, preResolvedList) = resolved
+        } else {
+            host = try resolveHost(named: request.target?.mac, for: parent)
+            preResolvedWorkspace = nil
+            preResolvedList = nil
+        }
         let sel = try resolveSelection(target: request.target, on: host, fallbackParent: parent)
         let isHere = host.id == parent.hostDeviceID
+        if !isHere || !host.isLocal {
+            releaseLocalLoadSlot()
+        }
         let taskID = UUID()
         let title = Self.nonEmpty(request.title) ?? ChatTitle.local(for: request.task)
         if isHere, let named = Self.nonEmpty(request.target?.workspace), named != parent.workspacePath {
             throw AgentDelegationError.invalidTarget("A task on this Mac works in this chat's own folder.")
         }
-        var workspacePath =
-            isHere
-            ? parent.workspacePath : try await workspace(on: host, for: parent, named: request.target?.workspace)
-        var worktree: (path: String, branch: String)?
+        var workspacePath: String?
+        var remoteList = preResolvedList
+        if isHere {
+            workspacePath = parent.workspacePath
+        } else if let preResolvedWorkspace {
+            workspacePath = preResolvedWorkspace
+        } else {
+            if let id = host.id, remoteList == nil {
+                remoteList = try? await remote.chats(on: id)
+            }
+            workspacePath = try await workspace(
+                on: host, for: parent, named: request.target?.workspace,
+                knownList: remoteList, localIdentity: localIdentity)
+        }
+        var worktree: (path: String, branch: String, addedApproval: Bool)?
+        var gitRecord: DelegatedGitRecord?
         if request.isolation == .worktree {
             guard let repo = workspacePath, !repo.isEmpty else {
                 throw AgentDelegationError.worktreeFailed("This chat has no folder to make one of.")
             }
             if isHere {
-                worktree = try await createAuthorizedWorktree(
+                worktree = try await createAuthorizedWorktreeWithApprovalTracking(
                     repoPath: repo, taskID: taskID, title: title, for: parent.id,
                     parentWorkspace: parent.workspacePath, requireAuthorizedSource: true, runSetup: false)
                 workspacePath = worktree?.path
+            } else if let hostID = host.id,
+                (remoteList?.delegatedGitVersion ?? 0) >= DelegatedGitWire.version,
+                let localRepo = parent.workspacePath, parent.hostDeviceID == nil,
+                let identity = localIdentity,
+                identity.repositoryFingerprint != nil || identity.rootCommitSHA != nil,
+                let headCommit = try? await DelegatedGitTransfer.headCommit(in: localRepo)
+            {
+                let explicitWorkspace = Self.nonEmpty(request.target?.workspace)
+                let shouldAttemptCrossRepoSync: Bool
+                if let explicitWorkspace,
+                    let matchedRemoteFolder = remoteList?.folders.first(where: {
+                        Self.normalizedFolderKey($0.path) == Self.normalizedFolderKey(explicitWorkspace)
+                    })
+                {
+                    shouldAttemptCrossRepoSync = Self.matchesRepository(matchedRemoteFolder, identity: identity)
+                } else {
+                    shouldAttemptCrossRepoSync = true
+                }
+                if shouldAttemptCrossRepoSync {
+                    let wireIdentity = DelegatedRepoIdentity(
+                        repositoryFingerprint: identity.repositoryFingerprint,
+                        rootCommitSHA: identity.rootCommitSHA)
+                    let synced = try await deviceLink.bridge.syncDelegatedBase(
+                        taskID: taskID,
+                        identity: wireIdentity,
+                        baseCommit: headCommit,
+                        workspacePath: explicitWorkspace,
+                        createWorktree: true,
+                        branch: nil,
+                        bundleProvider: { knownCommits in
+                            try await DelegatedGitTransfer.exportIncrementalBundle(
+                                head: headCommit, excluding: knownCommits, in: localRepo,
+                                maxBytes: DelegatedGitWire.maxBundleBytes)
+                        },
+                        on: hostID)
+                    if synced.status == .noMatch, explicitWorkspace != nil {
+                        // Explicit workspace belongs to a different repository: keep destination-only behavior.
+                    } else {
+                        guard synced.status == .ready, let preparedPath = synced.workspacePath else {
+                            throw AgentDelegationError.worktreeFailed(
+                                synced.message ?? "Could not prepare exact-commit worktree on \(host.name).")
+                        }
+                        worktree = (path: preparedPath, branch: synced.branch ?? "HEAD", addedApproval: false)
+                        workspacePath = preparedPath
+                        gitRecord = DelegatedGitRecord(
+                            taskID: taskID, hostDeviceID: hostID, localRepoPath: localRepo,
+                            remoteWorktreePath: preparedPath, baseCommit: headCommit)
+                    }
+                }
             }
         }
         let origin =
@@ -207,10 +435,14 @@ extension AskSessionStore {
                 deviceID: await deviceLink.bridge.identity().deviceID, threadID: parent.id, title: parent.title)
         // Those waited for another Mac, and the chat may have been stopped or deleted meanwhile.
         guard thread(parentThreadID)?.runningTurn?.id == parent.runningTurn?.id else {
-            if let worktree, let repo = parent.workspacePath {
+            if isHere, let worktree, let repo = parent.workspacePath {
+                if worktree.addedApproval { await OhmWorkspaceService().revokeTemporaryFolder(worktree.path) }
                 await AgentWorktreeManager.removeWorktree(at: worktree.path, repoRoot: repo, branch: worktree.branch)
             }
             throw AgentDelegationError.unavailable
+        }
+        if let gitRecord {
+            orchestration.delegatedGitRecords[taskID] = gitRecord
         }
 
         // It may do what this chat may, no more and no less. One that may only look fails at its first `find`.
@@ -237,8 +469,15 @@ extension AskSessionStore {
             id: taskID, childThreadID: child.id, parentTurnID: parentTurnID, title: title, providerID: sel.providerID,
             modelID: sel.modelID, hostDeviceID: host.id, macName: host.isLocal ? nil : host.name,
             worktreePath: worktree?.path)
+        if let gitRecord {
+            task.baseCommit = gitRecord.baseCommit
+            task.localRepoPath = gitRecord.localRepoPath
+            task.remoteWorktreePath = gitRecord.remoteWorktreePath
+        }
         if request.mode == .wait { task.delivery.awaitInline() }
         update(parent.id, touch: false, content: false) { $0.delegatedTasks.append(task) }
+        releaseCapacitySlot()
+        releaseLocalLoadSlot()
         applyDelegatedSummary(
             task.step(status: "running", summary: request.role ?? String(localized: "Working…")),
             to: parentTurnID, in: parent.id)
@@ -279,23 +518,49 @@ extension AskSessionStore {
     func delegatedTaskStatus(taskID: UUID, readBy readerID: UUID? = nil) throws -> AgentDelegatedTaskStatus {
         guard let (parentID, task) = delegatedTask(taskID) else { throw AgentDelegationError.taskNotFound(taskID) }
         let standing = threadMetadata(task.childThreadID).map(standing(of:))
-        if !task.isOpen, readerID == parentID, task.delivery.state == .pending {
+        let isImporting = task.hasPendingGitImport || orchestration.resultImportTasks[taskID] != nil
+        if !task.isOpen, !isImporting, readerID == parentID, task.delivery.state == .pending {
             changeTask(taskID, in: parentID) { $0.delivery.acknowledge(isFinished: true) }
         }
-        let progress = task.isOpen ? delegatedTaskProgress(of: task.childThreadID) : .resultAvailable
+        let progress: DelegatedTaskProgress =
+            if isImporting {
+                .working
+            } else if task.isOpen {
+                delegatedTaskProgress(of: task.childThreadID)
+            } else {
+                .resultAvailable
+            }
+        let status =
+            if isImporting {
+                "running"
+            } else {
+                task.result?.status ?? standing?.state.id ?? "failed"
+            }
+        let summary =
+            if isImporting {
+                String(localized: "Importing Git result…")
+            } else if task.isOpen {
+                standing?.summary
+            } else {
+                fullSummary(of: task)
+            }
         return .init(
             taskId: taskID.uuidString, childThreadId: task.childThreadID.uuidString,
             provider: task.providerID, model: task.modelID, mac: task.macName, workState: progress.rawValue,
-            status: task.result?.status ?? standing?.state.id ?? "failed",
-            summary: task.isOpen ? standing?.summary : fullSummary(of: task), worktreePath: task.worktreePath)
+            status: status, summary: summary, worktreePath: task.worktreePath)
     }
 
     /// Cancels a task for the agent that gave it, unless a chat below it may by now do more than the agent's own.
     func cancelDelegatedTask(taskID: UUID) throws -> AgentDelegatedTaskCancelResult {
         guard let (parentID, task) = delegatedTask(taskID) else { throw AgentDelegationError.taskNotFound(taskID) }
         try assertStoppable(task.childThreadID, by: parentID)
+        orchestration.resultImportTokens.removeValue(forKey: taskID)
+        orchestration.resultImportTasks.removeValue(forKey: taskID)?.cancel()
         // The agent knows, so nothing wakes it for this.
-        changeTask(taskID, in: parentID) { $0.delivery.dispose() }
+        changeTask(taskID, in: parentID) {
+            $0.gitImportPending = false
+            $0.delivery.dispose()
+        }
         var seen: Set<UUID> = []
         let stopped = stopDelegatedTasks(from: task.childThreadID, seen: &seen)
         return .init(
@@ -325,17 +590,124 @@ extension AskSessionStore {
         }
     }
 
+    /// Fetches and imports commits created by a completed remote delegated task into
+    /// `refs/ohm/results/<taskID>` before finishing the task and waking the parent thread.
+    /// Returns true when an async import has been launched and will call `finishDelegatedTask`.
+    func startRemoteResultImportIfNeeded(
+        task: DelegatedTask,
+        in parentID: UUID,
+        child: BrowserAskThread?,
+        pendingResult: DelegatedTask.Result
+    ) -> Bool {
+        guard pendingResult.status == "done" else { return false }
+        let record: DelegatedGitRecord?
+        if let active = orchestration.delegatedGitRecords[task.id] {
+            record = active
+        } else if let hostID = task.hostDeviceID,
+            let baseCommit = task.baseCommit,
+            let localRepoPath = task.localRepoPath,
+            let remoteWorktreePath = child?.workspacePath ?? task.remoteWorktreePath
+        {
+            record = DelegatedGitRecord(
+                taskID: task.id, hostDeviceID: hostID, localRepoPath: localRepoPath,
+                remoteWorktreePath: remoteWorktreePath, baseCommit: baseCommit)
+            orchestration.delegatedGitRecords[task.id] = record
+        } else {
+            record = nil
+        }
+        guard let record else { return false }
+        guard orchestration.resultImportTasks[task.id] == nil else { return true }
+        let remotePath = child?.workspacePath ?? record.remoteWorktreePath
+        let hostID = record.hostDeviceID
+        let bridge = deviceLink.bridge
+        let importToken = UUID()
+        orchestration.resultImportTokens[task.id] = importToken
+        changeTask(task.id, in: parentID) {
+            $0.gitImportPending = true
+            $0.baseCommit = record.baseCommit
+            $0.localRepoPath = record.localRepoPath
+            $0.remoteWorktreePath = remotePath
+        }
+        let importTask = Task { @MainActor [weak self] in
+            var note: String?
+            var importedRef: String?
+            do {
+                let (export, bundle) = try await bridge.fetchDelegatedResult(
+                    taskID: task.id, baseCommit: record.baseCommit, workspacePath: remotePath, on: hostID)
+                guard !Task.isCancelled, let self,
+                    self.orchestration.resultImportTokens[task.id] == importToken,
+                    let (_, openTask) = self.delegatedTask(task.id), openTask.isOpen
+                else { return }
+                switch export.status {
+                case .exported:
+                    if let bundle, !bundle.isEmpty, let headCommit = export.headCommit,
+                        DelegatedGitWire.isValidCommitSHA(headCommit)
+                    {
+                        guard !Task.isCancelled,
+                            self.orchestration.resultImportTokens[task.id] == importToken,
+                            let (_, stillOpen) = self.delegatedTask(task.id), stillOpen.isOpen
+                        else { return }
+                        let ref = DelegatedGitWire.resultRef(for: task.id)
+                        let importedSHA = try await DelegatedGitTransfer.importBundle(
+                            bundle, expectedHead: headCommit, intoRef: ref, in: record.localRepoPath)
+                        let stat = export.diffStat.map { " (\($0))" } ?? ""
+                        importedRef = ref
+                        note = "[Result Git ref: \(ref) @ \(importedSHA)\(stat)]"
+                    }
+                case .noChanges:
+                    break
+                case .refused:
+                    let reason = export.message ?? "Result export refused."
+                    note = "[Result Git import skipped: \(reason)]"
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                note = "[Result Git import failed: \(error.localizedDescription)]"
+            }
+            guard let self, !Task.isCancelled,
+                self.orchestration.resultImportTokens[task.id] == importToken
+            else { return }
+            self.orchestration.resultImportTokens.removeValue(forKey: task.id)
+            self.orchestration.resultImportTasks.removeValue(forKey: task.id)
+            self.orchestration.delegatedGitRecords.removeValue(forKey: task.id)
+            guard let (_, currentTask) = self.delegatedTask(task.id), currentTask.isOpen else { return }
+            if let note {
+                self.orchestration.delegatedResultNotes[task.id] = note
+            }
+            self.changeTask(task.id, in: parentID) {
+                $0.gitImportPending = false
+                if let importedRef { $0.resultRef = importedRef }
+                if let note { $0.resultDeliveryNote = note }
+            }
+            guard let (_, updatedTask) = self.delegatedTask(task.id), updatedTask.isOpen else { return }
+            self.finishDelegatedTask(updatedTask, in: parentID, with: pendingResult)
+        }
+        orchestration.resultImportTasks[task.id] = importTask
+        return true
+    }
+
     /// Makes the worktree a task from another device works in, off what the repository's origin has.
+    /// Never falls back to `origin/HEAD` when `delegation.baseCommit` is present.
     func createWorktree(for delegation: RemoteChatDelegation, in repoPath: String) async throws
         -> (path: String, branch: String)
     {
-        try await createAuthorizedWorktree(
+        guard delegation.baseCommit == nil else {
+            throw AgentDelegationError.worktreeFailed(
+                "Cannot fall back to origin/HEAD for a synchronized base commit.")
+        }
+        return try await createAuthorizedWorktree(
             repoPath: repoPath, taskID: delegation.delegatedTaskID, title: delegation.title,
             for: delegation.parentThreadID, parentWorkspace: nil, requireAuthorizedSource: true, runSetup: false,
             from: .origin)
     }
 
     // MARK: - Actions - Multi-Thread Orchestration
+
+    private static func normalizedFolderKey(_ path: String) -> String {
+        AgentWorktreeManager.canonicalPath(path.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
 
     /// Creates a git worktree, checks cancellation around every async step, authorizes the folder,
     /// optionally runs the setup script, and removes the worktree on any failure or cancellation.
@@ -344,6 +716,18 @@ extension AskSessionStore {
         parentWorkspace: String?, requireAuthorizedSource: Bool, runSetup: Bool,
         from base: AgentWorktreeManager.Base = .head
     ) async throws -> (path: String, branch: String) {
+        let created = try await createAuthorizedWorktreeWithApprovalTracking(
+            repoPath: repoPath, taskID: taskID, title: title, for: threadID,
+            parentWorkspace: parentWorkspace, requireAuthorizedSource: requireAuthorizedSource,
+            runSetup: runSetup, from: base)
+        return (path: created.path, branch: created.branch)
+    }
+
+    private func createAuthorizedWorktreeWithApprovalTracking(
+        repoPath: String, taskID: UUID, title: String, for threadID: UUID,
+        parentWorkspace: String?, requireAuthorizedSource: Bool, runSetup: Bool,
+        from base: AgentWorktreeManager.Base = .head
+    ) async throws -> (path: String, branch: String, addedApproval: Bool) {
         if requireAuthorizedSource, !Self.isAuthorizedWorktreeSource(repoPath, parentWorkspace: parentWorkspace) {
             throw AgentDelegationError.worktreeFailed("Source repository is not an authorized workspace.")
         }
@@ -355,14 +739,16 @@ extension AskSessionStore {
         }
         let created = try await AgentWorktreeManager.createWorktree(
             repoPath: repoPath, taskID: taskID, title: title, from: base)
+        var addedApproval = false
         do {
             try ensureActive()
-            guard let authorizedPath = await OhmWorkspaceService().approveUserSelectedFolder(created.path) else {
+            guard let approved = await OhmWorkspaceService().approveTemporaryFolder(created.path) else {
                 throw AgentDelegationError.worktreeFailed("Created worktree path failed authorization.")
             }
+            addedApproval = approved.addedApproval
             try ensureActive()
             if runSetup {
-                let setup = await OhmHooksEngine().runWorktreeSetupScript(in: authorizedPath, repoRoot: repoPath)
+                let setup = await OhmHooksEngine().runWorktreeSetupScript(in: approved.canonical, repoRoot: repoPath)
                 try ensureActive()
                 guard setup.succeeded else {
                     let detail = setup.output.trimmingCharacters(in: .whitespacesAndNewlines).prefix(240)
@@ -370,8 +756,11 @@ extension AskSessionStore {
                         "Worktree setup script exited \(setup.exitCode)" + (detail.isEmpty ? "." : ": \(detail)"))
                 }
             }
-            return (path: authorizedPath, branch: created.branch)
+            return (path: approved.canonical, branch: created.branch, addedApproval: addedApproval)
         } catch {
+            if addedApproval {
+                await OhmWorkspaceService().revokeTemporaryFolder(created.path)
+            }
             await AgentWorktreeManager.removeWorktree(at: created.path, repoRoot: repoPath, branch: created.branch)
             throw error
         }

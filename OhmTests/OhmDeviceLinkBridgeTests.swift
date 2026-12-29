@@ -3,6 +3,7 @@ import CoreGraphics
 import CoreVideo
 import Foundation
 import Observation
+import OhmAgentRuntime
 import OhmCore
 import OhmDeviceLink
 import OhmDeviceLinkHost
@@ -1300,6 +1301,235 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         components.host = "pair"
         components.queryItems = [URLQueryItem(name: "d", value: b64)]
         return try XCTUnwrap(components.url)
+    }
+
+    // MARK: - DelegatedRepoHost Regression Tests
+
+    func testDelegatedRepoHostRefusesSubfolderOnlyGrant() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "ohm-delegation-subfolder-\(UUID().uuidString.lowercased())", directoryHint: .isDirectory)
+        let repo = root.appending(path: "repo", directoryHint: .isDirectory)
+        let sub = repo.appending(path: "sub", directoryHint: .isDirectory)
+        let worktrees = root.appending(path: "worktrees", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        try runGit(["init", "-q"], in: repo.path)
+        try runGit(["config", "user.email", "test@example.com"], in: repo.path)
+        try runGit(["config", "user.name", "Test"], in: repo.path)
+        try Data("hello".utf8).write(to: sub.appending(path: "file.txt"))
+        try runGit(["add", "."], in: repo.path)
+        try runGit(["commit", "-q", "-m", "init"], in: repo.path)
+        let head = try await DelegatedGitTransfer.headCommit(in: repo.path)
+        let canonicalSub = AgentWorktreeManager.canonicalPath(sub.path)
+
+        let host = DelegatedRepoHost()
+        let peer = PeerContext(
+            peerID: UUID(), peerName: "Peer A", peerKind: .macDesktop,
+            publicKeyFingerprint: "fp-peer-a", effectiveScope: .approve)
+        let auth = DelegatedRepoHost.AuthorizationCheck(
+            isPeerActive: { _ in true },
+            isWorkspaceAllowed: { $0 == canonicalSub },
+            isTaskWorktreeAllowed: { _, _, _ in false },
+            approveTemporaryWorktree: { (AgentWorktreeManager.canonicalPath($0), true) },
+            revokeTemporaryApproval: { _ in })
+
+        let reply = await host.prepareRepo(
+            DelegatedRepoSyncRequest(
+                taskID: UUID(), identity: .init(), baseCommit: head,
+                workspacePath: canonicalSub, createWorktree: true),
+            from: peer, candidateRepos: [canonicalSub], worktreesRoot: worktrees, auth: auth)
+        XCTAssertEqual(reply.status, .refused)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: worktrees.path))
+
+        // Direct DelegatedGitTransfer inspection on subfolder must also refuse.
+        do {
+            _ = try await DelegatedGitTransfer.headCommit(in: canonicalSub)
+            XCTFail("Expected subfolder headCommit to throw")
+        } catch let failure as DelegatedGitTransfer.Failure {
+            guard case .repositoryOutsideWorkspace = failure else {
+                return XCTFail("Unexpected failure: \(failure)")
+            }
+        }
+    }
+
+    func testDelegatedRepoHostSkipsCrossRepoTransferForUnrelatedExplicitWorkspace() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "ohm-delegation-unrelated-\(UUID().uuidString.lowercased())", directoryHint: .isDirectory)
+        let repoA = root.appending(path: "repoA", directoryHint: .isDirectory)
+        let repoB = root.appending(path: "repoB", directoryHint: .isDirectory)
+        let worktrees = root.appending(path: "worktrees", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for (repo, remote, content) in [
+            (repoA, "https://example.com/me/a.git", "alpha"),
+            (repoB, "https://example.com/me/b.git", "beta"),
+        ] {
+            try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+            try runGit(["init", "-q"], in: repo.path)
+            try runGit(["config", "user.email", "test@example.com"], in: repo.path)
+            try runGit(["config", "user.name", "Test"], in: repo.path)
+            try runGit(["remote", "add", "origin", remote], in: repo.path)
+            try Data(content.utf8).write(to: repo.appending(path: "file.txt"))
+            try runGit(["add", "."], in: repo.path)
+            try runGit(["commit", "-q", "-m", content], in: repo.path)
+        }
+        let identityA = await WorkspaceFolderFacts.identity(of: repoA.path)
+        let commitA = try await DelegatedGitTransfer.headCommit(in: repoA.path)
+        let canonicalB = AgentWorktreeManager.canonicalPath(repoB.path)
+
+        let host = DelegatedRepoHost()
+        let peer = PeerContext(
+            peerID: UUID(), peerName: "Peer A", peerKind: .macDesktop,
+            publicKeyFingerprint: "fp-peer-a", effectiveScope: .approve)
+        let auth = DelegatedRepoHost.AuthorizationCheck(
+            isPeerActive: { _ in true },
+            isWorkspaceAllowed: { $0 == canonicalB },
+            isTaskWorktreeAllowed: { _, _, _ in false },
+            approveTemporaryWorktree: { (AgentWorktreeManager.canonicalPath($0), true) },
+            revokeTemporaryApproval: { _ in })
+
+        let reply = await host.prepareRepo(
+            DelegatedRepoSyncRequest(
+                taskID: UUID(),
+                identity: .init(
+                    repositoryFingerprint: identityA.repositoryFingerprint,
+                    rootCommitSHA: identityA.rootCommitSHA),
+                baseCommit: commitA,
+                workspacePath: canonicalB,
+                createWorktree: true),
+            from: peer, candidateRepos: [canonicalB], worktreesRoot: worktrees, auth: auth)
+        XCTAssertEqual(reply.status, .noMatch)
+        XCTAssertNil(reply.transferID)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: worktrees.path))
+    }
+
+    func testDelegatedRepoHostCleansUpRevokedPreparedWorktreeAndBindsExportToPeer() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "ohm-delegation-revoke-\(UUID().uuidString.lowercased())", directoryHint: .isDirectory)
+        let repo = root.appending(path: "repo", directoryHint: .isDirectory)
+        let worktrees = root.appending(path: "worktrees", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        try runGit(["init", "-q"], in: repo.path)
+        try runGit(["config", "user.email", "test@example.com"], in: repo.path)
+        try runGit(["config", "user.name", "Test"], in: repo.path)
+        try Data("one".utf8).write(to: repo.appending(path: "file.txt"))
+        try runGit(["add", "."], in: repo.path)
+        try runGit(["commit", "-q", "-m", "one"], in: repo.path)
+        let base = try await DelegatedGitTransfer.headCommit(in: repo.path)
+        let canonicalRepo = AgentWorktreeManager.canonicalPath(repo.path)
+        var revokedPaths: [String] = []
+
+        let host = DelegatedRepoHost()
+        let peerA = PeerContext(
+            peerID: UUID(), peerName: "Peer A", peerKind: .macDesktop,
+            publicKeyFingerprint: "fp-a", effectiveScope: .approve)
+        let peerB = PeerContext(
+            peerID: UUID(), peerName: "Peer B", peerKind: .macDesktop,
+            publicKeyFingerprint: "fp-b", effectiveScope: .approve)
+        let auth = DelegatedRepoHost.AuthorizationCheck(
+            isPeerActive: { _ in true },
+            isWorkspaceAllowed: { $0 == canonicalRepo },
+            isTaskWorktreeAllowed: { taskID, canonicalWT, peer in
+                guard let owned = host.ownedWorktree(for: taskID) else { return false }
+                return owned.peerID == peer.peerID
+                    && owned.peerFingerprint == peer.publicKeyFingerprint
+                    && owned.canonicalPath == canonicalWT
+            },
+            approveTemporaryWorktree: { (AgentWorktreeManager.canonicalPath($0), true) },
+            revokeTemporaryApproval: { revokedPaths.append($0) })
+
+        let taskID = UUID()
+        let prepared = await host.prepareRepo(
+            DelegatedRepoSyncRequest(
+                taskID: taskID, identity: .init(), baseCommit: base,
+                workspacePath: canonicalRepo, createWorktree: true),
+            from: peerA, candidateRepos: [canonicalRepo], worktreesRoot: worktrees, auth: auth)
+        XCTAssertEqual(prepared.status, .ready)
+        let wtPath = try XCTUnwrap(prepared.workspacePath)
+
+        // Wrong peer fingerprint cannot export peerA's worktree.
+        let wrongPeerExport = await host.exportResult(
+            DelegatedResultExportRequest(taskID: taskID, baseCommit: base, workspacePath: wtPath),
+            from: peerB, auth: auth)
+        XCTAssertEqual(wrongPeerExport.status, .refused)
+
+        // Revoking peerA cleans up the unconsumed preparation and revokes temporary approval.
+        host.handlePeerRevoked(peerID: peerA.peerID)
+        XCTAssertNil(host.consumePreparedWorktree(for: taskID, peer: peerA))
+        XCTAssertEqual(revokedPaths, [wtPath])
+    }
+
+    func testDelegatedRepoHostEnforcesMaxActiveExportsCap() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "ohm-delegation-cap-\(UUID().uuidString.lowercased())", directoryHint: .isDirectory)
+        let repo = root.appending(path: "repo", directoryHint: .isDirectory)
+        let worktrees = root.appending(path: "worktrees", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        try runGit(["init", "-q"], in: repo.path)
+        try runGit(["config", "user.email", "test@example.com"], in: repo.path)
+        try runGit(["config", "user.name", "Test"], in: repo.path)
+        try Data("base".utf8).write(to: repo.appending(path: "file.txt"))
+        try runGit(["add", "."], in: repo.path)
+        try runGit(["commit", "-q", "-m", "base"], in: repo.path)
+        let base = try await DelegatedGitTransfer.headCommit(in: repo.path)
+        let canonicalRepo = AgentWorktreeManager.canonicalPath(repo.path)
+
+        let host = DelegatedRepoHost()
+        let peer = PeerContext(
+            peerID: UUID(), peerName: "Peer Cap", peerKind: .macDesktop,
+            publicKeyFingerprint: "fp-cap", effectiveScope: .approve)
+        let auth = DelegatedRepoHost.AuthorizationCheck(
+            isPeerActive: { _ in true },
+            isWorkspaceAllowed: { $0 == canonicalRepo },
+            isTaskWorktreeAllowed: { taskID, canonicalWT, caller in
+                guard let owned = host.ownedWorktree(for: taskID) else { return false }
+                return owned.peerID == caller.peerID
+                    && owned.peerFingerprint == caller.publicKeyFingerprint
+                    && owned.canonicalPath == canonicalWT
+            },
+            approveTemporaryWorktree: { (AgentWorktreeManager.canonicalPath($0), true) },
+            revokeTemporaryApproval: { _ in })
+
+        let taskID = UUID()
+        let prepared = await host.prepareRepo(
+            DelegatedRepoSyncRequest(
+                taskID: taskID, identity: .init(), baseCommit: base,
+                workspacePath: canonicalRepo, createWorktree: true),
+            from: peer, candidateRepos: [canonicalRepo], worktreesRoot: worktrees, auth: auth)
+        XCTAssertEqual(prepared.status, .ready)
+        let wtPath = try XCTUnwrap(prepared.workspacePath)
+        try Data("changed".utf8).write(to: URL(filePath: wtPath).appending(path: "file.txt"))
+        try runGit(["add", "."], in: wtPath)
+        try runGit(["commit", "-q", "-m", "changed"], in: wtPath)
+
+        // Fire more exports than maxActiveExports concurrently.
+        let total = DelegatedRepoHost.maxActiveExports + 4
+        var tasks: [Task<Bool, Never>] = []
+        for _ in 0..<total {
+            tasks.append(
+                Task { @MainActor in
+                    let reply = await host.exportResult(
+                        DelegatedResultExportRequest(taskID: taskID, baseCommit: base, workspacePath: wtPath),
+                        from: peer, auth: auth)
+                    return reply.status == .exported
+                })
+        }
+        var exportedCount = 0
+        for task in tasks where await task.value { exportedCount += 1 }
+        XCTAssertEqual(exportedCount, DelegatedRepoHost.maxActiveExports)
+        host.cancelAll()
+    }
+
+    private func runGit(_ args: [String], in directory: String) throws {
+        let process = Process()
+        process.executableURL = URL(filePath: "/usr/bin/git")
+        process.arguments = ["-C", directory] + args
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0, "git \(args.joined(separator: " ")) failed")
     }
 }
 
