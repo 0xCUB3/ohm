@@ -235,6 +235,8 @@ public actor ContextBlockStore {
         -- never scan the entire block table, especially when many revisions share a document.
         CREATE TABLE IF NOT EXISTS context_usage(id INTEGER PRIMARY KEY CHECK(id=1),bytes INTEGER NOT NULL);
         INSERT OR IGNORE INTO context_usage VALUES(1,0);
+        CREATE TABLE IF NOT EXISTS context_meta(id INTEGER PRIMARY KEY CHECK(id=1),generation INTEGER NOT NULL);
+        INSERT OR IGNORE INTO context_meta VALUES(1,1);
         CREATE TRIGGER IF NOT EXISTS context_charge AFTER INSERT ON context_block BEGIN
             UPDATE context_usage SET bytes=bytes+length(new.zbody);
         END;
@@ -279,6 +281,20 @@ public actor ContextBlockStore {
         case corruptData
     }
 
+    private struct DigestCacheKey: Hashable {
+        let scopeKey: String
+        let sinceBucket: Int64
+        let usesDayBucket: Bool
+        let maxTokens: Int
+        let retentionDays: Int
+        let preferencesFingerprint: String
+    }
+
+    private struct CachedDigest {
+        let generation: UInt64
+        let digest: ContextActivityDigest
+    }
+
     // MARK: - Variables
 
     public nonisolated let databaseURL: URL
@@ -293,6 +309,11 @@ public actor ContextBlockStore {
     private let now: @Sendable () -> Date
     private var activityVault: MemoryVault?
     private let preferences: @Sendable () -> ActivityWatcherPreferences
+    private var dbGeneration: UInt64?
+    private var preferencesGeneration: UInt64 = 0
+    private var lastPreferencesFingerprint: String?
+    private var transactionBumpedGeneration = false
+    private var digestCache: [DigestCacheKey: CachedDigest] = [:]
 
     // MARK: - Initializers
 
@@ -353,6 +374,7 @@ public actor ContextBlockStore {
         guard !blocks.isEmpty else { return nil }
         return try transaction {
             try execute("DELETE FROM context_revision WHERE last_seen_at < ?", [.real(cutoff)])
+            if sqlite3_changes(try open()) > 0 { try markMutated() }
             let previous = try rows(
                 """
                 SELECT r.id,r.block_hashes_json,r.total_chars,r.coverage,r.last_seen_at FROM \(Self.joined)
@@ -478,6 +500,7 @@ public actor ContextBlockStore {
                 try exec("RELEASE snapshot")
                 try index(id, body: append ? nil : blocks.map(\.text).joined())
             }
+            try markMutated()
             try prune()
             return try rows("SELECT \(Self.columns) FROM \(Self.joined) WHERE r.id=?", [.number(id)], summary).first
         }
@@ -611,6 +634,48 @@ public actor ContextBlockStore {
         return (sql, values)
     }
 
+    /// Hash of the capture and exclusion settings that govern activity eligibility and digest output.
+    public static func preferencesFingerprint(for preferences: ActivityWatcherPreferences) -> String {
+        let apps = preferences.excludedApps.map { $0.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) }
+            .sorted()
+        let domains = preferences.excludedDomains.map {
+            $0.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        }.sorted()
+        let parts = [
+            preferences.isEnabled ? "1" : "0",
+            "\(preferences.retentionPeriod.days)",
+            apps.joined(separator: "\u{1F}"),
+            domains.joined(separator: "\u{1F}"),
+        ]
+        return MemoryVault.sha256Hex(Data(parts.joined(separator: "\u{1E}").utf8))
+    }
+
+    /// Monotonic counter invalidated on capture inserts/updates, deletions, retention rollovers, and exclusion changes.
+    public func activityGeneration() throws -> UInt64 {
+        _ = syncPreferencesGeneration()
+        if let dbGeneration { return dbGeneration &+ preferencesGeneration }
+        guard exists else { return preferencesGeneration }
+        let stored = UInt64(max(0, try scalar("SELECT generation FROM context_meta WHERE id=1")))
+        dbGeneration = stored
+        return stored &+ preferencesGeneration
+    }
+
+    private func syncPreferencesGeneration() -> String {
+        let current = Self.preferencesFingerprint(for: preferences())
+        if let lastPreferencesFingerprint, lastPreferencesFingerprint != current {
+            preferencesGeneration &+= 1
+            digestCache.removeAll()
+        }
+        lastPreferencesFingerprint = current
+        return current
+    }
+
+    private func markMutated() throws {
+        guard !transactionBumpedGeneration else { return }
+        try execute("UPDATE context_meta SET generation=generation+1 WHERE id=1")
+        transactionBumpedGeneration = true
+    }
+
     /// Select metadata only, even for web pages and native apps. The preview column is intentionally blank.
     public func activityDigest(
         context: MemoryAccessContext, preferences: MemoryLearningPreferences, since: Date? = nil, maxTokens: Int = 1_200
@@ -620,13 +685,34 @@ public actor ContextBlockStore {
                 since: since, before: nil, app: nil, kinds: [.webPage, .nativeApp], spaceID: nil,
                 includeMacWide: context.spaceID == nil, context: context)
         else { return ContextActivityDigest(revisions: []) }
+        let currentPrefs = self.preferences()
+        let prefsFingerprint = syncPreferencesGeneration()
+        let generation = try activityGeneration()
+        let retentionDays = currentPrefs.retentionPeriod.days
+        let oldest = cutoff(days: retentionDays)
+        let effectiveSince = max(since?.timeIntervalSince1970 ?? oldest, oldest)
+        let cacheKey = DigestCacheKey(
+            scopeKey: context.spaceID.flatMap(UUID.init(uuidString:))?.uuidString ?? Self.macWide,
+            sinceBucket: since == nil ? Int64(floor(effectiveSince / 86_400)) : Int64(floor(effectiveSince)),
+            usesDayBucket: since == nil,
+            maxTokens: min(1_200, maxTokens),
+            retentionDays: retentionDays,
+            preferencesFingerprint: prefsFingerprint)
+        if let cached = digestCache[cacheKey], cached.generation == generation {
+            spy?.recordIndexOperation("context:digest-cache-hit")
+            return cached.digest
+        }
+        spy?.recordIndexOperation("context:digest-scan")
         let columns = Self.metadataColumns + ",'',r.total_chars"
         let revisions = try rows(
             """
             SELECT \(columns) FROM \(Self.joined) WHERE \(filter.sql)
             ORDER BY r.last_seen_at DESC,r.id DESC LIMIT 50000
             """, filter.values, summary)
-        return ContextActivityDigest(revisions: revisions, maxTokens: maxTokens)
+        let digest = ContextActivityDigest(revisions: revisions, maxTokens: maxTokens)
+        if digestCache.count >= 32 { digestCache.removeAll() }
+        digestCache[cacheKey] = CachedDigest(generation: generation, digest: digest)
+        return digest
     }
 
     public func recent(
@@ -793,6 +879,7 @@ public actor ContextBlockStore {
                 "INSERT OR REPLACE INTO context_tombstone VALUES(?,?)",
                 [.text(key), .real(now().timeIntervalSince1970)])
             try execute("DELETE FROM context_revision WHERE id=?", [.number(id)])
+            try markMutated()
             deleted = true
         }
         if deleted { try compactAndScrubDisk(wipeAllFTS: false) }
@@ -809,6 +896,7 @@ public actor ContextBlockStore {
                 """, [.real(now().timeIntervalSince1970), .number(id)])
             try execute("DELETE FROM context_revision WHERE source_id=?", [.number(id)])
             deleted = (try scalar("SELECT count(*) FROM context_revision")) < before
+            if deleted { try markMutated() }
         }
         if deleted { try compactAndScrubDisk(wipeAllFTS: false) }
     }
@@ -826,6 +914,7 @@ public actor ContextBlockStore {
                 """, [.text(spaceID.uuidString)])
             try execute("DELETE FROM context_source WHERE space_key=?", [.text(spaceID.uuidString)])
             deleted = (try scalar("SELECT count(*) FROM context_revision")) < before
+            if deleted { try markMutated() }
         }
         if deleted { try compactAndScrubDisk(wipeAllFTS: false) }
     }
@@ -839,6 +928,7 @@ public actor ContextBlockStore {
             let before = try scalar("SELECT count(*) FROM context_revision")
             try execute("DELETE FROM context_revision WHERE last_seen_at<?", [.real(cutoff.timeIntervalSince1970)])
             removed = Int(before - (try scalar("SELECT count(*) FROM context_revision")))
+            if removed > 0 { try markMutated() }
         }
         if removed > 0 { try compactAndScrubDisk(wipeAllFTS: false) }
         return removed
@@ -878,9 +968,11 @@ public actor ContextBlockStore {
                 let before = try scalar("SELECT count(*) FROM context_revision")
                 try execute("DELETE FROM context_revision WHERE last_seen_at>=?", [.real(since.timeIntervalSince1970)])
                 removed = (try scalar("SELECT count(*) FROM context_revision")) < before
+                if removed { try markMutated() }
             } else {
                 try execute("DELETE FROM context_revision")
                 try execute("DELETE FROM context_tombstone")
+                try markMutated()
                 removed = true
             }
         }
@@ -918,12 +1010,14 @@ public actor ContextBlockStore {
                 DELETE FROM context_revision WHERE id IN
                     (SELECT id FROM context_revision ORDER BY last_seen_at,id LIMIT ?)
                 """, [.number(excess)])
+            try markMutated()
         }
         while try scalar("SELECT bytes FROM context_usage") > maxCompressedBytes {
             try execute(
                 """
                 DELETE FROM context_revision WHERE id=(SELECT id FROM context_revision ORDER BY last_seen_at,id LIMIT 1)
                 """)
+            try markMutated()
         }
     }
 
@@ -956,6 +1050,8 @@ public actor ContextBlockStore {
     // MARK: - Actions - SQLite
 
     public func relieveMemoryPressure() {
+        digestCache.removeAll()
+        dbGeneration = nil
         if handle.close() { spy?.recordIndexOperation("context:close") }
     }
 
@@ -1026,11 +1122,18 @@ public actor ContextBlockStore {
 
     private func transaction<T>(immediate: Bool = true, _ body: () throws -> T) throws -> T {
         try exec(immediate ? "BEGIN IMMEDIATE" : "BEGIN")
+        transactionBumpedGeneration = false
         do {
             let result = try body()
             try exec("COMMIT")
+            if transactionBumpedGeneration {
+                if let dbGeneration { self.dbGeneration = dbGeneration &+ 1 }
+                digestCache.removeAll()
+                transactionBumpedGeneration = false
+            }
             return result
         } catch {
+            transactionBumpedGeneration = false
             try? exec("ROLLBACK")
             throw error
         }

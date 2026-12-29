@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "incremental-durable-memory-dreaming",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Made Memory consolidation durable and incremental so unchanged activity passes spend zero model tokens, manual consolidation finishes within a 4-second budget, and interrupted passes never drop turns."
+    }
+  ]
+}
