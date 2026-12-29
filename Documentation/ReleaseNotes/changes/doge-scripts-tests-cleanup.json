@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "id": "scripts-tests-and-publisher-cleanup",
+      "category": "internal",
+      "message": "Removed the obsolete Windows engine publish path and fixed all remaining Scripts/Tests failures."
+    }
+  ]
+}
