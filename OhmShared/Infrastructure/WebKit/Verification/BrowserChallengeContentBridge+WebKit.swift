@@ -13,9 +13,7 @@ extension BrowserChallengeContentBridge {
         in userContentController: WKUserContentController,
         receive: @escaping @MainActor (WKScriptMessage) -> Void
     ) -> BrowserScriptMessageProxy {
-        let proxy = BrowserScriptMessageProxy(receive: receive)
-        userContentController.add(proxy, contentWorld: contentWorld, name: messageHandlerName)
-        userContentController.addUserScript(userScript)
-        return proxy
+        userContentController.installContentBridge(
+            name: messageHandlerName, userScript: userScript, contentWorld: contentWorld, receive: receive)
     }
 }

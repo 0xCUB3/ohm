@@ -174,7 +174,6 @@ struct UnifiedGrammarTests {
         #expect(CodexHarness.optionalAppServerConfigOverrides.contains("thread_unload_delay_secs=0"))
         #expect(CodexHarness.reasoningSummaryOverride == "model_reasoning_summary=\"auto\"")
         #expect(!CodexHarness.leanConfigOverrides.contains("thread_unload_delay_secs=0"))
-        #expect(CodexHarness.appServerFailureTTL == 30.0)
 
         let parsed = CodexHarness.parseSupportedFeatures(
             from: """

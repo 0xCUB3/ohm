@@ -103,31 +103,9 @@ extension BrowserPage {
         )
     }
 
-    func updateUnderPageBackground() {
-        webKitView?.underPageBackgroundColor =
-            completedNavigationCount == 0 ? .clear : nil
-    }
-
-    /// Tells the core the page's current navigation failed with `error`,
-    /// which `replacedDocument` when it came after the new document took the
-    /// page's place. A navigation that became a download or was cancelled is
-    /// no failure, and only ends.
-    func recordNavigationFailure(
-        _ error: any Error,
-        replacedDocument: Bool,
-        navigation: WKNavigation?
-    ) {
-        guard isCurrentNavigation(navigation), let reporter = webKitAdapter?.reporter else { return }
-        activeNavigation = nil
-        // A load that ends here commits no entry to take the core's identity.
-        navigationHistory.expectEntry(nil)
-        if let failure = PageFailure(
-            error: error, replacedDocument: replacedDocument, fallbackURL: reporter.pendingURL ?? webKitView?.url)
-        {
-            reporter.failed(failure)
-        } else {
-            reporter.interrupted()
-        }
+    func recordNavigationFailure(_ error: any Error, replacedDocument: Bool, navigation: WKNavigation?) {
+        recordWebKitNavigationFailure(
+            error, replacedDocument: replacedDocument, navigation: navigation, reporter: webKitAdapter?.reporter)
     }
 
     /// Whether this page's own web view sent `scriptMessage`.
@@ -141,35 +119,12 @@ extension BrowserPage {
         scriptMessage.webView === webKitView
     }
 
-    /// Reads what the credential bridge posted from this page's web view. A
-    /// popup shares this page's controller, so its bridge posts here too: a
-    /// message another page's web view sent goes to that page, whose own
-    /// credential session reads it and fills its own frames.
     func receiveCredentialMessage(_ scriptMessage: WKScriptMessage) {
-        guard let webView = webKitView else { return }
-        if let source = scriptMessage.webView, source !== webView {
-            webKitEnginePage?.binding?.page(showing: source)?.host?.receiveCredentialMessage(scriptMessage)
-            return
-        }
-        credentialSession.receive(scriptMessage, in: webView)
+        receiveSharedCredentialMessage(scriptMessage)
     }
 
-    /// Answers the cosmetic bridge of this page's web view, or hands a
-    /// popup's message, which arrives through its opener's controller, to the
-    /// popup's own page.
     func receiveCosmeticFilterMessage(_ scriptMessage: WKScriptMessage) {
-        guard let webView = webKitView else { return }
-        if let source = scriptMessage.webView, source !== webView {
-            webKitEnginePage?.binding?.page(showing: source)?.host?
-                .receiveCosmeticFilterMessage(scriptMessage)
-            return
-        }
-        let session =
-            cosmeticFilters
-            ?? BrowserCosmeticFilterSession(
-                webView: webView, core: downloadCenter.core, spaceID: spaceID, picker: elementPicker)
-        cosmeticFilters = session
-        session.receive(scriptMessage)
+        receiveSharedCosmeticFilterMessage(scriptMessage)
     }
 
     private static let noteWorld = WKContentWorld.ohm

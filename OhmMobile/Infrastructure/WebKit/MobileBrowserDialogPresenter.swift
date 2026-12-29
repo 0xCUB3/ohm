@@ -87,36 +87,13 @@ enum MobileBrowserDialogPresenter {
         guard shouldOpen, await UIApplication.shared.open(settingsURL) else { return }
         // Waits for Ohm to step aside for Settings, then to come back.
         if UIApplication.shared.applicationState == .active {
-            let resigned = await waitForNotification(UIApplication.willResignActiveNotification, timeout: .seconds(2))
+            let resigned = await BrowserPlatformPage.waitForNotification(
+                UIApplication.willResignActiveNotification, timeout: .seconds(2))
             guard resigned else { return }
         }
         if UIApplication.shared.applicationState != .active {
-            _ = await waitForNotification(UIApplication.didBecomeActiveNotification, timeout: nil)
-        }
-    }
-
-    private static func waitForNotification(_ name: Notification.Name, timeout: Duration?) async -> Bool {
-        await withCheckedContinuation { continuation in
-            var done = false
-            var observer: NSObjectProtocol?
-            var timer: Task<Void, Never>?
-            let finish: @MainActor (Bool) -> Void = { matched in
-                guard !done else { return }
-                done = true
-                timer?.cancel()
-                if let observer { NotificationCenter.default.removeObserver(observer) }
-                observer = nil
-                continuation.resume(returning: matched)
-            }
-            observer = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
-                MainActor.assumeIsolated { finish(true) }
-            }
-            if let timeout {
-                timer = Task { @MainActor in
-                    try? await Task.sleep(for: timeout)
-                    finish(false)
-                }
-            }
+            _ = await BrowserPlatformPage.waitForNotification(
+                UIApplication.didBecomeActiveNotification, timeout: nil)
         }
     }
 
@@ -143,39 +120,13 @@ enum MobileBrowserDialogPresenter {
     /// Shows enough of an external URL to judge it without pasting a whole
     /// tracker-laden query string into an alert.
     static func externalDestinationLabel(for url: URL) -> String {
-        let scheme = url.scheme?.lowercased() ?? ""
-        if let host = url.host(), !host.isEmpty {
-            return "\(scheme)://\(host)"
-        }
-        let remainder = url.absoluteString.dropFirst(scheme.count + 1)
-        let trimmed = remainder.prefix(while: { $0 != "?" })
-        return trimmed.isEmpty ? url.absoluteString : "\(scheme):\(trimmed)"
+        BrowserPlatformPage.externalDestinationLabel(for: url)
     }
 
     static func presentHTTPAuthentication(
         prompt: BrowserHTTPAuthenticationPrompt, spaceName: String, dismissal: BrowserPromptDismissal
     ) async -> BrowserHTTPAuthenticationPromptResponse? {
         let descriptor = prompt.descriptor
-        var paragraphs: [String] = []
-        if let realm = descriptor.realm, !realm.isEmpty {
-            paragraphs.append(PromptLabel.realm.formatted(realm))
-        }
-        paragraphs.append(
-            prompt.allowsSaving
-                ? String(
-                    localized:
-                        "This sign-in belongs only to the \(spaceName) Space. Ohm saves it only after the site accepts it."
-                )
-                : String(
-                    localized:
-                        "This sign-in belongs only to the \(spaceName) Space and cannot be saved because the connection is not protected by HTTPS."
-                ))
-        if descriptor.previousFailureCount > 0 {
-            paragraphs.append(String(localized: PromptLabel.credentialsRejected.text))
-        }
-        if !descriptor.isSecureTransport {
-            paragraphs.append(String(localized: PromptLabel.insecureSignIn.text))
-        }
         let signIn = { @MainActor (texts: [String], shouldSave: Bool) -> BrowserHTTPAuthenticationPromptResponse? in
             .init(username: texts.first ?? "", password: texts.dropFirst().first ?? "", shouldSave: shouldSave)
         }
@@ -187,7 +138,8 @@ enum MobileBrowserDialogPresenter {
             choices.append(Choice(title: String(localized: "Sign In & Save")) { signIn($0, true) })
         }
         return await ask(
-            PromptLabel.signInSource.formatted(descriptor.source), message: paragraphs.joined(separator: "\n\n"),
+            PromptLabel.signInSource.formatted(descriptor.source),
+            message: BrowserPlatformPage.httpAuthenticationMessage(prompt: prompt, spaceName: spaceName),
             fields: [
                 { field in
                     field.placeholder = String(localized: PromptLabel.username.text)

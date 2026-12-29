@@ -12,14 +12,9 @@ enum BrowserLinkHoverContentBridge {
     static func install(in controller: WKUserContentController) {
         // A popup shares this controller. Route by the sending web view rather
         // than retaining the opener, so either page may close independently.
-        controller.add(
-            BrowserScriptMessageProxy { message in
-                (message.webView as? BrowserDesktopWebView)?.linkHover?.receive(message)
-            },
-            contentWorld: world,
-            name: name
-        )
-        controller.addUserScript(userScript)
+        controller.installContentBridge(name: name, userScript: userScript, contentWorld: world) { message in
+            (message.webView as? BrowserDesktopWebView)?.linkHover?.receive(message)
+        }
     }
 
     static let validation = #"""

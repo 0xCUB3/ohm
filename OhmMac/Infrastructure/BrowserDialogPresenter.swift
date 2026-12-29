@@ -86,17 +86,12 @@ final class BrowserDialogPresenter {
 
     /// Host plus port only when it differs from the scheme's default.
     static func sourceLabel(for request: URLRequest) -> String {
-        guard let url = request.url, let host = url.host(), !host.isEmpty else { return ProductIdentity.name }
-        guard let port = url.port else { return host }
-        return AuthenticationSource.label(
-            host: host, port: port, scheme: url.scheme, emptyHostLabel: ProductIdentity.name)
+        BrowserPlatformPage.scriptDialogSourceLabel(for: request)
     }
 
     private static func buttonTitle(_ display: PromptDisplay?, default isDefault: Bool, fallback: PromptLabel) -> String
     {
-        let matched =
-            isDefault ? display?.actions.first(where: \.isDefault) : display?.actions.first(where: \.answersEscape)
-        return matched?.title ?? String(localized: fallback.text)
+        BrowserPlatformPage.scriptDialogButtonTitle(display, default: isDefault, fallback: fallback)
     }
 
     private func makeScriptAlert(
@@ -253,22 +248,7 @@ final class BrowserDialogPresenter {
     }
 
     private func authenticationMessage(prompt: BrowserHTTPAuthenticationPrompt, spaceName: String) -> String {
-        let descriptor = prompt.descriptor
-        var parts: [String] = []
-        if let realm = descriptor.realm, !realm.isEmpty { parts.append(PromptLabel.realm.formatted(realm)) }
-        parts.append(
-            prompt.allowsSaving
-                ? String(
-                    localized:
-                        "This sign-in belongs only to the \(spaceName) Space. Ohm saves it only after the site accepts it."
-                )
-                : String(
-                    localized:
-                        "This sign-in belongs only to the \(spaceName) Space and cannot be saved because the connection is not protected by HTTPS."
-                ))
-        if descriptor.previousFailureCount > 0 { parts.append(String(localized: PromptLabel.credentialsRejected.text)) }
-        if !descriptor.isSecureTransport { parts.append(String(localized: PromptLabel.insecureSignIn.text)) }
-        return parts.joined(separator: "\n\n")
+        BrowserPlatformPage.httpAuthenticationMessage(prompt: prompt, spaceName: spaceName)
     }
 
     // MARK: - Actions - System permissions
@@ -320,36 +300,13 @@ final class BrowserDialogPresenter {
 
     private func waitForApplicationReturn() async {
         if NSApp.isActive {
-            let resigned = await waitForNotification(NSApplication.didResignActiveNotification, timeout: .seconds(2))
+            let resigned = await BrowserPlatformPage.waitForNotification(
+                NSApplication.didResignActiveNotification, timeout: .seconds(2))
             guard resigned else { return }
         }
         if !NSApp.isActive {
-            _ = await waitForNotification(NSApplication.didBecomeActiveNotification, timeout: nil)
-        }
-    }
-
-    private func waitForNotification(_ name: Notification.Name, timeout: Duration?) async -> Bool {
-        await withCheckedContinuation { continuation in
-            var done = false
-            var observer: NSObjectProtocol?
-            var timer: Task<Void, Never>?
-            let finish: @MainActor (Bool) -> Void = { matched in
-                guard !done else { return }
-                done = true
-                timer?.cancel()
-                if let observer { NotificationCenter.default.removeObserver(observer) }
-                observer = nil
-                continuation.resume(returning: matched)
-            }
-            observer = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
-                MainActor.assumeIsolated { finish(true) }
-            }
-            if let timeout {
-                timer = Task { @MainActor in
-                    try? await Task.sleep(for: timeout)
-                    finish(false)
-                }
-            }
+            _ = await BrowserPlatformPage.waitForNotification(
+                NSApplication.didBecomeActiveNotification, timeout: nil)
         }
     }
 
@@ -387,10 +344,7 @@ final class BrowserDialogPresenter {
 
     /// Strips query strings so tracker-laden links stay readable in alerts.
     static func externalDestinationLabel(for url: URL) -> String {
-        let scheme = url.scheme?.lowercased() ?? ""
-        if let host = url.host(), !host.isEmpty { return "\(scheme)://\(host)" }
-        let trimmed = url.absoluteString.dropFirst(scheme.count + 1).prefix { $0 != "?" }
-        return trimmed.isEmpty ? url.absoluteString : "\(scheme):\(trimmed)"
+        BrowserPlatformPage.externalDestinationLabel(for: url)
     }
 
     // MARK: - Actions - Downloads

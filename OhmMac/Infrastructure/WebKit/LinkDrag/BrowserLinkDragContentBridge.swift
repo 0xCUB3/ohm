@@ -14,25 +14,21 @@ enum BrowserLinkDragContentBridge {
     // MARK: - Actions
 
     static func install(in controller: WKUserContentController) {
-        controller.add(
-            BrowserScriptMessageProxy { message in
-                guard let webView = message.webView as? BrowserDesktopWebView else { return }
-                if let body = message.body as? [String: Any],
-                    body["phase"] as? String == "externalDrag",
-                    let href = body["href"] as? String,
-                    let url = URL(string: href, encodingInvalidCharacters: false)
-                        ?? URL(dataRepresentation: Data(href.utf8), relativeTo: nil),
-                    ExternalWebLink.accepts(url)
-                {
-                    let label = (body["label"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-                    webView.recordExternalLinkDrag(url: url, label: label)
-                    return
-                }
-                webView.linkDrag?.receive(message)
-            },
-            contentWorld: world, name: name
-        )
-        controller.addUserScript(userScript)
+        controller.installContentBridge(name: name, userScript: userScript, contentWorld: world) { message in
+            guard let webView = message.webView as? BrowserDesktopWebView else { return }
+            if let body = message.body as? [String: Any],
+                body["phase"] as? String == "externalDrag",
+                let href = body["href"] as? String,
+                let url = URL(string: href, encodingInvalidCharacters: false)
+                    ?? URL(dataRepresentation: Data(href.utf8), relativeTo: nil),
+                ExternalWebLink.accepts(url)
+            {
+                let label = (body["label"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                webView.recordExternalLinkDrag(url: url, label: label)
+                return
+            }
+            webView.linkDrag?.receive(message)
+        }
     }
 
     static let source = #"""

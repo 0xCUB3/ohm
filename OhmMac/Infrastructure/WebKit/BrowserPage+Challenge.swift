@@ -7,8 +7,9 @@ extension BrowserPage {
     /// page's web view sent goes to that page.
     func receiveChallengeMessage(_ scriptMessage: WKScriptMessage) {
         guard let webView = webKitView else { return }
-        if let source = scriptMessage.webView, source !== webView {
-            webKitEnginePage?.binding?.page(showing: source)?.host?.receiveChallengeMessage(scriptMessage)
+        if forwardForeignScriptMessage(
+            scriptMessage, in: webView, using: { $0.receiveChallengeMessage(scriptMessage) })
+        {
             return
         }
         let origin = scriptMessage.frameInfo.securityOrigin

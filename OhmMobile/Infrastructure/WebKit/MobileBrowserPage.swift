@@ -31,7 +31,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     private(set) var underPageColor: UIColor?
     var committedNavigationCount = 0
     @ObservationIgnored var mainFrameFollowsLinkTap = false
-    private(set) var completedNavigationCount = 0
+    var completedNavigationCount = 0
     var blockedPopupState = BrowserBlockedPopupPageState()
     var pendingServerTrustIdentity: BrowserServerTrustIdentity?
     @ObservationIgnored private var documentURL: URL?
@@ -233,26 +233,12 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         _ = MobileLinkActivationContentBridge.install(in: controller) { [weak self] in
             self?.receiveLinkActivationMessage($0)
         }
-        _ = BrowserBlockedPopupContentBridge.install(in: controller) { [weak self] in
-            self?.receiveBlockedPopupMessage($0)
-        }
-        _ = BrowserGeolocationContentBridge.install(in: controller) { [weak self] in
-            self?.receiveGeolocationMessage($0)
-        }
-        _ = BrowserCosmeticFilterContentBridge.install(in: controller) { [weak self] in
-            self?.receiveCosmeticFilterMessage($0)
-        }
+        installSharedContentBridges(
+            in: controller, allowsCredentialAccess: allowsCredentialAccess,
+            installsPasskeyBridge: !Self.systemAnswersPasskeys())
         if mediaSessionCoordinator != nil {
             _ = BrowserMediaSessionContentBridge.install(in: controller) { [weak self] in
                 self?.receiveMediaSessionMessage($0)
-            }
-        }
-        if allowsCredentialAccess {
-            _ = BrowserCredentialContentBridge.install(in: controller) { [weak self] in
-                self?.receiveCredentialMessage($0)
-            }
-            if !Self.systemAnswersPasskeys() {
-                _ = Self.installPasskeyBridge(in: controller) { [weak self] in self?.receiveWebAuthnScriptMessage($0) }
             }
         }
     }
@@ -427,18 +413,8 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         options: NSKeyValueObservingOptions = [.new],
         _ action: @escaping @MainActor (MobileBrowserPage, WKWebView) -> Void
     ) -> NSKeyValueObservation {
-        webView.observe(keyPath, options: options) { [weak self] webView, _ in
-            if Thread.isMainThread {
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    action(self, webView)
-                }
-            } else {
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    action(self, webView)
-                }
-            }
+        webView.observeOnMain(keyPath, options: options) { [weak self] webView in
+            if let self { action(self, webView) }
         }
     }
 
@@ -503,25 +479,10 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         publishCompletedNavigation()
     }
     private func publishCompletedNavigation() {
-        let committedNavigation = committedNavigationCount
-        let finish: @MainActor (String?) -> Void = { [weak self, weak webView] title in
-            guard let self, let webView, self.activeNavigation == nil,
-                self.committedNavigationCount == committedNavigation, let finishedURL = webView.url
-            else { return }
-            self.completedNavigationCount &+= 1
+        finishWebKitNavigation(in: webView) { [weak self] title, finishedURL in
+            guard let self else { return }
             self.reporter.finished(finishedURL, title: title)
             self.updateUnderPageBackground()
-        }
-        if let cachedTitle = webView.title, !cachedTitle.isEmpty {
-            finish(cachedTitle)
-            return
-        }
-        Task { @MainActor [weak self, weak webView] in
-            guard let self, let webView else { return }
-            let documentTitle = try? await webView.evaluateJavaScript("document.title") as? String
-            guard self.activeNavigation == nil, self.committedNavigationCount == committedNavigation
-            else { return }
-            finish(documentTitle?.isEmpty == false ? documentTitle : webView.title)
         }
     }
 
@@ -536,10 +497,6 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         return BrowserTabIconAccent(red: Double(red), green: Double(green), blue: Double(blue))
     }
 
-    func recordWebContentTermination() {
-        credentialState.webContentProcessDidTerminate()
-        reportWebContentProcessStopped()
-    }
     func prepareForNavigation(to url: URL?) {
         zoomSession.prepareForNavigation(to: url)
         if let url {
@@ -559,18 +516,9 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         faviconSession.invalidate()
         reporter.heading(to: url)
     }
-    func updateUnderPageBackground() { webView.underPageBackgroundColor = completedNavigationCount == 0 ? .clear : nil }
     func recordNavigationFailure(_ error: any Error, replacedDocument: Bool, navigation: WKNavigation?) {
-        guard isCurrentNavigation(navigation) else { return }
-        activeNavigation = nil
-        navigationHistory.expectEntry(nil)
-        if let failure = PageFailure(
-            error: error, replacedDocument: replacedDocument, fallbackURL: reporter.pendingURL ?? webView.url)
-        {
-            reporter.failed(failure)
-        } else {
-            reporter.interrupted()
-        }
+        recordWebKitNavigationFailure(
+            error, replacedDocument: replacedDocument, navigation: navigation, reporter: reporter)
     }
     func refreshNavigationState() {
         synchronizeNavigationHistory()
@@ -578,38 +526,16 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     }
 
     private func snapshot(pendingURL: String?) -> PageSnapshot {
-        let overrides = serverTrustOverrides
-        let profileID = profileID
-        return PageSnapshot(
-            url: webView.url?.absoluteString, pendingURL: pendingURL, title: webView.title ?? "",
-            isLoading: webView.isLoading,
-            security: PageSecurityFacts(
-                webKitURL: webView.url, hasOnlySecureContent: webView.hasOnlySecureContent,
-                serverTrust: webView.serverTrust, isApprovedOverride: { overrides.isApproved($0, for: profileID) }),
-            media: pageEngine.knownMediaActivity)
+        webKitPageSnapshot(pendingURL: pendingURL, in: webView, media: pageEngine.knownMediaActivity)
     }
 
     // MARK: - Actions - Script messages
 
-    private func forwardIfForeign(
-        _ scriptMessage: WKScriptMessage, _ handler: (any WebKitPageHosting) -> Void
-    ) -> Bool {
-        guard let source = scriptMessage.webView, source !== webView else { return false }
-        if let target = webKitPage.binding?.page(showing: source)?.host { handler(target) }
-        return true
-    }
     func receiveCredentialMessage(_ scriptMessage: WKScriptMessage) {
-        if forwardIfForeign(scriptMessage, { $0.receiveCredentialMessage(scriptMessage) }) { return }
-        credentialSession.receive(scriptMessage, in: webView)
+        receiveSharedCredentialMessage(scriptMessage)
     }
     func receiveCosmeticFilterMessage(_ scriptMessage: WKScriptMessage) {
-        if forwardIfForeign(scriptMessage, { $0.receiveCosmeticFilterMessage(scriptMessage) }) { return }
-        let session =
-            cosmeticFilters
-            ?? BrowserCosmeticFilterSession(
-                webView: webView, core: downloadCenter.core, spaceID: spaceID, picker: elementPicker)
-        cosmeticFilters = session
-        session.receive(scriptMessage)
+        receiveSharedCosmeticFilterMessage(scriptMessage)
     }
     /// Popups share the opener's user content controller, so filter to own view.
     private func isOwnScriptMessage(_ scriptMessage: WKScriptMessage) -> Bool { scriptMessage.webView === webView }

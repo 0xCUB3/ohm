@@ -1,47 +1,17 @@
+import OhmCore
 import UIKit
 import WebKit
 
 extension MobileBrowserPage: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation?) {
-        translation.reset()
-        sitePermissionSession.resetMediaGrants()
-        sitePermissionRequests.cancelAll()
-        activeNavigation = navigation
-        // Reloads and history traversal do not necessarily pass through the
-        // app-level load path. Retire the old document's session as soon as
-        // WebKit starts any replacement navigation.
-        mediaSessionCoordinator?.prepareForNavigation()
-        elementPicker.finish()
-        isAwaitingPopupNavigation = false
-        beginBlockedPopupNavigation()
-        beginGeolocationNavigation()
-        // WebKit accepted the navigation Ohm asked for, so the authorization
-        // that came with it is spent.
-        consumeAppInitiatedURL()
-        pendingServerTrustIdentity = nil
-        credentialState.didStartNavigation()
+        beginProvisionalNavigation(navigation)
         readerModeSession.invalidate()
         faviconSession.invalidate()
         reporter.started(webView.url)
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation?) {
-        guard isCurrentNavigation(navigation) else { return }
-        if let reload = webKitPage.engine.reloadAfterRestoreIfNeeded() {
-            activeNavigation = reload
-            return
-        }
-        blockedRequests.send()
-        if let url = webView.url { reporter.committed(url) }
-        prepareStorefront(for: webView.url)
-        blockedRequests.startDocument()
-        zoomSession.committed(webView.url)
-        mediaSessionCoordinator?.didCommitNavigation()
-        committedNavigationCount &+= 1
-        // A new document drops the supplements that described the old one; a
-        // return to history keeps the entries the person may go forward to.
-        webKitPage.engine.documentDidCommit()
-        navigationHistory.documentDidCommit(in: webView.backForwardList)
+        guard commitWebKitNavigation(navigation, in: webView, reporter: reporter) else { return }
         reporter.stateChanged()
         webKitPage.resetAutomaticDownloads()
     }
@@ -52,10 +22,7 @@ extension MobileBrowserPage: WKNavigationDelegate {
         _ webView: WKWebView, contentRuleListWithIdentifier identifier: String, performedAction action: NSObject,
         forURL url: URL
     ) {
-        guard action.responds(to: NSSelectorFromString("blockedLoad")),
-            action.value(forKey: "blockedLoad") as? Bool == true, let host = url.host()
-        else { return }
-        blockedRequests.record(host)
+        recordBlockedContentRuleAction(action, forURL: url)
     }
 
     func webView(
@@ -182,15 +149,17 @@ extension MobileBrowserPage: WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        webKitPage.engine.cancelPendingRestoreReload()
-        sitePermissionSession.resetMediaGrants()
-        sitePermissionRequests.cancelAll()
+        if corePage.state?.windowID != nil {
+            OhmDiagnosticJournal.shared.recordPageCrash(
+                host: webView.url?.host() ?? live.documentURL?.host(),
+                engine: BrowserEngineImplementation.Family.webKit.name,
+                reason: "web_content_process_terminated",
+                isPrivateSpace: isPrivateBrowsing)
+        }
+        resetForWebContentProcessTermination()
         faviconSession.invalidate()
-        translation.reset()
         readerModeSession.invalidate()
-        mediaSessionCoordinator?.webContentProcessDidTerminate()
-        httpAuthenticationSession.authenticationFailed()
-        recordWebContentTermination()
+        reportWebContentProcessStopped()
     }
 
     func webView(

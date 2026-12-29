@@ -25,25 +25,14 @@ enum BrowserMediaSessionContentBridge {
         source: source
     )
 
-    private static let sharedPageScript = WKUserScript(
-        source: relay.sharedPageBodySource(),
-        injectionTime: .atDocumentStart,
-        forMainFrameOnly: relay.forMainFrameOnly,
-        in: .page
-    )
-
     // MARK: - Actions
 
     static func install(
         in userContentController: WKUserContentController,
         receive: @escaping @MainActor (WKScriptMessage) -> Void
     ) -> BrowserScriptMessageProxy {
-        relay.install(in: userContentController, sharedPageScript: sharedPageScript, receive: receive)
+        relay.install(in: userContentController, receive: receive)
     }
-
-    static func relaySource(handshakeNonce: String) -> String { relay.relaySource(handshakeNonce: handshakeNonce) }
-
-    static func pageSource(handshakeNonce: String) -> String { relay.pageSource(handshakeNonce: handshakeNonce) }
 
     static let source = #"""
         (() => {
