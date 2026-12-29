@@ -96,6 +96,9 @@ extension MemoryVault {
         guard let (index, folders) = externalNotes(for: context) else { return nil }
         return await index.note(id: id, in: folders)
     }
+    private var externalIndexDatabaseURL: URL? {
+        searchIndex?.databaseURL.deletingLastPathComponent().appendingPathComponent("external-folders.sqlite")
+    }
     private func externalNotes(for context: MemoryAccessContext) -> (index: ExternalMemoryIndex, folders: [String])? {
         guard context.visibleOwners.contains(.shared) else { return nil }
         let folders = externalFoldersProvider()
@@ -103,7 +106,7 @@ extension MemoryVault {
             externalIndex = nil
             return nil
         }
-        let index = externalIndex ?? ExternalMemoryIndex()
+        let index = externalIndex ?? ExternalMemoryIndex(databaseURL: externalIndexDatabaseURL)
         externalIndex = index
         return (index, folders)
     }

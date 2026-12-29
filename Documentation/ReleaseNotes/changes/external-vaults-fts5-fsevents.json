@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "external-memory-folders-fts5-scaling",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "Scaled linked external note folders such as Obsidian vaults and Git repositories beyond the 200-file cap with incremental SQLite FTS5 search and live macOS FSEvents updates."
+    }
+  ]
+}

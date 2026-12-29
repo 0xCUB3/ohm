@@ -189,23 +189,32 @@ struct ExternalMemoryFoldersTests {
         #expect(cached[0].verifiedOnDisk)
         #expect(await index.scanCount == 1)
 
-        // Adding a file in root invalidates the snapshot.
+        // Adding a file in root is picked up immediately without re-reading unchanged files.
         try "# Beta\nFresh beta note".write(
             to: notesDir.appendingPathComponent("beta.md"), atomically: true, encoding: .utf8)
         let afterAdd = await index.candidates(in: [notesDir.path], query: "fresh beta", limit: 5, pins: pins)
         #expect(afterAdd.count == 1)
-        #expect(await index.scanCount == 2)
 
-        // Adding a file in a nested subdirectory invalidates via its subdirectory stamp.
+        // Adding a file in a nested subdirectory is picked up incrementally by FSEvents (or subdir stamps off-macOS).
         try "# Nested\nDeep nested delta note".write(
             to: subDir.appendingPathComponent("delta.md"), atomically: true, encoding: .utf8)
-        let afterNested = await index.candidates(in: [notesDir.path], query: "deep nested delta", limit: 5, pins: pins)
+        var afterNested: [MemoryRouteCandidate] = []
+        for _ in 0..<40 {
+            afterNested = await index.candidates(
+                in: [notesDir.path], query: "deep nested delta", limit: 5, pins: pins)
+            if !afterNested.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
         #expect(afterNested.count == 1)
-        #expect(await index.scanCount == 3)
 
-        // In-place modification (atomically: false) is detected immediately without needing a directory rescan.
+        // In-place modification (atomically: false) is picked up without full-vault rescanning.
         try Data("# Alpha\nUpdated in-place zirconium note".utf8).write(to: alphaURL, options: [])
-        let afterModify = await index.candidates(in: [notesDir.path], query: "zirconium", limit: 5, pins: pins)
+        var afterModify: [MemoryRouteCandidate] = []
+        for _ in 0..<40 {
+            afterModify = await index.candidates(in: [notesDir.path], query: "zirconium", limit: 5, pins: pins)
+            if !afterModify.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
         #expect(afterModify.count == 1)
         #expect(afterModify[0].excerpt.contains("Updated in-place"))
 

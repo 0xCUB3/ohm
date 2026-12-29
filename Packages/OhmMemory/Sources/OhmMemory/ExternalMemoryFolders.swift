@@ -1,5 +1,10 @@
 import Darwin
 import Foundation
+import Synchronization
+
+#if os(macOS)
+    import CoreServices
+#endif
 
 /// Pinned `lstat` device and inode identity for an approved external memory folder.
 public struct ExternalMemoryRootPin: Sendable, Codable, Equatable {
@@ -118,9 +123,11 @@ public enum ExternalMemoryPreferences {
     }
 }
 
-/// Lazy, directory- and mtime-cached, strictly read-only `.md`/`.txt` index.
-/// Bounded, symlink-safe, root-pinned, and secret-scrubbed.
+/// Incremental, FSEvents-driven, SQLite FTS5 `.md`/`.txt` index for linked external note folders.
+/// Strictly read-only, symlink-safe, root-pinned, and secret-scrubbed with bounded per-file reads and excerpts.
 actor ExternalMemoryIndex {
+    // MARK: - Types
+
     private struct DirectoryStamp: Sendable, Equatable {
         let device: Int64
         let inode: UInt64
@@ -138,49 +145,242 @@ actor ExternalMemoryIndex {
         }
     }
 
-    private struct Entry: Sendable {
-        let stamp: MemoryFileStamp
-        let folderLabel, title, scrubbedBody: String
-        let titleTokens, bodyTokens: Set<String>
-    }
-
-    private struct ScannedFile: Sendable {
-        let path: String
-        let id: String
-        var stamp: MemoryFileStamp
-        var entry: Entry
-    }
-
-    private struct FolderSnapshot: Sendable {
-        let verifiedPin: ExternalMemoryRootPin
-        let verifiedRoot: String
+    private struct VerifiedRoot: Sendable {
+        let pin: ExternalMemoryRootPin
+        let canonicalPath: String
         let label: String
         let folderStamp: DirectoryStamp
-        let subdirectoryStamps: [(path: String, stamp: DirectoryStamp)]
-        var files: [ScannedFile]
-        let wasTruncated: Bool
     }
+
+    private struct LoadedFile: Sendable {
+        let stamp: MemoryFileStamp
+        let title: String
+        let scrubbedBody: String
+        let excerpt: String
+    }
+
+    private struct CachedBody: Sendable {
+        let stamp: MemoryFileStamp
+        let title: String
+        let scrubbedBody: String
+    }
+
+    private struct PendingEvents: Sendable {
+        var changedPaths: Set<String> = []
+        var needsRescan = false
+        var isDrainScheduled = false
+    }
+
+    #if os(macOS)
+        private final class FolderWatchStream: @unchecked Sendable {
+            private final class CallbackContext: @unchecked Sendable {
+                weak var owner: ExternalMemoryIndex?
+                let rootPath: String
+                let verifiedRootPrefix: String
+                let pending = Mutex<PendingEvents>(PendingEvents())
+
+                init(owner: ExternalMemoryIndex, rootPath: String, canonicalRoot: String) {
+                    self.owner = owner
+                    self.rootPath = rootPath
+                    self.verifiedRootPrefix = canonicalRoot.hasSuffix("/") ? canonicalRoot : canonicalRoot + "/"
+                }
+
+                func record(paths: [String], flags: [FSEventStreamEventFlags]) {
+                    let shouldSchedule = pending.withLock { state -> Bool in
+                        for (rawPath, flag) in zip(paths, flags) {
+                            if flag & Self.rescanFlags != 0 {
+                                state.needsRescan = true
+                                state.changedPaths.removeAll()
+                                break
+                            }
+                            if let eventPath = canonicalPathIfVisible(for: rawPath) {
+                                state.changedPaths.insert(eventPath)
+                            }
+                        }
+                        guard state.needsRescan || !state.changedPaths.isEmpty, !state.isDrainScheduled else {
+                            return false
+                        }
+                        state.isDrainScheduled = true
+                        return true
+                    }
+                    guard shouldSchedule, let owner else { return }
+                    let root = rootPath
+                    Task(priority: .utility) {
+                        await owner.drainPendingEvents(for: root)
+                    }
+                }
+
+                func takePending() -> (paths: Set<String>, needsRescan: Bool) {
+                    pending.withLock { state in
+                        let result = (state.changedPaths, state.needsRescan)
+                        state.changedPaths.removeAll()
+                        state.needsRescan = false
+                        state.isDrainScheduled = false
+                        return result
+                    }
+                }
+
+                private func canonicalPathIfVisible(for canonicalEventPath: String) -> String? {
+                    let normalized =
+                        canonicalEventPath.count > 1 && canonicalEventPath.hasSuffix("/")
+                        ? String(canonicalEventPath.dropLast()) : canonicalEventPath
+                    let canonicalRoot = String(verifiedRootPrefix.dropLast())
+                    if normalized == canonicalRoot { return canonicalRoot }
+                    guard normalized.hasPrefix(verifiedRootPrefix) else { return nil }
+                    let relative = normalized.dropFirst(verifiedRootPrefix.count)
+                    guard !ExternalMemoryIndex.isHiddenRelativePath(relative) else { return nil }
+                    return normalized
+                }
+
+                private static let rescanFlags = FSEventStreamEventFlags(
+                    kFSEventStreamEventFlagMustScanSubDirs
+                        | kFSEventStreamEventFlagUserDropped
+                        | kFSEventStreamEventFlagKernelDropped
+                        | kFSEventStreamEventFlagEventIdsWrapped
+                        | kFSEventStreamEventFlagRootChanged)
+            }
+
+            private struct StreamHandle: @unchecked Sendable {
+                let ref: FSEventStreamRef
+            }
+
+            private let context: CallbackContext
+            private let streamLock = Mutex<StreamHandle?>(nil)
+            let canonicalRoot: String
+            let pin: ExternalMemoryRootPin
+
+            init?(owner: ExternalMemoryIndex, rootPath: String, canonicalRoot: String, pin: ExternalMemoryRootPin) {
+                self.canonicalRoot = canonicalRoot
+                self.pin = pin
+                let callbackContext = CallbackContext(owner: owner, rootPath: rootPath, canonicalRoot: canonicalRoot)
+                self.context = callbackContext
+
+                var fsContext = FSEventStreamContext(
+                    version: 0,
+                    info: Unmanaged.passRetained(callbackContext).toOpaque(),
+                    retain: { pointer in
+                        guard let pointer else { return nil }
+                        _ = Unmanaged<CallbackContext>.fromOpaque(pointer).retain()
+                        return UnsafeRawPointer(pointer)
+                    },
+                    release: { pointer in
+                        guard let pointer else { return }
+                        Unmanaged<CallbackContext>.fromOpaque(pointer).release()
+                    },
+                    copyDescription: nil)
+
+                let callback: FSEventStreamCallback = { _, info, numEvents, eventPaths, eventFlags, _ in
+                    guard let info else { return }
+                    let ctx = Unmanaged<CallbackContext>.fromOpaque(info).takeUnretainedValue()
+                    let paths = Unmanaged<CFArray>.fromOpaque(eventPaths).takeUnretainedValue() as? [String] ?? []
+                    let count = min(numEvents, paths.count)
+                    guard count > 0 else { return }
+                    let flags = (0..<count).map { eventFlags[$0] }
+                    ctx.record(paths: Array(paths.prefix(count)), flags: flags)
+                }
+
+                let flags = FSEventStreamCreateFlags(
+                    kFSEventStreamCreateFlagUseCFTypes
+                        | kFSEventStreamCreateFlagFileEvents
+                        | kFSEventStreamCreateFlagNoDefer)
+                guard
+                    let stream = FSEventStreamCreate(
+                        nil, callback, &fsContext, [canonicalRoot] as CFArray,
+                        FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.05, flags)
+                else {
+                    return nil
+                }
+                FSEventStreamSetDispatchQueue(stream, ExternalMemoryIndex.watchQueue)
+                guard FSEventStreamStart(stream) else {
+                    FSEventStreamInvalidate(stream)
+                    FSEventStreamRelease(stream)
+                    return nil
+                }
+                let handle = StreamHandle(ref: stream)
+                streamLock.withLock { $0 = handle }
+            }
+
+            func takePending() -> (paths: Set<String>, needsRescan: Bool) {
+                context.takePending()
+            }
+
+            func stop() {
+                let stream = streamLock.withLock { current -> StreamHandle? in
+                    let old = current
+                    current = nil
+                    return old
+                }
+                guard let stream else { return }
+                FSEventStreamStop(stream.ref)
+                FSEventStreamInvalidate(stream.ref)
+                FSEventStreamRelease(stream.ref)
+            }
+
+            deinit {
+                stop()
+            }
+        }
+    #endif
 
     // MARK: - Static Variables
 
-    static let maxFiles = 200
-    static let maxFileBytes = 32_768
+    static let maxFileBytes = 131_072
     static let maxExcerptChars = 480
+    private static let maxCachedBodies = 32
     private static let extensions: Set<String> = ["md", "txt"]
     private static let stopwords: Set<String> = [
         "and", "are", "but", "for", "from", "has", "have", "how", "into", "not", "that", "the", "this", "was",
         "what", "when", "where", "who", "why", "will", "with", "you", "your",
     ]
+    #if os(macOS)
+        private static let watchQueue = DispatchQueue(label: "app.ohm.memory.external-fsevents", qos: .utility)
+    #endif
 
     // MARK: - Variables
 
-    private var cache: [String: Entry] = [:]
+    private let folderIndex: ExternalFolderIndex
     private var sessionPins: [String: ExternalMemoryRootPin] = [:]
-    private var folderSnapshots: [String: FolderSnapshot] = [:]
+    private var activeRoots: [String: VerifiedRoot] = [:]
     private var pinsCache: (suiteKey: String, data: Data?, pins: [String: ExternalMemoryRootPin])?
-    private(set) var scanCount = 0
+    private var bodyCache: [String: CachedBody] = [:]
+    private var bodyCacheOrder: [String] = []
+    #if os(macOS)
+        private var watchStreams: [String: FolderWatchStream] = [:]
+    #else
+        private var subdirectoryStamps: [String: [(path: String, stamp: DirectoryStamp)]] = [:]
+    #endif
 
-    // MARK: - Actions
+    private(set) var scanCount = 0
+    private(set) var fileIndexCount = 0
+    private(set) var incrementalUpdateCount = 0
+
+    // MARK: - Initializers
+
+    init(databaseURL: URL? = nil) {
+        self.folderIndex = ExternalFolderIndex(databaseURL: databaseURL)
+    }
+
+    // MARK: - Actions - Lifecycle
+
+    func close() {
+        #if os(macOS)
+            for stream in watchStreams.values { stream.stop() }
+            watchStreams.removeAll()
+        #else
+            subdirectoryStamps.removeAll()
+        #endif
+        activeRoots.removeAll()
+        sessionPins.removeAll()
+        bodyCache.removeAll()
+        bodyCacheOrder.removeAll()
+        folderIndex.close()
+    }
+
+    func indexedFileCount(in folders: [String]? = nil) -> Int {
+        (try? folderIndex.fileCount(for: folders)) ?? 0
+    }
+
+    // MARK: - Actions - Recall
 
     func candidates(
         in folders: [String], query: String?, limit: Int,
@@ -190,83 +390,447 @@ actor ExternalMemoryIndex {
         guard limit > 0, let query else { return [] }
         let terms = Self.tokens(in: query)
         guard !terms.isEmpty else { return [] }
-        var scored: [(candidate: MemoryRouteCandidate, score: Double)] = []
-        for file in files(in: folders, pins: pins, defaultsSuite: defaultsSuite) {
-            let entry = file.entry
-            let titleHits = terms.intersection(entry.titleTokens).count
-            let bodyHits = terms.intersection(entry.bodyTokens).count
-            guard titleHits > 0 || bodyHits > 0 else { continue }
-            let overlap = terms.intersection(entry.titleTokens.union(entry.bodyTokens)).count
-            let coverage = Double(overlap) / Double(terms.count)
-            let score = Double(titleHits) * 3.0 + Double(bodyHits) + coverage * 2.0
-            scored.append((Self.candidate(file, matching: terms, score: score), score))
+        let verified = syncRoots(in: folders, pins: pins, defaultsSuite: defaultsSuite)
+        guard !verified.isEmpty else { return [] }
+        let rootList = Array(verified.keys)
+        let fetchLimit = min(max(limit * 3, 24), 256)
+        guard let hits = try? folderIndex.search(query: query, roots: rootList, limit: fetchLimit) else {
+            return []
         }
-        return scored.sorted { ($0.score, $1.candidate.id) > ($1.score, $0.candidate.id) }
-            .prefix(limit).map(\.candidate)
+        var results: [MemoryRouteCandidate] = []
+        results.reserveCapacity(min(limit, hits.count))
+        var stalePaths: [String] = []
+        var updatedItems: [ExternalFolderIndex.UpsertItem] = []
+
+        for hit in hits {
+            guard results.count < limit else { break }
+            guard let rootInfo = verified[hit.file.root] else { continue }
+            guard !Self.hasSymlinkComponent(path: hit.file.path, under: rootInfo.canonicalPath),
+                let loaded = loadScrubbedFile(at: hit.file.path, verifiedRoot: rootInfo.canonicalPath)
+            else {
+                stalePaths.append(hit.file.path)
+                continue
+            }
+            let effectiveTitle = loaded.title
+            let effectiveBody = loaded.scrubbedBody
+            let effectiveStamp = loaded.stamp
+            if effectiveStamp != hit.file.stamp {
+                updatedItems.append(
+                    ExternalFolderIndex.UpsertItem(
+                        id: hit.file.id, root: hit.file.root, path: hit.file.path,
+                        folderLabel: rootInfo.label, title: effectiveTitle,
+                        excerpt: loaded.excerpt, body: effectiveBody, stamp: effectiveStamp))
+                let combinedTokens = Self.tokens(in: effectiveTitle).union(Self.tokens(in: effectiveBody))
+                if terms.intersection(combinedTokens).isEmpty { continue }
+            }
+            let snippet = Self.excerpt(from: effectiveBody, matching: terms)
+            results.append(
+                MemoryRouteCandidate(
+                    id: hit.file.id, owner: .shared, file: hit.file.path, title: effectiveTitle,
+                    scopeLabel: "Notes · \(rootInfo.label)", kind: "note", excerpt: snippet,
+                    tokenCost: MemoryRouter.estimatedTokens(snippet), pin: false,
+                    updatedAt: Double(effectiveStamp.modifiedNanoseconds) / 1e9, hitCount: 0,
+                    stamp: effectiveStamp, reason: .lexicalBM25, lexicalRank: hit.rank,
+                    isExternal: true, verifiedOnDisk: true))
+        }
+
+        if !stalePaths.isEmpty || !updatedItems.isEmpty {
+            try? folderIndex.inTransaction {
+                for path in stalePaths {
+                    evictCachedBody(for: path)
+                    try folderIndex.removeFile(path: path)
+                }
+                for item in updatedItems {
+                    fileIndexCount += 1
+                    try folderIndex.upsertFile(item)
+                }
+            }
+        }
+        return results
     }
 
     /// Every note in `folders`, newest first.
-    func notes(in folders: [String], limit: Int) -> [MemoryRouteCandidate] {
-        files(in: folders).map { Self.candidate($0, matching: [], score: 0) }
-            .sorted { ($0.updatedAt, $1.id) > ($1.updatedAt, $0.id) }.prefix(limit).map(\.self)
+    func notes(
+        in folders: [String], limit: Int,
+        pins: [String: ExternalMemoryRootPin]? = nil,
+        defaultsSuite: String? = nil
+    ) -> [MemoryRouteCandidate] {
+        guard limit > 0 else { return [] }
+        let verified = syncRoots(in: folders, pins: pins, defaultsSuite: defaultsSuite)
+        guard !verified.isEmpty else { return [] }
+        guard let records = try? folderIndex.listFiles(roots: Array(verified.keys), limit: limit) else {
+            return []
+        }
+        return records.compactMap { record in
+            guard let rootInfo = verified[record.root],
+                !Self.hasSymlinkComponent(path: record.path, under: rootInfo.canonicalPath),
+                MemoryFileStamp.of(path: record.path) != nil
+            else { return nil }
+            return MemoryRouteCandidate(
+                id: record.id, owner: .shared, file: record.path, title: record.title,
+                scopeLabel: "Notes · \(rootInfo.label)", kind: "note", excerpt: record.excerpt,
+                tokenCost: MemoryRouter.estimatedTokens(record.excerpt), pin: false,
+                updatedAt: Double(record.stamp.modifiedNanoseconds) / 1e9, hitCount: 0,
+                stamp: record.stamp, reason: .lexicalBM25, lexicalRank: 0,
+                isExternal: true, verifiedOnDisk: true)
+        }
     }
 
-    func note(id: String, in folders: [String]) -> (title: String, path: String, body: String)? {
-        files(in: folders).first { $0.id == id }.map { ($0.entry.title, $0.path, $0.entry.scrubbedBody) }
+    func note(
+        id: String, in folders: [String],
+        pins: [String: ExternalMemoryRootPin]? = nil,
+        defaultsSuite: String? = nil
+    ) -> (title: String, path: String, body: String)? {
+        let verified = syncRoots(in: folders, pins: pins, defaultsSuite: defaultsSuite)
+        guard !verified.isEmpty,
+            let record = try? folderIndex.file(id: id, roots: Array(verified.keys)),
+            let rootInfo = verified[record.root],
+            !Self.hasSymlinkComponent(path: record.path, under: rootInfo.canonicalPath),
+            let loaded = loadScrubbedFile(at: record.path, verifiedRoot: rootInfo.canonicalPath)
+        else { return nil }
+        return (loaded.title, record.path, loaded.scrubbedBody)
     }
 
-    private static func candidate(
-        _ file: ScannedFile, matching terms: Set<String>, score: Double
-    ) -> MemoryRouteCandidate {
-        let excerpt = excerpt(from: file.entry.scrubbedBody, matching: terms)
-        return MemoryRouteCandidate(
-            id: file.id, owner: .shared, file: file.path, title: file.entry.title,
-            scopeLabel: "Notes · \(file.entry.folderLabel)", kind: "note", excerpt: excerpt,
-            tokenCost: MemoryRouter.estimatedTokens(excerpt), pin: false,
-            updatedAt: Double(file.stamp.modifiedNanoseconds) / 1e9, hitCount: 0, stamp: file.stamp,
-            reason: .lexicalBM25, lexicalRank: -score, isExternal: true, verifiedOnDisk: true)
-    }
+    // MARK: - Actions - Sync & Incremental Updates
 
-    /// The readable notes of `folders` as they are on disk now, rescanning only what changed.
-    private func files(
-        in folders: [String], pins: [String: ExternalMemoryRootPin]? = nil, defaultsSuite: String? = nil
-    ) -> [ScannedFile] {
-        guard !folders.isEmpty else { return [] }
+    private func syncRoots(
+        in folders: [String], pins: [String: ExternalMemoryRootPin]?, defaultsSuite: String?
+    ) -> [String: VerifiedRoot] {
+        guard !folders.isEmpty else {
+            close()
+            return [:]
+        }
         let targetDefaults =
             defaultsSuite.flatMap { UserDefaults(suiteName: $0) }
             ?? (pins == nil ? ExternalMemoryPreferences.sharedDefaults : nil)
         let persistedPins = loadPersistedPins(explicit: pins, defaults: targetDefaults, suiteName: defaultsSuite)
-        let activeFolders = Set(folders)
-        sessionPins = sessionPins.filter { activeFolders.contains($0.key) }
-        folderSnapshots = folderSnapshots.filter { activeFolders.contains($0.key) }
+        let activeFolderSet = Set(folders)
 
-        var seen = Set<String>()
-        var files: [ScannedFile] = []
+        pruneRemovedRoots(keeping: activeFolderSet)
+
+        var verified: [String: VerifiedRoot] = [:]
+        verified.reserveCapacity(folders.count)
+
         for folder in folders {
-            guard seen.count < Self.maxFiles else { break }
             guard let currentDirStamp = DirectoryStamp.capture(at: folder),
                 let verifiedPin = verifyRootPin(
                     for: folder, current: currentDirStamp, persistedPins: persistedPins, persistTo: targetDefaults)
             else {
-                folderSnapshots.removeValue(forKey: folder)
+                teardownRoot(folder, removeFromIndex: true)
                 continue
             }
-            let remainingBudget = Self.maxFiles - seen.count
-            let snapshot: FolderSnapshot
-            if let existing = folderSnapshots[folder],
-                isSnapshotCurrent(existing, pin: verifiedPin, folderStamp: currentDirStamp, budget: remainingBudget)
-            {
-                snapshot = refreshSnapshotFiles(existing, seen: &seen)
-            } else {
-                snapshot = scanFolder(
-                    verifiedPin: verifiedPin, folderStamp: currentDirStamp, seen: &seen)
+            let canonical = Self.canonicalPath(verifiedPin.path)
+            let label = URL(fileURLWithPath: verifiedPin.path, isDirectory: true).lastPathComponent
+            let rootInfo = VerifiedRoot(
+                pin: verifiedPin, canonicalPath: canonical,
+                label: label.isEmpty ? "Notes" : label, folderStamp: currentDirStamp)
+
+            if let existing = activeRoots[folder], existing.pin == verifiedPin {
+                #if os(macOS)
+                    if let stream = watchStreams[folder] {
+                        let (changedPaths, needsRescan) = stream.takePending()
+                        if needsRescan {
+                            reconcileRoot(rootInfo)
+                        } else if !changedPaths.isEmpty {
+                            applyIncrementalPaths(changedPaths, in: rootInfo)
+                        } else if existing.folderStamp != currentDirStamp {
+                            reconcileRoot(rootInfo)
+                        }
+                    } else {
+                        ensureWatcher(for: rootInfo)
+                        if existing.folderStamp != currentDirStamp {
+                            reconcileRoot(rootInfo)
+                        }
+                    }
+                #else
+                    if !isSubdirectoryTreeCurrent(root: folder, currentStamp: currentDirStamp, previous: existing) {
+                        reconcileRoot(rootInfo)
+                    }
+                #endif
+                activeRoots[folder] = rootInfo
+                verified[folder] = rootInfo
+                continue
             }
-            folderSnapshots[folder] = snapshot
-            files += snapshot.files
+
+            // Root is new to this instance or its identity changed: verify against persisted manifest.
+            let storedRoot = try? folderIndex.rootRecord(for: folder)
+            if let storedRoot, storedRoot.device == verifiedPin.device, storedRoot.inode == verifiedPin.inode {
+                #if os(macOS)
+                    ensureWatcher(for: rootInfo)
+                #endif
+                activeRoots[folder] = rootInfo
+                if storedRoot.lastScanNanoseconds != currentDirStamp.modifiedNanoseconds {
+                    reconcileRoot(rootInfo)
+                }
+            } else {
+                if storedRoot != nil {
+                    try? folderIndex.removeRoot(folder)
+                }
+                reconcileRoot(rootInfo)
+                #if os(macOS)
+                    ensureWatcher(for: rootInfo)
+                #endif
+                activeRoots[folder] = rootInfo
+            }
+            verified[folder] = rootInfo
         }
-        cache = cache.filter { seen.contains($0.key) }
-        return files
+
+        try? folderIndex.pruneInactiveRoots(keeping: Set(verified.keys))
+        return verified
     }
+
+    #if os(macOS)
+        private func ensureWatcher(for rootInfo: VerifiedRoot) {
+            if let existing = watchStreams[rootInfo.pin.path],
+                existing.canonicalRoot == rootInfo.canonicalPath, existing.pin == rootInfo.pin
+            {
+                return
+            }
+            watchStreams[rootInfo.pin.path]?.stop()
+            watchStreams[rootInfo.pin.path] = FolderWatchStream(
+                owner: self, rootPath: rootInfo.pin.path, canonicalRoot: rootInfo.canonicalPath, pin: rootInfo.pin)
+        }
+
+        private func drainPendingEvents(for root: String) {
+            guard let rootInfo = activeRoots[root], let stream = watchStreams[root] else { return }
+            guard let currentStamp = DirectoryStamp.capture(at: root),
+                currentStamp.device == rootInfo.pin.device, currentStamp.inode == rootInfo.pin.inode
+            else {
+                teardownRoot(root, removeFromIndex: true)
+                return
+            }
+            let (paths, needsRescan) = stream.takePending()
+            let updatedRoot = VerifiedRoot(
+                pin: rootInfo.pin, canonicalPath: rootInfo.canonicalPath,
+                label: rootInfo.label, folderStamp: currentStamp)
+            activeRoots[root] = updatedRoot
+            if needsRescan {
+                reconcileRoot(updatedRoot)
+            } else if !paths.isEmpty {
+                applyIncrementalPaths(paths, in: updatedRoot)
+            }
+        }
+    #endif
+
+    private func pruneRemovedRoots(keeping activeSet: Set<String>) {
+        sessionPins = sessionPins.filter { activeSet.contains($0.key) }
+        let removed = activeRoots.keys.filter { !activeSet.contains($0) }
+        for root in removed {
+            teardownRoot(root, removeFromIndex: true)
+        }
+    }
+
+    private func teardownRoot(_ root: String, removeFromIndex: Bool) {
+        #if os(macOS)
+            watchStreams.removeValue(forKey: root)?.stop()
+        #else
+            subdirectoryStamps.removeValue(forKey: root)
+        #endif
+        let canonicalRoot = activeRoots.removeValue(forKey: root)?.canonicalPath ?? Self.canonicalPath(root)
+        // Evict cache entries for both the logical root path and canonical path.
+        let logicalPrefix = root.hasSuffix("/") ? root : root + "/"
+        let canonicalPrefix = canonicalRoot.hasSuffix("/") ? canonicalRoot : canonicalRoot + "/"
+        bodyCache = bodyCache.filter {
+            !($0.key == root || $0.key.hasPrefix(logicalPrefix) || $0.key == canonicalRoot
+                || $0.key.hasPrefix(canonicalPrefix))
+        }
+        bodyCacheOrder.removeAll {
+            $0 == root || $0.hasPrefix(logicalPrefix) || $0 == canonicalRoot || $0.hasPrefix(canonicalPrefix)
+        }
+        if removeFromIndex {
+            try? folderIndex.removeRoot(root)
+        }
+    }
+
+    /// Full root manifest reconciliation: enumerates real directories/files and reads ONLY new or changed files.
+    private func reconcileRoot(_ rootInfo: VerifiedRoot) {
+        scanCount += 1
+        let rootPath = rootInfo.pin.path
+        let existingStamps = (try? folderIndex.manifestStamps(for: rootPath)) ?? [:]
+        var seenPaths = Set<String>()
+        var subStamps: [(path: String, stamp: DirectoryStamp)] = []
+        var upserts: [ExternalFolderIndex.UpsertItem] = []
+
+        let rootURL = URL(fileURLWithPath: rootPath, isDirectory: true)
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey]
+        let keySet = Set(keys)
+
+        if let enumerator = FileManager.default.enumerator(
+            at: rootURL, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])
+        {
+            for case let url as URL in enumerator {
+                let values = try? url.resourceValues(forKeys: keySet)
+                if values?.isSymbolicLink == true {
+                    enumerator.skipDescendants()
+                    continue
+                }
+                if values?.isDirectory == true {
+                    if let subStamp = DirectoryStamp.capture(at: url.path) {
+                        subStamps.append((path: url.path, stamp: subStamp))
+                    } else {
+                        enumerator.skipDescendants()
+                    }
+                    continue
+                }
+                guard values?.isRegularFile == true,
+                    Self.extensions.contains(url.pathExtension.lowercased()),
+                    let stamp = MemoryFileStamp.of(path: url.path)
+                else { continue }
+                let path = url.path
+                guard seenPaths.insert(path).inserted else { continue }
+                if existingStamps[path] == stamp { continue }
+                guard let loaded = loadScrubbedFile(at: path, verifiedRoot: rootInfo.canonicalPath) else { continue }
+                let id = "ext-" + MemoryVault.sha256Hex(Data(path.utf8)).prefix(16)
+                upserts.append(
+                    ExternalFolderIndex.UpsertItem(
+                        id: id, root: rootPath, path: path, folderLabel: rootInfo.label,
+                        title: loaded.title, excerpt: loaded.excerpt, body: loaded.scrubbedBody,
+                        stamp: loaded.stamp))
+            }
+        }
+
+        let deletedPaths = existingStamps.keys.filter { !seenPaths.contains($0) }
+        #if !os(macOS)
+            subdirectoryStamps[rootPath] = subStamps
+        #endif
+
+        try? folderIndex.inTransaction {
+            for path in deletedPaths {
+                evictCachedBody(for: path)
+                try folderIndex.removeFile(path: path)
+            }
+            for item in upserts {
+                fileIndexCount += 1
+                try folderIndex.upsertFile(item)
+            }
+            try folderIndex.upsertRoot(
+                ExternalFolderIndex.RootRecord(
+                    root: rootPath, device: rootInfo.pin.device, inode: rootInfo.pin.inode,
+                    label: rootInfo.label, lastScanNanoseconds: rootInfo.folderStamp.modifiedNanoseconds))
+        }
+    }
+
+    /// Incrementally updates only the paths reported by FSEvents without rescanning unchanged files.
+    private func applyIncrementalPaths(_ paths: Set<String>, in rootInfo: VerifiedRoot) {
+        incrementalUpdateCount += 1
+        let rootPath = rootInfo.pin.path
+        let existingStamps = (try? folderIndex.manifestStamps(for: rootPath)) ?? [:]
+        var toRemoveSubtree: [String] = []
+        var toUpsert: [ExternalFolderIndex.UpsertItem] = []
+
+        for path in paths.sorted() {
+            if path == rootInfo.canonicalPath || path == rootPath { continue }
+            if Self.hasSymlinkComponent(path: path, under: rootInfo.canonicalPath) {
+                toRemoveSubtree.append(path)
+                continue
+            }
+            var st = stat()
+            guard lstat(path, &st) == 0 else {
+                toRemoveSubtree.append(path)
+                continue
+            }
+            let mode = st.st_mode & S_IFMT
+            if mode == S_IFLNK {
+                toRemoveSubtree.append(path)
+                continue
+            }
+            if mode == S_IFDIR {
+                collectFiles(under: path, rootInfo: rootInfo, existingStamps: existingStamps, into: &toUpsert)
+                continue
+            }
+            guard mode == S_IFREG else {
+                toRemoveSubtree.append(path)
+                continue
+            }
+            let url = URL(fileURLWithPath: path)
+            guard Self.extensions.contains(url.pathExtension.lowercased()),
+                let stamp = MemoryFileStamp.of(path: path)
+            else { continue }
+            if existingStamps[path] == stamp { continue }
+            guard let loaded = loadScrubbedFile(at: path, verifiedRoot: rootInfo.canonicalPath) else {
+                toRemoveSubtree.append(path)
+                continue
+            }
+            let id = "ext-" + MemoryVault.sha256Hex(Data(path.utf8)).prefix(16)
+            toUpsert.append(
+                ExternalFolderIndex.UpsertItem(
+                    id: id, root: rootPath, path: path, folderLabel: rootInfo.label,
+                    title: loaded.title, excerpt: loaded.excerpt, body: loaded.scrubbedBody,
+                    stamp: loaded.stamp))
+        }
+
+        guard !toRemoveSubtree.isEmpty || !toUpsert.isEmpty else { return }
+        try? folderIndex.inTransaction {
+            for path in toRemoveSubtree {
+                let prefix = path.hasSuffix("/") ? path : path + "/"
+                bodyCache = bodyCache.filter { !($0.key == path || $0.key.hasPrefix(prefix)) }
+                bodyCacheOrder.removeAll { $0 == path || $0.hasPrefix(prefix) }
+                try folderIndex.removePathOrSubtree(path: path, root: rootPath)
+            }
+            for item in toUpsert {
+                fileIndexCount += 1
+                try folderIndex.upsertFile(item)
+            }
+            try folderIndex.upsertRoot(
+                ExternalFolderIndex.RootRecord(
+                    root: rootPath, device: rootInfo.pin.device, inode: rootInfo.pin.inode,
+                    label: rootInfo.label, lastScanNanoseconds: rootInfo.folderStamp.modifiedNanoseconds))
+        }
+    }
+
+    private func collectFiles(
+        under directory: String, rootInfo: VerifiedRoot,
+        existingStamps: [String: MemoryFileStamp],
+        into upserts: inout [ExternalFolderIndex.UpsertItem]
+    ) {
+        let dirURL = URL(fileURLWithPath: directory, isDirectory: true)
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey]
+        let keySet = Set(keys)
+        guard
+            let enumerator = FileManager.default.enumerator(
+                at: dirURL, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])
+        else { return }
+        for case let url as URL in enumerator {
+            let values = try? url.resourceValues(forKeys: keySet)
+            if values?.isSymbolicLink == true {
+                enumerator.skipDescendants()
+                continue
+            }
+            if values?.isDirectory == true {
+                if DirectoryStamp.capture(at: url.path) == nil {
+                    enumerator.skipDescendants()
+                }
+                continue
+            }
+            guard values?.isRegularFile == true,
+                Self.extensions.contains(url.pathExtension.lowercased()),
+                let stamp = MemoryFileStamp.of(path: url.path),
+                existingStamps[url.path] != stamp,
+                let loaded = loadScrubbedFile(at: url.path, verifiedRoot: rootInfo.canonicalPath)
+            else { continue }
+            let id = "ext-" + MemoryVault.sha256Hex(Data(url.path.utf8)).prefix(16)
+            upserts.append(
+                ExternalFolderIndex.UpsertItem(
+                    id: id, root: rootInfo.pin.path, path: url.path, folderLabel: rootInfo.label,
+                    title: loaded.title, excerpt: loaded.excerpt, body: loaded.scrubbedBody,
+                    stamp: loaded.stamp))
+        }
+    }
+
+    #if !os(macOS)
+        private func isSubdirectoryTreeCurrent(
+            root: String, currentStamp: DirectoryStamp, previous: VerifiedRoot
+        ) -> Bool {
+            guard previous.folderStamp == currentStamp else { return false }
+            guard let subStamps = subdirectoryStamps[root] else { return false }
+            for (path, stamp) in subStamps where DirectoryStamp.capture(at: path) != stamp {
+                return false
+            }
+            return true
+        }
+    #endif
+
+    // MARK: - Private - Security & File Loading
 
     private func loadPersistedPins(
         explicit: [String: ExternalMemoryRootPin]?, defaults: UserDefaults?, suiteName: String?
@@ -288,86 +852,6 @@ actor ExternalMemoryIndex {
         return decoded
     }
 
-    private func isSnapshotCurrent(
-        _ snapshot: FolderSnapshot, pin: ExternalMemoryRootPin, folderStamp: DirectoryStamp, budget: Int
-    ) -> Bool {
-        guard snapshot.verifiedPin == pin, snapshot.folderStamp == folderStamp else { return false }
-        if snapshot.wasTruncated && snapshot.files.count < budget { return false }
-        for (subPath, subStamp) in snapshot.subdirectoryStamps {
-            guard DirectoryStamp.capture(at: subPath) == subStamp else { return false }
-        }
-        return true
-    }
-
-    private func refreshSnapshotFiles(_ snapshot: FolderSnapshot, seen: inout Set<String>) -> FolderSnapshot {
-        var updated: [ScannedFile] = []
-        updated.reserveCapacity(snapshot.files.count)
-        for var file in snapshot.files {
-            guard seen.count < Self.maxFiles else { break }
-            guard let freshStamp = MemoryFileStamp.of(path: file.path) else { continue }
-            guard seen.insert(file.path).inserted else { continue }
-            if freshStamp != file.stamp {
-                guard
-                    let reloaded = loadEntry(
-                        url: URL(fileURLWithPath: file.path), verifiedRoot: snapshot.verifiedRoot,
-                        label: snapshot.label, stamp: freshStamp)
-                else { continue }
-                file.stamp = freshStamp
-                file.entry = reloaded
-            }
-            updated.append(file)
-        }
-        var next = snapshot
-        next.files = updated
-        return next
-    }
-
-    private func scanFolder(
-        verifiedPin: ExternalMemoryRootPin, folderStamp: DirectoryStamp, seen: inout Set<String>
-    ) -> FolderSnapshot {
-        scanCount += 1
-        let verifiedRoot = Self.canonicalPath(verifiedPin.path)
-        let root = URL(fileURLWithPath: verifiedPin.path, isDirectory: true)
-        let label = root.lastPathComponent.isEmpty ? "Notes" : root.lastPathComponent
-        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey]
-        let keySet = Set(keys)
-        var subdirectoryStamps: [(path: String, stamp: DirectoryStamp)] = []
-        var files: [ScannedFile] = []
-        var wasTruncated = false
-        if let it = FileManager.default.enumerator(
-            at: root, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])
-        {
-            for case let url as URL in it {
-                if seen.count >= Self.maxFiles {
-                    wasTruncated = true
-                    break
-                }
-                let values = try? url.resourceValues(forKeys: keySet)
-                if values?.isSymbolicLink == true {
-                    it.skipDescendants()
-                    continue
-                }
-                if values?.isDirectory == true {
-                    if let subStamp = DirectoryStamp.capture(at: url.path) {
-                        subdirectoryStamps.append((path: url.path, stamp: subStamp))
-                    } else {
-                        it.skipDescendants()
-                    }
-                    continue
-                }
-                guard values?.isRegularFile == true, Self.extensions.contains(url.pathExtension.lowercased()),
-                    let stamp = MemoryFileStamp.of(path: url.path), seen.insert(url.path).inserted,
-                    let entry = loadEntry(url: url, verifiedRoot: verifiedRoot, label: label, stamp: stamp)
-                else { continue }
-                let id = "ext-" + MemoryVault.sha256Hex(Data(url.path.utf8)).prefix(16)
-                files.append(ScannedFile(path: url.path, id: id, stamp: stamp, entry: entry))
-            }
-        }
-        return FolderSnapshot(
-            verifiedPin: verifiedPin, verifiedRoot: verifiedRoot, label: label,
-            folderStamp: folderStamp, subdirectoryStamps: subdirectoryStamps, files: files, wasTruncated: wasTruncated)
-    }
-
     private func verifyRootPin(
         for folder: String, current: DirectoryStamp,
         persistedPins: [String: ExternalMemoryRootPin], persistTo defaults: UserDefaults?
@@ -387,32 +871,103 @@ actor ExternalMemoryIndex {
         return pin
     }
 
-    private func loadEntry(url: URL, verifiedRoot: String, label: String, stamp: MemoryFileStamp) -> Entry? {
-        if let existing = cache[url.path], existing.stamp == stamp { return existing }
-        let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+    private func loadScrubbedFile(at path: String, verifiedRoot: String) -> LoadedFile? {
+        let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { return nil }
         defer { Darwin.close(fd) }
         var st = stat()
         guard Darwin.fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG,
             Self.isDescriptorInsideRoot(fd: fd, verifiedRoot: verifiedRoot)
         else { return nil }
-        var buffer = [UInt8](repeating: 0, count: Self.maxFileBytes)
-        let count = Darwin.read(fd, &buffer, Self.maxFileBytes)
-        guard count > 0 else { return nil }
-        let body = MemoryRiskScanner.scrubSecrets(String(decoding: buffer.prefix(count), as: UTF8.self)).scrubbed
+        let stamp = MemoryFileStamp(
+            device: Int64(st.st_dev), inode: Int64(st.st_ino), size: Int64(st.st_size),
+            modifiedNanoseconds: Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec),
+            changedNanoseconds: Int64(st.st_ctimespec.tv_sec) * 1_000_000_000 + Int64(st.st_ctimespec.tv_nsec))
+
+        if let cached = cachedBody(for: path, stamp: stamp) {
+            let preview = Self.excerpt(from: cached.scrubbedBody, matching: [])
+            return LoadedFile(stamp: stamp, title: cached.title, scrubbedBody: cached.scrubbedBody, excerpt: preview)
+        }
+
+        let readSize = min(Int(max(0, st.st_size)), Self.maxFileBytes)
+        guard readSize > 0 else { return nil }
+        var buffer = [UInt8](repeating: 0, count: readSize)
+        var totalRead = 0
+        while totalRead < readSize {
+            let count = buffer.withUnsafeMutableBytes { raw in
+                Darwin.read(fd, raw.baseAddress!.advanced(by: totalRead), readSize - totalRead)
+            }
+            if count > 0 {
+                totalRead += count
+            } else if count == 0 {
+                break
+            } else if errno == EINTR {
+                continue
+            } else {
+                return nil
+            }
+        }
+        guard totalRead > 0 else { return nil }
+        let body = MemoryRiskScanner.scrubSecrets(String(decoding: buffer.prefix(totalRead), as: UTF8.self)).scrubbed
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return nil }
+        let url = URL(fileURLWithPath: path)
         let heading = body.split(separator: "\n", maxSplits: 6)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .first { $0.hasPrefix("#") }
             .map { String($0.drop(while: { $0 == "#" || $0 == " " }).prefix(120)) }
         let title = heading.flatMap { $0.isEmpty ? nil : $0 } ?? url.deletingPathExtension().lastPathComponent
         let scrubbedTitle = MemoryRiskScanner.scrubSecrets(title).scrubbed
-        let entry = Entry(
-            stamp: stamp, folderLabel: label, title: scrubbedTitle, scrubbedBody: body,
-            titleTokens: Self.tokens(in: scrubbedTitle), bodyTokens: Self.tokens(in: body))
-        cache[url.path] = entry
-        return entry
+        cacheBody(CachedBody(stamp: stamp, title: scrubbedTitle, scrubbedBody: body), for: path)
+        let preview = Self.excerpt(from: body, matching: [])
+        return LoadedFile(stamp: stamp, title: scrubbedTitle, scrubbedBody: body, excerpt: preview)
+    }
+
+    private func cachedBody(for path: String, stamp: MemoryFileStamp) -> CachedBody? {
+        guard let cached = bodyCache[path], cached.stamp == stamp else { return nil }
+        if let idx = bodyCacheOrder.firstIndex(of: path) {
+            bodyCacheOrder.remove(at: idx)
+            bodyCacheOrder.append(path)
+        }
+        return cached
+    }
+
+    private func cacheBody(_ entry: CachedBody, for path: String) {
+        bodyCache[path] = entry
+        if let idx = bodyCacheOrder.firstIndex(of: path) {
+            bodyCacheOrder.remove(at: idx)
+        }
+        bodyCacheOrder.append(path)
+        while bodyCacheOrder.count > Self.maxCachedBodies {
+            let evicted = bodyCacheOrder.removeFirst()
+            bodyCache.removeValue(forKey: evicted)
+        }
+    }
+
+    private func evictCachedBody(for path: String) {
+        bodyCache.removeValue(forKey: path)
+        if let idx = bodyCacheOrder.firstIndex(of: path) {
+            bodyCacheOrder.remove(at: idx)
+        }
+    }
+
+    private static func hasSymlinkComponent(path: String, under root: String) -> Bool {
+        let prefix = root.hasSuffix("/") ? root : root + "/"
+        guard path.hasPrefix(prefix) else { return true }
+        var cursor = root
+        let relative = path.dropFirst(prefix.count)
+        for component in relative.split(separator: "/") {
+            cursor += "/" + component
+            var st = stat()
+            if lstat(cursor, &st) == 0, (st.st_mode & S_IFMT) == S_IFLNK {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func isHiddenRelativePath(_ relative: Substring) -> Bool {
+        relative.split(separator: "/").contains { $0.hasPrefix(".") }
     }
 
     private static func canonicalPath(_ path: String) -> String {
