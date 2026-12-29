@@ -2749,8 +2749,14 @@ struct OhmEnginePageScripts: OhmPageScriptRunning {
 @MainActor
 struct OhmFrameScripts: OhmPageScriptRunning {
     let frame: any EnginePageFrame
+    var timeout: Duration = .seconds(5)
 
-    func runProbe(_ body: String) async throws -> Any? { try await frame.evaluate(body) }
+    func runProbe(_ body: String) async throws -> Any? {
+        guard let value = try await EnginePage.answer(within: timeout, { try await frame.evaluate(body) }) else {
+            throw OhmPageScriptFailure(message: "That part of the page didn’t answer in time.")
+        }
+        return value
+    }
 }
 
 /// Finds the pages of a Space's history a message is about, and the sites the person keeps coming back to.

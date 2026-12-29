@@ -49,8 +49,46 @@ extension EnginePage {
         }
     }
 
-    /// The page's frames of other sites that scripts reach one by one.
-    func agentFrames() async -> [any EnginePageFrame] { closed ? [] : await pages.agentFrames(in: id) }
+    /// The page's frames of other sites that scripts reach one by one, or none when the engine doesn't say in time.
+    func agentFrames(within limit: Duration = .seconds(3)) async -> [any EnginePageFrame] {
+        guard !closed else { return [] }
+        return (try? await Self.answer(within: limit) { [pages, id] in await pages.agentFrames(in: id) }) ?? []
+    }
+
+    /// What `work` answers, or nil once `limit` is over. An engine can leave a question open for good, as when a frame
+    /// goes while it is asked, and the agent goes on without it.
+    static func answer<Value>(
+        within limit: Duration, _ work: @escaping @MainActor () async throws -> Value
+    ) async throws -> Value? {
+        let once = Once<Value>()
+        await withCheckedContinuation { continuation in
+            once.continuation = continuation
+            once.timer = Task { @MainActor in
+                try? await Task.sleep(for: limit)
+                once.end(.success(nil))
+            }
+            Task { @MainActor in
+                do { once.end(.success(try await work())) } catch { once.end(.failure(error)) }
+            }
+        }
+        return try once.result?.get()
+    }
+
+    /// The first of an answer and the end of its time, which the other then can't change.
+    @MainActor
+    private final class Once<Value> {
+        var continuation: CheckedContinuation<Void, Never>?
+        var timer: Task<Void, Never>?
+        private(set) var result: Result<Value?, any Error>?
+
+        func end(_ result: Result<Value?, any Error>) {
+            guard self.result == nil else { return }
+            self.result = result
+            timer?.cancel()
+            continuation?.resume()
+            continuation = nil
+        }
+    }
 
     // MARK: - Actions - Input
 

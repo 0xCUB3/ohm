@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "agents-go-on-past-silent-frames",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "An agent no longer gets stuck opening a page when a part of it never answers."
+    }
+  ]
+}

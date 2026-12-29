@@ -30,6 +30,25 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
 
     // MARK: - Actions - Targets
 
+    func testAFrameThatNeverAnswersDoesNotHoldTheAgent() async throws {
+        struct SilentFrame: EnginePageFrame {
+            let origin = "https://ad.example"
+            func evaluate(_ source: String) async throws -> Any? {
+                try await Task.sleep(for: .seconds(3600))
+                return nil
+            }
+        }
+        let scripts = OhmFrameScripts(frame: SilentFrame(), timeout: .milliseconds(50))
+        do {
+            _ = try await scripts.runProbe("return 1")
+            XCTFail("A frame that says nothing has no answer")
+        } catch let failure as OhmPageScriptFailure {
+            XCTAssertFalse(failure.message.isEmpty)
+        }
+        let answered = try await EnginePage.answer(within: .seconds(5)) { "here" }
+        XCTAssertEqual(answered, "here")
+    }
+
     func testAgentAndTabCaptureIndependentlyKeepAnOrdinaryPageResident() async throws {
         let app = try BrowserMacApplication()
         let bridge = OhmOhmBrowserBridge(application: app)
