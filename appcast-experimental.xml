@@ -3,9 +3,18 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
 --><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/" version="2.0">
   <channel>
     <title>Ohm Experimental Updates</title>
-    <link>https://github.com/0xCUB3/ohm/releases/tag/experimental-0.11.165-2026-12-28-114e7b5f</link>
+    <link>https://github.com/0xCUB3/ohm/releases/tag/experimental-0.11.165-2026-12-29-5ca9c03b</link>
     <description>Signed experimental builds of Ohm for macOS.</description>
     <language>en</language>
+    <item>
+      <title>Ohm 0.11.165 (Build 180)</title>
+      <pubDate>Tue, 29 Dec 2026 10:52:24 +0000</pubDate>
+      <sparkle:version>180</sparkle:version>
+      <sparkle:shortVersionString>0.11.165</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<ul><li>Common page verification challenges, including Turnstile, reCAPTCHA, hCaptcha and text challenges, are handled automatically.</li><li>Fewer Ohm-specific page details are exposed, so pages are less likely to treat the browser as automated.</li></ul>]]></description>
+      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/experimental-0.11.165-2026-12-29-5ca9c03b/Ohm-0.11.165-b180-5ca9c03b-arm64.dmg" sparkle:edSignature="fgXW+2VDvQ3lQ/MI8AkyQz8oWqpzaA+vVgI41lnL0DGPIbeb/TkJqxrDEzM1TWxM3PVQSyMo7QshD3qrZ7hyCQ==" length="238307542" type="application/octet-stream"></enclosure>
+    </item>
     <item>
       <title>Ohm 0.11.165 (Build 179)</title>
       <pubDate>Tue, 29 Dec 2026 01:31:12 GMT</pubDate>
@@ -13,7 +22,7 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
       <sparkle:shortVersionString>0.11.165</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
       <description><![CDATA[<ul><li>Agents can run after a restart and notify you on your phone when they need you for a step, with direct access to all 26 agent tools and faster parallel page reads. You can also chat while an agent is working and autofill saved passwords and codes during View Screen and Live Page handoffs.</li><li>Added a dictation button next to Send on Mac, richer local file links with Quick Look and Open in Editor, remote simulators in the device panel, and photo and screenshot attachments on iPhone and iPad.</li><li>Lower background CPU and iCloud usage across Mac and iPhone, idle-silent preview cards and Live Page views, and blocked stray x-safari popups.</li></ul>]]></description>
-      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/experimental-0.11.165-2026-12-28-114e7b5f/Ohm-0.11.165-b179-114e7b5f-arm64.dmg" sparkle:edSignature="MyN8P2cYArqHRxMyF9qVcPclZvteK1TutqKMXPCdoCSHavzUjAEyVb3fgsEHe7jyeBkmX4Eqe1Yfarcnzq63AQ==" length="238281479" type="application/octet-stream" />
+      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/experimental-0.11.165-2026-12-28-114e7b5f/Ohm-0.11.165-b179-114e7b5f-arm64.dmg" sparkle:edSignature="MyN8P2cYArqHRxMyF9qVcPclZvteK1TutqKMXPCdoCSHavzUjAEyVb3fgsEHe7jyeBkmX4Eqe1Yfarcnzq63AQ==" length="238281479" type="application/octet-stream"></enclosure>
     </item>
     <item>
       <title>Ohm 0.11.165 (Build 177)</title>
@@ -22,7 +31,7 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
       <sparkle:shortVersionString>0.11.165</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
       <description><![CDATA[<ul><li>View Screen now opens a Mac picker if more than one Mac is paired and will let you share browser tabs even without Screen Recording access.</li><li>Remote Mac permissions will no longer show a button to go to local System Settings and will be checked the same way on both macOS and iOS.</li><li>Same-chat background watchers and one-shot timers will show a waiting indicator, and daily routines will continue running even if the original chat is deleted.</li></ul>]]></description>
-      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/experimental-0.11.165-2026-12-28-35cb9772/Ohm-0.11.165-b177-35cb9772-arm64.dmg" sparkle:edSignature="zx2cArPb4+GPa2RvvIJUxHbfODP26hC5lD04mSe/zorshrrK+XMqS99omny7DXgmNrJbfCdWhNrWmT/RlO25Aw==" length="240717886" type="application/octet-stream" />
+      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/experimental-0.11.165-2026-12-28-35cb9772/Ohm-0.11.165-b177-35cb9772-arm64.dmg" sparkle:edSignature="zx2cArPb4+GPa2RvvIJUxHbfODP26hC5lD04mSe/zorshrrK+XMqS99omny7DXgmNrJbfCdWhNrWmT/RlO25Aw==" length="240717886" type="application/octet-stream"></enclosure>
     </item>
     <item>
       <title>Ohm 0.11.165 (Build 176)</title>
@@ -39,7 +48,7 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
           <li>Tasks that run once a day will no longer leave a chat stuck in a waiting state.</li>
         </ul>
       ]]></description>
-      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/experimental-0.11.165-2026-12-28-53892e77/Ohm-0.11.165-b176-53892e77-arm64.dmg" length="240304740" type="application/octet-stream" sparkle:edSignature="2N0b+u7QyMqA76cYTUzAfUIadfz0qy99x5jLoA2G0X/egsA0JTUMnwlYLiUgr+nfFBJlbvNJe90Gr1GH/mB2CQ==" />
+      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/experimental-0.11.165-2026-12-28-53892e77/Ohm-0.11.165-b176-53892e77-arm64.dmg" length="240304740" type="application/octet-stream" sparkle:edSignature="2N0b+u7QyMqA76cYTUzAfUIadfz0qy99x5jLoA2G0X/egsA0JTUMnwlYLiUgr+nfFBJlbvNJe90Gr1GH/mB2CQ=="></enclosure>
     </item>
     <item>
       <title>Ohm 0.11.165 (Build 175)</title>
@@ -56,7 +65,7 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
           <li>Start Page Recent Chats settling, faster script timeouts, and host self-identity fix.</li>
         </ul>
       ]]></description>
-      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/experimental-0.11.165-2026-12-28-24a605f1/Ohm-0.11.165-b175-24a605f1-arm64.dmg" length="239753738" type="application/octet-stream" sparkle:edSignature="ZJL0wWOG6B8R2kFy+Xjo+BPDZgHWAzcw/9PDAS2KDxssJsP4ZixZfvfX+5nYrVdoHAy8+ANX42+G78x9ki3CDA==" />
+      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/experimental-0.11.165-2026-12-28-24a605f1/Ohm-0.11.165-b175-24a605f1-arm64.dmg" length="239753738" type="application/octet-stream" sparkle:edSignature="ZJL0wWOG6B8R2kFy+Xjo+BPDZgHWAzcw/9PDAS2KDxssJsP4ZixZfvfX+5nYrVdoHAy8+ANX42+G78x9ki3CDA=="></enclosure>
     </item>
     <item>
       <title>Ohm 0.11.165 (174)</title>
@@ -68,8 +77,7 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
       <enclosure url="https://github.com/0xCUB3/ohm/releases/download/experimental-0.11.165-2026-12-27-3dc2225f/Ohm-0.11.165-b174-3dc2225f-arm64.dmg" sparkle:edSignature="ISaplk2DkjlAvfBlxcCPH1XNsCJ5IRfypjfD2xYA3ZV+aSrHuN0UVPtcwzUygjoGdt+D0GEggeAWGy4Pyw29Bg==" length="240444864" type="application/octet-stream"></enclosure>
     </item>
   </channel>
-</rss>
-<!-- sparkle-signatures:
-edSignature: kkR5tOGxDVuN3f48qETAn64msBCyN+TxTYwunZSVqo0EgymZuzA02pnLO1+p5pczE9B14mm9eaxgVLty8LoBAw==
-length: 6648
+</rss><!-- sparkle-signatures:
+edSignature: jACPEwrD+gHmtWhNF2nQSs3IkCueX/VNDizXMLXIKStgkSqG6JDsojh0xcz0FZuG1BnCfk8rRiErNMHEWTMMDw==
+length: 7629
 -->
