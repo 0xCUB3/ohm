@@ -171,6 +171,25 @@ actor ExternalMemoryIndex {
         var isDrainScheduled = false
     }
 
+    private final class ChangeObserver: @unchecked Sendable {
+        private let token: any NSObjectProtocol
+
+        init(owner: ExternalMemoryIndex) {
+            self.token = NotificationCenter.default.addObserver(
+                forName: ExternalMemoryPreferences.didChangeNotification, object: nil, queue: nil
+            ) { [weak owner] _ in
+                guard let owner else { return }
+                Task(priority: .utility) {
+                    await owner.handleFoldersDidChange()
+                }
+            }
+        }
+
+        deinit {
+            NotificationCenter.default.removeObserver(token)
+        }
+    }
+
     #if os(macOS)
         private final class FolderWatchStream: @unchecked Sendable {
             private final class CallbackContext: @unchecked Sendable {
@@ -339,6 +358,8 @@ actor ExternalMemoryIndex {
     // MARK: - Variables
 
     private let folderIndex: ExternalFolderIndex
+    private let foldersProvider: (@Sendable () -> [String])?
+    private var changeObserver: ChangeObserver?
     private var sessionPins: [String: ExternalMemoryRootPin] = [:]
     private var activeRoots: [String: VerifiedRoot] = [:]
     private var pinsCache: (suiteKey: String, data: Data?, pins: [String: ExternalMemoryRootPin])?
@@ -346,6 +367,7 @@ actor ExternalMemoryIndex {
     private var bodyCacheOrder: [String] = []
     #if os(macOS)
         private var watchStreams: [String: FolderWatchStream] = [:]
+        var activeWatcherCount: Int { watchStreams.count }
     #else
         private var subdirectoryStamps: [String: [(path: String, stamp: DirectoryStamp)]] = [:]
     #endif
@@ -356,8 +378,9 @@ actor ExternalMemoryIndex {
 
     // MARK: - Initializers
 
-    init(databaseURL: URL? = nil) {
+    init(databaseURL: URL? = nil, foldersProvider: (@Sendable () -> [String])? = nil) {
         self.folderIndex = ExternalFolderIndex(databaseURL: databaseURL)
+        self.foldersProvider = foldersProvider
     }
 
     // MARK: - Actions - Lifecycle
@@ -374,6 +397,44 @@ actor ExternalMemoryIndex {
         bodyCache.removeAll()
         bodyCacheOrder.removeAll()
         folderIndex.close()
+    }
+
+    /// Stops watchers for removed roots and prunes their rows from `ext_roots`, `ext_files`, and `ext_fts`
+    /// (including when `folders` becomes empty).
+    func reconcileActiveFolders(_ folders: [String]) {
+        if folders.isEmpty {
+            #if os(macOS)
+                for stream in watchStreams.values { stream.stop() }
+                watchStreams.removeAll()
+            #else
+                subdirectoryStamps.removeAll()
+            #endif
+            activeRoots.removeAll()
+            sessionPins.removeAll()
+            pinsCache = nil
+            bodyCache.removeAll()
+            bodyCacheOrder.removeAll()
+            if folderIndex.hasOpenOrExistingDatabase {
+                try? folderIndex.pruneInactiveRoots(keeping: [])
+            }
+            folderIndex.close()
+            return
+        }
+        let activeSet = Set(folders)
+        pruneRemovedRoots(keeping: activeSet)
+        if folderIndex.hasOpenOrExistingDatabase {
+            try? folderIndex.pruneInactiveRoots(keeping: activeSet)
+        }
+    }
+
+    private func handleFoldersDidChange() {
+        guard let foldersProvider else { return }
+        reconcileActiveFolders(foldersProvider())
+    }
+
+    private func ensureChangeObserver() {
+        guard changeObserver == nil, foldersProvider != nil else { return }
+        changeObserver = ChangeObserver(owner: self)
     }
 
     func indexedFileCount(in folders: [String]? = nil) -> Int {
@@ -496,8 +557,9 @@ actor ExternalMemoryIndex {
     private func syncRoots(
         in folders: [String], pins: [String: ExternalMemoryRootPin]?, defaultsSuite: String?
     ) -> [String: VerifiedRoot] {
+        ensureChangeObserver()
         guard !folders.isEmpty else {
-            close()
+            reconcileActiveFolders([])
             return [:]
         }
         let targetDefaults =
@@ -538,9 +600,7 @@ actor ExternalMemoryIndex {
                         }
                     } else {
                         ensureWatcher(for: rootInfo)
-                        if existing.folderStamp != currentDirStamp {
-                            reconcileRoot(rootInfo)
-                        }
+                        reconcileRoot(rootInfo)
                     }
                 #else
                     if !isSubdirectoryTreeCurrent(root: folder, currentStamp: currentDirStamp, previous: existing) {
@@ -552,26 +612,27 @@ actor ExternalMemoryIndex {
                 continue
             }
 
-            // Root is new to this instance or its identity changed: verify against persisted manifest.
+            // Root is new to this activation or its identity changed: start watching before the manifest stat scan
+            // so offline nested edits and edits during scanning are both detected without re-reading unchanged files.
             let storedRoot = try? folderIndex.rootRecord(for: folder)
-            if let storedRoot, storedRoot.device == verifiedPin.device, storedRoot.inode == verifiedPin.inode {
-                #if os(macOS)
-                    ensureWatcher(for: rootInfo)
-                #endif
-                activeRoots[folder] = rootInfo
-                if storedRoot.lastScanNanoseconds != currentDirStamp.modifiedNanoseconds {
-                    reconcileRoot(rootInfo)
-                }
-            } else {
-                if storedRoot != nil {
-                    try? folderIndex.removeRoot(folder)
-                }
-                reconcileRoot(rootInfo)
-                #if os(macOS)
-                    ensureWatcher(for: rootInfo)
-                #endif
-                activeRoots[folder] = rootInfo
+            if let storedRoot, storedRoot.device != verifiedPin.device || storedRoot.inode != verifiedPin.inode {
+                try? folderIndex.removeRoot(folder)
             }
+            #if os(macOS)
+                ensureWatcher(for: rootInfo)
+            #endif
+            reconcileRoot(rootInfo)
+            #if os(macOS)
+                if let stream = watchStreams[folder] {
+                    let (changedPaths, needsRescan) = stream.takePending()
+                    if needsRescan {
+                        reconcileRoot(rootInfo)
+                    } else if !changedPaths.isEmpty {
+                        applyIncrementalPaths(changedPaths, in: rootInfo)
+                    }
+                }
+            #endif
+            activeRoots[folder] = rootInfo
             verified[folder] = rootInfo
         }
 
@@ -693,6 +754,14 @@ actor ExternalMemoryIndex {
         #if !os(macOS)
             subdirectoryStamps[rootPath] = subStamps
         #endif
+
+        let storedRoot = try? folderIndex.rootRecord(for: rootPath)
+        let rootRecordNeedsUpdate =
+            storedRoot?.device != rootInfo.pin.device
+            || storedRoot?.inode != rootInfo.pin.inode
+            || storedRoot?.label != rootInfo.label
+            || storedRoot?.lastScanNanoseconds != rootInfo.folderStamp.modifiedNanoseconds
+        guard !deletedPaths.isEmpty || !upserts.isEmpty || rootRecordNeedsUpdate else { return }
 
         try? folderIndex.inTransaction {
             for path in deletedPaths {

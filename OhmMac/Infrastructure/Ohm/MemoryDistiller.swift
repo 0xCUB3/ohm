@@ -42,9 +42,18 @@ final class MemoryDistiller: MemoryDistilling {
         var processedScopes = 0
         var deferredScopes = 0
         var timedOut = false
+        var wasBlocked = false
+        var hasRemainingWork = false
         var modelCalls = 0
 
-        var hasDeferredWork: Bool { deferredTurns > 0 || deferredScopes > 0 || timedOut }
+        var hasDeferredWork: Bool {
+            wasBlocked || deferredTurns > 0 || deferredScopes > 0 || timedOut || hasRemainingWork
+        }
+    }
+
+    private enum ApplyOutcome {
+        case applied([MemoryChangeEntry])
+        case deferred
     }
 
     private struct BatchOutcome {
@@ -76,10 +85,10 @@ final class MemoryDistiller: MemoryDistilling {
         let providerID: String?
     }
 
-    /// Puts a question to a model. It asks the closure first, which says whether the day's tokens still allow it.
+    /// Puts a question to a model. It asks the closure first, which revalidates authorization and daily tokens.
     typealias Answering =
         @Sendable (
-            MemoryDistillationQuestion, MemoryDistillationModel, @escaping @MainActor @Sendable () -> Bool
+            MemoryDistillationQuestion, MemoryDistillationModel, @escaping @MainActor @Sendable () async -> Bool
         ) async -> String?
 
     // MARK: - Static Variables
@@ -158,7 +167,7 @@ final class MemoryDistiller: MemoryDistilling {
 
     /// Takes up what was said in this Mac's chats after `date` (plus any previously pending backlog), oldest first.
     func distillChats(since date: Date) {
-        let batches = collectChatBatches(since: date)
+        let (batches, _) = collectChatBatches(since: date)
         for (chatID, turns) in batches { enqueue(Work(subject: .chat(chatID, turns: turns))) }
     }
 
@@ -200,6 +209,7 @@ final class MemoryDistiller: MemoryDistilling {
     ) async -> ConsolidationResult {
         var result = ConsolidationResult()
         guard OhmAIFeatures.shared.isEnabled, let memory, !isBlockedForForeground() else {
+            result.wasBlocked = true
             if chatsSince != nil || !activities.isEmpty {
                 result.deferredScopes = activities.count
             }
@@ -229,9 +239,13 @@ final class MemoryDistiller: MemoryDistilling {
             }
         }
 
-        if let chatsSince, memory.learningPreferences.learnFromChats, memory.learningPreferences.cadence != .manualOnly
-        {
-            let batches = collectChatBatches(since: chatsSince)
+        if let chatsSince {
+            guard memory.learningPreferences.learnFromChats, memory.learningPreferences.cadence != .manualOnly else {
+                result.wasBlocked = true
+                return result
+            }
+            let (batches, hasRemainingChatWork) = collectChatBatches(since: chatsSince)
+            if hasRemainingChatWork { result.hasRemainingWork = true }
             for (chatID, turnIDs) in batches {
                 guard !Task.isCancelled else {
                     result.deferredTurns += turnIDs.count
@@ -303,7 +317,7 @@ final class MemoryDistiller: MemoryDistilling {
 
     private func isBlockedForForeground() -> Bool {
         guard let ask = memory?.ask else { return true }
-        return previews > 0 || ask.memoryPressure() != .normal
+        return previews > 0 || Date() < resumesAt || ask.memoryPressure() != .normal
             || ask.threads.contains { $0.hostDeviceID == nil && $0.isRunning }
     }
 
@@ -316,11 +330,14 @@ final class MemoryDistiller: MemoryDistilling {
         enqueue(Work(subject: .chat(chatID, turns: ordered)))
     }
 
-    private func collectChatBatches(since date: Date) -> [(chatID: UUID, turns: [UUID])] {
-        guard let ask = memory?.ask else { return [] }
+    private func collectChatBatches(
+        since date: Date
+    ) -> (batches: [(chatID: UUID, turns: [UUID])], hasRemainingWork: Bool) {
+        guard let ask = memory?.ask else { return ([], false) }
         var candidateChatIDs: [UUID] = []
         var seenChats: Set<UUID> = []
-        for (chatID, checkpoint) in checkpoints.chats where !checkpoint.pendingTurnIDs.isEmpty {
+        for (chatID, checkpoint) in checkpoints.chats
+        where !checkpoint.pendingTurnIDs.isEmpty || checkpoint.overflowSince != nil {
             if seenChats.insert(chatID).inserted { candidateChatIDs.append(chatID) }
         }
         for chat in ask.threads
@@ -329,39 +346,58 @@ final class MemoryDistiller: MemoryDistilling {
         }
 
         var batches: [(chatID: UUID, turns: [UUID])] = []
+        var hasRemainingWork = false
         for chatID in candidateChatIDs {
             guard let chat = ask.thread(chatID), chat.hostDeviceID == nil, chat.isListedChat else {
                 checkpoints.removeChat(chatID)
                 continue
             }
-            let existingPending = checkpoints.chats[chatID]?.pendingTurnIDs ?? []
+            let existingPending = Set(checkpoints.chats[chatID]?.pendingTurnIDs ?? [])
+            let overflowSince = checkpoints.chats[chatID]?.overflowSince
             let eligible = chat.turns.enumerated().compactMap { index, turn -> (Date, Int, UUID)? in
-                guard turn.state == .done,
-                    turn.startedAt > date || existingPending.contains(turn.id),
-                    !checkpoints.isProcessed(turn.id, in: chatID)
+                let inWindow =
+                    turn.startedAt > date
+                    || existingPending.contains(turn.id)
+                    || overflowSince.map { turn.startedAt >= $0 } == true
+                guard turn.state == .done, inWindow,
+                    !checkpoints.isProcessed(turn.id, startedAt: turn.startedAt, in: chatID)
                 else { return nil }
                 return (turn.startedAt, index, turn.id)
-            }.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map(\.2)
+            }.sorted { ($0.0, $0.1) < ($1.0, $1.1) }
             guard !eligible.isEmpty else {
                 checkpoints.clearPending(in: chatID)
                 continue
             }
-            checkpoints.enqueuePending(eligible, in: chatID)
+            let eligibleIDs = eligible.map(\.2)
+            let nextOverflowSince =
+                eligible.count > DistillationCheckpoints.maxPendingTurnsPerChat
+                ? eligible[DistillationCheckpoints.maxPendingTurnsPerChat].0
+                : nil
+            checkpoints.enqueuePending(eligibleIDs, in: chatID)
+            checkpoints.setOverflowSince(nextOverflowSince, in: chatID)
             let pending = checkpoints.chats[chatID]?.pendingTurnIDs ?? []
             let batch = Array(pending.prefix(Self.maxTurnsPerPass))
+            if eligible.count > batch.count || nextOverflowSince != nil {
+                hasRemainingWork = true
+            }
             if !batch.isEmpty { batches.append((chatID, batch)) }
         }
         persistCheckpoints()
-        return batches
+        return (batches, hasRemainingWork)
     }
 
     private func orderedUnprocessedTurns(_ turnIDs: [UUID], in chat: BrowserAskThread?, chatID: UUID) -> [UUID] {
-        let filtered = turnIDs.filter { !checkpoints.isProcessed($0, in: chatID) }
-        guard let chat else { return filtered }
+        guard let chat else { return turnIDs.filter { !checkpoints.isProcessed($0, in: chatID) } }
         let positions = Dictionary(
             uniqueKeysWithValues: chat.turns.enumerated().map {
                 ($0.element.id, ($0.element.startedAt, $0.offset))
             })
+        let filtered = turnIDs.filter { id in
+            if let startedAt = positions[id]?.0 {
+                return !checkpoints.isProcessed(id, startedAt: startedAt, in: chatID)
+            }
+            return !checkpoints.isProcessed(id, in: chatID)
+        }
         return filtered.sorted { lhs, rhs in
             switch (positions[lhs], positions[rhs]) {
             case (let left?, let right?): return left < right
@@ -479,6 +515,7 @@ final class MemoryDistiller: MemoryDistilling {
             if !deterministic.isEmpty {
                 let enabledCategories = memory.learningPreferences.enabledCategories
                 let context = MemoryAccessContext(spaceID: spaceID.memorySpaceID, isPrivateSpace: false, turnID: turnID)
+                var deterministicFailed = false
                 for candidate in deterministic where enabledCategories.contains(MemoryCategory(kind: candidate.kind)) {
                     guard !Task.isCancelled, memory.canLearn(turn, in: chat) else {
                         outcome.deferred += 1
@@ -488,9 +525,18 @@ final class MemoryDistiller: MemoryDistilling {
                     let scope =
                         candidate.host.map { MemoryBlockMetadata.Scope.site(origin: nil, host: $0) }
                         ?? .space(id: spaceID.memorySpaceID)
-                    _ = try? await memory.vault.learnNote(
-                        candidate.text, kind: candidate.kind, scope: scope, context: context,
-                        sourceRef: "turn/\(turnID.uuidString.lowercased())")
+                    do {
+                        _ = try await memory.vault.learnNote(
+                            candidate.text, kind: candidate.kind, scope: scope, context: context,
+                            sourceRef: "turn/\(turnID.uuidString.lowercased())")
+                    } catch {
+                        deterministicFailed = true
+                        break
+                    }
+                }
+                if deterministicFailed {
+                    outcome.deferred += 1
+                    continue
                 }
             }
             let residual = Self.residualText(from: words, removing: deterministic)
@@ -526,7 +572,23 @@ final class MemoryDistiller: MemoryDistilling {
                 outcome.deferred += batchTurnIDs.count
                 continue
             }
-            let askResult = await ask(question, deadline: deadline)
+            let askResult = await ask(
+                question, deadline: deadline,
+                authorizeSync: { [weak self] in
+                    guard let self, let memory = self.memory, let ask = memory.ask,
+                        let currentChat = ask.thread(chatID)
+                    else { return false }
+                    let preferences = memory.learningPreferences
+                    guard preferences.learnFromChats, preferences.cadence != .manualOnly,
+                        self.allows(preferences, in: source.spaceID)
+                    else { return false }
+                    return batchTurnIDs.allSatisfy { turnID in
+                        guard let turn = currentChat.turns.first(where: { $0.id == turnID }),
+                            turn.state == .done, turn.spaceID == source.spaceID
+                        else { return false }
+                        return memory.canLearn(turn, in: currentChat)
+                    }
+                })
             outcome.modelCalls += askResult.calledModel ? 1 : 0
             if askResult.timedOut {
                 outcome.timedOut = true
@@ -542,21 +604,32 @@ final class MemoryDistiller: MemoryDistilling {
                 outcome.deferred += batchTurnIDs.count
                 continue
             }
+            var deferredTurnIDs: Set<UUID> = []
             for (change, excerpt) in parsed {
                 guard !Task.isCancelled else {
                     outcome.deferred += remainingCount
                     return outcome
                 }
-                await apply(change, saidIn: excerpt.turnID, of: chatID, spaceID: source.spaceID)
+                if case .deferred = await apply(change, saidIn: excerpt.turnID, of: chatID, spaceID: source.spaceID) {
+                    deferredTurnIDs.insert(excerpt.turnID)
+                }
             }
             guard !Task.isCancelled else {
                 outcome.deferred += remainingCount
                 return outcome
             }
-            let latestDate = batchTurnIDs.compactMap { turnsByID[$0]?.1.startedAt }.max() ?? .now
-            checkpoints.markProcessed(batchTurnIDs, in: chatID, at: latestDate)
-            outcome.processed += batchTurnIDs.count
-            persistCheckpoints()
+            let succeededTurnIDs = batchTurnIDs.filter { !deferredTurnIDs.contains($0) }
+            if !succeededTurnIDs.isEmpty {
+                let latestDate = succeededTurnIDs.compactMap { turnsByID[$0]?.1.startedAt }.max() ?? .now
+                checkpoints.markProcessed(succeededTurnIDs, in: chatID, at: latestDate)
+                let currentChat = memory.ask?.thread(chatID) ?? chat
+                advanceCompletedThrough(in: currentChat, chatID: chatID, fallbackDate: latestDate)
+                outcome.processed += succeededTurnIDs.count
+                persistCheckpoints()
+            }
+            if !deferredTurnIDs.isEmpty {
+                outcome.deferred += deferredTurnIDs.count
+            }
         }
         return outcome
     }
@@ -572,7 +645,14 @@ final class MemoryDistiller: MemoryDistilling {
         }
         let question = MemoryDistillationQuestion(
             activity: activity.summary, notes: await notes(matching: activity.summary, in: space))
-        let askResult = await ask(question, deadline: deadline)
+        let askResult = await ask(
+            question, deadline: deadline,
+            authorizeSync: { [weak self] in
+                guard let self, let memory = self.memory else { return false }
+                let current = memory.learningPreferences
+                return current.learnFromActivity && current.cadence != .manualOnly && self.allows(current, in: space)
+            },
+            authorizeAsync: { await activity.isCurrent() })
         let called = askResult.calledModel ? 1 : 0
         guard let reply = askResult.reply, !Task.isCancelled, await activity.isCurrent() else {
             return (false, askResult.timedOut, called)
@@ -581,10 +661,17 @@ final class MemoryDistiller: MemoryDistilling {
             return (false, false, called)
         }
         if !changes.isEmpty {
-            guard allows(memory.learningPreferences, in: space) else { return (false, false, called) }
-            _ = try? await memory.vault.applyDistilledChanges(
-                changes, verifiedAgainstUserText: nil, spaceID: space, isPrivateSpace: false, isLockedSpace: false,
-                preferences: memory.learningPreferences)
+            let current = memory.learningPreferences
+            guard current.learnFromActivity, current.cadence != .manualOnly, allows(current, in: space) else {
+                return (false, false, called)
+            }
+            do {
+                _ = try await memory.vault.applyDistilledChanges(
+                    changes, verifiedAgainstUserText: nil, spaceID: space, isPrivateSpace: false,
+                    isLockedSpace: false, preferences: current)
+            } catch {
+                return (false, false, called)
+            }
         }
         checkpoints.recordActivity(
             scopeKey: activity.scopeKey, generation: activity.generation,
@@ -635,21 +722,39 @@ final class MemoryDistiller: MemoryDistilling {
         return remaining.joined(separator: " ")
     }
 
+    /// Advances `completedThrough` strictly up to the earliest unfinished turn in `chat`, preventing re-reads past
+    /// `maxProcessedTurnsPerChat` without ever skipping a deferred or running turn.
+    private func advanceCompletedThrough(in chat: BrowserAskThread, chatID: UUID, fallbackDate: Date) {
+        let earliestUnfinished = chat.turns
+            .filter { turn in
+                if turn.state == .done {
+                    return !checkpoints.isProcessed(turn.id, startedAt: turn.startedAt, in: chatID)
+                }
+                return turn.state.isRunning
+            }
+            .map(\.startedAt)
+            .min()
+        checkpoints.advanceCompletedThrough(to: earliestUnfinished ?? fallbackDate, in: chatID)
+    }
+
     /// Saves `change` if its turn still stands and may still be learned from. The vault checks the quote once more.
-    @discardableResult
     private func apply(
         _ change: DistilledMemoryChange, saidIn turnID: UUID, of chatID: UUID, spaceID: UUID
-    ) async -> [MemoryChangeEntry] {
+    ) async -> ApplyOutcome {
         guard let memory, let chat = memory.ask?.thread(chatID),
             let turn = chat.turns.first(where: { $0.id == turnID }),
             turn.spaceID == spaceID, memory.canLearn(turn, in: chat)
-        else { return [] }
+        else { return .deferred }
         let preferences = memory.learningPreferences
-        guard allows(preferences, in: spaceID) else { return [] }
-        let report = try? await memory.vault.applyDistilledChanges(
-            [change], verifiedAgainstUserText: turn.personWords, spaceID: spaceID, isPrivateSpace: false,
-            isLockedSpace: false, preferences: preferences)
-        return report?.changes ?? []
+        guard allows(preferences, in: spaceID) else { return .deferred }
+        do {
+            let report = try await memory.vault.applyDistilledChanges(
+                [change], verifiedAgainstUserText: turn.personWords, spaceID: spaceID, isPrivateSpace: false,
+                isLockedSpace: false, preferences: preferences)
+            return .applied(report.changes)
+        } catch {
+            return .deferred
+        }
     }
 
     // MARK: - Actions - Past chats
@@ -694,7 +799,23 @@ final class MemoryDistiller: MemoryDistilling {
         for (source, excerpts) in batches.prefix(Self.maxPreviewQuestions) {
             guard !Task.isCancelled, ask.memoryPressure() == .normal else { break }
             guard let question = await question(about: excerpts, from: source),
-                let reply = await self.ask(question, deadline: nil).reply
+                let reply = await self.ask(
+                    question, deadline: nil,
+                    authorizeSync: { [weak self] in
+                        guard let self, let memory = self.memory else { return false }
+                        let current = memory.learningPreferences
+                        guard current.learnFromChats, self.allows(current, in: source.spaceID) else { return false }
+                        return excerpts.allSatisfy { excerpt in
+                            guard let currentChat = memory.ask?.thread(excerpt.chatID), !currentChat.isCold else {
+                                return true
+                            }
+                            guard let turn = currentChat.turns.first(where: { $0.id == excerpt.turnID }),
+                                turn.state == .done, turn.spaceID == source.spaceID
+                            else { return false }
+                            return memory.canLearn(turn, in: currentChat)
+                        }
+                    }
+                ).reply
             else { continue }
             for (change, excerpt) in question.changes(in: reply)
             where preferences.enabledCategories.contains(change.category)
@@ -713,8 +834,11 @@ final class MemoryDistiller: MemoryDistilling {
     func approve(_ candidates: [PastChatMemoryCandidate]) async -> [MemoryChangeEntry] {
         var saved: [MemoryChangeEntry] = []
         for candidate in candidates {
-            saved += await apply(
+            if case .applied(let entries) = await apply(
                 candidate.change, saidIn: candidate.turnID, of: candidate.chatID, spaceID: candidate.spaceID)
+            {
+                saved += entries
+            }
         }
         return saved
     }
@@ -772,18 +896,35 @@ final class MemoryDistiller: MemoryDistilling {
     }
 
     private func ask(
-        _ question: MemoryDistillationQuestion, deadline: ContinuousClock.Instant?
+        _ question: MemoryDistillationQuestion, deadline: ContinuousClock.Instant?,
+        authorizeSync: @escaping @MainActor @Sendable () -> Bool,
+        authorizeAsync: (@MainActor @Sendable () async -> Bool)? = nil
     ) async -> (reply: String?, timedOut: Bool, calledModel: Bool) {
-        guard !Task.isCancelled, let preferences = memory?.learningPreferences else { return (nil, false, false) }
+        guard !Task.isCancelled, OhmAIFeatures.shared.isEnabled, let initialPreferences = memory?.learningPreferences
+        else { return (nil, false, false) }
         if let deadline, ContinuousClock.now >= deadline { return (nil, true, false) }
+        let selectedModel = initialPreferences.distillationModel
         final class Flag: @unchecked Sendable { var called = false }
         let flag = Flag()
         let defaults = self.defaults
         let answer = self.answer
-        let mayAsk: @MainActor @Sendable () -> Bool = { [weak self] in
-            guard let self, !Task.isCancelled else { return false }
+        let mayAsk: @MainActor @Sendable () async -> Bool = { [weak self] in
+            guard let self, !Task.isCancelled, OhmAIFeatures.shared.isEnabled, let memory = self.memory else {
+                return false
+            }
             if let deadline, ContinuousClock.now >= deadline { return false }
-            var budget = DistillationBudget(limit: preferences.dailyTokenBudget, defaults: self.defaults)
+            let beforePreferences = memory.learningPreferences
+            guard beforePreferences.distillationModel == selectedModel, authorizeSync() else { return false }
+            if let authorizeAsync {
+                guard await authorizeAsync() else { return false }
+                // Re-check after awaiting in case Space lock, preferences, or cancellation changed during suspension.
+                guard !Task.isCancelled, OhmAIFeatures.shared.isEnabled, let memory = self.memory else { return false }
+                if let deadline, ContinuousClock.now >= deadline { return false }
+                let afterPreferences = memory.learningPreferences
+                guard afterPreferences.distillationModel == selectedModel, authorizeSync() else { return false }
+            }
+            let currentPreferences = memory.learningPreferences
+            var budget = DistillationBudget(limit: currentPreferences.dailyTokenBudget, defaults: self.defaults)
             guard budget.admits(question.inputTokens + MemoryDistillationQuestion.outputTokenLimit) else {
                 return false
             }
@@ -792,7 +933,7 @@ final class MemoryDistiller: MemoryDistilling {
             return true
         }
         let attempt: @Sendable () async -> String? = {
-            await answer(question, preferences.distillationModel, mayAsk)
+            await answer(question, selectedModel, mayAsk)
         }
         let reply: String?
         let timedOut: Bool
@@ -819,8 +960,10 @@ final class MemoryDistiller: MemoryDistilling {
             timedOut = false
         }
         guard let reply else { return (nil, timedOut, flag.called) }
-        var budget = DistillationBudget(limit: preferences.dailyTokenBudget, defaults: defaults)
-        budget.spend(MemoryRouter.estimatedTokens(reply), in: defaults)
+        if let currentPreferences = memory?.learningPreferences {
+            var budget = DistillationBudget(limit: currentPreferences.dailyTokenBudget, defaults: defaults)
+            budget.spend(MemoryRouter.estimatedTokens(reply), in: defaults)
+        }
         return Task.isCancelled ? (nil, timedOut, flag.called) : (reply, false, flag.called)
     }
 }
@@ -833,6 +976,10 @@ struct DistillationCheckpoints: Codable, Equatable, Sendable {
         var processedTurnIDs: [UUID] = []
         var pendingTurnIDs: [UUID] = []
         var lastProcessedAt: Date?
+        /// Earliest eligible turn that exceeded `maxPendingTurnsPerChat`, so overflow is never dropped.
+        var overflowSince: Date?
+        /// Strict lower bound (`startedAt < completedThrough`) for turns processed before `processedTurnIDs` rolled.
+        var completedThrough: Date?
     }
 
     struct ActivityCheckpoint: Codable, Equatable, Sendable {
@@ -865,8 +1012,13 @@ struct DistillationCheckpoints: Codable, Equatable, Sendable {
         return decoded
     }
 
-    func isProcessed(_ turnID: UUID, in chatID: UUID) -> Bool {
-        chats[chatID]?.processedTurnIDs.contains(turnID) == true
+    func isProcessed(_ turnID: UUID, startedAt: Date? = nil, in chatID: UUID) -> Bool {
+        guard let chat = chats[chatID] else { return false }
+        if chat.processedTurnIDs.contains(turnID) { return true }
+        if let startedAt, let completedThrough = chat.completedThrough, startedAt < completedThrough {
+            return true
+        }
+        return false
     }
 
     // MARK: - Mutators
@@ -883,6 +1035,19 @@ struct DistillationCheckpoints: Codable, Equatable, Sendable {
         }
         chats[chatID] = chat
         pruneChats()
+    }
+
+    mutating func setOverflowSince(_ date: Date?, in chatID: UUID) {
+        var chat = chats[chatID] ?? ChatCheckpoint()
+        chat.overflowSince = date
+        chats[chatID] = chat
+        pruneChats()
+    }
+
+    mutating func advanceCompletedThrough(to date: Date, in chatID: UUID) {
+        var chat = chats[chatID] ?? ChatCheckpoint()
+        chat.completedThrough = max(chat.completedThrough ?? .distantPast, date)
+        chats[chatID] = chat
     }
 
     mutating func markProcessed(_ turnIDs: [UUID], in chatID: UUID, at date: Date) {
@@ -909,6 +1074,7 @@ struct DistillationCheckpoints: Codable, Equatable, Sendable {
     mutating func clearPending(in chatID: UUID) {
         guard var chat = chats[chatID] else { return }
         chat.pendingTurnIDs = []
+        chat.overflowSince = nil
         chats[chatID] = chat
     }
 
@@ -929,7 +1095,7 @@ struct DistillationCheckpoints: Codable, Equatable, Sendable {
 
     private mutating func pruneChats() {
         guard chats.count > Self.maxChats else { return }
-        let removable = chats.filter { $0.value.pendingTurnIDs.isEmpty }
+        let removable = chats.filter { $0.value.pendingTurnIDs.isEmpty && $0.value.overflowSince == nil }
             .sorted { ($0.value.lastProcessedAt ?? .distantPast) < ($1.value.lastProcessedAt ?? .distantPast) }
         for (id, _) in removable.prefix(chats.count - Self.maxChats) { chats.removeValue(forKey: id) }
     }
@@ -1183,7 +1349,7 @@ struct MemoryDistillationWriter: Sendable {
 
     func answer(
         _ question: MemoryDistillationQuestion, with model: MemoryDistillationModel,
-        mayAsk: @MainActor @Sendable () -> Bool
+        mayAsk: @MainActor @Sendable () async -> Bool
     ) async -> String? {
         guard let (harness, modelID) = await choice(of: model, for: question), !Task.isCancelled, await mayAsk()
         else { return nil }

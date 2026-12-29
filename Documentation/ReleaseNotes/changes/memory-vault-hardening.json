@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "memory-distillation-and-external-vault-hardening",
+      "category": "fixed",
+      "platforms": [
+        "mac"
+      ],
+      "message": "Fixed memory consolidation skipping blocked passes or backlogs, revalidated Space locks before model dispatch, and synced offline edits and folder removals in linked note vaults."
+    }
+  ]
+}

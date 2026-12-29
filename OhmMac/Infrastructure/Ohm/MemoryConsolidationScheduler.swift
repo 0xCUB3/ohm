@@ -117,12 +117,14 @@ final class MemoryConsolidationScheduler {
     ) async -> MemoryDistiller.ConsolidationResult {
         let activities = includeActivity ? await collectActivityWork(preferences: preferences, now: now) : []
         let result = await distiller.consolidate(chatsSince: chatsSince, activities: activities, deadline: deadline)
-        // Advance timestamps only after all eligible work succeeded (including valid empty model replies).
-        if chatsSince != nil && result.deferredTurns == 0 && !result.timedOut {
+        // Advance timestamps only after a non-blocked pass accounts for all eligible work (including valid empty replies).
+        if chatsSince != nil && !result.wasBlocked && result.deferredTurns == 0 && !result.hasRemainingWork
+            && !result.timedOut
+        {
             defaults.set(now, forKey: Self.chatsKey)
             distiller.recordDailyChatsCompleted(at: now)
         }
-        if includeActivity && result.deferredScopes == 0 && !result.timedOut {
+        if includeActivity && !result.wasBlocked && result.deferredScopes == 0 && !result.timedOut {
             defaults.set(now, forKey: Self.activityKey)
         }
         return result

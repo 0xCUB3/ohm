@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import SQLite3
 import Testing
 
 @testable import OhmMemory
@@ -95,14 +96,14 @@ struct ExternalFolderScalingTests {
                 totalFiles, indexMS, medianMS, sortedMS.map { String(format: "%.3f", $0) }.joined(separator: ",")))
         #expect(await index.scanCount == 1)
 
-        // Warm reload against the persisted SQLite DB reuses the manifest without re-reading unchanged files.
+        // Warm reload against the persisted SQLite DB reconciles the manifest via stat scan without re-reading unchanged files.
         await index.close()
         let reloaded = ExternalMemoryIndex(databaseURL: dbURL)
         let reloadedHits = await reloaded.candidates(
             in: [vaultDir.path], query: "hyperbolic quantum lattice", limit: 5, pins: pins)
         #expect(reloadedHits.first?.title == "Hyperbolic Quantum Lattice")
         #expect(await reloaded.fileIndexCount == 0)
-        #expect(await reloaded.scanCount == 0)
+        #expect(await reloaded.scanCount == 1)
         await reloaded.close()
     }
 
@@ -293,5 +294,186 @@ struct ExternalFolderScalingTests {
             in: [vaultDir.path], query: "workspaceclue55", limit: 5, pins: pins)
         #expect(hiddenHits.isEmpty)
         await index.close()
+    }
+
+    @Test("Reopening detects offline nested additions and in-place edits without re-reading unchanged files")
+    func offlineNestedEditsDetectedOnReopenWithoutRereadingUnchangedFiles() async throws {
+        let root = try makeTempRoot("offline-nested")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let vaultDir = root.appendingPathComponent("vault", isDirectory: true)
+        let nestedDir = vaultDir.appendingPathComponent("projects/sub", isDirectory: true)
+        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+
+        let totalFiles = 20
+        for index in 0..<totalFiles {
+            let url = nestedDir.appendingPathComponent(String(format: "note-%02d.md", index))
+            let body =
+                index == 5
+                ? "# Note 5\nStable offlineoldquartz5 content.\n"
+                : "# Note \(index)\nStable offline baseline content \(index).\n"
+            try body.write(to: url, atomically: true, encoding: .utf8)
+        }
+        let targetURL = nestedDir.appendingPathComponent("note-05.md")
+        let addedURL = nestedDir.appendingPathComponent("note-added.md")
+
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        ExternalMemoryPreferences.save([vaultDir.path], to: defaults, notify: false)
+        let pins = ExternalMemoryPreferences.loadPins(from: defaults)
+        let dbURL = root.appendingPathComponent("external-folders.sqlite")
+
+        let first = ExternalMemoryIndex(databaseURL: dbURL)
+        let initialHits = await first.candidates(
+            in: [vaultDir.path], query: "offlineoldquartz5", limit: 5, pins: pins)
+        #expect(initialHits.count == 1)
+        #expect(await first.fileIndexCount == totalFiles)
+        await first.close()
+
+        // Capture root directory mtime before making nested offline edits while the index is closed.
+        var beforeStat = stat()
+        #expect(lstat(vaultDir.path, &beforeStat) == 0)
+
+        // Modify nested file in-place and add a new nested file.
+        try Data("# Note 5\nEdited offlineamberbeacon content.\n".utf8).write(to: targetURL, options: [])
+        try "# Added Offline\nBrand new offlinecobaltprism entry.\n".write(
+            to: addedURL, atomically: true, encoding: .utf8)
+
+        var afterStat = stat()
+        #expect(lstat(vaultDir.path, &afterStat) == 0)
+        #expect(afterStat.st_mtimespec.tv_sec == beforeStat.st_mtimespec.tv_sec)
+        #expect(afterStat.st_mtimespec.tv_nsec == beforeStat.st_mtimespec.tv_nsec)
+
+        // Reopen: manifest stat scan runs once, detects BOTH offline edits, and reads ONLY those 2 files.
+        let reopened = ExternalMemoryIndex(databaseURL: dbURL)
+        let editedHits = await reopened.candidates(
+            in: [vaultDir.path], query: "offlineamberbeacon", limit: 5, pins: pins)
+        let addedHits = await reopened.candidates(
+            in: [vaultDir.path], query: "offlinecobaltprism", limit: 5, pins: pins)
+        let staleHits = await reopened.candidates(
+            in: [vaultDir.path], query: "offlineoldquartz5", limit: 5, pins: pins)
+        #expect(editedHits.count == 1)
+        #expect(addedHits.count == 1)
+        #expect(staleHits.isEmpty)
+        #expect(await reopened.scanCount == 1)
+        #expect(await reopened.fileIndexCount == 2)
+        await reopened.close()
+    }
+
+    @Test("Unlinking a folder immediately stops its watcher and prunes SQLite rows including when empty")
+    func unlinkStopsWatcherAndPrunesSQLiteRows() async throws {
+        let root = try makeTempRoot("unlink-prune")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let vaultA = root.appendingPathComponent("vaultA", isDirectory: true)
+        let vaultB = root.appendingPathComponent("vaultB", isDirectory: true)
+        try FileManager.default.createDirectory(at: vaultA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: vaultB, withIntermediateDirectories: true)
+        try "# Alpha\nUnique alphaprunetoken note.\n".write(
+            to: vaultA.appendingPathComponent("a.md"), atomically: true, encoding: .utf8)
+        try "# Beta\nUnique betaprunetoken note.\n".write(
+            to: vaultB.appendingPathComponent("b.md"), atomically: true, encoding: .utf8)
+
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        ExternalMemoryPreferences.save([vaultA.path, vaultB.path], to: defaults, notify: false)
+
+        let dbURL = root.appendingPathComponent("external-folders.sqlite")
+        let index = ExternalMemoryIndex(
+            databaseURL: dbURL,
+            foldersProvider: {
+                ExternalMemoryPreferences.load(from: UserDefaults(suiteName: suite) ?? .standard)
+            })
+
+        let initialA = await index.candidates(
+            in: [vaultA.path, vaultB.path], query: "alphaprunetoken", limit: 5, defaultsSuite: suite)
+        let initialB = await index.candidates(
+            in: [vaultA.path, vaultB.path], query: "betaprunetoken", limit: 5, defaultsSuite: suite)
+        #expect(initialA.count == 1)
+        #expect(initialB.count == 1)
+        #if os(macOS)
+            #expect(await index.activeWatcherCount == 2)
+        #endif
+        #expect(tableCount(dbURL: dbURL, table: "ext_roots") == 2)
+        #expect(tableCount(dbURL: dbURL, table: "ext_files") == 2)
+        #expect(ftsMatchCount(dbURL: dbURL, query: "alphaprunetoken") == 1)
+        #expect(ftsMatchCount(dbURL: dbURL, query: "betaprunetoken") == 1)
+
+        // Unlink vaultA while keeping vaultB active.
+        ExternalMemoryPreferences.save([vaultB.path], to: defaults, notify: true)
+        var prunedOne = false
+        for _ in 0..<80 {
+            let roots = tableCount(dbURL: dbURL, table: "ext_roots")
+            let files = tableCount(dbURL: dbURL, table: "ext_files")
+            let ftsA = ftsMatchCount(dbURL: dbURL, query: "alphaprunetoken")
+            #if os(macOS)
+                let watchers = await index.activeWatcherCount
+                if watchers == 1 && roots == 1 && files == 1 && ftsA == 0 {
+                    prunedOne = true
+                    break
+                }
+            #else
+                if roots == 1 && files == 1 && ftsA == 0 {
+                    prunedOne = true
+                    break
+                }
+            #endif
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(prunedOne)
+        #expect(ftsMatchCount(dbURL: dbURL, query: "betaprunetoken") == 1)
+
+        // Unlink the final folder so the active list becomes empty.
+        ExternalMemoryPreferences.save([], to: defaults, notify: true)
+        var prunedAll = false
+        for _ in 0..<80 {
+            let roots = tableCount(dbURL: dbURL, table: "ext_roots")
+            let files = tableCount(dbURL: dbURL, table: "ext_files")
+            let ftsB = ftsMatchCount(dbURL: dbURL, query: "betaprunetoken")
+            #if os(macOS)
+                let watchers = await index.activeWatcherCount
+                if watchers == 0 && roots == 0 && files == 0 && ftsB == 0 {
+                    prunedAll = true
+                    break
+                }
+            #else
+                if roots == 0 && files == 0 && ftsB == 0 {
+                    prunedAll = true
+                    break
+                }
+            #endif
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(prunedAll)
+        await index.close()
+    }
+
+    private func tableCount(dbURL: URL, table: String) -> Int {
+        var handle: OpaquePointer?
+        guard sqlite3_open_v2(dbURL.path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let handle else {
+            sqlite3_close(handle)
+            return -1
+        }
+        defer { sqlite3_close(handle) }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, "SELECT COUNT(*) FROM \(table)", -1, &stmt, nil) == SQLITE_OK, let stmt
+        else { return -1 }
+        defer { sqlite3_finalize(stmt) }
+        return sqlite3_step(stmt) == SQLITE_ROW ? Int(sqlite3_column_int64(stmt, 0)) : -1
+    }
+
+    private func ftsMatchCount(dbURL: URL, query: String) -> Int {
+        var handle: OpaquePointer?
+        guard sqlite3_open_v2(dbURL.path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let handle else {
+            sqlite3_close(handle)
+            return -1
+        }
+        defer { sqlite3_close(handle) }
+        var stmt: OpaquePointer?
+        guard
+            sqlite3_prepare_v2(handle, "SELECT COUNT(*) FROM ext_fts WHERE ext_fts MATCH ?1", -1, &stmt, nil)
+                == SQLITE_OK, let stmt
+        else { return -1 }
+        defer { sqlite3_finalize(stmt) }
+        SQLiteHandleBox.bindText(stmt, 1, query)
+        return sqlite3_step(stmt) == SQLITE_ROW ? Int(sqlite3_column_int64(stmt, 0)) : -1
     }
 }

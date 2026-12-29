@@ -95,6 +95,12 @@ final class ExternalFolderIndex {
         self.databaseURL = databaseURL?.standardizedFileURL
     }
 
+    var hasOpenOrExistingDatabase: Bool {
+        if handleBox.pointer != nil { return true }
+        guard let databaseURL else { return false }
+        return FileManager.default.fileExists(atPath: databaseURL.path)
+    }
+
     // MARK: - Actions - Lifecycle
 
     @discardableResult
@@ -358,7 +364,9 @@ final class ExternalFolderIndex {
     func pruneInactiveRoots(keeping activeRoots: Set<String>) throws {
         let handle = try openIfNeeded()
         let storedRoots = try queryRows(
-            handle, "SELECT root FROM ext_roots", bind: { _ in }, row: { textColumn($0, 0) })
+            handle,
+            "SELECT root FROM ext_roots UNION SELECT DISTINCT root FROM ext_files",
+            bind: { _ in }, row: { textColumn($0, 0) })
         let stale = storedRoots.filter { !activeRoots.contains($0) }
         guard !stale.isEmpty else { return }
         try inTransaction {
