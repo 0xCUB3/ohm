@@ -40,12 +40,13 @@ struct OhmVoiceEngine: Hashable, Identifiable, Sendable {
 
     private static func askAppleIntelligence(_ prompt: OhmVoicePrompt) async -> String? {
         guard #available(macOS 26, *), FoundationModelsHarness.isAvailable else { return nil }
-        return await answer(within: prompt.limit) {
-            // Rewriting the person's own words is what these guardrails are for.
-            let model = SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
-            let session = LanguageModelSession(model: model, instructions: prompt.instructions)
-            return try? await session.respond(to: prompt.text).content
-        }
+        return
+            (try? await prompt.limit.wait { () async -> String? in
+                // Rewriting the person's own words is what these guardrails are for.
+                let model = SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
+                let session = LanguageModelSession(model: model, instructions: prompt.instructions)
+                return try? await session.respond(to: prompt.text).content
+            }) ?? nil
     }
 
     /// One request without tools, a folder, the browser or a saved session.
@@ -64,33 +65,18 @@ struct OhmVoiceEngine: Hashable, Identifiable, Sendable {
         let request = HarnessRequest(
             prompt: prompt.text, systemPrompt: prompt.instructions, model: model, reasoningEffort: .off,
             policyContext: AgentPolicyContext(trustDialMode: .look), forbidsTools: true)
-        let text = await answer(within: prompt.limit) {
-            for await event in await transport.start(request: request) {
-                switch event {
-                case .completed(let text): return text
-                case .failed, .toolCallStarted, .approvalRequired: return nil
-                default: continue
+        let text =
+            (try? await prompt.limit.wait { () async -> String? in
+                for await event in await transport.start(request: request) {
+                    switch event {
+                    case .completed(let text): return text
+                    case .failed, .toolCallStarted, .approvalRequired: return nil
+                    default: continue
+                    }
                 }
-            }
-            return nil
-        }
+                return nil
+            }) ?? nil
         await transport.stop()
         return text
-    }
-
-    private static func answer(
-        within limit: Duration, _ ask: @escaping @Sendable () async -> String?
-    ) async -> String? {
-        let asking = Task(operation: ask)
-        let timeout = Task {
-            try await Task.sleep(for: limit)
-            asking.cancel()
-        }
-        defer { timeout.cancel() }
-        return await withTaskCancellationHandler {
-            await asking.value
-        } onCancel: {
-            asking.cancel()
-        }
     }
 }

@@ -45,8 +45,52 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         } catch let failure as OhmPageScriptFailure {
             XCTAssertFalse(failure.message.isEmpty)
         }
-        let answered = try await EnginePage.answer(within: .seconds(5)) { "here" }
+        let answered = await Duration.seconds(5).awaitAnswer { $0("here") }
         XCTAssertEqual(answered, "here")
+    }
+
+    func testASilentEngineNeverHoldsPageOrDeskWaits() async throws {
+        @MainActor
+        final class SilentPages: EnginePages {
+            func request<Request: PageRequest>(_ request: Request) -> Request.Answer {
+                if Request.Answer.self == Bool.self { return true as! Request.Answer }
+                fatalError("Unexpected request \(Request.self)")
+            }
+            func attach(_ page: EnginePage) {}
+            func agentFrames(in pageID: UUID) async -> [any EnginePageFrame] {
+                await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in }
+                return []
+            }
+        }
+        let page = EnginePage(
+            id: UUID(), pages: SilentPages(), historyFamily: .webKit, historyVersion: { nil },
+            inspectorPanels: [])
+        defer { page.close() }
+        let frames = await page.agentFrames(within: .milliseconds(50))
+        XCTAssertTrue(frames.isEmpty)
+        let evaluated = await page.evaluate("return 1", in: .agent, timeout: .milliseconds(50))
+        XCTAssertNil(evaluated)
+        let delivered = await page.deliver(.hover(at: PagePoint(x: 0, y: 0)), timeout: .milliseconds(50))
+        XCTAssertNil(delivered)
+        await page.inputsDelivered(within: .milliseconds(50))
+        let captured = await Duration.milliseconds(50).awaitAnswer { page.capture(completion: $0) }
+        XCTAssertNil(captured)
+
+        let desk = OhmPageDesk { true }
+        desk.give([URL(fileURLWithPath: "/tmp/file.txt")])
+        await desk.waitForFilesTaken(timeout: .milliseconds(50))
+        let actingTask = Task {
+            try await desk.whileActing {
+                await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in }
+                return 1
+            }
+        }
+        try await Task.sleep(for: .milliseconds(20))
+        actingTask.cancel()
+        do {
+            _ = try await actingTask.value
+            XCTFail("Cancelled whileActing should throw")
+        } catch is CancellationError {}
     }
 
     func testAgentAndTabCaptureIndependentlyKeepAnOrdinaryPageResident() async throws {

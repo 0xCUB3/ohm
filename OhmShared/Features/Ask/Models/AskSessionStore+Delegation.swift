@@ -143,7 +143,7 @@ extension AskSessionStore {
 
     /// What only means something while this process runs. Tasks and wakes are with their chats.
     struct OrchestrationState {
-        var waiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
+        var waiters: [UUID: [@MainActor () -> Void]] = [:]
         var wakeFlushTasks: [UUID: Task<Void, Never>] = [:]
         var stoppedTasksNoteByThread: [UUID: String] = [:]
         var pendingWorkProviders: [PendingWorkProvider] = []
@@ -274,7 +274,7 @@ extension AskSessionStore {
     }
 
     func resumeWaiters(for taskID: UUID) {
-        for waiter in orchestration.waiters.removeValue(forKey: taskID) ?? [] { waiter.resume() }
+        for waiter in orchestration.waiters.removeValue(forKey: taskID) ?? [] { waiter() }
     }
 
     /// How chat `child` stands to whoever gave it its task.

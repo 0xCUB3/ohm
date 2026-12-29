@@ -24,26 +24,17 @@ extension OhmMacAskBackend {
                 model: model, reasoningEffort: .off, policyContext: AgentPolicyContext(trustDialMode: .look),
                 forbidsTools: true)
             let transport = harness.makeTransport()
-            let repair = Task { () -> String? in
-                for await event in await transport.start(request: request) {
-                    switch event {
-                    case .completed(let answer): return answer
-                    case .failed, .toolCallStarted, .approvalRequired: return nil
-                    default: continue
+            let answer =
+                (try? await Duration.seconds(30).wait { () async -> String? in
+                    for await event in await transport.start(request: request) {
+                        switch event {
+                        case .completed(let answer): return answer
+                        case .failed, .toolCallStarted, .approvalRequired: return nil
+                        default: continue
+                        }
                     }
-                }
-                return nil
-            }
-            let timeout = Task {
-                try await Task.sleep(for: .seconds(30))
-                repair.cancel()
-            }
-            let answer = await withTaskCancellationHandler {
-                await repair.value
-            } onCancel: {
-                repair.cancel()
-            }
-            timeout.cancel()
+                    return nil
+                }) ?? nil
             await transport.stop()
             guard !Task.isCancelled, let answer,
                 case .visual(let fixed) = OrbitAskRichBlockParser.parse(answer).first,

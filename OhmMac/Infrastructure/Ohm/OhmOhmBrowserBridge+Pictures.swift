@@ -257,9 +257,7 @@ extension OhmOhmBrowserBridge {
         // What is in view is taken as it looks now, and the rest from the page's document.
         var (data, origin, width): (Data?, CGPoint, CGFloat) = (nil, view.origin, view.width)
         if view.insetBy(dx: -1, dy: -1).contains(area) {
-            data = await withCheckedContinuation { continuation in
-                page.enginePage.capture { continuation.resume(returning: $0) }
-            }
+            data = await OhmOhmBrowserBridge.captureTimeout.awaitAnswer { page.enginePage.capture(completion: $0) }
         }
         if data?.isEmpty != false {
             (data, origin, width) = (try? await page.enginePage.export(.png), .zero, document.width)

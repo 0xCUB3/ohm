@@ -1021,6 +1021,7 @@ public actor AgentToolDispatcher {
     public let artifactsDirectory: URL
     public let picturesDirectory: URL?
     public let workspaceService: OhmWorkspaceService
+    public let browserToolTimeout: Duration
     /// Set when another device's calls come here.
     private let remote: AgentRemoteServing?
     private let ownPack: AskPack?
@@ -1083,10 +1084,12 @@ public actor AgentToolDispatcher {
         picturesDirectory: URL? = nil, workspaceService: OhmWorkspaceService? = nil,
         allowedToolNames: Set<String>? = nil, pack: AskPack? = nil, secretVault: EphemeralSecretVault? = nil,
         deviceController: OhmDeviceController? = nil, scheduledTaskStore: OhmScheduledTaskStore? = nil,
-        remote: AgentRemoteServing? = nil, contextStore: ContextBlockStore = .shared
+        remote: AgentRemoteServing? = nil, contextStore: ContextBlockStore = .shared,
+        browserToolTimeout: Duration = .seconds(30)
     ) {
         self.contextStore = contextStore
         self.remote = remote
+        self.browserToolTimeout = browserToolTimeout
         (self.bridge, self.memoryVault, self.artifactsDirectory, self.picturesDirectory) = (
             bridge, memoryVault, artifactsDirectory, picturesDirectory
         )
@@ -1270,6 +1273,20 @@ public actor AgentToolDispatcher {
     ) async -> AgentToolResult {
         await dispatch(call, context: context, viaREPL: false)
     }
+    private static func browserCallLimit(
+        _ name: String, args: [String: Any], base: Duration
+    ) -> Duration? {
+        guard (name.hasPrefix("browser_") && name != "browser_repl") || name == "vault_new_password" else { return nil }
+        if name == "browser_batch" || name == "browser_media" || name == "browser_fetch"
+            || (name == "browser_open" && args["urls"] != nil)
+            || (name == "browser_read" && args["tabIDs"] != nil)
+            || (name == "browser_screenshot" && flag("fullPage", args))
+            || (name == "browser_act" && str("action", args)?.lowercased() == "upload")
+        {
+            return base * 3
+        }
+        return base
+    }
     private func dispatch(
         _ call: AgentToolCall, context: AgentPolicyContext, viaREPL: Bool
     ) async -> AgentToolResult {
@@ -1279,47 +1296,14 @@ public actor AgentToolDispatcher {
             let args = try decodeArguments(call.argumentsJSON)
             try Self.validateBrowserArguments(toolName: effectiveName, args: args)
             try enforceTrustDial(toolName: effectiveName, mode: await context.currentPermissions().mode, args: args)
-            await configureScopeTaintGate(context: context)
-            try enforcePrivateSpaceReadGate(for: effectiveName, context: context)
-            try enforceComputerUseGate(for: effectiveName, context: context)
-            try await enforceDrivingSession(for: effectiveName, context: context)
-
-            if let macName = Self.optionalNonEmpty(Self.str("mac", args)),
-                Self.peerMacBrowserTools.contains(effectiveName)
-            {
-                return try await runOnNamedMac(
-                    macName, tool: effectiveName, args: args, callID: call.id, context: context)
+            let body: @Sendable () async throws -> AgentToolResult = {
+                try await self.runDispatchedTool(
+                    effectiveName: effectiveName, argumentsJSON: call.argumentsJSON, callID: call.id, context: context)
             }
-            if let route = try peerTabs.route(effectiveName, args, outlinedID: outlinedTabID) {
-                return try await runOnPeer(route, as: effectiveName, callID: call.id, context: context)
+            if let limit = Self.browserCallLimit(effectiveName, args: args, base: browserToolTimeout) {
+                return try await AgentToolDeadline.run(limit: limit, body)
             }
-            let reached = ReachedTabs()
-            let outcome: Result<String, any Error>
-            do {
-                let answer = try await Self.$reachedTabs.withValue(reached) {
-                    try await executeTool(name: effectiveName, args: args, context: context)
-                }
-                // A picture names no address, and is large to take apart.
-                outcome = .success(
-                    effectiveName == "browser_screenshot" ? answer : await remote?.prepared(answer) ?? answer)
-            } catch { outcome = .failure(error) }
-            // What a call read of a page the person took out meanwhile stays here, a failed one's account included.
-            let tabIDs = reached.ids.withLock { $0 }
-            for tabID in tabIDs { try await refuseTakenOut(tabID) }
-            let source = tabIDs.count == 1 ? await describeSource(tabIDs.first) : nil
-            do {
-                let answer = try outcome.get()
-                // Naming a tab of this Mac, or showing one it opened, turns to it.
-                if Self.rawTabID(args) != nil || effectiveName == "browser_open" && !Self.flag("background", args, true)
-                {
-                    peerTabs.turnToThisMac()
-                }
-                return AgentToolResult(
-                    callID: call.id, toolName: effectiveName, isError: false,
-                    contentJSON: Self.naming(source, in: answer), source: source)
-            } catch let error where !(error is AgentDispatchError || error is RichToolError) {
-                return errorResult(callID: call.id, toolName: effectiveName, error: error, source: source)
-            }
+            return try await body()
         } catch RichToolError.stopped(let payload) {
             return AgentToolResult(callID: call.id, toolName: effectiveName, isError: true, contentJSON: payload)
         } catch let error as AgentDispatchError where error == .humanDriving {
@@ -1342,6 +1326,50 @@ public actor AgentToolDispatcher {
         } catch { return errorResult(callID: call.id, toolName: effectiveName, error: error) }
     }
 
+    private func runDispatchedTool(
+        effectiveName: String, argumentsJSON: String, callID: String, context: AgentPolicyContext
+    ) async throws -> AgentToolResult {
+        await configureScopeTaintGate(context: context)
+        try enforcePrivateSpaceReadGate(for: effectiveName, context: context)
+        try enforceComputerUseGate(for: effectiveName, context: context)
+        let args = try decodeArguments(argumentsJSON)
+        try await enforceDrivingSession(for: effectiveName, context: context)
+        if let macName = Self.optionalNonEmpty(Self.str("mac", args)),
+            Self.peerMacBrowserTools.contains(effectiveName)
+        {
+            return try await runOnNamedMac(
+                macName, tool: effectiveName, args: args, callID: callID, context: context)
+        }
+        if let route = try peerTabs.route(effectiveName, args, outlinedID: outlinedTabID) {
+            return try await runOnPeer(route, as: effectiveName, callID: callID, context: context)
+        }
+        let reached = ReachedTabs()
+        let outcome: Result<String, any Error>
+        do {
+            let answer = try await Self.$reachedTabs.withValue(reached) {
+                try await executeTool(name: effectiveName, args: args, context: context)
+            }
+            // A picture names no address, and is large to take apart.
+            outcome = .success(
+                effectiveName == "browser_screenshot" ? answer : await remote?.prepared(answer) ?? answer)
+        } catch { outcome = .failure(error) }
+        // What a call read of a page the person took out meanwhile stays here, a failed one's account included.
+        let tabIDs = reached.ids.withLock { $0 }
+        for tabID in tabIDs { try await refuseTakenOut(tabID) }
+        let source = tabIDs.count == 1 ? await describeSource(tabIDs.first) : nil
+        do {
+            let answer = try outcome.get()
+            // Naming a tab of this Mac, or showing one it opened, turns to it.
+            if Self.rawTabID(args) != nil || effectiveName == "browser_open" && !Self.flag("background", args, true) {
+                peerTabs.turnToThisMac()
+            }
+            return AgentToolResult(
+                callID: callID, toolName: effectiveName, isError: false,
+                contentJSON: Self.naming(source, in: answer), source: source)
+        } catch let error where !(error is AgentDispatchError || error is RichToolError) {
+            return errorResult(callID: callID, toolName: effectiveName, error: error, source: source)
+        }
+    }
     /// The tab `id` by its title, address and ID, so an agent notices when an answer is another page's than it thinks.
     private static func trimmed(_ s: String?) -> String {
         s?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -1852,7 +1880,11 @@ public actor AgentToolDispatcher {
     }
     private func waitingForPerson<T>(_ body: () async throws -> T) async rethrows -> T {
         personWait.begin()
-        defer { personWait.end() }
+        AgentToolDeadline.current?.pause()
+        defer {
+            AgentToolDeadline.current?.resume()
+            personWait.end()
+        }
         return try await body()
     }
     private func requireWatcher<W>(
@@ -4605,7 +4637,7 @@ public actor AgentToolDispatcher {
         guard let tab = tabs.first(where: { $0.id == tabID }),
             attachedTabIDs.isEmpty || attachedTabIDs.contains(tabID),
             let scheme = URL(string: tab.urlString)?.scheme?.lowercased(), scheme == "http" || scheme == "https",
-            let page = await Self.readPageWithTimeout(bridge: bridge, tabID: tabID, timeout: timeout), !Task.isCancelled
+            let page = (try? await timeout.wait { try await bridge.readPage(tabID: tabID) }) ?? nil, !Task.isCancelled
         else { return nil }
         if !page.url.isEmpty,
             let pageScheme = URL(string: page.url)?.scheme?.lowercased(), pageScheme != "http" && pageScheme != "https"
@@ -4693,6 +4725,10 @@ public actor AgentToolDispatcher {
             } else {
                 try await bridge.openBackgroundTab(url: url)
             }
+        if Task.isCancelled {
+            _ = await bridge.closeTab(id: tab.id)
+            throw CancellationError()
+        }
         attachedTabIDs.insert(tab.id)
         if !background || attachedTabID == nil { (attachedTabID, usedTab) = (tab.id, (tab.id, true)) }
         if !context.isPrivateSpace, !scopeTaintGate.readCredentialed {
@@ -5274,24 +5310,6 @@ public actor AgentToolDispatcher {
             kept.append(trimmed.isEmpty ? String(prefix) : trimmed)
         }
         return kept.joined(separator: "\n\n") + "\n\n" + footer
-    }
-    private static func readPageWithTimeout(
-        bridge: any OhmBrowserBridge, tabID: UUID, timeout: Duration
-    ) async -> AgentPageReadResult? {
-        let (pages, answer) = AsyncStream.makeStream(of: AgentPageReadResult.self)
-        let reader = Task {
-            if let page = try? await bridge.readPage(tabID: tabID) { answer.yield(page) }
-            answer.finish()
-        }
-        let timer = Task {
-            try? await Task.sleep(for: timeout)
-            answer.finish()
-        }
-        defer {
-            reader.cancel()
-            timer.cancel()
-        }
-        return await pages.first { _ in true }
     }
     static func compactSnapshotTree(
         _ tree: String, maxChars: Int = 4000, footer: String = "... (truncated; call browser_snapshot for full tree)"

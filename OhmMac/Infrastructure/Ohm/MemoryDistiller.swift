@@ -621,32 +621,23 @@ struct MemoryDistillationWriter: Sendable {
             prompt: isOnDevice ? "\(question.instructions)\n\n\(question.body)" : question.body,
             systemPrompt: question.instructions, model: modelID, reasoningEffort: .off,
             policyContext: AgentPolicyContext(trustDialMode: .look), forbidsTools: true)
-        let reading = Task(priority: .utility) { () -> String? in
-            var bytes = 0
-            for await event in await transport.start(request: request) {
-                switch event {
-                case .completed(let text): return text
-                case .failed, .toolCallStarted, .approvalRequired: return nil
-                case .textDelta(let text):
-                    bytes += text.utf8.count
-                    if bytes > Self.maxReplyBytes { return nil }
-                case .reasoningDelta, .modelResolved, .toolCallDetail, .toolCallFinished, .toolCallWork,
-                    .toolCallOutput, .usage:
-                    continue
+        let text =
+            (try? await Self.attemptLimit.wait { () async -> String? in
+                var bytes = 0
+                for await event in await transport.start(request: request) {
+                    switch event {
+                    case .completed(let text): return text
+                    case .failed, .toolCallStarted, .approvalRequired: return nil
+                    case .textDelta(let text):
+                        bytes += text.utf8.count
+                        if bytes > Self.maxReplyBytes { return nil }
+                    case .reasoningDelta, .modelResolved, .toolCallDetail, .toolCallFinished, .toolCallWork,
+                        .toolCallOutput, .usage:
+                        continue
+                    }
                 }
-            }
-            return nil
-        }
-        let limit = Task {
-            try await Task.sleep(for: Self.attemptLimit)
-            reading.cancel()
-        }
-        let text = await withTaskCancellationHandler {
-            await reading.value
-        } onCancel: {
-            reading.cancel()
-        }
-        limit.cancel()
+                return nil
+            }) ?? nil
         await transport.stop()
         return text
     }

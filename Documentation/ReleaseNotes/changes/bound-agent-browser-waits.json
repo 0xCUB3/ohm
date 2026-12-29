@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "bound-agent-browser-waits",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "An agent no longer hangs for good when a browser action or page request never answers, and can move on to its next call."
+    }
+  ]
+}
