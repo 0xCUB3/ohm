@@ -226,7 +226,7 @@ public enum OhmMCPProtocol {
     public static let stoppedByUserMessage =
         "The user stopped this agent's access to Ohm. Don't retry; tell the user and wait for new instructions."
     public static let accessOffMessage =
-        "Ohm external agent access is turned off. Open Ohm Settings -> AI Apps -> Other Apps and enable 'Let other AI apps use Ohm'."
+        "Ohm external agent access is turned off. Open Ohm Settings -> Advanced -> Command Line and turn on 'Use Ohm from the Command Line'."
 
     public static func negotiateProtocolVersion(_ requested: String?) -> String {
         guard let requested, supportedProtocolVersions.contains(requested) else { return latestProtocolVersion }

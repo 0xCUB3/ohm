@@ -633,8 +633,9 @@ struct OhmWorkspaceServiceTests {
         #expect(AgentToolCatalog.mcpToolNames.isDisjoint(with: AgentToolCatalog.orchestrationToolNames))
         #expect(
             AgentToolCatalog.askMCPToolNames
-                == AgentToolCatalog.mcpToolNames.union(AgentToolCatalog.orchestrationToolNames).union(
-                    [AgentToolCatalog.askQuestionToolName, AgentToolCatalog.visualsGuideToolName])
+                == AgentToolCatalog.mcpToolNames.union(AgentToolCatalog.orchestrationToolNames)
+                .union(AgentToolCatalog.selfHealToolNames)
+                .union([AgentToolCatalog.askQuestionToolName, AgentToolCatalog.visualsGuideToolName])
         )
         #expect(Set(AgentToolCatalog.workspaceTools.map(\.name)) == AgentToolCatalog.workspaceToolNames)
 

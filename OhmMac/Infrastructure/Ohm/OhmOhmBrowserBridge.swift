@@ -2683,6 +2683,27 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
         return bitmap.representation(using: .png, properties: [:])
     }
+
+    // MARK: - Actions - Self-Inspection & Self-Healing
+
+    func diagnoseOhm(_ request: AgentDiagnoseRequest, access: MemoryAccessContext) async throws -> AgentDiagnoseReport {
+        try await application.diagnostics.diagnose(request, access: access)
+    }
+
+    func applyOhmRepair(_ proposal: AgentRepairProposal, access: MemoryAccessContext) async throws -> AgentRepairOutcome
+    {
+        guard !access.isPrivateSpace else {
+            throw BrowserBridgeError.unsupportedAction("Ohm never modifies Private Spaces.")
+        }
+        return try await application.diagnostics.applyRepair(proposal)
+    }
+
+    func undoOhmRepair(_ record: OhmRepairRecord, access: MemoryAccessContext) async throws -> AgentRepairOutcome {
+        guard !access.isPrivateSpace else {
+            throw BrowserBridgeError.unsupportedAction("Ohm never modifies Private Spaces.")
+        }
+        return try await application.diagnostics.undoRepair(record)
+    }
 }
 
 @MainActor

@@ -404,6 +404,20 @@ private struct OrbitPageFailureView: View {
         }
     }
 
+    private var switchEngine: (() -> Void)? {
+        guard page.corePage.state?.engine == .webKit,
+            model?.browser.core.state.engines?.engines.contains(where: { $0.kind == .chromium }) == true
+        else {
+            return nil
+        }
+        return { _ = page.corePage.move(to: .chromium) }
+    }
+
+    private var fixSite: (() -> Void)? {
+        guard model != nil else { return nil }
+        return { NotificationCenter.default.post(name: .orbitFixThisSite, object: nil) }
+    }
+
     var body: some View {
         if let message = page.webContentFailureMessage {
             OrbitPageFailureCardView(
@@ -412,14 +426,18 @@ private struct OrbitPageFailureView: View {
                 message: message,
                 onRetry: { page.retryAfterProcessFailure() },
                 onGoBack: page.live.canGoBack ? { page.goBack() } : nil, onCopyLink: copyLink,
-                onReportProblem: reportProblem
+                onReportProblem: reportProblem,
+                onSwitchEngine: switchEngine,
+                onFixSite: fixSite
             )
         } else if let failure = page.live.failure {
             OrbitPageFailureCardView(
                 failure: failure,
                 onRetry: { page.retryAfterNavigationFailure() },
                 onGoBack: page.canReturnFromNavigationFailure ? { page.returnFromNavigationFailure() } : nil,
-                onVisit: page.visitUnverifiedSite, onCopyLink: copyLink, onReportProblem: reportProblem
+                onVisit: page.visitUnverifiedSite, onCopyLink: copyLink, onReportProblem: reportProblem,
+                onSwitchEngine: switchEngine,
+                onFixSite: fixSite
             )
         }
     }

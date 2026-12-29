@@ -910,6 +910,13 @@ public protocol OhmBrowserBridge: Sendable {
     func showToPerson(tabID: UUID, reason: String?) async throws -> UUID
     /// Never returns the generated password.
     func vaultNewPassword(tabID: UUID, account: String?) async throws -> VaultFillResult
+    /// Internal Ask self-diagnosis: returns sanitized state, ad-block dry-run explanations,
+    /// settings projections, human-only action cards, and single-use repair proposals.
+    func diagnoseOhm(_ request: AgentDiagnoseRequest, access: MemoryAccessContext) async throws -> AgentDiagnoseReport
+    /// Applies a confirmed, single-use repair proposal after revalidating target state.
+    func applyOhmRepair(_ proposal: AgentRepairProposal, access: MemoryAccessContext) async throws -> AgentRepairOutcome
+    /// Reverts a previous Ohm repair recorded in `OhmDiagnosticJournal`.
+    func undoOhmRepair(_ record: OhmRepairRecord, access: MemoryAccessContext) async throws -> AgentRepairOutcome
 }
 
 // MARK: - Default Implementations
@@ -932,6 +939,23 @@ extension OhmBrowserBridge {
     public func showToPerson(tabID: UUID, reason: String?) async throws -> UUID { tabID }
     public func vaultNewPassword(tabID: UUID, account: String?) async throws -> VaultFillResult {
         throw BrowserBridgeError.unsupportedAction("vault_new_password")
+    }
+    public func diagnoseOhm(_ request: AgentDiagnoseRequest, access: MemoryAccessContext) async throws
+        -> AgentDiagnoseReport
+    {
+        _ = access
+        throw BrowserBridgeError.unsupportedAction("ohm_diagnose(\(request.scope))")
+    }
+    public func applyOhmRepair(_ proposal: AgentRepairProposal, access: MemoryAccessContext) async throws
+        -> AgentRepairOutcome
+    {
+        _ = access
+        throw BrowserBridgeError.unsupportedAction("ohm_repair(\(proposal.actionKind.rawValue))")
+    }
+    public func undoOhmRepair(_ record: OhmRepairRecord, access: MemoryAccessContext) async throws -> AgentRepairOutcome
+    {
+        _ = access
+        throw BrowserBridgeError.unsupportedAction("ohm_repair(undo:\(record.actionKind))")
     }
     public func evaluateScript(tabID: UUID, expression: String) async throws -> String {
         throw BrowserBridgeError.unsupportedAction("evaluateScript")

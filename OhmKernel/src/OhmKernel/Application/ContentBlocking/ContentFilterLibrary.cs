@@ -202,6 +202,10 @@ internal static unsafe partial class ContentFilterLibrary {
     public static partial int ohm_content_filter_check(FilterHandle filter, Request* request, Decision* decision);
 
     [LibraryImport(Library)]
+    public static partial int ohm_content_filter_explain(Text* lists, nuint count, nuint trusted, Text resources,
+        Request* request, Allocation* buffer);
+
+    [LibraryImport(Library)]
     public static partial int ohm_content_filter_page_resources(FilterHandle filter, Text url, Allocation* buffer);
 
     [LibraryImport(Library)]

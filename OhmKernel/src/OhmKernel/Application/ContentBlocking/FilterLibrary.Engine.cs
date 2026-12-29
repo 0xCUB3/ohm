@@ -48,6 +48,77 @@ internal sealed partial class FilterLibrary {
         lock (gate) return slot.Address;
     }
 
+    /// Diagnostic dry-run check for a single network request: runs the active
+    /// filter lists in debug mode to report whether Ohm blocks the request, the
+    /// matching filter rule and exception, and which list supplied that rule.
+    public BlockedRequestExplanation Explain(bool isBlockingEnabled, bool isSiteExempt, string url, string sourceUrl,
+        ContentFilter.RequestKind kind) {
+        ArgumentNullException.ThrowIfNull(url);
+        ArgumentNullException.ThrowIfNull(sourceUrl);
+        var states = States();
+        var failingLists = states.Lists.Where(item => item.IsOn && item.Health.IsFailure).Select(item => item.List.Name)
+            .Concat(states.CustomLists.Where(item => item.List.IsOn && item.Health.IsFailure).Select(item => item.Title))
+            .ToArray();
+        bool compiling;
+        List<Input> inputs;
+        long writes;
+        string customFilters;
+        lock (gate) {
+            var chosen = preferences();
+            customFilters = chosen.CustomFilters;
+            writes = copyWrites;
+            inputs = Inputs(chosen);
+            if (copies.GetValueOrDefault(ResourcesName)?.Digest is { } resourcesDigestCopy && resourcesDigestCopy == resourcesDigest)
+                inputs.Add(new(ResourcesName, resourcesDigestCopy));
+            compiling = engine is null && !stopped && (engineLoading || buildingEngineKey is not null);
+        }
+        var (_, resolvedInputs, resources) = WithResources(EngineKey(inputs), inputs, writes);
+        var namedSources = new List<(string DisplayName, string Text, bool Trusted)> {
+            ("Ohm baseline", BaselineRules, true)
+        };
+        if (InputTexts(resolvedInputs, customFilters, writes, engineConditions) is { } texts) {
+            foreach (var (name, text) in texts) {
+                if (FilterList.Named(name) is { } catalogList) {
+                    namedSources.Add((catalogList.Name, text, true));
+                } else if (name == CustomFiltersName) {
+                    namedSources.Add(("My filters", text, false));
+                } else {
+                    var customTitle = states.CustomLists.FirstOrDefault(item => NameOf(item.List) == name)?.Title ?? name;
+                    namedSources.Add((customTitle, text, false));
+                }
+            }
+        }
+        var chosenTexts = namedSources.Where(source => source.Trusted).Select(source => source.Text).ToArray();
+        var addedTexts = namedSources.Where(source => !source.Trusted).Select(source => source.Text).ToArray();
+        var request = new ContentFilter.Request(url, sourceUrl, kind);
+        var explanation = ContentFilter.Explain(chosenTexts, addedTexts, resources, request);
+        string? matchedList = FindRuleSource(namedSources, explanation.Exception ?? explanation.Filter);
+        bool effectiveBlock = isBlockingEnabled && !isSiteExempt && explanation.Matched;
+        return new(
+            IsBlockingEnabled: isBlockingEnabled,
+            IsSiteExempt: isSiteExempt,
+            ShouldBlock: effectiveBlock,
+            Verdict: effectiveBlock ? explanation.Verdict : "allow",
+            MatchedFilter: explanation.Filter,
+            ExceptionFilter: explanation.Exception,
+            MatchedListName: matchedList,
+            IsImportant: explanation.Important,
+            IsRedirect: explanation.Redirect is not null,
+            FilterCompiling: compiling,
+            FailingLists: failingLists);
+    }
+
+    private static string? FindRuleSource(IReadOnlyList<(string DisplayName, string Text, bool Trusted)> sources, string? rule) {
+        if (string.IsNullOrWhiteSpace(rule)) return null;
+        string trimmed = rule.Trim();
+        foreach (var source in sources) {
+            foreach (var line in source.Text.AsSpan().EnumerateLines()) {
+                if (line.Trim().SequenceEqual(trimmed)) return source.DisplayName;
+            }
+        }
+        return null;
+    }
+
     /// What a document at `url` hides beyond what its engine blocks: on the
     /// `first` ask, the site's hiding rules and procedural filters; on every
     /// ask, the generic rules for the `classes` and `ids` it shows, one rule

@@ -9,7 +9,7 @@ final class BrowserMacApplication {
     let hostedNotificationCenter: BrowserHostedWebNotificationSystemCenter
     let browser: BrowserStore
     private(set) lazy var sync = BrowserSync(core: browser.core, cloud: cloudSync, ohm: ohm)
-    private let cloudSync: BrowserCloudSyncController
+    let cloudSync: BrowserCloudSyncController
     let filterLists: BrowserFilterListUpdater
     let pages: BrowserPagePool
     let chrome: BrowserChromeState
@@ -62,6 +62,7 @@ final class BrowserMacApplication {
             return made
         }
     }()
+    private(set) lazy var diagnostics = OhmMacDiagnosticsService(application: self)
     let shortcuts: BrowserShortcutStore
     let softwareUpdates: BrowserSoftwareUpdateService
     let pagePoolRegistry: BrowserPagePoolRegistry

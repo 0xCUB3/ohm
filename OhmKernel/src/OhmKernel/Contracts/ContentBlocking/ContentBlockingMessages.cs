@@ -328,6 +328,51 @@ public sealed record PrivacyReportEntry(string Domain, IReadOnlyList<string> Rel
 public sealed record PrivacyReport(int Requests, int ContactedPercent, IReadOnlyList<PrivacyReportEntry> Websites,
     IReadOnlyList<PrivacyReportEntry> Trackers);
 
+/// Diagnostic explanation of how Ohm's content filter evaluates one network
+/// request for a Space: whether blocking applies, whether the site is exempt,
+/// the engine verdict, and the exact matching filter rule and source list.
+public sealed record BlockedRequestExplanation(
+    bool IsBlockingEnabled,
+    bool IsSiteExempt,
+    bool ShouldBlock,
+    string Verdict,
+    string? MatchedFilter,
+    string? ExceptionFilter,
+    string? MatchedListName,
+    bool IsImportant,
+    bool IsRedirect,
+    bool FilterCompiling,
+    IReadOnlyList<string> FailingLists) {
+    #region Variables
+
+    public IReadOnlyList<string> FailingLists {
+        get;
+        init => field = [.. value];
+    } = [.. FailingLists];
+
+    #endregion
+
+    #region Actions - Equality
+
+    public bool Equals(BlockedRequestExplanation? other) => other is not null
+        && IsBlockingEnabled == other.IsBlockingEnabled
+        && IsSiteExempt == other.IsSiteExempt
+        && ShouldBlock == other.ShouldBlock
+        && Verdict == other.Verdict
+        && MatchedFilter == other.MatchedFilter
+        && ExceptionFilter == other.ExceptionFilter
+        && MatchedListName == other.MatchedListName
+        && IsImportant == other.IsImportant
+        && IsRedirect == other.IsRedirect
+        && FilterCompiling == other.FilterCompiling
+        && FailingLists.SequenceEqual(other.FailingLists);
+
+    public override int GetHashCode() => HashCode.Combine(IsBlockingEnabled, IsSiteExempt, ShouldBlock, Verdict,
+        MatchedFilter, ExceptionFilter, MatchedListName, FailingLists.Count);
+
+    #endregion
+}
+
 #endregion
 
 #region Changes

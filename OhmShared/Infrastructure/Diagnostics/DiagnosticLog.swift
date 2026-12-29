@@ -1,4 +1,5 @@
 import Foundation
+import OhmCore
 import os
 
 /// A category of Ohm's unified log. The application layer writes through
@@ -36,6 +37,9 @@ struct DiagnosticLog: Sendable {
 
     // MARK: - Variables
 
+    /// The category name recorded in Ohm's redacted diagnostic journal.
+    let category: String
+
     /// The category's logger, for code that writes with the logging
     /// framework's own levels and privacy.
     let logger: Logger
@@ -46,6 +50,7 @@ struct DiagnosticLog: Sendable {
     // MARK: - Initializers
 
     private init(category: String) {
+        self.category = category
         logger = Logger(subsystem: Self.subsystem, category: category)
     }
 
@@ -63,9 +68,11 @@ struct DiagnosticLog: Sendable {
 
     func error(_ message: String) {
         logger.error("\(message, privacy: .public)")
+        OhmDiagnosticJournal.shared.record(subsystem: category, severity: .error, message: message)
     }
 
     func notice(_ message: String) {
         logger.notice("\(message, privacy: .public)")
+        OhmDiagnosticJournal.shared.record(subsystem: category, severity: .notice, message: message)
     }
 }

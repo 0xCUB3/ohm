@@ -84,7 +84,8 @@ def main():
     commit = run("git", "-C", repo, "rev-parse", "HEAD", capture_output=True).stdout.strip()
     with tempfile.TemporaryDirectory(prefix="ohm-content-filter-") as temporary:
         checksum = Path(temporary) / f"{asset}.sha256"
-        checksum.write_text(checksum_text, encoding="utf-8", newline="\n")
+        with checksum.open("w", encoding="utf-8", newline="\n") as fh:
+            fh.write(checksum_text)
         notes = ("Ohm's content filter, Brave's adblock engine behind Ohm's C interface, compiled for "
                  "each platform family's runtimes for the native core to link; each family is one archive.\n\n"
                  f"Content filter key `{key}`, computed by `Scripts/control-plane/content_filter.py` over the "

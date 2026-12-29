@@ -374,4 +374,38 @@ public sealed partial class BrowserContractsTests {
         app.Send(new BlockElement("https://news.example/", new string('a', ElementRule.MaximumSelectorLength)));
         Assert.True(app.Query(new PageBlocksElements("https://news.example/")));
     }
+
+    [Fact]
+    public void ExplainBlockedRequestNamesRuleListAndRespectsSiteExemption() {
+        using var directory = new StorageDirectory();
+        var (app, _, spaces) = DeviceApp(directory);
+        using var disposal = app;
+        var space = SpaceId(spaces[0]!);
+        var site = new SiteOrigin("https", "news.example", 443);
+
+        var blocked = app.Query(new ExplainBlockedRequest(
+            space, "https://doubleclick.net/tag.js", "https://news.example/article", BlockedRequestKind.Script));
+        Assert.True(blocked.IsBlockingEnabled);
+        Assert.False(blocked.IsSiteExempt);
+        Assert.True(blocked.ShouldBlock);
+        Assert.Equal("block", blocked.Verdict);
+        Assert.Equal("||doubleclick.net^$third-party", blocked.MatchedFilter);
+        Assert.Equal("Ohm baseline", blocked.MatchedListName);
+
+        app.Send(new SetSiteContentBlocking(space, site, Blocks: false));
+        var exempt = app.Query(new ExplainBlockedRequest(
+            space, "https://doubleclick.net/tag.js", "https://news.example/article", BlockedRequestKind.Script));
+        Assert.True(exempt.IsBlockingEnabled);
+        Assert.True(exempt.IsSiteExempt);
+        Assert.False(exempt.ShouldBlock);
+        Assert.Equal("allow", exempt.Verdict);
+
+        app.Send(new SetSiteContentBlocking(space, site, Blocks: true));
+        app.Send(new SetCustomFilters("||custom-ad.example^$script"));
+        var custom = app.Query(new ExplainBlockedRequest(
+            space, "https://custom-ad.example/a.js", "https://news.example/article", BlockedRequestKind.Script));
+        Assert.True(custom.ShouldBlock);
+        Assert.Equal("||custom-ad.example^$script", custom.MatchedFilter);
+        Assert.Equal("My filters", custom.MatchedListName);
+    }
 }

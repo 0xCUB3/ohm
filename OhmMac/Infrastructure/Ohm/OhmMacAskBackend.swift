@@ -2283,6 +2283,7 @@ final class OhmAskApprovalRouter {
             isPrivateSpace: access.isPrivateSpace,
             trustDialMode: trust(threadID).dial,
             computerUseEnabled: OhmMacComputer.isEnabled,
+            allowInternalAskTools: true,
             memoryAccess: access,
             approvalHandler: { [weak self] request in
                 await self?.ask(request, threadID: threadID, turnID: turnID, events: events) ?? false
@@ -2344,13 +2345,15 @@ final class OhmAskApprovalRouter {
         events: AsyncStream<BrowserAskEvent>.Continuation
     ) async -> Bool {
         guard !Task.isCancelled, isRunning(threadID, turnID) else { return false }
-        if request.folder != nil {
-            if let decision = trust(threadID).permissions.escalatedFolderApprovalDecision { return decision }
-        } else if request.computer != nil {
-            switch trust(threadID).decision(on: request) {
-            case .allow: return true
-            case .block: return false
-            case .ask: break
+        if !request.requiresExplicitConfirmation {
+            if request.folder != nil {
+                if let decision = trust(threadID).permissions.escalatedFolderApprovalDecision { return decision }
+            } else if request.computer != nil {
+                switch trust(threadID).decision(on: request) {
+                case .allow: return true
+                case .block: return false
+                case .ask: break
+                }
             }
         }
         return await awaitApproval(
@@ -2422,15 +2425,18 @@ final class OhmAskApprovalRouter {
             return approval
         }
         let signsIn = request.toolName == AgentToolDispatcher.signInTool
+        let isRepair = request.toolName == "ohm_repair"
         return BrowserAskApproval(
             id: request.requestID, summary: request.actionSummary, site: request.domain,
             toolName: request.appName ?? request.folder.map(AskSessionStore.abbreviateHome) ?? request.toolName,
             detail: request.detail,
-            actionVerb: signsIn ? String(localized: "Done") : request.kind == .pay ? String(localized: "Pay") : nil,
-            isUndoable: !signsIn && request.proposedAction.tier < .tier2Irreversible
+            fieldDiffs: request.fieldDiffs,
+            actionVerb: request.actionVerb
+                ?? (signsIn ? String(localized: "Done") : request.kind == .pay ? String(localized: "Pay") : nil),
+            isUndoable: !signsIn && !isRepair && request.proposedAction.tier < .tier2Irreversible
                 && request.signedInTextSource == nil,
             reason: request.reason, tabID: request.tabID, signInNeed: request.signInNeed,
-            canTakeover: signsIn || request.tabID != nil || request.appName != nil)
+            canTakeover: !isRepair && (signsIn || request.tabID != nil || request.appName != nil))
     }
 
     static func workspaceApproval(_ request: WorkspaceApprovalRequest) -> BrowserAskApproval {

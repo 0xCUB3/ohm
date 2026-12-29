@@ -3,6 +3,10 @@ import SwiftUI
 
 extension EnvironmentValues {
     @Entry var filterListUpdater: BrowserFilterListUpdater?
+    #if os(macOS)
+        @Entry var ohmDiagnostics: OhmMacDiagnosticsService?
+        @Entry var cloudSyncController: BrowserCloudSyncController?
+    #endif
 }
 
 extension Binding where Value == Bool {
@@ -33,6 +37,7 @@ struct OrbitSettingsView: View {
         #if os(macOS)
             case shortcuts
             case advanced
+            case health
             case featureFlags
 
             static let showsFeatureFlagsKey = "ohm.settings.showsFeatureFlags"
@@ -56,6 +61,7 @@ struct OrbitSettingsView: View {
                 case .search: (String(localized: "Search"), "magnifyingglass")
                 case .shortcuts: (String(localized: "Shortcuts"), "keyboard")
                 case .advanced: (String(localized: "Advanced"), "gearshape.2")
+                case .health: (String(localized: "Health"), "stethoscope")
                 case .featureFlags: (String(localized: "Feature Flags"), "flag.2.crossed")
                 case .aiAndMemory: (String(localized: "Agents"), "bubble.left.and.text.bubble.right")
             #else
@@ -205,6 +211,10 @@ struct OrbitSettingsView: View {
     private var aiFeatures: OhmAIFeatures { OhmAIFeatures.shared }
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.filterListUpdater) private var filterListUpdater
+    #if os(macOS)
+        @Environment(\.ohmDiagnostics) private var ohmDiagnostics
+        @Environment(\.cloudSyncController) private var cloudSyncController
+    #endif
 
     // MARK: - Initializers
 
@@ -361,6 +371,12 @@ struct OrbitSettingsView: View {
             case .devices: OrbitDevicesSettingsPane(ohm: ohm)
             case .shortcuts: OrbitShortcutsSettingsPane(shortcuts: shortcuts)
             case .advanced: OrbitAdvancedSettingsPane(browser: browser)
+            case .health:
+                OrbitHealthSettingsPane(
+                    diagnostics: ohmDiagnostics,
+                    cloudSync: cloudSyncController,
+                    onNavigate: { sectionSelection = $0 }
+                )
             case .featureFlags: OrbitFeatureFlagsSettingsPane()
             }
         }

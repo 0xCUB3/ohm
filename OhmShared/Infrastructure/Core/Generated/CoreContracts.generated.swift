@@ -3552,6 +3552,20 @@ struct BlockedPopupTransitioned: Equatable, Sendable {
     let state: BlockedPopupPageState?
 }
 
+struct BlockedRequestExplanation: Equatable, Sendable {
+    let isBlockingEnabled: Bool
+    let isSiteExempt: Bool
+    let shouldBlock: Bool
+    let verdict: String
+    let matchedFilter: String?
+    let exceptionFilter: String?
+    let matchedListName: String?
+    let isImportant: Bool
+    let isRedirect: Bool
+    let filterCompiling: Bool
+    let failingLists: [String]
+}
+
 struct BlockedTracker: Equatable, Sendable {
     let domain: String
     let requests: Int
@@ -5562,6 +5576,15 @@ struct ExpandSavedTabs: Intent, SessionIntent, Equatable, Sendable {
     let workspaceID: UUID
     let spaceID: UUID
     let isExpanded: Bool
+}
+
+struct ExplainBlockedRequest: Query, Equatable, Sendable {
+    typealias Answer = BlockedRequestExplanation
+
+    let spaceID: UUID
+    let url: String
+    let sourceURL: String
+    let resourceKind: BlockedRequestKind
 }
 
 struct ExportFilterBackup: Query, Equatable, Sendable {
@@ -14079,6 +14102,66 @@ struct BlockedPopupStatus: Hashable, Sendable {
             self.retryGuidance = retryGuidance
             self.panelSymbol = panelSymbol
             self.offersAllow = offersAllow
+        }
+    }
+}
+
+/// The members of the core's `BlockedRequestKind`. A member's wire tag is its index in `all`.
+struct BlockedRequestKind: Hashable, Sendable {
+    let tag: Int
+    var name: String { facts.name }
+    private let facts: Facts
+
+    private init(tag: Int, name: String) {
+        self.tag = tag
+        facts = Facts(name: name)
+    }
+
+    static let document = BlockedRequestKind(tag: 0, name: "document")
+    static let subdocument = BlockedRequestKind(tag: 1, name: "subdocument")
+    static let script = BlockedRequestKind(tag: 2, name: "script")
+    static let stylesheet = BlockedRequestKind(tag: 3, name: "stylesheet")
+    static let image = BlockedRequestKind(tag: 4, name: "image")
+    static let font = BlockedRequestKind(tag: 5, name: "font")
+    static let media = BlockedRequestKind(tag: 6, name: "media")
+    static let xmlHttpRequest = BlockedRequestKind(tag: 7, name: "xmlhttprequest")
+    static let webSocket = BlockedRequestKind(tag: 8, name: "websocket")
+    static let ping = BlockedRequestKind(tag: 9, name: "ping")
+    static let object = BlockedRequestKind(tag: 10, name: "object")
+    static let other = BlockedRequestKind(tag: 11, name: "other")
+
+    static let all: [BlockedRequestKind] = [
+        document,
+        subdocument,
+        script,
+        stylesheet,
+        image,
+        font,
+        media,
+        xmlHttpRequest,
+        webSocket,
+        ping,
+        object,
+        other
+    ]
+
+    static func named(_ name: String?) -> BlockedRequestKind? {
+        all.first { $0.name == name }
+    }
+
+    static func == (lhs: BlockedRequestKind, rhs: BlockedRequestKind) -> Bool {
+        lhs.tag == rhs.tag
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(tag)
+    }
+
+    private final class Facts: Sendable {
+        let name: String
+
+        init(name: String) {
+            self.name = name
         }
     }
 }

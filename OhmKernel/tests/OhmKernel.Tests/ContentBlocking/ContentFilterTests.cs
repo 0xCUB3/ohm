@@ -176,4 +176,26 @@ public sealed class ContentFilterTests {
         Assert.Equal(["#sponsor"], filter.HiddenSelectors(["ad-banner"], ["sponsor"], [.. news.Exceptions, "[data-ad=\"top\"]"]));
         Assert.Empty(filter.HiddenSelectors([], [], []));
     }
+
+    [Fact]
+    public void ExplainNamesTheMatchingFilterAndException() {
+        var blocked = Explain(
+            chosen: ["||track.example^$script\n@@||track.example/ok.js^$script"],
+            added: [],
+            resources: null,
+            request: new Request("https://track.example/bad.js", Page, RequestKind.Script));
+        Assert.Equal("block", blocked.Verdict);
+        Assert.True(blocked.Matched);
+        Assert.Equal("||track.example^$script", blocked.Filter);
+        Assert.Null(blocked.Exception);
+
+        var allowed = Explain(
+            chosen: ["||track.example^$script\n@@||track.example/ok.js^$script"],
+            added: [],
+            resources: null,
+            request: new Request("https://track.example/ok.js", Page, RequestKind.Script));
+        Assert.Equal("allow", allowed.Verdict);
+        Assert.False(allowed.Matched);
+        Assert.Equal("@@||track.example/ok.js^$script", allowed.Exception);
+    }
 }

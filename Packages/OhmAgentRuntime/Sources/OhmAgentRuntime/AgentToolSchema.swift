@@ -394,13 +394,22 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
     public var folder: String?
     public var appName: String?
     public var signInNeed: SignInNeed?
+    /// When true, the host must always show an explicit confirmation card and
+    /// never auto-approve via hands-free mode or trusted sites.
+    public let requiresExplicitConfirmation: Bool
+    /// Key-value diff rows (`"Setting": "Old -> New"`, `"Scope": "All Spaces"`)
+    /// shown on the native confirmation card.
+    public let fieldDiffs: [String: String]
+    /// Primary confirm button label, such as `"Apply Fix"` or `"Undo Fix"`.
+    public let actionVerb: String?
 
     public init(
         requestID: UUID = UUID(), toolName: String, domain: String, actionSummary: String,
         reversibility: ReversibilityLevel, tabID: UUID? = nil, ref: String? = nil, detail: String? = nil,
         scopeTaint: ScopeTaintGate? = nil, sourceOrigin: String? = nil, targetOrigin: String? = nil,
         kind: ProposedBrowserAction.Kind? = nil, signedInTextSource: String? = nil,
-        reason: String? = nil, signInNeed: SignInNeed? = nil
+        reason: String? = nil, signInNeed: SignInNeed? = nil,
+        requiresExplicitConfirmation: Bool = false, fieldDiffs: [String: String] = [:], actionVerb: String? = nil
     ) {
         (self.requestID, self.toolName, self.domain, self.actionSummary, self.reversibility) = (
             requestID, toolName, domain, actionSummary, reversibility
@@ -410,6 +419,9 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
         )
         (self.kind, self.signedInTextSource, self.reason, self.signInNeed) = (
             kind, signedInTextSource, reason, signInNeed
+        )
+        (self.requiresExplicitConfirmation, self.fieldDiffs, self.actionVerb) = (
+            requiresExplicitConfirmation, fieldDiffs, actionVerb
         )
     }
     static func ofOwnTool(_ tool: String, command: String?, path: String?, isReading: Bool, detail: [String])
@@ -453,6 +465,9 @@ public struct AgentPolicyContext: Sendable {
     public let autoStartDriving: Bool
     public let isHumanDirectAction: Bool
     public let computerUseEnabled: Bool
+    /// True only for Ohm's own internal Ask turns; false for external MCP clients so self-heal tools
+    /// (`ohm_diagnose`, `ohm_repair`) are blocked even via nested `browser_repl` dispatch.
+    public let allowInternalAskTools: Bool
     public let memoryAccess: MemoryAccessContext?
     public let approvalHandler: (@Sendable (AgentApprovalRequest) async -> Bool)?
     public let workspaceApprovalHandler: (@Sendable (WorkspaceApprovalRequest) async -> WorkspaceApprovalDecision)?
@@ -463,7 +478,8 @@ public struct AgentPolicyContext: Sendable {
 
     public init(
         isPrivateSpace: Bool = false, trustDialMode: TrustDialMode = .ask, autoStartDriving: Bool = true,
-        isHumanDirectAction: Bool = false, computerUseEnabled: Bool = false, memoryAccess: MemoryAccessContext? = nil,
+        isHumanDirectAction: Bool = false, computerUseEnabled: Bool = false, allowInternalAskTools: Bool = false,
+        memoryAccess: MemoryAccessContext? = nil,
         approvalHandler: (@Sendable (AgentApprovalRequest) async -> Bool)? = nil,
         workspaceApprovalHandler: (@Sendable (WorkspaceApprovalRequest) async -> WorkspaceApprovalDecision)? = nil,
         onWorkspaceBound: (@Sendable (WorkspaceBindingEvent) async -> Void)? = nil,
@@ -473,21 +489,22 @@ public struct AgentPolicyContext: Sendable {
         (self.isPrivateSpace, self.trustDialMode, self.autoStartDriving, self.isHumanDirectAction) = (
             isPrivateSpace, trustDialMode, autoStartDriving, isHumanDirectAction
         )
-        (self.computerUseEnabled, self.memoryAccess, self.approvalHandler, self.workspaceApprovalHandler) = (
-            computerUseEnabled, memoryAccess, approvalHandler, workspaceApprovalHandler
+        (self.computerUseEnabled, self.allowInternalAskTools, self.memoryAccess, self.approvalHandler) = (
+            computerUseEnabled, allowInternalAskTools, memoryAccess, approvalHandler
         )
-        (self.onWorkspaceBound, self.permissions, self.onVaultUsed, self.excludedToolNames) = (
-            onWorkspaceBound, permissions, onVaultUsed, excludedToolNames
+        (self.workspaceApprovalHandler, self.onWorkspaceBound, self.permissions, self.onVaultUsed) = (
+            workspaceApprovalHandler, onWorkspaceBound, permissions, onVaultUsed
         )
+        self.excludedToolNames = excludedToolNames
     }
     public func withExcludedToolNames(_ excluded: Set<String>) -> AgentPolicyContext {
         guard !excluded.isEmpty else { return self }
         return AgentPolicyContext(
             isPrivateSpace: isPrivateSpace, trustDialMode: trustDialMode, autoStartDriving: autoStartDriving,
             isHumanDirectAction: isHumanDirectAction, computerUseEnabled: computerUseEnabled,
-            memoryAccess: memoryAccess, approvalHandler: approvalHandler,
-            workspaceApprovalHandler: workspaceApprovalHandler, onWorkspaceBound: onWorkspaceBound,
-            permissions: permissions, onVaultUsed: onVaultUsed,
+            allowInternalAskTools: allowInternalAskTools, memoryAccess: memoryAccess,
+            approvalHandler: approvalHandler, workspaceApprovalHandler: workspaceApprovalHandler,
+            onWorkspaceBound: onWorkspaceBound, permissions: permissions, onVaultUsed: onVaultUsed,
             excludedToolNames: excludedToolNames.union(excluded))
     }
     func currentPermissions() async -> AgentPermissions {
@@ -845,6 +862,28 @@ public enum AgentToolCatalog {
             requestSecretTool,
             askQuestionTool,
             ro(visualsGuideToolName, additional: false),
+            ro(
+                "ohm_diagnose",
+                [
+                    "scope": en(
+                        [
+                            "all", "site", "adblock", "settings", "harnesses", "permissions",
+                            "sync", "extensions", "logs", "bug_report",
+                        ], "all"),
+                    "tabID": s, "testURL": s, "initiator": s,
+                    "resourceType": en(
+                        [
+                            "document", "subdocument", "script", "stylesheet", "image", "font",
+                            "media", "xmlhttprequest", "websocket", "ping", "object", "other",
+                        ], "document"),
+                    "settingQuery": s, "symptom": s, "reloadToCapture": bool(false),
+                ]),
+            schema(
+                "ohm_repair",
+                [
+                    "action": en(["apply", "undo"], "apply"),
+                    "proposalID": s, "repairID": s,
+                ]),
         ]
     }()
 
@@ -934,12 +973,16 @@ public enum AgentToolCatalog {
         "orchestrator_capabilities", "delegate_task", "task_status", "task_cancel",
         "thread", "watch", "schedule_task",
     ]
+    /// Internal self-inspection and self-healing tools. Only Ohm's own Ask harnesses get them, never external MCP clients.
+    public static let selfHealToolNames: Set<String> = ["ohm_diagnose", "ohm_repair"]
     public static let askMCPToolNames: Set<String> = Set(allTools.map(\.name))
     public static let askMCPTools: [AgentToolDefinition] = allTools
-    /// External MCP agents have no chat to ask or draw in and no Ask orchestration host.
+    /// External MCP agents have no chat to ask or draw in and no Ask orchestration or self-heal host.
     public static let mcpToolNames: Set<String> =
         askMCPToolNames
-        .subtracting(orchestrationToolNames).subtracting([askQuestionToolName, visualsGuideToolName])
+        .subtracting(orchestrationToolNames)
+        .subtracting(selfHealToolNames)
+        .subtracting([askQuestionToolName, visualsGuideToolName])
     public static let mcpTools: [AgentToolDefinition] = allTools.filter { mcpToolNames.contains($0.name) }
     /// Accepted keys for strict `browser_*` argument validation (including internal/legacy aliases).
     fileprivate static let validBrowserArguments: [String: Set<String>] = {
@@ -1048,6 +1091,8 @@ public actor AgentToolDispatcher {
     private var grantedTabIDs: Set<UUID> = []
     private var signedInText = SignedInTextLedger()
     private var credentialedOrigins: [String] = []
+    /// Single-use repair proposals issued by `ohm_diagnose` in this turn, cleared on every new run.
+    private var issuedRepairProposals: [String: AgentRepairProposal] = [:]
     private var lastReadOrigin: String?
     private var readAddresses: [UUID: String] = [:]
     private var latestRefsByTabID: [UUID: [PageRef]] = [:]
@@ -1162,6 +1207,7 @@ public actor AgentToolDispatcher {
         credentialedOrigins.removeAll()
         signedInText.begin(personWords: personWords)
         computerUse.beginTask()
+        issuedRepairProposals.removeAll()
         scopeTaintGate = ScopeTaintGate()
         let count = isPrivate ? 0 : (attachedTabIDs.isEmpty ? (attachedTabID == nil ? 0 : 1) : attachedTabIDs.count)
         scopeTaintGate.configure(attachedTabs: count, isPrivate: isPrivate)
@@ -1223,6 +1269,10 @@ public actor AgentToolDispatcher {
     @TaskLocal private static var reachedTabs: ReachedTabs?
 
     private func ensureToolAllowed(_ name: String, context: AgentPolicyContext, viaREPL: Bool = false) throws {
+        if AgentToolCatalog.selfHealToolNames.contains(name), !context.allowInternalAskTools {
+            throw AgentDispatchError.blockedByPolicy(
+                "Self-diagnosis and repair are only available inside Ohm Ask, not to external MCP clients.")
+        }
         if AgentToolCatalog.replOnlyToolNames.contains(name) {
             let allowed =
                 (viaREPL && (allowedToolNames?.contains("browser_repl") ?? true)
@@ -1548,6 +1598,8 @@ public actor AgentToolDispatcher {
             guard let replEvaluator else { throw AgentDispatchError.replUnavailable }
             return try await replEvaluator(try Self.req("code", args), context, Self.dbl("timeoutSeconds", args))
         case "computer": return try await runComputerAction(args: args, context: context)
+        case "ohm_diagnose": return try await runOhmDiagnose(args: args, context: context)
+        case "ohm_repair": return try await runOhmRepair(args: args, context: context)
         case "memory":
             return try await executeMemoryAction(args: args, context: context)
         case "activity":
@@ -3664,6 +3716,246 @@ public actor AgentToolDispatcher {
         return try await bridge.controlAdBlocker(action: action, values: values)
     }
 
+    // MARK: - Self-Inspection & Self-Healing
+
+    private func requireExplicitRepairApproval(
+        _ request: AgentApprovalRequest, context: AgentPolicyContext
+    ) async throws {
+        guard let handler = context.approvalHandler else {
+            throw AgentDispatchError.approvalRequired(request)
+        }
+        let approved = await handler(request)
+        if !approved {
+            throw AgentDispatchError.declinedByPerson(request)
+        }
+    }
+
+    private func runOhmDiagnose(args: [String: Any], context: AgentPolicyContext) async throws -> String {
+        let mode = await context.currentPermissions().mode
+        let decision = OhmSelfHealGate.decide(
+            isInternalAsk: context.allowInternalAskTools,
+            isPrivateOrLockedSpace: context.isPrivateSpace,
+            isReadOnlyMode: mode == .look,
+            isRepair: false,
+            tier: .readOnly,
+            hasValidProposal: false,
+            explicitUserApproved: false,
+            readUntrustedContent: scopeTaintGate.readUntrusted
+        )
+        guard decision.allowed else {
+            throw AgentDispatchError.blockedByPolicy(decision.reason ?? "ohm_diagnose is not allowed in this context.")
+        }
+        let bridge = try requireBridge()
+        let scope = Self.trimmed(Self.str("scope", args)).lowercased()
+        let resolvedScope = scope.isEmpty ? "all" : scope
+        let tabID: UUID?
+        if let rawTabID = Self.str("tabID", args), !rawTabID.isEmpty {
+            guard let parsed = UUID(uuidString: rawTabID.trimmingCharacters(in: .whitespaces)) else {
+                throw Self.invalid("Invalid 'tabID'")
+            }
+            tabID = parsed
+        } else {
+            tabID = attachedTabID
+        }
+        let request = AgentDiagnoseRequest(
+            scope: resolvedScope,
+            tabID: tabID,
+            testURL: Self.str("testURL", args),
+            initiator: Self.str("initiator", args),
+            resourceType: Self.str("resourceType", args),
+            settingQuery: Self.str("settingQuery", args),
+            symptom: Self.str("symptom", args),
+            reloadToCapture: Self.flag("reloadToCapture", args)
+        )
+        let report = try await bridge.diagnoseOhm(request, access: context.effectiveMemoryAccess)
+        for proposal in report.proposals where proposal.tier == .confirmable {
+            issuedRepairProposals[proposal.proposalID] = proposal
+        }
+        return try encodeCodable(report)
+    }
+
+    private func runOhmRepair(args: [String: Any], context: AgentPolicyContext) async throws -> String {
+        guard !context.isPrivateSpace else {
+            throw AgentDispatchError.blockedByPolicy("Ohm never inspects or modifies Private or locked Spaces.")
+        }
+        let mode = await context.currentPermissions().mode
+        let rawAction = Self.trimmed(Self.str("action", args)).lowercased()
+        let action = rawAction.isEmpty ? "apply" : rawAction
+        let bridge = try requireBridge()
+
+        if action == "undo" {
+            guard let rawRepairID = Self.str("repairID", args),
+                let repairID = UUID(uuidString: rawRepairID.trimmingCharacters(in: .whitespaces))
+            else {
+                throw Self.invalid("Missing or invalid 'repairID'")
+            }
+            guard let record = OhmDiagnosticJournal.shared.repair(id: repairID) else {
+                throw AgentDispatchError.blockedByPolicy("No repair with id '\(repairID.uuidString)' was found.")
+            }
+            guard record.isUndoable, record.undoneAt == nil else {
+                throw AgentDispatchError.blockedByPolicy("That repair cannot be undone or was already reverted.")
+            }
+            let preCheck = OhmSelfHealGate.decide(
+                isInternalAsk: context.allowInternalAskTools,
+                isPrivateOrLockedSpace: context.isPrivateSpace,
+                isReadOnlyMode: mode == .look,
+                isRepair: true,
+                tier: .confirmable,
+                hasValidProposal: true,
+                explicitUserApproved: false,
+                readUntrustedContent: scopeTaintGate.readUntrusted
+            )
+            guard preCheck.requiresConfirmation else {
+                throw AgentDispatchError.blockedByPolicy(preCheck.reason ?? "Undo is not allowed.")
+            }
+            let detailParts = [
+                "Reverts '\(record.summary)' (\(record.scope)).",
+                preCheck.provenanceWarning,
+            ].compactMap { $0 }
+            let request = AgentApprovalRequest(
+                toolName: "ohm_repair",
+                domain: record.host ?? "ohm",
+                actionSummary: "Undo: \(record.summary)",
+                reversibility: .siteCanUndo,
+                detail: detailParts.joined(separator: " "),
+                requiresExplicitConfirmation: true,
+                fieldDiffs: [
+                    "Revert": "\(record.afterValue) -> \(record.beforeValue)",
+                    "Scope": record.scope,
+                ],
+                actionVerb: "Undo Fix"
+            )
+            try await requireExplicitRepairApproval(request, context: context)
+            let postCheck = OhmSelfHealGate.decide(
+                isInternalAsk: context.allowInternalAskTools,
+                isPrivateOrLockedSpace: context.isPrivateSpace,
+                isReadOnlyMode: mode == .look,
+                isRepair: true,
+                tier: .confirmable,
+                hasValidProposal: true,
+                explicitUserApproved: true,
+                readUntrustedContent: scopeTaintGate.readUntrusted
+            )
+            guard postCheck.allowed else {
+                throw AgentDispatchError.blockedByPolicy(postCheck.reason ?? "Undo blocked by policy.")
+            }
+            let outcome = try await bridge.undoOhmRepair(record, access: context.effectiveMemoryAccess)
+            if outcome.ok {
+                OhmDiagnosticJournal.shared.markRepairUndone(id: repairID)
+            }
+            return try encodeCodable(outcome)
+        }
+
+        guard let proposalID = Self.str("proposalID", args), !proposalID.isEmpty else {
+            throw Self.invalid(
+                "ohm_repair requires 'proposalID' from ohm_diagnose (or action: 'undo' with 'repairID').")
+        }
+        guard let proposal = issuedRepairProposals[proposalID] else {
+            throw AgentDispatchError.blockedByPolicy(
+                "Repair proposal '\(proposalID)' is missing, already used, or from an earlier turn. Run ohm_diagnose first."
+            )
+        }
+        let notExpired = proposal.expiresAt > Date()
+        if !notExpired {
+            issuedRepairProposals.removeValue(forKey: proposalID)
+        }
+        let preCheck = OhmSelfHealGate.decide(
+            isInternalAsk: context.allowInternalAskTools,
+            isPrivateOrLockedSpace: context.isPrivateSpace,
+            isReadOnlyMode: mode == .look,
+            isRepair: true,
+            tier: proposal.tier,
+            hasValidProposal: notExpired,
+            explicitUserApproved: false,
+            readUntrustedContent: scopeTaintGate.readUntrusted
+        )
+        guard preCheck.requiresConfirmation else {
+            throw AgentDispatchError.blockedByPolicy(preCheck.reason ?? "Repair is not allowed.")
+        }
+
+        // Single-use consumption before executing so a proposal can never be replayed.
+        issuedRepairProposals.removeValue(forKey: proposalID)
+
+        let detailParts = [
+            proposal.summary,
+            "Scope: \(proposal.scope).",
+            proposal.isUndoable ? "You can undo this change." : nil,
+            preCheck.provenanceWarning,
+        ].compactMap { $0 }
+        let approvalRequest = AgentApprovalRequest(
+            toolName: "ohm_repair",
+            domain: proposal.host ?? "ohm",
+            actionSummary: proposal.title,
+            reversibility: proposal.isUndoable ? .siteCanUndo : .irreversible,
+            tabID: proposal.tabID,
+            detail: detailParts.joined(separator: " "),
+            requiresExplicitConfirmation: true,
+            fieldDiffs: [
+                proposal.title: "\(proposal.beforeValue) -> \(proposal.afterValue)",
+                "Scope": proposal.scope,
+            ],
+            actionVerb: "Apply Fix"
+        )
+        try await requireExplicitRepairApproval(approvalRequest, context: context)
+        let postCheck = OhmSelfHealGate.decide(
+            isInternalAsk: context.allowInternalAskTools,
+            isPrivateOrLockedSpace: context.isPrivateSpace,
+            isReadOnlyMode: mode == .look,
+            isRepair: true,
+            tier: proposal.tier,
+            hasValidProposal: true,
+            explicitUserApproved: true,
+            readUntrustedContent: scopeTaintGate.readUntrusted
+        )
+        guard postCheck.allowed else {
+            throw AgentDispatchError.blockedByPolicy(postCheck.reason ?? "Repair blocked by policy.")
+        }
+
+        let outcome = try await bridge.applyOhmRepair(proposal, access: context.effectiveMemoryAccess)
+        var recordedID = outcome.repairID
+        var repeatWarning = outcome.repeatWorkaroundWarning
+        if outcome.ok {
+            let record = OhmRepairRecord(
+                id: outcome.repairID ?? UUID(),
+                actionKind: proposal.actionKind.rawValue,
+                summary: proposal.title,
+                scope: proposal.scope,
+                host: proposal.host,
+                beforeValue: outcome.beforeValue,
+                afterValue: outcome.afterValue,
+                verified: outcome.verified,
+                isUndoable: outcome.isUndoable,
+                undoPayloadJSON: outcome.undoPayloadJSON
+            )
+            OhmDiagnosticJournal.shared.recordRepair(record)
+            recordedID = record.id
+            if proposal.actionKind.isWorkaround, let host = proposal.host {
+                let count = OhmDiagnosticJournal.shared.repeatedWorkaroundCount(
+                    forHost: host, actionKind: proposal.actionKind.rawValue)
+                if count >= 2, repeatWarning == nil {
+                    repeatWarning =
+                        "Ohm has applied '\(proposal.actionKind.rawValue)' \(count) times for \(host). This may be an Ohm bug; call ohm_diagnose(scope: \"bug_report\") to draft a redacted report."
+                }
+            }
+        }
+        let finalOutcome = AgentRepairOutcome(
+            ok: outcome.ok,
+            actionKind: outcome.actionKind,
+            summary: outcome.summary,
+            scope: outcome.scope,
+            beforeValue: outcome.beforeValue,
+            afterValue: outcome.afterValue,
+            verified: outcome.verified,
+            verificationDetail: outcome.verificationDetail,
+            repairID: recordedID,
+            isUndoable: outcome.isUndoable,
+            undoPayloadJSON: outcome.undoPayloadJSON,
+            repeatWorkaroundWarning: repeatWarning,
+            bugReport: outcome.bugReport
+        )
+        return try encodeCodable(finalOutcome)
+    }
+
     // MARK: - Computer Use
 
     private func runComputerAction(args: [String: Any], context: AgentPolicyContext) async throws -> String {
@@ -4129,6 +4421,7 @@ public actor AgentToolDispatcher {
         "browser_console", "browser_network", "browser_inspect",
         "activity", "workspace_locate", "workspace_list", "workspace_read",
         "orchestrator_capabilities", "delegate_task", "task_status", "ask_question", "visuals_guide",
+        "ohm_diagnose",
     ]
     private static func isReadOnlyCall(_ toolName: String, args: [String: Any]) -> Bool {
         if readOnlyTools.contains(toolName) { return true }

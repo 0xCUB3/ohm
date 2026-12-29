@@ -325,9 +325,10 @@ public final class REPLEvaluationToken: Sendable {
             AgentPolicyContext(
                 isPrivateSpace: policy.isPrivateSpace, trustDialMode: policy.trustDialMode,
                 autoStartDriving: policy.autoStartDriving, isHumanDirectAction: policy.isHumanDirectAction,
-                computerUseEnabled: policy.computerUseEnabled, memoryAccess: policy.memoryAccess,
-                approvalHandler: approvalHandler, permissions: { await policy.currentPermissions() },
-                onVaultUsed: policy.onVaultUsed))
+                computerUseEnabled: policy.computerUseEnabled, allowInternalAskTools: policy.allowInternalAskTools,
+                memoryAccess: policy.memoryAccess, approvalHandler: approvalHandler,
+                permissions: { await policy.currentPermissions() },
+                onVaultUsed: policy.onVaultUsed, excludedToolNames: policy.excludedToolNames))
     }
 
     /// When the evaluation runs out of its `seconds`: the person's time to answer isn't counted against it.
