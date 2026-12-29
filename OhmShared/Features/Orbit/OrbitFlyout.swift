@@ -14,6 +14,10 @@ enum OrbitFlyout {
         static let railInset: CGFloat = inset
         static let railTile: (height: CGFloat, radius: CGFloat) = (32, rowRadius)
         static let railWidth: CGFloat = railTile.height + 2 * railInset
+        /// Shared height for the rail's Favorites band and the search bar beside it so their dividers meet cleanly.
+        static let headerHeight: CGFloat = railTile.height + 2 * railInset
+        static let pickerHeight: CGFloat = 340
+        static let leadingIconWidth: CGFloat = 16
         static let starWidth: CGFloat = 16
     #else
         static let rowHeight: CGFloat = 44
@@ -24,6 +28,9 @@ enum OrbitFlyout {
         /// Round and well inside, so the popover's own corner doesn't cut it.
         static let railInset: CGFloat = 10
         static let railTile: (height: CGFloat, radius: CGFloat) = (44, 22)
+        static let headerHeight: CGFloat = 52
+        static let pickerHeight: CGFloat = 330
+        static let leadingIconWidth: CGFloat = 22
         static let starWidth: CGFloat = 24
     #endif
     static let favoriteStarColor = Color(
@@ -72,20 +79,37 @@ struct OrbitFlyoutRailPicker<Rail: View, Content: View>: View {
                 Divider()
             }
             VStack(spacing: 0) {
-                TextField(searchPrompt, text: $query)
-                    .textFieldStyle(.plain)
-                    .focused($isSearching)
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                    #endif
-                    .padding(.horizontal, 12)
-                    .frame(height: OrbitFlyout.rowHeight + 8)
-                    .onSubmit { isSubmitting = true }
-                    .onKeyPress(.downArrow) { onStepChoice(1) }
-                    .onKeyPress(.upArrow) { onStepChoice(-1) }
-                    .onKeyPress(.leftArrow) { showsRail ? onStepShelf(-1) : .ignored }
-                    .onKeyPress(.rightArrow) { showsRail ? onStepShelf(1) : .ignored }
+                HStack(spacing: 7) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: OrbitFlyout.leadingIconWidth)
+                        .accessibilityHidden(true)
+                    TextField(searchPrompt, text: $query)
+                        .textFieldStyle(.plain)
+                        .focused($isSearching)
+                        .autocorrectionDisabled()
+                        #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                        #endif
+                        .onSubmit { isSubmitting = true }
+                        .onKeyPress(.downArrow) { onStepChoice(1) }
+                        .onKeyPress(.upArrow) { onStepChoice(-1) }
+                        .onKeyPress(.leftArrow) { showsRail ? onStepShelf(-1) : .ignored }
+                        .onKeyPress(.rightArrow) { showsRail ? onStepShelf(1) : .ignored }
+                    if !query.isEmpty {
+                        Button("Clear Search", systemImage: "xmark.circle.fill") { query = "" }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.tertiary)
+                            .help("Clear Search")
+                    }
+                }
+                .padding(.leading, OrbitFlyout.inset + 10)
+                .padding(.trailing, OrbitFlyout.inset + 6)
+                .frame(height: OrbitFlyout.headerHeight)
+                .contentShape(.rect)
+                .onTapGesture { isSearching = true }
                 Divider()
                 content()
             }
@@ -135,21 +159,23 @@ struct OrbitFlyoutRail<Items: View, Footer: View>: View {
     // MARK: - Body
 
     var body: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 0) {
             OrbitFlyoutRailTile(
                 title: String(localized: "Favorites"), isSelected: isFavoritesSelected, action: onSelectFavorites
             ) {
-                Image(systemName: "star.fill").foregroundStyle(.secondary)
+                Image(systemName: "star.fill")
+                    .foregroundStyle(isFavoritesSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
             }
+            .frame(height: OrbitFlyout.headerHeight)
             Divider().padding(.horizontal, 8)
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 4) {
                     items()
                 }
+                .padding(.vertical, 6)
             }
             footer()
         }
-        .padding(.vertical, OrbitFlyout.railInset)
         .frame(width: OrbitFlyout.railWidth)
     }
 }
@@ -164,6 +190,12 @@ struct OrbitFlyoutRailTile<Icon: View>: View {
     @ViewBuilder let icon: () -> Icon
 
     @Environment(\.ohmAccent) private var ohmAccent
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovered = false
+
+    private var tileShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: OrbitFlyout.railTile.radius, style: .continuous)
+    }
 
     // MARK: - Body
 
@@ -172,15 +204,44 @@ struct OrbitFlyoutRailTile<Icon: View>: View {
             icon()
                 .frame(width: OrbitFlyout.railWidth - 2 * OrbitFlyout.railInset, height: OrbitFlyout.railTile.height)
                 .background(
-                    isSelected ? AnyShapeStyle(OrbitFlyout.selectionFill(accent: ohmAccent)) : AnyShapeStyle(.clear),
-                    in: .rect(cornerRadius: OrbitFlyout.railTile.radius)
+                    isSelected
+                        ? AnyShapeStyle(OrbitFlyout.selectionFill(accent: ohmAccent))
+                        : isHovered ? AnyShapeStyle(OrbitFlyout.hoverFill) : AnyShapeStyle(.clear),
+                    in: tileShape
                 )
-                .contentShape(.rect)
+                .contentShape(tileShape)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(OrbitFlyoutPressStyle())
+        .onHover { hovering in
+            withAnimation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion)) {
+                isHovered = hovering
+            }
+        }
         .help(title)
         .accessibilityLabel(Text(verbatim: title))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+/// Subtle pressed feedback shared by flyout rows, rail tiles, and footer actions.
+struct OrbitFlyoutPressStyle: ButtonStyle {
+    // MARK: - Body
+
+    func makeBody(configuration: Configuration) -> some View {
+        Face(configuration: configuration)
+    }
+
+    private struct Face: View {
+        let configuration: Configuration
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+        var body: some View {
+            configuration.label
+                .opacity(configuration.isPressed ? 0.72 : 1)
+                .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
+                .animation(
+                    OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion), value: configuration.isPressed)
+        }
     }
 }
 
@@ -191,6 +252,8 @@ struct OrbitFlyoutFavoriteOverlay: View {
     let id: String
     let isHovered: Bool
     @Binding var favoriteIDs: String
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var favorites: [String] { favoriteIDs.split(separator: "\n").map(String.init) }
     private var isFavorite: Bool { favorites.contains(id) }
@@ -212,8 +275,12 @@ struct OrbitFlyoutFavoriteOverlay: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(isFavorite ? AnyShapeStyle(OrbitFlyout.favoriteStarColor) : AnyShapeStyle(.tertiary))
+            .help(isFavorite ? "Remove from Favorites" : "Add to Favorites")
             #if os(macOS)
                 .opacity(isFavorite || isHovered ? 1 : 0)
+                .animation(
+                    OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion),
+                    value: isFavorite || isHovered)
             #endif
             OrbitFlyoutCheckmarkSpace()
         }
@@ -234,6 +301,7 @@ struct OrbitFlyoutRow<Leading: View, Trailing: View>: View {
     @ViewBuilder let trailing: () -> Trailing
 
     @Environment(\.ohmAccent) private var ohmAccent
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var rowShape: RoundedRectangle {
         RoundedRectangle(cornerRadius: OrbitFlyout.rowRadius, style: .continuous)
@@ -262,9 +330,10 @@ struct OrbitFlyoutRow<Leading: View, Trailing: View>: View {
             .frame(minHeight: OrbitFlyout.rowHeight)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(fill, in: rowShape)
+            .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: isHighlighted)
             .contentShape(rowShape)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(OrbitFlyoutPressStyle())
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

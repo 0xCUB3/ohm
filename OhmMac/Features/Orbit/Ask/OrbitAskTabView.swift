@@ -97,7 +97,7 @@ struct OrbitAskTabView: View {
                     thread: ask.current(in: model?.browser.shownSpace?.id), ohm: ohm,
                     isDrawerPresented: isDrawerPresented, externalFocusRequest: focusRequest,
                     usesWindowToolbar: usesWindowToolbar, onOpenSettings: onOpenSettings,
-                    onMove: onMove, onCloseDrawer: onCloseDrawer)
+                    onMove: onMove, canMove: onMove != nil, onCloseDrawer: onCloseDrawer)
             } else {
                 ContentUnavailableView(
                     "Agents Unavailable", systemImage: "sparkles",
@@ -105,8 +105,8 @@ struct OrbitAskTabView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // A tab lies on the window's own ground, as an empty page does, and the inspector on its own.
-        .background { if onCloseDrawer == nil { Color(nsColor: .windowBackgroundColor) } }
+        // A tab lies on the neutral page ground (#1E1E1E in dark mode), and the inspector on its own.
+        .background { if onCloseDrawer == nil { BrowserStartPageCard.ground } }
         .task {
             guard let ask = ohm?.activate().ask, ask.providers.isEmpty else { return }
             await ask.refreshProviders()
@@ -153,7 +153,7 @@ private struct OrbitAskTabContent: View, Equatable {
     private static let leastWidthWithChatList: CGFloat = 720
     static let readingWidth: CGFloat = 736
     /// What the inspector's buttons take of the toolbar beside its title.
-    private static let toolbarButtonsWidth: CGFloat = 180
+    nonisolated private static let toolbarButtonsWidth: CGFloat = 180
     private static let dockTransition: AnyTransition =
         .scale(scale: OhmMotion.entranceScale, anchor: .bottom).combined(with: .opacity)
 
@@ -389,6 +389,7 @@ private struct OrbitAskTabContent: View, Equatable {
     let usesWindowToolbar: Bool
     let onOpenSettings: ((BrowserSettingsDestination?) -> Void)?
     let onMove: (() -> Void)?
+    let canMove: Bool
     let onCloseDrawer: (() -> Void)?
 
     @Environment(BrowserRootModel.self) private var model: BrowserRootModel?
@@ -470,7 +471,7 @@ private struct OrbitAskTabContent: View, Equatable {
         return sameThread && one.isDrawerPresented == other.isDrawerPresented
             && one.externalFocusRequest == other.externalFocusRequest
             && one.usesWindowToolbar == other.usesWindowToolbar
-            && (one.onMove == nil) == (other.onMove == nil)
+            && one.canMove == other.canMove
     }
 
     // MARK: - Body
@@ -1004,9 +1005,6 @@ private struct OrbitAskTabContent: View, Equatable {
             OhmAIFeatures.shared.isEnabled && !hidesPages && thread?.hostDeviceID != nil && !room.showsPages
         let working = (room.hasRoom || showsInlineRemoteDeck) ? nil : workingItem(in: items)
         let isEmptyFullTab = !isDrawer && (thread?.turns.isEmpty ?? true)
-        let pendingFolder = OrbitAskDraftState.shared(for: ask).folder(
-            in: spaceID, defaultPath: ask.startingFolder(in: spaceID))
-        let emptyFolderLabel = thread?.workspaceName ?? (pendingFolder.path == nil ? nil : ask.name(of: pendingFolder))
         return VStack(spacing: 0) {
             if let onCloseDrawer, !usesWindowToolbar {
                 drawerHeader(close: onCloseDrawer).zIndex(1)
@@ -1027,10 +1025,6 @@ private struct OrbitAskTabContent: View, Equatable {
                     }
                     if isEmptyFullTab {
                         Spacer(minLength: 0)
-                        if let emptyFolderLabel {
-                            Label(emptyFolderLabel, systemImage: "folder").foregroundStyle(.secondary)
-                                .padding(.bottom, 12)
-                        }
                     } else {
                         // Marks beside the list's edge look like a part of it.
                         transcriptArea(
@@ -1061,15 +1055,15 @@ private struct OrbitAskTabContent: View, Equatable {
                     }
                     // Keep one mounted composer across empty, populated, and first-send states.
                     composerBar(presentsCommandListBelow: isEmptyFullTab)
-                        .overlay(alignment: .topLeading) {
-                            if isEmptyFullTab {
-                                starters.alignmentGuide(.top) { $0[.bottom] }
-                            }
-                        }
                         .frame(maxWidth: isDrawer ? .infinity : width)
                         .padding(.bottom, !isEmptyFullTab && holdsWindowControls ? 8 : 0)
+                        .zIndex(1)
                     if isEmptyFullTab {
                         Spacer(minLength: 0)
+                            .frame(maxWidth: .infinity)
+                            .overlay(alignment: .topLeading) { starters(belowComposer: true) }
+                        // Subtle upward optical lift matching the header band above and starters below.
+                        Color.clear.frame(height: 28).accessibilityHidden(true)
                     }
                 }
                 // The chat slides over as one piece, laid out for the room it ends up with.
@@ -1331,22 +1325,16 @@ private struct OrbitAskTabContent: View, Equatable {
                         showsRail: showsRail, isActive: isActive)
                 })
         } else {
-            // The composer's own placeholder already says what to do.
-            Group {
-                if let contextLabel = thread?.workspaceName {
-                    Label(contextLabel, systemImage: "folder").foregroundStyle(.secondary)
-                } else {
-                    Color.clear
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .overlay(alignment: .bottomLeading) { starters }
+            // The composer's own placeholder and folder chip already describe the empty draft.
+            Color.clear
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .bottomLeading) { starters(belowComposer: false) }
         }
     }
 
-    /// Ways to begin a chat nothing was said in, over the message field's own words.
+    /// Ways to begin a chat nothing was said in, below the centered full-tab composer or above the drawer's.
     @ViewBuilder
-    private var starters: some View {
+    private func starters(belowComposer: Bool) -> some View {
         if let model, !model.browser.isPrivateBrowsing, !model.selectedSpaceIsLocked,
             thread.map({ !$0.hasTurns && $0.remoteSessionID == nil }) ?? true
         {
@@ -1366,7 +1354,8 @@ private struct OrbitAskTabContent: View, Equatable {
             // As wide as the field, and as far in as its words.
             .padding(.horizontal, 12)
             .frame(maxWidth: isDrawer ? .infinity : Self.readingWidth, alignment: .leading)
-            .padding(.horizontal, 12).padding(.bottom, 12)
+            .padding(.horizontal, 12)
+            .padding(.bottom, belowComposer ? 0 : 8)
             .frame(maxWidth: .infinity)
         }
     }

@@ -90,6 +90,8 @@ struct OrbitAskComposerTextView: NSViewRepresentable {
             context.coordinator.lastComposerID = composerID
         }
         context.coordinator.parent = self
+        context.coordinator.isInUpdate = true
+        defer { context.coordinator.isInUpdate = false }
         textView.isVisible = isVisible
         textView.minSize = NSSize(width: 0, height: minHeight)
         textView.ghost = ghost
@@ -139,6 +141,7 @@ struct OrbitAskComposerTextView: NSViewRepresentable {
         var lastComposerID: AnyHashable
         var lastFocusRequest: Int
         var isApplyingProgrammatic = false
+        var isInUpdate = false
         init(parent: OrbitAskComposerTextView) {
             self.parent = parent
             self.lastComposerID = parent.composerID
@@ -258,25 +261,42 @@ final class OrbitAskComposerNSTextView: NSTextView {
     }
     override func becomeFirstResponder() -> Bool {
         let became = super.becomeFirstResponder()
-        if became, let coordinator, !coordinator.parent.isFocused { coordinator.parent.isFocused = true }
+        if became, let coordinator, !coordinator.parent.isFocused {
+            updateFocusBinding(true, coordinator: coordinator)
+        }
         return became
     }
     override func resignFirstResponder() -> Bool {
         let resigned = super.resignFirstResponder()
-        if resigned, let coordinator, coordinator.parent.isFocused { coordinator.parent.isFocused = false }
+        if resigned, let coordinator, coordinator.parent.isFocused {
+            updateFocusBinding(false, coordinator: coordinator)
+        }
         return resigned
+    }
+    private func updateFocusBinding(_ focused: Bool, coordinator: OrbitAskComposerTextView.Coordinator) {
+        if coordinator.isInUpdate {
+            DispatchQueue.main.async { [weak coordinator] in
+                guard let coordinator, coordinator.parent.isFocused != focused else { return }
+                coordinator.parent.isFocused = focused
+            }
+        } else {
+            coordinator.parent.isFocused = focused
+        }
     }
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard let ghost, string == ghost.text, !hasMarkedText(), let textContainer, let layoutManager else { return }
         var origin = NSPoint(
             x: textContainerInset.width + textContainer.lineFragmentPadding, y: textContainerInset.height)
-        if !string.isEmpty {
+        if !string.isEmpty, layoutManager.numberOfGlyphs > 0 {
             let end = layoutManager.boundingRect(
                 forGlyphRange: NSRange(location: layoutManager.numberOfGlyphs - 1, length: 1), in: textContainer)
             origin = NSPoint(x: origin.x + end.maxX, y: origin.y + end.minY)
         }
-        let font = font ?? .systemFont(ofSize: 13.5)
+        let drawWidth = max(0, bounds.width - origin.x)
+        let drawHeight = max(0, bounds.height - origin.y)
+        guard drawWidth > 0, drawHeight > 0 else { return }
+        let font = font ?? .systemFont(ofSize: 14)
         let words = NSMutableAttributedString(
             string: ghost.words, attributes: [.font: font, .foregroundColor: Self.ghostColor])
         if ghost.takesTab {
@@ -285,7 +305,7 @@ final class OrbitAskComposerNSTextView: NSTextView {
             words.append(tab)
         }
         words.draw(
-            with: NSRect(x: origin.x, y: origin.y, width: bounds.width - origin.x, height: bounds.height - origin.y),
+            with: NSRect(x: origin.x, y: origin.y, width: drawWidth, height: drawHeight),
             options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
     }
     override func paste(_ sender: Any?) {

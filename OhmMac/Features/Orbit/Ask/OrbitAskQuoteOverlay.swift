@@ -5,7 +5,7 @@ import SwiftUI
 struct OrbitAskQuoteOverlay: View {
     // MARK: - Static Variables
 
-    private static let space = "orbit-ask-quotes"
+    nonisolated private static let space = "orbit-ask-quotes"
 
     // MARK: - Variables
 

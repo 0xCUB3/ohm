@@ -1,0 +1,13 @@
+{
+  "entries": [
+    {
+      "id": "mac-ask-newchat-flyout-polish",
+      "category": "improved",
+      "platforms": [
+        "mac",
+        "ios"
+      ],
+      "message": "Refined the New Chat canvas, folder picker, and model picker with unified geometry, neutral dark surfaces, and cleaner hover states."
+    }
+  ]
+}
