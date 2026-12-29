@@ -29,6 +29,7 @@ public struct ContextActivityDigest: Equatable, Sendable {
 
     public let items: [Item]
     public let prompt: String
+    public let fingerprint: String
     public var tokenCount: Int { prompt.isEmpty ? 0 : MemoryRouter.estimatedTokens(prompt) }
 
     // MARK: - Initializers
@@ -75,5 +76,18 @@ public struct ContextActivityDigest: Equatable, Sendable {
         }
         items = selected
         prompt = selected.isEmpty ? "" : summary
+        fingerprint = Self.fingerprint(of: selected)
+    }
+
+    // MARK: - Actions
+
+    /// Stable hash over recurring items (minute-level dwell) and an optional exclusion salt.
+    public static func fingerprint(of items: [Item], salt: String = "") -> String {
+        guard !items.isEmpty else { return "" }
+        let lines = items.map {
+            "\($0.kind.rawValue)\u{1F}\($0.value)\u{1F}\($0.distinctDays)\u{1F}\($0.dwellSeconds / 60)"
+        }.sorted()
+        let payload = (salt.isEmpty ? lines : [salt] + lines).joined(separator: "\u{1E}")
+        return MemoryVault.sha256Hex(Data(payload.utf8))
     }
 }

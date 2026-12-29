@@ -9,8 +9,9 @@ import OhmMemory
 final class MemoryConsolidationScheduler {
     // MARK: - Static Variables
 
-    private static let chatsKey = "OhmMemoryLastDailyChats"
-    private static let activityKey = "OhmMemoryLastActivityPass"
+    static let chatsKey = "OhmMemoryLastDailyChats"
+    static let activityKey = "OhmMemoryLastActivityPass"
+    static let foregroundBudget: Duration = MemoryDistiller.foregroundBudget
     private static let checkInterval: TimeInterval = 3_600
     private static let idleTime: TimeInterval = 300
     private static let activityWindow: TimeInterval = 14 * 86_400
@@ -23,6 +24,8 @@ final class MemoryConsolidationScheduler {
     private weak var application: BrowserMacApplication?
     private weak var memory: OhmLocalMemoryBackend?
     private let defaults: UserDefaults
+    private let contextStore: ContextBlockStore
+    private let watcherPreferences: @Sendable () -> ActivityWatcherPreferences
     private nonisolated(unsafe) let scheduler = NSBackgroundActivityScheduler(
         identifier: "app.ohm.browser.memory-consolidation")
 
@@ -35,12 +38,16 @@ final class MemoryConsolidationScheduler {
 
     init(
         application: BrowserMacApplication, memory: OhmLocalMemoryBackend, distiller: MemoryDistiller,
-        defaults: UserDefaults = ExternalMemoryPreferences.sharedDefaults
+        defaults: UserDefaults = ExternalMemoryPreferences.sharedDefaults,
+        contextStore: ContextBlockStore = .shared,
+        watcherPreferences: @escaping @Sendable () -> ActivityWatcherPreferences = { .load() }
     ) {
         self.application = application
         self.memory = memory
         self.distiller = distiller
         self.defaults = defaults
+        self.contextStore = contextStore
+        self.watcherPreferences = watcherPreferences
     }
 
     deinit { scheduler.invalidate() }
@@ -61,73 +68,146 @@ final class MemoryConsolidationScheduler {
         }
     }
 
-    private func runIfDue(now: Date = .now) async {
+    @discardableResult
+    func runIfDue(now: Date = .now) async -> MemoryDistiller.ConsolidationResult? {
         guard let memory, OhmAIFeatures.shared.isEnabled, !ProcessInfo.processInfo.isLowPowerModeEnabled,
             // CoreGraphics means any input by a type with all bits set, which Swift doesn't import.
             let anyInput = CGEventType(rawValue: .max),
             CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: anyInput) >= Self.idleTime
-        else { return }
+        else { return nil }
         let preferences = memory.learningPreferences
-        if preferences.learnFromChats, preferences.cadence == .daily, let last = begin(Self.chatsKey, now: now) {
-            distiller.distillChats(since: last)
-        }
-        if preferences.learnFromActivity, preferences.cadence != .manualOnly, Self.watches(at: now),
-            begin(Self.activityKey, now: now) != nil
-        {
-            await consolidate(preferences, now: now)
-        }
+        let chatsSince =
+            preferences.learnFromChats && preferences.cadence == .daily ? dueSince(Self.chatsKey, now: now) : nil
+        let activityDue =
+            preferences.learnFromActivity && preferences.cadence != .manualOnly && watches(at: now)
+            && dueSince(Self.activityKey, now: now) != nil
+        guard chatsSince != nil || activityDue else { return nil }
+        return await runPass(
+            preferences: preferences, chatsSince: chatsSince, includeActivity: activityDue, deadline: nil, now: now)
     }
 
-    /// When the pass at `key` last ran, once it is due again, noting that it runs now. The first one only looks back
-    /// a day.
-    private func begin(_ key: String, now: Date) -> Date? {
+    /// Foreground consolidation ("Dream now") bounded by `budget` (default 4 s), leaving unfinished work checkpointed.
+    @discardableResult
+    func consolidateNow(
+        budget: Duration = MemoryConsolidationScheduler.foregroundBudget, now: Date = .now
+    ) async -> MemoryDistiller.ConsolidationResult {
+        guard let memory, OhmAIFeatures.shared.isEnabled else { return .init() }
+        let preferences = memory.learningPreferences
+        let chatsSince: Date? =
+            preferences.learnFromChats && preferences.cadence != .manualOnly
+            ? (defaults.object(forKey: Self.chatsKey) as? Date) ?? now.addingTimeInterval(-86_400)
+            : nil
+        let includeActivity = preferences.learnFromActivity && preferences.cadence != .manualOnly && watches(at: now)
+        return await runPass(
+            preferences: preferences, chatsSince: chatsSince, includeActivity: includeActivity,
+            deadline: ContinuousClock.now + budget, now: now)
+    }
+
+    /// When the pass at `key` last ran, once it is due again, without advancing the timestamp before success.
+    private func dueSince(_ key: String, now: Date) -> Date? {
         let last = defaults.object(forKey: key) as? Date
         let elapsed = last.map { max(0, Int(now.timeIntervalSince($0))) } ?? .max
         guard ConsolidationTiming().isDue(secondsSinceLast: elapsed, isPluggedIn: Self.isPluggedIn) else { return nil }
-        defaults.set(now, forKey: key)
         return last ?? now.addingTimeInterval(-86_400)
     }
 
-    private static func watches(at now: Date) -> Bool {
-        let watcher = ActivityWatcherPreferences.load()
+    private func runPass(
+        preferences: MemoryLearningPreferences, chatsSince: Date?, includeActivity: Bool,
+        deadline: ContinuousClock.Instant?, now: Date
+    ) async -> MemoryDistiller.ConsolidationResult {
+        let activities = includeActivity ? await collectActivityWork(preferences: preferences, now: now) : []
+        let result = await distiller.consolidate(chatsSince: chatsSince, activities: activities, deadline: deadline)
+        // Advance timestamps only after all eligible work succeeded (including valid empty model replies).
+        if chatsSince != nil && result.deferredTurns == 0 && !result.timedOut {
+            defaults.set(now, forKey: Self.chatsKey)
+            distiller.recordDailyChatsCompleted(at: now)
+        }
+        if includeActivity && result.deferredScopes == 0 && !result.timedOut {
+            defaults.set(now, forKey: Self.activityKey)
+        }
+        return result
+    }
+
+    private func watches(at now: Date) -> Bool {
+        let watcher = watcherPreferences()
         return watcher.isEnabled && watcher.pauseEnd(at: now) == nil
     }
 
     // MARK: - Actions - Activity
 
-    /// Each open Space learns from its own activity alone, and other apps, which belong to none, teach every Space.
-    private func consolidate(_ preferences: MemoryLearningPreferences, now: Date) async {
-        guard let application else { return }
-        let since = now.addingTimeInterval(-Self.activityWindow)
-        var found: [(spaceID: UUID?, items: [ContextActivityDigest.Item])] = []
+    /// Collects only changed open, unlocked activity scopes. Unchanged scopes are skipped with 0 scans and 0 tokens.
+    private func collectActivityWork(
+        preferences: MemoryLearningPreferences, now: Date
+    ) async -> [MemoryDistiller.Activity] {
+        guard let application, preferences.learnFromActivity, watches(at: now) else { return [] }
+        let rawSince = now.addingTimeInterval(-Self.activityWindow).timeIntervalSince1970
+        let since = Date(timeIntervalSince1970: floor(rawSince / 86_400) * 86_400)
+        let dayBucket = Int64(floor(since.timeIntervalSince1970 / 86_400))
+        let watcher = watcherPreferences()
+        let exclusionFingerprint = ContextBlockStore.preferencesFingerprint(for: watcher)
+        let generation = (try? await contextStore.activityGeneration()) ?? 0
+
+        struct Candidate {
+            let spaceID: UUID?
+            let scopeKey: String
+            let items: [ContextActivityDigest.Item]
+            let fingerprint: String
+        }
+
+        var found: [Candidate] = []
         for spaceID in application.browser.spaceModels.map(\.id) + [nil] {
-            let items = await items(in: spaceID, preferences: preferences, since: since)
-            if !items.isEmpty { found.append((spaceID, items)) }
+            guard spaceID == nil || openSpace(spaceID) != nil else { continue }
+            let scopeKey = spaceID?.uuidString.lowercased() ?? "mac-wide"
+            if distiller.shouldSkipActivityScope(
+                scopeKey, generation: generation, exclusionFingerprint: exclusionFingerprint, dayBucket: dayBucket)
+            {
+                continue
+            }
+            let kept = await items(in: spaceID, preferences: preferences, since: since, watcher: watcher)
+            let fingerprint = ContextActivityDigest.fingerprint(of: kept, salt: exclusionFingerprint)
+            if kept.isEmpty
+                || distiller.activityFingerprint(for: scopeKey, exclusionFingerprint: exclusionFingerprint)
+                    == fingerprint
+            {
+                distiller.recordActivityCheckpoint(
+                    scopeKey: scopeKey, generation: generation, exclusionFingerprint: exclusionFingerprint,
+                    fingerprint: fingerprint, dayBucket: dayBucket, at: now)
+                continue
+            }
+            found.append(Candidate(spaceID: spaceID, scopeKey: scopeKey, items: kept, fingerprint: fingerprint))
         }
         let spaces = found.filter { $0.spaceID != nil }.sorted {
             $0.items.reduce(0) { $0 + $1.dwellSeconds } > $1.items.reduce(0) { $0 + $1.dwellSeconds }
         }.prefix(Self.maxSpaces)
-        for (spaceID, items) in Array(spaces) + found.filter({ $0.spaceID == nil }) {
-            distiller.distill(
-                MemoryDistiller.Activity(spaceID: spaceID, summary: summary(of: items, in: spaceID)) { [weak self] in
-                    // Cleared, locked or turned off meanwhile, it teaches nothing.
-                    guard let self, let memory = self.memory, Self.watches(at: .now) else { return false }
-                    return await !self.items(in: spaceID, preferences: memory.learningPreferences, since: since)
-                        .isEmpty
-                })
+        return (Array(spaces) + found.filter { $0.spaceID == nil }).map { candidate in
+            MemoryDistiller.Activity(
+                spaceID: candidate.spaceID,
+                summary: summary(of: candidate.items, in: candidate.spaceID, watcher: watcher),
+                generation: generation, exclusionFingerprint: exclusionFingerprint, fingerprint: candidate.fingerprint,
+                dayBucket: dayBucket
+            ) { [weak self] in
+                // Cleared, locked, paused, excluded, or mutated meanwhile: refuse to learn from stale data.
+                guard let self, let memory = self.memory, memory.learningPreferences.learnFromActivity,
+                    self.watches(at: .now), candidate.spaceID == nil || self.openSpace(candidate.spaceID) != nil
+                else { return false }
+                let currentExclusions = ContextBlockStore.preferencesFingerprint(for: self.watcherPreferences())
+                guard currentExclusions == exclusionFingerprint else { return false }
+                let currentGeneration = (try? await self.contextStore.activityGeneration()) ?? 0
+                return currentGeneration == generation
+            }
         }
     }
 
     /// What recurs in `spaceID`, without anything the person keeps out of Context Awareness now.
     private func items(
-        in spaceID: UUID?, preferences: MemoryLearningPreferences, since: Date
+        in spaceID: UUID?, preferences: MemoryLearningPreferences, since: Date, watcher: ActivityWatcherPreferences
     ) async -> [ContextActivityDigest.Item] {
         guard spaceID == nil || openSpace(spaceID) != nil,
-            let digest = try? await ContextBlockStore.shared.activityDigest(
+            let digest = try? await contextStore.activityDigest(
                 context: MemoryAccessContext(spaceID: spaceID?.memorySpaceID, isPrivateSpace: false),
                 preferences: preferences, since: since, maxTokens: Self.maxSummaryTokens)
         else { return [] }
-        return Self.allowed(digest.items, by: ActivityWatcherPreferences.load())
+        return Self.allowed(digest.items, by: watcher)
     }
 
     /// Titles and documents don't say which app or site they come from, so they go once any of those is kept out.
@@ -144,13 +224,14 @@ final class MemoryConsolidationScheduler {
         return kept.count == items.count ? kept : kept.filter { $0.kind == .app || $0.kind == .domain }
     }
 
-    private func summary(of items: [ContextActivityDigest.Item], in spaceID: UUID?) -> String {
+    private func summary(
+        of items: [ContextActivityDigest.Item], in spaceID: UUID?, watcher: ActivityWatcherPreferences
+    ) -> String {
         var lines = items.map { item in
             "- \(item.kind.rawValue) \(item.value) (\(item.distinctDays) days, \(item.dwellSeconds / 60) min)"
         }
         if let space = openSpace(spaceID) {
-            let sites = BrowsingRecall.frequentSites(
-                in: space.groupHistory, excludedDomains: ActivityWatcherPreferences.load().excludedDomains)
+            let sites = BrowsingRecall.frequentSites(in: space.groupHistory, excludedDomains: watcher.excludedDomains)
             if !sites.isEmpty { lines.append("Most visited: " + sites.map(\.host).joined(separator: ", ")) }
         }
         return lines.joined(separator: "\n")

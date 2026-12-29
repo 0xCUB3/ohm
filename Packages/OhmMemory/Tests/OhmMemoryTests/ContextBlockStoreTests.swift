@@ -416,4 +416,69 @@ struct ContextBlockStoreTests {
         #expect(pruned == 1)
         #expect(try await store.search(query: "EXPIRED_OLD", context: context).isEmpty)
     }
+
+    @Test func activityGenerationAndDigestCacheInvalidateOnChanges() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let spy = Spy()
+        let state = Mutex<(now: Date, prefs: ActivityWatcherPreferences)>(
+            (Date(), ActivityWatcherPreferences(isEnabled: true)))
+        let store = ContextBlockStore(
+            databaseURL: directory.appendingPathComponent("gen-blocks.sqlite"), spy: spy,
+            nowProvider: { state.withLock { $0.now } },
+            preferencesProvider: { state.withLock { $0.prefs } })
+        let learning = MemoryLearningPreferences(learnFromActivity: true)
+        let baseNow = state.withLock { $0.now }
+
+        func recordVisit(dayOffset: Double, url: String = "https://example.org/work") async throws {
+            let capture = ContextCapture(
+                capturedAt: baseNow.addingTimeInterval(dayOffset * 86_400), spaceID: space, kind: .webPage,
+                bundleID: "app.ohm.browser", appName: "Ohm", canonicalURL: url, title: "Atlas", text: "raw")
+            _ = try #require(try await store.record(capture))
+        }
+
+        try await recordVisit(dayOffset: -2)
+        try await recordVisit(dayOffset: -1)
+
+        // First call scans metadata once; second unchanged call hits cache with zero scan.
+        let gen1 = try await store.activityGeneration()
+        let first = try await store.activityDigest(context: context, preferences: learning)
+        let second = try await store.activityDigest(context: context, preferences: learning)
+        #expect(!first.items.isEmpty)
+        #expect(first.fingerprint == second.fingerprint)
+        #expect(spy.operations.withLock { $0.filter { $0 == "context:digest-scan" }.count } == 1)
+        #expect(spy.operations.withLock { $0.filter { $0 == "context:digest-cache-hit" }.count } == 1)
+
+        // Private and locked contexts never touch cache or leak metadata.
+        let privateCtx = MemoryAccessContext(spaceID: space.uuidString, isPrivateSpace: true)
+        let lockedCtx = MemoryAccessContext(spaceID: space.uuidString, isPrivateSpace: false, isLockedSpace: true)
+        #expect(try await store.activityDigest(context: privateCtx, preferences: learning).items.isEmpty)
+        #expect(try await store.activityDigest(context: lockedCtx, preferences: learning).items.isEmpty)
+        #expect(spy.operations.withLock { $0.filter { $0 == "context:digest-cache-hit" }.count } == 1)
+
+        // Capture insert bumps generation and forces recomputation.
+        try await recordVisit(dayOffset: 0, url: "https://swift.org/docs")
+        let gen2 = try await store.activityGeneration()
+        #expect(gen2 > gen1)
+        _ = try await store.activityDigest(context: context, preferences: learning)
+        #expect(spy.operations.withLock { $0.filter { $0 == "context:digest-scan" }.count } == 2)
+
+        // Exclusion change bumps generation and invalidates cache.
+        state.withLock { $0.prefs.excludedDomains = ["example.org"] }
+        let gen3 = try await store.activityGeneration()
+        #expect(gen3 > gen2)
+        _ = try await store.activityDigest(context: context, preferences: learning)
+        #expect(spy.operations.withLock { $0.filter { $0 == "context:digest-scan" }.count } == 3)
+
+        // Retention rollover across UTC days invalidates cache even without a DB write.
+        state.withLock { $0.now = baseNow.addingTimeInterval(2 * 86_400) }
+        _ = try await store.activityDigest(context: context, preferences: learning)
+        #expect(spy.operations.withLock { $0.filter { $0 == "context:digest-scan" }.count } == 4)
+
+        // Deletion bumps generation and invalidates cache.
+        try await store.delete(spaceID: space)
+        let gen4 = try await store.activityGeneration()
+        #expect(gen4 > gen3)
+        let empty = try await store.activityDigest(context: context, preferences: learning)
+        #expect(empty.items.isEmpty)
+    }
 }

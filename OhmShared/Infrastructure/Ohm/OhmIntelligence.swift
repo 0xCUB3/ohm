@@ -166,6 +166,7 @@ final class OhmLocalMemoryBackend: BrowserMemoryBackend {
     private var learning: Task<Void, Never>?
 
     private let root: URL
+    var distillationCheckpointsURL: URL { root.appending(path: ".index/distillation-checkpoints.json") }
     var vault: MemoryVault { service.vault }
     private var service: (vault: MemoryVault, router: MemoryRouter, index: MemorySearchIndex) {
         if let made { return made }

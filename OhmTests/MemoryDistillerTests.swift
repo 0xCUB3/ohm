@@ -12,12 +12,12 @@ final class MemoryDistillerTests: XCTestCase {
 
     /// A model that says what a test tells it to, once let through.
     private final class Model: Sendable {
-        private let state = Mutex<(replies: [String], questions: [MemoryDistillationQuestion], isHeld: Bool)>(
+        private let state = Mutex<(replies: [String?], questions: [MemoryDistillationQuestion], isHeld: Bool)>(
             ([], [], false))
 
         var questions: [MemoryDistillationQuestion] { state.withLock { $0.questions } }
 
-        func will(reply: String) { state.withLock { $0.replies.append(reply) } }
+        func will(reply: String?) { state.withLock { $0.replies.append(reply) } }
         func hold(_ isHeld: Bool) { state.withLock { $0.isHeld = isHeld } }
 
         func answer(_ question: MemoryDistillationQuestion, mayAsk: @MainActor @Sendable () -> Bool) async -> String? {
@@ -182,11 +182,217 @@ final class MemoryDistillerTests: XCTestCase {
         XCTAssertEqual(changes.map(\.category), [.project])
         XCTAssertEqual(changes.map(\.sourceKind), [.activity])
         XCTAssertNil(changes.first?.quote)
+        XCTAssertEqual(MemoryDistillationQuestion.inputTokenLimit, 900)
+        XCTAssertEqual(MemoryDistillationQuestion.outputTokenLimit, 180)
+        XCTAssertEqual(MemoryDistiller.foregroundBudget, .seconds(4))
         for (hours, isPluggedIn, isDue) in [(19, true, false), (20, true, true), (23, false, false), (24, false, true)]
         {
             XCTAssertEqual(
                 ConsolidationTiming().isDue(secondsSinceLast: hours * 3_600, isPluggedIn: isPluggedIn), isDue)
         }
+    }
+
+    func testCheckpointsAdvanceOnlyAfterValidResultAndDrainOldestFirst() async throws {
+        MemoryLearningPreferences(cadence: .daily).save(to: defaults)
+        let chat = UUID()
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        ask.threads.append(BrowserAskThread(id: chat, title: "Backlog", spaceID: space))
+        var turnIDs: [UUID] = []
+        for index in 0..<14 {
+            let id = UUID()
+            turnIDs.append(id)
+            let turn = BrowserAskTurn(
+                id: id, prompt: "Note number \(index) mentions Oslo", state: .done,
+                startedAt: base.addingTimeInterval(Double(index * 10)), spaceID: space)
+            ask.update(chat) { $0.turns.append(turn) }
+        }
+
+        // Failure (nil reply) must not advance the checkpoint.
+        model.will(reply: nil)
+        let failed = await distiller.consolidateNow(
+            chatsSince: base.addingTimeInterval(-60), now: base.addingTimeInterval(200))
+        XCTAssertEqual(failed.processedTurns, 0)
+        XCTAssertGreaterThan(failed.deferredTurns, 0)
+        XCTAssertEqual(model.questions.count, 1)
+        XCTAssertTrue(
+            model.questions[0].body.contains("Note number 0"),
+            "Daily distillation drains oldest-first instead of dropping earlier turns.")
+        XCTAssertFalse(model.questions[0].body.contains("Note number 13"))
+
+        // Malformed output must not advance the checkpoint either.
+        model.will(reply: "not valid json")
+        let malformed = await distiller.consolidateNow(
+            chatsSince: base.addingTimeInterval(-60), now: base.addingTimeInterval(200))
+        XCTAssertEqual(malformed.processedTurns, 0)
+        XCTAssertGreaterThan(malformed.deferredTurns, 0)
+
+        // Valid empty JSON array advances the oldest batch cleanly while leaving the tail pending.
+        model.will(reply: "[]")
+        let firstBatch = await distiller.consolidateNow(
+            chatsSince: base.addingTimeInterval(-60), now: base.addingTimeInterval(200))
+        XCTAssertEqual(firstBatch.processedTurns, 12)
+        XCTAssertEqual(firstBatch.deferredTurns, 0)
+        await distiller.flushCheckpoints()
+
+        // A restarted distiller picks up ONLY the remaining 2 oldest-pending turns (12 and 13), never re-reading 0..11.
+        let restarted = MemoryDistiller(
+            memory: backend, defaults: defaults, pollInterval: .milliseconds(5)
+        ) { [model] question, _, mayAsk in await model.answer(question, mayAsk: mayAsk) }
+        let beforeRestartCount = model.questions.count
+        model.will(reply: "[]")
+        let tailBatch = await restarted.consolidateNow(
+            chatsSince: base.addingTimeInterval(-60), now: base.addingTimeInterval(200))
+        XCTAssertEqual(tailBatch.processedTurns, 2)
+        XCTAssertEqual(model.questions.count, beforeRestartCount + 1)
+        XCTAssertTrue(model.questions.last?.body.contains("Note number 12") == true)
+        XCTAssertTrue(model.questions.last?.body.contains("Note number 13") == true)
+        XCTAssertFalse(model.questions.last?.body.contains("Note number 0") == true)
+
+        // Running again with nothing new spends zero model calls.
+        let afterDoneCount = model.questions.count
+        let unchanged = await restarted.consolidateNow(
+            chatsSince: base.addingTimeInterval(-60), now: base.addingTimeInterval(200))
+        XCTAssertEqual(unchanged.modelCalls, 0)
+        XCTAssertEqual(model.questions.count, afterDoneCount)
+    }
+
+    func testDeterministicExtractorSkipsRedundantModelCall() async throws {
+        MemoryLearningPreferences(cadence: .daily).save(to: defaults)
+        let chat = UUID()
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        ask.threads.append(BrowserAskThread(id: chat, title: "Prefs", spaceID: space))
+        ask.update(chat) {
+            $0.turns.append(
+                BrowserAskTurn(
+                    id: UUID(), prompt: "I prefer dark mode.", state: .done, startedAt: base, spaceID: space))
+            $0.turns.append(
+                BrowserAskTurn(
+                    id: UUID(), prompt: "We use Swift. I am planning a trip to Kyoto.", state: .done,
+                    startedAt: base.addingTimeInterval(10), spaceID: space))
+        }
+        model.will(
+            reply:
+                #"[{"action":"add","category":"project","text":"Planning a trip to Kyoto.","quote":"trip to Kyoto"}]"#)
+        let result = await distiller.consolidateNow(
+            chatsSince: base.addingTimeInterval(-60), now: base.addingTimeInterval(20))
+        XCTAssertEqual(result.processedTurns, 2)
+        XCTAssertEqual(result.modelCalls, 1)
+        XCTAssertEqual(model.questions.count, 1)
+        XCTAssertFalse(model.questions[0].body.contains("dark mode"))
+        XCTAssertFalse(model.questions[0].body.contains("We use Swift"))
+        XCTAssertTrue(model.questions[0].body.contains("Kyoto"))
+        let saved = try await backend.vault.listManagedNotes(spaceID: space).map(\.body)
+        XCTAssertTrue(saved.contains("I prefer dark mode."))
+        XCTAssertTrue(saved.contains("We use Swift."))
+        XCTAssertTrue(saved.contains("Planning a trip to Kyoto."))
+    }
+
+    func testForegroundConsolidationRespectsBudgetAndLeavesBacklogPending() async throws {
+        MemoryLearningPreferences(cadence: .daily).save(to: defaults)
+        let chat = UUID()
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        ask.threads.append(BrowserAskThread(id: chat, title: "Slow", spaceID: space))
+        ask.update(chat) {
+            $0.turns.append(
+                BrowserAskTurn(
+                    id: UUID(), prompt: "I moved to Lisbon last autumn", state: .done,
+                    startedAt: base, spaceID: space))
+        }
+        model.hold(true)
+        let started = ContinuousClock.now
+        let timedOut = await distiller.consolidateNow(
+            budget: .milliseconds(120), chatsSince: base.addingTimeInterval(-60), now: base.addingTimeInterval(10))
+        let elapsed = started.duration(to: ContinuousClock.now)
+        XCTAssertTrue(timedOut.timedOut)
+        XCTAssertEqual(timedOut.processedTurns, 0)
+        XCTAssertEqual(timedOut.deferredTurns, 1)
+        XCTAssertLessThan(elapsed, .seconds(2))
+
+        model.hold(false)
+        model.will(
+            reply: #"[{"action":"add","category":"profile","text":"Lives in Lisbon.","quote":"moved to Lisbon"}]"#)
+        let finished = await distiller.consolidateNow(
+            budget: .seconds(2), chatsSince: base.addingTimeInterval(-60), now: base.addingTimeInterval(10))
+        XCTAssertFalse(finished.timedOut)
+        XCTAssertEqual(finished.processedTurns, 1)
+        XCTAssertEqual(finished.deferredTurns, 0)
+        let bodies = try await notes().map(\.body)
+        XCTAssertEqual(bodies, ["Lives in Lisbon."])
+    }
+
+    func testSchedulerSkipsUnchangedScopeAndRespectsExclusionsAndLockedSpace() async throws {
+        _ = ask
+        let app = try BrowserMacApplication()
+        let spaceModel = try XCTUnwrap(app.browser.spaceModels.first)
+        let activeSpace = spaceModel.id
+        final class DigestSpy: MemorySearchIndexSpy {
+            let log = Mutex<[String]>([])
+            func recordIndexOperation(_ operation: String) { log.withLock { $0.append(operation) } }
+        }
+        let spy = DigestSpy()
+        let watcherState = Mutex<ActivityWatcherPreferences>(ActivityWatcherPreferences(isEnabled: true))
+        let store = ContextBlockStore(
+            databaseURL: root.appending(path: "activity.sqlite"), spy: spy,
+            preferencesProvider: { watcherState.withLock { $0 } })
+        MemoryLearningPreferences(learnFromChats: false, learnFromActivity: true, cadence: .daily).save(to: defaults)
+        let scheduler = MemoryConsolidationScheduler(
+            application: app, memory: backend, distiller: distiller, defaults: defaults, contextStore: store,
+            watcherPreferences: { watcherState.withLock { $0 } })
+
+        let now = Date()
+        for offset in [-2.0, -1.0] {
+            _ = try await store.record(
+                ContextCapture(
+                    capturedAt: now.addingTimeInterval(offset * 86_400), spaceID: activeSpace, kind: .webPage,
+                    bundleID: "app.ohm.browser", appName: "Ohm", canonicalURL: "https://example.org/docs",
+                    title: "Atlas", text: "raw"))
+        }
+
+        // First pass learns once (valid empty reply advances checkpoint).
+        model.will(reply: "[]")
+        let first = await scheduler.consolidateNow(now: now)
+        XCTAssertEqual(first.modelCalls, 1)
+        XCTAssertNotNil(defaults.object(forKey: MemoryConsolidationScheduler.activityKey))
+
+        // Unchanged second pass does 0 scans and 0 model calls.
+        let scansBefore = spy.log.withLock { $0.filter { $0 == "context:digest-scan" }.count }
+        let second = await scheduler.consolidateNow(now: now)
+        XCTAssertEqual(second.modelCalls, 0)
+        XCTAssertEqual(spy.log.withLock { $0.filter { $0 == "context:digest-scan" }.count }, scansBefore)
+
+        // Adding a new recurring capture invalidates generation and re-evaluates once.
+        for offset in [-2.0, -1.0] {
+            _ = try await store.record(
+                ContextCapture(
+                    capturedAt: now.addingTimeInterval(offset * 86_400), spaceID: activeSpace, kind: .webPage,
+                    bundleID: "app.ohm.browser", appName: "Ohm", canonicalURL: "https://github.com/ohm",
+                    title: "Ohm", text: "raw"))
+        }
+        model.will(reply: "[]")
+        let third = await scheduler.consolidateNow(now: now)
+        XCTAssertEqual(third.modelCalls, 1)
+
+        // Excluding the recurring domain prevents it from reaching the model.
+        watcherState.withLock { $0.excludedDomains = ["example.org"] }
+        let callsBeforeExclusion = model.questions.count
+        model.will(reply: "[]")
+        let afterExclusion = await scheduler.consolidateNow(now: now)
+        XCTAssertEqual(afterExclusion.modelCalls, 1)
+        XCTAssertEqual(model.questions.count, callsBeforeExclusion + 1)
+        XCTAssertFalse(model.questions.last?.body.contains("example.org") == true)
+
+        // Locking the Space prevents scanning or learning from it even after a new capture.
+        watcherState.withLock { $0.excludedDomains = [] }
+        app.browser.setSpaceLock(true, in: activeSpace)
+        let lockedModel = try XCTUnwrap(app.browser.spaceModel(activeSpace))
+        XCTAssertTrue(app.spaceAccess.isLocked(lockedModel))
+        _ = try await store.record(
+            ContextCapture(
+                capturedAt: now.addingTimeInterval(60), spaceID: activeSpace, kind: .webPage,
+                bundleID: "app.ohm.browser", appName: "Ohm", canonicalURL: "https://example.org/secret",
+                title: "Secret", text: "raw"))
+        let locked = await scheduler.consolidateNow(now: now)
+        XCTAssertEqual(locked.modelCalls, 0)
     }
 
     // MARK: - Actions - Turns
