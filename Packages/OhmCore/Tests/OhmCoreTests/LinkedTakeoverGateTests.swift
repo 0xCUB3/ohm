@@ -54,11 +54,11 @@ struct LinkedTakeoverGateTests {
         let freshInput = gate.authorizeInput(sameTarget: true, sameGeneration: true)
         #expect(freshInput && gate.acceptsInput && gate.humanControls && !gate.agentMayAct)
 
-        // Mid-stream Space lock halts streaming and input immediately.
-        let lockedFrame = gate.authorizeFrame(
-            linked: true, permitted: true, currentSession: true,
-            isPrivate: false, isLocked: true, surfaceOwnedByThread: true)
-        #expect(!lockedFrame && !gate.sendsFrame && !gate.acceptsInput && !gate.active)
+        // Revocation halts streaming and input immediately.
+        gate.revoke()
+        #expect(!gate.permitted && !gate.sendsFrame && !gate.acceptsInput && !gate.active)
+        let inputAfterRevoke = gate.authorizeInput(sameTarget: true, sameGeneration: true)
+        #expect(!inputAfterRevoke && !gate.acceptsInput)
 
         // Disconnect never auto-resumes the waiting agent.
         let opened2 = gate.open(

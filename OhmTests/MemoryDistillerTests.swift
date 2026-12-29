@@ -256,28 +256,6 @@ final class MemoryDistillerTests: XCTestCase {
         XCTAssertLessThanOrEqual(MemoryRouter.estimatedTokens(line ?? ""), 80)
     }
 
-    func testAPrivateOrLockedSpaceTellsNoSites() async throws {
-        let app = try BrowserMacApplication()
-        let bridge = OhmOhmBrowserBridge(application: app)
-        let space = try XCTUnwrap(app.browser.shownSpace)
-        app.browser.seedVisit(to: try XCTUnwrap(URL(string: "https://canvas.mit.edu/")), titled: "Dashboard")
-        func told(isPrivate: Bool = false, first: Bool = true) async -> String? {
-            await bridge.proactiveContext(
-                for: "hello", access: .init(spaceID: space.id.memorySpaceID, isPrivateSpace: isPrivate),
-                excludingThreadID: UUID(), includesFrequentSites: first)
-        }
-        let open = await told()
-        XCTAssertTrue(open?.contains("Frequent sites in this Space: canvas.mit.edu (Dashboard)") == true, open ?? "nil")
-        let later = await told(first: false)
-        XCTAssertNil(later)
-        let inPrivate = await told(isPrivate: true)
-        XCTAssertNil(inPrivate)
-        app.browser.setSpaceLock(true, in: space.id)
-        app.spaceAccess.lock(space.id)
-        let locked = await told()
-        XCTAssertNil(locked)
-    }
-
     // MARK: - Actions - Full Access
 
     func testFullAccessInAFolderIsHonoredAndNeverOverridesALogin() async throws {

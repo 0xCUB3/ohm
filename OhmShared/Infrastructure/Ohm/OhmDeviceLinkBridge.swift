@@ -865,7 +865,6 @@ final class OhmDeviceLinkBridge {
     func openScreenShare(
         on peerID: UUID, request: ScreenShareOpenRequest,
         onMediaFrame: (@Sendable (MediaFrame) -> Void)? = nil,
-        onFrame: @escaping @MainActor (TakeoverFrameEvent) -> Void,
         onEnded: @escaping @MainActor (TakeoverEndedEvent) -> Void
     ) async throws -> ScreenShareOpenResponse {
         let pin = try screenSharePin(peerID, grantID: request.grantID)
@@ -891,7 +890,6 @@ final class OhmDeviceLinkBridge {
                     guard !Task.isCancelled, let pin, self?.screenShares[peerID] === pin else { break }
                     guard event.sessionID == id, let decoded = ScreenShareWire.decode(event) else { continue }
                     switch decoded {
-                    case .frame(let frame): onFrame(frame)
                     case .ended(let ended):
                         end = ended
                         break events

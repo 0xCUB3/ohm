@@ -12,7 +12,6 @@ struct AppIconRenderer {
     // MARK: - Static Variables
 
     static let icons = URL(filePath: "OhmShared/Resources/OhmIcon")
-    static let desktop = URL(filePath: "OhmDesktop/ui/app/src/shell")
     /// The Mac's icon canvas and the tile inside its margin.
     static let canvas = 1024
     static let tile = 824
@@ -23,8 +22,6 @@ struct AppIconRenderer {
         for background in OhmIconBackground.all.dropFirst() { try writeIcon(background) }
         for (rendition, name) in [("Default", "Light"), ("Dark", "Dark")] {
             try write(drawing(rendition), to: icons.appending(path: "OhmIcon\(name).png"))
-            let picture = desktop.appending(path: "ohm-\(name.lowercased()).png")
-            try export(OhmIconBackground.ember, rendition, side: 256, to: picture)
         }
     }
 

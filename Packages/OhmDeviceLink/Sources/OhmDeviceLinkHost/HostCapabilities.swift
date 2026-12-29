@@ -664,15 +664,13 @@ public actor DeviceLinkHostServer {
 
         func allows(_ event: LinkStreamEvent, for peer: LinkedDevice) -> Bool {
             if event.capability == ScreenShareWire.capabilityID {
-                guard peer.grantedScope >= .approve else { return false }
-                if event.kind == ScreenShareWire.endedKind {
-                    guard case .ended = ScreenShareWire.decode(event) else { return false }
-                    return true
-                }
-                return self == .screenShare && peer.allowsScreenSharing && event.kind == ScreenShareWire.frameKind
+                guard peer.grantedScope >= .approve, event.kind == ScreenShareWire.endedKind,
+                    case .ended = ScreenShareWire.decode(event)
+                else { return false }
+                return true
             }
             if event.capability == TakeoverWire.capabilityID && event.kind == TakeoverWire.frameKind {
-                return self == .takeover && peer.allowsRemoteTakeover && peer.grantedScope >= .approve
+                return false
             }
             switch self {
             case .scopeOnly: return true

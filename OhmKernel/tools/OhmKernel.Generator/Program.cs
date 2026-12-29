@@ -4,19 +4,17 @@ namespace OhmKernel.Generator;
 
 /// Generates the contract codecs and models from the C# contract records.
 ///
-/// `dotnet run --project OhmKernel/tools/OhmKernel.Generator [-- --check] [--root PATH] [--catalog PATH]`
-/// writes the C# codec, the two Swift files, the C tag header, the C++
-/// engine codec and the desktop interface's TypeScript models and codec. The
-/// Swift files hold only what the Swift sources use. With `--check` it writes nothing and fails when any output is
-/// stale. Either way it fails when a Swift source other than its own calls a
-/// wire initializer, or when a view source reads a read-model object's whole
-/// record.
+/// `dotnet run --project OhmKernel/tools/OhmKernel.Generator [-- --check] [--root PATH]`
+/// writes the C# codec, the two Swift files, the C tag header, and the C++
+/// engine codec. The Swift files hold only what the Swift sources use. With
+/// `--check` it writes nothing and fails when any output is stale. Either way
+/// it fails when a Swift source other than its own calls a wire initializer, or
+/// when a view source reads a read-model object's whole record.
 internal static class Program {
     #region Variables
 
     private const string CheckOption = "--check";
     private const string RootOption = "--root";
-    private const string CatalogOption = "--catalog";
     private const string SwiftContracts = "OhmShared/Infrastructure/Core/Generated/CoreContracts.generated.swift";
     private const string SwiftCodec = "OhmShared/Infrastructure/Core/Generated/CoreCodec.generated.swift";
 
@@ -28,7 +26,6 @@ internal static class Program {
         bool check = args.Contains(CheckOption);
         try {
             string root = RepositoryRoot(args);
-            var catalog = StringCatalog.Load(CatalogPath(args, root));
             var schema = ContractSchema.Load(typeof(Intent).Assembly);
             var sources = SwiftSources(root).ToList();
             var use = SwiftUse.Of(schema, sources);
@@ -37,8 +34,7 @@ internal static class Program {
                 [SwiftContracts] = SwiftEmitter.EmitContracts(schema, use),
                 [SwiftCodec] = SwiftEmitter.EmitCodec(schema, use),
                 ["OhmContracts/include/ohm_contracts.h"] = CHeaderEmitter.Emit(schema),
-                ["OhmContracts/include/ohm_engine_contract.h"] = CppCodecEmitter.Emit(schema.Engine),
-                ["OhmDesktop/ui/packages/contracts/src/contracts.generated.ts"] = TypeScriptEmitter.Emit(schema, catalog)
+                ["OhmContracts/include/ohm_engine_contract.h"] = CppCodecEmitter.Emit(schema.Engine)
             };
             int result = check ? Check(root, outputs) : Write(root, outputs);
             var misuses = SwiftEmitter.WireInitializerCalls(schema, sources).Concat(SwiftEmitter.WholeRecordReads(schema, sources)).ToList();
@@ -95,14 +91,6 @@ internal static class Program {
         for (var directory = new DirectoryInfo(Environment.CurrentDirectory); directory is not null; directory = directory.Parent)
             if (Directory.Exists(Path.Combine(directory.FullName, "OhmContracts", "include"))) return directory.FullName;
         throw new ContractSchemaException("Cannot find the repository root; pass --root.");
-    }
-
-    /// The `--catalog` argument, or the repository's `Localizable.xcstrings`.
-    private static string CatalogPath(string[] args, string root) {
-        int index = Array.IndexOf(args, CatalogOption);
-        if (index < 0) return Path.Combine(root, "OhmShared", "Resources", "Localizable.xcstrings");
-        if (index + 1 >= args.Length) throw new ContractSchemaException("Missing path after --catalog.");
-        return Path.GetFullPath(args[index + 1]);
     }
 
     #endregion

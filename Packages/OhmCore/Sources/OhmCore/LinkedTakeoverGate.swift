@@ -84,37 +84,6 @@ public struct LinkedTakeoverGate: Sendable, Equatable, Codable {
     }
 
     @discardableResult
-    public mutating func authorizeFrame(
-        linked: Bool,
-        permitted: Bool,
-        currentSession: Bool,
-        isPrivate: Bool,
-        isLocked: Bool,
-        surfaceOwnedByThread: Bool
-    ) -> Bool {
-        self.linked = linked
-        self.permitted = permitted
-        self.currentSession = currentSession
-        self.isPrivate = isPrivate
-        self.isLocked = isLocked
-        self.surfaceOwnedByThread = surfaceOwnedByThread
-        resumesAgent = false
-        if active && ownsLease && linked && permitted && currentSession && !isPrivate && !isLocked
-            && surfaceOwnedByThread
-        {
-            sendsFrame = true
-            return true
-        }
-        sendsFrame = false
-        acceptsInput = false
-        active = false
-        ownsLease = false
-        currentTarget = false
-        humanControls = false
-        return false
-    }
-
-    @discardableResult
     public mutating func authorizeInput(sameTarget: Bool, sameGeneration: Bool) -> Bool {
         currentTarget = sameTarget
         self.sameGeneration = sameGeneration

@@ -67,18 +67,9 @@ justifies deletion without reference, build, and test proof. See
 [`Documentation/RepositoryGuardrails.md`](Documentation/RepositoryGuardrails.md)
 for the enforced contracts and current exact exemptions.
 
-**Build Ohm** runs on pull requests and pushes to `main`, and can also be
-dispatched manually. It checks source, core tests and analyzers, architecture,
-scripts, Swift formatting, native contracts, macOS and iOS builds, the desktop
-interface and the core on Windows, and the Help Center. Each change builds
-only the apps its files can affect. The macOS and iOS builds run once per change: a draft pull request
-waits until it is marked ready for review, and the push to `main` that merges
-a pull request runs only the checks, since the branch was already built. A
-direct push to `main` builds everything. Release publication calls the same
-workflow's checks for the exact source SHA and waits for them to pass, then
-builds the Mac product while signing it. Run the relevant local validation
-before opening a pull request; builds do not replace native app acceptance
-checks.
+Run the relevant local validation before opening a pull request; builds do
+not replace native app acceptance checks. Automated GitHub Actions workflows
+and release scripts are not currently present in this repository.
 
 Run `Scripts/audit-licenses.py` whenever a package, website dependency, copied
 source file, font, or other third-party asset changes. New runtime dependencies
@@ -122,10 +113,8 @@ through `.claude/skills/ohm-contribution`, Codex through `.agents/skills`,
 and every other agent is pointed to it by [`AGENTS.md`](AGENTS.md). Load it
 before the agent changes anything and keep it loaded while it works.
 
-The pull request template has an AI usage section with two boxes: that AI
-tools helped, and that the skill was run and its output reviewed. The
-**Contribution checks** workflow fails a pull request that ticks the first
-without the second, or that removed the section. You remain responsible for
+Confirm in the pull request description whether AI tools helped and that the
+skill was followed and its output reviewed. You remain responsible for
 understanding, validating and explaining everything you submit.
 
 Pull requests never set Ohm's version. Versions use complete `X.Y.Z`
@@ -139,8 +128,7 @@ anchor version with build `1`.
 
 Opening a major or minor release line is a separate release decision. Use
 `Scripts/set-version.sh --release X.Y.Z` only when that line has been
-explicitly approved. The release workflows own distributed integer build
-numbers while the repository keeps build `1` as its local fallback.
+explicitly approved. Local builds keep build `1` as the repository fallback.
 
 A pull request that changes app code adds its release notes as one new
 fragment, `Documentation/ReleaseNotes/changes/<slug>.json`:
@@ -164,8 +152,7 @@ platforms; an entry without it reaches every platform, the desktop shell for
 Windows and Linux included, so a change only the Apple apps receive lists
 `["mac", "ios"]`. An entry
 never changes, moves or goes away once it is on `main`. Documentation and the
-repository's own tooling need no fragment. The **Version and release notes**
-check enforces these rules on every pull request; run it locally after
+repository's own tooling need no fragment. Check fragments locally after
 committing:
 
 ```sh
@@ -192,6 +179,5 @@ trailer, not a transfer of copyright:
 Signed-off-by: Your Name <you@example.com>
 ```
 
-The **Contribution checks** workflow fails a pull request when any of its
-commits lacks the trailer. Merge commits are skipped, and pull requests
-opened by bots or by the repository owner are exempt.
+Merge commits are skipped, and commits from bots or the repository owner are
+exempt from sign-off checks.

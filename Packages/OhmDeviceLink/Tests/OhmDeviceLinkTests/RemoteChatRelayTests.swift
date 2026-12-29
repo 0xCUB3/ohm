@@ -11,9 +11,12 @@ struct RemoteChatRelayTests {
     /// Encrypted host/client session pair over an in-memory pipe, with `capability` registered on the host.
     private func connect(
         scope: DeviceLinkScope,
-        _ capability: AgentRelayCapability
-    ) async throws -> (host: LinkSession, clientSession: LinkSession, serverPipe: InMemoryLinkPipe) {
-        let (cPipe, sPipe) = await InMemoryLinkPipe.makePair()
+        _ capability: AgentRelayCapability,
+        maxFrameBytes: Int? = nil
+    ) async throws -> (host: LinkSession, clientSession: LinkSession, serverPipe: any LinkPipe) {
+        let (cPipe, rawServer) = await InMemoryLinkPipe.makePair()
+        let sPipe: any LinkPipe =
+            maxFrameBytes.map { FaultInjectingLinkPipe(wrapping: rawServer, maxFrameBytes: $0) } ?? rawServer
         async let sChTask = SecureChannel.establish(
             over: sPipe, localIdentity: DeviceIdentity(name: "Mac mini", kind: .macDesktop), isInitiator: false)
         async let cChTask = SecureChannel.establish(
@@ -25,6 +28,50 @@ struct RemoteChatRelayTests {
         await host.start()
         await clientSession.start()
         return (host, clientSession, sPipe)
+    }
+
+    private func linked(_ identity: DeviceIdentity, scope: DeviceLinkScope, id: UUID? = nil) -> LinkedDevice {
+        LinkedDevice(
+            id: id ?? identity.deviceID, name: identity.name, kind: identity.kind,
+            publicKeyFingerprint: identity.fingerprint, publicKeyData: identity.publicKeyData,
+            grantedScope: scope, routes: [])
+    }
+
+    private func makeHostServer(
+        hostIdentity: DeviceIdentity = DeviceIdentity(name: "Mac mini", kind: .macDesktop),
+        listener: InMemoryListenerTransport = InMemoryListenerTransport(),
+        lookupPeer: @escaping @Sendable (String) async -> LinkedDevice?,
+        relay: AgentRelayCapability? = nil
+    ) async -> (server: DeviceLinkHostServer, hostIdentity: DeviceIdentity, listener: InMemoryListenerTransport) {
+        let server = DeviceLinkHostServer(
+            identity: hostIdentity, transport: listener, lookupPeer: lookupPeer, onPeerPaired: { _ in })
+        if let relay { await server.register(relay) }
+        await server.startHosting()
+        return (server, hostIdentity, listener)
+    }
+
+    private func connectPeer(
+        _ peer: DeviceIdentity, to hostIdentity: DeviceIdentity, via listener: InMemoryListenerTransport,
+        scope: DeviceLinkScope, maxFrameBytes: Int? = nil
+    ) async throws -> LinkSession {
+        let (cPipe, rawServer) = await InMemoryLinkPipe.makePair()
+        let sPipe: any LinkPipe =
+            maxFrameBytes.map { FaultInjectingLinkPipe(wrapping: rawServer, maxFrameBytes: $0) } ?? rawServer
+        listener.yield(sPipe)
+        let channel = try await SecureChannel.establish(
+            over: cPipe, localIdentity: peer, isInitiator: true,
+            expectedPeerFingerprint: hostIdentity.fingerprint)
+        let session = LinkSession(channel: channel, grantedScope: scope)
+        await session.start()
+        return session
+    }
+
+    private func waitUntil(iterations: Int = 50, interval: Duration = .milliseconds(10), _ cond: () async -> Bool) async
+    {
+        for _ in 0..<iterations {
+            if await cond() { return }
+            try? await Task.sleep(for: interval)
+        }
     }
 
     @Test("Presence and notification receipts travel on the authenticated chat reader session")
@@ -553,7 +600,8 @@ struct RemoteChatRelayTests {
 
         let canaryBytes = Data(canary.utf8)
         let lockedCanaryBytes = Data(lockedCanary.utf8)
-        for frame in await serverPipe.recordedOutgoingCiphertext {
+        let pipe = try #require(serverPipe as? InMemoryLinkPipe)
+        for frame in await pipe.recordedOutgoingCiphertext {
             #expect(frame.range(of: canaryBytes) == nil)
             #expect(frame.range(of: lockedCanaryBytes) == nil)
         }
@@ -1017,59 +1065,26 @@ struct RemoteChatRelayTests {
 
     @Test("DeviceLinkHostServer.refreshPeers downgrades scope and revokes removed peers live")
     func hostServerLiveDowngradeAndRevocation() async throws {
-        let hostIdentity = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
         let peerIdentity = DeviceIdentity(name: "MacBook Pro", kind: .macBook)
         let paired = LockedBox<[String: LinkedDevice]>([
-            peerIdentity.fingerprint: LinkedDevice(
-                id: peerIdentity.deviceID,
-                name: peerIdentity.name,
-                kind: peerIdentity.kind,
-                publicKeyFingerprint: peerIdentity.fingerprint,
-                publicKeyData: peerIdentity.publicKeyData,
-                grantedScope: .approve,
-                routes: []
-            )
+            peerIdentity.fingerprint: linked(peerIdentity, scope: .approve)
         ])
-        let listener = InMemoryListenerTransport()
-        let server = DeviceLinkHostServer(
-            identity: hostIdentity,
-            transport: listener,
-            lookupPeer: { fp in paired.value[fp] },
-            onPeerPaired: { _ in }
-        )
         let receivedTurnIDs = LockedBox<[String?]>([])
-        await server.register(
-            AgentRelayCapability(
+        let (server, hostIdentity, listener) = await makeHostServer(
+            lookupPeer: { fp in paired.value[fp] },
+            relay: AgentRelayCapability(
                 onListChatSessions: { RemoteChatList([]) },
                 onSendChatMessage: { req, _ in
                     receivedTurnIDs.mutate { $0.append(req.turnID) }
                     return RemoteChatSessionDetail(
                         session: RemoteChatSessionSummary(
                             id: req.sessionID ?? UUID(), title: "t", spaceName: "Headless", preview: ""),
-                        messages: []
-                    )
+                        messages: [])
                 },
-                onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "", summary: "") }
-            )
-        )
-        await server.startHosting()
-
-        let (clientPipe, serverPipe) = await InMemoryLinkPipe.makePair()
-        listener.yield(serverPipe)
-        let channel = try await SecureChannel.establish(
-            over: clientPipe,
-            localIdentity: peerIdentity,
-            isInitiator: true,
-            expectedPeerFingerprint: hostIdentity.fingerprint
-        )
-        let clientSession = LinkSession(channel: channel, grantedScope: .approve)
-        await clientSession.start()
+                onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "", summary: "") }))
+        let clientSession = try await connectPeer(peerIdentity, to: hostIdentity, via: listener, scope: .approve)
         let client = DeviceLinkClient(session: clientSession)
-
-        for _ in 0..<50 {
-            if await server.connectedPeerCount == 1 { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { await server.connectedPeerCount == 1 }
         #expect(await server.connectedPeerCount == 1)
 
         // With .approve, sendChatMessage succeeds and preserves turnID across the encrypted wire.
@@ -1079,18 +1094,7 @@ struct RemoteChatRelayTests {
         #expect(receivedTurnIDs.value == ["turn-1"])
 
         // Live downgrade to .tabsOnly takes effect on the active session immediately.
-        paired.mutate { map in
-            guard let existing = map[peerIdentity.fingerprint] else { return }
-            map[peerIdentity.fingerprint] = LinkedDevice(
-                id: existing.id,
-                name: existing.name,
-                kind: existing.kind,
-                publicKeyFingerprint: existing.publicKeyFingerprint,
-                publicKeyData: existing.publicKeyData,
-                grantedScope: .tabsOnly,
-                routes: existing.routes
-            )
-        }
+        paired.mutate { $0[peerIdentity.fingerprint] = linked(peerIdentity, scope: .tabsOnly) }
         await server.refreshPeers()
         #expect(try await client.listChatSessions().chats.isEmpty)
         await #expect(throws: (any Error).self) {
@@ -1113,96 +1117,39 @@ struct RemoteChatRelayTests {
 
     @Test("DeviceLinkHostServer keys sessions by fingerprint, enforces per-call auth, and never orphans replacements")
     func hostServerFingerprintRevocationAndPerCallAuth() async throws {
-        let hostIdentity = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
         let key = P256.Signing.PrivateKey()
         let storedPeerID = UUID()
-        let spoofedDeviceID = UUID()
         let peerIdentityOriginal = DeviceIdentity(
             deviceID: storedPeerID, name: "MacBook Pro", kind: .macBook, signingKey: key)
         let peerIdentityDifferentID = DeviceIdentity(
-            deviceID: spoofedDeviceID, name: "MacBook Pro", kind: .macBook, signingKey: key)
+            deviceID: UUID(), name: "MacBook Pro", kind: .macBook, signingKey: key)
         #expect(peerIdentityOriginal.fingerprint == peerIdentityDifferentID.fingerprint)
 
         let paired = LockedBox<[String: LinkedDevice]>([
-            peerIdentityOriginal.fingerprint: LinkedDevice(
-                id: storedPeerID,
-                name: peerIdentityOriginal.name,
-                kind: peerIdentityOriginal.kind,
-                publicKeyFingerprint: peerIdentityOriginal.fingerprint,
-                publicKeyData: peerIdentityOriginal.publicKeyData,
-                grantedScope: .approve,
-                routes: []
-            )
+            peerIdentityOriginal.fingerprint: linked(peerIdentityOriginal, scope: .approve, id: storedPeerID)
         ])
-        let listener = InMemoryListenerTransport()
-        let server = DeviceLinkHostServer(
-            identity: hostIdentity,
-            transport: listener,
+        let (server, hostIdentity, listener) = await makeHostServer(
             lookupPeer: { fp in paired.value[fp] },
-            onPeerPaired: { _ in }
-        )
-        await server.register(
-            AgentRelayCapability(
+            relay: AgentRelayCapability(
                 onListChatSessions: { RemoteChatList([]) },
-                onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "", summary: "") }
-            )
-        )
-        await server.startHosting()
+                onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "", summary: "") }))
 
         // Peer reconnects claiming a completely different deviceID while proving the same P-256 key.
-        let (cPipe1, sPipe1) = await InMemoryLinkPipe.makePair()
-        listener.yield(sPipe1)
-        let ch1 = try await SecureChannel.establish(
-            over: cPipe1,
-            localIdentity: peerIdentityDifferentID,
-            isInitiator: true,
-            expectedPeerFingerprint: hostIdentity.fingerprint
-        )
-        let session1 = LinkSession(channel: ch1, grantedScope: .approve)
-        await session1.start()
+        let session1 = try await connectPeer(peerIdentityDifferentID, to: hostIdentity, via: listener, scope: .approve)
         let client1 = DeviceLinkClient(session: session1)
-
-        for _ in 0..<50 {
-            if await server.connectedPeerCount == 1 { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { await server.connectedPeerCount == 1 }
         #expect(try await client1.listChatSessions().chats.isEmpty)
 
         // Revoking by the host's authoritative peerID closes the session even though it claimed spoofedDeviceID.
         await server.revokePeer(id: storedPeerID)
-        for _ in 0..<50 {
-            if await server.connectedPeerCount == 0 { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { await server.connectedPeerCount == 0 }
         #expect(await server.connectedPeerCount == 0)
         await #expect(throws: (any Error).self) { try await client1.listChatSessions() }
 
         // Reconnect twice: closing the displaced first session must NOT remove the replacement session.
-        let (cPipe2, sPipe2) = await InMemoryLinkPipe.makePair()
-        listener.yield(sPipe2)
-        let ch2 = try await SecureChannel.establish(
-            over: cPipe2,
-            localIdentity: peerIdentityDifferentID,
-            isInitiator: true,
-            expectedPeerFingerprint: hostIdentity.fingerprint
-        )
-        let session2 = LinkSession(channel: ch2, grantedScope: .approve)
-        await session2.start()
-        for _ in 0..<50 {
-            if await server.connectedPeerCount == 1 { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-
-        let (cPipe3, sPipe3) = await InMemoryLinkPipe.makePair()
-        listener.yield(sPipe3)
-        let ch3 = try await SecureChannel.establish(
-            over: cPipe3,
-            localIdentity: peerIdentityOriginal,
-            isInitiator: true,
-            expectedPeerFingerprint: hostIdentity.fingerprint
-        )
-        let session3 = LinkSession(channel: ch3, grantedScope: .approve)
-        await session3.start()
+        let session2 = try await connectPeer(peerIdentityDifferentID, to: hostIdentity, via: listener, scope: .approve)
+        await waitUntil { await server.connectedPeerCount == 1 }
+        let session3 = try await connectPeer(peerIdentityOriginal, to: hostIdentity, via: listener, scope: .approve)
         let client3 = DeviceLinkClient(session: session3)
         try await Task.sleep(for: .milliseconds(50))
         #expect(await server.connectedPeerCount == 1)
@@ -1212,10 +1159,7 @@ struct RemoteChatRelayTests {
         // without waiting for `refreshPeers`.
         paired.mutate { $0.removeAll() }
         await #expect(throws: (any Error).self) { try await client3.listChatSessions() }
-        for _ in 0..<50 {
-            if await server.connectedPeerCount == 0 { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { await server.connectedPeerCount == 0 }
         #expect(await server.connectedPeerCount == 0)
 
         await session1.close()
@@ -1226,62 +1170,29 @@ struct RemoteChatRelayTests {
 
     @Test("Pre-auth silent peer does not block a legitimate peer from connecting and authenticating")
     func silentPeerDoesNotBlockAcceptLoop() async throws {
-        let hostIdentity = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
         let peerIdentity = DeviceIdentity(name: "iPhone", kind: .iPhone)
         let paired = LockedBox<[String: LinkedDevice]>([
-            peerIdentity.fingerprint: LinkedDevice(
-                id: peerIdentity.deviceID,
-                name: peerIdentity.name,
-                kind: peerIdentity.kind,
-                publicKeyFingerprint: peerIdentity.fingerprint,
-                publicKeyData: peerIdentity.publicKeyData,
-                grantedScope: .tabsOnly,
-                routes: []
-            )
+            peerIdentity.fingerprint: linked(peerIdentity, scope: .tabsOnly)
         ])
-        let listener = InMemoryListenerTransport()
-        let server = DeviceLinkHostServer(
-            identity: hostIdentity,
-            transport: listener,
+        let (server, hostIdentity, listener) = await makeHostServer(
             lookupPeer: { fp in paired.value[fp] },
-            onPeerPaired: { _ in }
-        )
-        await server.register(
-            AgentRelayCapability(
+            relay: AgentRelayCapability(
                 onListChatSessions: {
                     RemoteChatList([
                         RemoteChatSessionSummary(id: UUID(), title: "unblocked", spaceName: "Work", preview: "ok")
                     ])
                 },
-                onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "", summary: "") }
-            )
-        )
-        await server.startHosting()
+                onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "", summary: "") }))
 
         // First incoming pipe never sends its handshake hello.
-        let silentPipe = SilentLinkPipe()
-        listener.yield(silentPipe)
+        listener.yield(SilentLinkPipe())
 
         // Second legitimate peer must immediately authenticate and complete an RPC.
-        let (cPipe, sPipe) = await InMemoryLinkPipe.makePair()
-        listener.yield(sPipe)
-        let channel = try await SecureChannel.establish(
-            over: cPipe,
-            localIdentity: peerIdentity,
-            isInitiator: true,
-            expectedPeerFingerprint: hostIdentity.fingerprint
-        )
-        let clientSession = LinkSession(channel: channel, grantedScope: .tabsOnly)
-        await clientSession.start()
+        let clientSession = try await connectPeer(peerIdentity, to: hostIdentity, via: listener, scope: .tabsOnly)
         let client = DeviceLinkClient(session: clientSession)
-
-        for _ in 0..<50 {
-            if await server.connectedPeerCount == 1 { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { await server.connectedPeerCount == 1 }
         #expect(await server.connectedPeerCount == 1)
-        let sessions = try await client.listChatSessions().chats
-        #expect(sessions.first?.title == "unblocked")
+        #expect(try await client.listChatSessions().chats.first?.title == "unblocked")
 
         await clientSession.close()
         await server.stopHosting()
@@ -1289,23 +1200,12 @@ struct RemoteChatRelayTests {
 
     @Test("DeviceLinkHostServer clears hosting state when listener finishes and can restart")
     func hostServerRestartsAfterListenerExits() async throws {
-        let hostIdentity = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
-        let listener = InMemoryListenerTransport()
-        let server = DeviceLinkHostServer(
-            identity: hostIdentity,
-            transport: listener,
-            lookupPeer: { _ in nil },
-            onPeerPaired: { _ in }
-        )
-        await server.startHosting()
+        let (server, _, listener) = await makeHostServer(lookupPeer: { _ in nil })
         #expect(await server.isHosting)
 
         // Simulate listener stream terminating on failure.
         await listener.stopListening()
-        for _ in 0..<50 {
-            if await !server.isHosting { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { await !server.isHosting }
         #expect(await !server.isHosting)
 
         await server.startHosting()
@@ -1493,21 +1393,6 @@ struct RemoteChatRelayTests {
 
     @Test("LinkSession returns a failure reply on pre-seal frameTooLarge and stays usable")
     func linkSessionHandlesFrameTooLargeOnReply() async throws {
-        let (rawClient, rawServer) = await InMemoryLinkPipe.makePair()
-        let serverPipe = FaultInjectingLinkPipe(wrapping: rawServer, maxFrameBytes: 4_096)
-        async let sChTask = SecureChannel.establish(
-            over: serverPipe,
-            localIdentity: DeviceIdentity(name: "Mac mini", kind: .macDesktop),
-            isInitiator: false
-        )
-        async let cChTask = SecureChannel.establish(
-            over: rawClient,
-            localIdentity: DeviceIdentity(name: "iPhone", kind: .iPhone),
-            isInitiator: true
-        )
-        let (sCh, cCh) = try await (sChTask, cChTask)
-        let host = LinkSession(channel: sCh, grantedScope: .approve)
-        let clientSession = LinkSession(channel: cCh, grantedScope: .approve)
         let relay = AgentRelayCapability(
             onListChatSessions: {
                 RemoteChatList([RemoteChatSessionSummary(id: UUID(), title: "ok", spaceName: "Work", preview: "ok")])
@@ -1520,9 +1405,7 @@ struct RemoteChatRelayTests {
             },
             onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") }
         )
-        await host.register(relay)
-        await host.start()
-        await clientSession.start()
+        let (host, clientSession, _) = try await connect(scope: .approve, relay, maxFrameBytes: 4_096)
         let client = DeviceLinkClient(session: clientSession)
 
         await #expect(throws: DeviceLinkError.requestFailed("Response exceeded transport frame limit.")) {
@@ -1540,28 +1423,11 @@ struct RemoteChatRelayTests {
 
     @Test("LinkSession closes cleanly when sending a reply fails with transportClosed")
     func linkSessionClosesOnReplyTransportClosed() async throws {
-        let (rawClient, rawServer) = await InMemoryLinkPipe.makePair()
-        let serverPipe = FaultInjectingLinkPipe(wrapping: rawServer, maxFrameBytes: 4_096)
-        async let sChTask = SecureChannel.establish(
-            over: serverPipe,
-            localIdentity: DeviceIdentity(name: "Mac mini", kind: .macDesktop),
-            isInitiator: false
-        )
-        async let cChTask = SecureChannel.establish(
-            over: rawClient,
-            localIdentity: DeviceIdentity(name: "iPhone", kind: .iPhone),
-            isInitiator: true
-        )
-        let (sCh, cCh) = try await (sChTask, cChTask)
-        let host = LinkSession(channel: sCh, grantedScope: .approve)
-        let clientSession = LinkSession(channel: cCh, grantedScope: .approve)
         let relay = AgentRelayCapability(
             onListChatSessions: { RemoteChatList([]) },
-            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") }
-        )
-        await host.register(relay)
-        await host.start()
-        await clientSession.start()
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") })
+        let (host, clientSession, rawServer) = try await connect(scope: .approve, relay, maxFrameBytes: 4_096)
+        let serverPipe = try #require(rawServer as? FaultInjectingLinkPipe)
         let client = DeviceLinkClient(session: clientSession)
 
         await serverPipe.setNextSendError(.transportClosed)
@@ -1575,28 +1441,11 @@ struct RemoteChatRelayTests {
 
     @Test("LinkSession closes session on post-seal invalidFrame instead of sending fallback reply")
     func linkSessionClosesOnPostSealInvalidFrame() async throws {
-        let (rawClient, rawServer) = await InMemoryLinkPipe.makePair()
-        let serverPipe = FaultInjectingLinkPipe(wrapping: rawServer, maxFrameBytes: 4_096)
-        async let sChTask = SecureChannel.establish(
-            over: serverPipe,
-            localIdentity: DeviceIdentity(name: "Mac mini", kind: .macDesktop),
-            isInitiator: false
-        )
-        async let cChTask = SecureChannel.establish(
-            over: rawClient,
-            localIdentity: DeviceIdentity(name: "iPhone", kind: .iPhone),
-            isInitiator: true
-        )
-        let (sCh, cCh) = try await (sChTask, cChTask)
-        let host = LinkSession(channel: sCh, grantedScope: .approve)
-        let clientSession = LinkSession(channel: cCh, grantedScope: .approve)
         let relay = AgentRelayCapability(
             onListChatSessions: { RemoteChatList([]) },
-            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") }
-        )
-        await host.register(relay)
-        await host.start()
-        await clientSession.start()
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") })
+        let (host, clientSession, rawServer) = try await connect(scope: .approve, relay, maxFrameBytes: 4_096)
+        let serverPipe = try #require(rawServer as? FaultInjectingLinkPipe)
         let client = DeviceLinkClient(session: clientSession)
 
         let attemptsBefore = await serverPipe.sendAttempts
@@ -1615,55 +1464,23 @@ struct RemoteChatRelayTests {
 
     @Test("DeviceLinkHostServer.broadcastEvent skips frameTooLarge without disconnecting peer")
     func hostServerBroadcastSkipsFrameTooLargeWithoutDisconnecting() async throws {
-        let hostIdentity = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
         let peerIdentity = DeviceIdentity(name: "iPhone", kind: .iPhone)
         let paired = LockedBox<[String: LinkedDevice]>([
-            peerIdentity.fingerprint: LinkedDevice(
-                id: peerIdentity.deviceID,
-                name: peerIdentity.name,
-                kind: peerIdentity.kind,
-                publicKeyFingerprint: peerIdentity.fingerprint,
-                publicKeyData: peerIdentity.publicKeyData,
-                grantedScope: .approve,
-                routes: []
-            )
+            peerIdentity.fingerprint: linked(peerIdentity, scope: .approve)
         ])
-        let listener = InMemoryListenerTransport()
-        let server = DeviceLinkHostServer(
-            identity: hostIdentity,
-            transport: listener,
+        let (server, hostIdentity, listener) = await makeHostServer(
             lookupPeer: { fp in paired.value[fp] },
-            onPeerPaired: { _ in }
-        )
-        await server.register(
-            AgentRelayCapability(
+            relay: AgentRelayCapability(
                 onListChatSessions: {
                     RemoteChatList([
                         RemoteChatSessionSummary(id: UUID(), title: "alive", spaceName: "Work", preview: "ok")
                     ])
                 },
-                onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") }
-            )
-        )
-        await server.startHosting()
-
-        let (clientPipe, rawServerPipe) = await InMemoryLinkPipe.makePair()
-        let serverPipe = FaultInjectingLinkPipe(wrapping: rawServerPipe, maxFrameBytes: 4_096)
-        listener.yield(serverPipe)
-        let channel = try await SecureChannel.establish(
-            over: clientPipe,
-            localIdentity: peerIdentity,
-            isInitiator: true,
-            expectedPeerFingerprint: hostIdentity.fingerprint
-        )
-        let clientSession = LinkSession(channel: channel, grantedScope: .approve)
-        await clientSession.start()
+                onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") }))
+        let clientSession = try await connectPeer(
+            peerIdentity, to: hostIdentity, via: listener, scope: .approve, maxFrameBytes: 4_096)
         let client = DeviceLinkClient(session: clientSession)
-
-        for _ in 0..<50 {
-            if await server.connectedPeerCount == 1 { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { await server.connectedPeerCount == 1 }
         #expect(await server.connectedPeerCount == 1)
 
         let wire = try RemoteAgentStreamEvent.textDelta(String(repeating: "x", count: 8_000)).toLinkEvent(
@@ -2017,99 +1834,45 @@ struct RemoteChatRelayTests {
         let hostIdentity = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
         let peerIdentity = DeviceIdentity(name: "MacBook Pro", kind: .macBook)
         let paired = LockedBox<[String: LinkedDevice]>([
-            peerIdentity.fingerprint: LinkedDevice(
-                id: peerIdentity.deviceID,
-                name: peerIdentity.name,
-                kind: peerIdentity.kind,
-                publicKeyFingerprint: peerIdentity.fingerprint,
-                publicKeyData: peerIdentity.publicKeyData,
-                grantedScope: .approve,
-                routes: []
-            )
+            peerIdentity.fingerprint: linked(peerIdentity, scope: .approve)
         ])
-        let looks = LockedBox(0)
-        let reached = AsyncStream<Void>.makeStream()
-        let release = AsyncStream<Void>.makeStream()
-        let listener = InMemoryListenerTransport()
-        let server = DeviceLinkHostServer(
-            identity: hostIdentity,
-            transport: listener,
-            lookupPeer: { fp in
-                looks.mutate { $0 += 1 }
-                if looks.value == 2 {
-                    reached.continuation.yield(())
-                    for await _ in release.stream { break }
-                }
-                return paired.value[fp]
-            },
-            onPeerPaired: { _ in }
-        )
 
-        // Case 1: peer revoked while acceptIncoming is suspended on its second look at the peer.
-        await server.startHosting()
-        let (cPipe1, sPipe1) = await InMemoryLinkPipe.makePair()
-        listener.yield(sPipe1)
-        let ch1 = try await SecureChannel.establish(
-            over: cPipe1,
-            localIdentity: peerIdentity,
-            isInitiator: true,
-            expectedPeerFingerprint: hostIdentity.fingerprint
-        )
-        var reachedIterator = reached.stream.makeAsyncIterator()
-        _ = await reachedIterator.next()
-        paired.mutate { $0.removeAll() }
-        release.continuation.finish()
-        try await Task.sleep(for: .milliseconds(50))
-        #expect(await server.connectedPeerCount == 0)
-        await ch1.close()
-        await server.stopHosting()
-
-        // Case 2: stopHosting + restartHosting during that look must not admit the stale generation.
-        paired.mutate {
-            $0[peerIdentity.fingerprint] = LinkedDevice(
-                id: peerIdentity.deviceID,
-                name: peerIdentity.name,
-                kind: peerIdentity.kind,
-                publicKeyFingerprint: peerIdentity.fingerprint,
-                publicKeyData: peerIdentity.publicKeyData,
-                grantedScope: .approve,
-                routes: []
-            )
+        for restartInsteadOfRevoke in [false, true] {
+            let looks = LockedBox(0)
+            let reached = AsyncStream<Void>.makeStream()
+            let release = AsyncStream<Void>.makeStream()
+            let (server, _, listener) = await makeHostServer(
+                hostIdentity: hostIdentity,
+                lookupPeer: { fp in
+                    looks.mutate { $0 += 1 }
+                    if looks.value == 2 {
+                        reached.continuation.yield(())
+                        for await _ in release.stream { break }
+                    }
+                    return paired.value[fp]
+                })
+            let (cPipe, sPipe) = await InMemoryLinkPipe.makePair()
+            listener.yield(sPipe)
+            let channel = try await SecureChannel.establish(
+                over: cPipe, localIdentity: peerIdentity, isInitiator: true,
+                expectedPeerFingerprint: hostIdentity.fingerprint)
+            var reachedIterator = reached.stream.makeAsyncIterator()
+            _ = await reachedIterator.next()
+            if restartInsteadOfRevoke {
+                await server.stopHosting()
+                await server.startHosting()
+            } else {
+                paired.mutate { $0.removeAll() }
+            }
+            release.continuation.finish()
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(await server.connectedPeerCount == 0)
+            await channel.close()
+            await server.stopHosting()
+            if !restartInsteadOfRevoke {
+                paired.mutate { $0[peerIdentity.fingerprint] = linked(peerIdentity, scope: .approve) }
+            }
         }
-        let looks2 = LockedBox(0)
-        let reached2 = AsyncStream<Void>.makeStream()
-        let release2 = AsyncStream<Void>.makeStream()
-        let server2 = DeviceLinkHostServer(
-            identity: hostIdentity,
-            transport: listener,
-            lookupPeer: { fp in
-                looks2.mutate { $0 += 1 }
-                if looks2.value == 2 {
-                    reached2.continuation.yield(())
-                    for await _ in release2.stream { break }
-                }
-                return paired.value[fp]
-            },
-            onPeerPaired: { _ in }
-        )
-        await server2.startHosting()
-        let (cPipe2, sPipe2) = await InMemoryLinkPipe.makePair()
-        listener.yield(sPipe2)
-        let ch2 = try await SecureChannel.establish(
-            over: cPipe2,
-            localIdentity: peerIdentity,
-            isInitiator: true,
-            expectedPeerFingerprint: hostIdentity.fingerprint
-        )
-        var reachedIterator2 = reached2.stream.makeAsyncIterator()
-        _ = await reachedIterator2.next()
-        await server2.stopHosting()
-        await server2.startHosting()
-        release2.continuation.finish()
-        try await Task.sleep(for: .milliseconds(50))
-        #expect(await server2.connectedPeerCount == 0)
-        await ch2.close()
-        await server2.stopHosting()
     }
 }
 
