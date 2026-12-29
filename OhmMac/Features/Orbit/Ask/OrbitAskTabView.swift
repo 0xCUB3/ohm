@@ -494,7 +494,7 @@ private struct OrbitAskTabContent: View, Equatable {
                     .equatable().zIndex(1)
                 GeometryReader { pane in
                     let room = room(in: pane.size.width, showsChatList: showsChatList, items: items)
-                    let pendingDraft = thread == nil ? chats.drafts.pending(in: spaceID) : nil
+                    let pendingDraft = thread == nil ? OrbitAskDraftState.shared(for: ask).pending(in: spaceID) : nil
                     let conversationKey = ConversationKey(
                         room: room, thread: threadKey, pendingDraft: pendingDraft, items: itemKeys,
                         workingID: workingID,
@@ -559,7 +559,12 @@ private struct OrbitAskTabContent: View, Equatable {
                 threads: { NSHostingController(rootView: part { threadPopover(selected: current?.id) }) },
                 newThread: { actions.start() },
                 actions: { NSHostingMenu(rootView: part { threadActions(for: current) }) })
-            if !isDrawer || isDrawerPresented { requestComposerFocus() }
+            if !isDrawer {
+                requestComposerFocus()
+            } else if isDrawerPresented, externalFocusRequest != handledExternalFocusRequest {
+                handledExternalFocusRequest = externalFocusRequest
+                requestComposerFocus()
+            }
         }
         .onDisappear {
             pace.setActive(false)
@@ -797,8 +802,9 @@ private struct OrbitAskTabContent: View, Equatable {
 
     private func composerBar(presentsCommandListBelow: Bool = false) -> some View {
         OrbitAskComposerView(
-            ask: ask, drafts: chats.drafts, quoting: quoting, model: model, thread: thread,
-            host: thread.map(ask.host(of:)) ?? chats.drafts.host(in: spaceID, ask: ask), isFullTab: !isDrawer,
+            ask: ask, drafts: OrbitAskDraftState.shared(for: ask), quoting: quoting, model: model, thread: thread,
+            host: thread.map(ask.host(of:)) ?? OrbitAskDraftState.shared(for: ask).host(in: spaceID, ask: ask),
+            isFullTab: !isDrawer,
             isVisible: !isDrawer || isDrawerPresented, readingWidth: isDrawer ? .infinity : Self.readingWidth,
             presentsCommandListBelow: presentsCommandListBelow, focusRequest: focusRequest,
             isComposerFocused: $isComposerFocused, onEditFolder: { chats.editedFolder = $0 },
@@ -931,7 +937,7 @@ private struct OrbitAskTabContent: View, Equatable {
     }
 
     private func startFreshThread() -> BrowserAskThread {
-        let pending = chats.drafts.take(for: spaceID)
+        let pending = OrbitAskDraftState.shared(for: ask).take(for: spaceID)
         let created = ask.startThread(
             in: spaceID, on: pending?.folder?.hostID, workspacePath: pending?.folder?.path,
             adoptsUnsavedComposer: true)
@@ -998,7 +1004,8 @@ private struct OrbitAskTabContent: View, Equatable {
             OhmAIFeatures.shared.isEnabled && !hidesPages && thread?.hostDeviceID != nil && !room.showsPages
         let working = (room.hasRoom || showsInlineRemoteDeck) ? nil : workingItem(in: items)
         let isEmptyFullTab = !isDrawer && (thread?.turns.isEmpty ?? true)
-        let pendingFolder = chats.drafts.folder(in: spaceID, defaultPath: ask.startingFolder(in: spaceID))
+        let pendingFolder = OrbitAskDraftState.shared(for: ask).folder(
+            in: spaceID, defaultPath: ask.startingFolder(in: spaceID))
         let emptyFolderLabel = thread?.workspaceName ?? (pendingFolder.path == nil ? nil : ask.name(of: pendingFolder))
         return VStack(spacing: 0) {
             if let onCloseDrawer, !usesWindowToolbar {

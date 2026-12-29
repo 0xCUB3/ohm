@@ -9,7 +9,6 @@ final class OrbitAskChatState {
     // MARK: - Variables
 
     let header = OrbitAskHeader()
-    let drafts = OrbitAskDraftState()
     var pendingDeletion: BrowserAskThread?
     var editedFolder: AskFolder?
     /// How wide the chat's title may be where the window's toolbar shows it.
@@ -56,8 +55,9 @@ struct OrbitAskChatActions {
 
     /// Shows an unsaved new chat draft in `folder`, or keeps the current draft and refocuses it.
     func start(in folder: AskFolder? = nil) {
+        let drafts = OrbitAskDraftState.shared(for: ask)
         if ask.current(in: spaceID) != nil || folder != nil {
-            state.drafts.prepareNew(in: spaceID, folder: folder)
+            drafts.prepareNew(in: spaceID, folder: folder, ask: ask)
             ask.showNew(in: spaceID)
         }
         state.header.showsThreadList = false

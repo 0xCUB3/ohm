@@ -28,6 +28,7 @@ struct OrbitAskComposerTextView: NSViewRepresentable {
 
     // MARK: - Variables
 
+    let composerID: AnyHashable
     @Binding var text: String
     /// Insertion point offset in UTF-16 units.
     @Binding var caret: Int
@@ -76,8 +77,19 @@ struct OrbitAskComposerTextView: NSViewRepresentable {
         return scrollView
     }
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        guard let textView = scrollView.documentView as? OrbitAskComposerNSTextView else {
+            context.coordinator.parent = self
+            context.coordinator.lastComposerID = composerID
+            return
+        }
+        if context.coordinator.lastComposerID != composerID {
+            if textView.hasMarkedText() {
+                textView.unmarkText()
+                context.coordinator.syncLiveText()
+            }
+            context.coordinator.lastComposerID = composerID
+        }
         context.coordinator.parent = self
-        guard let textView = scrollView.documentView as? OrbitAskComposerNSTextView else { return }
         textView.isVisible = isVisible
         textView.minSize = NSSize(width: 0, height: minHeight)
         textView.ghost = ghost
@@ -124,10 +136,12 @@ struct OrbitAskComposerTextView: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: OrbitAskComposerTextView
         weak var textView: OrbitAskComposerNSTextView?
+        var lastComposerID: AnyHashable
         var lastFocusRequest: Int
         var isApplyingProgrammatic = false
         init(parent: OrbitAskComposerTextView) {
             self.parent = parent
+            self.lastComposerID = parent.composerID
             // Only a visible editor that already wants focus replays it on attachment.
             self.lastFocusRequest =
                 parent.isVisible && parent.isFocused ? parent.focusRequest &- 1 : parent.focusRequest
