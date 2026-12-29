@@ -1,5 +1,11 @@
 # Ohm distribution
 
+> Note: Automated GitHub Actions release workflows and helper scripts are
+> currently removed from this repository. Local macOS packaging uses
+> `Scripts/install-local-macos-release.sh`, and iOS/iPadOS archives continue to
+> use Xcode Cloud (`ci_scripts/`). The sections below preserve the target
+> distribution design and verification commands.
+
 Ohm has one official distribution path per platform:
 
 - **macOS:** one app, Ohm, with the Chromium and WebKit engines. It is
@@ -57,10 +63,9 @@ Development when the pushed commit is the merge commit of a PR merged into
 `main`, including PRs from forks. Its first job looks the PR up from the
 commit, or from the `(#N)` GitHub adds to a merge's subject when that lookup
 lags, tries again for a while when GitHub doesn't list a fresh merge yet, and
-requires the PR's merge commit to be the pushed commit. Only then does the run
-join the serialized publication queue and call `release-publish.yml`, which
-builds that merge commit with `main`'s own workflow and the existing
-`production` environment; it never checks out the PR's own code. When another
+requires the PR's merge commit to be the pushed commit. Only then does the run join the serialized publication queue and build that
+merge commit in the `production` environment; it never checks out the PR's own
+code. When another
 PR has merged into `main` since, the run stands aside, because the newer
 merge's run publishes both. A direct push to `main`, including a commit made in
 GitHub's web editor, publishes nothing and never joins the queue, so it cannot
@@ -95,9 +100,7 @@ subsequent published update newer than the prior build. Preflight also reads
 every signed appcast and raises the build number above every published build,
 so retries and delayed runs cannot publish an update that Sparkle considers older.
 
-The release workflows write the appcasts to the `updates` branch, and the
-**Publish update feeds** workflow publishes that branch to this repository's
-Pages site after every release run. Ohm reads the appcast at:
+The release process writes the appcasts to the `updates` branch. Ohm reads the appcast at:
 
 `https://updates.ohm.invalid/appcast.xml`
 
@@ -165,10 +168,7 @@ last and decides when a launch follows an update.
 The product site, built from
 [ohm-browser/ohm.invalid](https://github.com/ohm-browser/ohm.invalid),
 renders its release notes from the history `Scripts/export-release-history.py`
-exports from the same files and the release tags. Ohm's **Refresh
-ohm.invalid** workflow starts the site's deploy after every Mac
-publication, on an `ios-v` tag, when the Help Center or the release notes
-change, and once a day. The site has a page for every Stable, Nightly, and
+exports from the same files and the release tags. The site has a page for every Stable, Nightly, and
 Development release at
 `https://ohm.invalid/releases/mac/<channel>/<version>/`, and for iPhone and
 iPad, App Store releases from `ios-v<version>` tags and a TestFlight timeline of
@@ -209,7 +209,7 @@ these steps:
    number;
 7. notarize and staple the app;
 8. create, sign, notarize, staple, and Gatekeeper-check the disk image;
-9. publish the build-provenance attestation, then reconcile and digest-verify
+9. publish the build-provenance attestation, then verify the digest of
    the disk image, checksum, and dSYM;
 10. sign the Sparkle appcast and its `-webkit` twin, advance only that channel's
     release-note cursor, and publish them in one `updates` branch commit after
@@ -344,11 +344,6 @@ current development appcast. That prevents the current public build from
 immediately replacing a local iteration without outranking the next published
 Sparkle build. Set `OHM_LOCAL_BUILD_NUMBER` only when a specific local bundle
 version is needed.
-
-Merging a PR into `main` automatically starts development publication. Direct
-pushes to `main` do not publish or advance an appcast. To publish a separately
-validated branch, dispatch **Publish macOS release** with the `development`
-channel from that branch.
 
 ## Verify a downloaded release
 
