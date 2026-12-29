@@ -465,9 +465,13 @@ def set_engine_apart(output, destination, identity, base_url, codesign_options, 
 
 
 def project_setting(repo, name):
-    """The one value project.yml gives build setting `name` wherever it sets it."""
-    values = set(re.findall(rf"^\s*{name}:\s*([A-Za-z0-9.-]+)\s*$",
-                            (repo / "project.yml").read_text(), re.MULTILINE))
+    """The one value project.yml gives build setting `name` at its default level."""
+    matches = re.findall(rf"^(\s*){name}:\s*([A-Za-z0-9.-]+)\s*$",
+                         (repo / "project.yml").read_text(), re.MULTILINE)
+    if not matches:
+        raise SystemExit(f"project.yml must give {name} one value; found []")
+    indent = min(len(spaces) for spaces, _ in matches)
+    values = {value for spaces, value in matches if len(spaces) == indent}
     if len(values) != 1:
         raise SystemExit(f"project.yml must give {name} one value; found {sorted(values)}")
     return values.pop()
