@@ -119,7 +119,7 @@ struct BrowserAskReadiness: Hashable, Sendable {
         guidance: String(localized: "Install Claude Code, Codex, or Antigravity to ask on this Mac."), canSend: false)
     static let checking = Self(
         name: "checking", title: String(localized: "Finding agents…"), symbol: "ellipsis.circle", tone: nil,
-        guidance: nil, canSend: false)
+        guidance: nil, canSend: true)
 
     let name: String
     let title: String
@@ -1617,9 +1617,9 @@ struct BrowserAskTurnRequest: Sendable {
     let turnID: UUID
     var prompt: String
     var steer: Bool
-    let providerID: String?
-    let modelID: String?
-    let effortID: String?
+    var providerID: String?
+    var modelID: String?
+    var effortID: String?
     let workspacePath: String?
     let clearWorkspace: Bool
     var hostDeviceID: UUID?
@@ -1699,6 +1699,7 @@ enum BrowserAskEvent: Sendable {
 @MainActor
 protocol BrowserAskBackend: AnyObject {
     func providers() async -> [BrowserAskProvider]
+    func providerCatalog() async -> (providers: [BrowserAskProvider], defaultProviderID: String?)
     func run(_ request: BrowserAskTurnRequest) -> AsyncStream<BrowserAskEvent>
     func stop(threadID: UUID, turnID: UUID, remoteSessionID: UUID?, hostDeviceID: UUID?) async
     /// Has a paired Mac stop all of a chat. Nil when it gave no answer.
@@ -1781,6 +1782,9 @@ extension BrowserAskBackend {
     }
     func restoreLease(threadID: UUID, tabID: UUID?, remoteSessionID _: UUID?, hostDeviceID _: UUID?) async {
         await restoreLease(threadID: threadID, tabID: tabID)
+    }
+    func providerCatalog() async -> (providers: [BrowserAskProvider], defaultProviderID: String?) {
+        (await providers(), nil)
     }
     func providerSettingsSnapshot(forceRefresh _: Bool) async -> RemoteProviderSettingsSnapshot? { nil }
     func applyProviderSettingsPatch(_: RemoteProviderSettingsPatch) async -> RemoteProviderSettingsSnapshot? { nil }

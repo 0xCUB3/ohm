@@ -31,7 +31,6 @@ extension AskSessionStore {
         guard allowsRestartResume() else { return cancelRestarts() }
         restartedAt = restartLedger.now()
         restartSettling = Task { [weak self] in
-            await self?.refreshProviders()
             guard let self, !Task.isCancelled else { return }
             let wait = max(restartSettleDelay, .seconds(restartLedger.remainingCooldown))
             if wait > .zero { try? await Task.sleep(for: wait) }

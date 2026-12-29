@@ -429,7 +429,6 @@ final class AskSessionStore {
     @ObservationIgnored var delegatedRetryDelays: [Duration] = [.seconds(2), .seconds(4), .seconds(5)]
     @ObservationIgnored var macGenerations: [UUID: Int] = [:]
     @ObservationIgnored var macSyncs: [UUID: Task<Bool, Never>] = [:]
-    @ObservationIgnored private var providerSettingsSyncGeneration = 0
     @ObservationIgnored private var providerRefreshGeneration = 0
     @ObservationIgnored private var providerRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var activeDeltaBatchers: [UUID: AskDeltaBatcher] = [:]
@@ -760,19 +759,15 @@ final class AskSessionStore {
             var scannedGeneration = 0
             while scannedGeneration != self.providerRefreshGeneration {
                 scannedGeneration = self.providerRefreshGeneration
-                let refreshed = await local.providers()
+                let catalog = await local.providerCatalog()
                 guard scannedGeneration == self.providerRefreshGeneration else { continue }
-                self.providers = refreshed
+                self.providers = catalog.providers
                 self.hasFoundProviders = true
-                if self.defaultProviderID == nil
-                    || !self.providers.contains(where: { $0.id == self.defaultProviderID })
-                {
-                    let chosen = self.providers.first(where: \.isReady) ?? self.providers.first
-                    (self.defaultProviderID, self.defaultModelID, self.defaultEffortID) = (
-                        chosen?.id, chosen?.defaultModel?.id,
-                        self.effort(forModelID: chosen?.defaultModel?.id, of: chosen?.id, on: nil)
-                    )
-                }
+                let preferredID =
+                    catalog.defaultProviderID
+                    ?? (self.localSnapshot == nil ? self.defaultProviderID : self.localSnapshot?.defaultProviderID)
+                (self.defaultProviderID, self.defaultModelID, self.defaultEffortID) = self.resolveSelection(
+                    in: catalog.providers, preferredID: preferredID, on: nil)
             }
         }
         providerRefreshTask = task
@@ -808,11 +803,6 @@ final class AskSessionStore {
         _ patch: RemoteProviderSettingsPatch, scope: ProviderSettingsScope
     ) async -> ProviderSettingsApplyOutcome {
         let affectsLocal = scope == .thisMac || scope == .allMacs
-        var syncGen: Int?
-        if affectsLocal {
-            providerSettingsSyncGeneration += 1
-            syncGen = providerSettingsSyncGeneration
-        }
         let generations = macGenerations
         let outcome = await ProviderSettingsCoordinator.apply(
             patch, scope: scope, linkedMacs: deviceLink.pairedMacs.map { (id: $0.id, name: $0.name) },
@@ -840,35 +830,19 @@ final class AskSessionStore {
                     throw ProviderSettingsCoordinator.Refused()
                 }
             })
-        if affectsLocal, syncGen == providerSettingsSyncGeneration {
-            await refreshProviders()
-            if syncGen == providerSettingsSyncGeneration, let snapshot = outcome.primarySnapshot {
-                syncDefaults(from: snapshot)
-            }
-        }
+        if affectsLocal { await refreshProviders() }
         return outcome
     }
 
     private func resolveSelection(
-        in list: [BrowserAskProvider], snapshot: RemoteProviderSettingsSnapshot, preferredID: String?, on hostID: UUID?
+        in list: [BrowserAskProvider], preferredID: String?, on hostID: UUID?
     ) -> (providerID: String?, modelID: String?, effortID: String?) {
         let chosen =
             preferredID.flatMap { id in list.first { $0.id == id } }
             ?? list.first(where: \.isReady) ?? list.first
-        let status = chosen.flatMap { p in snapshot.providers.first { $0.id == p.id } }
-        let model = chosen?.models.first { $0.id == status?.defaultModelID } ?? chosen?.defaultModel
-        guard let chosen, let model else { return (chosen?.id, nil, status?.defaultEffortID) }
-        return (
-            chosen.id, model.id, effort(for: model, of: chosen.id, on: hostID, setting: status?.defaultEffortID)
-        )
-    }
-
-    private func syncDefaults(from snapshot: RemoteProviderSettingsSnapshot) {
-        guard let targetID = snapshot.defaultProviderID ?? defaultProviderID,
-            providers.contains(where: { $0.id == targetID })
-        else { return }
-        (defaultProviderID, defaultModelID, defaultEffortID) = resolveSelection(
-            in: providers, snapshot: snapshot, preferredID: targetID, on: nil)
+        guard let chosen else { return (nil, nil, nil) }
+        guard let model = chosen.defaultModel else { return (chosen.id, nil, nil) }
+        return (chosen.id, model.id, effort(for: model, of: chosen.id, on: hostID))
     }
 
     func provider(_ id: String?) -> BrowserAskProvider? {
@@ -1068,7 +1042,7 @@ final class AskSessionStore {
         let mapped = Self.browserProviders(from: snapshot)
         if !mapped.contains(where: { $0.id == mac.providerID }) {
             (mac.providerID, mac.modelID, mac.effortID) = resolveSelection(
-                in: mapped, snapshot: snapshot, preferredID: snapshot.defaultProviderID, on: hostID)
+                in: mapped, preferredID: snapshot.defaultProviderID, on: hostID)
         }
         macModels[hostID] = mac
         saveMacModels()
@@ -2128,6 +2102,7 @@ final class AskSessionStore {
             if $0.turns.isEmpty, $0.awaitsTitle, wakeNotification == nil, !prompt.isEmpty {
                 $0.title = ChatTitle.local(for: prompt)
             }
+            Self.fillSelection((turnProviderID, turnModelID, turnEffortID), in: &$0)
             $0.turns.append(turn)
             $0.isArchived = false
             $0.settledAt = nil
@@ -2171,7 +2146,7 @@ final class AskSessionStore {
                 takenOutPages: thread.takenOut.pages, supportsHandwriting: supportsHandwriting,
                 trustDial: forwardedTrustDial, delegatedDepth: forwardedDepth, delegation: delegation,
                 compactLimit: compactLimit(of: id)),
-            allowOffload: allowOffload)
+            allowOffload: allowOffload, allowsProviderFallback: allowsProviderFallback)
     }
 
     /// The limit chat `id` runs under: the one its device sent along, which the subagents it starts here share, else
@@ -2198,18 +2173,75 @@ final class AskSessionStore {
         !prompt.isEmpty || page?.quotes?.isEmpty == false || page?.elements?.isEmpty == false || !attachments.isEmpty
     }
 
-    func start(_ request: BrowserAskTurnRequest, tries: Int = 0, allowOffload: Bool = true) {
+    private static func fillSelection(
+        _ sel: (providerID: String?, modelID: String?, effortID: String?), in thread: inout BrowserAskThread
+    ) {
+        thread.providerID = thread.providerID ?? sel.providerID
+        guard thread.providerID == sel.providerID else { return }
+        thread.modelID = thread.modelID ?? sel.modelID
+        if thread.modelID == sel.modelID { thread.effortID = thread.effortID ?? sel.effortID }
+    }
+
+    func start(
+        _ request: BrowserAskTurnRequest, tries: Int = 0, allowOffload: Bool = true,
+        allowsProviderFallback: Bool = true
+    ) {
         let id = request.threadID
         let turnID = request.turnID
         let startGeneration = currentCancellationGeneration(for: id)
+        if runsLocally, request.hostDeviceID == nil, !hasFoundProviders {
+            running[turnID] = Task { [weak self] in
+                await self?.refreshProviders()
+                guard let self, !Task.isCancelled, self.running[turnID] != nil,
+                    self.currentCancellationGeneration(for: id) == startGeneration
+                else { return }
+                self.launchTurn(
+                    request, tries: tries, allowOffload: allowOffload,
+                    allowsProviderFallback: allowsProviderFallback, startGeneration: startGeneration)
+            }
+            return
+        }
+        launchTurn(
+            request, tries: tries, allowOffload: allowOffload,
+            allowsProviderFallback: allowsProviderFallback, startGeneration: startGeneration)
+    }
+
+    private func launchTurn(
+        _ request: BrowserAskTurnRequest, tries: Int, allowOffload: Bool,
+        allowsProviderFallback: Bool, startGeneration: UInt64
+    ) {
+        let id = request.threadID
+        let turnID = request.turnID
         var effectiveRequest = request
+        if effectiveRequest.hostDeviceID == nil,
+            effectiveRequest.modelID == nil
+                || (effectiveRequest.providerID.map({
+                    allowsProviderFallback && !Self.isOnDeviceOnlyProvider($0) && !mayRun($0, on: nil)
+                }) ?? true),
+            let currentThread = threadMetadata(id)
+        {
+            let sel = resolvedSelection(of: currentThread, allowsProviderFallback: allowsProviderFallback)
+            (effectiveRequest.providerID, effectiveRequest.modelID, effectiveRequest.effortID) = sel
+            if sel.providerID != nil || sel.modelID != nil {
+                if currentThread.providerID == nil
+                    || (currentThread.providerID == sel.providerID && currentThread.modelID == nil)
+                {
+                    update(id, touch: false, content: false) { Self.fillSelection(sel, in: &$0) }
+                }
+                let title = initialModelTitle(providerID: sel.providerID, modelID: sel.modelID, hostDeviceID: nil)
+                setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) {
+                    ($0.providerID, $0.modelID) = (sel.providerID, sel.modelID)
+                    if let title { $0.modelTitle = title }
+                }
+            }
+        }
         var isOffloadedDispatch = false
         #if os(macOS)
-            if allowOffload, tries == 0, runsLocally, request.hostDeviceID == nil, !request.isRunningThere,
-                !request.isOffloaded,
+            if allowOffload, tries == 0, runsLocally, effectiveRequest.hostDeviceID == nil,
+                !effectiveRequest.isRunningThere, !effectiveRequest.isOffloaded,
                 // A subagent runs on the Mac it was given to and no other.
                 threadMetadata(id)?.isDelegatedChild != true,
-                !Self.isOnDeviceOnlyProvider(request.providerID),
+                !Self.isOnDeviceOnlyProvider(effectiveRequest.providerID),
                 !Self.isOnDeviceOnlyProvider(threadMetadata(id)?.providerID),
                 let isPrivateSpace, let isSpaceLocked,
                 UserDefaults.standard.object(forKey: Self.autoOffloadDefaultsKey) as? Bool ?? true
@@ -2224,34 +2256,35 @@ final class AskSessionStore {
                     let currentThread = threadMetadata(id)
                     let lookup = spaceIDForTab ?? { _ in nil }
                     let touchedSpaces = currentThread?.touchedSpaceIDs(spaceIDForTab: lookup) ?? []
-                    let requestPageSpaces = request.page?.spaceIDs(spaceIDForTab: lookup) ?? []
+                    let requestPageSpaces = effectiveRequest.page?.spaceIDs(spaceIDForTab: lookup) ?? []
                     let allSpaceIDs = touchedSpaces.union(requestPageSpaces)
-                    let knownSpaceIDs = Set(([request.spaceID] + Array(allSpaceIDs)).compactMap(\.self))
+                    let knownSpaceIDs = Set(([effectiveRequest.spaceID] + Array(allSpaceIDs)).compactMap(\.self))
                     let hasUnresolvedBoundTab =
-                        [currentThread?.boundTabID, request.boundTabID].compactMap(\.self).contains {
+                        [currentThread?.boundTabID, effectiveRequest.boundTabID].compactMap(\.self).contains {
                             lookup($0) == nil
                         }
                     let hasUnresolvedPageContent =
-                        (request.page?.hasUnresolvedSpaceContent == true)
+                        (effectiveRequest.page?.hasUnresolvedSpaceContent == true)
                         || (currentThread?.turns.contains {
                             $0.attachedPage?.hasUnresolvedSpaceContent == true
                         } == true)
                     let hasUnresolvedSpace =
-                        request.spaceID == nil || allSpaceIDs.contains(nil) || hasUnresolvedBoundTab
+                        effectiveRequest.spaceID == nil || allSpaceIDs.contains(nil) || hasUnresolvedBoundTab
                         || hasUnresolvedPageContent
                     let privateSpace = knownSpaceIDs.contains { isPrivateSpace($0) }
                     let lockedSpace = knownSpaceIDs.contains { isSpaceLocked($0) }
-                    let hasLocalFolder = request.workspacePath?.isEmpty == false
-                    let hasBoundTab = (currentThread?.boundTabID != nil) || (request.boundTabID != nil)
+                    let hasLocalFolder = effectiveRequest.workspacePath?.isEmpty == false
+                    let hasBoundTab = (currentThread?.boundTabID != nil) || (effectiveRequest.boundTabID != nil)
                     // What a picked element names is on this Mac.
-                    let hasAttachments = !request.attachments.isEmpty || request.page?.elements?.isEmpty == false
+                    let hasAttachments =
+                        !effectiveRequest.attachments.isEmpty || effectiveRequest.page?.elements?.isEmpty == false
                     if !hasUnresolvedSpace, !hasBoundTab, !hasAttachments,
                         let target = offloadTarget(
-                            forSpaceID: request.spaceID,
+                            forSpaceID: effectiveRequest.spaceID,
                             isPrivateSpace: privateSpace,
                             isLockedSpace: lockedSpace,
                             hasLocalFolder: hasLocalFolder,
-                            providerID: request.providerID),
+                            providerID: effectiveRequest.providerID),
                         let targetID = target.id
                     {
                         effectiveRequest.hostDeviceID = targetID
@@ -2304,7 +2337,8 @@ final class AskSessionStore {
                         $0.host = BrowserAskTurn.Host(deviceID: nil, isOffloaded: nil)
                         $0.isReconnecting = false
                     }
-                    self?.start(request, tries: tries, allowOffload: false)
+                    self?.start(
+                        request, tries: tries, allowOffload: false, allowsProviderFallback: allowsProviderFallback)
                     return
                 case .failed(let message)
                 where dispatchedRequest.hostDeviceID == nil && AskFailure(message).passesByItself:
@@ -3106,12 +3140,13 @@ final class AskSessionStore {
                 }
             }
         } else {
+            let defaults = defaultSelection(for: nil as UUID?)
             var thread = BrowserAskThread(
                 id: sessionID ?? UUID(), title: ChatTitle.local(for: prompt),
-                providerID: providerID ?? defaultProviderID, modelID: modelID ?? defaultModelID,
+                providerID: providerID ?? defaults.providerID, modelID: modelID ?? defaults.modelID,
                 effortID: effortID
-                    ?? effort(forModelID: modelID ?? defaultModelID, of: providerID ?? defaultProviderID, on: nil)
-                    ?? defaultEffortID)
+                    ?? effort(forModelID: modelID ?? defaults.modelID, of: providerID ?? defaults.providerID, on: nil)
+                    ?? defaults.effortID)
             // What another chat gave its task works where that chat said, or nowhere, never in this Mac's own choice.
             let isGiven = isOffloaded || delegation != nil || delegatedDepth ?? 0 > 0
             thread.workspacePath = workspacePath ?? (isGiven ? nil : startingFolder(in: spaceID))

@@ -428,7 +428,7 @@ struct OrbitAskComposerView: View {
             ?? (ask.blocker(in: thread) == nil ? ask.sendBlocker(in: thread) : nil)
 
         VStack(spacing: 6) {
-            if let blocker = ask.blocker(in: thread), blocker != .checking {
+            if let blocker = ask.blocker(in: thread) {
                 HStack(spacing: 8) {
                     Text(verbatim: blocker.guidance ?? blocker.title).font(.subheadline).foregroundStyle(.secondary)
                     Spacer(minLength: 0)

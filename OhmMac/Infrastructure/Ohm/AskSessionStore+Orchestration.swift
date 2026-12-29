@@ -474,14 +474,7 @@ extension AskSessionStore {
         if checkBusy && task.skipIfBusy && target.runningTurn != nil { throw OhmScheduledTaskGate.Skip.busy }
     }
 
-    /// Finds this Mac's agents where nobody has opened Agents since Ohm started. A chat begun before that would not know
-    /// the person's default model.
-    func findProviders() async {
-        if runsLocally, providers.isEmpty { await refreshProviders() }
-    }
-
     func deliverScheduledTask(_ task: OhmScheduledTask) async -> Bool {
-        await findProviders()
         do { try checkScheduledWake(task) } catch { return false }
         let expectedWorkspace = Self.nonEmpty(task.workspacePath)
         let bound = task.boundThreadID.flatMap { thread($0) }
@@ -528,25 +521,18 @@ extension AskSessionStore {
         let fresh = startThread(
             in: spaceID, on: bound?.hostDeviceID, workspacePath: workspacePath,
             select: false, adoptsUnsavedComposer: false)
-        if hasTaskModel {
-            let resolvedProvider =
-                task.providerID ?? bound?.providerID ?? defaultSelection(for: bound?.hostDeviceID).providerID
+        if hasTaskModel || bound != nil {
+            let pid =
+                hasTaskModel
+                ? (task.providerID ?? bound?.providerID ?? defaultSelection(for: bound?.hostDeviceID).providerID)
+                : bound?.providerID
             update(fresh.id, touch: false, content: false) {
-                $0.providerID = resolvedProvider
-                $0.modelID = task.modelID
-                $0.effortID = task.effortID
+                ($0.providerID, $0.modelID, $0.effortID) =
+                    hasTaskModel ? (pid, task.modelID, task.effortID) : (pid, bound?.modelID, bound?.effortID)
                 if let bound {
                     $0.delegatedTrustCeiling = bound.delegatedTrustCeiling
                     $0.isFolderAgents = bound.isFolderAgents
                 }
-            }
-        } else if let bound {
-            update(fresh.id, touch: false, content: false) {
-                $0.providerID = bound.providerID
-                $0.modelID = bound.modelID
-                $0.effortID = bound.effortID
-                $0.delegatedTrustCeiling = bound.delegatedTrustCeiling
-                $0.isFolderAgents = bound.isFolderAgents
             }
         }
         // One no agent can run fails as a chat, which says why on every device.
@@ -570,7 +556,7 @@ extension AskSessionStore {
         guard let target = visibleThread(threadID), sendBlocker(in: target) == nil else { return false }
         let notification = AskWakeNotification(
             source: .scheduledTask, outcome: "fired", summary: title, taskIDs: [taskID])
-        if steerIfRunning, target.isRunning {
+        if steerIfRunning || !target.isRunning {
             send(
                 prompt, in: threadID, clearsPendingAttachments: false, wakeNotification: notification,
                 allowsProviderFallback: allowsProviderFallback)
@@ -723,8 +709,6 @@ private final class StoreOrchestrationHost: AgentOrchestrationHost, AgentThreadL
     }
 
     func capabilities(search: String?) async throws -> AgentOrchestratorCapabilities {
-        guard let store else { throw AgentDelegationError.unavailable }
-        await store.findProviders()
         return try await withStore { [parentThreadID] in
             $0.orchestratorCapabilities(for: parentThreadID, search: search)
         }
@@ -732,7 +716,6 @@ private final class StoreOrchestrationHost: AgentOrchestrationHost, AgentThreadL
 
     func delegateTask(_ request: AgentDelegateTaskRequest) async throws -> AgentDelegatedTaskStatus {
         guard let store else { throw AgentDelegationError.unavailable }
-        await store.findProviders()
         return try await store.delegateTask(request, from: parentThreadID, turn: parentTurnID)
     }
 

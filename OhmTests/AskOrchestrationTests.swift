@@ -27,31 +27,32 @@ final class AskOrchestrationTests: XCTestCase {
         try? FileManager.default.removeItem(at: dir)
     }
 
-    private func makeBackend() -> StubOrchestrationBackend {
-        StubOrchestrationBackend(providers: [
-            BrowserAskProvider(
-                id: "claude", title: "Claude Code", symbol: "sparkles",
-                models: [
-                    BrowserAskModel(
-                        id: "claude-sonnet", title: "Sonnet",
-                        efforts: [BrowserAskEffort(id: "high", title: "High")],
-                        defaultEffortID: "high", isDefault: true)
-                ], isReady: true),
-            BrowserAskProvider(
-                id: "codex", title: "Codex", symbol: "terminal",
-                models: [
-                    BrowserAskModel(
-                        id: "gpt-6.2-sol", title: "GPT-6.2 Sol",
-                        efforts: [BrowserAskEffort(id: "medium", title: "Medium")],
-                        defaultEffortID: "medium", isDefault: true),
-                    BrowserAskModel(
-                        id: "gpt-6.2-astra", title: "GPT-6.2 Astra",
-                        efforts: [
-                            BrowserAskEffort(id: "low", title: "Low"), BrowserAskEffort(id: "high", title: "High"),
-                        ],
-                        defaultEffortID: "low", isDefault: false),
-                ], isReady: true),
-        ])
+    private func makeBackend(defaultProviderID: String? = nil) -> StubOrchestrationBackend {
+        StubOrchestrationBackend(
+            providers: [
+                BrowserAskProvider(
+                    id: "claude", title: "Claude Code", symbol: "sparkles",
+                    models: [
+                        BrowserAskModel(
+                            id: "claude-sonnet", title: "Sonnet",
+                            efforts: [BrowserAskEffort(id: "high", title: "High")],
+                            defaultEffortID: "high", isDefault: true)
+                    ], isReady: true),
+                BrowserAskProvider(
+                    id: "codex", title: "Codex", symbol: "terminal",
+                    models: [
+                        BrowserAskModel(
+                            id: "gpt-6.2-sol", title: "GPT-6.2 Sol",
+                            efforts: [BrowserAskEffort(id: "medium", title: "Medium")],
+                            defaultEffortID: "medium", isDefault: true),
+                        BrowserAskModel(
+                            id: "gpt-6.2-astra", title: "GPT-6.2 Astra",
+                            efforts: [
+                                BrowserAskEffort(id: "low", title: "Low"), BrowserAskEffort(id: "high", title: "High"),
+                            ],
+                            defaultEffortID: "low", isDefault: false),
+                    ], isReady: true),
+            ], defaultProviderID: defaultProviderID)
     }
 
     private func makeStore(local: StubOrchestrationBackend) -> AskSessionStore {
@@ -66,15 +67,80 @@ final class AskOrchestrationTests: XCTestCase {
 
     /// Ohm finds its agents once something asks for them, which after a restart may be the task itself.
     func testAScheduledTaskRunsBeforeAnyoneOpenedAgents() async throws {
-        let store = makeStore(local: makeBackend())
+        let backend = makeBackend(defaultProviderID: "codex")
+        let store = makeStore(local: backend)
         XCTAssertTrue(store.providers.isEmpty)
         let task = OhmScheduledTask(
             title: "Daily digest", prompt: "Run digest", schedule: .fixedTime(hour: 17, minute: 0, weekdays: []),
             ownerSpaceID: UUID(), freshSession: true)
         let delivered = await store.deliverScheduledTask(task)
         XCTAssertTrue(delivered)
+        let thread = try XCTUnwrap(store.threads.first)
+        await backend.waitForRun(threadID: thread.id)
         XCTAssertFalse(store.providers.isEmpty)
-        XCTAssertEqual(store.threads.first?.turns.last?.prompt, "Run digest")
+        XCTAssertEqual(backend.lastRequest(for: thread.id)?.providerID, "codex")
+        XCTAssertEqual(backend.lastRequest(for: thread.id)?.modelID, "gpt-6.2-sol")
+        XCTAssertEqual(store.thread(thread.id)?.turns.last?.prompt, "Run digest")
+    }
+
+    func testColdStartChatsAlwaysFindAndRecordProviders() async throws {
+        let spaceID = UUID()
+
+        // 1. Ask / startThread + send on a cold store picks the saved default (codex), not the first provider (claude).
+        let askBackend = makeBackend(defaultProviderID: "codex")
+        let askStore = makeStore(local: askBackend)
+        let chat = askStore.startThread(in: spaceID)
+        askStore.send("Hello", in: chat.id)
+        XCTAssertEqual(askStore.thread(chat.id)?.turns.count, 1, "Message appears at once without waiting on a scan.")
+        await askBackend.waitForRun(threadID: chat.id)
+        XCTAssertEqual(askBackend.lastRequest(for: chat.id)?.providerID, "codex")
+        XCTAssertEqual(askBackend.lastRequest(for: chat.id)?.modelID, "gpt-6.2-sol")
+        let read = try askStore.orchestratorThreadRead(threadID: chat.id, maxTurns: nil)
+        XCTAssertEqual(read.provider, "codex")
+        XCTAssertEqual(read.model, "gpt-6.2-sol")
+        XCTAssertEqual(read.turns.last?.provider, "codex")
+        XCTAssertEqual(read.turns.last?.model, "gpt-6.2-sol")
+
+        // 2. Paired device hostTurn on a cold store.
+        let remoteBackend = makeBackend(defaultProviderID: "codex")
+        let remoteStore = makeStore(local: remoteBackend)
+        let hosted = try XCTUnwrap(
+            remoteStore.hostTurn(
+                sessionID: nil, prompt: "From phone", steer: false, workspacePath: nil, clearWorkspace: false,
+                page: nil))
+        await remoteBackend.waitForRun(threadID: hosted.id)
+        XCTAssertEqual(remoteBackend.lastRequest(for: hosted.id)?.providerID, "codex")
+        XCTAssertEqual(remoteBackend.lastRequest(for: hosted.id)?.modelID, "gpt-6.2-sol")
+        let hostedRead = try remoteStore.orchestratorThreadRead(threadID: hosted.id, maxTurns: nil)
+        XCTAssertEqual(hostedRead.provider, "codex")
+        XCTAssertEqual(hostedRead.model, "gpt-6.2-sol")
+
+        // 3. Scheduled wake on a cold store is not dropped by `.checking`.
+        let wakeBackend = makeBackend(defaultProviderID: "codex")
+        let wakeStore = makeStore(local: wakeBackend)
+        let bound = wakeStore.startThread(in: spaceID)
+        let woke = wakeStore.deliverScheduledWake(
+            taskID: UUID().uuidString, title: "Ping", prompt: "Wake up", in: bound.id, steerIfRunning: false)
+        XCTAssertTrue(woke)
+        if woke {
+            await wakeBackend.waitForRun(threadID: bound.id)
+            XCTAssertEqual(wakeBackend.lastRequest(for: bound.id)?.providerID, "codex")
+            XCTAssertEqual(wakeBackend.lastRequest(for: bound.id)?.modelID, "gpt-6.2-sol")
+        }
+
+        // 4. orchestratorThreadLaunch on a cold store resolves and records the saved default.
+        let launchBackend = makeBackend(defaultProviderID: "codex")
+        let launchStore = makeStore(local: launchBackend)
+        let caller = launchStore.startThread(in: spaceID)
+        let launched = try await launchStore.orchestratorThreadLaunch(
+            AgentThreadLaunchRequest(message: "Start child", title: "Child"), from: caller.id)
+        let launchedID = try XCTUnwrap(UUID(uuidString: launched.threadId))
+        await launchBackend.waitForRun(threadID: launchedID)
+        XCTAssertEqual(launchBackend.lastRequest(for: launchedID)?.providerID, "codex")
+        XCTAssertEqual(launchBackend.lastRequest(for: launchedID)?.modelID, "gpt-6.2-sol")
+        let launchedRead = try launchStore.orchestratorThreadRead(threadID: launchedID, maxTurns: nil)
+        XCTAssertEqual(launchedRead.provider, "codex")
+        XCTAssertEqual(launchedRead.model, "gpt-6.2-sol")
     }
 
     func testScheduledTaskUsesItsOwnModelOverBoundChatAndNeverFallsBackSilently() async throws {
@@ -1711,13 +1777,20 @@ final class AskOrchestrationTests: XCTestCase {
 @MainActor
 private final class StubOrchestrationBackend: BrowserAskBackend {
     private let list: [BrowserAskProvider]
+    private let defaultProviderID: String?
     private var continuations: [UUID: AsyncStream<BrowserAskEvent>.Continuation] = [:]
     private var lastRequests: [UUID: BrowserAskTurnRequest] = [:]
     private var runWaiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
 
-    init(providers: [BrowserAskProvider]) { self.list = providers }
+    init(providers: [BrowserAskProvider], defaultProviderID: String? = nil) {
+        self.list = providers
+        self.defaultProviderID = defaultProviderID
+    }
 
     func providers() async -> [BrowserAskProvider] { list }
+    func providerCatalog() async -> (providers: [BrowserAskProvider], defaultProviderID: String?) {
+        (list, defaultProviderID)
+    }
 
     func run(_ request: BrowserAskTurnRequest) -> AsyncStream<BrowserAskEvent> {
         lastRequests[request.threadID] = request
