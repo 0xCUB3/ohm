@@ -204,12 +204,15 @@ protocol BrowserNativePageSurfaceLifecycle: AnyObject {
     func willDetach(from host: BrowserWebHostView)
     func presentationDidChange(in host: BrowserWebHostView)
     var holdsReplacedPageUntilDrawn: Bool { get }
+    /// Whether this surface already has painted content and can replace an outgoing page immediately.
+    var hasPaintedContent: Bool { get }
     var shouldKeepInWindowOnDismantle: Bool { get }
 }
 
 extension BrowserNativePageSurfaceLifecycle {
     func presentationDidChange(in host: BrowserWebHostView) {}
     var holdsReplacedPageUntilDrawn: Bool { false }
+    var hasPaintedContent: Bool { true }
     var shouldKeepInWindowOnDismantle: Bool { true }
 }
 
@@ -224,8 +227,8 @@ final class BrowserWebHostView: NSView {
     private static let lifecycleSignposter = DiagnosticLog.surfaceLifecycle.signposter
     private static let claimants = NSHashTable<BrowserWebHostView>.weakObjects()
     private static var claimCount = 0
-    /// Display frames to hold a replaced page above its replacement (~42 ms at 120 Hz).
-    private static let replacementHoldFrames = 5
+    /// Bounded fallback frames to hold a replaced page above an unpainted replacement (~17 ms at 120 Hz).
+    private static let replacementHoldFrames = 2
     private static let keptWebViews = NSMapTable<NSView, NSNumber>.weakToStrongObjects()
     private static var keepCount = 0
     private static let keptWebViewWait = Duration.milliseconds(150)
@@ -284,7 +287,7 @@ final class BrowserWebHostView: NSView {
         defer { Self.lifecycleSignposter.endInterval("Attach Page View", attachInterval) }
 
         let detachInterval = Self.lifecycleSignposter.beginInterval("Detach Previous Page View")
-        let replaced = replaceableWebView()
+        let replaced = replaceableWebView(for: webView)
         if replaced != nil {
             resetClaimState()
         } else {
@@ -402,10 +405,11 @@ final class BrowserWebHostView: NSView {
 
     // MARK: - Actions - Replacement
 
-    private func replaceableWebView() -> NSView? {
+    private func replaceableWebView(for incoming: NSView) -> NSView? {
         releaseReplacedWebView()
         guard let hostedWebView, hostedWebView.superview === self, window != nil,
             (hostedWebView as? any BrowserNativePageSurfaceLifecycle)?.holdsReplacedPageUntilDrawn == true,
+            (incoming as? any BrowserNativePageSurfaceLifecycle)?.hasPaintedContent != true,
             !Self.claimants.allObjects.contains(where: { $0 !== self && $0.hostedWebView === hostedWebView })
         else { return nil }
         return hostedWebView

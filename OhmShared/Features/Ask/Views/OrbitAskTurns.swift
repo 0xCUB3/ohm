@@ -13,6 +13,11 @@ final class OrbitAskTurnPlaces {
         let part: String
     }
 
+    private struct LayoutCacheKey: Hashable {
+        let threadID: UUID
+        let widthBucket: Int
+    }
+
     /// One turn's place, which only that turn's view reads.
     @MainActor
     @Observable
@@ -44,6 +49,8 @@ final class OrbitAskTurnPlaces {
     static let initialTailCount = 18
     static let loadMoreChunk = 24
     private static let least: CGFloat = 80
+    private static let maxCachedLayouts = 8
+    private static let widthBucketSize: CGFloat = 16
     private static let restDelay: Duration = .milliseconds(350)
     private static let restStep: Duration = .milliseconds(120)
 
@@ -53,6 +60,12 @@ final class OrbitAskTurnPlaces {
     private var tailLimit: Int?
     @ObservationIgnored private var slots: [UUID: Slot] = [:]
     @ObservationIgnored private var order: [UUID] = []
+    @ObservationIgnored private var activeThreadID: UUID?
+    @ObservationIgnored private var lastLayoutWidth: CGFloat = 0
+    @ObservationIgnored private var lastSpacing: CGFloat = 16
+    @ObservationIgnored private var appliedLayoutCacheKey: LayoutCacheKey?
+    @ObservationIgnored private var cachedLayouts: [LayoutCacheKey: [UUID: CGFloat]] = [:]
+    @ObservationIgnored private var cachedLayoutOrder: [LayoutCacheKey] = []
     @ObservationIgnored private var pendingPrependIDs: Set<UUID> = []
     @ObservationIgnored private var lastStartIndex = 0
     @ObservationIgnored private(set) var topsRevision = 0
@@ -112,16 +125,21 @@ final class OrbitAskTurnPlaces {
     private var tailStart: Int { Self.startIndex(count: order.count, limit: tailLimit) }
 
     /// Takes the chat's turns, updating slot bookkeeping outside `body`.
-    func sync(_ turns: [BrowserAskTurn]) {
+    func sync(_ turns: [BrowserAskTurn], threadID: UUID? = nil) {
+        let nextThreadID = threadID ?? turns.first?.id
         guard turns.count != order.count || turns.last?.id != order.last || turns.first?.id != order.first else {
+            if activeThreadID == nil { activeThreadID = nextThreadID }
             return
         }
         let opening = isNewThread(turns)
         let nextOrder = turns.map(\.id)
         if opening {
+            saveCurrentLayout()
             resting?.cancel()
             prewarmTask?.cancel()
             (resting, prewarmTask, goal, shift, width, offset) = (nil, nil, nil, 0, 0, 0)
+            appliedLayoutCacheKey = nil
+            activeThreadID = nextThreadID
             pendingPrependIDs.removeAll(keepingCapacity: true)
             let turnIDs = Set(nextOrder)
             slots = slots.filter { turnIDs.contains($0.key) }
@@ -136,6 +154,9 @@ final class OrbitAskTurnPlaces {
         }
         order = nextOrder
         for turn in turns where slots[turn.id] == nil { slots[turn.id] = Slot(estimate: Self.estimate(of: turn)) }
+        if opening, lastLayoutWidth > 0 {
+            restoreCachedLayout(for: activeThreadID, width: lastLayoutWidth, spacing: lastSpacing)
+        }
         let start = tailStart
         if !opening, start < lastStartIndex { pendingPrependIDs.formUnion(order[start..<lastStartIndex]) }
         lastStartIndex = start
@@ -291,6 +312,11 @@ final class OrbitAskTurnPlaces {
 
     /// Measures turns at `width`, shifting unseen guesses above the viewport so visible turns stay pinned.
     func arrange(_ measured: [(id: UUID, height: CGFloat?)], width: CGFloat, spacing: CGFloat) -> [CGFloat] {
+        lastSpacing = spacing
+        if width > 0, width.isFinite { lastLayoutWidth = width }
+        if self.width == 0 {
+            restoreCachedLayout(for: activeThreadID, width: width, spacing: spacing)
+        }
         var (top, owed, highest, changed): (CGFloat, CGFloat, Int?, Bool) = (0, 0, nil, false)
         for (index, turn) in measured.enumerated() {
             let slot = slot(of: turn.id)
@@ -335,6 +361,56 @@ final class OrbitAskTurnPlaces {
         return heights
     }
 
+    private static func widthBucket(for width: CGFloat) -> Int {
+        guard width > 0, width.isFinite else { return 0 }
+        return Int((width / widthBucketSize).rounded())
+    }
+
+    private func touchCachedLayout(_ key: LayoutCacheKey) {
+        cachedLayoutOrder.removeAll { $0 == key }
+        cachedLayoutOrder.append(key)
+        while cachedLayoutOrder.count > Self.maxCachedLayouts {
+            let oldest = cachedLayoutOrder.removeFirst()
+            cachedLayouts.removeValue(forKey: oldest)
+        }
+    }
+
+    private func saveCurrentLayout() {
+        guard let threadID = activeThreadID, width > 0, width.isFinite else { return }
+        var heights: [UUID: CGFloat] = [:]
+        heights.reserveCapacity(slots.count)
+        for (id, slot) in slots where !slot.isGuess {
+            heights[id] = slot.height
+        }
+        guard !heights.isEmpty else { return }
+        let key = LayoutCacheKey(threadID: threadID, widthBucket: Self.widthBucket(for: width))
+        cachedLayouts[key] = heights
+        touchCachedLayout(key)
+    }
+
+    private func restoreCachedLayout(for threadID: UUID?, width: CGFloat, spacing: CGFloat) {
+        guard let threadID, width > 0, width.isFinite else { return }
+        let key = LayoutCacheKey(threadID: threadID, widthBucket: Self.widthBucket(for: width))
+        guard appliedLayoutCacheKey != key, let heights = cachedLayouts[key] else { return }
+        touchCachedLayout(key)
+        var restoredAny = false
+        for (id, height) in heights {
+            guard let slot = slots[id] else { continue }
+            slot.height = height
+            slot.isGuess = false
+            restoredAny = true
+        }
+        appliedLayoutCacheKey = key
+        guard restoredAny else { return }
+        var top: CGFloat = 0
+        for id in order[tailStart...] {
+            guard let slot = slots[id] else { continue }
+            slot.top = top
+            top += slot.height + spacing
+        }
+        topsRevision &+= 1
+    }
+
     private func improveGuesses() {
         var (knownHeight, estimates): (CGFloat, CGFloat) = (0, 0)
         for slot in slots.values where !slot.isGuess {
@@ -375,6 +451,7 @@ struct OrbitAskTurns<Row: View, Footer: View>: View {
     let turns: [BrowserAskTurn]
     let places: OrbitAskTurnPlaces
     let spacing: CGFloat
+    var threadID: UUID? = nil
     @ViewBuilder let row: (Int, BrowserAskTurn) -> Row
     /// What stands below the last turn.
     @ViewBuilder let footer: Footer
@@ -411,7 +488,7 @@ struct OrbitAskTurns<Row: View, Footer: View>: View {
             }
             footer
         }
-        .onChange(of: syncKey, initial: true) { places.sync(turns) }
+        .onChange(of: syncKey, initial: true) { places.sync(turns, threadID: threadID) }
         .environment(\.orbitAskPlaces, places)
     }
 }

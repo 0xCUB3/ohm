@@ -53,11 +53,13 @@ struct OrbitAskChatActions {
         if ask.spaceID(of: chat) == spaceID { ask.show(id) } else { model?.chrome.askDrawerRequest = .show(id) }
     }
 
-    /// Starts a chat in `folder`, or in the one last used here.
+    /// Shows an unsaved new chat draft in `folder`, or keeps the current draft and refocuses it.
     func start(in folder: AskFolder? = nil) {
-        let created = ask.startThread(
-            in: spaceID, on: folder?.hostID, workspacePath: folder?.path, adoptsUnsavedComposer: false)
-        if let folder { ask.setFolder(folder, for: created.id) }
+        let drafts = OrbitAskDraftState.shared(for: ask)
+        if ask.current(in: spaceID) != nil || folder != nil {
+            drafts.prepareNew(in: spaceID, folder: folder, ask: ask)
+            ask.showNew(in: spaceID)
+        }
         state.header.showsThreadList = false
         state.requestFocus()
     }

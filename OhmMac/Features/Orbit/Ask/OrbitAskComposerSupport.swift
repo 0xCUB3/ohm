@@ -28,6 +28,7 @@ struct OrbitAskComposerTextView: NSViewRepresentable {
 
     // MARK: - Variables
 
+    let composerID: AnyHashable
     @Binding var text: String
     /// Insertion point offset in UTF-16 units.
     @Binding var caret: Int
@@ -76,8 +77,19 @@ struct OrbitAskComposerTextView: NSViewRepresentable {
         return scrollView
     }
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        guard let textView = scrollView.documentView as? OrbitAskComposerNSTextView else {
+            context.coordinator.parent = self
+            context.coordinator.lastComposerID = composerID
+            return
+        }
+        if context.coordinator.lastComposerID != composerID {
+            if textView.hasMarkedText() {
+                textView.unmarkText()
+                context.coordinator.syncLiveText()
+            }
+            context.coordinator.lastComposerID = composerID
+        }
         context.coordinator.parent = self
-        guard let textView = scrollView.documentView as? OrbitAskComposerNSTextView else { return }
         textView.isVisible = isVisible
         textView.minSize = NSSize(width: 0, height: minHeight)
         textView.ghost = ghost
@@ -100,7 +112,6 @@ struct OrbitAskComposerTextView: NSViewRepresentable {
         } else if context.coordinator.lastFocusRequest != focusRequest {
             context.coordinator.lastFocusRequest = focusRequest
             textView.requestFocus()
-            return
         }
         if !isVisible || !isFocused, let window = textView.window, window.firstResponder === textView {
             window.makeFirstResponder(nil)
@@ -125,13 +136,15 @@ struct OrbitAskComposerTextView: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: OrbitAskComposerTextView
         weak var textView: OrbitAskComposerNSTextView?
+        var lastComposerID: AnyHashable
         var lastFocusRequest: Int
         var isApplyingProgrammatic = false
         init(parent: OrbitAskComposerTextView) {
             self.parent = parent
-            // New Chat can replace the editor in the same update that requests focus.
-            // Only a visible editor that still wants focus should replay that request on attachment.
-            self.lastFocusRequest = parent.isVisible && parent.isFocused ? 0 : parent.focusRequest
+            self.lastComposerID = parent.composerID
+            // Only a visible editor that already wants focus replays it on attachment.
+            self.lastFocusRequest =
+                parent.isVisible && parent.isFocused ? parent.focusRequest &- 1 : parent.focusRequest
         }
         func textDidChange(_ notification: Notification) {
             guard !isApplyingProgrammatic, let textView else { return }
@@ -173,7 +186,7 @@ final class OrbitAskComposerNSTextView: NSTextView {
         }
     }
     var isVisible = true
-    private var pendingFocus = false
+    private var pendingFocusGeneration: UInt64?
     private var focusGeneration: UInt64 = 0
 
     /// Measurements belong to the current text and font revision only.
@@ -227,20 +240,21 @@ final class OrbitAskComposerNSTextView: NSTextView {
 
     func requestFocus() {
         guard isVisible else { return cancelPendingFocus() }
-        pendingFocus = true
-        applyFocusIfInWindow()
+        focusGeneration &+= 1
+        pendingFocusGeneration = focusGeneration
+        applyPendingFocus()
     }
     func cancelPendingFocus() {
-        pendingFocus = false
         focusGeneration &+= 1
+        pendingFocusGeneration = nil
     }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil {
+        guard window != nil else {
             focusGeneration &+= 1
-        } else if isVisible && pendingFocus {
-            applyFocusIfInWindow()
+            return
         }
+        if isVisible { applyPendingFocus() }
     }
     override func becomeFirstResponder() -> Bool {
         let became = super.becomeFirstResponder()
@@ -308,24 +322,14 @@ final class OrbitAskComposerNSTextView: NSTextView {
         }
         super.keyDown(with: event)
     }
-    private func applyFocusIfInWindow() {
-        guard isVisible, let window else {
+    private func applyPendingFocus() {
+        guard isVisible, let generation = pendingFocusGeneration, generation == focusGeneration, let window else {
             if !isVisible { cancelPendingFocus() }
             return
         }
-        pendingFocus = false
-        focusGeneration &+= 1
-        let generation = focusGeneration
-        let focus = { (win: NSWindow) in
-            win.makeFirstResponder(self)
-            self.setSelectedRange(NSRange(location: self.string.utf16.count, length: 0))
-        }
-        focus(window)
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.focusGeneration == generation, self.isVisible,
-                let win = self.window, win.isKeyWindow, win.firstResponder !== self
-            else { return }
-            focus(win)
+        pendingFocusGeneration = nil
+        if window.firstResponder !== self {
+            window.makeFirstResponder(self)
         }
     }
 }

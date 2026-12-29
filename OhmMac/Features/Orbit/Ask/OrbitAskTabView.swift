@@ -230,6 +230,7 @@ private struct OrbitAskTabContent: View, Equatable {
     private struct ConversationKey: Equatable {
         let room: ConversationRoom
         let thread: ThreadChromeKey?
+        let pendingDraft: OrbitAskDraftState.Pending?
         let items: [ConversationItemKey]
         let workingID: UUID?
         let holdsWindowControls: Bool
@@ -493,8 +494,10 @@ private struct OrbitAskTabContent: View, Equatable {
                     .equatable().zIndex(1)
                 GeometryReader { pane in
                     let room = room(in: pane.size.width, showsChatList: showsChatList, items: items)
+                    let pendingDraft = thread == nil ? OrbitAskDraftState.shared(for: ask).pending(in: spaceID) : nil
                     let conversationKey = ConversationKey(
-                        room: room, thread: threadKey, items: itemKeys, workingID: workingID,
+                        room: room, thread: threadKey, pendingDraft: pendingDraft, items: itemKeys,
+                        workingID: workingID,
                         holdsWindowControls: holdsWindowControls,
                         sidebarListsChats: sidebarListsChats, isDrawer: isDrawer, usesWindowToolbar: usesWindowToolbar,
                         canMove: onMove != nil,
@@ -556,6 +559,12 @@ private struct OrbitAskTabContent: View, Equatable {
                 threads: { NSHostingController(rootView: part { threadPopover(selected: current?.id) }) },
                 newThread: { actions.start() },
                 actions: { NSHostingMenu(rootView: part { threadActions(for: current) }) })
+            if !isDrawer {
+                requestComposerFocus()
+            } else if isDrawerPresented, externalFocusRequest != handledExternalFocusRequest {
+                handledExternalFocusRequest = externalFocusRequest
+                requestComposerFocus()
+            }
         }
         .onDisappear {
             pace.setActive(false)
@@ -580,19 +589,25 @@ private struct OrbitAskTabContent: View, Equatable {
         .onChange(of: thread?.id, initial: true) { _, id in quoting.open(id, in: ask) }
         .onChange(of: isDrawerPresented, initial: true) { _, presented in
             if isDrawer { pace.setActive(presented) }
-            guard !presented else { return }
-            isDrawerActive = false
-            header.showsThreadList = false
-            if let activeThreadID { ask.discardIfBlank(activeThreadID, leaving: surfaceID) }
+            guard presented else {
+                isDrawerActive = false
+                isComposerFocused = false
+                header.showsThreadList = false
+                if let activeThreadID { ask.discardIfBlank(activeThreadID, leaving: surfaceID) }
+                return
+            }
+            if isDrawer, externalFocusRequest != handledExternalFocusRequest {
+                handledExternalFocusRequest = externalFocusRequest
+                header.showsThreadList = false
+                requestComposerFocus()
+            }
         }
         .onChange(of: activeThreadID) { left, _ in
             if header.recentlySettled?.chat.id != left { header.showsThreadList = false }
             if let left { ask.discardIfBlank(left, leaving: surfaceID) }
-            // A new chat has a message field of its own in the middle of the tab, which is there only by now.
-            if !isDrawer, let thread, !thread.hasTurns { requestComposerFocus() }
         }
         .onChange(of: externalFocusRequest) { _, next in
-            guard !isDrawer, next != handledExternalFocusRequest else { return }
+            guard !isDrawer || isDrawerPresented, next != handledExternalFocusRequest else { return }
             handledExternalFocusRequest = next
             header.showsThreadList = false
             requestComposerFocus()
@@ -630,10 +645,6 @@ private struct OrbitAskTabContent: View, Equatable {
             {
                 scrollToBottomTrigger &+= 1
             }
-            // The first message moves the field from the middle to the bottom, where it is another one.
-            if lastObservedTurnState.turnCount == 0, next.turnCount == 1, thread?.isRunning == true {
-                requestComposerFocus()
-            }
             lastObservedTurnState = next
         }
         .onChange(of: model?.lockedSpaceIDs) {
@@ -643,19 +654,6 @@ private struct OrbitAskTabContent: View, Equatable {
             if let pending = chats.pendingDeletion, !ask.isVisible(pending) { chats.pendingDeletion = nil }
         }
         .task(id: thread?.id) { if let id = thread?.id { await ask.refreshMemoryReceipts(in: id) } }
-        .task(id: isDrawer ? (isDrawerPresented ? externalFocusRequest : -1) : 0) {
-            guard !isDrawer || isDrawerPresented else {
-                isComposerFocused = false
-                return
-            }
-            if isDrawer {
-                guard externalFocusRequest != handledExternalFocusRequest else { return }
-                handledExternalFocusRequest = externalFocusRequest
-                header.showsThreadList = false
-            }
-            try? await Task.sleep(for: .milliseconds(80))
-            if !Task.isCancelled && (!isDrawer || isDrawerPresented) { requestComposerFocus() }
-        }
         .sheet(item: Bindable(chats).editedFolder) { folder in
             OrbitAskFolderSettings(folder, ask: ask, openFile: model.map { m in { m.openFile($0) } })
         }
@@ -804,7 +802,9 @@ private struct OrbitAskTabContent: View, Equatable {
 
     private func composerBar(presentsCommandListBelow: Bool = false) -> some View {
         OrbitAskComposerView(
-            ask: ask, quoting: quoting, model: model, thread: thread, host: ask.host(of: thread), isFullTab: !isDrawer,
+            ask: ask, drafts: OrbitAskDraftState.shared(for: ask), quoting: quoting, model: model, thread: thread,
+            host: thread.map(ask.host(of:)) ?? OrbitAskDraftState.shared(for: ask).host(in: spaceID, ask: ask),
+            isFullTab: !isDrawer,
             isVisible: !isDrawer || isDrawerPresented, readingWidth: isDrawer ? .infinity : Self.readingWidth,
             presentsCommandListBelow: presentsCommandListBelow, focusRequest: focusRequest,
             isComposerFocused: $isComposerFocused, onEditFolder: { chats.editedFolder = $0 },
@@ -937,7 +937,16 @@ private struct OrbitAskTabContent: View, Equatable {
     }
 
     private func startFreshThread() -> BrowserAskThread {
-        let created = ask.startThread(in: spaceID)
+        let pending = OrbitAskDraftState.shared(for: ask).take(for: spaceID)
+        let created = ask.startThread(
+            in: spaceID, on: pending?.folder?.hostID, workspacePath: pending?.folder?.path,
+            adoptsUnsavedComposer: true)
+        if pending?.hasClearedFolder == true {
+            ask.setWorkspace(nil, for: created.id)
+        }
+        if let pending, let providerID = pending.providerID, let modelID = pending.modelID {
+            ask.setModel(providerID: providerID, modelID: modelID, effortID: pending.effortID, for: created.id)
+        }
         if isDrawer { ask.bindThread(created.id, toTab: model?.browser.shownTab?.id) }
         header.showsThreadList = false
         return ask.thread(created.id) ?? created
@@ -994,6 +1003,10 @@ private struct OrbitAskTabContent: View, Equatable {
         let showsInlineRemoteDeck =
             OhmAIFeatures.shared.isEnabled && !hidesPages && thread?.hostDeviceID != nil && !room.showsPages
         let working = (room.hasRoom || showsInlineRemoteDeck) ? nil : workingItem(in: items)
+        let isEmptyFullTab = !isDrawer && (thread?.turns.isEmpty ?? true)
+        let pendingFolder = OrbitAskDraftState.shared(for: ask).folder(
+            in: spaceID, defaultPath: ask.startingFolder(in: spaceID))
+        let emptyFolderLabel = thread?.workspaceName ?? (pendingFolder.path == nil ? nil : ask.name(of: pendingFolder))
         return VStack(spacing: 0) {
             if let onCloseDrawer, !usesWindowToolbar {
                 drawerHeader(close: onCloseDrawer).zIndex(1)
@@ -1005,24 +1018,20 @@ private struct OrbitAskTabContent: View, Equatable {
                 OrbitAskGitPill(git: header.git, height: 26).padding(.horizontal, 8).padding(.bottom, 6)
                     .frame(maxWidth: .infinity, alignment: .leading).zIndex(1)
             }
-            if !isDrawer && (thread?.turns.isEmpty ?? true) {
-                VStack(spacing: 12) {
-                    if let contextLabel = thread?.workspaceName {
-                        Label(contextLabel, systemImage: "folder").foregroundStyle(.secondary)
-                    }
-                    composerBar(presentsCommandListBelow: true).frame(width: width)
-                }
-                // Over the field rather than in the stack, so it stays where it is as they go.
-                .overlay(alignment: .topLeading) { starters.alignmentGuide(.top) { $0[.bottom] } }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                HStack(spacing: 0) {
-                    VStack(spacing: 0) {
-                        if let thread {
-                            OrbitAskParentBar(ask: ask, chatID: thread.id, margin: OrbitTokens.inset) {
-                                actions.open($0.id)
-                            }
+            HStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    if !isEmptyFullTab, let thread {
+                        OrbitAskParentBar(ask: ask, chatID: thread.id, margin: OrbitTokens.inset) {
+                            actions.open($0.id)
                         }
+                    }
+                    if isEmptyFullTab {
+                        Spacer(minLength: 0)
+                        if let emptyFolderLabel {
+                            Label(emptyFolderLabel, systemImage: "folder").foregroundStyle(.secondary)
+                                .padding(.bottom, 12)
+                        }
+                    } else {
                         // Marks beside the list's edge look like a part of it.
                         transcriptArea(
                             contentWidth: width, showsInlineRemoteDeck: showsInlineRemoteDeck,
@@ -1049,22 +1058,30 @@ private struct OrbitAskTabContent: View, Equatable {
                         .frame(maxWidth: isDrawer ? .infinity : width)
                         .animation(
                             OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: working?.id)
-                        // With the header's own, this is what the page's card takes from the chat beside a sidebar. The
-                        // chat is as tall either way, so it stays at its end as the sidebar comes and goes.
-                        composerBar().frame(maxWidth: isDrawer ? .infinity : width)
-                            .padding(.bottom, holdsWindowControls ? 8 : 0)
                     }
-                    // The chat slides over as one piece, laid out for the room it ends up with.
-                    .geometryGroup()
-                    if room.showsPages, let model, let thread {
-                        OrbitAgentPreviewRail(
-                            model: model, thread: thread, ask: ask, items: items, isWatched: isPreviewWatched
-                        ) { hiddenPreviews.insert($0) }
-                        .id(thread.id).transition(.move(edge: .trailing).combined(with: .opacity))
+                    // Keep one mounted composer across empty, populated, and first-send states.
+                    composerBar(presentsCommandListBelow: isEmptyFullTab)
+                        .overlay(alignment: .topLeading) {
+                            if isEmptyFullTab {
+                                starters.alignmentGuide(.top) { $0[.bottom] }
+                            }
+                        }
+                        .frame(maxWidth: isDrawer ? .infinity : width)
+                        .padding(.bottom, !isEmptyFullTab && holdsWindowControls ? 8 : 0)
+                    if isEmptyFullTab {
+                        Spacer(minLength: 0)
                     }
                 }
-                .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: room.showsPages)
+                // The chat slides over as one piece, laid out for the room it ends up with.
+                .geometryGroup()
+                if !isEmptyFullTab, room.showsPages, let model, let thread {
+                    OrbitAgentPreviewRail(
+                        model: model, thread: thread, ask: ask, items: items, isWatched: isPreviewWatched
+                    ) { hiddenPreviews.insert($0) }
+                    .id(thread.id).transition(.move(edge: .trailing).combined(with: .opacity))
+                }
             }
+            .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: room.showsPages)
         }
     }
 
@@ -1378,7 +1395,7 @@ private struct OrbitAskTabContent: View, Equatable {
                 ? nil : { railPlace.move(to: $0, revision: places.topsRevision) { places.visibleTops() } },
             reading: reading(of: thread.id), places: places
         ) {
-            OrbitAskTurns(turns: thread.turns, places: places, spacing: 16) { index, turn in
+            OrbitAskTurns(turns: thread.turns, places: places, spacing: 16, threadID: thread.id) { index, turn in
                 VStack(alignment: .leading, spacing: isDrawer ? 14 : 18) {
                     if index > 0,
                         let handoff = OrbitAskHandoffRow.transition(
