@@ -231,6 +231,25 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
                 _, _ in nil
             },
         onWriteTitle: @escaping @Sendable (ChatTitleRequest) async -> String? = { _ in nil },
+        onPrepareDelegatedRepo:
+            @escaping @Sendable (DelegatedRepoSyncRequest, PeerContext) async -> DelegatedRepoSyncResponse = { _, _ in
+                DelegatedRepoSyncResponse(
+                    status: .refused, message: "Delegated repository sync isn’t supported on this host.")
+            },
+        onUploadDelegatedChunk:
+            @escaping @Sendable (DelegatedBundleChunkRequest, PeerContext) async -> DelegatedBundleChunkAck? = {
+                _, _ in nil
+            },
+        onExportDelegatedResult:
+            @escaping @Sendable (DelegatedResultExportRequest, PeerContext) async -> DelegatedResultExportResponse = {
+                _, _ in
+                DelegatedResultExportResponse(
+                    status: .refused, message: "Delegated result export isn’t supported on this host.")
+            },
+        onFetchDelegatedChunk:
+            @escaping @Sendable (DelegatedResultChunkRequest, PeerContext) async -> DelegatedResultChunkResponse? = {
+                _, _ in nil
+            },
         onRequestAskAccess: @escaping @Sendable (PeerContext) async -> RemoteAccessUpgradeResponse = { peer in
             RemoteAccessUpgradeResponse(
                 approved: peer.effectiveScope >= .approve, grantedScope: peer.effectiveScope,
@@ -307,6 +326,52 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
             case "title":
                 let req = try DeviceLinkCodec.decode(ChatTitleRequest.self, from: call)
                 return try DeviceLinkCodec.reply(call, await onWriteTitle(req))
+            case DelegatedGitWire.prepareMethod:
+                guard peer.effectiveScope >= .approve else {
+                    return .failure(
+                        callID: call.callID,
+                        message: DeviceLinkError.unauthorizedScope(required: .approve, granted: peer.effectiveScope)
+                            .localizedDescription)
+                }
+                let req = try DeviceLinkCodec.decode(DelegatedRepoSyncRequest.self, from: call)
+                return try DeviceLinkCodec.reply(call, await onPrepareDelegatedRepo(req, peer))
+            case DelegatedGitWire.uploadChunkMethod:
+                guard peer.effectiveScope >= .approve else {
+                    return .failure(
+                        callID: call.callID,
+                        message: DeviceLinkError.unauthorizedScope(required: .approve, granted: peer.effectiveScope)
+                            .localizedDescription)
+                }
+                let chunk = try DeviceLinkCodec.decode(DelegatedBundleChunkRequest.self, from: call)
+                guard chunk.offset >= 0, chunk.data.count <= DelegatedGitWire.maxChunkBytes,
+                    chunk.offset <= DelegatedGitWire.maxBundleBytes - chunk.data.count
+                else {
+                    return .failure(callID: call.callID, message: "Bundle chunk exceeds allowed bounds.")
+                }
+                return try DeviceLinkCodec.optionalReply(
+                    call, await onUploadDelegatedChunk(chunk, peer), unavailable: "Bundle transfer unavailable.")
+            case DelegatedGitWire.fetchResultMethod:
+                guard peer.effectiveScope >= .approve else {
+                    return .failure(
+                        callID: call.callID,
+                        message: DeviceLinkError.unauthorizedScope(required: .approve, granted: peer.effectiveScope)
+                            .localizedDescription)
+                }
+                let req = try DeviceLinkCodec.decode(DelegatedResultExportRequest.self, from: call)
+                return try DeviceLinkCodec.reply(call, await onExportDelegatedResult(req, peer))
+            case DelegatedGitWire.fetchResultChunkMethod:
+                guard peer.effectiveScope >= .approve else {
+                    return .failure(
+                        callID: call.callID,
+                        message: DeviceLinkError.unauthorizedScope(required: .approve, granted: peer.effectiveScope)
+                            .localizedDescription)
+                }
+                let req = try DeviceLinkCodec.decode(DelegatedResultChunkRequest.self, from: call)
+                guard req.offset >= 0, req.maxBytes > 0, req.maxBytes <= DelegatedGitWire.maxChunkBytes else {
+                    return .failure(callID: call.callID, message: "Bundle chunk request exceeds allowed bounds.")
+                }
+                return try DeviceLinkCodec.optionalReply(
+                    call, await onFetchDelegatedChunk(req, peer), unavailable: "Bundle export unavailable.")
             case "requestAccess":
                 let response =
                     peer.effectiveScope >= .approve
@@ -322,7 +387,9 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         switch method {
         case "list", "sessions", "session", "work", "file", "settings", "requestAccess", "view", "routes": .tabsOnly
         case "send", "stop", "revokeLease", "restoreLease", "change", "changeFolder", "browseFolders", "moveChat",
-            "movePiece", "takeChat", "updateSettings", "title":
+            "movePiece", "takeChat", "updateSettings", "title",
+            DelegatedGitWire.prepareMethod, DelegatedGitWire.uploadChunkMethod,
+            DelegatedGitWire.fetchResultMethod, DelegatedGitWire.fetchResultChunkMethod:
             .approve
         case AgentNotificationEvent.presenceMethod, AgentNotificationEvent.receiptMethod: AgentNotificationEvent.scope
         case "run": .fullControl

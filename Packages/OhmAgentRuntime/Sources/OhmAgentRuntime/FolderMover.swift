@@ -310,7 +310,13 @@ public actor FolderMover {
         guard OhmWorkspaceService.isDirectory(repoPath) else {
             throw Failure.refused("“\(repoPath)” is not a directory.")
         }
-        let repository = Git(try await Git(repoPath).runAsync(["rev-parse", "--show-toplevel"]))
+        let canonicalRepo = AgentWorktreeManager.canonicalPath(repoPath)
+        let topLevel = try await Git(canonicalRepo).runAsync(["rev-parse", "--show-toplevel"])
+        let canonicalTopLevel = AgentWorktreeManager.canonicalPath(topLevel)
+        guard AgentWorktreeManager.isInsideOrEqual(canonicalTopLevel, root: canonicalRepo) else {
+            throw Failure.refused("Repository root lies outside the authorized workspace.")
+        }
+        let repository = Git(canonicalTopLevel)
         guard (try? await repository.runAsync(["cat-file", "-e", "\(baseCommit)^{commit}"])) != nil else {
             throw Failure.refused("Commit \(baseCommit.prefix(12)) isn’t available in “\(name(repository.folder))”.")
         }

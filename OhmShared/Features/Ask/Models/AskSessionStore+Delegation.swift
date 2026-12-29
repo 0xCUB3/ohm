@@ -38,10 +38,18 @@ struct DelegatedTask: Identifiable, Hashable, Sendable, Codable {
     var delivery = AskCompletionDelivery()
     /// Whether the other Mac said that it stopped the chat, once it was asked to.
     var stoppedThere: Bool?
+    /// Optional Git delegation metadata persisted for restart-safe result import and delivery.
+    var baseCommit: String?
+    var localRepoPath: String?
+    var remoteWorktreePath: String?
+    var resultRef: String?
+    var resultDeliveryNote: String?
+    var gitImportPending: Bool?
 
     var isOpen: Bool { result == nil }
+    var hasPendingGitImport: Bool { gitImportPending == true }
     /// Whether the chat that gave it still has something to do with its result.
-    var holdsCompletion: Bool { isOpen || [.pending, .claimed].contains(delivery.state) }
+    var holdsCompletion: Bool { isOpen || hasPendingGitImport || [.pending, .claimed].contains(delivery.state) }
 
     mutating func finish(_ result: Result) {
         if isOpen { self.result = result }
@@ -149,6 +157,14 @@ extension AskSessionStore {
         var pendingWorkProviders: [PendingWorkProvider] = []
         var onCancelBackgroundTask: (@MainActor (_ threadID: UUID, _ taskID: String) -> Void)?
         var onCancelAllBackgroundTasks: (@MainActor (_ threadID: UUID) -> Void)?
+        var reservedDelegationsByParent: [UUID: Int] = [:]
+        var reservedLocalDelegations: Int = 0
+        #if os(macOS)
+            var delegatedGitRecords: [UUID: DelegatedGitRecord] = [:]
+            var resultImportTasks: [UUID: Task<Void, Never>] = [:]
+            var resultImportTokens: [UUID: UUID] = [:]
+            var delegatedResultNotes: [UUID: String] = [:]
+        #endif
     }
 
     // MARK: - Actions - Tasks
@@ -196,6 +212,13 @@ extension AskSessionStore {
     /// How far the work chat `childID` was given is. One whose own turn ended goes on while its subagents and the jobs
     /// it waits for do.
     func delegatedTaskProgress(of childID: UUID) -> DelegatedTaskProgress {
+        #if os(macOS)
+            if let (_, task) = delegatedTask(of: childID),
+                task.hasPendingGitImport || orchestration.resultImportTasks[task.id] != nil
+            {
+                return .working
+            }
+        #endif
         guard let child = threadMetadata(childID) else { return .resultAvailable }
         let isWorking =
             child.turns.last?.state.isRunning == true || child.remoteIsWorking || child.hasPendingPrompt
@@ -231,6 +254,24 @@ extension AskSessionStore {
     func sync(_ task: DelegatedTask, in parentID: UUID, as outcome: DelegatedTask.Result? = nil) {
         guard task.isOpen else { return }
         let child = threadMetadata(task.childThreadID)
+        #if os(macOS)
+            if outcome == nil, task.hostDeviceID != nil, task.hasPendingGitImport {
+                if orchestration.resultImportTasks[task.id] != nil { return }
+                let standing = child.map(standing(of:))
+                let resumedResult: DelegatedTask.Result =
+                    standing.map {
+                        .init(
+                            status: $0.state.id,
+                            summary: Self.cleanPlainSummary(from: $0.summary, fallback: "\(task.title) finished"),
+                            turnID: child?.turns.last?.id)
+                    } ?? .init(status: "done", summary: "\(task.title) finished", turnID: nil)
+                if startRemoteResultImportIfNeeded(
+                    task: task, in: parentID, child: child, pendingResult: resumedResult)
+                {
+                    return
+                }
+            }
+        #endif
         let standing = child.map(standing(of:))
         guard outcome != nil || delegatedTaskProgress(of: task.childThreadID) == .resultAvailable else {
             guard let standing else { return }
@@ -248,7 +289,26 @@ extension AskSessionStore {
                     summary: Self.cleanPlainSummary(from: $0.summary, fallback: "\(task.title) finished"),
                     turnID: child?.turns.last?.id)
             } ?? .failed(String(localized: "Its chat is no longer there."))
-        changeTask(task.id, in: parentID) { $0.finish(result) }
+        #if os(macOS)
+            if outcome == nil, task.hostDeviceID != nil, let child,
+                startRemoteResultImportIfNeeded(task: task, in: parentID, child: child, pendingResult: result)
+            {
+                return
+            }
+        #endif
+        finishDelegatedTask(task, in: parentID, with: result)
+    }
+
+    func finishDelegatedTask(_ task: DelegatedTask, in parentID: UUID, with result: DelegatedTask.Result) {
+        #if os(macOS)
+            orchestration.delegatedGitRecords.removeValue(forKey: task.id)
+            orchestration.resultImportTokens.removeValue(forKey: task.id)
+            orchestration.resultImportTasks.removeValue(forKey: task.id)
+        #endif
+        changeTask(task.id, in: parentID) {
+            $0.gitImportPending = false
+            $0.finish(result)
+        }
         applyDelegatedSummary(
             task.step(status: result.status, summary: result.summary), to: task.parentTurnID, in: parentID)
         resumeWaiters(for: task.id)
@@ -263,10 +323,20 @@ extension AskSessionStore {
     /// What the result of `task` says in full, which its own chat has.
     func fullSummary(of task: DelegatedTask) -> String {
         guard let result = task.result else { return "" }
-        guard let turnID = result.turnID, let child = thread(task.childThreadID),
+        let base: String
+        if let turnID = result.turnID, let child = thread(task.childThreadID),
             let turn = child.turns.first(where: { $0.id == turnID })
-        else { return result.summary }
-        return Self.standing(of: turn, in: child).summary
+        {
+            base = Self.standing(of: turn, in: child).summary
+        } else {
+            base = result.summary
+        }
+        #if os(macOS)
+            if let note = orchestration.delegatedResultNotes[task.id] ?? task.resultDeliveryNote {
+                return "\(base)\n\n\(note)"
+            }
+        #endif
+        return base
     }
 
     func resumeWaiters(for taskID: UUID) {
@@ -313,7 +383,14 @@ extension AskSessionStore {
         // Cancel this task and dispose its wake before its own children so cancelling them can't finish it or wake its
         // parent.
         if let (parentID, task) = delegatedTask(of: id) {
-            changeTask(task.id, in: parentID) { $0.delivery.dispose() }
+            #if os(macOS)
+                orchestration.resultImportTokens.removeValue(forKey: task.id)
+                orchestration.resultImportTasks.removeValue(forKey: task.id)?.cancel()
+            #endif
+            changeTask(task.id, in: parentID) {
+                $0.gitImportPending = false
+                $0.delivery.dispose()
+            }
             if let mac = task.hostDeviceID,
                 task.isOpen || chat.isRunning || chat.remoteIsWaitingForBackgroundWork
             {
@@ -633,6 +710,11 @@ extension AskSessionStore {
         update(threadID, touch: false, content: false) { chat in
             for index in chat.delegatedTasks.indices {
                 let task = chat.delegatedTasks[index]
+                #if os(macOS)
+                    if task.hasPendingGitImport || orchestration.resultImportTasks[task.id] != nil {
+                        continue
+                    }
+                #endif
                 if told.contains(task.id.uuidString) {
                     chat.delegatedTasks[index].delivery.acknowledge(isFinished: !task.isOpen)
                 } else if chat.delegatedTasks[index].delivery.claim(

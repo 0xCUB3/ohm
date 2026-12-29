@@ -475,12 +475,18 @@ public struct RemoteChatDelegation: Codable, Sendable, Equatable {
     public let delegatedRole: String?
     /// Whether the chat works in a new worktree of its folder's repository, off what its origin has.
     public let usesWorktree: Bool
+    /// Exact 40-char base commit SHA synchronized via `git.syncBase` (nil from older peers).
+    public let baseCommit: String?
+    /// Namespaced ref under `refs/ohm/results/` where the coordinator imports result commits.
+    public let resultRef: String?
 
     public init(
-        from origin: RemoteChatOrigin, taskID: UUID, title: String, role: String? = nil, usesWorktree: Bool = false
+        from origin: RemoteChatOrigin, taskID: UUID, title: String, role: String? = nil, usesWorktree: Bool = false,
+        baseCommit: String? = nil, resultRef: String? = nil
     ) {
         (parentThreadID, delegatedFrom, delegatedTaskID) = (origin.threadID, origin, taskID)
         (self.title, delegatedRole, self.usesWorktree) = (title, role, usesWorktree)
+        (self.baseCommit, self.resultRef) = (baseCommit, resultRef)
     }
 }
 
@@ -548,6 +554,8 @@ public struct RemoteChatList: Codable, Sendable, Equatable {
     public var notificationRoutingVersion: Int?
     /// Nil from a host that would run a delegated chat as one of its own, in a folder of its own choosing.
     public var delegationVersion: Int?
+    /// Non-nil (>= 1) once the host honors exact-commit Git sync (`git.syncBase` / `git.fetchResult`).
+    public var delegatedGitVersion: Int?
     /// Non-nil (>= 1) once the host honors out-of-band `RemoteChatSendRequest.handoffContext`.
     public var handoffContextVersion: Int?
     /// Non-nil (>= 1) once the host supports incremental session deltas and unchanged checks.

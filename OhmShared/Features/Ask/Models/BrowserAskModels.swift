@@ -1721,6 +1721,7 @@ struct BrowserAskHostedChats: Sendable {
     var hostLoad: DeviceHostLoad? = nil
     var allowsRemoteTakeover: Bool? = nil
     var delegationVersion: Int? = nil
+    var delegatedGitVersion: Int? = nil
 }
 
 struct BrowserAskHostedChat: Sendable {

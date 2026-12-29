@@ -353,6 +353,19 @@ final class AskSessionStore {
         }
         return local != nil
     }
+    func localHostLoad(excludingTurnID: UUID? = nil) -> DeviceHostLoad {
+        let pendingLocal = orchestration.reservedLocalDelegations
+        if var provided = localHostLoadProvider?() {
+            provided.activeTurns = max(0, provided.activeTurns + pendingLocal)
+            return provided
+        }
+        let activeLocalTurns = _threads.count {
+            $0.hostDeviceID == nil && $0.isRunning && $0.runningTurn?.id != excludingTurnID
+        }
+        return AskConcurrencyBudget.hostLoad(
+            activeTurns: activeLocalTurns + pendingLocal, pressure: memoryPressure())
+    }
+
     var localHostDisplayName: String { Self.hostName() }
     #if os(macOS)
         var scheduledTaskStore: OhmScheduledTaskStore? { local?.liveScheduledTaskStore }
@@ -383,7 +396,11 @@ final class AskSessionStore {
         let localSymbol = localHostIdentity?.symbol ?? defaultSymbol
         let localHosts =
             runsLocally
-            ? [BrowserAskHost(id: nil, name: localName, symbol: localSymbol, isReachable: true)] : []
+            ? [
+                BrowserAskHost(
+                    id: nil, name: localName, symbol: localSymbol, isReachable: true,
+                    load: localHostLoad())
+            ] : []
         return localHosts
             + deviceLink.pairedMacs.map {
                 BrowserAskHost(
@@ -2150,9 +2167,22 @@ final class AskSessionStore {
         let forwardedDepth: Int? = thread.hostDeviceID != nil && thread.delegatedDepth > 0 ? thread.delegatedDepth : nil
         let delegation: RemoteChatDelegation? =
             if thread.hostDeviceID != nil, let origin = thread.delegatedFrom, let taskID = thread.delegatedTaskID {
-                .init(
-                    from: origin, taskID: taskID, title: thread.title, role: thread.delegatedRole,
-                    usesWorktree: thread.delegatedBranch != nil)
+                {
+                    #if os(macOS)
+                        let baseCommit =
+                            orchestration.delegatedGitRecords[taskID]?.baseCommit
+                            ?? delegatedTask(taskID)?.task.baseCommit
+                        let resultRef = baseCommit != nil ? DelegatedGitWire.resultRef(for: taskID) : nil
+                        return .init(
+                            from: origin, taskID: taskID, title: thread.title, role: thread.delegatedRole,
+                            usesWorktree: thread.delegatedBranch != nil,
+                            baseCommit: baseCommit, resultRef: resultRef)
+                    #else
+                        return .init(
+                            from: origin, taskID: taskID, title: thread.title, role: thread.delegatedRole,
+                            usesWorktree: thread.delegatedBranch != nil)
+                    #endif
+                }()
             } else { nil }
         start(
             BrowserAskTurnRequest(
@@ -3172,6 +3202,14 @@ final class AskSessionStore {
         #else
             if let delegatedDepth, delegatedDepth < 0 { return nil }
         #endif
+        if delegation != nil, let spaceID, isPrivateSpace?(spaceID) == true || isSpaceLocked?(spaceID) == true {
+            return nil
+        }
+        if let delegation, delegation.usesWorktree, delegation.baseCommit != nil, worktree == nil,
+            sessionID.flatMap(thread) == nil
+        {
+            return nil
+        }
         if let workspacePath, workspacePath != sessionID.flatMap(threadMetadata)?.workspacePath,
             !Self.isFolder(workspacePath)
         {

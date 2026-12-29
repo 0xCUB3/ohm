@@ -11,6 +11,7 @@ public enum DelegatedGitTransfer {
         case invalidCommitSHA(String)
         case invalidRefName(String)
         case notARepository(String)
+        case repositoryOutsideWorkspace(String)
         case commitNotFound(String)
         case emptyBundle
         case bundleTooLarge(actualBytes: Int, maxBytes: Int)
@@ -22,6 +23,8 @@ public enum DelegatedGitTransfer {
             case .invalidCommitSHA(let sha): "Invalid commit SHA: “\(sha)”."
             case .invalidRefName(let ref): "Invalid Git ref name: “\(ref)”."
             case .notARepository(let path): "“\(path)” is not inside a Git repository."
+            case .repositoryOutsideWorkspace(let path):
+                "“\(path)” is a subfolder of a Git repository; authorize the repository root instead."
             case .commitNotFound(let sha): "Commit \(sha.prefix(12)) is not available in this repository."
             case .emptyBundle: "The Git bundle is empty."
             case .bundleTooLarge(let actualBytes, let maxBytes):
@@ -40,6 +43,14 @@ public enum DelegatedGitTransfer {
     private static let exportRefPrefix = "refs/ohm/export/"
 
     // MARK: - Actions - Inspection
+
+    /// Returns the canonical Git top-level root containing `path`, or nil when `path` is not in a Git repository.
+    public static func gitTopLevel(of path: String) async -> String? {
+        guard OhmWorkspaceService.isDirectory(path) else { return nil }
+        let canonical = AgentWorktreeManager.canonicalPath(path)
+        guard let topLevel = try? await Git(canonical).runAsync(["rev-parse", "--show-toplevel"]) else { return nil }
+        return AgentWorktreeManager.canonicalPath(topLevel)
+    }
 
     /// Returns the exact 40-character lowercase hex SHA of `HEAD`, ignoring dirty working tree state.
     public static func headCommit(in repoPath: String) async throws -> String {
@@ -190,6 +201,7 @@ public enum DelegatedGitTransfer {
             throw Failure.headMismatch(expected: expectedHead)
         }
 
+        try Task.checkCancellation()
         _ = try await git.runAsync([
             "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", bundleFile.path,
             "+\(bundleRef):\(refName)",
@@ -253,12 +265,18 @@ public enum DelegatedGitTransfer {
         guard OhmWorkspaceService.isDirectory(repoPath) else {
             throw Failure.notARepository(repoPath)
         }
-        let git = Git(repoPath)
+        let canonicalRepo = AgentWorktreeManager.canonicalPath(repoPath)
+        let git = Git(canonicalRepo)
+        let topLevel: String
         do {
-            let topLevel = try await git.runAsync(["rev-parse", "--show-toplevel"])
-            return Git(topLevel)
+            topLevel = try await git.runAsync(["rev-parse", "--show-toplevel"])
         } catch {
             throw Failure.notARepository(repoPath)
         }
+        let canonicalTopLevel = AgentWorktreeManager.canonicalPath(topLevel)
+        guard AgentWorktreeManager.isInsideOrEqual(canonicalTopLevel, root: canonicalRepo) else {
+            throw Failure.repositoryOutsideWorkspace(repoPath)
+        }
+        return Git(canonicalTopLevel)
     }
 }
