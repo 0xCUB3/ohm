@@ -15,7 +15,7 @@ struct OrbitMobileAgentStrip: View {
             let spaceID = model.browser.shownSpace?.id,
             let askStore = model.askStore
         else { return [] }
-        let shownID = model.shownChat?.id
+        let shownID = model.shownChatID
         return askStore.shellStatusSummaries(in: spaceID).filter { $0.id != shownID }
     }
 

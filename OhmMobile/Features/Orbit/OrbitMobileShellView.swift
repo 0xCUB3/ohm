@@ -196,6 +196,7 @@ private struct OrbitMobileShellSheets: ViewModifier {
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(OhmMobileAccentColor.storageKey) private var accentColor = OhmMobileAccentColor.ohm
 
     private var browser: BrowserStore { model.browser }
@@ -341,6 +342,7 @@ private struct OrbitMobileShellObservers: ViewModifier {
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var browser: BrowserStore { model.browser }
     private var pages: MobileBrowserPageStore { model.pages }
@@ -385,15 +387,29 @@ private struct OrbitMobileShellObservers: ViewModifier {
                 model.tabPictures.dropDecoded()
                 if model.overview.phase == .closed { model.overview.grid?.clearSnapshot() }
             }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-                model.send(.keyboardChanged(isShown: true))
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) {
+                notification in
+                let animation = Self.keyboardAnimation(from: notification, reduceMotion: reduceMotion)
+                withAnimation(animation) {
+                    if let next = keyboardOverlap(from: notification), keyboardOverlap != next {
+                        keyboardOverlap = next
+                    }
+                    model.send(.keyboardChanged(isShown: true))
+                }
             }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-                if keyboardOverlap != 0 { keyboardOverlap = 0 }
-                model.send(.keyboardChanged(isShown: false))
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) {
+                notification in
+                let animation = Self.keyboardAnimation(from: notification, reduceMotion: reduceMotion)
+                withAnimation(animation) {
+                    if keyboardOverlap != 0 { keyboardOverlap = 0 }
+                    model.send(.keyboardChanged(isShown: false))
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) {
-                updateKeyboardOverlap(from: $0)
+                notification in
+                guard let next = keyboardOverlap(from: notification), keyboardOverlap != next else { return }
+                let animation = Self.keyboardAnimation(from: notification, reduceMotion: reduceMotion)
+                withAnimation(animation) { keyboardOverlap = next }
             }
             .onChange(of: transientBrowsing.orphanedPeeks(in: browser), initial: true) {
                 transientBrowsing.reconcilePeeks(in: browser)
@@ -409,13 +425,13 @@ private struct OrbitMobileShellObservers: ViewModifier {
             }
     }
 
-    private func updateKeyboardOverlap(from notification: Notification) {
+    private func keyboardOverlap(from notification: Notification) -> CGFloat? {
         guard
             let endFrame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
             let window = model.overview.hostView?.window
                 ?? model.barField?.window
                 ?? UIApplication.shared.ohmKeyWindow
-        else { return }
+        else { return nil }
         let converted: CGRect
         if let screen = window.windowScene?.screen {
             converted = window.convert(endFrame, from: screen.coordinateSpace)
@@ -424,8 +440,23 @@ private struct OrbitMobileShellObservers: ViewModifier {
         }
         let overlap = max(0, window.bounds.maxY - converted.minY)
         // Ignore floating or undocked keyboards that don't cover the bottom edge.
-        let next = converted.maxY >= window.bounds.maxY - 2 ? overlap : 0
-        if keyboardOverlap != next { keyboardOverlap = next }
+        return converted.maxY >= window.bounds.maxY - 2 ? overlap : 0
+    }
+
+    private static func keyboardAnimation(from notification: Notification, reduceMotion: Bool) -> Animation? {
+        guard !reduceMotion else { return nil }
+        let userInfo = notification.userInfo
+        let duration = (userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0.25
+        guard duration > 0 else { return nil }
+        let rawCurve = (userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? NSNumber)?.intValue
+        switch rawCurve.flatMap(UIView.AnimationCurve.init(rawValue:)) {
+        case .easeIn: return .easeIn(duration: duration)
+        case .easeOut: return .easeOut(duration: duration)
+        case .linear: return .linear(duration: duration)
+        case .easeInOut: return .easeInOut(duration: duration)
+        case .none: return .easeOut(duration: duration)
+        @unknown default: return .spring(duration: duration, bounce: 0)
+        }
     }
 }
 

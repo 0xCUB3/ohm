@@ -31,6 +31,10 @@ final class MobileBrowserRootModel {
     private(set) var hasPreparedContentBlocking = false
     var isBrowserPrepared: Bool { hasPreparedBrowser && hasPreparedContentBlocking }
     private(set) var presentation = BrowserPresentation()
+    private(set) var switcherSide: BrowserPresentation.Side?
+    private(set) var isOnAgentsStage = false
+    private(set) var showsAgentsBeside = false
+    private(set) var isLockedStage = false
     @ObservationIgnored private let window: MobileBrowserWindowContext
     @ObservationIgnored private(set) lazy var overview = OrbitMobileOverviewTransition(model: self)
     var tabPictures: MobileTabPictures { window.tabPictures }
@@ -59,6 +63,7 @@ final class MobileBrowserRootModel {
         self.window = window ?? MobileBrowserWindowContext(spaces: browser, tabPictures: MobileTabPictures())
         showsSidebar = windowState?.sidebarIsPresented == true
         if startsInOverview { _ = presentation.send(.showOverview) }
+        syncPresentationFlags()
     }
 }
 
@@ -101,7 +106,10 @@ extension MobileBrowserRootModel {
         let searchTyped = presentation.search?.typed ?? ""
         var next = presentation
         let effects = next.send(event)
-        if next != presentation { presentation = next }
+        if next != presentation {
+            presentation = next
+            syncPresentationFlags()
+        }
         if !browser.isPrivateBrowsing, OhmAIFeatures.shared.isEnabled {
             switch event {
             case .typedPrompt(let text): askStore?.setDraft(text, for: askDraftKey)
@@ -149,6 +157,18 @@ extension MobileBrowserRootModel {
         var restored = presentation
         _ = restored.send(.typedPrompt(saved))
         presentation = restored
+    }
+
+    private func syncPresentationFlags() {
+        let nextSwitcherSide: BrowserPresentation.Side? =
+            if case .switcher(let side) = presentation.layer { side } else { nil }
+        let nextIsOnAgentsStage = presentation.stage == .agents
+        let nextShowsAgentsBeside = presentation.showsAgentsBeside
+        let nextIsLockedStage = presentation.stage == .locked
+        if switcherSide != nextSwitcherSide { switcherSide = nextSwitcherSide }
+        if isOnAgentsStage != nextIsOnAgentsStage { isOnAgentsStage = nextIsOnAgentsStage }
+        if showsAgentsBeside != nextShowsAgentsBeside { showsAgentsBeside = nextShowsAgentsBeside }
+        if isLockedStage != nextIsLockedStage { isLockedStage = nextIsLockedStage }
     }
 }
 
@@ -214,7 +234,7 @@ extension MobileBrowserRootModel {
             space.shownPins.filter(OrbitMobileTokens.isVisibleMobileTab)
             + OrbitUnboxedTabListView.orderedTabs(in: space)
         return tabs.filter { tab in
-            let title = OrbitMobileTokens.title(for: tab, chat: shownChat)
+            let title = tab.nativeView == .ask ? shellTabTitle(for: tab) : OrbitMobileTokens.title(for: tab, chat: nil)
             return words.allSatisfy {
                 title.localizedStandardContains($0) || tab.url?.localizedStandardContains($0) == true
             }

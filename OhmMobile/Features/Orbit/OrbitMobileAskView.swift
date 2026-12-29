@@ -51,17 +51,18 @@ struct OrbitMobileAskPane: View {
     private var isRegular: Bool { horizontalSizeClass == .regular }
     private var usesPopoverSwitcher: Bool { placement == .beside || isRegular }
     private var composerScratchpadKey: OrbitAskScratchpadStore.Key {
-        .init(chatID: model.shownChat?.id, turnID: nil)
+        .init(chatID: model.shownChatID, turnID: nil)
     }
     /// The last finished turn requesting an inline scratch pad, if any.
-    private var activeInlineScratchpadTurnID: UUID? {
-        guard let turn = model.shownChat?.turns.last, !turn.state.isRunning,
+    private func activeInlineScratchpadTurnID() -> UUID? {
+        guard let chatID = model.shownChatID,
+            let turn = model.askStore?.threadContentSnapshot(chatID)?.turns.last, !turn.state.isRunning,
             OrbitAskMarkdown.strippingScratchpad(from: turn.reply, isStreaming: false).showsScratchpad
         else { return nil }
         return turn.id
     }
     /// Whether the person writes by hand, where the field was.
-    private var showsPad: Bool { isIPad && scratchpadStore.isComposerOpen(for: model.shownChat?.id) }
+    private var showsPad: Bool { isIPad && scratchpadStore.isComposerOpen(for: model.shownChatID) }
     /// An iPad's home indicator and window grabber lie under the card unless the keyboard does, and the drawing tools
     /// under the pad.
     private var bottomClearance: CGFloat {
@@ -73,7 +74,7 @@ struct OrbitMobileAskPane: View {
     // MARK: - Body
 
     var body: some View {
-        OrbitMobileAskConversation(model: model, chatID: model.shownChat?.id)
+        OrbitMobileAskConversation(model: model, chatID: model.shownChatID)
             .safeAreaInset(edge: .top, spacing: 0) {
                 topChrome
             }
@@ -92,7 +93,7 @@ struct OrbitMobileAskPane: View {
             // A tab restored at launch was opened by none of the actions that load them.
             .task(id: model.canAskLocally && !model.selectedSpaceIsLocked) { model.ensureLocalProvidersLoaded() }
             .background {
-                if model.shownChat?.runningTurn != nil {
+                if model.shownChatSummary?.isRunning == true {
                     Button("Stop") { model.stopReply() }
                         .keyboardShortcut(".", modifiers: .command)
                         .opacity(0)
@@ -105,7 +106,7 @@ struct OrbitMobileAskPane: View {
 
     private var topChrome: some View {
         VStack(spacing: 4) {
-            header(for: model.shownChat)
+            header(for: model.shownChatSummary)
             OrbitMobileAgentStrip(model: model)
         }
         .background {
@@ -122,8 +123,8 @@ struct OrbitMobileAskPane: View {
         }
     }
 
-    private func header(for shownChat: BrowserAskThread?) -> some View {
-        let title = shownChat?.title ?? String(localized: "New Chat")
+    private func header(for shownChatSummary: AskShellThreadSummary?) -> some View {
+        let title = shownChatSummary?.title ?? String(localized: "New Chat")
         return HStack(spacing: 8) {
             Group {
                 if model.canChat {
@@ -141,10 +142,12 @@ struct OrbitMobileAskPane: View {
                     model.goTo(.new)
                 }
             }
-            if let chat = shownChat {
+            if let summary = shownChatSummary {
                 Menu {
-                    OrbitMobileAskChatMenu(model: model, chat: chat, isOpen: true)
-                        .labelStyle(.titleAndIcon)
+                    if let chat = model.askStore?.threadContentSnapshot(summary.id) {
+                        OrbitMobileAskChatMenu(model: model, chat: chat, isOpen: true)
+                            .labelStyle(.titleAndIcon)
+                    }
                 } label: {
                     Label("More", systemImage: "ellipsis")
                         .labelStyle(.iconOnly)
@@ -205,7 +208,7 @@ struct OrbitMobileAskPane: View {
         VStack(spacing: 8) {
             OrbitMobileAskOfflineNotice(model: model)
             if let ask = model.askStore, let id = model.presentation.threadID {
-                OrbitAskQueuedFollowUpsStrip(ask: ask, threadID: id) { model.shownChat?.id == id }
+                OrbitAskQueuedFollowUpsStrip(ask: ask, threadID: id) { model.shownChatID == id }
             }
             OrbitMobileAskQuestion(model: model)
             OrbitMobileAskTabs(model: model)
@@ -215,10 +218,10 @@ struct OrbitMobileAskPane: View {
                     key: composerScratchpadKey,
                     canSend: model.askIsReadyForScratchpad,
                     onClose: {
-                        if let turnID = activeInlineScratchpadTurnID {
+                        if let turnID = activeInlineScratchpadTurnID() {
                             scratchpadStore.dismissTurn(turnID)
                         }
-                        scratchpadStore.setComposerOpen(false, for: model.shownChat?.id)
+                        scratchpadStore.setComposerOpen(false, for: model.shownChatID)
                     }
                 ) { url in
                     model.sendScratchpad(url, key: composerScratchpadKey)
@@ -257,12 +260,12 @@ struct OrbitMobileAskPane: View {
 
     private var padButton: some View {
         Button("Scratch Pad", systemImage: "pencil.and.scribble") {
-            if let chatID = model.shownChat?.id, let turnID = activeInlineScratchpadTurnID {
+            if let chatID = model.shownChatID, let turnID = activeInlineScratchpadTurnID() {
                 scratchpadStore.adoptDrawing(
                     from: .init(chatID: chatID, turnID: turnID),
                     to: composerScratchpadKey)
             }
-            scratchpadStore.setComposerOpen(true, for: model.shownChat?.id)
+            scratchpadStore.setComposerOpen(true, for: model.shownChatID)
         }
         .labelStyle(.iconOnly)
         .font(.body)

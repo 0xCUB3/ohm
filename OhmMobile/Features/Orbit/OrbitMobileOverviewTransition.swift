@@ -42,6 +42,7 @@ final class OrbitMobileOverviewTransition {
     @ObservationIgnored private var pageBarViews = NSHashTable<UIView>.weakObjects()
     @ObservationIgnored private var overviewBarViews = NSHashTable<UIView>.weakObjects()
     @ObservationIgnored private var isApplyingPresentation = false
+    @ObservationIgnored private var capturedForOpen = false
     @ObservationIgnored private var generation = 0
     private(set) var phase: Phase
     private(set) var hiddenTabID: UUID?
@@ -101,6 +102,10 @@ final class OrbitMobileOverviewTransition {
     func pull(to progress: CGFloat) {
         if phase == .closed, progress > 0 {
             generation += 1
+            if let page = model.selectedPage {
+                model.tabPictures.capture(page)
+                capturedForOpen = true
+            }
             if model.browser.shownTab?.surface != .webPage { heldPicture = pagePicture() }
             phase = .interactive
             hiddenTabID = model.browser.shownTab?.id
@@ -153,7 +158,6 @@ final class OrbitMobileOverviewTransition {
         phase = .opening
         hiddenTabID = tab?.id
         grid?.applyVisibility(for: .opening)
-        if let page = model.selectedPage { model.tabPictures.capture(page) }
         if !wasRevealed { tab.map { grid?.reveal($0.id) } }
         let place = pageFrame()
         let start = left ?? place.flatMap { place in frame?.offsetBy(dx: place.minX, dy: place.minY) } ?? place
@@ -190,7 +194,6 @@ final class OrbitMobileOverviewTransition {
         let shownID = model.browser.shownTab?.id
         let wasShowingTabs = model.presentation.layer == .switcher(.tabs)
         let targetID = tabID ?? shownID
-        if wasShowingTabs { targetID.map { grid?.reveal($0) } }
         if let tabID, tabID != shownID { model.selectTab(tabID) }
         if Self.showsSwitcher(model.presentation) {
             isApplyingPresentation = true
@@ -296,6 +299,10 @@ final class OrbitMobileOverviewTransition {
         focus?.clear()
         grid?.applyVisibility(for: end)
         placeGrid(isBack: false, alpha: 1)
+        if end == .open, !capturedForOpen, let page = model.selectedPage {
+            model.tabPictures.capture(page)
+        }
+        capturedForOpen = false
     }
 
     private func placeGrid(isBack: Bool, alpha: CGFloat) {

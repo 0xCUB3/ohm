@@ -179,6 +179,9 @@ struct OrbitIPhoneShellView: View {
         .onChange(of: activePage?.tabID, initial: true) { _, _ in
             scrollObserver.observe(activePage?.webView)
         }
+        .onChange(of: bars == .collapsed, initial: true) { _, isCollapsed in
+            scrollObserver.syncCollapsed(isCollapsed)
+        }
         .onAppear {
             scrollObserver.isCollapsed = { [model] in model.presentation.bars == .collapsed }
             scrollObserver.settle = { [model] in model.send(.scrolled(isCollapsed: $0)) }

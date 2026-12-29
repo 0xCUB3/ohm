@@ -146,7 +146,7 @@ struct OrbitMobileAskTabs: View {
                 Button("Go to Quote", systemImage: "text.quote") { quoting.go(to: quote) }
                 Button("Remove", systemImage: "xmark", role: .destructive) {
                     model.askStore?.setQuotes(
-                        model.quotes.filter { $0.id != quote.id }, for: model.shownChat?.id)
+                        model.quotes.filter { $0.id != quote.id }, for: model.shownChatID)
                 }
             }
             .labelStyle(.titleAndIcon)

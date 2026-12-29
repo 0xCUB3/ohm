@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "mobile-smooth-bar-tuck-keyboard-and-streaming",
+      "category": "improved",
+      "platforms": ["ios"],
+      "message": "Eliminated iPhone and iPad UI jitter during scroll bar tucking, keyboard animations, iPad Agents side-panel slides, Tab Overview transitions, and Ask reply streaming."
+    }
+  ]
+}

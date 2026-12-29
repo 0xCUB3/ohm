@@ -32,6 +32,26 @@ final class MobileBrowserWebHostView: UIView {
     /// being laid out at none for a frame as it moves between hosts, which
     /// shows its page narrower for a moment.
     private var awaitsSize = false
+    /// Holds the previous bottom inset while the keyboard rises so WebKit's
+    /// scroll-into-view doesn't clamp against a sudden inset drop.
+    private var isHoldingBottomInset = false
+    private var heldViewport: MobileBrowserPageViewport?
+
+    // MARK: - Initializers
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        registerKeyboardObservers()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        registerKeyboardObservers()
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
 
     // MARK: - Actions - Hosting
 
@@ -129,6 +149,25 @@ final class MobileBrowserWebHostView: UIView {
 
     // MARK: - Actions - Viewport
 
+    private var effectiveViewport: MobileBrowserPageViewport {
+        guard isHoldingBottomInset,
+            let held = heldViewport,
+            held.obscuresSystemSafeAreas,
+            viewport.obscuresSystemSafeAreas,
+            viewport.chromeOverlayInsets.bottom < held.chromeOverlayInsets.bottom
+        else { return viewport }
+        return MobileBrowserPageViewport(
+            obscuresSystemSafeAreas: true,
+            systemSafeAreaInsets: UIEdgeInsets(
+                top: viewport.systemSafeAreaInsets.top,
+                left: viewport.systemSafeAreaInsets.left,
+                bottom: max(viewport.systemSafeAreaInsets.bottom, held.systemSafeAreaInsets.bottom),
+                right: viewport.systemSafeAreaInsets.right
+            ),
+            bottomChromeHeight: max(viewport.bottomChromeHeight, held.bottomChromeHeight)
+        )
+    }
+
     func configureViewport(_ viewport: MobileBrowserPageViewport) {
         guard self.viewport != viewport else { return }
         self.viewport = viewport
@@ -140,8 +179,9 @@ final class MobileBrowserWebHostView: UIView {
     /// carries the reasoning.
     private func applyViewportInsets() {
         guard let hostedWebView, hostedWebView.superview === self else { return }
-        let overlayInsets = viewport.chromeOverlayInsets
-        let viewportRange = viewport.viewportRangeInsets
+        let target = effectiveViewport
+        let overlayInsets = target.chromeOverlayInsets
+        let viewportRange = target.viewportRangeInsets
         let scrollView = hostedWebView.scrollView
 
         // Keep the WebKit surface full-height so ordinary scrolling content
@@ -152,9 +192,9 @@ final class MobileBrowserWebHostView: UIView {
         placeHostedWebView()
         guard
             scrollView.contentInset != overlayInsets || hostedWebView.obscuredContentInsets != overlayInsets
-                || appliedViewport != viewport
+                || appliedViewport != target
         else { return }
-        appliedViewport = viewport
+        appliedViewport = target
         let restsAtTop = scrollView.contentOffset.y <= -scrollView.contentInset.top
         hostedWebView.setMinimumViewportInset(
             viewportRange.minimum,
@@ -165,5 +205,30 @@ final class MobileBrowserWebHostView: UIView {
         scrollView.contentInset = overlayInsets
         scrollView.verticalScrollIndicatorInsets = overlayInsets
         if restsAtTop { scrollView.contentOffset.y = -overlayInsets.top }
+    }
+
+    private func registerKeyboardObservers() {
+        let center = NotificationCenter.default
+        center.addObserver(
+            self, selector: #selector(keyboardWillShow), name: UIResponder.keyboardWillShowNotification, object: nil)
+        center.addObserver(
+            self, selector: #selector(keyboardDidFinishTransition), name: UIResponder.keyboardDidShowNotification,
+            object: nil)
+        center.addObserver(
+            self, selector: #selector(keyboardDidFinishTransition), name: UIResponder.keyboardDidHideNotification,
+            object: nil)
+    }
+
+    @objc private func keyboardWillShow() {
+        guard window != nil, !isHoldingBottomInset else { return }
+        isHoldingBottomInset = true
+        heldViewport = appliedViewport ?? viewport
+    }
+
+    @objc private func keyboardDidFinishTransition() {
+        guard isHoldingBottomInset else { return }
+        isHoldingBottomInset = false
+        heldViewport = nil
+        applyViewportInsets()
     }
 }
