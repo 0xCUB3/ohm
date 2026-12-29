@@ -3,9 +3,18 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
 --><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/" version="2.0">
   <channel>
     <title>Ohm Experimental Updates</title>
-    <link>https://github.com/0xCUB3/ohm/releases/tag/experimental-0.11.165-2026-12-28-53892e77</link>
+    <link>https://github.com/0xCUB3/ohm/releases/tag/experimental-0.11.165-2026-12-28-114e7b5f</link>
     <description>Signed experimental builds of Ohm for macOS.</description>
     <language>en</language>
+    <item>
+      <title>Ohm 0.11.165 (Build 179)</title>
+      <pubDate>Tue, 29 Dec 2026 01:31:12 GMT</pubDate>
+      <sparkle:version>179</sparkle:version>
+      <sparkle:shortVersionString>0.11.165</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<ul><li>Agents can run after a restart and notify you on your phone when they need you for a step, with direct access to all 26 agent tools and faster parallel page reads. You can also chat while an agent is working and autofill saved passwords and codes during View Screen and Live Page handoffs.</li><li>Added a dictation button next to Send on Mac, richer local file links with Quick Look and Open in Editor, remote simulators in the device panel, and photo and screenshot attachments on iPhone and iPad.</li><li>Lower background CPU and iCloud usage across Mac and iPhone, idle-silent preview cards and Live Page views, and blocked stray x-safari popups.</li></ul>]]></description>
+      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/experimental-0.11.165-2026-12-28-114e7b5f/Ohm-0.11.165-b179-114e7b5f-arm64.dmg" sparkle:edSignature="MyN8P2cYArqHRxMyF9qVcPclZvteK1TutqKMXPCdoCSHavzUjAEyVb3fgsEHe7jyeBkmX4Eqe1Yfarcnzq63AQ==" length="238281479" type="application/octet-stream" />
+    </item>
     <item>
       <title>Ohm 0.11.165 (Build 177)</title>
       <pubDate>Mon, 28 Dec 2026 16:07:17 GMT</pubDate>
@@ -61,6 +70,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
   </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: GIeD2F1USW7Z54lvv1fiRDernRVz8qL47KuNQlBwTsE+lbxA+biADnF3/YxMyMzLRrFBSKwZylTkmXHhkIi5BQ==
-length: 5306
+edSignature: kkR5tOGxDVuN3f48qETAn64msBCyN+TxTYwunZSVqo0EgymZuzA02pnLO1+p5pczE9B14mm9eaxgVLty8LoBAw==
+length: 6648
 -->
