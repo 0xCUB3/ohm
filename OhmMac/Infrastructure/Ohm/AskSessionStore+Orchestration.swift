@@ -400,32 +400,6 @@ extension AskSessionStore {
         }
     }
 
-    func handoffThreadToWorktree(_ threadID: UUID, branch: String) async throws -> (path: String, branch: String) {
-        guard let current = thread(threadID), isVisible(current) else {
-            throw AgentDelegationError.threadNotFound(threadID)
-        }
-        guard let repoPath = current.workspacePath, !repoPath.isEmpty else {
-            throw AgentDelegationError.worktreeFailed("Thread has no workspace folder.")
-        }
-        let created = try await createAuthorizedWorktree(
-            repoPath: repoPath, taskID: UUID(), title: branch, for: threadID,
-            parentWorkspace: nil, requireAuthorizedSource: false, runSetup: true)
-        update(threadID, content: false) {
-            $0.workspacePath = created.path
-            $0.delegatedWorktreePath = created.path
-            $0.delegatedBranch = created.branch
-        }
-        let wakePrompt =
-            "Handoff succeeded. You're in the new worktree at \(created.path) on branch \(created.branch). "
-            + "Continue from here."
-        enqueueWake(
-            .init(
-                source: .system, outcome: "handoff",
-                summary: "Moved workspace to worktree \(created.branch).", taskIDs: [threadID.uuidString]),
-            prompt: wakePrompt, in: threadID, mode: .immediate)
-        return created
-    }
-
     private static func isAuthorizedWorktreeSource(_ repoPath: String, parentWorkspace: String?) -> Bool {
         guard !repoPath.contains("\0"), isFolder(repoPath) else { return false }
         let canonicalRepo = AgentWorktreeManager.canonicalPath(repoPath)
@@ -733,46 +707,6 @@ private final class StoreOrchestrationHost: AgentOrchestrationHost, AgentThreadL
         try await withStore { try $0.orchestratorThreadSend(request) }
     }
 
-    func forkThread(sourceThreadID: UUID, title: String?) async throws -> String {
-        try await withStore { [parentThreadID] store in
-            guard let source = store.visibleThread(sourceThreadID) else {
-                throw AgentDelegationError.threadNotFound(sourceThreadID)
-            }
-            let currentDepth = max(source.delegatedDepth, store.thread(parentThreadID)?.delegatedDepth ?? 0)
-            if currentDepth >= AgentDelegationLimits.maxDepth {
-                throw AgentDelegationError.depthExceeded(maxDepth: AgentDelegationLimits.maxDepth)
-            }
-            guard let forked = store.forkThread(sourceThreadID, title: title) else {
-                throw AgentDelegationError.threadNotFound(sourceThreadID)
-            }
-            store.update(forked.id, touch: false, content: false) {
-                $0.delegatedDepth = currentDepth + 1
-            }
-            return forked.id.uuidString
-        }
-    }
-
-    func mergeBackThread(sourceThreadID: UUID, targetThreadID: UUID, summary: String) async throws -> String {
-        try await withStore { store in
-            guard store.visibleThread(sourceThreadID) != nil else {
-                throw AgentDelegationError.threadNotFound(sourceThreadID)
-            }
-            guard store.visibleThread(targetThreadID) != nil else {
-                throw AgentDelegationError.threadNotFound(targetThreadID)
-            }
-            guard store.mergeBackThread(sourceThreadID, into: targetThreadID, summary: summary) else {
-                throw AgentDelegationError.invalidTarget(
-                    "Could not merge threads; ensure they are distinct, share a workspace, and summary is non-empty.")
-            }
-            return targetThreadID.uuidString
-        }
-    }
-
-    func handoffThreadToWorktree(branch: String) async throws -> (path: String, branch: String) {
-        guard let store else { throw AgentDelegationError.unavailable }
-        return try await store.handoffThreadToWorktree(parentThreadID, branch: branch)
-    }
-
     func enqueueWake(
         source: String, outcome: String, summary: String, taskIDs: [String], prompt: String, mode: String
     ) async {
@@ -788,13 +722,6 @@ private final class StoreOrchestrationHost: AgentOrchestrationHost, AgentThreadL
                     source: AskWakeSource(rawValue: source) ?? .system,
                     outcome: outcome, summary: summary, taskIDs: taskIDs),
                 prompt: prompt, in: parentThreadID, mode: deliveryMode)
-        }
-    }
-
-    func deliverScheduledWake(taskID: String, title: String, prompt: String, steerIfRunning: Bool) async {
-        await notifyStore { [parentThreadID] in
-            $0.deliverScheduledWake(
-                taskID: taskID, title: title, prompt: prompt, in: parentThreadID, steerIfRunning: steerIfRunning)
         }
     }
 }

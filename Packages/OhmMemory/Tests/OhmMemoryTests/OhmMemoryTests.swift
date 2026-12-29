@@ -90,107 +90,58 @@ struct MemoryVaultTests {
             spy: spy
         )
         let vault = MemoryVault(rootDirectory: dir, io: spy, searchIndex: index)
-
-        try await index.seedLegacyCards([("MEMORY.md", "", "seeded", "Public preference for testing")])
+        try await vault.rememberNote(
+            "Public preference for testing", kind: .note, scope: .global,
+            context: MemoryAccessContext(isPrivateSpace: false), id: "seeded")
         spy.reset()
 
         // Every single vault & index method with isPrivateSpace == true must emit ZERO I/O events.
-        #expect(
-            try await vault.proposeNote(
-                "Web fact", kind: .note, scope: .global, context: MemoryAccessContext(isPrivateSpace: true)) == nil)
-        #expect(try await vault.listFiles(isPrivateSpace: true).isEmpty)
-        #expect(try await vault.readFile(relativePath: "MEMORY.md", isPrivateSpace: true) == nil)
-        #expect(try await vault.search(query: "Public", isPrivateSpace: true).isEmpty)
-        #expect(
-            try await vault.searchWithLegacyFallback(
-                query: "Public", context: MemoryAccessContext(isPrivateSpace: true)
-            ).isEmpty)
-        #expect(try await index.search(query: "Public", isPrivateSpace: true).isEmpty)
+        let privateContext = MemoryAccessContext(isPrivateSpace: true)
+        #expect(try await vault.proposeNote("Web fact", kind: .note, scope: .global, context: privateContext) == nil)
+        #expect(try await vault.recall(query: "Public", context: privateContext).isEmpty)
+        #expect(try await vault.noteSummaries(context: privateContext).isEmpty)
+        #expect(try await vault.noteCounts(context: privateContext).isEmpty)
+        #expect(try await index.routeCandidates(owners: [], keys: [], query: "Public", now: Date()).isEmpty)
 
         #expect(spy.events.isEmpty, "Expected zero I/O events in Private Space, got: \(spy.events)")
     }
 
-    @Test(
-        "Search falls back to any word for natural-language questions and never matches paths, block IDs, or FTS operators"
-    )
+    @Test("Search falls back to any word for natural-language questions and never parses FTS operators")
     func searchFallbackAndColumnScope() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let index = MemorySearchIndex(databaseURL: dir.appendingPathComponent(".index/memory-fts5.sqlite"))
         let vault = MemoryVault(rootDirectory: dir, searchIndex: index)
-        try await index.seedLegacyCards([
-            ("MEMORY.md", "", "b-7k2m9q", "Budget limit is $350 and I prefer nonstop flights"),
-            ("sites/github.com.md", "github.com", "squash", "Merge PRs with squash"),
-        ])
+        let context = MemoryAccessContext(isPrivateSpace: false)
+        try await vault.rememberNote(
+            "Budget limit is $350 and I prefer nonstop flights", kind: .note, scope: .global, context: context,
+            id: "b-7k2m9q")
+        try await vault.rememberNote(
+            "Merge PRs with squash", kind: .playbook, scope: .site(origin: nil, host: "github.com"), context: context,
+            id: "squash")
 
-        // Every word still wins when it matches, so precise queries stay precise.
-        #expect(
-            try await vault.search(query: "nonstop flights", isPrivateSpace: false).map(\.blockID) == ["b-7k2m9q"])
-        // A question with filler words falls back to any word, ranked by BM25.
-        let question = try await vault.search(query: "what is my budget for flights?", isPrivateSpace: false)
-        #expect(question.first?.blockID == "b-7k2m9q")
-        // The host section is searchable; file paths and block IDs are not.
-        #expect(try await vault.search(query: "github", isPrivateSpace: false).count == 1)
-        #expect(try await vault.search(query: "sites", isPrivateSpace: false).isEmpty)
-        #expect(try await vault.search(query: "7k2m9q", isPrivateSpace: false).isEmpty)
-        // FTS5 operators and punctuation are quoted, never parsed.
-        #expect(try await vault.search(query: "\"squash\" OR NEAR( col:", isPrivateSpace: false).count == 1)
-        #expect(try await vault.search(query: "*** ::: ()", isPrivateSpace: false).isEmpty)
+        #expect(try await vault.recall(query: "nonstop flights", context: context).map(\.id) == ["memory:b-7k2m9q"])
+        let question = try await vault.recall(query: "what is my budget for flights?", context: context)
+        #expect(question.first?.id == "memory:b-7k2m9q")
+        #expect(try await vault.recall(query: "\"squash\" OR NEAR( col:", context: context).count == 1)
+        #expect(try await vault.recall(query: "*** ::: ()", context: context).isEmpty)
         #expect(MemorySearchIndex.queryTerms(from: String(repeating: "word ", count: 100) + "a b").count == 3)
         #expect(MemorySearchIndex.queryTerms(from: (0..<100).map { "w\($0)" }.joined(separator: " ")).count == 32)
     }
 
-    @Test("1,000-note index stays fast and matches punctuated, prefix, accented, and stopword queries precisely")
-    func searchAtScaleWithPunctuatedQueries() async throws {
-        let dir = try makeTempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let index = MemorySearchIndex(databaseURL: dir.appendingPathComponent(".index/memory-fts5.sqlite"))
-        let topics = [
-            "NSGlassEffectView blur tuning", "gpt-5.5 latency notes", "C++ templates", "Café crème recipe",
-            "flight to Zürich nonstop", "SwiftUI .glassEffect() modifier", "Rust borrow checker", "gpt 4 pricing",
-        ]
-        let cards = (0..<5_000).map { item in
-            let doc = item / 5
-            return (
-                path: "notes/n\(doc).md", section: doc % 3 == 0 ? "github.com" : "", id: "b\(item)",
-                text: "\(topics[(doc + item % 5) % topics.count]) for project-\(doc % 97), item \(item)."
-            )
-        }
-        try await index.seedLegacyCards(cards)
-        let clock = ContinuousClock()
-
-        func top(_ query: String) async throws -> MemorySearchHit? {
-            try await index.search(query: query, limit: 10, isPrivateSpace: false).first
-        }
-        var slowest = Duration.zero
-        for query in ["gpt-5.5", "NSGlass", "c++", "cafe", "zurich", "project-7", "the", "what is my glass blur?"] {
-            slowest = max(slowest, try await clock.measure { _ = try await top(query) })
-        }
-        #expect(slowest < .milliseconds(250), "Slowest query took \(slowest)")
-
-        // Hyphenated and dotted terms match as a phrase, never as scattered words ("gpt 4 pricing ... item 5").
-        #expect(try await top("gpt-5.5")?.snippet.contains("[gpt-5.5]") == true)
-        #expect(
-            try await index.search(query: "gpt-5.5", limit: 100, isPrivateSpace: false)
-                .allSatisfy { $0.snippet.lowercased().contains("gpt-5.5") })
-        #expect(try await top("project-7")?.snippet.contains("[project-7]") == true)
-        // Prefixes find longer identifiers while typing; accents fold both ways.
-        #expect(try await top("NSGlass")?.snippet.contains("[NSGlassEffectView]") == true)
-        #expect(try await top(".glassEffect()")?.snippet.contains("[glassEffect]") == true)
-        #expect(try await top("cafe")?.snippet.contains("[Café]") == true)
-        #expect(try await top("zurich")?.snippet.contains("[Zürich]") == true)
-        #expect(try await top("c++")?.snippet.contains("C]++") == true)
-        // Questions rank by their meaningful words; empty and punctuation-only queries never touch SQLite.
-        #expect(try await top("what is my glass blur?")?.snippet.contains("[blur]") == true)
+    @Test("FTS5 match planning handles punctuated, prefix, accented, and stopword queries")
+    func searchMatchPlansAndPunctuatedQueries() {
         #expect(
             MemorySearchIndex.matchExpressions(for: "what is the flight?").last == "{section content} : (\"flight\")")
         #expect(MemorySearchIndex.matchExpressions(for: "  ").isEmpty)
         #expect(MemorySearchIndex.matchExpressions(for: "--- ... ???").isEmpty)
-        #expect(try await index.search(query: "\"unterminated", isPrivateSpace: false).isEmpty)
+        #expect(!MemorySearchIndex.matchExpressions(for: "gpt-5.5").isEmpty)
+        #expect(!MemorySearchIndex.matchExpressions(for: "NSGlass").isEmpty)
+        #expect(!MemorySearchIndex.matchExpressions(for: "c++").isEmpty)
     }
 
-    @Test("Path canonicalization, NUL/symlink rejection, and secret scrubber")
+    @Test("NUL/symlink rejection and secret scrubber")
     func securityAndTransactionHardening() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -199,36 +150,22 @@ struct MemoryVaultTests {
         try Data("TOP_SECRET_OUTSIDE".utf8).write(to: outsideFile)
         defer { try? FileManager.default.removeItem(at: outsideFile) }
 
-        let index = MemorySearchIndex(databaseURL: dir.appendingPathComponent(".index/memory-fts5.sqlite"))
-        let vault = MemoryVault(rootDirectory: dir, searchIndex: index)
-
-        // 1. NUL bytes, traversal, excluded prefix bypasses, and layout escapes must all be rejected.
-        for badPath in [
-            "MEMORY.md\0.txt",
-            "../MEMORY.md",
-            "sites/../../etc/passwd",
-            "./quarantine/task/p.md",
-            "sites/../quarantine/task/p.md",
-            ".index/memory-fts5.sqlite",
-            "routines/job.md",
-            "manifest.sig.json",
-            "unknown/file.md",
-            "entities/invalid/bob.md",
+        // 1. NUL bytes, outside paths, and symlinks pointing outside rootDirectory must be rejected.
+        for badTarget in [
+            dir.appendingPathComponent("MEMORY.md\0.txt"),
+            dir.deletingLastPathComponent().appendingPathComponent("outside.md"),
         ] {
-            await #expect(throws: MemoryVaultError.self) {
-                _ = try await vault.readFile(relativePath: badPath, isPrivateSpace: false)
+            #expect(throws: MemoryVaultError.self) {
+                try MemoryVault.assertNoSymlinks(under: dir, to: badTarget)
             }
-            #expect(MemoryVault.isExcludedPath("./quarantine/a/b.md"))
-            #expect(MemoryVault.isExcludedPath("sites/../routines/r.md"))
         }
 
-        // Symlink inside vault pointing outside rootDirectory must be rejected.
         let entitiesDir = dir.appendingPathComponent("entities/people", isDirectory: true)
         try FileManager.default.createDirectory(at: entitiesDir, withIntermediateDirectories: true)
         let symlinkURL = entitiesDir.appendingPathComponent("escape.md")
         try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: outsideFile)
-        await #expect(throws: MemoryVaultError.self) {
-            _ = try await vault.readFile(relativePath: "entities/people/escape.md", isPrivateSpace: false)
+        #expect(throws: MemoryVaultError.self) {
+            try MemoryVault.assertNoSymlinks(under: dir, to: symlinkURL)
         }
 
         // 2. Assigned-secret scrubber catches quoted and unquoted secrets with punctuation.

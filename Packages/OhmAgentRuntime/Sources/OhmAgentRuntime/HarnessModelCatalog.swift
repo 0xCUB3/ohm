@@ -48,8 +48,6 @@ public struct HarnessModelCatalog: Sendable, Equatable {
                         isDefault: true
                     )
                 ]
-            case .swiftLite:
-                []
             }
         guard let first = listed.first else { return known }
         let defaultID =
@@ -89,7 +87,7 @@ public struct HarnessModelCatalog: Sendable, Equatable {
         switch kind {
         case .claudeCode: ClaudeCodeHarness.smallTier
         case .codex: CodexHarness.smallTier
-        case .acp, .pi, .foundationModels, .swiftLite: nil
+        case .acp, .pi, .foundationModels: nil
         }
     }
 

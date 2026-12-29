@@ -247,15 +247,9 @@ public struct OhmScheduledTask: Sendable, Codable, Identifiable, Equatable {
         existing: OhmScheduledTask? = nil,
         in providers: [AgentOrchestratorProviderInfo]
     ) throws -> ModelSelection {
-        func nonEmpty(_ value: String?) -> String? {
-            guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
-                return nil
-            }
-            return trimmed
-        }
-        let requestedProvider = nonEmpty(rawProvider)
-        let requestedModel = nonEmpty(rawModel)
-        let requestedEffort = nonEmpty(rawEffort)
+        let requestedProvider = SubprocessLifecycle.sanitizedNonEmpty(rawProvider)
+        let requestedModel = SubprocessLifecycle.sanitizedNonEmpty(rawModel)
+        let requestedEffort = SubprocessLifecycle.sanitizedNonEmpty(rawEffort)
         if requestedModel?.lowercased() == "default"
             || (requestedModel == nil && requestedProvider?.lowercased() == "default")
         {
@@ -946,37 +940,13 @@ public final class OhmScheduledTaskStore: Sendable {
     }
 
     private static func makeEncoder() -> JSONEncoder {
-        let encoder = JSONEncoder()
+        let encoder = OhmJSON.iso8601Encoder(prettySorted: true, fractionalSeconds: true)
         encoder.userInfo[OhmWebhookSchedule.privateStore] = true
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .custom { date, encoder in
-            var container = encoder.singleValueContainer()
-            try container.encode(iso8601Formatter(fractionalSeconds: true).string(from: date))
-        }
         return encoder
     }
 
     private static func makeDecoder() -> JSONDecoder {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .custom { decoder in
-            let container = try decoder.singleValueContainer()
-            let string = try container.decode(String.self)
-            if let date = iso8601Formatter(fractionalSeconds: true).date(from: string)
-                ?? iso8601Formatter(fractionalSeconds: false).date(from: string)
-            {
-                return date
-            }
-            throw DecodingError.dataCorruptedError(
-                in: container, debugDescription: "Invalid ISO-8601 date string: \(string)")
-        }
-        return decoder
-    }
-
-    private static func iso8601Formatter(fractionalSeconds: Bool) -> ISO8601DateFormatter {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions =
-            fractionalSeconds ? [.withInternetDateTime, .withFractionalSeconds] : [.withInternetDateTime]
-        return formatter
+        OhmJSON.iso8601Decoder(fractionalSeconds: true)
     }
 
 }

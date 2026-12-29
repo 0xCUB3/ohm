@@ -760,18 +760,9 @@ public final class OhmPullRequestWatcher: Sendable {
         return nil
     }
 
-    private static func makeEncoder() -> JSONEncoder {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        return encoder
-    }
+    private static func makeEncoder() -> JSONEncoder { OhmJSON.iso8601Encoder(prettySorted: true) }
 
-    private static func makeDecoder() -> JSONDecoder {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return decoder
-    }
+    private static func makeDecoder() -> JSONDecoder { OhmJSON.iso8601Decoder() }
 
     static func sha256Hex(_ text: String) -> String {
         SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()

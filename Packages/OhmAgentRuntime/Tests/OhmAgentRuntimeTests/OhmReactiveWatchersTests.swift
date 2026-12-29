@@ -531,20 +531,7 @@ private final class StubLifecycleHost: AgentOrchestrationHost, AgentThreadLifecy
     func threadSend(_ request: AgentThreadSendRequest) async throws -> AgentThreadSendResult {
         throw AgentDelegationError.unavailable
     }
-    func forkThread(sourceThreadID: UUID, title: String?) async throws -> String {
-        events.withLock { $0.append("fork") }
-        return UUID().uuidString
-    }
-    func mergeBackThread(sourceThreadID: UUID, targetThreadID: UUID, summary: String) async throws -> String {
-        events.withLock { $0.append("merge") }
-        return targetThreadID.uuidString
-    }
-    func handoffThreadToWorktree(branch: String) async throws -> (path: String, branch: String) {
-        events.withLock { $0.append("handoff:\(branch)") }
-        return ("/tmp/worktree", "ohm/\(branch)")
-    }
     func enqueueWake(
         source: String, outcome: String, summary: String, taskIDs: [String], prompt: String, mode: String
     ) async {}
-    func deliverScheduledWake(taskID: String, title: String, prompt: String, steerIfRunning: Bool) async {}
 }

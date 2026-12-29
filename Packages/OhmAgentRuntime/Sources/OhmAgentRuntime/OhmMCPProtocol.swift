@@ -38,6 +38,47 @@ public enum OhmJSON {
         return String(decoding: data, as: UTF8.self)
     }
 
+    public static func iso8601Encoder(
+        prettySorted: Bool = false, withoutEscapingSlashes: Bool = false, fractionalSeconds: Bool = false
+    ) -> JSONEncoder {
+        let encoder = JSONEncoder()
+        var formatting: JSONEncoder.OutputFormatting = []
+        if prettySorted { formatting.formUnion([.prettyPrinted, .sortedKeys]) }
+        if withoutEscapingSlashes { formatting.insert(.withoutEscapingSlashes) }
+        encoder.outputFormatting = formatting
+        if fractionalSeconds {
+            encoder.dateEncodingStrategy = .custom { date, enc in
+                var container = enc.singleValueContainer()
+                let formatter = ISO8601DateFormatter()
+                formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                try container.encode(formatter.string(from: date))
+            }
+        } else {
+            encoder.dateEncodingStrategy = .iso8601
+        }
+        return encoder
+    }
+
+    public static func iso8601Decoder(fractionalSeconds: Bool = false) -> JSONDecoder {
+        let decoder = JSONDecoder()
+        if fractionalSeconds {
+            decoder.dateDecodingStrategy = .custom { dec in
+                let container = try dec.singleValueContainer()
+                let string = try container.decode(String.self)
+                let withFractional = ISO8601DateFormatter()
+                withFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                let plain = ISO8601DateFormatter()
+                plain.formatOptions = [.withInternetDateTime]
+                if let date = withFractional.date(from: string) ?? plain.date(from: string) { return date }
+                throw DecodingError.dataCorruptedError(
+                    in: container, debugDescription: "Invalid ISO-8601 date string: \(string)")
+            }
+        } else {
+            decoder.dateDecodingStrategy = .iso8601
+        }
+        return decoder
+    }
+
     static func extractScreenshotImage(
         from object: inout [String: Any]
     ) -> (base64: String, mimeType: String, fileExtension: String)? {

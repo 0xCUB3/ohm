@@ -3,14 +3,6 @@ import Darwin
 import Foundation
 import OhmCore
 
-public struct MemorySearchHit: Sendable, Equatable, Codable {
-    public let relativePath: String
-    public let section: String
-    public let blockID: String
-    public let snippet: String
-    public let rank: Double
-}
-
 public enum MemoryVaultError: Error, Sendable, Equatable {
     case invalidRelativePath(String)
 }
@@ -157,44 +149,7 @@ public actor MemoryVault {
         self.nowProvider = nowProvider
     }
 
-    // MARK: - Reading & Searching Verified Memories
-
-    /// Lists accepted Markdown files (never `quarantine/`, `routines/`, or `.index/`).
-    public func listFiles(isPrivateSpace: Bool) throws -> [String] {
-        guard !isPrivateSpace else { return [] }
-        try Self.assertNoSymlinks(under: rootDirectory, to: rootDirectory)
-        return try io.listFiles(under: rootDirectory).compactMap { url in
-            guard url.pathExtension == "md" else { return nil }
-            let rel = relativePath(for: url)
-            return Self.isExcludedPath(rel) ? nil : rel
-        }.sorted()
-    }
-    public func readFile(relativePath: String, isPrivateSpace: Bool) throws -> String? {
-        guard !isPrivateSpace else { return nil }
-        let safePath = try Self.canonicalizeRelativePath(relativePath)
-        let url = rootDirectory.appendingPathComponent(safePath)
-        try Self.assertNoSymlinks(under: rootDirectory, to: url)
-        guard io.fileExists(at: url) else { return nil }
-        return String(decoding: try io.readData(at: url), as: UTF8.self)
-    }
-    public func search(query: String, limit: Int = 10, isPrivateSpace: Bool) async throws -> [MemorySearchHit] {
-        guard !isPrivateSpace, let searchIndex else { return [] }
-        return try await searchIndex.search(query: query, limit: limit, isPrivateSpace: false)
-    }
-
-    public static func isExcludedPath(_ relativePath: String) -> Bool {
-        if relativePath.contains("\0") || relativePath.contains("\\") { return true }
-        var normalized: [String] = []
-        for seg in relativePath.split(separator: "/", omittingEmptySubsequences: false) {
-            if seg.isEmpty || seg == "." { continue }
-            if seg == ".." { return true }
-            normalized.append(seg.lowercased())
-        }
-        guard let first = normalized.first else { return true }
-        if MemoryNotePath.isV2Layout(normalized) { return true }
-        return first == "quarantine" || first == "routines" || first == ".index"
-            || (normalized.count == 1 && first == "manifest.sig.json")
-    }
+    // MARK: - Helpers
 
     /// `source` without a web address's user, password, or secret-looking query values.
     static func redactedSource(_ source: String) -> String {
@@ -243,41 +198,6 @@ public actor MemoryVault {
             cursor.appendPathComponent(String(component))
             if symlinkState(cursor.path) == true { throw MemoryVaultError.invalidRelativePath(cursor.path) }
         }
-    }
-
-    public static func canonicalizeRelativePath(_ relativePath: String) throws -> String {
-        guard !relativePath.contains("\0"), !relativePath.contains("\\"), !relativePath.hasPrefix("/") else {
-            throw MemoryVaultError.invalidRelativePath(relativePath)
-        }
-        let trimmed = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard !trimmed.isEmpty else { throw MemoryVaultError.invalidRelativePath(relativePath) }
-        var components: [String] = []
-        for seg in trimmed.split(separator: "/", omittingEmptySubsequences: false) {
-            if seg.isEmpty || seg == ".." { throw MemoryVaultError.invalidRelativePath(relativePath) }
-            if seg != "." { components.append(String(seg)) }
-        }
-        let canonical = components.joined(separator: "/")
-        guard !components.isEmpty, !isExcludedPath(canonical) else {
-            throw MemoryVaultError.invalidRelativePath(relativePath)
-        }
-        let isValidFilename: (String) -> Bool = { $0.hasSuffix(".md") && $0.count > 3 && !$0.hasPrefix(".") }
-        switch components.count {
-        case 1:
-            guard canonical == "MEMORY.md" || canonical == "USER.md" else {
-                throw MemoryVaultError.invalidRelativePath(relativePath)
-            }
-        case 2:
-            guard components[0] == "sites" || components[0] == "episodic", isValidFilename(components[1]) else {
-                throw MemoryVaultError.invalidRelativePath(relativePath)
-            }
-        case 3:
-            let kind = components[1]
-            guard components[0] == "entities", kind == "people" || kind == "projects" || kind == "orgs",
-                isValidFilename(components[2])
-            else { throw MemoryVaultError.invalidRelativePath(relativePath) }
-        default: throw MemoryVaultError.invalidRelativePath(relativePath)
-        }
-        return canonical
     }
 
     func relativePath(for url: URL) -> String {

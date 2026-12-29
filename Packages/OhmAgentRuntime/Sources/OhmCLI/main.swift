@@ -52,17 +52,8 @@ struct OhmCLI {
 
     private static let ohmBundleID = OhmUnixMCPServer.appBundleIdentifier
     private static let jsonDecoder = JSONDecoder()
-    private static let isoDecoder: JSONDecoder = {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return decoder
-    }()
-    private static let jsonEncoder: JSONEncoder = {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        encoder.dateEncodingStrategy = .iso8601
-        return encoder
-    }()
+    private static let isoDecoder = OhmJSON.iso8601Decoder()
+    private static let jsonEncoder = OhmJSON.iso8601Encoder(prettySorted: true, withoutEscapingSlashes: true)
 
     private static let usageText = """
         ohm — Ohm Browser Universal CLI
@@ -1499,7 +1490,7 @@ struct OhmCLI {
                 let now = Date()
                 let files =
                     try await vault.noteSummaries(context: context).filter { $0.isDeliverableApproved(at: now) }
-                    .map(\.relativePath) + (try await vault.listFiles(isPrivateSpace: isPrivate))
+                    .map(\.relativePath)
                 if parsed.has("--json") { printJSON(files) } else { for file in files { print(file) } }
             case "show":
                 guard let target = parsed.positional.first else { fail("Usage: ohm memory show <file-or-id>", code: 2) }
@@ -1509,8 +1500,6 @@ struct OhmCLI {
                     if let notePath = MemoryNotePath(relativePath: target) {
                         try await vault.readApprovedNote(at: notePath.relativePath, context: context)
                             .map { String(decoding: $0.data, as: UTF8.self) }
-                    } else if let canonical = try? MemoryVault.canonicalizeRelativePath(target) {
-                        try await vault.readFile(relativePath: canonical, isPrivateSpace: false)
                     } else {
                         try await vault.readApprovedNote(blockID: target, context: context)
                             .map { String(decoding: $0.data, as: UTF8.self) }
@@ -1522,11 +1511,11 @@ struct OhmCLI {
             case "search":
                 let query = parsed.positional.joined(separator: " ")
                 guard !query.isEmpty else { fail("Usage: ohm memory search <query>", code: 2) }
-                let hits = try await vault.searchWithLegacyFallback(query: query, context: context)
+                let hits = try await vault.recall(query: query, context: context)
                 if parsed.has("--json") {
                     printJSON(hits)
                 } else {
-                    for hit in hits { print("[\(hit.relativePath) ^\(hit.blockID)] \(hit.snippet)") }
+                    for hit in hits { print("[\(hit.pathOrURL) ^\(hit.id)] \(hit.snippet)") }
                 }
             default: fail(usage, code: 2)
             }
@@ -2165,7 +2154,7 @@ struct OhmCLI {
         case .acp:
             "--harness acp needs an ACP agent (antigravity/agy, opencode, or cursor-agent) on your PATH (see `ohm doctor`)."
         case .pi: "--harness pi needs the `pi` CLI on your login-shell PATH (see `ohm doctor`)."
-        case .foundationModels, .swiftLite: "Only claude, codex, acp, and pi harnesses are supported."
+        case .foundationModels: "Only claude, codex, acp, and pi harnesses are supported."
         }
     }
 

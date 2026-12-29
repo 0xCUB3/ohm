@@ -139,18 +139,8 @@ public enum AgentSessionRegistryError: Error, Sendable, Equatable, CustomStringC
 public actor AgentSessionRegistry {
     // MARK: - Static Variables
 
-    private static let isoDecoder: JSONDecoder = {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return decoder
-    }()
-
-    private static let isoEncoder: JSONEncoder = {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        return encoder
-    }()
+    private static let isoDecoder = OhmJSON.iso8601Decoder()
+    private static let isoEncoder = OhmJSON.iso8601Encoder(prettySorted: true)
 
     public static var defaultDirectoryURL: URL {
         let base =

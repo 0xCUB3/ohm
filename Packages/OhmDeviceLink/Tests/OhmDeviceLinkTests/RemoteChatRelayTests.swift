@@ -570,13 +570,13 @@ struct RemoteChatRelayTests {
         let (host, clientSession, _) = try await connect(scope: .approve, relay)
         let client = DeviceLinkClient(session: clientSession)
         let sessionID = UUID()
-        let stream = await client.subscribeAgentEvents(sessionID: sessionID)
+        let stream = await client.subscribeAgentFrames(sessionID: sessionID)
 
         let collector = Task<[RemoteAgentStreamEvent], Never> {
             var received: [RemoteAgentStreamEvent] = []
-            for await item in stream {
-                received.append(item.event)
-                if case .completed = item.event { break }
+            for await frame in stream {
+                received.append(frame.event)
+                if case .completed = frame.event { break }
             }
             return received
         }
@@ -1666,7 +1666,9 @@ struct RemoteChatRelayTests {
         }
         #expect(await server.connectedPeerCount == 1)
 
-        await server.broadcastAgentEvent(.textDelta(String(repeating: "x", count: 8_000)), sessionID: UUID())
+        let wire = try RemoteAgentStreamEvent.textDelta(String(repeating: "x", count: 8_000)).toLinkEvent(
+            sessionID: UUID())
+        await server.broadcastEvent(wire, requiredScope: .approve)
         #expect(await server.connectedPeerCount == 1)
 
         let sessions = try await client.listChatSessions().chats
