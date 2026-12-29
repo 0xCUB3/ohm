@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "chats-always-know-their-model",
+      "category": "fixed",
+      "platforms": ["mac", "ios"],
+      "message": "Every chat started before you open Agents uses your saved default provider and model, records them on the chat, and begins right away."
+    }
+  ]
+}

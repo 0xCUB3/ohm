@@ -802,7 +802,6 @@ final class OhmMacExternalAgentHost {
                     workspacePath = canonical
                 }
             }
-            await ask.findProviders()
             let thread = ask.startThread(in: spaceID, workspacePath: workspacePath, select: false)
             if workspacePath != nil {
                 ask.update(thread.id, touch: false, content: false) { $0.isFolderAgents = true }

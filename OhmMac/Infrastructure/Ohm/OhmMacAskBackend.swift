@@ -139,7 +139,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
     let providerSettings = LocalProviderSettingsService()
     private lazy var titles = ChatTitleWriter(settings: providerSettings)
     private var harnesses: [String: DiscoveredHarness] = [:]
-    private var inFlightProvidersScan: Task<[BrowserAskProvider], Never>?
+    private var inFlightProvidersScan: Task<(providers: [BrowserAskProvider], defaultProviderID: String?), Never>?
     private var catalog = HarnessModelCatalog()
     private var offerListener: (@MainActor (UUID, HarnessOffer) -> Void)?
     var makeOrchestrationHost: (@MainActor (_ threadID: UUID, _ turnID: UUID) -> (any AgentOrchestrationHost)?)?
@@ -238,12 +238,14 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     // MARK: - Actions - Providers
 
-    func providers() async -> [BrowserAskProvider] {
+    func providers() async -> [BrowserAskProvider] { await providerCatalog().providers }
+
+    func providerCatalog() async -> (providers: [BrowserAskProvider], defaultProviderID: String?) {
         if let inFlightProvidersScan { return await inFlightProvidersScan.value }
         let settingsService = providerSettings
         let shouldForceRefresh = needsProviderRefresh
         needsProviderRefresh = false
-        let scan = Task<[BrowserAskProvider], Never> { @MainActor in
+        let scan = Task<(providers: [BrowserAskProvider], defaultProviderID: String?), Never> { @MainActor in
             let enabled = await Task.detached(priority: .userInitiated) {
                 settingsService.enabledHarnesses(forceRefresh: shouldForceRefresh)
             }.value
@@ -268,17 +270,21 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     await evictTransports(for: providerID)
                 }
             }
-            return enabled.compactMap { harness in
+            let mapped = enabled.compactMap { harness -> BrowserAskProvider? in
                 let userConfig = config.providers[harness.providerID]
-                let baseKindID = userConfig?.baseKindID ?? harness.providerID
-                let descriptor = HarnessProviderDescriptor.builtIn.first { $0.id == baseKindID }
+                let descriptor = HarnessProviderDescriptor.builtIn.first {
+                    $0.id == (userConfig?.baseKindID ?? harness.providerID)
+                }
                 if let descriptor, !HarnessKind.builtInAskKinds.contains(descriptor.harnessKind) { return nil }
                 let models: [BrowserAskModel] =
                     descriptor.map { descriptor in
-                        catalog.models(
-                            for: descriptor.harnessKind, agentName: descriptor.id, listed: harness.listedModels
-                        ).map { model in
-                            let isDefault = userConfig?.defaultModelID.map { model.id == $0 } ?? model.isDefault
+                        let listed = catalog.models(
+                            for: descriptor.harnessKind, agentName: descriptor.id, listed: harness.listedModels)
+                        let savedID = userConfig?.defaultModelID.flatMap { id in
+                            listed.contains { $0.id == id } ? id : nil
+                        }
+                        return listed.map { model in
+                            let isDefault = savedID.map { model.id == $0 } ?? model.isDefault
                             let effortID =
                                 (isDefault ? userConfig?.defaultEffortID : nil) ?? model.defaultEffort.rawValue
                             return BrowserAskModel(
@@ -292,6 +298,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     id: harness.providerID, title: title, symbol: descriptor?.symbolName ?? "terminal",
                     models: models, isReady: harness.authStatus.isReady)
             }
+            return (mapped, config.defaultProviderID)
         }
         inFlightProvidersScan = scan
         let result = await scan.value
@@ -503,13 +510,15 @@ final class OhmMacAskBackend: BrowserAskBackend {
         onHostReady: ((ThreadHost) async -> Bool)? = nil,
         onFailure: ((String) -> Void)? = nil
     ) async -> PreparedSession? {
-        if harnesses.isEmpty { _ = await providers() }
+        let savedDefault = harnesses.isEmpty ? await providerCatalog().defaultProviderID : nil
         guard isValid() else { return nil }
         if pendingEvictions.remove(threadID) != nil, let evicted = removeTransport(for: threadID) {
             await evicted.transport.stop()
         }
         guard isValid() else { return nil }
-        guard let providerID = requestedProviderID ?? preferredProviderID(), let harness = harnesses[providerID] else {
+        guard let providerID = requestedProviderID ?? preferredProviderID(savedDefault: savedDefault),
+            let harness = harnesses[providerID]
+        else {
             if requestedProviderID == FoundationModelsHarness.providerID {
                 onFailure?(Self.onDeviceUnavailableMessage)
             } else {
@@ -564,8 +573,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
             mcpNonce: mcpNonce, savedID: savedID)
     }
 
-    private func preferredProviderID() -> String? {
-        HarnessProviderDescriptor.builtIn.first {
+    private func preferredProviderID(savedDefault: String? = nil) -> String? {
+        if let savedDefault, harnesses[savedDefault] != nil { return savedDefault }
+        return HarnessProviderDescriptor.builtIn.first {
             guard let harness = harnesses[$0.id] else { return false }
             return HarnessKind.agents.contains($0.harnessKind) && harness.authStatus.isReady
         }?.id
