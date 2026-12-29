@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "accessibility-once",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Ohm no longer keeps asking for Accessibility when its switch is already on."
+    }
+  ]
+}

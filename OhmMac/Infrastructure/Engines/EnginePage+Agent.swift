@@ -1,10 +1,29 @@
 import Foundation
+import OhmAgentRuntime
 
 /// What an agent the person allowed asks of one page's engine: scripts in
 /// the agent's own world or the page's, input, the page's console and
 /// network activity, and rendering while no window shows the page. Like
 /// the rest of the direct path, none of it changes browser state.
 extension EnginePage {
+    // MARK: - Types
+
+    /// One consumer's scoped hold keeping a hidden page rendering until released.
+    struct RenderingHold {
+        let token: UUID
+        let pageID: UUID
+    }
+
+    private struct RenderingHoldState {
+        weak var page: EnginePage?
+        var holders: [UUID: CGSize]
+        var defaultTokens: [UUID]
+    }
+
+    // MARK: - Static Variables
+
+    private static var renderingHolds: [UUID: RenderingHoldState] = [:]
+
     // MARK: - Actions - Scripts
 
     /// Runs `source`, the body of an async function, in the page's main
@@ -14,48 +33,51 @@ extension EnginePage {
         _ source: String, in world: PageScriptWorld, timeout: Duration
     ) async -> PageScriptEvaluated? {
         let evaluationID = UUID()
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                agentWaits.wait(forEvaluation: evaluationID, continuation)
-                guard !Task.isCancelled, !closed,
-                    pages.request(
-                        EvaluatePageScript(pageID: id, evaluationID: evaluationID, source: source, world: world))
-                else {
-                    agentWaits.expire(evaluationID)
-                    return
-                }
-                expire(evaluationID, after: timeout)
+        defer { agentWaits.expire(evaluationID) }
+        return await timeout.awaitAnswer { finish in
+            agentWaits.wait(forEvaluation: evaluationID, finish)
+            guard !closed,
+                pages.request(
+                    EvaluatePageScript(pageID: id, evaluationID: evaluationID, source: source, world: world))
+            else {
+                agentWaits.expire(evaluationID)
+                return
             }
-        } onCancel: {
-            Task { @MainActor [weak self] in self?.agentWaits.expire(evaluationID) }
         }
     }
 
-    /// The page's frames of other sites that scripts reach one by one.
-    func agentFrames() async -> [any EnginePageFrame] { closed ? [] : await pages.agentFrames(in: id) }
+    /// The page's frames of other sites that scripts reach one by one, or none when the engine doesn't say in time.
+    func agentFrames(within limit: Duration = .seconds(3)) async -> [any EnginePageFrame] {
+        guard !closed else { return [] }
+        return await limit.awaitAnswer { finish in
+            Task { @MainActor [pages, id] in finish(await pages.agentFrames(in: id)) }
+        } ?? []
+    }
 
     // MARK: - Actions - Input
 
     /// Delivers `input` to the page, and answers how it went, or nil when
-    /// the engine refused it, the page went away, or it took longer than
-    /// `timeout`.
+    /// the engine refused it, the page went away, it took longer than
+    /// `timeout`, or the caller was cancelled before it went out.
     func deliver(_ input: EnginePageInput, timeout: Duration) async -> PageInputDelivered? {
         let inputID = UUID()
-        return await withCheckedContinuation { continuation in
-            agentWaits.wait(forInput: inputID, continuation)
+        defer { agentWaits.expire(inputID) }
+        return await timeout.awaitAnswer { finish in
+            agentWaits.wait(forInput: inputID, finish)
             guard !closed, input.send(to: pages, pageID: id, inputID: inputID) else {
                 agentWaits.refuse(inputID)
                 return
             }
-            expire(inputID, after: timeout)
         }
     }
 
     /// Returns once the engine has said how it delivered every input it took
-    /// for the page, waits that ran out included, or the page went.
-    func inputsDelivered() async {
-        await withCheckedContinuation { continuation in
-            agentWaits.waitForDeliveries(continuation)
+    /// for the page, `limit` passes, or the page went.
+    func inputsDelivered(within limit: Duration = .seconds(10)) async {
+        let waitID = UUID()
+        defer { agentWaits.cancelDeliveryWait(waitID) }
+        _ = await limit.awaitAnswer { finish in
+            agentWaits.waitForDeliveries(id: waitID) { finish(()) }
         }
     }
 
@@ -80,21 +102,86 @@ extension EnginePage {
 
     // MARK: - Actions - Rendering
 
-    /// Keeps the page rendering at `size` while no window shows it, or
-    /// lets it rest.
+    /// Acquires a scoped rendering hold at `size` while no window shows the page.
+    /// Pass the returned token to `releaseRendering(_:)` when this consumer finishes.
+    func acquireRenderingHold(size: CGSize) -> RenderingHold? {
+        guard !closed else { return nil }
+        Self.pruneStaleRenderingHolds()
+        let token = UUID()
+        var state =
+            Self.renderingHolds[id].flatMap { $0.page === self ? $0 : nil }
+            ?? RenderingHoldState(page: self, holders: [:], defaultTokens: [])
+        if state.holders.isEmpty {
+            guard pages.request(HoldPageRendering(pageID: id, held: true, width: size.width, height: size.height))
+            else { return nil }
+        }
+        state.holders[token] = size
+        Self.renderingHolds[id] = state
+        return RenderingHold(token: token, pageID: id)
+    }
+
+    /// Releases a previously acquired rendering hold. Stops engine rendering only
+    /// once no active hold remains for this page.
+    @discardableResult
+    func releaseRendering(_ hold: RenderingHold) -> Bool {
+        guard hold.pageID == id else { return false }
+        return releaseRenderingToken(hold.token)
+    }
+
+    /// Keeps the page rendering at `size` while no window shows it, or lets it rest
+    /// for this caller. Nested calls without a token are reference-counted so one
+    /// consumer finishing never dismantles another consumer's active stage.
     @discardableResult
     func holdRendering(_ held: Bool, size: CGSize) -> Bool {
-        !closed
-            && pages.request(
-                HoldPageRendering(pageID: id, held: held, width: size.width, height: size.height))
+        guard !closed else {
+            Self.renderingHolds[id] = nil
+            return false
+        }
+        Self.pruneStaleRenderingHolds()
+        if held {
+            var state =
+                Self.renderingHolds[id].flatMap { $0.page === self ? $0 : nil }
+                ?? RenderingHoldState(page: self, holders: [:], defaultTokens: [])
+            let token = UUID()
+            if state.holders.isEmpty {
+                guard pages.request(HoldPageRendering(pageID: id, held: true, width: size.width, height: size.height))
+                else { return false }
+            }
+            state.holders[token] = size
+            state.defaultTokens.append(token)
+            Self.renderingHolds[id] = state
+            return true
+        }
+        guard var state = Self.renderingHolds[id], state.page === self else {
+            Self.renderingHolds[id] = nil
+            return !closed
+        }
+        guard let token = state.defaultTokens.popLast() else { return !closed }
+        Self.renderingHolds[id] = state
+        return releaseRenderingToken(token)
     }
 
     // MARK: - Mutators
 
-    private func expire(_ id: UUID, after timeout: Duration) {
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: timeout)
-            self?.agentWaits.expire(id)
+    @discardableResult
+    private func releaseRenderingToken(_ token: UUID) -> Bool {
+        guard var state = Self.renderingHolds[id], state.page === self else {
+            Self.renderingHolds[id] = nil
+            return false
+        }
+        guard state.holders.removeValue(forKey: token) != nil else { return !closed }
+        if state.holders.isEmpty {
+            Self.renderingHolds[id] = nil
+            return !closed && pages.request(HoldPageRendering(pageID: id, held: false, width: 0, height: 0))
+        }
+        Self.renderingHolds[id] = state
+        return !closed
+    }
+
+    private static func pruneStaleRenderingHolds() {
+        renderingHolds = renderingHolds.filter {
+            guard let page = $0.value.page else { return false }
+            return !page.closed
         }
     }
 }

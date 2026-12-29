@@ -24,8 +24,10 @@ The person's choices, not the lists' states, are what the device keeps, and
 only while they differ from how a list starts (`SetFilterList`). A kind's switch
 (`SetFilterKind`) turns its recommended lists on alone, or all of them off, and
 shows nothing the lists do not say. `FilterLists.IsCustomized` says any list
-differs, and `ResetFilterLists` forgets every choice about them. They are device
-preferences and do not sync. `OhmKernel/proofs/content-blocking` proves these
+differs, and `ResetFilterLists` forgets every choice about them. When Ad Blocker
+sync is on, filter choices, custom lists, My Filters and sites paused in open
+Spaces sync across your devices (`AdBlockerSettings`); sites paused in a locked
+Space stay on this device. `OhmKernel/proofs/content-blocking` proves these
 rules.
 
 A list applies everywhere, everywhere except on some sites, or on some sites
@@ -74,6 +76,11 @@ the first fails. What only a missing list names is not blocked, however current
 the others are: EasyList alone names Reddit's promoted posts. So a web page
 served in a list's place is refused, and lists that arrived wait a few seconds
 at most for the rest of their batch before they apply.
+
+A list the person added as text can't be downloaded again, so its rules outlast
+what the device keeps about it: when that doesn't read, or the text changed
+without it, the text on the device stands, and a device that lost the text takes
+it back from what it last synced.
 
 The resources that scriptlets and redirect filters name are downloaded the same
 way, from uBlock Origin's own release, which
@@ -150,7 +157,11 @@ removed when no set names them. The set before the current one is kept, its
 converted rules in the core and its compiled lists in the store for the rest of
 the launch, so switching back, as when a list is turned off and on again, applies at once.
 WebKit's store compiles on the main thread and parses a whole list first, so a
-set it has never seen still costs that parse once.
+set it has never seen still costs that parse once. WebKit refuses a whole list
+for one rule it can't read, so a refused list compiles again without the rules at
+fault (`BrowserContentRuleListCompilerAdapter`), and one that can't compile at all
+costs only itself. Each set the core announces compiles as it comes, whether or
+not a window is open.
 
 The first web page a launch shows, restored pages and links that open the app
 included, waits for the rules before it loads (`WebKitContentRules.settle`). They
@@ -188,7 +199,8 @@ Chromium checks each request itself, so its pages use the engine filter
 directly rather than converted rules. The core compiles every list that is on,
 resolved for Chromium's conditions (`env_chromium`), into one filter on a
 worker, saves it beside the lists so the next launch only loads it, and puts it
-in a `ContentFilterSlot`. The engine binding finds the slot once, through
+in a `ContentFilterSlot`. A saved filter that doesn't read is compiled again, and
+one that can't be saved, as on a full disk, applies from memory. The engine binding finds the slot once, through
 `ohm_app_content_filter_slot`, and checks each request with
 `ohm_content_filter_slot_check` on a sequence of its own: the check takes no
 core lock and runs no managed code, and a check under way when the filter is
@@ -290,7 +302,15 @@ the document lives:
   page is idle, or just after the next frame where the engine has no idle
   callbacks.
 - **Odd elements:** an element the page made odd enough to throw, such as a
-  form whose inputs are named after its own properties, is passed over.
+  form whose inputs are named after its own properties, is passed over. So is a
+  filter that can't run.
+- **On a busy page:** a page that changes faster than the observer should record,
+  as Reddit does while it loads, is looked at whole after a rest. The rest grows
+  while the page keeps on, unless its changes bring things to hide. Meanwhile the
+  bridge still puts its sheet back and runs the procedural filters.
+- **As the page moves:** an answer reaches its document though the page's address
+  changed within the site meanwhile. A document that comes back from the
+  back-forward cache, or whose site blocks again, asks afresh.
 
 The hiding rules, the site's and the generic ones alike, go where the page's
 scripts cannot reach them where the engine allows it:

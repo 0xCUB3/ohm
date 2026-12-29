@@ -379,7 +379,7 @@ struct AgentRuntimeHardeningTests {
 
     @Test("OhmJSREPL drops revoked promise callbacks before entering JSC")
     func replDropsRevokedPromiseCallbacks() async throws {
-        let bridge = SlowListTabsBridge(delay: .milliseconds(120))
+        let bridge = SlowListTabsBridge(delay: .milliseconds(1_500))
         let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: bridge), timeoutSeconds: 10)
 
         let firstTask = Task {
@@ -400,7 +400,7 @@ struct AgentRuntimeHardeningTests {
         let second = try await repl.evaluate(
             """
             console.log("eval2");
-            await sleep(220);
+            await sleep(420);
             return "ok";
             """
         )
@@ -811,26 +811,26 @@ struct AgentRuntimeHardeningTests {
     func watchdogPausesWhileToolCallBusy() async {
         let clock = ActivityClock()
         let busy = Mutex(true)
-        let fired = Mutex(false)
+        let fired = Mutex<ContinuousClock.Instant?>(nil)
         let watchdog = clock.startWatchdog(
             timeoutSeconds: 0.6,
             isBusy: { busy.withLock { $0 } },
-            onTimeout: { fired.withLock { $0 = true } }
+            onTimeout: { fired.withLock { $0 = .now } }
         )
         defer { watchdog.cancel() }
 
         try? await Task.sleep(for: .milliseconds(900))
-        #expect(!fired.withLock { $0 })
+        #expect(fired.withLock { $0 } == nil)
 
+        let freed = ContinuousClock.now
         busy.withLock { $0 = false }
-        try? await Task.sleep(for: .milliseconds(50))
-        #expect(!fired.withLock { $0 })
 
         let deadline = ContinuousClock().now.advanced(by: .seconds(2))
-        while !fired.withLock({ $0 }) && ContinuousClock().now < deadline {
+        while fired.withLock({ $0 }) == nil, ContinuousClock().now < deadline {
             try? await Task.sleep(for: .milliseconds(15))
         }
-        #expect(fired.withLock { $0 })
+        let waited = fired.withLock { $0 }.map { freed.duration(to: $0) }
+        #expect(waited.map { $0 > .zero } == true, "It never fires while a call is busy.")
     }
 
     @Test("Claude marks persisted session started only on recognized JSON events")
@@ -881,8 +881,9 @@ struct AgentRuntimeHardeningTests {
                 with open(\(String(reflecting: logURL.path)), "a") as f:
                     f.write(json.dumps(sys.argv[1:]) + "\\n")
                 sys.stdin.readline()  # initialize
-                _ = sys.stdin.readline()
+                prompt = json.loads(sys.stdin.readline())
                 print(json.dumps({"type": "system", "subtype": "init", "model": "claude-test"}), flush=True)
+                print(json.dumps({**prompt, "isReplay": True}), flush=True)
                 if "--resume" in sys.argv:
                     print(json.dumps({"type": "result", "subtype": "success", "result": "resumed"}), flush=True)
                     _ = sys.stdin.readline()

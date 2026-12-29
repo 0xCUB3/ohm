@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "live-page-sharp-idle",
+      "category": "improved",
+      "message": "Live Page fits the viewer's screen size, stays silent when nothing on the page changes, and sharpens text once movement stops.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

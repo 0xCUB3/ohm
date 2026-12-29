@@ -114,8 +114,10 @@ final class WebKitEnginePage: EngineHostedPage {
     func whenProtected(
         for url: URL?, in session: BrowserPageContentRuleSession, proceed: @escaping @MainActor () -> Void
     ) {
+        let origin = url.flatMap(SiteOrigin.init(url:))
         guard let binding, let core = binding.core, url?.webScheme != nil,
-            core.state.contentBlockingPolicy.blocksContent, blocksSite(url)
+            core.state.contentBlockingPolicy.blocksContent,
+            origin.map({ origin in !core.state.blockingSites.contains { $0.origin == origin } }) ?? true
         else { return proceed() }
         let rules = binding.contentRules
         let give: @MainActor () -> Void = {
@@ -165,9 +167,12 @@ final class WebKitEnginePage: EngineHostedPage {
     /// document to load `request`, and answers the page the core adopted it
     /// as, which its owner already hosts, or nil when the core refused it or
     /// kept it in this page. The core decides where it shows; it runs on
-    /// WebKit, as its opener does.
-    func offer(_ popup: WebKitPopup, for request: URLRequest, foreground: Bool) -> WebKitEnginePage? {
-        binding?.offer(popup, from: self, for: request, foreground: foreground)
+    /// WebKit, as its opener does. `isPersons` when the person's own click or
+    /// key press asked for it, whatever an agent does in the page.
+    func offer(
+        _ popup: WebKitPopup, for request: URLRequest, foreground: Bool, isPersons: Bool = false
+    ) -> WebKitEnginePage? {
+        binding?.offer(popup, from: self, for: request, foreground: foreground, isPersons: isPersons)
     }
 
     /// What brings the page back as it is: WebKit's history, at the address

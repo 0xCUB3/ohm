@@ -38,7 +38,15 @@ internal sealed record PageTurn(ChangeFeed Changes, Action<Engine, EngineCommand
 /// changes the pages through the state and rules kept here. A page's report
 /// is stamped with the core's `clock`, and a visit it records takes its
 /// identity from `ids`.
-internal sealed partial class Pages(Device device, Engines engines, IClock clock, IIdSource ids, DataDeletions deletions) {
+internal sealed partial class Pages(Device device, Engines engines, IClock clock, IIdSource ids, DataDeletions deletions,
+    Action<DateTimeOffset?> scheduleIdleExpiry) {
+    #region Types
+
+    private sealed record TabMembership(IReadOnlyList<TabState> Tabs, IReadOnlyList<TabState>? OwnerTabs,
+        IReadOnlyList<ArchivedTabState>? Archive, Dictionary<Guid, TabState> SidebarTabs, HashSet<Guid> ArchivedIds);
+
+    #endregion
+
     #region Static Variables
 
     /// The most restore states the core holds; past it, the oldest goes.
@@ -50,6 +58,9 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
     #region Variables
 
     private readonly Dictionary<Guid, Page> open = [];
+    private readonly Dictionary<(Guid WorkspaceId, Guid SpaceId), TabMembership> memberships = [];
+    private readonly HashSet<(Guid WorkspaceId, Guid SpaceId)> retainedSpaces = [];
+    private bool retainedTabsChanged;
 
     /// What each Quick Window or Peek page its owner unloaded showed last, by
     /// page, so its window can still keep or archive it. A page is remembered
@@ -131,7 +142,16 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
     /// for a recorded document goes to the page's tab; either waits while a
     /// transaction holds the workspace's session. A page whose renderer
     /// stopped comes back by the core's crash recovery.
-    public void Report(PageEvent report, Engine engine, PageTurn turn) => report.Apply(this, engine, turn);
+    public void Report(PageEvent report, Engine engine, PageTurn turn) {
+        var page = Hosted(report.PageId);
+        bool ranMedia = page?.RunsMedia == true;
+        report.Apply(this, engine, turn);
+        // An overdue blank page may just have received its first document.
+        if (page?.HiddenSince is { } hidden && !page.RunsMedia && ReferenceEquals(page.Engine, engine)
+            && engine.Supports(EngineCapability.PageResidency) && device.Platform.Tabs.IdleUnloadAfter is { } idle
+            && (ranMedia || clock.Now - hidden >= idle && CanUnload(page)))
+            KeepWithinLiveBudget(turn);
+    }
 
     #endregion
 
@@ -260,6 +280,9 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
     public void Drop(Guid workspaceId, ChangeFeed changes, Action<Engine, EngineCommand> issue) {
         ArgumentNullException.ThrowIfNull(changes);
         ArgumentNullException.ThrowIfNull(issue);
+        foreach (var key in memberships.Keys)
+            if (key.WorkspaceId == workspaceId) memberships.Remove(key);
+        retainedSpaces.RemoveWhere(key => key.WorkspaceId == workspaceId);
         foreach (var page in open.Values.Where(page => page.WorkspaceId == workspaceId).ToArray()) {
             open.Remove(page.Id);
             changes.Publish(new PageRemoved(page.Id));
@@ -414,7 +437,8 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
     internal void Update(Page page, ChangeFeed changes, Action update) {
         var before = page.State;
         update();
-        if (page.State != before) changes.Publish(new PageChanged(page.State));
+        var after = page.State;
+        if (after != before) changes.Publish(new PageChanged(after));
     }
 
     /// Tells the page's sign-in watch what happened, and publishes the pages
@@ -448,7 +472,11 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
     /// Stamps each tab's page with whether a window shows it now, and ends the
     /// Picture in Picture of every page that may not keep one, which `issue`
     /// asks its engine for; see `EndPictureInPicture`.
-    public void Stamp(DateTimeOffset now, Action<Engine, EngineCommand> issue) {
+    public void Stamp(DateTimeOffset now, Action<Engine, EngineCommand> issue) => Stamp(now, issue, changes: null);
+
+    /// At the end of a turn, also forget openers of newly durable tabs here,
+    /// so a page moved to another tab is checked even when neither tab changed.
+    private void Stamp(DateTimeOffset now, Action<Engine, EngineCommand> issue, ChangeFeed? changes) {
         ArgumentNullException.ThrowIfNull(issue);
         var shown = new Dictionary<Guid, IReadOnlySet<Guid>>();
         foreach (var page in open.Values) {
@@ -456,6 +484,9 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
             if (page.TabId is { } tabId) {
                 if (!shown.TryGetValue(page.WorkspaceId, out var tabs)) shown[page.WorkspaceId] = tabs = device.OnScreenTabs(page.WorkspaceId);
                 shownAgain = page.Seen(tabs.Contains(tabId), now);
+                if (changes is not null && page.OpenerTabId is not null
+                    && TurnMembership(page.WorkspaceId, page.SpaceId)?.SidebarTabs.GetValueOrDefault(tabId) is { Placement.IsDurable: true })
+                    Update(page, changes, page.ForgetOpener);
             }
             EndPictureInPicture(page, shownAgain, issue);
         }
@@ -471,11 +502,24 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
     /// for its first document would lose the page that opened it. The caller
     /// stamps the pages first.
     internal Page[] ReleasableCandidates() =>
-        [.. open.Values
-            .Where(page => page.TabId is not null && page.Phase == PagePhase.Live && page.HiddenSince is not null
-                && page.Live.Url is not null && page.Engine.Supports(EngineCapability.PageResidency) && !page.RunsMedia
-                && Tab(page) is { KeepsPageLoaded: false, AgentId: null })
-            .OrderBy(page => page.HiddenSince).ThenBy(page => page.Id)];
+        [.. open.Values.Where(CanUnload).OrderBy(page => page.HiddenSince).ThenBy(page => page.Id)];
+
+    private bool CanUnload(Page page) => MayUnload(page) && page.Live.Url is not null;
+
+    private bool MayUnload(Page page) =>
+        page.Phase == PagePhase.Live && page.Engine.Supports(EngineCapability.PageResidency)
+        && Tab(page) is { } tab && EligibleForUnload(page.HasResidencyHolds, page.HiddenSince is null,
+            page.RunsMedia, tab.KeepsPageLoaded, tab.AgentId is not null);
+
+    // gdp: law Held pages stay: held implies !result
+    // gdp: law Visible pages stay: visible implies !result
+    // gdp: law Media pages stay: media implies !result
+    // gdp: law Kept pages stay: kept implies !result
+    // gdp: law Agent pages stay: agentOwned implies !result
+    // gdp: law Unprotected pages qualify: (!held && !visible && !media && !kept && !agentOwned) implies result
+    private static bool EligibleForUnload(bool held, bool visible, bool media, bool kept, bool agentOwned) {
+        return !held && !visible && !media && !kept && !agentOwned;
+    }
 
     /// Unloads a tab's page, which closes keeping its state for its tab.
     internal void Unload(Page page, PageTurn turn) {
@@ -495,11 +539,28 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
         var now = clock.Now;
         Stamp(now, turn.Issue);
         int excess = open.Values.Count(page => page.TabId is not null && page.Phase.HoldsEnginePage) - budget;
-        var candidates = ReleasableCandidates();
-        for (int index = 0; index < candidates.Length; index++) {
-            var page = candidates[index];
-            if (index < excess || now - page.HiddenSince >= rules.IdleUnloadAfter) Unload(page, turn);
+        if (excess > 0) {
+            foreach (var page in ReleasableCandidates().Take(excess)) Unload(page, turn);
         }
+        ExpireIdlePages(now, turn);
+    }
+
+    /// Use the visibility stamp already taken this turn. Recheck every
+    /// protection at expiry, including media that began while off screen.
+    private void ExpireIdlePages(DateTimeOffset now, PageTurn turn) {
+        if (device.Platform.Tabs.IdleUnloadAfter is not { } idle) return;
+        DateTimeOffset? next = null;
+        foreach (var page in open.Values) {
+            if (page.HiddenSince is not { } hidden) continue;
+            var deadline = hidden + idle;
+            if (deadline <= now) {
+                if (CanUnload(page)) Unload(page, turn);
+            } else if ((next is null || deadline < next) && MayUnload(page)) {
+                // A blank page may receive its first document before this deadline.
+                next = deadline;
+            }
+        }
+        scheduleIdleExpiry(next);
     }
 
     /// Asks the page's engine to end the page's Picture in Picture, returning
@@ -546,24 +607,24 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
         return media;
     }
 
-    /// Forgets what a tab kept once both its sidebar and Archive records are gone.
-    public void PruneRestoreStates() {
-        PrunePaletteLoads();
-        foreach (var (key, kept) in restoreStates.ToArray())
-            if (!RetainsTabState(key.WorkspaceId, kept.SpaceId, key.TabId)) Forget(key);
-        foreach (var (key, kept) in histories.ToArray())
-            if (!RetainsTabState(key.WorkspaceId, kept.SpaceId, key.TabId)) ForgetHistory(key);
-    }
-
-    /// Forgets the opener of each page, and of each history a closed page
-    /// kept, whose tab is saved or pinned now, which closes as its section
-    /// keeps it, so going back from its first entry does nothing there.
-    public void PruneOpeners(ChangeFeed changes) {
-        foreach (var page in open.Values.Where(page => page.OpenerTabId is not null && Tab(page) is { Placement.IsDurable: true }))
-            Update(page, changes, page.ForgetOpener);
-        foreach (var (key, kept) in histories.ToArray())
-            if (kept.OpenerTabId is not null && Held(key.WorkspaceId, kept.SpaceId, key.TabId) is { Placement.IsDurable: true })
+    /// Refresh each Space once before checking live and retained pages. A
+    /// palette load also depends on the window and address. Retained state
+    /// only needs a pass after a record or the tabs it follows changed.
+    public void FinishTurn(DateTimeOffset now, PageTurn turn) {
+        foreach (var key in memberships.Keys) Membership(key.WorkspaceId, key.SpaceId, refreshing: true);
+        Stamp(now, turn.Issue, turn.Changes);
+        ExpireIdlePages(now, turn);
+        if (paletteLoads.Count > 0) PrunePaletteLoads();
+        if (!retainedTabsChanged) return;
+        retainedSpaces.Clear();
+        foreach (var (key, kept) in restoreStates)
+            if (RetainingTabs(key.WorkspaceId, kept.SpaceId, key.TabId) is null) Forget(key);
+        foreach (var (key, kept) in histories) {
+            if (RetainingTabs(key.WorkspaceId, kept.SpaceId, key.TabId) is not { } tabs) ForgetHistory(key);
+            else if (kept.OpenerTabId is not null && tabs.SidebarTabs.GetValueOrDefault(key.TabId) is { Placement.IsDurable: true })
                 histories[key] = kept with { OpenerTabId = null };
+        }
+        retainedTabsChanged = false;
     }
 
     /// Asks the engine to close the page. A tab's page closed keeping its
@@ -643,25 +704,27 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
     }
 
     private void Remember((Guid WorkspaceId, Guid TabId) key, (Guid SpaceId, Guid PageId, PageHistory History, Guid? OpenerTabId) kept) {
+        retainedTabsChanged = true;
         histories[key] = kept;
         historyOrder.Add(key);
         while (historyOrder.Count > MaximumRestoreStates) ForgetHistory(historyOrder[0]);
     }
 
     private void ForgetHistory((Guid WorkspaceId, Guid TabId) key) {
-        histories.Remove(key);
+        if (histories.Remove(key)) retainedTabsChanged = true;
         historyOrder.Remove(key);
     }
 
     private void Keep((Guid WorkspaceId, Guid TabId) key, Guid spaceId, EngineKind engine, PageRestoreState state) {
         Forget(key);
+        retainedTabsChanged = true;
         restoreStates[key] = (spaceId, engine, state);
         restoreOrder.Add(key);
         while (restoreOrder.Count > MaximumRestoreStates) Forget(restoreOrder[0]);
     }
 
     private void Forget((Guid WorkspaceId, Guid TabId) key) {
-        restoreStates.Remove(key);
+        if (restoreStates.Remove(key)) retainedTabsChanged = true;
         restoreOrder.Remove(key);
     }
 
@@ -677,19 +740,54 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
 
     /// A tab its Space still holds, in a Space that is not being deleted.
     private TabState? Held(Guid workspaceId, Guid spaceId, Guid tabId) =>
-        RetainingSpace(workspaceId, spaceId)?.Tabs.FirstOrDefault(tab => tab.Id == tabId);
+        Membership(workspaceId, spaceId)?.SidebarTabs.GetValueOrDefault(tabId);
 
     private bool IsArchived(Guid workspaceId, Guid spaceId, Guid tabId) =>
-        RetainingSpace(workspaceId, spaceId)?.ArchivedTabs.Any(entry => entry.Tab.Id == tabId) == true;
+        Membership(workspaceId, spaceId)?.ArchivedIds.Contains(tabId) == true;
 
-    private bool RetainsTabState(Guid workspaceId, Guid spaceId, Guid tabId) =>
-        RetainingSpace(workspaceId, spaceId) is { } space
-        && (space.Tabs.Any(tab => tab.Id == tabId)
-            || (device.Platform.Tabs.ManagesTabPageResidency && space.ArchivedTabs.Any(entry => entry.Tab.Id == tabId)));
+    /// Only FinishTurn reads these indexes without rechecking the session.
+    private TabMembership? TurnMembership(Guid workspaceId, Guid spaceId) =>
+        memberships.GetValueOrDefault((workspaceId, spaceId)) ?? Membership(workspaceId, spaceId);
 
-    private SpaceState? RetainingSpace(Guid workspaceId, Guid spaceId) =>
-        device.Attached(workspaceId) is { } workspace && !workspace.IsDeleting(spaceId)
-            ? workspace.Current.ViewedSpace(spaceId) : null;
+    private TabMembership? RetainingTabs(Guid workspaceId, Guid spaceId, Guid tabId) {
+        var membership = TurnMembership(workspaceId, spaceId);
+        if (membership is null || !membership.SidebarTabs.ContainsKey(tabId) && !membership.ArchivedIds.Contains(tabId)) return null;
+        retainedSpaces.Add((workspaceId, spaceId));
+        return membership;
+    }
+
+    /// Session edits replace the lists they change. Check the stored lists
+    /// before projecting shared pins, since Viewed makes a fresh list for a
+    /// Sub-Space. A borrowed workspace can lose its Space through its source.
+    private TabMembership? Membership(Guid workspaceId, Guid spaceId, bool refreshing = false) {
+        var key = (workspaceId, spaceId);
+        var workspace = device.Attached(workspaceId);
+        var session = workspace?.Current;
+        if (workspace is null || workspace.IsDeleting(spaceId) || session?.Space(spaceId) is not { } space) {
+            if (memberships.Remove(key) && retainedSpaces.Contains(key)) retainedTabsChanged = true;
+            return null;
+        }
+        var ownerTabs = space.PinOwnerId is { } owner ? session.Space(owner)?.Tabs : null;
+        var archive = device.Platform.Tabs.ManagesTabPageResidency ? space.ArchivedTabs : null;
+        var previous = memberships.GetValueOrDefault(key);
+        if (previous is not null && ReferenceEquals(previous.Tabs, space.Tabs) && ReferenceEquals(previous.OwnerTabs, ownerTabs)
+            && ReferenceEquals(previous.Archive, archive)) return previous;
+
+        // An index used only for a live page need not follow later edits.
+        if (refreshing && !retainedSpaces.Contains(key)) {
+            memberships.Remove(key);
+            return null;
+        }
+
+        var visible = session.Viewed(space).Tabs.ToDictionary(tab => tab.Id);
+        var archived = previous is not null && ReferenceEquals(previous.Archive, archive)
+            ? previous.ArchivedIds : archive?.Select(entry => entry.Tab.Id).ToHashSet() ?? [];
+        if (previous is not null && retainedSpaces.Contains(key)
+            && (previous.SidebarTabs.Count != visible.Count || !previous.ArchivedIds.SetEquals(archived)
+                || visible.Values.Any(tab => !previous.SidebarTabs.TryGetValue(tab.Id, out var old)
+                    || old.Placement.IsDurable != tab.Placement.IsDurable))) retainedTabsChanged = true;
+        return memberships[key] = new(space.Tabs, ownerTabs, archive, visible, archived);
+    }
 
     #endregion
 

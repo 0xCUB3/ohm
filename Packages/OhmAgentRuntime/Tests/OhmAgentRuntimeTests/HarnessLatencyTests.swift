@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import OhmCore
 import Synchronization
 import Testing
 
@@ -152,7 +153,9 @@ struct ACPLatencyTests {
         let reply = await ACPHarness.reply(
             toAgentRequest: "session/request_permission", id: 9, params: request,
             for: HarnessRequest(
-                prompt: "", workingDirectory: URL(filePath: "/tmp"), permissionMode: .fullAccess, mcpSocketPath: "/x")
+                prompt: "", workingDirectory: URL(filePath: "/tmp"),
+                policyContext: AgentPolicyContext(trustDialMode: .handsFree), permissionMode: .fullAccess,
+                mcpSocketPath: "/x")
         ).payload
         #expect(
             NSDictionary(dictionary: reply["result"] as? [String: Any] ?? [:])
@@ -160,7 +163,9 @@ struct ACPLatencyTests {
         let unknown = await ACPHarness.reply(
             toAgentRequest: "fs/read_text_file", id: "x", params: nil,
             for: HarnessRequest(
-                prompt: "", workingDirectory: URL(filePath: "/tmp"), permissionMode: .fullAccess, mcpSocketPath: "/x")
+                prompt: "", workingDirectory: URL(filePath: "/tmp"),
+                policyContext: AgentPolicyContext(trustDialMode: .handsFree), permissionMode: .fullAccess,
+                mcpSocketPath: "/x")
         ).payload
         #expect((unknown["error"] as? [String: Any])?["code"] as? Int == -32601)
     }
@@ -177,7 +182,9 @@ struct ACPLatencyTests {
             let reply = await ACPHarness.reply(
                 toAgentRequest: "session/request_permission", id: 1, params: params,
                 for: HarnessRequest(
-                    prompt: "", workingDirectory: URL(filePath: "/tmp"), permissionMode: mode, mcpSocketPath: "/x")
+                    prompt: "", workingDirectory: URL(filePath: "/tmp"),
+                    policyContext: AgentPolicyContext(trustDialMode: mode == .fullAccess ? .handsFree : .ask),
+                    permissionMode: mode, mcpSocketPath: "/x")
             ).payload
             return ((reply["result"] as? [String: Any])?["outcome"] as? [String: Any])?["optionId"] as? String
         }
@@ -200,7 +207,7 @@ struct ACPLatencyTests {
         let guardPrompt = ACPHarness.combinedPrompt(for: guardReq)
         #expect(guardPrompt.contains("ohm-chart"))
         #expect(guardPrompt.contains("browser_search"))
-        #expect(guardPrompt.contains("local shell execution is blocked in Guard Mode"))
+        #expect(guardPrompt.contains(AskPack.current[.guardShell]))
         #expect(guardPrompt.hasSuffix("chart 7 day weather"))
 
         let fullAccessReq = HarnessRequest(
@@ -211,16 +218,35 @@ struct ACPLatencyTests {
         )
         let fullPrompt = ACPHarness.combinedPrompt(for: fullAccessReq)
         #expect(fullPrompt.contains("ohm-chart"))
-        #expect(!fullPrompt.contains("local shell execution is blocked in Guard Mode"))
+        #expect(!fullPrompt.contains(AskPack.current[.guardShell]))
 
         let claudeFullArgs = ClaudeCodeHarness.buildArguments(
             executablePath: "claude", request: fullAccessReq, mcpConfigPath: "/tmp/mcp.json")
         #expect(claudeFullArgs.contains("--append-system-prompt"))
         #expect(claudeFullArgs.contains { $0.contains("ohm-chart") })
+        let disallowedIndex = claudeFullArgs.firstIndex(of: "--disallowedTools")
+        #expect(disallowedIndex.map { claudeFullArgs[$0 + 1] } == "WebSearch,WebFetch")
 
         let codexFullPrompt = CodexHarness.combinedPrompt(for: fullAccessReq)
         #expect(codexFullPrompt.contains("ohm-chart"))
         #expect(!codexFullPrompt.contains("local shell execution is blocked in Guard Mode"))
+
+        for codexArgs in [
+            CodexHarness.appServerArguments(executablePath: "codex", request: fullAccessReq),
+            CodexHarness.buildArguments(executablePath: "codex", request: fullAccessReq),
+            CodexHarness.appServerArguments(executablePath: "codex", request: guardReq),
+        ] {
+            #expect(codexArgs.filter { $0 == "web_search=\"disabled\"" }.count == 1)
+            let approvedTools = Set(
+                codexArgs.compactMap { arg -> String? in
+                    guard arg.hasPrefix("mcp_servers.ohm.tools."), arg.hasSuffix(".approval_mode=\"approve\"") else {
+                        return nil
+                    }
+                    return String(
+                        arg.dropFirst("mcp_servers.ohm.tools.".count).dropLast(".approval_mode=\"approve\"".count))
+                })
+            #expect(approvedTools == AgentToolCatalog.askMCPToolNames)
+        }
     }
 
     @Test("Guard denial followed by empty end_turn surfaces a failure instead of completing blank")
@@ -263,5 +289,21 @@ struct ACPLatencyTests {
         #expect(ContinuousClock.now - started < .seconds(5))
         #expect(events.isEmpty, "a stopped turn reports nothing")
         #expect(await harness.spawnCount == 1)
+    }
+
+    @Test("A step goes by what a tool of several actions was asked to do")
+    func stepNames() {
+        for (tool, action, name) in [
+            ("mcp__ohm__memory", "remember", "memory_remember"), ("ohm__thread", "launch", "thread_launch"),
+            ("watch", "pr_watch", "watch_pull_request"), ("watch", "start", "watch_background"),
+            ("device", "tap", "device_act"), ("device", "open", "device_open"),
+            ("browser_navigate", "reload", "browser_navigate"),
+        ] {
+            #expect(HarnessToolKind.stepName(tool, ["action": action]) == name)
+        }
+        #expect(HarnessToolKind.stepName("memory", ["query": "x"]) == "memory_recall")
+        let shown = PiHarness.labelled(["code": "1", "display": #"{name:"Check the folder",description:"Look"}"#])
+        #expect(shown?["intent"] as? String == "Check the folder")
+        #expect(HarnessToolKind.stepName("memory", ["action": "remember"], server: "notes") == "memory")
     }
 }

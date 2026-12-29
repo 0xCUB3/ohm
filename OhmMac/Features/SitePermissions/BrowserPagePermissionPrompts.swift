@@ -9,11 +9,12 @@ struct BrowserPagePermissionPrompts: ViewModifier {
     // MARK: - Variables
 
     let page: BrowserPage
+    var report: (BrowserNotice) -> Void = { BrowserNoticeCenter.shared.post($0) }
 
     func body(content: Content) -> some View {
         content
             .modifier(BrowserSitePermissionHost(page: page))
-            .onChange(of: page.blockedPopupNotice) { _, notice in offerPopups(notice) }
+            .onChange(of: page.blockedPopupNotice, initial: true) { _, notice in offerPopups(notice) }
     }
 
     // MARK: - Actions - Asking
@@ -21,7 +22,7 @@ struct BrowserPagePermissionPrompts: ViewModifier {
     private func offerPopups(_ notice: BrowserBlockedPopupNotice?) {
         guard let notice, notice.status.offersAllow else { return }
         let document = page.blockedPopupState.documentIdentifier
-        BrowserNoticeCenter.shared.post(
+        report(
             BrowserNotice(
                 message: String(localized: "Pop-up blocked on \(notice.origin.host)"),
                 systemImage: SitePermission.popups.symbol,
@@ -108,7 +109,9 @@ private struct BrowserSitePermissionQuestion: View {
             // and Escape puts this one request away without saving a block.
             HStack(spacing: 8) {
                 Button {
-                    answer(remembers && NSApp.currentEvent?.type != .keyDown ? .denyPersistently : .denyOnce)
+                    let event = NSApp.currentEvent
+                    let escape = event?.type == .keyDown && event?.keyCode == 53
+                    answer(savesDenial(remembers: remembers, escape: escape) ? .denyPersistently : .denyOnce)
                 } label: {
                     Text("Don’t Allow").frame(maxWidth: .infinity)
                 }
@@ -126,5 +129,14 @@ private struct BrowserSitePermissionQuestion: View {
         .padding(.top, 20)
         .padding(.bottom, 16)
         .frame(width: Self.width)
+    }
+
+    // MARK: - Actions - Answering
+
+    // gdp: law Escape never saves a denial: escape implies !result
+    // gdp: law Saving requires consent: result implies remembers
+    // gdp: law Explicit denial is remembered: (remembers && !escape) implies result
+    private func savesDenial(remembers: Bool, escape: Bool) -> Bool {
+        return remembers && !escape
     }
 }

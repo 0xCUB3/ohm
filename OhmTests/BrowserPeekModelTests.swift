@@ -24,6 +24,24 @@ final class BrowserPeekModelTests: XCTestCase {
         )
     }
 
+    func testPromotedPageStaysLiveWhenItsTabJoinsTheSourcesSplit() throws {
+        let context = try makeContext(sourceURL: URL(string: "about:blank"))
+        context.model.preparePage(isActive: true)
+        let page = try XCTUnwrap(context.model.page)
+        let assignment = context.request.assignment
+
+        XCTAssertTrue(context.model.promote(to: assignment))
+        let kept = try XCTUnwrap(context.browser.shownTab?.id)
+        XCTAssertTrue(
+            context.browser.addTabToSplit(
+                BrowserTabDragItem(tabID: kept, spaceID: assignment.spaceID, profileID: assignment.profileID),
+                joining: context.request.sourceTabID, at: nil))
+        context.pages.select()
+
+        XCTAssertEqual(context.browser.shownCards.map(\.id), [context.request.sourceTabID, kept])
+        XCTAssertTrue(context.pages.activePage === page)
+    }
+
     func testRelockedSourceRejectsLatePromotionPrepareAndRestore() async throws {
         let context = try makeContext(workspaceKind: .persistent)
         context.model.preparePage(isActive: true)

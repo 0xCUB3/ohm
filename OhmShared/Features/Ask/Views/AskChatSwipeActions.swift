@@ -14,6 +14,7 @@ private struct AskChatSwipeActions: ViewModifier {
 
     let chat: BrowserAskThread
     let perform: (AskChatAction, BrowserAskThread) -> Void
+    @Environment(\.ohmAccent) private var ohmAccent
     @AppStorage(AskChatSwipes.storageKey) private var swipes = AskChatSwipes.standard
 
     // MARK: - Body
@@ -29,7 +30,7 @@ private struct AskChatSwipeActions: ViewModifier {
                 ) { perform(action, chat) }
                 .tint(
                     action == .delete
-                        ? OhmStatusTone.danger.color : action == actions.first ? .accentColor : .gray)
+                        ? OhmStatusTone.danger.color : action == actions.first ? ohmAccent : .gray)
             }
         }
     }
@@ -42,8 +43,11 @@ struct AskChatActionButton: View {
     let action: AskChatAction
     let chat: BrowserAskThread
     let perform: (AskChatAction, BrowserAskThread) -> Void
+    var settleBlocker: String? = nil
 
-    private var blocker: String? { action == .settle ? chat.lifecycleState.settleBlocker : nil }
+    private var blocker: String? {
+        action == .settle ? (settleBlocker ?? chat.lifecycleState.settleBlocker) : nil
+    }
 
     // MARK: - Body
 

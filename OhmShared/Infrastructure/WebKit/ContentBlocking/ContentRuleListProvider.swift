@@ -1,3 +1,4 @@
+import Dispatch
 import Foundation
 import WebKit
 
@@ -24,6 +25,7 @@ final class BrowserContentRuleListProvider: BrowserContentRuleListProviding {
     /// This process's isolated store, which goes when the process exits.
     nonisolated(unsafe) private static var isolatedStore: URL?
     private static let liveProviders = NSHashTable<BrowserContentRuleListProvider>.weakObjects()
+    private static var pressureSource: (any DispatchSourceMemoryPressure)?
 
     // MARK: - Variables
 
@@ -37,6 +39,13 @@ final class BrowserContentRuleListProvider: BrowserContentRuleListProviding {
     /// Identifiers of sets currently compiling, so a concurrent cleanup never
     /// removes a list another compilation is about to use.
     private var inFlightSets: [UUID: [String]] = [:]
+    /// Background cleanup task sweeping stale compiled lists after returning.
+    private(set) var staleCleanupTask: Task<Void, Never>?
+
+    /// Whether the core has published a non-empty rule-list set.
+    var hasPublishedRuleLists: Bool {
+        core.state.contentRuleLists?.identifiers.isEmpty == false
+    }
 
     // MARK: - Initializers
 
@@ -44,9 +53,25 @@ final class BrowserContentRuleListProvider: BrowserContentRuleListProviding {
         self.core = core
         self.ruleListStore = ruleListStore
         Self.liveProviders.add(self)
+        Self.startPressureMonitorIfNeeded()
     }
 
-    /// Drops retained fallback rule sets on critical memory pressure.
+    private static func startPressureMonitorIfNeeded() {
+        guard pressureSource == nil else { return }
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        source.setEventHandler {
+            MainActor.assumeIsolated {
+                guard let source = Self.pressureSource,
+                    source.data.contains(.warning) || source.data.contains(.critical)
+                else { return }
+                Self.relieveMemoryPressure()
+            }
+        }
+        pressureSource = source
+        source.resume()
+    }
+
+    /// Drops retained fallback rule sets on warning or critical memory pressure.
     static func relieveMemoryPressure() {
         for provider in liveProviders.allObjects {
             provider.previous = nil
@@ -110,15 +135,39 @@ final class BrowserContentRuleListProvider: BrowserContentRuleListProviding {
                 inFlightSets.removeValue(forKey: token)
                 continue
             }
-            if let cached, cached.set != set { previous = cached.set }
-            cached = (set, lists)
-            inFlightSets.removeValue(forKey: token)
-            await removeStaleLists(from: ruleListStore)
-            if let current = core.state.contentRuleLists, current != set {
-                continue
+            // A list that would not compile is tried again on the next ask.
+            if lists.count == set.identifiers.count {
+                if let cached, cached.set != set { previous = cached.set }
+                cached = (set, lists)
             }
+            inFlightSets.removeValue(forKey: token)
+            scheduleStaleCleanup()
             return lists
         }
+    }
+
+    /// Watches `core.state.contentRuleLists` until it changes once, calling
+    /// `onChange` on the main actor after the new value is stored.
+    func observeRuleListsChange(_ onChange: @escaping @MainActor () -> Void) {
+        withObservationTracking {
+            _ = core.state.contentRuleLists
+        } onChange: {
+            Task { @MainActor in onChange() }
+        }
+    }
+
+    private func scheduleStaleCleanup() {
+        let previousCleanup = staleCleanupTask
+        staleCleanupTask = Task.detached(priority: .utility) { [weak self] in
+            await previousCleanup?.value
+            guard let self else { return }
+            await self.runStaleCleanup()
+        }
+    }
+
+    private func runStaleCleanup() async {
+        guard let ruleListStore else { return }
+        await removeStaleLists(from: ruleListStore)
     }
 
     /// The rules run to many megabytes, which the main thread never reads.

@@ -24,10 +24,9 @@ internal sealed record PaletteLeading(PaletteQuery Query, AddressMatch? Completi
 /// shows it, or a tab whose title, the site name its title ends with, or the
 /// page title behind a name the person gave it, starts with it, and a page
 /// only history holds only for a person who puts sites before search. While
-/// the field may not complete, as for a phrase, a single letter, a word
-/// followed by a space, or after the person deleted a completion, only a
-/// calculation leads, so Return runs what they typed: its search, or the
-/// address it names.
+/// the field may not complete, as for a phrase, a word followed by a space, or
+/// after the person deleted a completion, only a calculation leads, so Return
+/// runs what they typed: its search, or the address it names.
 internal sealed class PaletteLeadRule {
     #region Static Variables
 

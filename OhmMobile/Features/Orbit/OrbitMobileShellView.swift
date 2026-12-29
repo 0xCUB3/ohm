@@ -34,6 +34,7 @@ struct OrbitMobileShellView: View {
 
     @State private var privateBrowsing: MobilePrivateBrowsingSwitch
     @State private var windowWidth: CGFloat = 0
+    @State private var keyboardOverlap: CGFloat = 0
 
     private var browser: BrowserStore { model.browser }
     private var isCompact: Bool { horizontalSizeClass != .regular }
@@ -59,7 +60,7 @@ struct OrbitMobileShellView: View {
     var body: some View {
         OrbitMobileShellStack(
             model: model, transientBrowsing: transientBrowsing, isCompact: isCompact, windowWidth: windowWidth,
-            privateBrowsing: privateBrowsing
+            keyboardOverlap: keyboardOverlap, privateBrowsing: privateBrowsing
         )
         .focusedSceneValue(
             \.mobileBrowserCommandContext,
@@ -69,6 +70,7 @@ struct OrbitMobileShellView: View {
                 togglePrivateBrowsing: privateBrowsing.toggle, openInPrivateBrowsing: privateBrowsing.open)
         )
         .modifier(OrbitMobileShellSheets(model: model, dataDeleter: dataDeleter))
+        .environment(\.liveSessionWindowID, browser.windowID)
         .onChange(of: isCompact, initial: true) { _, isCompact in model.isWide = !isCompact }
         .modifier(
             MobileDownloadRiskConfirmationModifier(
@@ -78,7 +80,8 @@ struct OrbitMobileShellView: View {
         .modifier(MobileBrowserRootLifecycleModifier(model: model))
         .modifier(
             OrbitMobileShellObservers(
-                model: model, transientBrowsing: transientBrowsing, windowWidth: $windowWidth))
+                model: model, transientBrowsing: transientBrowsing, windowWidth: $windowWidth,
+                keyboardOverlap: $keyboardOverlap))
     }
 }
 
@@ -92,6 +95,7 @@ private struct OrbitMobileShellStack: View {
     let transientBrowsing: BrowserTransientBrowsingCoordinator
     let isCompact: Bool
     let windowWidth: CGFloat
+    let keyboardOverlap: CGFloat
     let privateBrowsing: MobilePrivateBrowsingSwitch
 
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -129,7 +133,7 @@ private struct OrbitMobileShellStack: View {
                     .equatable()
                 }
             }
-            .accessibilityHidden(isComposing)
+            .accessibilityHidden(isComposing && (isCompact || model.showsSidebar))
             // On iPad the toolbar and its tabs keep working around the field.
             .allowsHitTesting(!isComposing || !isCompact && !model.showsSidebar)
 
@@ -138,7 +142,10 @@ private struct OrbitMobileShellStack: View {
             {
                 BrowserElementPickerBar(picker: picker)
                     .id(ObjectIdentifier(picker))
-                    .padding(.bottom, isCompact ? 64 : 0)
+                    .padding(
+                        .bottom,
+                        isCompact && verticalSizeClass != .compact ? OrbitMobileTokens.iphoneCapsuleHeight + 18 : 0
+                    )
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .zIndex(20)
             }
@@ -147,9 +154,10 @@ private struct OrbitMobileShellStack: View {
                 OrbitMobileAddressView(
                     model: model,
                     isOpen: isOpen,
-                    isCompact: isCompact && verticalSizeClass != .compact,
+                    isCompact: isCompact,
                     floatsOverPage: !isCompact && model.showsSidebar,
                     windowWidth: windowWidth,
+                    keyboardOverlap: keyboardOverlap,
                     toggleLayout: isCompact ? nil : { model.toggleSidebar() },
                     togglePrivateBrowsing: privateBrowsing.toggle
                 )
@@ -176,12 +184,18 @@ private struct OrbitMobileShellStack: View {
 
 }
 
-/// The window's one sheet.
+/// The window's one sheet, and another Mac's page or screen over everything.
 private struct OrbitMobileShellSheets: ViewModifier {
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
     let dataDeleter: any BrowserSpaceDataDeleting
+
+    @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(OhmMobileAccentColor.storageKey) private var accentColor = OhmMobileAccentColor.ohm
+    /// Whether a sheet is up or still on its way out. Nothing else can be presented until it is gone.
+    @State private var hasSheet = false
 
     private var browser: BrowserStore { model.browser }
     private var pages: MobileBrowserPageStore { model.pages }
@@ -200,7 +214,50 @@ private struct OrbitMobileShellSheets: ViewModifier {
     // MARK: - Body
 
     func body(content: Content) -> some View {
-        content.sheet(item: sheet) { sheetContent(for: $0) }
+        content
+            .sheet(item: sheet, onDismiss: { hasSheet = model.presentation.sheet != nil }) {
+                sheetContent(for: $0)
+                    .tint(accentColor.tintColor)
+                    .environment(\.ohmAccent, accentColor.tintColor ?? .accentColor)
+            }
+            .fullScreenCover(item: liveSession) { session in
+                if let ask {
+                    OrbitAskTakeoverView(
+                        session: session, controller: ask.takeover, ask: ask, browser: browser,
+                        spaceAccess: spaceAccess
+                    ) { ask.dismiss(session) }
+                    .tint(accentColor.tintColor)
+                    .environment(\.ohmAccent, accentColor.tintColor ?? .accentColor)
+                    .statusBarHidden()
+                    .persistentSystemOverlays(.hidden)
+                }
+            }
+            .onChange(of: model.presentation.sheet != nil, initial: true) { _, isUp in if isUp { hasSheet = true } }
+            .onChange(of: ask?.liveSession?.id, initial: true) { claimLiveSession() }
+            .onChange(of: scenePhase) { _, phase in if phase == .active { claimLiveSession() } }
+    }
+
+    // MARK: - Actions - Live Session
+
+    private var ask: AskSessionStore? { ohm?.intelligence?.ask }
+
+    private var liveSession: Binding<AskLiveSession?> {
+        let shown = ask.flatMap { ask in
+            ask.liveSession.flatMap { ask.takeover.isShowing($0, in: browser.windowID) ? $0 : nil }
+        }
+        return Binding(
+            get: { hasSheet ? nil : shown },
+            set: { if $0 == nil, !hasSheet, let shown { ask?.dismiss(shown) } }
+        )
+    }
+
+    /// Takes the session this window asked for, and puts away the sheet it was asked for in.
+    private func claimLiveSession() {
+        guard let ask, let session = ask.liveSession else { return }
+        ask.takeover.claim(session, for: browser.windowID, isInFront: scenePhase == .active)
+        if ask.takeover.isShowing(session, in: browser.windowID), let sheet = model.presentation.sheet {
+            model.send(.dismissed(sheet))
+        }
     }
 
     // MARK: - Actions - Sheets
@@ -216,8 +273,12 @@ private struct OrbitMobileShellSheets: ViewModifier {
             )
             .presentationSizing(.page)
         case .agents:
-            OrbitMobileAgentsSheet(model: model)
-                .presentationDetents([.medium, .large])
+            if OhmAIFeatures.shared.isEnabled {
+                OrbitMobileAgentsSheet(model: model)
+                    .presentationDetents([.medium, .large])
+            } else {
+                Color.clear.onAppear(perform: dismiss)
+            }
         case .downloads:
             if let space = browser.shownSpace {
                 MobileDownloadsView(
@@ -225,11 +286,17 @@ private struct OrbitMobileShellSheets: ViewModifier {
                     spaceAccess: spaceAccess)
             }
         case .history:
-            OrbitMobileLibrarySheet(title: "History", prompt: "Search History", dismiss: dismiss) {
+            OrbitMobileLibrarySheet(
+                title: "History", prompt: "Search History", notices: pages.notices,
+                isLocked: model.selectedSpaceIsLocked, dismiss: dismiss
+            ) {
                 OrbitMobileHistoryList(model: model, query: $0)
             }
         case .archive:
-            OrbitMobileLibrarySheet(title: "Archive", prompt: "Search Archive", dismiss: dismiss) {
+            OrbitMobileLibrarySheet(
+                title: "Archive", prompt: "Search Archive", notices: pages.notices,
+                isLocked: model.selectedSpaceIsLocked, dismiss: dismiss
+            ) {
                 OrbitMobileArchiveList(model: model, query: $0)
             }
         case .adBlocker:
@@ -237,6 +304,9 @@ private struct OrbitMobileShellSheets: ViewModifier {
                 .presentationDetents([.medium, .large])
         case .customizeToolbar:
             OrbitIPadToolbarSheet(model: model, arrangement: .shared, dismiss: dismiss)
+        case .problemReport(let draft):
+            OrbitProblemReportSheet(draft: draft) { model.open($0.absoluteString, inNewTab: true) }
+                .presentationDetents([.medium, .large])
         }
     }
 }
@@ -245,6 +315,7 @@ private struct OrbitMobileShellObservers: ViewModifier {
     let model: MobileBrowserRootModel
     let transientBrowsing: BrowserTransientBrowsingCoordinator
     @Binding var windowWidth: CGFloat
+    @Binding var keyboardOverlap: CGFloat
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.scenePhase) private var scenePhase
@@ -262,8 +333,12 @@ private struct OrbitMobileShellObservers: ViewModifier {
                 guard wantsRules else { return }
                 Task { await model.prepareContentBlockingIfNeeded() }
             }
-            .onAppear { model.ohm = ohm }
+            .onChange(of: ohm.map(ObjectIdentifier.init), initial: true) {
+                model.ohm = ohm
+                model.openRequestedChat()
+            }
             .onChange(of: model.selection, initial: true) { model.followSelection() }
+            .onChange(of: OhmAIFeatures.shared.isEnabled) { model.followSelection() }
             .onChange(of: model.presentation.surface == .overview) { model.overview.followPresentation() }
             .onChange(of: model.lockedSpaceIDs, initial: true) { _, locked in
                 model.tabPictures.forget(spaces: locked)
@@ -276,15 +351,26 @@ private struct OrbitMobileShellObservers: ViewModifier {
                 model.send(.findChanged(isPresented: isPresented))
             }
             .modifier(OrbitMobileChatObservers(model: model))
-            .onChange(of: scenePhase) { _, phase in if phase == .background { model.send(.sceneChanged) } }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .background {
+                    model.tabPictures.dropDecoded()
+                    model.send(.sceneChanged)
+                }
+            }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) {
-                _ in model.tabPictures.forgetAll()
+                _ in
+                model.tabPictures.dropDecoded()
+                if model.overview.phase == .closed { model.overview.grid?.clearSnapshot() }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
                 model.send(.keyboardChanged(isShown: true))
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                if keyboardOverlap != 0 { keyboardOverlap = 0 }
                 model.send(.keyboardChanged(isShown: false))
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) {
+                updateKeyboardOverlap(from: $0)
             }
             .onChange(of: transientBrowsing.orphanedPeeks(in: browser), initial: true) {
                 transientBrowsing.reconcilePeeks(in: browser)
@@ -295,9 +381,31 @@ private struct OrbitMobileShellObservers: ViewModifier {
             .onGeometryChange(for: CGSize.self) { proxy in
                 proxy.size
             } action: { size in
-                windowWidth = size.width
+                if windowWidth != size.width { windowWidth = size.width }
                 if size.width > 0 { model.send(.sceneChanged) }
             }
+    }
+
+    private func updateKeyboardOverlap(from notification: Notification) {
+        guard
+            let endFrame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+            let window = model.overview.hostView?.window
+                ?? model.barField?.window
+                ?? UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .first(where: { $0.activationState == .foregroundActive })?.windows
+                .first(where: \.isKeyWindow)
+        else { return }
+        let converted: CGRect
+        if let screen = window.windowScene?.screen {
+            converted = window.convert(endFrame, from: screen.coordinateSpace)
+        } else {
+            converted = window.convert(endFrame, from: nil)
+        }
+        let overlap = max(0, window.bounds.maxY - converted.minY)
+        // Ignore floating or undocked keyboards that don't cover the bottom edge.
+        let next = converted.maxY >= window.bounds.maxY - 2 ? overlap : 0
+        if keyboardOverlap != next { keyboardOverlap = next }
     }
 }
 
@@ -312,11 +420,13 @@ private struct OrbitMobileChatObservers: ViewModifier {
                 model.reconcileChat()
             }
             .onChange(of: model.requestedChat, initial: true) { model.openRequestedChat() }
+            .onChange(of: model.movedChat?.id) { if let chat = model.movedChat { model.goTo(.chat(chat.id)) } }
     }
 }
 
 struct OrbitMobileNoticeToastView: View {
     let notice: BrowserNotice
+    @Environment(\.ohmAccent) private var ohmAccent
 
     var body: some View {
         HStack(spacing: 8) {
@@ -332,7 +442,7 @@ struct OrbitMobileNoticeToastView: View {
                 Button(action.title, action: action.perform)
                     .font(.system(size: 12.5, weight: .semibold))
                     .buttonStyle(.plain)
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(ohmAccent)
             }
         }
         .padding(.horizontal, 14)

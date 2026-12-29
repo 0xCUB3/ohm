@@ -26,6 +26,9 @@ internal sealed class Page {
 
     #region Variables
 
+    private readonly HashSet<Guid> residencyHolds = [];
+    internal bool HasResidencyHolds => residencyHolds.Count != 0;
+
     public Guid Id { get; }
     public Engine Engine { get; private set; }
     public Guid ProfileId { get; }
@@ -66,8 +69,9 @@ internal sealed class Page {
     /// itself.
     public bool OpenedByPage { get; }
 
-    /// The tab whose page opened this page's tab, while that tab is an open
-    /// tab: a link followed into a new tab or split, or a page's own new tab.
+    /// The tab that opened this page's tab, while that tab is an open tab: a
+    /// link followed into a new tab or split, from a page or from a chat in
+    /// Ask, or a page's own new tab.
     /// Going back from the page's first entry closes its tab and shows that
     /// one. A tab the person opened, or one saved or pinned since, has none,
     /// and neither does a page brought back across a relaunch: the link is
@@ -308,6 +312,11 @@ internal sealed class Page {
     #endregion
 
     #region Actions - Lifecycle
+
+    internal void AcquireResidency(Guid token) => residencyHolds.Add(token);
+
+    /// Only the last consumer leaving makes the page eligible again.
+    internal bool ReleaseResidency(Guid token) => residencyHolds.Remove(token) && !HasResidencyHolds;
 
     /// Moves the page to `next` when it may follow the phase the page is in,
     /// and answers whether it did.

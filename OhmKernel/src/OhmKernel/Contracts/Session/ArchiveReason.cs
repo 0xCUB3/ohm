@@ -26,7 +26,7 @@ public sealed class ArchiveReason {
         deletionOrigin: "remote", filterGroup: ArchiveFilterGroup.Synced, title: "Deleted on another device", symbol: "trash.fill",
         tone: StatusTone.Danger, isExplicitDeletion: true, isReceived: true, syncProjection: (_, _) => Deleted.Name);
     public static readonly ArchiveReason QuickWindow = new(name: "quickWindow", storedReason: "quickWindow",
-        filterGroup: ArchiveFilterGroup.QuickWindow, title: "Quick Window", symbol: "timer", tone: null);
+        filterGroup: ArchiveFilterGroup.QuickWindow, title: "Mini Window", symbol: "timer", tone: null);
     /// An archive record first observed from another device. This is how the
     /// record looks here, so a synced record keeps the cause the shared record
     /// carried, or says closed when it carried none.

@@ -79,7 +79,7 @@
 		<string>_ohmlink-test._tcp</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
-	<string>Websites can request camera access for calls and other browser features.</string>
+	<string>Ohm uses the camera when websites request access or when you take a photo to attach to Agents.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Authenticate before Ohm unlocks private Spaces or reveals, copies, or exports saved passwords.</string>
 	<key>NSLocalNetworkUsageDescription</key>
@@ -88,6 +88,8 @@
 	<string>Websites can request your location while you use Ohm.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Websites can request microphone access for calls and other browser features.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Ohm uses speech recognition to handle page verification challenges.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Save images you choose from webpages to your photo library.</string>
 	<key>NSSupportsLiveActivities</key>
@@ -129,5 +131,7 @@
 	</array>
 	<key>OhmCloudKitContainerIdentifier</key>
 	<string>iCloud.app.ohm.browser</string>
+	<key>OhmGitCommit</key>
+	<string>$(OHM_GIT_COMMIT)</string>
 </dict>
 </plist>

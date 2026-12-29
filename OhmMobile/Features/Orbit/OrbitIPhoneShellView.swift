@@ -14,6 +14,7 @@ struct OrbitIPhoneShellView: View {
     let privateBrowsing: MobilePrivateBrowsingSwitch
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     @State private var scrollObserver = OrbitWebViewScrollObserver()
@@ -29,6 +30,7 @@ struct OrbitIPhoneShellView: View {
     private var spaceAccess: BrowserSpaceAccessController { model.spaceAccess }
     private var activePage: MobileBrowserPage? { model.selectedPage }
     private var isShowingEmptyState: Bool { browser.shownTab.map(OrbitMobileTokens.isStartSurface) ?? true }
+    private var hidesStartPageForField: Bool { bars == .field && isShowingEmptyState }
     private var overview: OrbitMobileOverviewTransition { model.overview }
     /// The bar over the page. It collapses only over a page that scrolls.
     private var bars: BrowserPresentation.Bars {
@@ -52,7 +54,9 @@ struct OrbitIPhoneShellView: View {
     /// Kept while the bar tucks or makes way for the keyboard, so the page
     /// never moves under it.
     private var topBarInset: CGFloat {
-        if barIsOnTop { return OrbitMobileTokens.landscapeBarHeight }
+        if barIsOnTop {
+            return OrbitMobileTokens.landscapeBarHeight
+        }
         // A narrow iPad window has its controls over the top of the content.
         guard UIDevice.current.userInterfaceIdiom == .pad else { return 0 }
         return max(0, windowControlsHeight - safeArea.top)
@@ -61,8 +65,9 @@ struct OrbitIPhoneShellView: View {
     private var pageBottomInset: CGFloat {
         guard !barIsOnTop else { return 0 }
         return switch bars {
-        case .full, .field: OrbitMobileTokens.iphoneCapsuleHeight + 18
-        case .collapsed: OrbitMobileTokens.iphoneTuckedHeight + 12
+        // Keep WebKit's bottom overlay inset constant across bar collapse so
+        // scrolling never resizes or re-insets the page mid-flick.
+        case .full, .collapsed, .field: OrbitMobileTokens.iphoneCapsuleHeight + 18
         // The page leaves for its card, or gives its bottom to the keyboard.
         case .hidden: overview.phase.hidesPage ? OrbitMobileTokens.iphoneCapsuleHeight + 18 : 0
         }
@@ -79,7 +84,7 @@ struct OrbitIPhoneShellView: View {
 
             if overview.phase != .closed || hasTabsReady {
                 OrbitMobileTabOverview(model: model, hasDownloads: hasActiveDownloads)
-                    .zIndex(1)
+                    .zIndex(overview.phase.hidesPage ? 5 : 1)
             }
 
             OrbitMobilePageStage(
@@ -93,31 +98,41 @@ struct OrbitIPhoneShellView: View {
             )
             .background { OrbitMobileOverviewAnchor { overview.pageView = $0 } }
             .ignoresSafeArea(.container)
-            .opacity(overview.phase.hidesPage ? 0 : 1)
-            .allowsHitTesting(!overview.phase.hidesPage)
-            .accessibilityHidden(overview.phase.hidesPage)
+            .opacity(overview.phase.hidesPage || hidesStartPageForField ? 0 : 1)
+            .allowsHitTesting(!overview.phase.hidesPage && !hidesStartPageForField)
+            .accessibilityHidden(overview.phase.hidesPage || hidesStartPageForField)
+            .animation(reduceMotion ? nil : OrbitMobileTokens.tabMotion, value: hidesStartPageForField)
+            .environment(\.orbitPageIsCovered, overview.phase.hidesPage || bars == .field)
             .zIndex(2)
 
             if showsBar {
-                OrbitIPhoneBar(
-                    model: model,
-                    tabs: tabs,
-                    canAddTab: canAddTab,
-                    canAsk: canAsk,
-                    scroll: scrollObserver,
-                    bars: bars,
-                    isOnTop: barIsOnTop,
-                    privateBrowsing: privateBrowsing
-                )
-                .frame(maxWidth: barIsOnTop ? .infinity : OrbitMobileTokens.iphoneBarWidth)
-                .padding(.horizontal, barIsOnTop ? 8 : 16)
-                .padding(.vertical, barIsOnTop ? 10 : 0)
-                .background {
-                    if barIsOnTop, activePage != nil, browser.shownTab?.surface == .webPage {
-                        Rectangle().fill(.bar).ignoresSafeArea()
+                ZStack(alignment: barIsOnTop ? .top : .bottom) {
+                    if !barIsOnTop, colorScheme == .dark, !model.selectedSpaceIsLocked,
+                        let page = activePage, page.live.failure == nil, browser.shownTab?.surface == .webPage
+                    {
+                        OrbitIPhoneBottomBarScrim(model: model, scroll: scrollObserver, bars: bars)
+                    }
+                    OrbitIPhoneBar(
+                        model: model,
+                        tabs: tabs,
+                        canAddTab: canAddTab,
+                        canAsk: canAsk,
+                        scroll: scrollObserver,
+                        bars: bars,
+                        isOnTop: barIsOnTop,
+                        privateBrowsing: privateBrowsing
+                    )
+                    .frame(maxWidth: barIsOnTop ? .infinity : OrbitMobileTokens.iphoneBarWidth)
+                    .padding(.horizontal, barIsOnTop ? 8 : 12)
+                    .padding(.vertical, barIsOnTop ? 10 : 0)
+                    .background {
+                        if barIsOnTop, activePage != nil, browser.shownTab?.surface == .webPage {
+                            Rectangle().fill(.bar).ignoresSafeArea()
+                        }
                     }
                 }
-                .allowsHitTesting(!overview.phase.isOpenOrOpening)
+                .allowsHitTesting(!overview.phase.hidesPage)
+                .accessibilityHidden(overview.phase.hidesPage)
                 .frame(maxHeight: .infinity, alignment: barIsOnTop ? .top : .bottom)
                 .ignoresSafeArea(.keyboard)
                 .transition(.identity)
@@ -137,7 +152,8 @@ struct OrbitIPhoneShellView: View {
                 coordinator: transientBrowsing,
                 spaceAccess: spaceAccess,
                 supportsSplit: false,
-                onPromoted: { model.pages.select() }
+                onPromoted: { model.pages.select() },
+                onAsk: { model.showAsk(attaching: model.browser.shownTab?.id, focus: true) }
             )
             .zIndex(20)
         }

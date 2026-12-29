@@ -36,7 +36,7 @@ struct UnifiedGrammarTests {
                     ],
                     [
                         "type": "tool_use", "id": "t3", "name": "Bash",
-                        "input": ["command": "/usr/bin/swift test --filter Foo"],
+                        "input": ["description": "Run the tests", "command": "/usr/bin/swift test --filter Foo"],
                     ],
                     ["type": "tool_use", "id": "t4", "name": "Grep", "input": ["pattern": "HarnessEvent"]],
                     ["type": "tool_use", "id": "t5", "name": "WebSearch", "input": ["query": "swift testing"]],
@@ -54,7 +54,10 @@ struct UnifiedGrammarTests {
         #expect(events.contains(.reasoningDelta("Inspecting files first.")))
         #expect(events.contains(.toolCallDetail(callID: "t1", kind: .read, target: "/repo/Package.swift", count: nil)))
         #expect(events.contains(.toolCallDetail(callID: "t2", kind: .edit, target: "/repo/App.swift", count: nil)))
-        #expect(events.contains(.toolCallDetail(callID: "t3", kind: .command, target: "swift", count: nil)))
+        #expect(
+            events.contains(
+                .toolCallDetail(
+                    callID: "t3", kind: .command, target: "swift", count: nil, intent: "Run the tests")))
         #expect(events.contains(.toolCallDetail(callID: "t4", kind: .codeSearch, target: "HarnessEvent", count: nil)))
         #expect(events.contains(.toolCallDetail(callID: "t5", kind: .webSearch, target: "swift testing", count: nil)))
         #expect(events.contains(.toolCallDetail(callID: "t6", kind: .fetch, target: "https://example.com", count: nil)))
@@ -229,6 +232,11 @@ struct UnifiedGrammarTests {
                 .reasoningDelta("Analyzing page structure")
             ])
 
+        func say(_ text: String) -> [HarnessEvent] {
+            updates.events(update: ["sessionUpdate": "agent_message_chunk", "content": ["type": "text", "text": text]])
+        }
+        #expect(say("First check.") == [.textDelta("First check.")])
+
         let readCallObj: [String: Any] = [
             "sessionUpdate": "tool_call",
             "toolCallId": "acp_1",
@@ -241,6 +249,9 @@ struct UnifiedGrammarTests {
                 .toolCallStarted(name: "read", callID: "acp_1"),
                 .toolCallDetail(callID: "acp_1", kind: .read, target: "Sources/Router.swift", count: nil),
             ])
+
+        #expect(say("Done.") == [.textDelta("Done.")])
+        #expect(updates.finalText == "Done.")
 
         let execUpdateObj: [String: Any] = [
             "sessionUpdate": "tool_call_update",

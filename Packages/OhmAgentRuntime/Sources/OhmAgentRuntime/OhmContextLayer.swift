@@ -83,11 +83,21 @@ public enum OhmContextLayer {
         pageAddress: String?,
         tabID: UUID? = nil,
         space: String? = nil,
+        peerTabs: String? = nil,
         memory: MemoryBundle,
         isPrivateSpace: Bool,
-        supportsHandwriting: Bool = false
+        supportsHandwriting: Bool = false,
+        isSnapshotPage: Bool = false,
+        hostName: String? = nil,
+        subagentModels: String? = nil
     ) -> String? {
         guard !isPrivateSpace else { return nil }
+        let cleanHost = hostName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hostLine = cleanHost.flatMap {
+            $0.isEmpty
+                ? nil
+                : "This agent is running locally on \($0); shell commands and file tools run directly on this Mac."
+        }
         let cleanTitle = pageTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanAddress = pageAddress?.trimmingCharacters(in: .whitespacesAndNewlines)
         let idSuffix = tabID.map { " [tabID: \($0.uuidString)]" } ?? ""
@@ -101,12 +111,15 @@ public enum OhmContextLayer {
         } else {
             page = nil
         }
-        // A page the person is working in changes between messages at the same address.
+        // A live page the person is working in changes between messages; a snapshot from iPhone/iPad is already attached.
         let fresh = page.map {
-            "\($0) It may have changed since an earlier message, so read it again before you say what it holds."
+            isSnapshotPage
+                ? $0
+                : "\($0) It may have changed since an earlier message, so read it again before you say what it holds."
         }
         let handwriting = supportsHandwriting ? AskPack.current[.ipadHandwriting] : nil
-        let parts = [space, fresh, handwriting, memory.isEmpty ? nil : memory.renderedPrompt].compactMap { $0 }
+        let remembered = memory.isEmpty ? nil : memory.renderedPrompt
+        let parts = [hostLine, space, fresh, peerTabs, handwriting, subagentModels, remembered].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
     }
 

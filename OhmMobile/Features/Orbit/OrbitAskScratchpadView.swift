@@ -97,10 +97,8 @@ final class OrbitAskScratchpadStore {
         }
         clear(source)
     }
-    func saveNow() {
-        saveSoon()
-        archive.flush()
-    }
+    /// Every change is already on its way to the file, so this only waits for it.
+    func saveNow() { archive.flush() }
     private func saveSoon() {
         let entries = drawings.compactMap { key, drawing -> PersistedState.Entry? in
             guard !drawing.strokes.isEmpty else { return nil }
@@ -184,7 +182,7 @@ struct OrbitAskScratchpadView: View {
                 drawing: Binding(get: { store.drawing(for: key) }, set: { store.setDrawing($0, for: key) }),
                 box: canvasReference
             )
-            .frame(height: canvasHeight).animation(.smooth(duration: 0.2), value: canvasHeight)
+            .frame(height: canvasHeight).animation(OhmMotion.micro, value: canvasHeight)
             Divider()
             HStack(spacing: 8) {
                 Button("Clear", systemImage: "trash") {
@@ -194,12 +192,15 @@ struct OrbitAskScratchpadView: View {
                 .frame(width: 34, height: 34).contentShape(Circle()).disabled(!hasDrawing)
                 Spacer(minLength: 0)
                 if let onClose {
-                    Button("Close", systemImage: "xmark", action: onClose)
-                        .frame(width: 34, height: 34).contentShape(Circle())
+                    Button("Close", systemImage: "xmark") {
+                        canvasReference.putToolsAway()
+                        onClose()
+                    }
+                    .frame(width: 34, height: 34).contentShape(Circle())
                 }
                 Button("Send", systemImage: "arrow.up") {
                     guard let url = store.exportImage(for: key) else { return }
-                    canvasReference.canvas?.resignFirstResponder()
+                    canvasReference.putToolsAway()
                     onSend(url)
                 }
                 .font(.footnote.weight(.bold)).frame(width: 30, height: 30).foregroundStyle(.white)
@@ -217,7 +218,29 @@ struct OrbitAskScratchpadView: View {
 }
 
 @MainActor
-private final class CanvasBox { weak var canvas: PKCanvasView? }
+private final class CanvasBox {
+    // MARK: - Variables
+
+    weak var canvas: PKCanvasView?
+    private lazy var toolPicker = PKToolPicker()
+
+    // MARK: - Actions - Tools
+
+    func showTools() {
+        guard let canvas, canvas.window != nil else { return }
+        toolPicker.addObserver(canvas)
+        toolPicker.setVisible(true, forFirstResponder: canvas)
+        if !canvas.isFirstResponder { canvas.becomeFirstResponder() }
+    }
+
+    /// The tools float over the window, and stay there when the canvas they are for goes first.
+    func putToolsAway() {
+        guard let canvas else { return }
+        toolPicker.setVisible(false, forFirstResponder: canvas)
+        toolPicker.removeObserver(canvas)
+        canvas.resignFirstResponder()
+    }
+}
 
 private struct OrbitAskScratchpadCanvas: UIViewRepresentable {
     // MARK: - Variables
@@ -245,13 +268,9 @@ private struct OrbitAskScratchpadCanvas: UIViewRepresentable {
         tap.cancelsTouchesInView = false
         tap.delegate = context.coordinator
         canvas.addGestureRecognizer(tap)
-        let picker = PKToolPicker()
-        picker.addObserver(canvas)
-        picker.setVisible(true, forFirstResponder: canvas)
-        context.coordinator.toolPicker = picker
         context.coordinator.lastDrawingData = drawing.dataRepresentation()
         box.canvas = canvas
-        DispatchQueue.main.async { canvas.becomeFirstResponder() }
+        DispatchQueue.main.async { [box] in box.showTools() }
         return canvas
     }
     func updateUIView(_ canvas: PKCanvasView, context: Context) {
@@ -264,23 +283,19 @@ private struct OrbitAskScratchpadCanvas: UIViewRepresentable {
         context.coordinator.lastDrawingData = incoming
         context.coordinator.isUpdatingFromBinding = false
     }
+    static func dismantleUIView(_ canvas: PKCanvasView, coordinator: Coordinator) {
+        coordinator.parent.box.putToolsAway()
+    }
 
     // MARK: - Types
 
     @MainActor
     final class Coordinator: NSObject, PKCanvasViewDelegate, UIGestureRecognizerDelegate {
         var parent: OrbitAskScratchpadCanvas
-        var toolPicker: PKToolPicker?
         var lastDrawingData = Data()
         var isUpdatingFromBinding = false
         init(parent: OrbitAskScratchpadCanvas) { self.parent = parent }
-        private func activate(_ canvas: PKCanvasView) {
-            if !canvas.isFirstResponder { canvas.becomeFirstResponder() }
-            toolPicker?.setVisible(true, forFirstResponder: canvas)
-        }
-        @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
-            if let canvas = recognizer.view as? PKCanvasView { activate(canvas) }
-        }
+        @objc func handleTap(_ recognizer: UITapGestureRecognizer) { parent.box.showTools() }
         func gestureRecognizer(
             _ gestureRecognizer: UIGestureRecognizer,
             shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
@@ -290,6 +305,6 @@ private struct OrbitAskScratchpadCanvas: UIViewRepresentable {
             lastDrawingData = canvasView.drawing.dataRepresentation()
             parent.drawing = canvasView.drawing
         }
-        func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) { activate(canvasView) }
+        func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) { parent.box.showTools() }
     }
 }

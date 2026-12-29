@@ -1,4 +1,5 @@
 import AppKit
+import OhmMemory
 import SwiftUI
 import UserNotifications
 
@@ -28,6 +29,12 @@ final class BrowserMacApplication {
         let base = OhmIntelligenceHost.mac(self)
         return OhmIntelligenceHost { [weak self] in
             let made = base.activate()
+            made.ask.isPrivateSpace = { [weak self] spaceID in
+                guard let self else { return true }
+                return self.browser.core.state.workspaces.values.contains { workspace in
+                    workspace.kind.isPrivate && workspace.spaces.models.contains { $0.id == spaceID }
+                }
+            }
             made.ask.isSpaceLocked = { [weak self] spaceID in
                 guard let self else { return true }
                 // A Space that is gone locks nothing so chats go on; a private window's stays out of reach.
@@ -41,13 +48,16 @@ final class BrowserMacApplication {
                 self?.browser.closeAgentTabs(of: threadID, keepingShown: true)
             }
             made.ask.trustDialChanged = { [weak self] in self?.vault.fullAccess.modeChanged(asks: $0) }
+            made.ask.memoryPressure = { [weak self] in self?.memoryPressure?.currentMemoryPressure() ?? .normal }
             made.ask.spaceIDForTab = { [weak self] tabID in self?.browser.core.state.spaceID(forTab: tabID) }
             made.ask.homeSpaceID = { [weak self] spaceID in
                 self.flatMap { spaceID.flatMap($0.browser.spaceModel)?.id ?? $0.browser.workspaceModel?.defaultSpaceID }
             }
             if let self {
                 made.deviceLink.attachSync(core: self.browser.core)
-                if !BrowserLaunchEnvironment.current.requiresIsolation { made.ask.followLinkedMacs() }
+                if !BrowserLaunchEnvironment.current.requiresIsolation, OhmAIFeatures.shared.isEnabled {
+                    made.ask.followLinkedMacs()
+                }
             }
             return made
         }
@@ -65,9 +75,13 @@ final class BrowserMacApplication {
     let startupBehavior: StartupBehavior
     var startupWindowID: UUID? = BrowserMacWindowRequest.initial.id
     var startPageWindowIDs: Set<UUID> = []
+    /// The one window that shows setup.
+    private let setupWindow = BrowserMacSetupWindow()
     let presentsInstalledApplicationUI: Bool
     let launchesInBackground: Bool
     let launchEnvironment: LaunchEnvironment
+    private var lastObservedAIEnabled = OhmAIFeatures.shared.isEnabled
+    private var isObservingAIFeatures = false
 
     /// Normal, non-private window models from front to back, optionally filtered to those showing `spaceID`.
     func normalWindowModels(over spaceID: UUID? = nil) -> [BrowserMacWindowModel] {
@@ -207,14 +221,28 @@ final class BrowserMacApplication {
             linkDestinationHost: BrowserLinkDestinationHost(browser: privateBrowser, spaceAccess: spaceAccess))
         (browser.tabCopying, privateBrowser.tabCopying) = (pages, privatePages)
         let windowLayouts = BrowserWindowLayouts(defaults: sidebarDefaults)
-        _ = try? core.send(AdoptSetupCompletion(completed: true))
+        let forcesOnboarding =
+            launchEnvironment.forcesOnboardingWelcome
+            || launchEnvironment.forcesMacOnboardingSetup
+            || launchEnvironment.forcesMobileOnboardingSetup
+        let launchPlan = try? core.query(LaunchWindows(environment: launchEnvironment.coreEnvironment))
+        let hasRealSpaces = browser.workspaceModel?.isDisposableSeed == false
+        let alreadyCompleted =
+            legacyDevice.setupCompleted
+            || hasRealSpaces
+            || (launchPlan != nil && launchPlan?.setup == nil)
+            || (isolated && !forcesOnboarding)
+        _ = try? core.send(AdoptSetupCompletion(completed: !forcesOnboarding && alreadyCompleted))
         BrowserReleasePage.noteLaunch(in: core, environment: launchEnvironment)
         let startupBehavior = browser.startupBehavior(for: launchEnvironment)
         windowLayouts.adoptLegacyRecords(into: core)
         browser.sweepAtLaunch()
         self.browser = browser
         defer {
-            browser.family.spaceWent = { [weak self] in self?.ohm.activate().ask.spaceWent($0, to: $1) }
+            browser.family.spaceWent = { [weak self] in
+                guard OhmAIFeatures.shared.isEnabled else { return }
+                self?.ohm.activate().ask.spaceWent($0, to: $1)
+            }
         }
         mediaSessions.silences = { [weak browser] tabID in
             browser?.core.state.workspaces.values.contains { workspace in
@@ -309,39 +337,132 @@ final class BrowserMacApplication {
         core.syncJournalChangeHandler = { [weak self] in
             Task { @MainActor in self?.sync.localChangesDidStage() }
         }
-        memoryPressure?.ohmIntelligence = { [unowned self] in intelligence }
+        memoryPressure?.ohmIntelligence = { [unowned self] in OhmAIFeatures.shared.isEnabled ? intelligence : nil }
+        memoryPressure?.onRelieve = { [unowned self] _ in
+            OhmOhmBrowserBridge.reapIdleAgentTabsAggressively(in: self)
+        }
         memoryPressure?.start()
+        // Clearing Context Awareness forgets what it taught, even before anyone opens Agents.
+        Task(priority: .utility) { [vault = OhmLocalMemoryBackend().vault] in
+            await ContextBlockStore.shared.linkActivityMemory(to: vault)
+        }
         if !isolated {
-            let watcher = OhmMenuBarWatcher.shared
-            watcher.browserPrivacyProvider = { [weak self] in
-                guard let self else { return (true, true) }
-                return (
-                    self.privatePages.presentationWindow?.isKeyWindow == true,
-                    self.browser.shownSpace.map(self.spaceAccess.isLocked) ?? false
-                )
-            }
-            watcher.onOpenSettings = { [weak self] in
-                guard let self else { return }
-                let window = self.stackedWindowIDs.first ?? self.pages.windowID
-                if let space = self.browser.shownSpace {
-                    self.openSettings(.memory, for: BrowserSpaceRuntimeAssignment(space: space), in: window)
-                } else {
-                    self.openSettings(in: window)
+            if OhmAIFeatures.shared.isEnabled {
+                startMenuBarWatcher()
+                if OhmMacAskBackend.hasPersistedBackgroundWork() {
+                    Task { @MainActor [weak self] in self?.ohm.wakeBackgroundWorkIfNeeded() }
                 }
+            } else {
+                Task { @MainActor in (NSApp.mainMenu as? BrowserMacMainMenu)?.shell?.commandLine?.stop() }
             }
-            watcher.start()
+            observeAIFeatures()
+        }
+    }
+
+    private var commandLineHost: OhmMacExternalAgentHost? {
+        (NSApp.mainMenu as? BrowserMacMainMenu)?.shell?.commandLine
+    }
+
+    private func startMenuBarWatcher() {
+        let watcher = OhmMenuBarWatcher.shared
+        watcher.browserPrivacyProvider = { [weak self] in
+            guard let self else { return (true, true) }
+            return (
+                self.privatePages.presentationWindow?.isKeyWindow == true,
+                self.browser.shownSpace.map(self.spaceAccess.isLocked) ?? false
+            )
+        }
+        watcher.onOpenSettings = { [weak self] in
+            guard let self, OhmAIFeatures.shared.isEnabled else { return }
+            let window = self.stackedWindowIDs.first ?? self.pages.windowID
+            if let space = self.browser.shownSpace {
+                self.openSettings(.memory, for: BrowserSpaceRuntimeAssignment(space: space), in: window)
+            } else {
+                self.openSettings(in: window)
+            }
+        }
+        watcher.onAskHistory = { [weak self] in self?.askAboutHistory($0) }
+        watcher.start()
+    }
+
+    /// Opens a new chat with `prompt` in its field, for the person to send. A draft already there stays as it is.
+    private func askAboutHistory(_ prompt: String) {
+        guard OhmAIFeatures.shared.isEnabled,
+            let windows = (NSApp.mainMenu as? BrowserMacMainMenu)?.shell?.windows
+        else { return }
+        NSApp.activate()
+        guard let context = windows.contextBringingBrowserWindowForward(), !context.browser.isPrivateBrowsing,
+            let space = context.browser.shownSpace, !spaceAccess.isLocked(space)
+        else { return }
+        let ask = ohm.activate().ask
+        ask.clearNotificationDestination(in: context.windowID)
+        ask.showNew(in: space.id)
+        if ask.draft(for: space.id).isEmpty { ask.setDraft(prompt, for: space.id) }
+        context.chrome.dismissCommandPalette()
+        openAsk(in: context.browser)
+        context.pages.select()
+    }
+
+    private func observeAIFeatures() {
+        guard !isObservingAIFeatures else { return }
+        isObservingAIFeatures = true
+        trackAIFeatures()
+    }
+
+    private func trackAIFeatures() {
+        withObservationTracking {
+            let enabled = OhmAIFeatures.shared.isEnabled
+            if enabled != lastObservedAIEnabled {
+                lastObservedAIEnabled = enabled
+                applyAIFeaturesEnabled(enabled)
+            }
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.trackAIFeatures() }
+        }
+    }
+
+    private func applyAIFeaturesEnabled(_ enabled: Bool) {
+        if enabled {
+            guard !BrowserLaunchEnvironment.current.requiresIsolation else { return }
+            startMenuBarWatcher()
+            commandLineHost?.start()
+            ohm.resumeHostingIfChosen()
+            ohm.intelligence?.ask.followLinkedMacs()
+            ohm.wakeBackgroundWorkIfNeeded()
+        } else {
+            OhmMenuBarWatcher.shared.stop()
+            commandLineHost?.stop()
+            for model in normalWindowModels() {
+                model.chrome.askDrawerRequest = nil
+                model.chrome.isAskDrawerPresented = false
+            }
+            Task { @MainActor [weak self] in await self?.ohm.suspendForAIDisabled() }
         }
     }
 
     func browserWindowContent(_ model: BrowserMacWindowModel) -> some View {
-        BrowserMacWindowScene(
+        let windowStartupBehavior: StartupBehavior =
+            startPageWindowIDs.contains(model.id)
+            ? .showStartPage : model.id == startupWindowID ? startupBehavior : .lastActiveTab
+        if windowStartupBehavior == .showStartPage {
+            model.browser.presentStartPageForLaunch()
+        }
+        if !model.isTemporary { setupWindow.claim(model, in: windowCoordinator) }
+        return BrowserMacWindowScene(
             model: model, coordinator: windowCoordinator, pagePoolRegistry: pagePoolRegistry, spaceAccess: spaceAccess,
-            startupBehavior: startPageWindowIDs.contains(model.id)
-                ? .showStartPage : model.id == startupWindowID ? startupBehavior : .lastActiveTab,
+            startupBehavior: .lastActiveTab,
             shortcuts: shortcuts, softwareUpdates: softwareUpdates
         )
         .environment(softwareUpdates).environment(vault).environment(ohm).environment(browser.core)
         .environment(browser.core.engines).environment(sync).environment(\.filterListUpdater, filterLists)
+        .browserSetupOverlay(browser: browser, sync: sync, ohm: ohm) { [setupWindow, id = model.id] in
+            setupWindow.id == id
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) {
+            [setupWindow, windowCoordinator] note in
+            guard !model.isTemporary, let closing = note.object as? NSWindow else { return }
+            setupWindow.handOver(from: closing, to: model, in: windowCoordinator)
+        }
     }
 
     var privateWindowContent: some View {
@@ -377,5 +498,32 @@ final class BrowserMacApplication {
         privateBrowser.resetPrivateBrowsingSession()
         privateChrome.dismissCommandPalette()
         privateTransientBrowsing.dismissPeek()
+    }
+}
+
+/// The browser window that shows setup, which is one however many are open. Another takes it over as it closes.
+@Observable
+@MainActor
+private final class BrowserMacSetupWindow {
+    // MARK: - Variables
+
+    private(set) var id: UUID?
+
+    // MARK: - Actions
+
+    /// Gives setup to `model`'s window, unless one that is open has it.
+    func claim(_ model: BrowserMacWindowModel, in coordinator: BrowserMacWindowCoordinator) {
+        guard id.flatMap(coordinator.existingModel) == nil else { return }
+        id = model.id
+    }
+
+    /// Gives setup to `model`'s window when the one that has it is `closing`.
+    func handOver(
+        from closing: NSWindow, to model: BrowserMacWindowModel, in coordinator: BrowserMacWindowCoordinator
+    ) {
+        guard let id, id != model.id else { return }
+        // The coordinator may have let the window go before the notice of its closing gets here.
+        let owner = coordinator.existingModel(for: id)
+        if owner == nil || owner?.window === closing { self.id = model.id }
     }
 }

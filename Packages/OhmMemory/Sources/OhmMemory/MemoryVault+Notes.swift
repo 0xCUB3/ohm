@@ -3,7 +3,9 @@ import Foundation
 // MARK: - Types
 
 /// A v2 note as read for one turn: metadata, owner, body, and whether its exact content is approved.
-public struct MemoryNoteRecord: Sendable, Equatable {
+public struct MemoryNoteRecord: Sendable, Equatable, Identifiable {
+    public var id: String { metadata.id }
+    public let lastUsedAt: Date?
     public let metadata: MemoryBlockMetadata
     public let owner: MemoryOwner
     public let relativePath: String
@@ -12,8 +14,11 @@ public struct MemoryNoteRecord: Sendable, Equatable {
     public let extraFields: [MemoryNoteField]
     public let approvalDigest: String
     public let isApproved: Bool
-    init(file: MemoryNoteFile, approved: Bool) {
-        metadata = file.metadata
+    init(file: MemoryNoteFile, approved: Bool, hitCount: Int? = nil, lastUsedAt: Date? = nil) {
+        self.lastUsedAt = lastUsedAt
+        var value = file.metadata
+        if let hitCount { value.hitCount = hitCount }
+        metadata = value
         owner = file.path.owner
         relativePath = file.path.relativePath
         title = file.title
@@ -73,44 +78,96 @@ extension MemoryVault {
             extraFields: extraFields, approve: false)
     }
 
+    /// Both agent writes and background extraction use this gate. A match never changes
+    /// an existing note's approval, provenance, or undo history.
+    public func learnNote(
+        _ text: String, kind: MemoryBlockMetadata.Kind, scope: MemoryBlockMetadata.Scope,
+        context: MemoryAccessContext, sourceRef: String? = nil
+    ) async throws -> (record: MemoryNoteRecord, inserted: Bool)? {
+        guard let local = context.writeOwner, !DistilledMemoryChange.optedOut(text) else { return nil }
+        if case .space(let id) = scope, id != context.spaceID { throw MemoryNoteError.notVisible(id) }
+        let preferences = MemoryLearningPreferences.load()
+        let category = MemoryCategory(kind: kind)
+        guard preferences.learnFromChats, preferences.enabledCategories.contains(category),
+            !DistilledMemoryChange.containsPrivateNumber(text)
+        else { return nil }
+        let share: Bool
+        if case .space = scope, let uuid = context.spaceID.flatMap(UUID.init(uuidString:)) {
+            share = preferences.defaultOwner(for: category, spaceID: uuid) == .shared
+        } else {
+            share = false
+        }
+        let owner: MemoryOwner = share ? .shared : local
+        let destination = share ? MemoryAccessContext(isPrivateSpace: false) : context
+        let destinationScope: MemoryBlockMetadata.Scope = share ? .global : scope
+        let body = Self.cleanNoteText(text)
+        guard !body.isEmpty else { throw MemoryNoteError.refusedContent }
+        let key = MemoryExtractor.key(body)
+        if let id = try await indexValue({ try await $0.matchingNote(key: key, owners: context.visibleOwners) }),
+            let existing = try await readNote(blockID: id, context: context), MemoryExtractor.key(existing.body) == key
+        {
+            return (existing, false)
+        }
+        try Task.checkCancellation()
+        let id = "learned-" + Self.sha256Hex(Data((owner.rawValue + "/" + key).utf8))
+        let approve = MemoryWriteGate().approves(
+            isRule: kind == .rule, flagged: DistilledMemoryChange.requiresReview(text))
+        let record = try await writeNote(
+            body, kind: kind, scope: destinationScope, context: destination, id: id, tags: [], ttlDays: nil, pin: false,
+            source: .observed, sourceRef: sourceRef, confidence: approve ? 1 : 0.5, extraFields: [], approve: approve,
+            learned: true)
+        return record.map { ($0, true) }
+    }
+
     // MARK: - Reading
 
     public func readNote(blockID: String, context: MemoryAccessContext) async throws -> MemoryNoteRecord? {
-        guard !context.isPrivateSpace, let file = try await locateNote(blockID: blockID, context: context) else {
+        guard !context.blocked, let file = try await locateNote(blockID: blockID, context: context) else {
             return nil
         }
-        return MemoryNoteRecord(file: file, approved: try isApproved(file))
+        let usage = try await searchIndex?.usage(id: blockID, owner: file.path.owner)
+        return MemoryNoteRecord(
+            file: file, approved: try isApproved(file), hitCount: usage?.hits, lastUsedAt: usage?.lastUsedAt)
     }
     /// Reads a v2 note by path only when visible, unmuted, unexpired, valid, and approved.
     public func readApprovedNote(at relativePath: String, context: MemoryAccessContext) async throws -> MemoryNoteFile?
     {
-        guard !context.isPrivateSpace, let notePath = MemoryNotePath(relativePath: relativePath),
+        guard !context.blocked, let notePath = MemoryNotePath(relativePath: relativePath),
             context.visibleOwners.contains(notePath.owner), let file = try loadNoteFile(notePath.relativePath),
-            try isDeliverableApproved(file)
+            try await isDeliverableApproved(file)
         else { return nil }
         return file
     }
     /// Reads a v2 note by block ID only when visible, unmuted, unexpired, valid, and approved.
     public func readApprovedNote(blockID: String, context: MemoryAccessContext) async throws -> MemoryNoteFile? {
-        guard !context.isPrivateSpace, let file = try await locateNote(blockID: blockID, context: context),
-            try isDeliverableApproved(file)
+        guard !context.blocked, let file = try await locateNote(blockID: blockID, context: context),
+            try await isDeliverableApproved(file)
         else { return nil }
         return file
     }
-    private func isDeliverableApproved(_ file: MemoryNoteFile) throws -> Bool {
-        try file.invalidReason == nil && !file.metadata.muted && !file.metadata.isExpired(at: nowProvider())
-            && isApproved(file)
+    private func isDeliverableApproved(_ file: MemoryNoteFile) async throws -> Bool {
+        let metadata = file.metadata
+        guard file.invalidReason == nil, metadata.status == .current, !metadata.muted, try isApproved(file) else {
+            return false
+        }
+        let used =
+            metadata.agesWithUse
+            ? try await searchIndex?.usage(id: metadata.id, owner: file.path.owner)?.lastUsedAt : nil
+        let now = nowProvider()
+        guard !metadata.isExpired(at: now, lastUsedAt: used) else { return false }
+        try await searchIndex?.recordDelivery(ids: [metadata.id], at: now)
+        return true
     }
     /// Whether forgetting `blockID` fits within the bounded undo journal (false for oversized notes).
     public func isForgetUndoable(blockID: String, context: MemoryAccessContext) async throws -> Bool {
-        guard !context.isPrivateSpace, let file = try await locateNote(blockID: blockID, context: context) else {
+        guard !context.blocked, let file = try await locateNote(blockID: blockID, context: context) else {
             return false
         }
         return try journal.fits(removal(of: file, label: "Forget"))
     }
     /// Visible notes whose current content is not approved: proposals, imported rules, and external edits.
     public func pendingApprovals(context: MemoryAccessContext) async throws -> [MemoryNoteRecord] {
-        guard !context.isPrivateSpace else { return [] }
+        guard !context.blocked else { return [] }
         var records: [MemoryNoteRecord] = []
         for row in try await indexValue({ try await $0.blockRows(owners: context.visibleOwners, approved: false) }) {
             guard let file = try loadNoteFile(row.file), file.metadata.id == row.id, try !isApproved(file) else {
@@ -122,7 +179,14 @@ extension MemoryVault {
     }
     /// Recent undoable transactions, newest last, for the bounded undo window.
     public func recentTransactions(context: MemoryAccessContext) throws -> [MemoryJournalTransaction] {
-        context.isPrivateSpace ? [] : try journal.transactions()
+        let owners = context.visibleOwners
+        guard !owners.isEmpty else { return [] }
+        return try journal.transactions().filter { transaction in
+            transaction.entries.allSatisfy { entry in
+                guard let path = MemoryNotePath(relativePath: entry.relativePath) else { return false }
+                return owners.contains(path.owner)
+            }
+        }
     }
 
     // MARK: - Per-block actions
@@ -132,8 +196,17 @@ extension MemoryVault {
     public func approveNote(blockID: String, expectedDigest: String, context: MemoryAccessContext) async throws
         -> MemoryNoteRecord
     {
-        let file = try await verifiedNote(
+        var file = try await verifiedNote(
             blockID: blockID, expectedDigest: expectedDigest, context: context, reject: { $0.invalidReason })
+        if file.metadata.status == .pendingReview {
+            if let replaced = file.metadata.replacesID {
+                return try await approveReplacement(file, replacing: replaced)
+            }
+            var metadata = file.metadata
+            metadata.status = .current
+            file = file.revised(metadata)
+            try io.writeData(file.data, to: rootDirectory.appendingPathComponent(file.path.relativePath))
+        }
         try withLedger {
             try $0.approve(owner: file.path.owner, id: file.metadata.id, digest: file.approvalDigest, at: nowProvider())
         }
@@ -154,7 +227,7 @@ extension MemoryVault {
         blockID: String, expectedDigest: String, context: MemoryAccessContext,
         reject: (MemoryNoteFile) throws -> String?
     ) async throws -> MemoryNoteFile {
-        guard !context.isPrivateSpace else { throw MemoryNoteError.privateSpace }
+        guard !context.blocked else { throw MemoryNoteError.privateSpace }
         guard let file = try await locateNote(blockID: blockID, context: context) else {
             throw MemoryNoteError.blockNotFound(blockID)
         }
@@ -169,7 +242,7 @@ extension MemoryVault {
     public func forgetNote(
         blockID: String, context: MemoryAccessContext, allowUnjournaledOversize: Bool = true
     ) async throws -> (forgotten: Bool, transactionID: MemoryTransactionID?) {
-        guard !context.isPrivateSpace, let file = try await locateNote(blockID: blockID, context: context) else {
+        guard !context.blocked, let file = try await locateNote(blockID: blockID, context: context) else {
             return (false, nil)
         }
         return (true, try await remove(file, label: "Forget", allowUnjournaledOversize: allowUnjournaledOversize))
@@ -177,38 +250,47 @@ extension MemoryVault {
     /// Removes a note in one journaled transaction, throwing `blockNotFound` if missing (`nil` in Private Space).
     @discardableResult
     public func forget(blockID: String, context: MemoryAccessContext) async throws -> MemoryTransactionID? {
-        guard !context.isPrivateSpace else { return nil }
+        guard !context.blocked else { return nil }
         let result = try await forgetNote(blockID: blockID, context: context)
         guard result.forgotten else { throw MemoryNoteError.blockNotFound(blockID) }
         return result.transactionID
     }
     /// Reverts a journaled transaction. Paths edited since are left alone and reported as `undoConflict`.
-    public func undo(transactionID: MemoryTransactionID, context: MemoryAccessContext) async throws {
-        guard !context.isPrivateSpace else { throw MemoryNoteError.privateSpace }
+    @discardableResult
+    public func undo(transactionID: MemoryTransactionID, context: MemoryAccessContext) async throws -> [String] {
+        guard !context.blocked else { throw MemoryNoteError.privateSpace }
         guard let transaction = try journal.transactions().first(where: { $0.id == transactionID }) else {
             throw MemoryNoteError.transactionNotFound(transactionID.rawValue)
         }
+        var restored: [String] = []
         for entry in transaction.entries {
+            guard let path = MemoryNotePath(relativePath: entry.relativePath),
+                context.visibleOwners.contains(path.owner)
+            else { throw MemoryNoteError.notVisible(entry.relativePath) }
             let current = try loadNoteFile(entry.relativePath).map { Self.sha256Hex($0.data) }
             guard current == nil || current == entry.beforeDigest else {
                 throw MemoryNoteError.undoConflict(entry.relativePath)
             }
-            if current == nil {
+            restored.append(MemoryNoteFile(path: path, data: Data(entry.before.utf8)).metadata.id)
+        }
+        for entry in transaction.entries {
+            if !io.fileExists(at: rootDirectory.appendingPathComponent(entry.relativePath)) {
                 try io.writeData(Data(entry.before.utf8), to: rootDirectory.appendingPathComponent(entry.relativePath))
             }
         }
         try journal.remove(transactionID)
         try await indexNotePaths(transaction.entries.map(\.relativePath))
+        return restored
     }
-    /// Drops the cached approval ledger; it reloads lazily on the next v2 call.
-    public func relieveMemoryPressure() { approvalLedger = nil }
+    /// Drops the cached approval ledger and external notes; both reload lazily.
+    public func relieveMemoryPressure() { (approvalLedger, externalIndex, briefingCache) = (nil, nil, nil) }
 
     // MARK: - Index reconciliation
 
     /// Brings the index up to date with v2 notes on disk, skipping files with matching stamps without reading.
     @discardableResult
     public func refreshIndex(context: MemoryAccessContext, batchSize: Int = 64) async throws -> MemoryIndexSyncReport {
-        guard !context.isPrivateSpace else { return MemoryIndexSyncReport() }
+        guard !context.blocked else { return MemoryIndexSyncReport() }
         let paths = try MemoryNotePath.roots.flatMap { root in
             try io.listFiles(under: rootDirectory.appendingPathComponent(root, isDirectory: true))
                 .map(relativePath(for:)).filter {
@@ -220,11 +302,12 @@ extension MemoryVault {
     /// Re-checks specific notes (for example ones the router skipped because their file changed).
     @discardableResult
     public func reconcile(relativePaths: [String], context: MemoryAccessContext) async throws -> MemoryIndexSyncReport {
-        guard !context.isPrivateSpace else { return MemoryIndexSyncReport() }
+        guard !context.blocked else { return MemoryIndexSyncReport() }
         return try await reconcile(paths: relativePaths, removeMissing: false, batchSize: 64)
     }
 
     private func reconcile(paths: [String], removeMissing: Bool, batchSize: Int) async throws -> MemoryIndexSyncReport {
+        defer { invalidateBriefing() }
         var report = MemoryIndexSyncReport()
         let known = try await indexValue { try await $0.fileStamps(isPrivateSpace: false) }
         let limit = max(1, batchSize)
@@ -319,7 +402,7 @@ extension MemoryVault {
         _ text: String, kind: MemoryBlockMetadata.Kind, scope: MemoryBlockMetadata.Scope,
         context: MemoryAccessContext, id: String?, tags: [String], ttlDays: Int?, pin: Bool,
         source: MemoryBlockMetadata.Source, sourceRef: String?, confidence: Double = 1,
-        extraFields: [MemoryNoteField], approve: Bool
+        extraFields: [MemoryNoteField], approve: Bool, learned: Bool = false
     ) async throws -> MemoryNoteRecord? {
         guard let owner = context.writeOwner else { return nil }
         guard searchIndex != nil else { throw MemoryNoteError.indexUnavailable }
@@ -339,8 +422,13 @@ extension MemoryVault {
         let metadata = MemoryBlockMetadata(
             id: blockID, kind: kind, scope: scope, confidence: confidence, source: source,
             sourceRef: sourceRef.map(Self.redactedSource), pin: pin, ttlDays: ttlDays, tags: tags,
-            updatedAt: now, hitCount: 0, muted: false)
+            updatedAt: now, muted: false, status: approve ? .current : .pendingReview, firstSeenAt: learned ? now : nil)
         let data = MemoryNoteFile.render(metadata: metadata, owner: owner, body: body, extraFields: extraFields)
+        if learned {
+            let expectedRevision = revision
+            let size = try await indexValue { try await $0.indexedBytes() }
+            guard revision == expectedRevision, size <= Self.automaticByteLimit - Int64(data.count) else { return nil }
+        }
         let file = MemoryNoteFile(path: path, data: data)
         if approve {
             // Ledger first: a crash before the file write leaves the old text unapproved, never the reverse.
@@ -363,7 +451,7 @@ extension MemoryVault {
         let id = "\(stem)-\(suffix)"
         return MemoryNoteFile.isValidBlockID(id) ? id : "note-\(suffix)"
     }
-    private func noteArea(
+    func noteArea(
         scope: MemoryBlockMetadata.Scope, kind: MemoryBlockMetadata.Kind, owner: MemoryOwner, date: Date
     ) -> MemoryNotePath.Area? {
         if kind == .rule { return .rules }
@@ -442,6 +530,7 @@ extension MemoryVault {
     /// Re-indexes specific paths from disk, removing missing rows before applying upserts.
     func indexNotePaths(_ paths: [String]) async throws {
         guard searchIndex != nil else { return }
+        invalidateBriefing()
         var removals: [NoteIndexChange] = []
         var upserts: [NoteIndexChange] = []
         for path in Set(paths).sorted() {
@@ -454,6 +543,7 @@ extension MemoryVault {
         }
         let changes = removals + upserts
         try await indexValue { [changes] in try await $0.applyNoteChanges(changes, isPrivateSpace: false) }
+        onNotesChanged()
     }
     private func indexChange(path: String, data: Data, stamp: MemoryFileStamp) throws -> (
         change: NoteIndexChange, note: IndexedNote?
@@ -474,7 +564,8 @@ extension MemoryVault {
 
     private func indexedNote(_ file: MemoryNoteFile) throws -> IndexedNote {
         let metadata = file.metadata
-        var routes: [MemoryRouteKey] = []
+        var routes = [MemoryRouteKey(kind: "content", key: MemoryExtractor.key(file.body))]
+        if let key = metadata.semanticKey { routes.append(.init(kind: "semantic", key: key)) }
         switch metadata.scope {
         case .site(let origin, let host):
             if let origin { routes.append(.init(kind: "origin", key: origin)) }
@@ -501,9 +592,8 @@ extension MemoryVault {
             title: file.title, metadataJSON: String(decoding: try encoder.encode(metadata), as: UTF8.self),
             excerpt: excerpt, tokenCost: MemoryRouter.estimatedTokens(excerpt), pin: metadata.pin,
             muted: metadata.muted, approved: try isApproved(file), updatedAt: metadata.updatedAt,
-            expiresAt: metadata.pin
-                ? nil : metadata.ttlDays.map { metadata.updatedAt.addingTimeInterval(Double($0) * 86_400) },
-            hitCount: metadata.hitCount, routes: routes)
+            expiresAt: metadata.fixedExpiry, hitCount: metadata.hitCount, routes: routes,
+            status: metadata.status, agesWithUse: metadata.agesWithUse)
     }
 
     /// Match keys declared by `packs/<id>/pack.yaml`. Packs never execute code, widen Space access, or approve.

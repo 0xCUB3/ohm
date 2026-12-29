@@ -8,7 +8,7 @@ final class OrbitMobileCardFace: UIView {
     // MARK: - Static Variables
 
     private static let closeSize: CGFloat = 24
-    private static let closeInset: CGFloat = 6
+    private static let closeInset: CGFloat = 10
 
     // MARK: - Variables
 
@@ -41,12 +41,21 @@ final class OrbitMobileCardFace: UIView {
         addSubview(clip)
 
         closeButton.configuration?.image = UIImage(
-            systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
+            systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold))
         closeButton.configuration?.baseForegroundColor = .secondaryLabel
-        closeButton.configuration?.background.backgroundColor = .secondarySystemBackground
+        closeButton.configuration?.background.visualEffect = UIBlurEffect(style: .systemChromeMaterial)
+        closeButton.configuration?.background.backgroundColor = .clear
+        closeButton.configuration?.background.strokeColor = UIColor.separator.withAlphaComponent(0.35)
+        closeButton.configuration?.background.strokeWidth = 0.5
         closeButton.configuration?.cornerStyle = .capsule
         closeButton.configuration?.contentInsets = .zero
         addSubview(closeButton)
+        if isFlying {
+            isUserInteractionEnabled = false
+            isAccessibilityElement = false
+            accessibilityElementsHidden = true
+            closeButton.isAccessibilityElement = false
+        }
         drawRim()
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (face: Self, _) in face.drawRim() }
     }
@@ -105,8 +114,14 @@ final class OrbitMobileCardFace: UIView {
         return takesClose ? closeButton : super.hitTest(point, with: event)
     }
 
+    override func tintColorDidChange() {
+        super.tintColorDidChange()
+        if isSelected { drawRim() }
+    }
+
     private func drawRim() {
-        clip.layer.borderWidth = isSelected ? 1 : 0.5
-        clip.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
+        clip.layer.borderWidth = isSelected ? 2 : 0.5
+        let color: UIColor = isSelected ? tintColor : .separator
+        clip.layer.borderColor = color.resolvedColor(with: traitCollection).cgColor
     }
 }

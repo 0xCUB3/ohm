@@ -67,10 +67,13 @@ struct BrowserNotice: Equatable, Hashable {
         message: String(localized: "Your password manager extension handles passwords here"),
         systemImage: "puzzlepiece.extension.fill")
 
-    /// The page's zoom, as `label` names it.
-    static func pageZoom(_ label: String) -> BrowserNotice {
-        BrowserNotice(
+    static func pageZoom(_ zoom: CGFloat, defaultZoom: CGFloat, reset: @escaping @MainActor () -> Void) -> BrowserNotice
+    {
+        let label = zoom.pageZoomPercentage
+        return BrowserNotice(
             message: label, systemImage: "textformat.size",
+            action: zoom.matchesPageZoom(defaultZoom)
+                ? nil : BrowserNoticeAction(title: String(localized: "Reset"), perform: reset),
             accessibilityLabel: String(localized: "Page zoom \(label)"))
     }
 
@@ -95,5 +98,10 @@ struct BrowserNotice: Equatable, Hashable {
     /// An action that could not run, with `reason` saying why.
     static func failure(_ reason: String) -> BrowserNotice {
         BrowserNotice(message: reason, systemImage: "exclamationmark.triangle.fill")
+    }
+
+    /// A transient note shown over the window (for example, a handoff or passkey refusal).
+    static func info(_ message: String) -> BrowserNotice {
+        BrowserNotice(message: message, systemImage: "person.fill")
     }
 }

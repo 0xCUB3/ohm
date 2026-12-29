@@ -12,6 +12,7 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
     private static let iconCornerRadius: CGFloat = 4
     private static let iconTextSpacing: CGFloat = 5
     private static let labelHorizontalPadding: CGFloat = 4
+    private static let speakerWidth: CGFloat = 18
     private static let placeholderIconSize: CGFloat = 44
     private static let placeholderIconCornerRadius: CGFloat = 10
     /// How far ahead of the finger its speed counts, in seconds, and the share
@@ -27,13 +28,18 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
     private let labelFavicon = OrbitMobileFaviconView(
         size: iconSize, cornerRadius: iconCornerRadius, fetchesMissingIcon: true)
     private let titleLabel = UILabel()
+    /// Shows after the name while the tab plays sound, or is muted.
+    private let speaker = UIImageView()
     private let placeholderFavicon = OrbitMobileFaviconView(
         size: placeholderIconSize, cornerRadius: placeholderIconCornerRadius)
+    private let askPreview = OrbitMobileAskCardPreview()
     private let swipe = UIPanGestureRecognizer()
     private var tab: TabStateModel?
     private weak var model: MobileBrowserRootModel?
     /// Moves the card by so many places, or answers nil where there is none.
     private var move: (Int) -> (() -> Void)? = { _ in nil }
+
+    private var isPrivacyHidden = false
 
     private var canClose: Bool { tab?.placement.isDurable == false }
 
@@ -45,6 +51,11 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
         card.addSubview(face)
         card.addSubview(labelFavicon)
         card.addSubview(titleLabel)
+        card.addSubview(speaker)
+        speaker.contentMode = .center
+        speaker.tintColor = .secondaryLabel
+        speaker.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .caption2, scale: .medium)
+        speaker.isHidden = true
         titleLabel.textColor = .label
         titleLabel.lineBreakMode = .byTruncatingTail
         updateTitleMetrics()
@@ -71,6 +82,34 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         labelFavicon.cancelPendingFetch()
+        tab = nil
+        model = nil
+        move = { _ in nil }
+        isPrivacyHidden = false
+        clearPrivacyContent()
+    }
+
+    func setPrivacyHidden(_ hidden: Bool) {
+        isPrivacyHidden = hidden
+        if hidden {
+            clearPrivacyContent()
+        } else {
+            setNeedsUpdateProperties()
+        }
+    }
+
+    private func clearPrivacyContent() {
+        labelFavicon.isHidden = true
+        titleLabel.isHidden = true
+        titleLabel.text = nil
+        speaker.isHidden = true
+        isAccessibilityElement = false
+        accessibilityElementsHidden = true
+        accessibilityLabel = nil
+        accessibilityValue = nil
+        accessibilityTraits = .none
+        accessibilityCustomActions = nil
+        if model?.selectedSpaceIsLocked == true { face.show(nil) }
     }
 
     func show(_ tab: TabStateModel, in model: MobileBrowserRootModel, move: @escaping (Int) -> (() -> Void)?) {
@@ -81,14 +120,26 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
             slide(to: 0)
         }
         (self.tab, self.model, self.move) = (tab, model, move)
+        isPrivacyHidden =
+            model.selectedSpaceIsLocked || model.overview.phase == .closed
+            || model.overview.phase == .closing
         setNeedsUpdateProperties()
     }
 
     override func updateProperties() {
         super.updateProperties()
         guard let tab, let model else {
-            labelFavicon.isHidden = true
-            titleLabel.isHidden = true
+            clearPrivacyContent()
+            return
+        }
+        let isLocked = model.selectedSpaceIsLocked
+        let hidesAX =
+            isPrivacyHidden || isLocked || model.overview.phase == .closed
+            || model.overview.phase == .closing
+        if isLocked {
+            clearPrivacyContent()
+            face.closeButton.isHidden = true
+            swipe.isEnabled = false
             return
         }
         let favicons = model.browser.core.state.favicons
@@ -96,6 +147,9 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
             face.show(picture, band: model.tabPictures.band(of: tab.id))
         } else if model.tabPictures.isKept(tab.id) {
             model.tabPictures.prefetch([tab.id])
+        } else if tab.nativeView == .ask {
+            if face.picture !== askPreview { face.show(askPreview) }
+            askPreview.configure(title: model.shellTabTitle(for: tab))
         } else if face.picture !== placeholderFavicon {
             face.show(placeholderFavicon)
         }
@@ -116,13 +170,41 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
             titleLabel.text = title
             setNeedsLayout()
         }
+        let audio = audio(of: tab, in: model)
+        if speaker.isHidden != (audio == nil) {
+            speaker.isHidden = audio == nil
+            setNeedsLayout()
+        }
+        if let audio {
+            speaker.image = UIImage(systemName: audio.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+        }
 
+        if hidesAX {
+            isAccessibilityElement = false
+            accessibilityElementsHidden = true
+            accessibilityLabel = nil
+            accessibilityValue = nil
+            accessibilityTraits = .none
+            accessibilityCustomActions = nil
+            return
+        }
+        isAccessibilityElement = true
+        accessibilityElementsHidden = false
         accessibilityLabel = title
+        accessibilityValue = audio.map {
+            $0.isMuted ? String(localized: "Muted") : String(localized: "Playing Audio")
+        }
         accessibilityTraits = isShown ? [.button, .selected] : .button
         accessibilityCustomActions = [
             canClose ? (String(localized: "Close \(title)"), close) : nil,
             move(-1).map { (String(localized: "Move Earlier"), $0) },
             move(1).map { (String(localized: "Move Later"), $0) },
+            audio.map { audio in
+                (
+                    audio.isMuted ? String(localized: "Unmute Tab") : String(localized: "Mute Tab"),
+                    { [weak model] in model?.pages.setMuted(!audio.isMuted, matching: audio.owner) }
+                )
+            },
         ].compactMap { action in
             action.map { name, perform in
                 UIAccessibilityCustomAction(name: name) { _ in
@@ -131,6 +213,12 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
                 }
             }
         }
+    }
+
+    private func audio(of tab: TabStateModel, in model: MobileBrowserRootModel) -> BrowserMediaSessionSnapshot? {
+        guard let space = model.browser.shownSpace else { return nil }
+        let assignment = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
+        return model.pages.mediaSession(matching: assignment).flatMap { $0.isAudible || $0.isMuted ? $0 : nil }
     }
 
     // MARK: - Actions - Layout
@@ -162,20 +250,23 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
         let areaTop = face.frame.maxY + Self.labelSpacing
         let areaWidth = max(0, size.width - Self.labelHorizontalPadding * 2)
         let areaHeight = max(0, labelHeight - Self.labelSpacing)
-        let maxTextWidth = max(0, areaWidth - Self.iconSize - Self.iconTextSpacing)
+        let speakerWidth = speaker.isHidden ? 0 : Self.speakerWidth
+        let maxTextWidth = max(0, areaWidth - Self.iconSize - Self.iconTextSpacing - speakerWidth)
         let textSize = titleLabel.sizeThatFits(CGSize(width: maxTextWidth, height: areaHeight))
         let textWidth = min(maxTextWidth, ceil(textSize.width))
         let textHeight = min(areaHeight, ceil(textSize.height))
-        let rowWidth = Self.iconSize + Self.iconTextSpacing + textWidth
+        let rowWidth = Self.iconSize + Self.iconTextSpacing + textWidth + speakerWidth
         let rowStartX = Self.labelHorizontalPadding + (areaWidth - rowWidth) / 2
         let rowHeight = max(Self.iconSize, textHeight)
         let isRTL = effectiveUserInterfaceLayoutDirection == .rightToLeft
-        let iconX = isRTL ? rowStartX + textWidth + Self.iconTextSpacing : rowStartX
-        let textX = isRTL ? rowStartX : rowStartX + Self.iconSize + Self.iconTextSpacing
+        let iconX = isRTL ? rowStartX + speakerWidth + textWidth + Self.iconTextSpacing : rowStartX
+        let textX = isRTL ? rowStartX + speakerWidth : rowStartX + Self.iconSize + Self.iconTextSpacing
         labelFavicon.frame = CGRect(
             x: iconX, y: areaTop + (rowHeight - Self.iconSize) / 2, width: Self.iconSize, height: Self.iconSize)
         titleLabel.frame = CGRect(
             x: textX, y: areaTop + (rowHeight - textHeight) / 2, width: textWidth, height: textHeight)
+        speaker.frame = CGRect(
+            x: isRTL ? rowStartX : textX + textWidth, y: areaTop, width: speakerWidth, height: rowHeight)
     }
 
     // MARK: - Actions - Closing
@@ -380,5 +471,155 @@ private final class OrbitMobileFaviconView: UIView {
         let base = UIFont.systemFont(ofSize: size, weight: .medium)
         guard let descriptor = base.fontDescriptor.withDesign(.rounded) else { return base }
         return UIFont(descriptor: descriptor, size: size)
+    }
+}
+
+/// Calm native card preview for `Ask` tabs that have no cached web snapshot.
+private final class OrbitMobileAskCardPreview: UIView {
+    // MARK: - Variables
+
+    private let headerBackdrop = UIView()
+    private let headerIcon = UIImageView()
+    private let headerLabel = UILabel()
+    private let hairline = UIView()
+    private let badge = UIView()
+    private let badgeIcon = UIImageView()
+    private let titleLabel = UILabel()
+    private let firstSkeleton = UIView()
+    private let secondSkeleton = UIView()
+
+    // MARK: - Initializers
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = OrbitMobileTokens.cardSurface
+
+        addSubview(headerBackdrop)
+        headerIcon.image = UIImage(
+            systemName: "sparkles",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
+        headerIcon.contentMode = .scaleAspectFit
+        headerBackdrop.addSubview(headerIcon)
+
+        headerLabel.text = String(localized: "Agents")
+        headerLabel.font = .preferredFont(forTextStyle: .caption2).withWeight(.semibold)
+        headerLabel.textColor = .secondaryLabel
+        headerBackdrop.addSubview(headerLabel)
+
+        hairline.backgroundColor = .separator
+        hairline.alpha = 0.35
+        addSubview(hairline)
+
+        badge.layer.cornerCurve = .continuous
+        addSubview(badge)
+
+        badgeIcon.image = UIImage(
+            systemName: "sparkles",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .medium))
+        badgeIcon.contentMode = .center
+        badge.addSubview(badgeIcon)
+
+        titleLabel.font = .preferredFont(forTextStyle: .subheadline).withWeight(.semibold)
+        titleLabel.textColor = .label
+        titleLabel.textAlignment = .center
+        titleLabel.numberOfLines = 2
+        titleLabel.lineBreakMode = .byTruncatingTail
+        addSubview(titleLabel)
+
+        for bar in [firstSkeleton, secondSkeleton] {
+            bar.backgroundColor = .quaternarySystemFill
+            bar.layer.cornerCurve = .continuous
+            addSubview(bar)
+        }
+
+        applyTint()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: Self, _) in view.applyTint() }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    // MARK: - Actions
+
+    func configure(title: String) {
+        let generic = String(localized: "Agents")
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        titleLabel.text = trimmed.isEmpty || trimmed == generic ? String(localized: "Ask Ohm") : trimmed
+        setNeedsLayout()
+    }
+
+    override func tintColorDidChange() {
+        super.tintColorDidChange()
+        applyTint()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = bounds.width
+        let h = bounds.height
+        guard w > 1, h > 1 else { return }
+        let headerHeight: CGFloat = min(30, h * 0.16)
+        headerBackdrop.frame = CGRect(x: 0, y: 0, width: w, height: headerHeight)
+        let isRTL = effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let iconSide: CGFloat = 14
+        let inset: CGFloat = 12
+        let labelSize = headerLabel.sizeThatFits(
+            CGSize(width: max(0, w - inset * 2 - iconSide - 5), height: headerHeight))
+        headerIcon.frame = CGRect(
+            x: isRTL ? w - inset - iconSide : inset,
+            y: (headerHeight - iconSide) / 2,
+            width: iconSide, height: iconSide)
+        headerLabel.frame = CGRect(
+            x: isRTL ? headerIcon.frame.minX - 5 - labelSize.width : headerIcon.frame.maxX + 5,
+            y: (headerHeight - labelSize.height) / 2,
+            width: labelSize.width, height: labelSize.height)
+        hairline.frame = CGRect(x: 0, y: headerHeight, width: w, height: 0.5)
+
+        let bodyTop = headerHeight
+        let bodyHeight = max(0, h - bodyTop)
+        let badgeSize = min(44, max(32, min(w, bodyHeight) * 0.24))
+        let maxTextWidth = max(40, w - 28)
+        let titleHeight = min(42, ceil(titleLabel.sizeThatFits(CGSize(width: maxTextWidth, height: 48)).height))
+        let skeletonGap: CGFloat = 6
+        let skeletonHeight: CGFloat = 7
+        let totalHeight = badgeSize + 10 + titleHeight + 12 + skeletonHeight * 2 + skeletonGap
+        var y = bodyTop + max(10, (bodyHeight - totalHeight) / 2)
+
+        badge.frame = CGRect(x: (w - badgeSize) / 2, y: y, width: badgeSize, height: badgeSize)
+        badge.layer.cornerRadius = badgeSize / 2
+        badgeIcon.frame = badge.bounds
+        y += badgeSize + 10
+
+        titleLabel.frame = CGRect(x: (w - maxTextWidth) / 2, y: y, width: maxTextWidth, height: titleHeight)
+        y += titleHeight + 12
+
+        let lineOneWidth = min(maxTextWidth, w * 0.58)
+        let lineTwoWidth = min(maxTextWidth, w * 0.42)
+        firstSkeleton.frame = CGRect(x: (w - lineOneWidth) / 2, y: y, width: lineOneWidth, height: skeletonHeight)
+        firstSkeleton.layer.cornerRadius = skeletonHeight / 2
+        y += skeletonHeight + skeletonGap
+        secondSkeleton.frame = CGRect(x: (w - lineTwoWidth) / 2, y: y, width: lineTwoWidth, height: skeletonHeight)
+        secondSkeleton.layer.cornerRadius = skeletonHeight / 2
+    }
+
+    private func applyTint() {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        let resolvedTint = tintColor.resolvedColor(with: traitCollection)
+        // An accent over a dark ground turns it brown.
+        headerBackdrop.backgroundColor =
+            isDark ? UIColor(OrbitGround.popover(for: .dark)) : resolvedTint.withAlphaComponent(0.06)
+        badge.backgroundColor =
+            isDark ? UIColor(OrbitGround.popover(for: .dark)) : resolvedTint.withAlphaComponent(0.12)
+        headerIcon.tintColor = resolvedTint
+        badgeIcon.tintColor = resolvedTint
+    }
+}
+
+extension UIFont {
+    fileprivate func withWeight(_ weight: UIFont.Weight) -> UIFont {
+        var traits = fontDescriptor.object(forKey: .traits) as? [UIFontDescriptor.TraitKey: Any] ?? [:]
+        traits[.weight] = weight
+        return UIFont(descriptor: fontDescriptor.addingAttributes([.traits: traits]), size: pointSize)
     }
 }

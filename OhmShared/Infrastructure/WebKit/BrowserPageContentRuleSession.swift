@@ -44,7 +44,10 @@ final class BrowserPageContentRuleSession {
         to webView: WKWebView,
         reloadsImmediately: Bool
     ) {
-        let loadedUnprotected = self.policy == nil && ruleLists.isEmpty && webView.url != nil
+        // Rules are still the first when what was applied before held none, as
+        // while the core converted them, unless blocking was off then.
+        let hadNone = self.balancedRuleLists.isEmpty && ruleLists.isEmpty && self.policy?.blocksContent != false
+        let loadedUnprotected = hadNone && !balancedRuleLists.isEmpty && webView.url != nil
         self.policy = policy
         self.balancedRuleLists = balancedRuleLists
         install(for: webView.url, in: webView, reloadsImmediately: reloadsImmediately || loadedUnprotected)

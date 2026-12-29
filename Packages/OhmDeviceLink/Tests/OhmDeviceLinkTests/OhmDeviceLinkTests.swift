@@ -180,7 +180,7 @@ struct OhmDeviceLinkTests {
         async let cChTask = SecureChannel.establish(over: cPipe, localIdentity: phoneID, isInitiator: true)
         let (sCh, cCh) = try await (sChTask, cChTask)
 
-        // Peer granted Tabs Only -> agents.run & approvals.respond MUST be blocked!
+        // Peer granted Tabs Only -> agents.run, approvals.respond & approvals.answer MUST be blocked!
         let hostSession = LinkSession(channel: sCh, grantedScope: .tabsOnly)
         let clientSession = LinkSession(channel: cCh, grantedScope: .tabsOnly)
 
@@ -188,7 +188,13 @@ struct OhmDeviceLinkTests {
             AgentRelayCapability { req, _ in
                 RemoteAskResponse(accepted: true, threadLabel: "Mac mini", summary: "Ran: \(req.prompt)")
             })
-        await hostSession.register(ApprovalsLinkCapability { _, _ in true })
+        let question = RemoteQuestionAnswerRequest(
+            requestID: UUID(),
+            response: UserQuestionResponse(
+                submitted: true,
+                answers: [.init(questionID: "db", header: nil, question: "Which?", selected: ["SQLite"])]))
+        await hostSession.register(
+            ApprovalsLinkCapability(onDecision: { _, _ in true }, onAnswer: { $0 == question }))
         await hostSession.start()
         await clientSession.start()
 
@@ -201,10 +207,17 @@ struct OhmDeviceLinkTests {
         } catch {
             #expect(error.localizedDescription.contains("Full Control"))
         }
+        await #expect(throws: (any Error).self) {
+            try await client.answerQuestion(question.requestID, with: question.response)
+        }
 
         // 2. Approve answers questions, and still can't do what needs Full Control.
         await hostSession.updateScope(.approve)
         try await client.respondApproval(approvalID: UUID(), approved: true)
+        try await client.answerQuestion(question.requestID, with: question.response)
+        await #expect(throws: (any Error).self, "Nobody waits for it any more.") {
+            try await client.answerQuestion(UUID(), with: .cancelled)
+        }
         await #expect(throws: (any Error).self) {
             try await client.runRemoteAsk(RemoteAskRequest(prompt: "Check Stripe"))
         }
@@ -592,6 +605,96 @@ struct OhmDeviceLinkTests {
                 _ = try await clientSession.invoke(capability: "tabs", method: "list")
             }
         }
+    }
+
+    @Test("LinkSession coalesces replaceable status events and bounds ordered event queues")
+    func subscribeEventsCoalescesStatusAndBoundsOrderedEvents() async throws {
+        let hostIdentity = DeviceIdentity(name: "Host Mac", kind: .macDesktop)
+        let clientIdentity = DeviceIdentity(name: "iPhone", kind: .iPhone)
+        let (clientPipe, hostPipe) = await InMemoryLinkPipe.makePair()
+        async let hostChannel = SecureChannel.establish(
+            over: hostPipe, localIdentity: hostIdentity, isInitiator: false,
+            expectedPeerFingerprint: clientIdentity.fingerprint)
+        async let clientChannel = SecureChannel.establish(
+            over: clientPipe, localIdentity: clientIdentity, isInitiator: true,
+            expectedPeerFingerprint: hostIdentity.fingerprint)
+        let hostSession = LinkSession(channel: try await hostChannel, grantedScope: .tabsOnly)
+        let clientSession = LinkSession(channel: try await clientChannel, grantedScope: .tabsOnly)
+        await hostSession.start()
+        await clientSession.start()
+        let stream = await clientSession.subscribeEvents(capability: RemoteAgentStreamEvent.capabilityID)
+        let sessionID = UUID()
+        for seq in 0..<100 {
+            try await hostSession.emit(
+                event: LinkStreamEvent(
+                    capability: RemoteAgentStreamEvent.capabilityID,
+                    sessionID: sessionID,
+                    kind: RemoteAgentStreamEvent.chatsChangedKind,
+                    sequence: seq))
+        }
+        for seq in 0..<300 {
+            try await hostSession.emit(
+                event: LinkStreamEvent(
+                    capability: RemoteAgentStreamEvent.capabilityID,
+                    sessionID: sessionID,
+                    kind: RemoteAgentStreamEvent.wireKind,
+                    sequence: seq))
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        var iterator = stream.makeAsyncIterator()
+        var orderedSequences: [Int] = []
+        for _ in 0..<256 {
+            let event = try #require(await iterator.next())
+            #expect(event.kind == RemoteAgentStreamEvent.wireKind)
+            orderedSequences.append(try #require(event.sequence))
+        }
+        #expect(orderedSequences == Array(0..<256))
+        let coalesced = try #require(await iterator.next())
+        #expect(coalesced.kind == RemoteAgentStreamEvent.chatsChangedKind)
+        #expect(coalesced.sequence == 99)
+        await hostSession.close()
+        await clientSession.close()
+    }
+
+    @Test("LinkSession.invoke fails promptly with CancellationError when the caller task is cancelled")
+    func invokeCleansUpImmediatelyOnCancellation() async throws {
+        struct HangingCapability: LinkCapability {
+            let id = "hang"
+            func minimumScope(for method: String) -> DeviceLinkScope { .tabsOnly }
+            func serve(_ call: LinkCall, peer: PeerContext) async throws -> LinkReply {
+                try await Task.sleep(for: .seconds(60))
+                return LinkReply(callID: call.callID)
+            }
+        }
+        let hostIdentity = DeviceIdentity(name: "Host Mac", kind: .macDesktop)
+        let clientIdentity = DeviceIdentity(name: "iPhone", kind: .iPhone)
+        let (clientPipe, hostPipe) = await InMemoryLinkPipe.makePair()
+        async let hostChannel = SecureChannel.establish(
+            over: hostPipe, localIdentity: hostIdentity, isInitiator: false,
+            expectedPeerFingerprint: clientIdentity.fingerprint)
+        async let clientChannel = SecureChannel.establish(
+            over: clientPipe, localIdentity: clientIdentity, isInitiator: true,
+            expectedPeerFingerprint: hostIdentity.fingerprint)
+        let hostSession = LinkSession(channel: try await hostChannel, grantedScope: .tabsOnly)
+        await hostSession.register(HangingCapability())
+        let clientSession = LinkSession(channel: try await clientChannel, grantedScope: .tabsOnly)
+        await hostSession.start()
+        await clientSession.start()
+
+        let started = ContinuousClock.now
+        let task = Task {
+            try await clientSession.invoke(capability: "hang", method: "wait", timeoutSeconds: 60)
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        task.cancel()
+        do {
+            _ = try await task.value
+            Issue.record("Expected CancellationError")
+        } catch is CancellationError {
+            #expect(ContinuousClock.now - started < .seconds(2))
+        }
+        await hostSession.close()
+        await clientSession.close()
     }
 
     private static func waitForStreamFinish(

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import OhmCore
 import Synchronization
@@ -56,8 +57,18 @@ public final class OhmHooksEngine: Sendable {
 
     private struct FileStamp: Sendable, Equatable {
         let exists: Bool
-        let mtime: Date?
-        let size: UInt64?
+        let dev: dev_t
+        let ino: ino_t
+        let mtimeSec: Int
+        let mtimeNsec: Int
+        let ctimeSec: Int
+        let ctimeNsec: Int
+        let size: off_t
+    }
+
+    private final class RegexBox: @unchecked Sendable {
+        let regex: NSRegularExpression?
+        init(_ regex: NSRegularExpression?) { self.regex = regex }
     }
 
     private struct CacheEntry: Sendable {
@@ -90,6 +101,8 @@ public final class OhmHooksEngine: Sendable {
     private static let maxCapturedBytes = 64 * 1024
     private static let maxDiagnosticChars = 500
     private static let allowedEnvKeys = ["PATH", "HOME", "USER", "LANG", "TERM"]
+    private static let maxRegexCacheEntries = 64
+    private static let regexCache = Mutex<[String: RegexBox]>([:])
 
     // MARK: - Variables
 
@@ -271,17 +284,28 @@ public final class OhmHooksEngine: Sendable {
     }
 
     private static func fileStamp(at path: String) -> FileStamp {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path) else {
-            return FileStamp(exists: false, mtime: nil, size: nil)
+        var st = stat()
+        guard stat(path, &st) == 0 else {
+            return FileStamp(
+                exists: false, dev: 0, ino: 0, mtimeSec: 0, mtimeNsec: 0, ctimeSec: 0, ctimeNsec: 0, size: 0)
         }
         return FileStamp(
-            exists: true, mtime: attrs[.modificationDate] as? Date, size: (attrs[.size] as? NSNumber)?.uint64Value)
+            exists: true, dev: st.st_dev, ino: st.st_ino,
+            mtimeSec: st.st_mtimespec.tv_sec, mtimeNsec: st.st_mtimespec.tv_nsec,
+            ctimeSec: st.st_ctimespec.tv_sec, ctimeNsec: st.st_ctimespec.tv_nsec, size: st.st_size)
     }
 
     private static func matcherMatches(_ matcher: String?, toolName: String?) -> Bool {
         guard let matcher, !matcher.isEmpty, matcher != "*" else { return true }
         guard let toolName, !toolName.isEmpty else { return false }
-        if let regex = try? NSRegularExpression(pattern: matcher) {
+        let box = regexCache.withLock { cache -> RegexBox in
+            if let hit = cache[matcher] { return hit }
+            let compiled = RegexBox(try? NSRegularExpression(pattern: matcher))
+            if cache.count >= maxRegexCacheEntries { cache.removeAll(keepingCapacity: true) }
+            cache[matcher] = compiled
+            return compiled
+        }
+        if let regex = box.regex {
             return regex.firstMatch(in: toolName, range: NSRange(toolName.startIndex..., in: toolName)) != nil
         }
         return toolName.contains(matcher)

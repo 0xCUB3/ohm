@@ -48,35 +48,25 @@ private final class JSContextBox: @unchecked Sendable {
 
     init() {
         let vm = JSVirtualMachine()!
-        let context = JSContext(virtualMachine: vm)!
         self.vm = vm
-        self.context = context
+        self.context = JSContext(virtualMachine: vm)!
     }
 }
 
 private typealias SetTimeLimitFn =
     @convention(c) (
-        JSContextGroupRef?,
-        Double,
+        JSContextGroupRef?, Double,
         (@convention(c) (JSContextRef?, UnsafeMutableRawPointer?) -> CBool)?,
         UnsafeMutableRawPointer?
     ) -> Void
-
 private typealias ClearTimeLimitFn = @convention(c) (JSContextGroupRef?) -> Void
 
-private let jscSetExecutionTimeLimit: SetTimeLimitFn? = {
-    guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "JSContextGroupSetExecutionTimeLimit") else {
-        return nil
-    }
-    return unsafeBitCast(sym, to: SetTimeLimitFn.self)
-}()
+private func jscSymbol<T>(_ name: String, as _: T.Type) -> T? {
+    dlsym(UnsafeMutableRawPointer(bitPattern: -2), name).map { unsafeBitCast($0, to: T.self) }
+}
 
-private let jscClearExecutionTimeLimit: ClearTimeLimitFn? = {
-    guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "JSContextGroupClearExecutionTimeLimit") else {
-        return nil
-    }
-    return unsafeBitCast(sym, to: ClearTimeLimitFn.self)
-}()
+private let jscSetExecutionTimeLimit = jscSymbol("JSContextGroupSetExecutionTimeLimit", as: SetTimeLimitFn.self)
+private let jscClearExecutionTimeLimit = jscSymbol("JSContextGroupClearExecutionTimeLimit", as: ClearTimeLimitFn.self)
 
 private final class TerminateFlag: Sendable {
     private let state: Mutex<(shouldTerminate: Bool, deadline: Date, pollLimit: Double)>
@@ -85,30 +75,17 @@ private final class TerminateFlag: Sendable {
         self.state = Mutex((false, deadline, max(0.01, pollLimit)))
     }
 
-    var pollLimit: Double {
-        state.withLock { $0.pollLimit }
-    }
-
-    func requestTermination() {
-        state.withLock { $0.shouldTerminate = true }
-    }
-
-    func extend(to deadline: Date) {
-        state.withLock { $0.deadline = max($0.deadline, deadline) }
-    }
-
-    func shouldStop() -> Bool {
-        state.withLock { $0.shouldTerminate || Date() >= $0.deadline }
-    }
+    var pollLimit: Double { state.withLock { $0.pollLimit } }
+    func requestTermination() { state.withLock { $0.shouldTerminate = true } }
+    func extend(to deadline: Date) { state.withLock { $0.deadline = max($0.deadline, deadline) } }
+    func shouldStop() -> Bool { state.withLock { $0.shouldTerminate || Date() >= $0.deadline } }
 }
 
 private let jscTerminateCallback: @convention(c) (JSContextRef?, UnsafeMutableRawPointer?) -> CBool = {
     ctxRef, userData in
     guard let userData else { return true }
     let flag = Unmanaged<TerminateFlag>.fromOpaque(userData).takeUnretainedValue()
-    if flag.shouldStop() {
-        return true
-    }
+    if flag.shouldStop() { return true }
     if let ctxRef, let groupRef = JSContextGetGroup(ctxRef) {
         // JSC fires a watchdog callback only once when returning false unless explicitly re-armed.
         jscSetExecutionTimeLimit?(groupRef, flag.pollLimit, jscTerminateCallback, userData)
@@ -119,20 +96,22 @@ private let jscTerminateCallback: @convention(c) (JSContextRef?, UnsafeMutableRa
 private final class EvaluationGate: Sendable {
     private struct State: Sendable {
         var isLocked = false
-        var waiters: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
+        var nextID: UInt64 = 0
+        var waiters: [(id: UInt64, continuation: CheckedContinuation<Bool, Never>)] = []
     }
 
     private let state = Mutex(State())
 
     func acquire() async throws {
         try Task.checkCancellation()
-        let waiterID = UUID()
+        let waiterID = state.withLock { s -> UInt64 in
+            s.nextID += 1
+            return s.nextID
+        }
         let acquired = await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-                let immediateResult = state.withLock { s -> Bool? in
-                    if Task.isCancelled {
-                        return false
-                    }
+                let immediate = state.withLock { s -> Bool? in
+                    if Task.isCancelled { return false }
                     if !s.isLocked {
                         s.isLocked = true
                         return true
@@ -140,20 +119,14 @@ private final class EvaluationGate: Sendable {
                     s.waiters.append((waiterID, continuation))
                     return nil
                 }
-                if let immediateResult {
-                    continuation.resume(returning: immediateResult)
-                }
+                if let immediate { continuation.resume(returning: immediate) }
             }
         } onCancel: {
-            let cancelledWaiter = state.withLock { s -> CheckedContinuation<Bool, Never>? in
-                guard let index = s.waiters.firstIndex(where: { $0.id == waiterID }) else { return nil }
-                return s.waiters.remove(at: index).continuation
-            }
-            cancelledWaiter?.resume(returning: false)
+            state.withLock { s in
+                s.waiters.firstIndex { $0.id == waiterID }.map { s.waiters.remove(at: $0).continuation }
+            }?.resume(returning: false)
         }
-        guard acquired else {
-            throw CancellationError()
-        }
+        guard acquired else { throw CancellationError() }
         if Task.isCancelled {
             release()
             throw CancellationError()
@@ -161,14 +134,13 @@ private final class EvaluationGate: Sendable {
     }
 
     func release() {
-        let next = state.withLock { s -> CheckedContinuation<Bool, Never>? in
-            if s.waiters.isEmpty {
+        state.withLock { s -> CheckedContinuation<Bool, Never>? in
+            guard !s.waiters.isEmpty else {
                 s.isLocked = false
                 return nil
             }
             return s.waiters.removeFirst().continuation
-        }
-        next?.resume(returning: true)
+        }?.resume(returning: true)
     }
 }
 
@@ -177,9 +149,19 @@ private final class EvaluationGate: Sendable {
 public final class REPLEvaluationToken: Sendable {
     // MARK: - Types
 
+    /// What becomes of the tabs a script opens once it ends.
+    enum TabExit {
+        /// Only `withTab` closes its own.
+        case asScripted
+        case close
+        /// Even `withTab` leaves its tab for the next run.
+        case keep
+    }
+
     private struct ControlState: Sendable {
         var revoked = false
-        var childTasks: [UUID: Task<Void, Never>] = [:]
+        var nextTaskID: UInt64 = 0
+        var childTasks: [UInt64: Task<Void, Never>] = [:]
     }
 
     private struct Activity {
@@ -205,51 +187,47 @@ public final class REPLEvaluationToken: Sendable {
     fileprivate let terminateFlag: TerminateFlag
     private let control = Mutex(ControlState())
     private let activity = Mutex(Activity())
-    private let ownership = Mutex<(tabs: Set<UUID>, ownsEveryTab: Bool, isSettled: Bool)>(([], false, false))
+    private let ownership = Mutex<(tabs: Set<UUID>, exit: TabExit, isSettled: Bool)>(([], .asScripted, false))
+
+    // MARK: - Initializers
 
     fileprivate init(policyContext: AgentPolicyContext, terminateFlag: TerminateFlag) {
         self.policyContext = policyContext
         self.terminateFlag = terminateFlag
     }
 
-    public var isRevoked: Bool {
-        control.withLock { $0.revoked }
-    }
+    // MARK: - Actions
+
+    public var isRevoked: Bool { control.withLock { $0.revoked } }
+    var tabExit: TabExit { ownership.withLock { $0.exit } }
+    var logs: [String] { activity.withLock { $0.logs } }
+    var tabs: [String] { activity.withLock { $0.tabs } }
 
     public func revoke() {
         let tasks = control.withLock { state -> [Task<Void, Never>] in
             state.revoked = true
-            let pending = Array(state.childTasks.values)
-            state.childTasks.removeAll()
-            return pending
+            defer { state.childTasks.removeAll() }
+            return Array(state.childTasks.values)
         }
-        for task in tasks {
-            task.cancel()
-        }
+        for task in tasks { task.cancel() }
     }
 
     @discardableResult
     func launchChildTask(_ operation: @escaping @Sendable () async -> Void) -> Bool {
-        let id = UUID()
-        return control.withLock { state in
+        control.withLock { state in
             guard !state.revoked else { return false }
-            let task = Task { [weak self] in
+            state.nextTaskID += 1
+            let id = state.nextTaskID
+            state.childTasks[id] = Task { [weak self] in
                 await operation()
                 self?.control.withLock { _ = $0.childTasks.removeValue(forKey: id) }
             }
-            state.childTasks[id] = task
             return true
         }
     }
 
-    /// `browser_open` results from here on belong to the evaluation, which closes them when it ends.
-    func ownEveryTab() {
-        ownership.withLock { $0.ownsEveryTab = true }
-    }
-
-    var ownsEveryTab: Bool {
-        ownership.withLock { $0.ownsEveryTab }
-    }
+    /// Decides for the tabs opened from here on. Keeping them, which the person asked for, outlasts the script's say.
+    func setTabExit(_ exit: TabExit) { ownership.withLock { if $0.exit != .keep { $0.exit = exit } } }
 
     /// False once the evaluation has ended, when nothing is left to close the tab later.
     func own(_ tabID: UUID) -> Bool {
@@ -261,17 +239,12 @@ public final class REPLEvaluationToken: Sendable {
     }
 
     /// Whether the evaluation still owned the tab, so it is closed exactly once.
-    func disown(_ tabID: UUID) -> Bool {
-        ownership.withLock { $0.tabs.remove(tabID) != nil }
-    }
+    func disown(_ tabID: UUID) -> Bool { ownership.withLock { $0.tabs.remove(tabID) != nil } }
 
     /// Ends ownership and hands back the tabs still open. A tab whose opening finishes later is refused by `own`.
     func settleOwnership() -> Set<UUID> {
         ownership.withLock { state in
-            defer {
-                state.tabs = []
-                state.isSettled = true
-            }
+            defer { (state.tabs, state.isSettled) = ([], true) }
             return state.tabs
         }
     }
@@ -279,36 +252,26 @@ public final class REPLEvaluationToken: Sendable {
     func log(_ line: String) {
         let bounded =
             line.count > Self.maxLogLineCharacters
-            ? String(line.prefix(Self.maxLogLineCharacters)) + "… [truncated]"
-            : line
+            ? String(line.prefix(Self.maxLogLineCharacters)) + "… [truncated]" : line
         activity.withLock { state in
             state.logs.append(bounded)
             state.logCharacters += bounded.count + 1
             while state.logs.count > Self.maxLogLines
                 || (state.logCharacters > Self.maxLogTotalCharacters && state.logs.count > 1)
             {
-                let dropped = state.logs.removeFirst()
-                state.logCharacters -= dropped.count + 1
+                state.logCharacters -= state.logs.removeFirst().count + 1
                 state.omittedLogLines += 1
             }
         }
-    }
-
-    var logs: [String] {
-        activity.withLock { $0.logs }
     }
 
     func note(tab: String) {
         activity.withLock { if !$0.tabs.contains(tab), $0.tabs.count < 8 { $0.tabs.append(tab) } }
     }
 
-    var tabs: [String] {
-        activity.withLock { $0.tabs }
-    }
-
     /// Runs one tool call under a policy whose approval handler marks the call as waiting for consent.
     func track(_ tool: String, _ body: (AgentPolicyContext) async -> AgentToolResult) async -> AgentToolResult {
-        let id = activity.withLock { state in
+        let id = activity.withLock { state -> Int in
             state.nextID += 1
             state.pending.append((state.nextID, tool))
             return state.nextID
@@ -326,9 +289,9 @@ public final class REPLEvaluationToken: Sendable {
                 relabel("\(tool) (waiting for approval: \(request.actionSummary))")
                 activity.withLock { $0.waitingForPerson += 1 }
                 defer {
-                    activity.withLock { state in
-                        state.waitingForPerson -= 1
-                        state.lastAnswerAt = Date()
+                    activity.withLock {
+                        $0.waitingForPerson -= 1
+                        $0.lastAnswerAt = Date()
                     }
                     relabel(tool)
                 }
@@ -337,24 +300,17 @@ public final class REPLEvaluationToken: Sendable {
         }
         return await body(
             AgentPolicyContext(
-                isPrivateSpace: policy.isPrivateSpace,
-                trustDialMode: policy.trustDialMode,
-                autoStartDriving: policy.autoStartDriving,
-                isHumanDirectAction: policy.isHumanDirectAction,
-                computerUseEnabled: policy.computerUseEnabled,
-                memoryAccess: policy.memoryAccess,
-                approvalHandler: approvalHandler,
-                permissions: { await policy.currentPermissions() },
-                onUnaskedPayment: policy.onUnaskedPayment,
-                onVaultUsed: policy.onVaultUsed
-            ))
+                isPrivateSpace: policy.isPrivateSpace, trustDialMode: policy.trustDialMode,
+                autoStartDriving: policy.autoStartDriving, isHumanDirectAction: policy.isHumanDirectAction,
+                computerUseEnabled: policy.computerUseEnabled, memoryAccess: policy.memoryAccess,
+                approvalHandler: approvalHandler, permissions: { await policy.currentPermissions() },
+                onVaultUsed: policy.onVaultUsed))
     }
 
     /// When the evaluation runs out of its `seconds`: the person's time to answer isn't counted against it.
     func deadline(after seconds: TimeInterval) -> Date? {
-        activity.withLock { state in
-            if state.waitingForPerson > 0 { return Date().addingTimeInterval(seconds) }
-            return state.lastAnswerAt?.addingTimeInterval(seconds)
+        activity.withLock {
+            $0.waitingForPerson > 0 ? Date().addingTimeInterval(seconds) : $0.lastAnswerAt?.addingTimeInterval(seconds)
         }
     }
 
@@ -365,9 +321,8 @@ public final class REPLEvaluationToken: Sendable {
 
     func failed(_ message: String) -> OhmJSREPLError {
         let (recent, omitted) = activity.withLock { ($0.logs, $0.omittedLogLines) }
-        return .jsException(
-            message + (message.contains("is not a function") ? "\n" + OhmJSREPL.names : ""),
-            logs: Self.tail(recent, omittedBefore: omitted))
+        let hint = message.contains("is not a function") ? "\n" + OhmJSREPL.names : ""
+        return .jsException(message + hint, logs: Self.tail(recent, omittedBefore: omitted))
     }
 
     /// The latest log lines that fit in about 2,000 characters (each capped at 500), led by an omission count.
@@ -391,51 +346,7 @@ public final class REPLEvaluationToken: Sendable {
 /// `./artifacts/` `fs`, FIFO evaluation serialization, bounded output/log buffers, cancellation propagation, and a
 /// per-cell execution timeout (120s default).
 public final class OhmJSREPL: @unchecked Sendable {
-    // MARK: - Static Variables
-
-    public static let defaultTimeoutSeconds: TimeInterval = 120
-    static let maxOutputCharacters = 40_000
-    static let maxJailedFileBytes = 16 * 1_024 * 1_024
-
-    /// What a script that called something there isn't is told.
-    fileprivate static let names = """
-        tabs: get(id), list(), open(url, background), active(). A page: locator(css or ref), snapshot(), read(), \
-        evaluate(js), click/fill/press/hover(css or ref), goto, reload, goBack, goForward, url(), title(), screenshot(), \
-        console(), network(), close(). A locator: click, dblclick, fill, type, press, selectOption, hover, focus, scroll, \
-        dragTo, setInputFiles, innerText, textContent. Pages and locators come back at once; await what they do.
-        """
-
-    // MARK: - Variables
-
-    private let queue = DispatchQueue(label: "ohm.jsrepl.serial.\(UUID().uuidString.prefix(8))", qos: .userInitiated)
-    private let evaluationGate = EvaluationGate()
-    private let box: JSContextBox
-    private let dispatcher: AgentToolDispatcher
-    private let timeoutSeconds: TimeInterval
-    private let artifactJail: ArtifactJail
-    private var activeEvaluationToken: REPLEvaluationToken?
-    private let borrowed = Mutex<Set<UUID>>([])
-    private var executionLimitDepth = 0
-
-    /// Every tab a script here only borrowed, with `withTab` or after `closeTabsOnExit`, and so never leaves open for
-    /// anyone, however it ends.
-    public var borrowedTabs: Set<UUID> { borrowed.withLock { $0 } }
-
-    // MARK: - Initializers
-
-    public init(
-        dispatcher: AgentToolDispatcher,
-        timeoutSeconds: TimeInterval = OhmJSREPL.defaultTimeoutSeconds,
-        artifactsDirectory: URL? = nil
-    ) {
-        self.dispatcher = dispatcher
-        self.timeoutSeconds = max(0.05, timeoutSeconds)
-        self.artifactJail = ArtifactJail(rootDirectory: artifactsDirectory)
-        self.box = JSContextBox()
-        queue.sync {
-            self.installSandboxAndGlobals()
-        }
-    }
+    // MARK: - Types
 
     private final class EvaluationController: Sendable {
         private enum State {
@@ -450,11 +361,7 @@ public final class OhmJSREPL: @unchecked Sendable {
         let hostTimer: DispatchSourceTimer
         private let state = Mutex(State.running(nil))
 
-        init(
-            token: REPLEvaluationToken,
-            dispatcher: AgentToolDispatcher,
-            hostTimer: DispatchSourceTimer
-        ) {
+        init(token: REPLEvaluationToken, dispatcher: AgentToolDispatcher, hostTimer: DispatchSourceTimer) {
             self.token = token
             self.dispatcher = dispatcher
             self.hostTimer = hostTimer
@@ -481,8 +388,7 @@ public final class OhmJSREPL: @unchecked Sendable {
                 state = continuation == nil ? .ended(result) : .answered
                 return continuation
             }
-            guard let continuation else { return }
-            resume(continuation, with: result)
+            if let continuation { resume(continuation, with: result) }
         }
 
         private func resume(
@@ -495,9 +401,11 @@ public final class OhmJSREPL: @unchecked Sendable {
                 return
             }
             // Timeouts and cancellations report immediately and then clean up; otherwise tabs are gone on return.
-            var resumeImmediately = false
-            if case .failure(OhmJSREPLError.executionTimedOut) = result { resumeImmediately = true }
-            if case .failure(is CancellationError) = result { resumeImmediately = true }
+            let resumeImmediately =
+                switch result {
+                case .failure(OhmJSREPLError.executionTimedOut), .failure(is CancellationError): true
+                default: false
+                }
             if resumeImmediately { continuation.resume(with: result) }
             Task { [dispatcher, resumeImmediately] in
                 await dispatcher.closeOwnedTabs(leftover)
@@ -506,17 +414,80 @@ public final class OhmJSREPL: @unchecked Sendable {
         }
     }
 
+    // MARK: - Static Variables
+
+    public static let defaultTimeoutSeconds: TimeInterval = 120
+    public static let minTimeoutSeconds: TimeInterval = 5
+    public static let maxTimeoutSeconds: TimeInterval = 300
+    static let maxOutputCharacters = 40_000
+    static let maxJailedFileBytes = 16 * 1_024 * 1_024
+    private static let terminationMessage = "JavaScript execution terminated."
+    private static let semicolon = UInt16(UInt8(ascii: ";"))
+    private static let newline = UInt16(UInt8(ascii: "\n"))
+    private static let declarationPrefixes = ["function", "async function", "class", "{"]
+    private static let regexPrefixKeywords: Set<String> = [
+        "return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else",
+        "yield", "await",
+    ]
+    private static let topLevelDeclaration = try! NSRegularExpression(
+        pattern: #"[ \t]*(?:const|let|var)[ \t]+(?=[A-Za-z_$][A-Za-z0-9_$]*[ \t]*=(?!=))"#)
+
+    /// What a script that called something there isn't is told.
+    fileprivate static let names = """
+        tabs: get(id), list(), open(url, background), active(). A page: locator(css or ref), snapshot(), read(), \
+        evaluate(js), click/fill/press/hover(css or ref), goto, reload, goBack, goForward, url(), title(), screenshot(), \
+        console(), network(), close(). A locator: click, dblclick, fill, type, press, selectOption, hover, focus, scroll, \
+        dragTo, setInputFiles, innerText, textContent. Pages and locators come back at once; await what they do.
+        """
+
+    // MARK: - Variables
+
+    private let queue = DispatchQueue(label: "ohm.jsrepl.serial.\(UUID().uuidString.prefix(8))", qos: .userInitiated)
+    private let evaluationGate = EvaluationGate()
+    private let box = JSContextBox()
+    private let dispatcher: AgentToolDispatcher
+    private let timeoutSeconds: TimeInterval
+    private let artifactJail: ArtifactJail
+    private var activeEvaluationToken: REPLEvaluationToken?
+    private let kept = Mutex<Set<UUID>>([])
+    private var executionLimitDepth = 0
+
+    /// Every tab a script here opened or used after `keepTabsOnExit`, for the next run to find warm.
+    public var keptTabs: Set<UUID> { kept.withLock { $0 } }
+
+    // MARK: - Initializers
+
+    public init(
+        dispatcher: AgentToolDispatcher,
+        timeoutSeconds: TimeInterval = OhmJSREPL.defaultTimeoutSeconds,
+        artifactsDirectory: URL? = nil
+    ) {
+        self.dispatcher = dispatcher
+        self.timeoutSeconds = max(0.05, timeoutSeconds)
+        self.artifactJail = ArtifactJail(rootDirectory: artifactsDirectory)
+        queue.sync { self.installSandboxAndGlobals() }
+    }
+
+    // MARK: - Actions
+
     public func evaluate(
         _ code: String,
-        context policyContext: AgentPolicyContext = AgentPolicyContext()
+        context policyContext: AgentPolicyContext = AgentPolicyContext(),
+        timeoutSeconds overrideTimeout: TimeInterval? = nil
     ) async throws -> JSREPLResult {
         try await evaluationGate.acquire()
         defer { evaluationGate.release() }
         try Task.checkCancellation()
 
-        let timeout = self.timeoutSeconds
+        let timeout: TimeInterval =
+            if let overrideTimeout, overrideTimeout.isFinite {
+                min(max(overrideTimeout, Self.minTimeoutSeconds), Self.maxTimeoutSeconds)
+            } else {
+                self.timeoutSeconds
+            }
+        let pollLimit = min(timeout, 0.05)
         let box = self.box
-        let terminateFlag = TerminateFlag(deadline: Date().addingTimeInterval(timeout), pollLimit: min(timeout, 0.05))
+        let terminateFlag = TerminateFlag(deadline: Date().addingTimeInterval(timeout), pollLimit: pollLimit)
         let token = REPLEvaluationToken(policyContext: policyContext, terminateFlag: terminateFlag)
         let hostTimer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInitiated))
         let controller = EvaluationController(token: token, dispatcher: dispatcher, hostTimer: hostTimer)
@@ -543,10 +514,8 @@ public final class OhmJSREPL: @unchecked Sendable {
                     self.activeEvaluationToken = token
                     let jsCtx = box.context
                     jsCtx.exception = nil
-
                     let preparedScript = Self.prepareScript(code, in: jsCtx)
-                    let pollLimit = min(timeout, 0.05)
-                    /// The message of the exception the context holds, which it holds no more.
+
                     func takeException() -> String? {
                         guard let exception = jsCtx.exception else { return nil }
                         jsCtx.exception = nil
@@ -556,98 +525,78 @@ public final class OhmJSREPL: @unchecked Sendable {
                     func release() {
                         if self.activeEvaluationToken === token { self.activeEvaluationToken = nil }
                     }
-                    func collectIfHeavyOrStopped(didTruncate: Bool = false) {
-                        if didTruncate || token.isRevoked || terminateFlag.shouldStop() {
+                    func collectIfNeeded(truncated: Bool = false) {
+                        if truncated || token.isRevoked || terminateFlag.shouldStop() {
                             JSGarbageCollect(jsCtx.jsGlobalContextRef)
                         }
                     }
                     func fail(_ message: String) {
-                        collectIfHeavyOrStopped()
+                        collectIfNeeded()
                         // JSC's own termination, not a script error that merely mentions "terminated".
-                        controller.complete(
-                            .failure(
-                                message == Self.terminationMessage
-                                    ? token.timedOut(after: timeout) : token.failed(message)))
+                        let error =
+                            message == Self.terminationMessage ? token.timedOut(after: timeout) : token.failed(message)
+                        controller.complete(.failure(error))
                     }
-                    /// Ends the evaluation if the step before it threw.
+                    func finishCancelled() {
+                        jsCtx.exception = nil
+                        release()
+                        collectIfNeeded()
+                        controller.complete(.failure(CancellationError()))
+                    }
                     func endedByException() -> Bool {
                         guard let message = takeException() else { return false }
                         release()
-                        collectIfHeavyOrStopped()
-                        if token.isRevoked {
-                            controller.complete(.failure(CancellationError()))
-                        } else {
-                            fail(message)
-                        }
+                        if token.isRevoked { finishCancelled() } else { fail(message) }
                         return true
                     }
-                    let rawResult: JSValue? = self.runWithExecutionLimit(
-                        in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit
-                    ) {
-                        jsCtx.evaluateScript(preparedScript)
+                    func limited<T>(_ work: () -> T) -> T {
+                        self.runWithExecutionLimit(in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit, work)
                     }
 
+                    let rawResult = limited { jsCtx.evaluateScript(preparedScript) }
                     if token.isRevoked {
-                        jsCtx.exception = nil
-                        release()
-                        collectIfHeavyOrStopped()
-                        controller.complete(.failure(CancellationError()))
+                        finishCancelled()
                         return
                     }
                     if endedByException() { return }
 
-                    let isThenable: Bool = self.runWithExecutionLimit(
-                        in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit
-                    ) {
-                        guard let rawResult,
-                            !rawResult.isUndefined,
-                            !rawResult.isNull,
-                            rawResult.isObject,
-                            let thenProp = rawResult.objectForKeyedSubscript("then"),
-                            !thenProp.isUndefined
-                        else {
-                            return false
-                        }
-                        return true
+                    let isThenable = limited {
+                        rawResult.map {
+                            !$0.isUndefined && !$0.isNull && $0.isObject
+                                && !($0.objectForKeyedSubscript("then")?.isUndefined ?? true)
+                        } ?? false
                     }
                     if endedByException() { return }
 
                     if let rawResult, isThenable {
-                        /// Ends the evaluation with what `work` makes of the promise's value.
                         func settle<T>(_ work: () -> T, _ end: (T) -> Void) {
                             guard !token.isRevoked, self.activeEvaluationToken === token else {
                                 jsCtx.exception = nil
-                                collectIfHeavyOrStopped()
+                                collectIfNeeded()
                                 return
                             }
-                            let value = self.runWithExecutionLimit(
-                                in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit, work)
+                            let value = limited(work)
                             let exceptionMessage = takeException()
                             release()
                             guard !token.isRevoked else {
-                                collectIfHeavyOrStopped()
+                                collectIfNeeded()
                                 return
                             }
                             if let exceptionMessage { fail(exceptionMessage) } else { end(value) }
                         }
                         let onResolve: @convention(block) (JSValue) -> Void = { resolvedValue in
                             settle({ Self.serializeJSValue(resolvedValue, in: jsCtx) }) { serialized in
-                                collectIfHeavyOrStopped(didTruncate: serialized.truncated)
+                                collectIfNeeded(truncated: serialized.truncated)
                                 let result = Self.redactedResult(valueJSON: serialized.json, of: token)
                                 controller.complete(.success(result))
                             }
                         }
                         let onReject: @convention(block) (JSValue) -> Void = { errValue in
-                            settle({
-                                SecretRedactor.redact(
-                                    Self.truncatedString(errValue, limit: REPLEvaluationToken.maxLogLineCharacters))
-                            }) {
+                            settle({ Self.formatException(errValue, in: jsCtx) }) {
                                 controller.complete(.failure(token.failed($0)))
                             }
                         }
-                        _ = self.runWithExecutionLimit(
-                            in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit
-                        ) {
+                        _ = limited {
                             rawResult.invokeMethod(
                                 "then",
                                 withArguments: [
@@ -657,15 +606,11 @@ public final class OhmJSREPL: @unchecked Sendable {
                         }
                         _ = endedByException()
                     } else {
-                        let serialized = self.runWithExecutionLimit(
-                            in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit
-                        ) {
-                            Self.serializeJSValue(rawResult, in: jsCtx)
-                        }
+                        let serialized = limited { Self.serializeJSValue(rawResult, in: jsCtx) }
                         if endedByException() { return }
                         release()
-                        collectIfHeavyOrStopped(didTruncate: serialized.truncated)
-                        if token.isRevoked {
+                        collectIfNeeded(truncated: serialized.truncated)
+                        guard !token.isRevoked else {
                             controller.complete(.failure(CancellationError()))
                             return
                         }
@@ -682,7 +627,6 @@ public final class OhmJSREPL: @unchecked Sendable {
 
     private func installSandboxAndGlobals() {
         let ctx = box.context
-
         ctx.evaluateScript(
             """
             globalThis.require = undefined;
@@ -694,7 +638,6 @@ public final class OhmJSREPL: @unchecked Sendable {
             globalThis.Deno = undefined;
             """)
 
-        // console.{log,info,warn,error}(...)
         let logHandler: @convention(block) () -> Void = { [weak self] in
             guard let self else { return }
             let args = JSContext.currentArguments() as? [JSValue] ?? []
@@ -702,61 +645,76 @@ public final class OhmJSREPL: @unchecked Sendable {
             self.activeEvaluationToken?.log(line)
         }
         let consoleObj = JSValue(newObjectIn: ctx)!
-        for method in ["log", "info", "warn", "error"] {
-            Self.setFunction(method, on: consoleObj, logHandler)
-        }
+        for method in ["log", "info", "warn", "error"] { Self.setFunction(method, on: consoleObj, logHandler) }
         ctx.setObject(consoleObj, forKeyedSubscript: "console" as NSString)
 
-        // Core dispatcher primitive used by all Page / Locator / global async helpers.
-        let dispatchBlock: @convention(block) (JSValue, JSValue) -> JSValue = { [weak self] toolVal, argsVal in
-            guard let self else { return JSValue(undefinedIn: ctx) }
-            let toolName = toolVal.toString() ?? ""
-            var dict =
-                (argsVal.isObject && !argsVal.isNull && !argsVal.isUndefined)
-                ? (argsVal.toDictionary() as? [String: Any] ?? [:]) : [:]
-            // Locator and page helpers resolve names and boxes from the structured refs the model-facing snapshot omits.
-            if toolName == "browser_snapshot", dict["includeRefs"] == nil {
-                dict["includeRefs"] = true
+        let global = ctx.globalObject!
+        func bind1(
+            _ name: String, on target: JSValue = global,
+            _ body: @escaping (OhmJSREPL, JSValue) -> JSValue
+        ) {
+            let block: @convention(block) (JSValue) -> JSValue = { [weak self] a in
+                self.map { body($0, a) } ?? JSValue(undefinedIn: ctx)
             }
+            Self.setFunction(name, on: target, block)
+        }
+        func bind2(
+            _ name: String, on target: JSValue = global,
+            _ body: @escaping (OhmJSREPL, JSValue, JSValue) -> JSValue
+        ) {
+            let block: @convention(block) (JSValue, JSValue) -> JSValue = { [weak self] a, b in
+                self.map { body($0, a, b) } ?? JSValue(undefinedIn: ctx)
+            }
+            Self.setFunction(name, on: target, block)
+        }
+
+        bind2("__ohmDispatch") { repl, toolVal, argsVal in
+            let toolName = toolVal.toString() ?? ""
+            var dict = Self.jsDictionary(argsVal)
+            // Locator and page helpers resolve names and boxes from the structured refs the model-facing snapshot omits.
+            if toolName == "browser_snapshot", dict["includeRefs"] == nil { dict["includeRefs"] = true }
             let argsJSON = OhmJSON.string(dict)
-            return self.makeTokenPromise { token in
+            let usedTab = (dict["tabID"] as? String).flatMap(UUID.init(uuidString:))
+            return repl.makeTokenPromise { token in
                 let result = await token.track(toolName) { policy in
-                    await self.dispatcher.dispatch(
+                    await repl.dispatcher.dispatchFromREPL(
                         AgentToolCall(name: toolName, argumentsJSON: argsJSON), context: policy)
                 }
                 if let source = result.source { token.note(tab: source) }
-                if result.isError {
-                    throw OhmJSREPLError.bridgeFailed(result.contentJSON)
-                }
-                if toolName == "browser_open", token.ownsEveryTab {
-                    let opened = Self.openedTabIDs(in: result.contentJSON)
-                    self.borrowed.withLock { $0.formUnion(opened) }
-                    let unowned = opened.filter { !token.own($0) }
-                    await self.dispatcher.closeOwnedTabs(unowned)
+                if result.isError { throw OhmJSREPLError.bridgeFailed(result.contentJSON) }
+                let opened = toolName == "browser_open" ? Self.openedTabIDs(in: result.contentJSON) : []
+                switch token.tabExit {
+                case .asScripted: break
+                case .close:
+                    await repl.dispatcher.closeOwnedTabs(opened.filter { !token.own($0) })
+                case .keep:
+                    repl.kept.withLock { $0.formUnion(opened.union(usedTab.map { [$0] } ?? [])) }
                 }
                 return result.contentJSON
             }
         }
-        Self.setFunction("__ohmDispatch", on: ctx.globalObject, dispatchBlock)
 
         // `withTab` opens and closes through the host, so a script that times out or throws never leaks its tab.
-        let openOwnedTabBlock: @convention(block) (JSValue) -> JSValue = { [weak self] urlVal in
-            guard let self else { return JSValue(undefinedIn: ctx) }
+        bind1("__ohmOpenOwnedTab") { repl, urlVal in
             let argsJSON = OhmJSON.string([
                 "url": urlVal.toString() ?? "", "background": true, "returnSnapshot": false,
             ])
-            return self.makeTokenPromise { token in
+            return repl.makeTokenPromise { token in
                 let result = await token.track("browser_open") { policy in
-                    let opened = await self.dispatcher.dispatch(
+                    let opened = await repl.dispatcher.dispatch(
                         AgentToolCall(name: "browser_open", argumentsJSON: argsJSON), context: policy)
                     guard !opened.isError, let id = Self.openedTabIDs(in: opened.contentJSON).first else {
                         return opened
                     }
-                    _ = self.borrowed.withLock { $0.insert(id) }
+                    if token.tabExit == .keep {
+                        _ = repl.kept.withLock { $0.insert(id) }
+                        await repl.dispatcher.waitForTabReady(id)
+                        return opened
+                    }
                     if token.own(id) {
-                        await self.dispatcher.waitForTabReady(id)
+                        await repl.dispatcher.waitForTabReady(id)
                     } else {
-                        await self.dispatcher.closeOwnedTabs([id])
+                        await repl.dispatcher.closeOwnedTabs([id])
                     }
                     return opened
                 }
@@ -766,37 +724,31 @@ public final class OhmJSREPL: @unchecked Sendable {
                 return OhmJSON.string(["id": id.uuidString])
             }
         }
-        Self.setFunction("__ohmOpenOwnedTab", on: ctx.globalObject, openOwnedTabBlock)
-
+        bind1("__ohmCloseOwnedTab") { repl, idVal in
+            let id = UUID(uuidString: idVal.toString() ?? "")
+            let token = repl.activeEvaluationToken
+            return repl.makePromise(token: token) {
+                if let id, token?.disown(id) == true { await repl.dispatcher.closeOwnedTabs([id]) }
+                return "null"
+            }
+        }
         Self.setFunction(
-            "__ohmCloseOwnedTab", on: ctx.globalObject,
-            { [weak self] (idVal: JSValue) -> JSValue in
-                guard let self else { return JSValue(undefinedIn: ctx) }
-                let id = UUID(uuidString: idVal.toString() ?? "")
-                return self.makePromise(token: self.activeEvaluationToken) {
-                    if let id, self.activeEvaluationToken?.disown(id) == true {
-                        await self.dispatcher.closeOwnedTabs([id])
-                    }
-                    return "null"
+            "closeTabsOnExit", on: global,
+            { [weak self] in self?.activeEvaluationToken?.setTabExit(.close) } as @convention(block) () -> Void)
+        Self.setFunction(
+            "keepTabsOnExit", on: global,
+            { [weak self] in self?.activeEvaluationToken?.setTabExit(.keep) } as @convention(block) () -> Void)
+        bind1("__ohmAttachTab") { repl, idVal in
+            let idString = idVal.toString() ?? ""
+            return repl.makeAttachTabPromise { _ in
+                guard let uuid = UUID(uuidString: idString) else {
+                    throw OhmJSREPLError.bridgeFailed("Invalid tab UUID: \(idString)")
                 }
-            } as @convention(block) (JSValue) -> JSValue)
+                return uuid
+            }
+        }
         Self.setFunction(
-            "closeTabsOnExit", on: ctx.globalObject,
-            { [weak self] in self?.activeEvaluationToken?.ownEveryTab() } as @convention(block) () -> Void)
-        Self.setFunction(
-            "__ohmAttachTab", on: ctx.globalObject,
-            { [weak self] (idVal: JSValue) -> JSValue in
-                guard let self else { return JSValue(undefinedIn: ctx) }
-                let idString = idVal.toString() ?? ""
-                return self.makeAttachTabPromise { _ in
-                    guard let uuid = UUID(uuidString: idString) else {
-                        throw OhmJSREPLError.bridgeFailed("Invalid tab UUID: \(idString)")
-                    }
-                    return uuid
-                }
-            } as @convention(block) (JSValue) -> JSValue)
-        Self.setFunction(
-            "__ohmAttachActiveTab", on: ctx.globalObject,
+            "__ohmAttachActiveTab", on: global,
             { [weak self] () -> JSValue in
                 guard let self else { return JSValue(undefinedIn: ctx) }
                 return self.makeAttachTabPromise { repl in
@@ -806,18 +758,81 @@ public final class OhmJSREPL: @unchecked Sendable {
                     return active
                 }
             } as @convention(block) () -> JSValue)
-        Self.setFunction(
-            "sleep", on: ctx.globalObject,
-            { [weak self] (msVal: JSValue) -> JSValue in
-                guard let self else { return JSValue(undefinedIn: ctx) }
-                let ms = max(0, min(msVal.toInt32(), 30_000))
-                return self.makePromise(token: self.activeEvaluationToken) {
-                    try await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000)
-                    return OhmJSON.string(["sleptMs": Int(ms)])
-                }
-            } as @convention(block) (JSValue) -> JSValue)
+        bind1("sleep") { repl, msVal in
+            let ms = max(0, min(msVal.toInt32(), 30_000))
+            return repl.makePromise(token: repl.activeEvaluationToken) {
+                try await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000)
+                return OhmJSON.string(["sleptMs": Int(ms)])
+            }
+        }
 
-        installJailedFS(in: ctx)
+        ctx.setObject(artifactJail.canonicalRootPath, forKeyedSubscript: "pwd" as NSString)
+        let runJailed: (OhmJSREPL, JSValue, Bool, String, (OhmJSREPL, URL) throws -> Any) -> JSValue = {
+            repl, pathVal, createRoot, fallbackPath, body in
+            let raw = pathVal.isString ? (pathVal.toString() ?? "") : ""
+            do {
+                let url = try repl.artifactJail.resolveURL(
+                    for: raw.isEmpty ? fallbackPath : raw, createRootIfNeeded: createRoot)
+                return JSValue(object: try body(repl, url), in: ctx)
+            } catch {
+                ctx.exception = JSValue(newErrorFromMessage: "fs error: \(error)", in: ctx)
+                return JSValue(undefinedIn: ctx)
+            }
+        }
+        let fsObj = JSValue(newObjectIn: ctx)!
+        bind2("mkdir", on: fsObj) { repl, pathVal, optsVal in
+            let recursive = (Self.jsDictionary(optsVal)["recursive"] as? Bool) ?? true
+            return runJailed(repl, pathVal, true, "") { repl, url in
+                try FileManager.default.createDirectory(at: url, withIntermediateDirectories: recursive)
+                return repl.artifactJail.relativePath(for: url)
+            }
+        }
+        bind2("writeFile", on: fsObj) { repl, pathVal, contentVal in
+            runJailed(repl, pathVal, true, "") { repl, url in
+                try FileManager.default.createDirectory(
+                    at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let data =
+                    (Self.jsDictionary(contentVal)["base64"] as? String).flatMap { Data(base64Encoded: $0) }
+                    ?? Data((contentVal.toString() ?? "").utf8)
+                try data.write(to: url, options: .atomic)
+                return ["path": repl.artifactJail.relativePath(for: url), "byteCount": data.count]
+            }
+        }
+        bind2("readFile", on: fsObj) { repl, pathVal, encodingVal in
+            let encoding = encodingVal.isString ? (encodingVal.toString()?.lowercased() ?? "utf8") : "utf8"
+            return runJailed(repl, pathVal, false, "") { _, url in
+                let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+                let size = (attrs[.size] as? NSNumber)?.intValue ?? 0
+                guard size <= Self.maxJailedFileBytes else {
+                    let mb = Self.maxJailedFileBytes / (1_024 * 1_024)
+                    throw OhmJSREPLError.bridgeFailed("File exceeds \(mb) MB REPL limit (\(size) bytes)")
+                }
+                let data = try Data(contentsOf: url)
+                if encoding == "base64" { return data.base64EncodedString() }
+                guard let text = String(data: data, encoding: .utf8) else {
+                    throw OhmJSREPLError.bridgeFailed("File is not valid UTF-8")
+                }
+                return text
+            }
+        }
+        bind1("stat", on: fsObj) { repl, pathVal in
+            runJailed(repl, pathVal, false, "") { repl, url in
+                let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+                let fileType = attrs[.type] as? FileAttributeType
+                return [
+                    "size": (attrs[.size] as? NSNumber)?.intValue ?? 0,
+                    "isFile": fileType == .typeRegular, "isDirectory": fileType == .typeDirectory,
+                    "mtimeMs": ((attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0) * 1000.0,
+                    "path": repl.artifactJail.relativePath(for: url),
+                ]
+            }
+        }
+        bind1("readdir", on: fsObj) { repl, pathVal in
+            runJailed(repl, pathVal, false, ".") { _, url in
+                try FileManager.default.contentsOfDirectory(atPath: url.path).sorted()
+            }
+        }
+        ctx.setObject(fsObj, forKeyedSubscript: "fs" as NSString)
         installPlaywrightWrapperJS(in: ctx)
     }
 
@@ -828,144 +843,42 @@ public final class OhmJSREPL: @unchecked Sendable {
         return makePromise(token: token) { [weak self] in
             guard let self else { throw OhmJSREPLError.bridgeFailed("Evaluation expired") }
             let uuid = try await resolve(self)
-            if let bridge = self.dispatcher.bridge {
-                _ = try await self.dispatcher.readableTab(uuid, bridge: bridge)
-            }
+            if let bridge = self.dispatcher.bridge { _ = try await self.dispatcher.readableTab(uuid, bridge: bridge) }
             guard let token,
                 await self.dispatcher.setAttachedTabID(
                     uuid, ifAuthorized: { !token.isRevoked && !Task.isCancelled })
-            else {
-                throw OhmJSREPLError.bridgeFailed("Evaluation expired")
-            }
+            else { throw OhmJSREPLError.bridgeFailed("Evaluation expired") }
             return OhmJSON.string(["attached": uuid.uuidString, "id": uuid.uuidString])
         }
-    }
-
-    private func installJailedFS(in ctx: JSContext) {
-        ctx.setObject(artifactJail.canonicalRootPath, forKeyedSubscript: "pwd" as NSString)
-
-        let runJailed: (JSValue, Bool, String, (OhmJSREPL, URL) throws -> Any) -> JSValue = {
-            [weak self] pathVal, createRoot, fallbackPath, body in
-            guard let self else { return JSValue(undefinedIn: ctx) }
-            let raw = pathVal.isString ? (pathVal.toString() ?? "") : ""
-            let effectivePath = raw.isEmpty ? fallbackPath : raw
-            do {
-                let url = try self.artifactJail.resolveURL(for: effectivePath, createRootIfNeeded: createRoot)
-                return JSValue(object: try body(self, url), in: ctx)
-            } catch {
-                ctx.exception = JSValue(newErrorFromMessage: "fs error: \(error)", in: ctx)
-                return JSValue(undefinedIn: ctx)
-            }
-        }
-
-        let fsObj = JSValue(newObjectIn: ctx)!
-        Self.setFunction(
-            "mkdir", on: fsObj,
-            { (pathVal: JSValue, optsVal: JSValue) -> JSValue in
-                let recursive =
-                    (optsVal.isObject && !optsVal.isNull)
-                    ? ((optsVal.toDictionary()?["recursive"] as? Bool) ?? true) : true
-                return runJailed(pathVal, true, "") { repl, url in
-                    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: recursive)
-                    return repl.artifactJail.relativePath(for: url)
-                }
-            } as @convention(block) (JSValue, JSValue) -> JSValue)
-        Self.setFunction(
-            "writeFile", on: fsObj,
-            { (pathVal: JSValue, contentVal: JSValue) -> JSValue in
-                runJailed(pathVal, true, "") { repl, url in
-                    try FileManager.default.createDirectory(
-                        at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    let data: Data
-                    if contentVal.isObject, let dict = contentVal.toDictionary() as? [String: Any],
-                        let b64 = dict["base64"] as? String, let decoded = Data(base64Encoded: b64)
-                    {
-                        data = decoded
-                    } else {
-                        data = Data((contentVal.toString() ?? "").utf8)
-                    }
-                    try data.write(to: url, options: .atomic)
-                    return ["path": repl.artifactJail.relativePath(for: url), "byteCount": data.count]
-                }
-            } as @convention(block) (JSValue, JSValue) -> JSValue)
-        Self.setFunction(
-            "readFile", on: fsObj,
-            { (pathVal: JSValue, encodingVal: JSValue) -> JSValue in
-                let encoding = encodingVal.isString ? (encodingVal.toString()?.lowercased() ?? "utf8") : "utf8"
-                return runJailed(pathVal, false, "") { _, url in
-                    let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
-                    let size = (attrs[.size] as? NSNumber)?.intValue ?? 0
-                    guard size <= Self.maxJailedFileBytes else {
-                        let mb = Self.maxJailedFileBytes / (1_024 * 1_024)
-                        throw OhmJSREPLError.bridgeFailed("File exceeds \(mb) MB REPL limit (\(size) bytes)")
-                    }
-                    let data = try Data(contentsOf: url)
-                    if encoding == "base64" { return data.base64EncodedString() }
-                    guard let text = String(data: data, encoding: .utf8) else {
-                        throw OhmJSREPLError.bridgeFailed("File is not valid UTF-8")
-                    }
-                    return text
-                }
-            } as @convention(block) (JSValue, JSValue) -> JSValue)
-        Self.setFunction(
-            "stat", on: fsObj,
-            { (pathVal: JSValue) -> JSValue in
-                runJailed(pathVal, false, "") { repl, url in
-                    let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
-                    let fileType = attrs[.type] as? FileAttributeType
-                    return [
-                        "size": (attrs[.size] as? NSNumber)?.intValue ?? 0, "isFile": fileType == .typeRegular,
-                        "isDirectory": fileType == .typeDirectory,
-                        "mtimeMs": ((attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0) * 1000.0,
-                        "path": repl.artifactJail.relativePath(for: url),
-                    ]
-                }
-            } as @convention(block) (JSValue) -> JSValue)
-        Self.setFunction(
-            "readdir", on: fsObj,
-            { (pathVal: JSValue) -> JSValue in
-                runJailed(pathVal, false, ".") { _, url in
-                    try FileManager.default.contentsOfDirectory(atPath: url.path).sorted()
-                }
-            } as @convention(block) (JSValue) -> JSValue)
-        ctx.setObject(fsObj, forKeyedSubscript: "fs" as NSString)
     }
 
     private func installPlaywrightWrapperJS(in ctx: JSContext) {
         ctx.evaluateScript(
             """
             (() => {
-              const tabIDFrom = (pageOrID) => {
-                if (!pageOrID) return undefined;
-                if (typeof pageOrID === 'string') return pageOrID;
-                if (typeof pageOrID === 'object') return pageOrID.id || pageOrID.tabID || pageOrID.targetId || undefined;
-                return undefined;
-              };
-
+              const str = (v) => String(v ?? '');
+              const isObj = (v) => Boolean(v && typeof v === 'object');
+              const isBool = (v) => typeof v === 'boolean';
+              const toStrs = (v) => Array.isArray(v) ? v.map(String) : [];
+              const opt = (o, k, out = k) => o?.[k] ? { [out]: String(o[k]) } : {};
+              const scope = (tabID, extra) => ({ ...(tabID ? { tabID } : {}), ...(extra || {}) });
+              const tabIDFrom = (v) => typeof v === 'string' ? v : isObj(v) ? (v.id || v.tabID || v.targetId) : undefined;
               const buildSnapshotArgs = (tabID, opts) => {
-                const o = (opts && typeof opts === 'object') ? opts : {};
-                const args = { interactiveOnly: typeof o.interactiveOnly === 'boolean' ? o.interactiveOnly : (typeof o.interactive === 'boolean' ? o.interactive : true) };
+                const o = isObj(opts) ? opts : {};
+                const args = { interactiveOnly: isBool(o.interactiveOnly) ? o.interactiveOnly : (isBool(o.interactive) ? o.interactive : true) };
                 if (o.tabID || tabID) args.tabID = o.tabID || tabID;
-                if (typeof o.showHidden === 'boolean') args.showHidden = o.showHidden;
+                if (isBool(o.showHidden)) args.showHidden = o.showHidden;
                 if (typeof o.selector === 'string') args.selector = o.selector;
-                if (typeof o.ref === 'string') args.ref = o.ref;
-                else if (typeof o.rootRef === 'string') args.ref = o.rootRef;
+                const ref = typeof o.ref === 'string' ? o.ref : (typeof o.rootRef === 'string' ? o.rootRef : undefined);
+                if (ref !== undefined) args.ref = ref;
                 return args;
               };
-
-              // One `browser_act` route for locator, page, and global helpers (`press` text = key names).
-              const act = async (tabID, ref, action, extra) => __ohmDispatch('browser_act', {
-                ...(tabID ? { tabID } : {}), ref: await refAt(tabID, String(ref ?? '')), action, ...(extra || {})
+              const act = async (tabID, ref, action, extra) =>
+                __ohmDispatch('browser_act', scope(tabID, { ref: await refAt(tabID, str(ref)), action, ...extra }));
+              const text = (value) => ({ text: str(value) });
+              const uploadArgs = (content, o) => ({
+                text: str(content), ...opt(o, 'fileName'), ...opt(o, 'mimeType'), ...opt(o, 'path'), ...opt(o, 'base64', 'contentBase64')
               });
-              const text = (value) => ({ text: String(value ?? '') });
-              const uploadArgs = (content, opts) => ({
-                text: String(content ?? ''),
-                ...(opts?.fileName ? { fileName: String(opts.fileName) } : {}),
-                ...(opts?.mimeType ? { mimeType: String(opts.mimeType) } : {}),
-                ...(opts?.path ? { path: String(opts.path) } : {}),
-                ...(opts?.base64 ? { contentBase64: String(opts.base64) } : {})
-              });
-              // Playwright's setInputFiles: a local path, or { name, mimeType, buffer: base64 }.
               const fileArgs = (file) => Array.isArray(file) && file.every((f) => typeof f === 'string')
                 ? { paths: file }
                 : Array.isArray(file) ? fileArgs(file[0]) : typeof file === 'string' ? { paths: [file] }
@@ -976,10 +889,6 @@ public final class OhmJSREPL: @unchecked Sendable {
                 }
                 return text(key);
               };
-
-              // Text of a snapshot tree: each `[ref] role "name" … value="…"` or `kind "text"` entry reads as its quoted
-              // name, else its value, else its unquoted words minus state flags. Hints, the truncation footer, and
-              // field syntax drop out; quoted values may span lines.
               const STATE_WORDS = new Set(['required', 'invalid', 'checked', 'unchecked', 'mixed', 'disabled', 'busy',
                 'readonly', 'selected', 'pressed', 'unpressed', 'current', 'expanded', 'collapsed', 'multiple', 'richtext', 'upload']);
               const entryText = (entry) => {
@@ -991,11 +900,8 @@ public final class OhmJSREPL: @unchecked Sendable {
                   .split(/\\s+/).filter((w) => w && !STATE_WORDS.has(w)).join(' ');
               };
               const treeText = (tree) => {
-                const entries = [''];
+                const entries = [''], lines = new Set(), code = /\\n *(?:\\d+|\\?)\\| ([^\\n]*)/y;
                 let quoted = false;
-                // An editor's numbered lines are its text just as it is, and stand for its entry.
-                const code = /\\n *(?:\\d+|\\?)\\| ([^\\n]*)/y;
-                const lines = new Set();
                 for (let i = 0; i < tree.length; i++) {
                   const c = tree[i];
                   code.lastIndex = i;
@@ -1013,251 +919,245 @@ public final class OhmJSREPL: @unchecked Sendable {
                 }
                 return entries.map((e, i) => lines.has(i) ? e : entryText(e)).filter((e, i) => e || lines.has(i)).join('\\n');
               };
-
-              // A `ref`-scoped snapshot holds just that element's subtree, read inside the current generation so every
-              // ref on the page keeps naming the same element; its text is the element's text.
               const at = (ref) => /^(g\\d+-)?(f\\d+-?)?[ep]\\d+$/.test(ref) ? { ref } : { selector: ref };
-              const refText = async (tabID, ref) => {
-                const snap = await __ohmDispatch('browser_snapshot', { ...(tabID ? { tabID } : {}), ...at(ref), interactiveOnly: false });
-                return treeText(String(snap?.tree ?? ''));
-              };
-              // A CSS selector names the first element it matches, whose ref a fresh outline of just that gives.
+              const refText = async (tabID, ref) =>
+                treeText(str((await __ohmDispatch('browser_snapshot', scope(tabID, { ...at(ref), interactiveOnly: false })))?.tree));
               const refAt = async (tabID, ref) => {
                 if (at(ref).ref) return ref;
                 if (!ref.trim()) throw new Error("Name what to act on: a ref from page.snapshot(), such as 'e3', or a CSS selector.");
-                const snap = await __ohmDispatch('browser_snapshot', { ...(tabID ? { tabID } : {}), selector: ref, interactiveOnly: false, includeRefs: true });
+                const snap = await __ohmDispatch('browser_snapshot', scope(tabID, { selector: ref, interactiveOnly: false, includeRefs: true }));
                 if (!snap?.refs?.length) throw new Error(`"${ref}" matches nothing shown. page.snapshot() lists what is there with refs.`);
                 return snap.refs[0].raw;
               };
-
               const makeLocator = (tabID, ref) => ({
                 ref,
                 click: (opts) => act(tabID, ref, opts?.button === 'right' ? 'rightclick' : 'click'),
                 dblclick: () => act(tabID, ref, 'doubleclick'),
                 dragTo: async (target) => act(tabID, await refAt(tabID, ref), 'drag', { toRef: String(target?.ref ?? target) }),
-                fill: (value) => act(tabID, ref, 'type', text(value)),
-                type: (value) => act(tabID, ref, 'type', text(value)),
+                fill: (value) => act(tabID, ref, 'type', text(value)), type: (value) => act(tabID, ref, 'type', text(value)),
                 press: (key) => act(tabID, ref, 'press', requireKey(key)),
                 selectOption: (value) => act(tabID, ref, 'select', text(value)),
-                hover: () => act(tabID, ref, 'hover'),
-                focus: () => act(tabID, ref, 'focus'),
+                hover: () => act(tabID, ref, 'hover'), focus: () => act(tabID, ref, 'focus'),
                 scroll: (direction) => act(tabID, ref, 'scroll', text(direction ?? 'down')),
                 upload: (content, opts) => act(tabID, ref, 'upload', uploadArgs(content, opts)),
                 setInputFiles: (file) => act(tabID, ref, 'upload', fileArgs(file)),
-                textContent: () => refText(tabID, ref),
-                innerText: () => refText(tabID, ref)
+                textContent: () => refText(tabID, ref), innerText: () => refText(tabID, ref)
               });
-
+              const screenshotArgs = (opts) => {
+                if (typeof opts === 'boolean') return { annotated: opts };
+                const args = { annotated: Boolean(opts?.annotated) };
+                for (const key of ['fullPage', 'ref', 'selector', 'part', 'format', 'width', 'colorScheme', 'show']) {
+                  if (opts?.[key] != null) args[key] = opts[key];
+                }
+                return args;
+              };
               const makePage = (tabID, metadata) => {
                 const id = tabID ?? metadata?.id ?? null;
-                const scoped = (extra) => ({ ...(tabID ? { tabID } : {}), ...(extra || {}) });
+                const call = (tool, extra) => __ohmDispatch(tool, scope(tabID, extra));
+                const nav = (action, extra) => call('browser_navigate', { action, ...extra });
+                const evaluateFn = async (expression, arg, options) => {
+                  const opts = options ?? (arg?.world === 'page' ? arg : undefined);
+                  const passed = arg === undefined || arg === opts ? '' : JSON.stringify(arg);
+                  const source = typeof expression === 'function' ? `(${expression.toString()})(${passed})` : str(expression);
+                  const out = (await call('browser_evaluate', { expression: source, ...(opts?.world === 'page' ? { world: 'page' } : {}) }))?.result;
+                  if (typeof out !== 'string') return out;
+                  try { return JSON.parse(out); } catch { return out; }
+                };
                 return {
-                  __isOhmPage: true, ...(metadata && typeof metadata === 'object' ? metadata : {}), id, tabID: id, targetId: id,
-                  url: async () => (await __ohmDispatch('browser_evaluate', scoped({ query: 'url' })))?.result ?? '',
-                  title: async () => (await __ohmDispatch('browser_evaluate', scoped({ query: 'title' })))?.result ?? '',
-                  evaluate: async (expression, arg, options) => {
-                    const opts = options ?? (arg?.world === 'page' ? arg : undefined);
-                    const passed = arg === undefined || arg === opts ? '' : JSON.stringify(arg);
-                    const source = typeof expression === 'function' ? `(${expression.toString()})(${passed})` : String(expression ?? '');
-                    const out = (await __ohmDispatch('browser_evaluate', scoped({ expression: source, ...(opts?.world === 'page' ? { world: 'page' } : {}) })))?.result;
-                    if (typeof out !== 'string') return out;
-                    try { return JSON.parse(out); } catch { return out; }
+                  __isOhmPage: true, ...(isObj(metadata) ? metadata : {}), id, tabID: id, targetId: id,
+                  url: async () => (await call('browser_evaluate', { query: 'url' }))?.result ?? '',
+                  title: async () => (await call('browser_evaluate', { query: 'title' }))?.result ?? '',
+                  evaluate: evaluateFn, eval: evaluateFn,
+                  text: async () => {
+                    const read = await call('browser_read');
+                    const body = (Array.isArray(read?.paragraphs) ? read.paragraphs : []).join('\\n\\n');
+                    return body || ((await call('browser_evaluate', { query: 'visible_text' }))?.result ?? '');
                   },
                   waitForTimeout: (ms) => sleep(ms),
-                  console: (opts) => __ohmDispatch('browser_console', scoped(opts)),
-                  network: (opts) => __ohmDispatch('browser_network', scoped(opts)),
+                  console: (opts) => call('browser_console', opts), network: (opts) => call('browser_network', opts),
                   snapshot: (opts) => __ohmDispatch('browser_snapshot', buildSnapshotArgs(tabID, opts)),
-                  read: () => __ohmDispatch('browser_read', scoped()),
-                  screenshot: (opts) => __ohmDispatch('browser_screenshot', scoped({ annotated: Boolean(opts?.annotated) })),
-                  annotatedScreenshot: () => __ohmDispatch('browser_screenshot', scoped({ annotated: true })),
-                  goto: (url) => __ohmDispatch('browser_navigate', scoped({ action: 'goto', url: String(url ?? '') })),
-                  goBack: () => __ohmDispatch('browser_navigate', scoped({ action: 'back' })),
-                  goForward: () => __ohmDispatch('browser_navigate', scoped({ action: 'forward' })),
-                  reload: (opts) => __ohmDispatch('browser_navigate', scoped({ action: 'reload', ...(opts?.engine ? { engine: String(opts.engine) } : {}) })),
-                  close: () => __ohmDispatch('browser_close', scoped()),
-                  locator: (ref) => makeLocator(tabID, String(ref ?? '')),
-                  click: (ref) => act(tabID, ref, 'click'),
-                  fill: (ref, value) => act(tabID, ref, 'type', text(value)),
-                  press: (ref, key) => act(tabID, ref, 'press', requireKey(key)),
-                  hover: (ref) => act(tabID, ref, 'hover')
+                  read: () => call('browser_read'),
+                  screenshot: (opts) => call('browser_screenshot', screenshotArgs(opts)),
+                  annotatedScreenshot: () => call('browser_screenshot', { annotated: true }),
+                  goto: (url) => nav('goto', { url: str(url) }), goBack: () => nav('back'), goForward: () => nav('forward'),
+                  reload: (opts) => nav('reload', opt(opts, 'engine')), close: () => call('browser_close'),
+                  locator: (ref) => makeLocator(tabID, str(ref)),
+                  click: (ref) => act(tabID, ref, 'click'), fill: (ref, value) => act(tabID, ref, 'type', text(value)),
+                  press: (ref, key) => act(tabID, ref, 'press', requireKey(key)), hover: (ref) => act(tabID, ref, 'hover')
                 };
               };
-
-              globalThis.listBrowserTabs = async () => {
-                const list = await __ohmDispatch('browser_tabs', {});
-                return Array.isArray(list) ? list.map((t) => ({ ...t, targetId: t.id, url: t.urlString })) : [];
-              };
-              globalThis.attachBrowserTab = async (targetId) => makePage((await __ohmAttachTab(String(targetId ?? '')))?.id || String(targetId ?? ''));
-              globalThis.attachActiveBrowserTab = async () => makePage((await __ohmAttachActiveTab())?.id);
-              globalThis.getTabByTargetId = async (targetId) => {
-                const idStr = String(targetId ?? '');
-                const found = (await globalThis.listBrowserTabs()).find((t) => t.id === idStr || t.targetId === idStr);
-                return found ? makePage(found.id, found) : null;
-              };
-              globalThis.openTab = async (url, background) => {
-                const tab = await __ohmDispatch('browser_open', { url: String(url ?? ''), background: Boolean(background) });
-                return makePage(tab?.id, tab);
-              };
-              globalThis.openBackgroundTab = (url) => globalThis.openTab(url, true);
-              const accountArgs = (account, tabID) => ({ ...(account ? { account: String(account) } : {}), ...(tabID ? { tabID: String(tabID) } : {}) });
-              globalThis.signIn = (account, tabID) => __ohmDispatch('browser_sign_in', accountArgs(account, tabID));
-              globalThis.vault = { newPassword: (account, tabID) => __ohmDispatch('vault_new_password', accountArgs(account, tabID)) };
-
-              // Runs `fn(p)` on its own background tab once it has loaded, and closes the tab however `fn` ends. `p` always
-              // means that tab, so calls never land on the tab a person is looking at.
+              const accountArgs = (account, tabID) => ({ ...opt({ account }, 'account'), ...opt({ tabID }, 'tabID') });
               const ownedPage = (tabID) => {
                 const p = makePage(tabID);
                 p.fill = (ref, value) => act(tabID, ref, 'fill', text(value));
-                p.eval = p.evaluate;
-                p.text = async () => {
-                  const read = await p.read();
-                  const body = (Array.isArray(read?.paragraphs) ? read.paragraphs : []).join('\\n\\n');
-                  if (body) return body;
-                  const visible = await __ohmDispatch('browser_evaluate', { tabID, query: 'visible_text' });
-                  return visible?.result ?? '';
-                };
                 return p;
               };
               const needsFunction = (name, fn) => {
                 if (typeof fn !== 'function') throw new TypeError(`${name} needs a function, e.g. ${name}(…, (p) => p.title())`);
               };
-              globalThis.withTab = async (url, fn) => {
-                needsFunction('withTab', fn);
-                // A tab that is open already is only used, and stays open.
-                const open = tabIDFrom(url);
-                if (/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(open ?? '')) return fn(ownedPage(open));
-                const { id } = await __ohmOpenOwnedTab(String(url ?? ''));
-                try {
-                  return await fn(ownedPage(id));
-                } finally {
-                  await __ohmCloseOwnedTab(id);
-                }
-              };
-              // `withTab` over many pages, four at a time. Results keep the order of `urls`; a page that fails becomes
-              // `{ url, error }`, like `openAll`, so one bad page never costs the others.
-              globalThis.withTabs = async (urls, fn) => {
-                needsFunction('withTabs', fn);
-                const list = Array.isArray(urls) ? urls.map(String) : [];
-                const results = new Array(list.length);
-                let next = 0;
-                const worker = async () => {
-                  while (next < list.length) {
-                    const i = next++;
-                    try {
-                      results[i] = await globalThis.withTab(list[i], (p) => fn(p, list[i], i));
-                    } catch (e) {
-                      const error = String(e?.message ?? e);
-                      // This evaluation is over; carrying on would open tabs on behalf of the next one.
-                      if (error === 'Evaluation expired') throw e;
-                      results[i] = { url: list[i], error };
-                    }
-                  }
-                };
-                await Promise.all(Array.from({ length: Math.min(4, list.length) }, worker));
-                return results;
-              };
-              globalThis.openAll = (urls, opts) => __ohmDispatch('browser_open', {
-                urls: Array.isArray(urls) ? urls.map(String) : [],
-                returnSnapshot: opts?.returnSnapshot ?? true,
-                returnRead: Boolean(opts?.returnRead)
-              });
-              globalThis.fetchAll = (urls, opts) => __ohmDispatch('browser_fetch', {
-                urls: Array.isArray(urls) ? urls.map(String) : [String(urls ?? '')],
-                ...(opts?.maxChars ? { maxChars: Number(opts.maxChars) } : {}),
-                ...(opts?.maxLinks ? { maxLinks: Number(opts.maxLinks) } : {})
-              });
-              globalThis.readAll = (tabIDs) => __ohmDispatch('browser_read', {
-                tabIDs: Array.isArray(tabIDs) ? tabIDs.map(tabIDFrom).filter(Boolean) : []
-              });
-
-              globalThis.closeTab = (tabOrID) => __ohmDispatch('browser_close', { tabID: tabIDFrom(tabOrID) || '' });
-
-              globalThis.snapshot = (pageOrOpts, maybeOpts) => {
-                const isPage = pageOrOpts && typeof pageOrOpts === 'object' &&
-                  (pageOrOpts.__isOhmPage || typeof pageOrOpts.tabID === 'string' || typeof pageOrOpts.id === 'string');
-                const tid = (isPage || typeof pageOrOpts === 'string') ? tabIDFrom(pageOrOpts) : undefined;
-                return __ohmDispatch('browser_snapshot', buildSnapshotArgs(tid, tid ? maybeOpts : pageOrOpts));
-              };
-              globalThis.annotatedScreenshot = (pageOrID) =>
-                __ohmDispatch('browser_screenshot', { ...(tabIDFrom(pageOrID) ? { tabID: tabIDFrom(pageOrID) } : {}), annotated: true });
               Object.assign(globalThis, {
-                click: (ref) => act(undefined, ref, 'click'),
-                type: (ref, value) => act(undefined, ref, 'type', text(value)),
-                fill: (ref, value) => act(undefined, ref, 'fill', text(value)),
-                press: (ref, key) => act(undefined, ref, 'press', requireKey(key)),
-                select: (ref, value) => act(undefined, ref, 'select', text(value)),
-                hover: (ref) => act(undefined, ref, 'hover'),
-                focus: (ref) => act(undefined, ref, 'focus'),
-                scroll: (ref, dir) => act(undefined, ref, 'scroll', text(dir ?? 'down')),
+                listBrowserTabs: async () => { const list = await __ohmDispatch('browser_tabs', {}); return Array.isArray(list) ? list.map((t) => ({ ...t, targetId: t.id, url: t.urlString })) : []; },
+                attachBrowserTab: async (targetId) => makePage((await __ohmAttachTab(str(targetId)))?.id || str(targetId)),
+                attachActiveBrowserTab: async () => makePage((await __ohmAttachActiveTab())?.id),
+                getTabByTargetId: async (targetId) => {
+                  const idStr = str(targetId);
+                  const found = (await globalThis.listBrowserTabs()).find((t) => t.id === idStr || t.targetId === idStr);
+                  return found ? makePage(found.id, found) : null;
+                },
+                openTab: async (url, background) => {
+                  const tab = await __ohmDispatch('browser_open', { url: str(url), background: Boolean(background) });
+                  return makePage(tab?.id, tab);
+                },
+                openBackgroundTab: (url) => globalThis.openTab(url, true),
+                login: (args, tabID) => __ohmDispatch('browser_login', { ...(args || {}), ...(tabID ? { tabID } : {}) }),
+                vault: { newPassword: (account, tabID) => __ohmDispatch('vault_new_password', accountArgs(account, tabID)) },
+                withTab: async (url, fn) => {
+                  needsFunction('withTab', fn);
+                  const open = tabIDFrom(url);
+                  if (/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(open ?? '')) return fn(ownedPage(open));
+                  const { id } = await __ohmOpenOwnedTab(str(url));
+                  try { return await fn(ownedPage(id)); } finally { await __ohmCloseOwnedTab(id); }
+                },
+                withTabs: async (urls, fn) => {
+                  needsFunction('withTabs', fn);
+                  const list = toStrs(urls), results = new Array(list.length);
+                  let next = 0;
+                  const worker = async () => {
+                    while (next < list.length) {
+                      const i = next++;
+                      try { results[i] = await globalThis.withTab(list[i], (p) => fn(p, list[i], i)); }
+                      catch (e) {
+                        const error = str(e?.message ?? e);
+                        if (error === 'Evaluation expired') throw e;
+                        results[i] = { url: list[i], error };
+                      }
+                    }
+                  };
+                  await Promise.all(Array.from({ length: Math.min(4, list.length) }, worker));
+                  return results;
+                },
+                openAll: (urls, opts) => __ohmDispatch('browser_open', {
+                  urls: toStrs(urls), returnSnapshot: opts?.returnSnapshot ?? true, returnRead: Boolean(opts?.returnRead)
+                }),
+                fetchAll: (urls, opts) => __ohmDispatch('browser_fetch', {
+                  urls: Array.isArray(urls) ? urls.map(String) : [str(urls)],
+                  ...(opts?.maxChars ? { maxChars: Number(opts.maxChars) } : {}),
+                  ...(opts?.maxLinks ? { maxLinks: Number(opts.maxLinks) } : {})
+                }),
+                readAll: (tabIDs) => __ohmDispatch('browser_read', { tabIDs: Array.isArray(tabIDs) ? tabIDs.map(tabIDFrom).filter(Boolean) : [] }),
+                closeTab: (tabOrID) => __ohmDispatch('browser_close', { tabID: tabIDFrom(tabOrID) || '' }),
+                snapshot: (pageOrOpts, maybeOpts) => {
+                  const isPage = isObj(pageOrOpts) &&
+                    (pageOrOpts.__isOhmPage || typeof pageOrOpts.tabID === 'string' || typeof pageOrOpts.id === 'string');
+                  const tid = (isPage || typeof pageOrOpts === 'string') ? tabIDFrom(pageOrOpts) : undefined;
+                  return __ohmDispatch('browser_snapshot', buildSnapshotArgs(tid, tid ? maybeOpts : pageOrOpts));
+                },
+                annotatedScreenshot: (pageOrID) => __ohmDispatch('browser_screenshot', scope(tabIDFrom(pageOrID), { annotated: true })),
+                click: (ref) => act(undefined, ref, 'click'), type: (ref, value) => act(undefined, ref, 'type', text(value)),
+                fill: (ref, value) => act(undefined, ref, 'fill', text(value)), press: (ref, key) => act(undefined, ref, 'press', requireKey(key)),
+                select: (ref, value) => act(undefined, ref, 'select', text(value)), hover: (ref) => act(undefined, ref, 'hover'),
+                focus: (ref) => act(undefined, ref, 'focus'), scroll: (ref, dir) => act(undefined, ref, 'scroll', text(dir ?? 'down')),
                 upload: (ref, name, content) => act(undefined, ref, 'upload', uploadArgs(content ?? 'Sample content', { fileName: name ?? 'document.txt' })),
                 setInputFiles: (ref, file) => act(undefined, ref, 'upload', fileArgs(file)),
-                batch: (actions) => __ohmDispatch('browser_batch', { actions: Array.isArray(actions) ? actions : [] }),
-                navigate: (url) => __ohmDispatch('browser_navigate', { action: 'goto', url: String(url ?? '') }),
-                read: () => __ohmDispatch('browser_read', {}),
-                screenshot: (annotated) => __ohmDispatch('browser_screenshot', { annotated: Boolean(annotated) }),
-                computer: (action, opts) => __ohmDispatch('computer', { nodes: true, ...(opts || {}), action: String(action ?? '') }),
-                memorySearch: (query, limit) => __ohmDispatch('memory_search', { query: String(query ?? ''), limit: limit === undefined ? 10 : Number(limit) })
+                batch: (actions, tabID) => __ohmDispatch('browser_batch', { ...(tabID ? { tabID: tabIDFrom(tabID) } : {}), actions: Array.isArray(actions) ? actions : [] }),
+                copy: (target, opts) => {
+                  const args = isObj(target) && !target.id && !target.tabID ? { ...target } : { ...(isObj(opts) ? opts : {}) };
+                  if (typeof target === 'string') args[/^[0-9a-f]{8}-/i.test(target) ? 'tabID' : 'url'] = target;
+                  else if (isObj(target) && (target.tabID || target.id)) args.tabID = tabIDFrom(target);
+                  return __ohmDispatch('browser_copy', args);
+                },
+                evaluate: (exprOrQuery, opts) => {
+                  const isQuery = isObj(opts) && opts.query;
+                  const args = typeof exprOrQuery === 'object' ? exprOrQuery : { [isQuery ? 'query' : 'expression']: str(exprOrQuery), ...(isObj(opts) ? opts : {}) };
+                  return __ohmDispatch('browser_evaluate', args);
+                },
+                console: Object.assign((opts) => __ohmDispatch('browser_console', isObj(opts) ? opts : {}), console),
+                network: (opts) => __ohmDispatch('browser_network', isObj(opts) ? opts : {}),
+                inspect: (opts) => __ohmDispatch('browser_inspect', isObj(opts) ? opts : {}),
+                transcript: (opts) => __ohmDispatch('browser_transcript', isObj(opts) ? opts : {}),
+                media: (opts) => __ohmDispatch('browser_media', isObj(opts) ? opts : {}),
+                menu: (opts) => __ohmDispatch('browser_menu', typeof opts === 'string' ? { do: opts } : (isObj(opts) ? opts : {})),
+                focus: (tabOrID) => __ohmDispatch('browser_focus', tabOrID ? { tabID: tabIDFrom(tabOrID) } : {}),
+                spaces: (opts) => __ohmDispatch('browser_spaces', isObj(opts) ? opts : {}),
+                adblock: (opts) => __ohmDispatch('browser_adblock', typeof opts === 'string' ? { action: opts } : (isObj(opts) ? opts : {})),
+                navigate: (url) => __ohmDispatch('browser_navigate', { action: 'goto', url: str(url) }),
+                read: () => __ohmDispatch('browser_read', {}), screenshot: (opts) => __ohmDispatch('browser_screenshot', screenshotArgs(opts)),
+                computer: (action, opts) => __ohmDispatch('computer', { nodes: true, ...(opts || {}), action: str(action) }),
+                memorySearch: (query, limit) => __ohmDispatch('memory', { action: 'search', query: str(query), limit: limit === undefined ? 10 : Number(limit) })
               });
-
-              // Live `page`/`tabs` getters; a top-level `const page = …` / `const tabs = …` (rewritten to a
-              // globalThis assignment) replaces the getter with the user's value instead of silently dropping it.
+              // Live `page`/`tabs` getters; a top-level `const page = …` / `const tabs = …` replaces the getter.
               const liveGlobal = (name, get) => Object.defineProperty(globalThis, name, {
-                configurable: true,
-                enumerable: true,
-                get,
-                set: (value) => Object.defineProperty(globalThis, name, {
-                  value, writable: true, configurable: true, enumerable: true
-                })
+                configurable: true, enumerable: true, get,
+                set: (value) => Object.defineProperty(globalThis, name, { value, writable: true, configurable: true, enumerable: true })
               });
-              // Which tab a page with no ID means is Ohm's to say each time: the person may have moved on since.
               liveGlobal('page', () => makePage(null));
-              // `await tabs` lists them.
               liveGlobal('tabs', () => {
                 const list = globalThis.listBrowserTabs;
                 const get = (id) => {
-                  if (!tabIDFrom(id)) throw new Error('tabs.get needs a tab ID. await tabs.list() has each tab with its id.');
-                  return makePage(tabIDFrom(id));
+                  const tid = tabIDFrom(id);
+                  if (!tid) throw new Error('tabs.get needs a tab ID. await tabs.list() has each tab with its id.');
+                  return makePage(tid);
                 };
-                return Object.defineProperty({
-                  list, get, open: globalThis.openTab, active: globalThis.attachActiveBrowserTab
-                }, 'then', { value: (...then) => list().then(...then) });
+                return Object.defineProperty({ list, get, open: globalThis.openTab, active: globalThis.attachActiveBrowserTab },
+                  'then', { value: (...then) => list().then(...then) });
               });
             })();
             """)
     }
 
+    // MARK: - Helpers
+
     private func describeException(
-        _ exception: JSValue,
-        in jsCtx: JSContext,
-        terminateFlag: TerminateFlag,
-        pollLimit: Double
+        _ exception: JSValue, in jsCtx: JSContext, terminateFlag: TerminateFlag, pollLimit: Double
     ) -> String {
         let raw = runWithExecutionLimit(in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit) {
-            exception.toString() ?? "Unknown JS exception"
+            Self.formatException(exception, in: jsCtx)
         }
-        if jsCtx.exception != nil {
-            jsCtx.exception = nil
-            return terminateFlag.shouldStop() ? Self.terminationMessage : "Unknown JS exception"
+        guard jsCtx.exception != nil else { return raw }
+        jsCtx.exception = nil
+        return terminateFlag.shouldStop() ? Self.terminationMessage : "Unknown JS exception"
+    }
+
+    private static func formatException(_ exception: JSValue, in _: JSContext) -> String {
+        let name = exception.isObject ? exception.objectForKeyedSubscript("name")?.toString() : nil
+        let msg = exception.isObject ? exception.objectForKeyedSubscript("message")?.toString() : nil
+        let line = exception.isObject ? exception.objectForKeyedSubscript("line")?.toInt32() : nil
+        let raw = (msg?.isEmpty == false ? msg! : nil) ?? exception.toString() ?? "Unknown JS exception"
+        let prefix =
+            msg?.isEmpty == false ? (name.flatMap { $0.isEmpty ? nil : "\($0): " } ?? "") : ""
+        let base = prefix + compactErrorMessage(raw)
+        let withLine =
+            (raw.count > 240 || name == "TypeError") && (line ?? 0) > 0 && !base.contains("(line ")
+            ? "\(base) (line \(line!))" : base
+        return SecretRedactor.redact(withLine)
+    }
+
+    /// Prevents JSC from echoing a multi-hundred-byte user script body inside TypeError messages.
+    private static func compactErrorMessage(_ message: String) -> String {
+        let normalized = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard normalized.count > 240 else { return normalized }
+        if normalized.contains("is not a function") {
+            let suffix = normalized.components(separatedBy: " is not a function").last ?? ""
+            return "Expression is not a function" + (suffix.isEmpty ? "" : suffix.prefix(80))
         }
-        return SecretRedactor.redact(raw)
+        if let newline = normalized.firstIndex(of: "\n") {
+            let firstLine = normalized[..<newline].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !firstLine.isEmpty && firstLine.count <= 240 { return firstLine }
+        }
+        return String(normalized.prefix(240)) + "…"
     }
 
     private func runWithExecutionLimit<T>(
-        in jsCtx: JSContext,
-        terminateFlag: TerminateFlag,
-        pollLimit: Double,
-        _ work: () -> T
+        in jsCtx: JSContext, terminateFlag: TerminateFlag, pollLimit: Double, _ work: () -> T
     ) -> T {
         let isOutermost = executionLimitDepth == 0
         executionLimitDepth += 1
         defer { executionLimitDepth -= 1 }
-        guard isOutermost else {
-            return work()
-        }
+        guard isOutermost else { return work() }
         let groupRef = JSContextGetGroup(jsCtx.jsGlobalContextRef)
         return withExtendedLifetime(terminateFlag) {
-            let flagPtr = Unmanaged.passUnretained(terminateFlag).toOpaque()
-            jscSetExecutionTimeLimit?(groupRef, pollLimit, jscTerminateCallback, flagPtr)
+            jscSetExecutionTimeLimit?(
+                groupRef, pollLimit, jscTerminateCallback, Unmanaged.passUnretained(terminateFlag).toOpaque())
             defer { jscClearExecutionTimeLimit?(groupRef) }
             return work()
         }
@@ -1267,14 +1167,16 @@ public final class OhmJSREPL: @unchecked Sendable {
         target.setObject(block as AnyObject, forKeyedSubscript: name as NSString)
     }
 
+    private static func jsDictionary(_ value: JSValue) -> [String: Any] {
+        (value.isObject && !value.isNull && !value.isUndefined) ? (value.toDictionary() as? [String: Any] ?? [:]) : [:]
+    }
+
     private func makeTokenPromise(
         _ operation: @escaping @Sendable (REPLEvaluationToken) async throws -> String
     ) -> JSValue {
         let token = activeEvaluationToken
         return makePromise(token: token) {
-            guard let token, !token.isRevoked else {
-                throw OhmJSREPLError.bridgeFailed("Evaluation expired")
-            }
+            guard let token, !token.isRevoked else { throw OhmJSREPLError.bridgeFailed("Evaluation expired") }
             return try await operation(token)
         }
     }
@@ -1287,9 +1189,12 @@ public final class OhmJSREPL: @unchecked Sendable {
         return JSValue(newPromiseIn: ctx) { [weak self] resolve, reject in
             let resolveBox = UncheckedJSValueBox(resolve)
             let rejectBox = UncheckedJSValueBox(reject)
+            func expire() {
+                let err = JSValue(newErrorFromMessage: "Evaluation expired", in: ctx)
+                rejectBox.value?.call(withArguments: [err as Any])
+            }
             guard let token, !token.isRevoked else {
-                let errVal = JSValue(newErrorFromMessage: "Evaluation expired", in: ctx)
-                rejectBox.value?.call(withArguments: [errVal as Any])
+                expire()
                 return
             }
             let launched = token.launchChildTask { [weak self] in
@@ -1307,10 +1212,7 @@ public final class OhmJSREPL: @unchecked Sendable {
                     self?.answer(rejectBox, for: token) { JSValue(newErrorFromMessage: msg, in: ctx) }
                 }
             }
-            if !launched {
-                let errVal = JSValue(newErrorFromMessage: "Evaluation expired", in: ctx)
-                rejectBox.value?.call(withArguments: [errVal as Any])
-            }
+            if !launched { expire() }
         }
     }
 
@@ -1325,60 +1227,45 @@ public final class OhmJSREPL: @unchecked Sendable {
             self.runWithExecutionLimit(
                 in: ctx, terminateFlag: token.terminateFlag, pollLimit: min(self.timeoutSeconds, 0.05)
             ) {
-                let value = make()
-                _ = function.value?.call(withArguments: [value as Any])
+                _ = function.value?.call(withArguments: [make() as Any])
             }
             guard ctx.exception != nil else { return }
             ctx.exception = nil
-            if token.isRevoked || token.terminateFlag.shouldStop(), self.activeEvaluationToken === token {
-                self.activeEvaluationToken = nil
-                JSGarbageCollect(ctx.jsGlobalContextRef)
+            guard token.isRevoked || token.terminateFlag.shouldStop(), self.activeEvaluationToken === token else {
+                return
             }
+            self.activeEvaluationToken = nil
+            JSGarbageCollect(ctx.jsGlobalContextRef)
         }
     }
-
-    // MARK: - Helpers
 
     /// Top-level `const/let/var name =` become `globalThis` assignments so bindings persist and re-running a
     /// snippet doesn't redeclare them. A plain script then runs as-is (its completion value is the result);
     /// one with top-level `await` or `return` runs in an async function that returns its trailing expression.
-    /// Every rewrite is syntax-checked, so the first one that parses wins; when none does, the plain async form
-    /// runs so the SyntaxError names the real mistake rather than the top-level `return` or `await`.
     static func prepareScript(_ raw: String, in ctx: JSContext) -> String {
         guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "undefined" }
         let body = hoistTopLevelDeclarations(raw)
         if hasValidSyntax(body, in: ctx) { return body }
 
         var core = body.trimmingCharacters(in: .whitespacesAndNewlines)
-        while core.hasSuffix(";") { core = String(core.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines) }
+        while core.hasSuffix(";") { core = core.dropLast().trimmingCharacters(in: .whitespacesAndNewlines) }
         let units = Array(core.utf16)
         let breaks = topLevelBreaks(units)
         // Try the longest trailing expression first: the whole body, then after the last `;`, then the last line.
         let splits =
             [-1]
-            + Set(
-                [
-                    breaks.last { units[$0] == semicolon },
-                    breaks.last { units[$0] == newline },
-                ].compactMap { $0 }
-            ).sorted()
+            + Set([breaks.last { units[$0] == semicolon }, breaks.last { units[$0] == newline }].compactMap { $0 })
+            .sorted()
         let returning = splits.compactMap { split -> String? in
             let head = String(decoding: units[..<(split + 1)], as: UTF16.self)
-            let tail = String(decoding: units[(split + 1)...], as: UTF16.self).trimmingCharacters(
-                in: .whitespacesAndNewlines)
-            let declares = ["function", "async function", "class", "{"].contains { tail.hasPrefix($0) }
-            return tail.isEmpty || declares ? nil : "\(head)\nreturn (\(tail)\n);"
+            let tail = String(decoding: units[(split + 1)...], as: UTF16.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !tail.isEmpty, !declarationPrefixes.contains(where: { tail.hasPrefix($0) }) else { return nil }
+            return "\(head)\nreturn (\(tail)\n);"
         }
         let wrapped = (returning + [body]).map { "(async () => {\n\($0)\n})()" }
         return wrapped.first { hasValidSyntax($0, in: ctx) } ?? wrapped[wrapped.count - 1]
     }
-
-    private static let terminationMessage = "JavaScript execution terminated."
-    private static let semicolon = UInt16(UInt8(ascii: ";"))
-    private static let newline = UInt16(UInt8(ascii: "\n"))
-    private static let topLevelDeclaration = try! NSRegularExpression(
-        pattern: #"[ \t]*(?:const|let|var)[ \t]+(?=[A-Za-z_$][A-Za-z0-9_$]*[ \t]*=(?!=))"#
-    )
 
     private static func hoistTopLevelDeclarations(_ code: String) -> String {
         let units = Array(code.utf16)
@@ -1392,61 +1279,61 @@ public final class OhmJSREPL: @unchecked Sendable {
         return text as String
     }
 
-    /// UTF-16 offsets of every `;` and newline outside brackets, strings, regex literals, and comments: where
-    /// top-level statements can end.
+    /// UTF-16 offsets of every `;` and newline outside brackets, strings, regex literals, and comments.
     static func topLevelBreaks(_ s: [UInt16]) -> [Int] {
-        func ascii(_ c: Unicode.Scalar) -> UInt16 { UInt16(c.value) }
+        let bs = UInt16(UInt8(ascii: "\\"))
+        let slash = UInt16(UInt8(ascii: "/"))
+        let star = UInt16(UInt8(ascii: "*"))
+        let lbr = UInt16(UInt8(ascii: "["))
+        let rbr = UInt16(UInt8(ascii: "]"))
         var breaks: [Int] = []
         var depth = 0
         var i = 0
-        var previous: Int?  // Last code unit outside whitespace and comments; decides whether `/` opens a regex.
+        var previous: Int?
         while i < s.count {
-            let start = i
-            switch s[i] {
-            case ascii("\""), ascii("'"), ascii("`"):
-                let quote = s[i]
+            let ch = s[i]
+            let next = i + 1 < s.count ? s[i + 1] : 0
+            var isComment = false
+            switch Unicode.Scalar(ch) {
+            case "'", "\"", "`":
                 i += 1
-                while i < s.count, s[i] != quote { i += s[i] == ascii("\\") ? 2 : 1 }
-            case ascii("/") where i + 1 < s.count && s[i + 1] == ascii("/"):
+                while i < s.count, s[i] != ch { i += s[i] == bs ? 2 : 1 }
+            case "/" where next == slash:
+                isComment = true
                 while i + 1 < s.count, s[i + 1] != newline { i += 1 }
-            case ascii("/") where i + 1 < s.count && s[i + 1] == ascii("*"):
+            case "/" where next == star:
+                isComment = true
                 i += 2
-                while i + 1 < s.count, !(s[i] == ascii("*") && s[i + 1] == ascii("/")) { i += 1 }
+                while i + 1 < s.count, !(s[i] == star && s[i + 1] == slash) { i += 1 }
                 i += 1
-            case ascii("/") where slashStartsRegex(s, previous: previous):
+            case "/" where slashStartsRegex(s, previous: previous):
                 var inClass = false
                 i += 1
-                while i < s.count, s[i] != newline, inClass || s[i] != ascii("/") {
-                    if s[i] == ascii("\\") {
-                        i += 1
-                    } else if s[i] == ascii("[") {
-                        inClass = true
-                    } else if s[i] == ascii("]") {
-                        inClass = false
+                while i < s.count, s[i] != newline, inClass || s[i] != slash {
+                    switch s[i] {
+                    case bs: i += 1
+                    case lbr: inClass = true
+                    case rbr: inClass = false
+                    default: break
                     }
                     i += 1
                 }
-            case ascii("("), ascii("["), ascii("{"):
-                depth += 1
-            case ascii(")"), ascii("]"), ascii("}"):
-                depth = max(0, depth - 1)
-            case semicolon, newline:
-                if depth == 0 { breaks.append(i) }
-            default:
-                break
+            case "(", "[", "{": depth += 1
+            case ")", "]", "}": depth = max(0, depth - 1)
+            case ";", "\n": if depth == 0 { breaks.append(i) }
+            default: break
             }
-            let isComment =
-                s[start] == ascii("/") && start + 1 < s.count && [ascii("/"), ascii("*")].contains(s[start + 1])
-            if !isComment, ![ascii(" "), ascii("\t"), ascii("\r"), newline].contains(s[start]) {
-                previous = min(i, s.count - 1)
+            if !isComment {
+                switch Unicode.Scalar(ch) {
+                case " ", "\t", "\r", "\n": break
+                default: previous = min(i, s.count - 1)
+                }
             }
             i += 1
         }
         return breaks
     }
 
-    /// A `/` opens a regex at the start, after an operator or opening punctuation, or after a keyword such as
-    /// `return`; after a value (identifier, number, `)`, `]`, string) it divides.
     private static func slashStartsRegex(_ s: [UInt16], previous: Int?) -> Bool {
         guard let previous else { return true }
         let scalar = Unicode.Scalar(s[previous]).map(Character.init) ?? " "
@@ -1458,11 +1345,7 @@ public final class OhmJSREPL: @unchecked Sendable {
         {
             wordStart -= 1
         }
-        let word = String(decoding: s[wordStart...previous], as: UTF16.self)
-        return [
-            "return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else",
-            "yield", "await",
-        ].contains(word)
+        return regexPrefixKeywords.contains(String(decoding: s[wordStart...previous], as: UTF16.self))
     }
 
     private static func hasValidSyntax(_ source: String, in ctx: JSContext) -> Bool {
@@ -1479,28 +1362,24 @@ public final class OhmJSREPL: @unchecked Sendable {
     }
 
     private static func parseJSONIntoJSValue(_ jsonString: String, in ctx: JSContext) -> JSValue {
-        guard let data = jsonString.data(using: .utf8),
-            let obj = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
-        else {
-            return JSValue(object: jsonString, in: ctx)
-        }
+        guard let obj = try? JSONSerialization.jsonObject(with: Data(jsonString.utf8), options: [.fragmentsAllowed])
+        else { return JSValue(object: jsonString, in: ctx) }
         return JSValue(object: obj, in: ctx)
     }
 
-    private static func jsonStringLiteral(_ text: String) -> String {
-        if let data = try? JSONSerialization.data(withJSONObject: [text]),
-            let arr = String(data: data, encoding: .utf8), arr.count >= 2
-        {
-            return String(arr.dropFirst().dropLast())
-        }
-        return "\"\""
+    private static func jsonStringify(_ value: JSValue, in ctx: JSContext) -> JSValue? {
+        guard
+            let result = ctx.objectForKeyedSubscript("JSON")?.objectForKeyedSubscript("stringify")?
+                .call(withArguments: [value]),
+            result.isString
+        else { return nil }
+        return result
     }
 
     /// Reads a JS string without copying arbitrarily large values across the JSC/Swift boundary.
     private static func truncatedString(_ value: JSValue, limit: Int) -> String {
         if value.isString,
-            let length = value.objectForKeyedSubscript("length"),
-            length.isNumber,
+            let length = value.objectForKeyedSubscript("length"), length.isNumber,
             length.toDouble() > Double(limit),
             let sliced = value.invokeMethod("slice", withArguments: [0, limit])?.toString()
         {
@@ -1516,18 +1395,14 @@ public final class OhmJSREPL: @unchecked Sendable {
         if value.isNumber { return (value.toNumber().stringValue, false) }
         if value.isString {
             let text = truncatedString(value, limit: maxOutputCharacters)
-            return (jsonStringLiteral(text), text.hasSuffix("… [truncated]"))
+            return (OhmJSON.string(text, fallback: "\"\""), text.hasSuffix("… [truncated]"))
         }
-        let jsonFunc = ctx.objectForKeyedSubscript("JSON")?.objectForKeyedSubscript("stringify")
-        if let stringified = jsonFunc?.call(withArguments: [value]), stringified.isString {
-            let length = stringified.objectForKeyedSubscript("length")?.toDouble() ?? 0
-            if length > Double(maxOutputCharacters) {
+        if let stringified = jsonStringify(value, in: ctx) {
+            if (stringified.objectForKeyedSubscript("length")?.toDouble() ?? 0) > Double(maxOutputCharacters) {
                 let preview = truncatedString(stringified, limit: maxOutputCharacters)
-                return (jsonStringLiteral(preview), true)
+                return (OhmJSON.string(preview, fallback: "\"\""), true)
             }
-            if let s = stringified.toString() {
-                return (s, false)
-            }
+            if let s = stringified.toString() { return (s, false) }
         }
         let fallback = truncatedString(value, limit: maxOutputCharacters)
         return (fallback.isEmpty ? "null" : fallback, fallback.hasSuffix("… [truncated]"))
@@ -1538,29 +1413,21 @@ public final class OhmJSREPL: @unchecked Sendable {
         if value.isString { return truncatedString(value, limit: limit) }
         if value.isUndefined { return "undefined" }
         if value.isNull { return "null" }
-        if value.isObject {
-            let jsonFunc = ctx.objectForKeyedSubscript("JSON")?.objectForKeyedSubscript("stringify")
-            if let stringified = jsonFunc?.call(withArguments: [value]), stringified.isString {
-                return truncatedString(stringified, limit: limit)
-            }
+        if value.isObject, let stringified = jsonStringify(value, in: ctx) {
+            return truncatedString(stringified, limit: limit)
         }
         return truncatedString(value, limit: limit)
     }
 
     private static func redactedResult(valueJSON: String, of token: REPLEvaluationToken) -> JSREPLResult {
-        let safeJSON: String
-        if valueJSON.utf8.count <= maxOutputCharacters,
-            let data = valueJSON.data(using: .utf8),
-            let scrubbedData = SecretRedactor.redactStrings(inJSON: data),
-            let scrubbedString = String(data: scrubbedData, encoding: .utf8)
-        {
-            safeJSON = scrubbedString
-        } else {
-            safeJSON = SecretRedactor.redact(valueJSON)
-        }
-        let safeLogs = token.logs.map { SecretRedactor.redact($0) }
+        let safeJSON =
+            valueJSON.utf8.count <= maxOutputCharacters
+            ? SecretRedactor.redactStrings(inJSON: Data(valueJSON.utf8)).map { String(decoding: $0, as: UTF8.self) }
+                ?? SecretRedactor.redact(valueJSON)
+            : SecretRedactor.redact(valueJSON)
         return JSREPLResult(
-            valueJSON: safeJSON, logs: safeLogs, tabs: token.tabs.map { SecretRedactor.redact($0) })
+            valueJSON: safeJSON, logs: token.logs.map { SecretRedactor.redact($0) },
+            tabs: token.tabs.map { SecretRedactor.redact($0) })
     }
 }
 

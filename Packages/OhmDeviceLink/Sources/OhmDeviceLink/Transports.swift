@@ -57,6 +57,19 @@ public actor NWConnectionPipe: LinkPipe {
     private let queue: DispatchQueue
     private var isClosed = false
 
+    public nonisolated var remoteHost: String? {
+        guard case .hostPort(let host, _) = connection.currentPath?.remoteEndpoint else { return nil }
+        switch host {
+        case .ipv4(let addr): return addr.debugDescription
+        case .ipv6(let addr):
+            let raw = addr.debugDescription
+            if let mapped = raw.split(separator: ":").last, raw.hasPrefix("::ffff:") { return String(mapped) }
+            return raw.split(separator: "%").first.map(String.init) ?? raw
+        case .name(let name, _): return name
+        @unknown default: return nil
+        }
+    }
+
     public init(connection: NWConnection, routeKind: LinkRouteKind = .bonjourLAN, queue: DispatchQueue) {
         (self.connection, self.routeKind, self.queue) = (connection, routeKind, queue)
     }
@@ -214,7 +227,7 @@ public final class LANLinkTransport: LinkListenerTransport, @unchecked Sendable 
         let pipe = NWConnectionPipe(
             connection: NWConnection(to: endpoint, using: params), routeKind: route.kind, queue: queue)
         do {
-            try await pipe.waitUntilReady()
+            try await pipe.waitUntilReady(timeoutSeconds: 6.0)
             return pipe
         } catch {
             await pipe.close()

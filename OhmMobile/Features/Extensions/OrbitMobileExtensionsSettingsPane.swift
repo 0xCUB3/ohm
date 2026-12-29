@@ -139,9 +139,7 @@ private struct OrbitMobileExtensionDetailView: View {
 
                 if !current.permissions.isEmpty {
                     Section("Permissions") {
-                        ForEach(current.permissions, id: \.self) { permission in
-                            Text(verbatim: permission)
-                        }
+                        ExtensionPermissionRows(permissions: current.permissions)
                     }
                 }
 
@@ -161,6 +159,10 @@ private struct OrbitMobileExtensionDetailView: View {
                             Text("Only Websites I Allow").tag(true)
                         }
                         .disabled(!current.changeable)
+                        if access.onlyOnSites {
+                            ExtensionSiteEntry(access: access) { extensions.setSites($0, of: current, in: space) }
+                                .disabled(!current.changeable)
+                        }
                         ForEach(access.sites, id: \.self) { site in
                             HStack {
                                 Text(verbatim: site).lineLimit(1).truncationMode(.middle)
@@ -171,6 +173,7 @@ private struct OrbitMobileExtensionDetailView: View {
                                             onlyOnSites: true, sites: access.sites.filter { $0 != site }),
                                         of: current, in: space)
                                 }
+                                .accessibilityLabel("Stop Allowing \(site)")
                                 .labelStyle(.iconOnly)
                                 .buttonStyle(.borderless)
                                 .foregroundStyle(.secondary)
@@ -236,7 +239,7 @@ private struct OrbitMobileExtensionDetailView: View {
                     Button {
                         Task { await extensions.install(current.id, in: other.id) }
                     } label: {
-                        Label(other.settings.name, systemImage: "square.on.square")
+                        Label(other.settings.name, systemImage: other.settings.symbol.nilIfEmpty ?? "circle.grid.2x2")
                     }
                 }
             }

@@ -146,9 +146,7 @@ final class AskSessionStoreLazyArchiveTests: XCTestCase {
         XCTAssertEqual(store.wakeDeliveryState(for: wakeID), .disposed)
         XCTAssertNil(store.pendingBackgroundTasksByThread[thread.id])
 
-        // Late completion from the older generation or unregistered job must not enqueue a wake.
-        store.completeBackgroundTask(
-            id: "bg-1", in: thread.id, outcome: "done", summary: "Late build", generation: genBefore)
+        // Late completion from the older generation must not enqueue a wake.
         XCTAssertNil(
             store.enqueueWake(
                 AskWakeNotification(source: .backgroundTask, outcome: "done", summary: "Stale", taskIDs: ["bg-1"]),
@@ -311,9 +309,11 @@ final class AskSessionStoreLazyArchiveTests: XCTestCase {
         let taskID = try XCTUnwrap(UUID(uuidString: delegated.taskId))
         await backend.waitForRun()
 
-        // Stopping parent invalidates the delegated child's captured generation.
+        // Stopping the parent stops what it gave away, and nothing of it wakes the parent any more.
         store.stop(parent.id)
         XCTAssertEqual(store.thread(parent.id)?.turns.count, 1)
+        XCTAssertEqual(store.thread(childID)?.turns.last?.state, .stopped)
+        XCTAssertEqual(store.delegatedTask(taskID)?.task.delivery.state, .disposed)
 
         backend.emit(.completed("Late child result"), for: childID)
         backend.finish(for: childID)
@@ -321,30 +321,8 @@ final class AskSessionStoreLazyArchiveTests: XCTestCase {
 
         let parentTurn = try XCTUnwrap(store.thread(parent.id)?.turns.first)
         let step = try XCTUnwrap(parentTurn.steps.first { $0.delegated?.taskID == taskID })
-        XCTAssertEqual(step.delegated?.status, "done")
+        XCTAssertEqual(step.delegated?.status, "cancelled")
         XCTAssertEqual(store.thread(parent.id)?.turns.count, 1)
-    }
-
-    func testNonAwaitedBackgroundJobDoesNotHoldStateButStillDeliversWake() async throws {
-        let backend = LazyArchiveStubBackend(ready: true)
-        let store = makeStore(local: backend)
-        await store.refreshProviders()
-
-        let thread = store.startThread(in: UUID())
-        store.registerBackgroundTask(
-            AskPendingBackgroundTask(id: "bg-awaited", source: .backgroundTask, title: "Awaited"),
-            in: thread.id, awaited: true)
-        XCTAssertEqual(store.delegatedWorkState(for: thread.id), .waitingForBackground)
-        store.unregisterBackgroundTask(id: "bg-awaited", in: thread.id)
-
-        store.registerBackgroundTask(
-            AskPendingBackgroundTask(id: "bg-detached", source: .backgroundTask, title: "Detached"),
-            in: thread.id, awaited: false)
-        XCTAssertEqual(store.delegatedWorkState(for: thread.id), .idle)
-
-        store.completeBackgroundTask(id: "bg-detached", in: thread.id, outcome: "done", summary: "Detached finished")
-        XCTAssertEqual(store.thread(thread.id)?.turns.count, 1)
-        XCTAssertTrue(store.thread(thread.id)?.turns.last?.prompt.contains("Detached finished") == true)
     }
 
     func testDeliverScheduledTaskValidatesDestinationAndHonorsFreshSession() async throws {
@@ -388,6 +366,69 @@ final class AskSessionStoreLazyArchiveTests: XCTestCase {
         XCTAssertEqual(freshThread.spaceID, spaceID)
         XCTAssertEqual(freshThread.workspacePath, workspace.path)
         XCTAssertTrue(freshThread.turns.last?.prompt.contains("Run check") == true)
+    }
+
+    func testLoadColdTurnsDoesNotStallBehindBusyArchiveQueue() throws {
+        let threads = makeThreads(count: 10)
+        archive.write(threads)
+        let store = makeStore()
+        let cold = try XCTUnwrap(store.threads.last)
+        XCTAssertTrue(cold.isCold)
+
+        let started = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        OhmLocalArchiveQueue.queue.async {
+            started.signal()
+            _ = release.wait(timeout: .now() + 5)
+        }
+        XCTAssertEqual(started.wait(timeout: .now() + 2), .success)
+        defer { release.signal() }
+
+        XCTAssertEqual(store.thread(cold.id)?.turns.first?.prompt, "Prompt 9")
+    }
+
+    func testPostYieldReplyAndPageReadApplyAfterCompletion() async throws {
+        let backend = LazyArchiveStubBackend(ready: true)
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+
+        let thread = store.startThread(in: UUID())
+        store.send("Draw chart", in: thread.id)
+        await backend.waitForRun()
+
+        backend.emit(.completed("Draft visual"), for: thread.id)
+        try await Task.sleep(for: .milliseconds(20))
+        let doneTurn = try XCTUnwrap(store.thread(thread.id)?.turns.first)
+        XCTAssertEqual(doneTurn.state, .done)
+        XCTAssertEqual(doneTurn.reply, "Draft visual")
+
+        let measured = BrowserAskReadPage(address: "https://example.com", tabID: nil, spaceID: nil, mediaSeconds: 42)
+        backend.emit(.pageRead(measured), for: thread.id)
+        backend.emit(.reply("Repaired visual", messageID: nil), for: thread.id)
+        backend.finish(for: thread.id)
+        try await Task.sleep(for: .milliseconds(20))
+
+        let updated = try XCTUnwrap(store.thread(thread.id)?.turns.first)
+        XCTAssertEqual(updated.reply, "Repaired visual")
+        XCTAssertEqual(updated.readPage?.mediaSeconds, 42)
+    }
+
+    func testHasPersistedBackgroundWorkDetectsNonEmptyStores() throws {
+        let schedules = dir.appending(path: "schedules.json")
+        let watches = dir.appending(path: "pr-watches.json")
+        let restarts = dir.appending(path: "restart-recovery.json")
+        func hasWork() -> Bool {
+            OhmMacAskBackend.hasPersistedBackgroundWork(
+                scheduledTasksURL: schedules, prWatchesURL: watches, restartLedgerURL: restarts)
+        }
+        XCTAssertFalse(hasWork())
+        try Data("[]".utf8).write(to: schedules)
+        XCTAssertFalse(hasWork())
+        for store in [watches, restarts] {
+            try Data("[{}]".utf8).write(to: store)
+            XCTAssertTrue(hasWork(), store.lastPathComponent)
+            try FileManager.default.removeItem(at: store)
+        }
     }
 }
 

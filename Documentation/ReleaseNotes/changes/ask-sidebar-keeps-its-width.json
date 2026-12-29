@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "ask-sidebar-keeps-its-width",
+      "category": "fixed",
+      "platforms": [
+        "mac"
+      ],
+      "message": "The sidebars keep the width you drag them to, also when they slide in on hover."
+    }
+  ]
+}

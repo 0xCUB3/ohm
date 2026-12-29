@@ -17,12 +17,9 @@ struct BrowserToolbarItem {
 
     // MARK: - Static Variables
 
-    static let sidebar = BrowserToolbarItem(
-        name: "sidebar", title: String(localized: "Sidebar"), symbol: "sidebar.left",
-        view: { $0.host(BrowserToolbarSidebarButton(state: $0)) }, perform: { $0.actions?.toggleSidebar() })
     static let spaces = BrowserToolbarItem(
         name: "spaces", title: String(localized: "Spaces"), symbol: "circle.grid.2x2", showsViewInPalette: true,
-        isShown: { $0.model.browser.spaceModels.count > 1 && !($0.showsSidebar && $0.hasSidebar) },
+        isShown: { $0.model.browser.spaceModels.count > 1 },
         view: { $0.host(OrbitSpacePickerView(model: $0.model)) },
         menu: { $0.menu(OrbitSpacePickerMenu(model: $0.model)) })
     static let history = BrowserToolbarItem(
@@ -42,6 +39,28 @@ struct BrowserToolbarItem {
         symbol: "magnifyingglass",
         showsViewInPalette: true, view: { BrowserToolbarLocationHost(state: $0) },
         perform: { $0.model.chrome.openLocation() })
+    static let update = BrowserToolbarItem(
+        name: "update", title: String(localized: "Software Update"), symbol: "arrow.up.circle",
+        isShown: { $0.softwareUpdates?.showsIndicator == true },
+        view: { $0.host(OrbitSoftwareUpdateButton(arrowEdge: .bottom)) },
+        popover: Popover { state, _ in
+            state.popover {
+                if let softwareUpdates = state.softwareUpdates {
+                    OrbitSoftwareUpdateButton().popover(for: softwareUpdates)
+                }
+            }
+        })
+    static let viewScreen = BrowserToolbarItem(
+        name: BrowserToolbarArrangement.viewScreen, title: String(localized: "View Screen"), symbol: "display",
+        isShown: { state in
+            !state.model.browser.isPrivateBrowsing && !state.isLocked
+                && (state.ohm?.intelligence?.deviceLink.pairedMacs.contains(where: \.isReachable) == true)
+        },
+        view: { $0.host(OrbitViewScreensButton()) },
+        menu: { state in
+            let macs = state.ohm?.intelligence?.deviceLink.pairedMacs ?? []
+            return state.menu(OrbitViewScreensMenu(macs: macs))
+        })
     static let downloads = BrowserToolbarItem(
         name: "downloads", title: String(localized: "Downloads"), symbol: "arrow.down.circle",
         isShown: { OrbitDownloadsButton(model: $0.model).isShown },
@@ -62,7 +81,7 @@ struct BrowserToolbarItem {
         },
         perform: { $0.commandActions.perform(.sharePage) })
     static let activity = BrowserToolbarItem(
-        name: "activity", title: String(localized: "Ask Activity"), symbol: "circle.dotted",
+        name: "activity", title: String(localized: "Agent Activity"), symbol: "circle.dotted",
         isShown: { $0.canShowAsk && $0.activityButton.isShown },
         view: { $0.host(BrowserToolbarActivity(state: $0)) },
         popover: Popover(
@@ -74,16 +93,18 @@ struct BrowserToolbarItem {
             closed: { $0.agentBeads.close() })
     )
     static let askTab = BrowserToolbarItem(
-        name: "askTab", title: String(localized: "Open Ask in Tab"), symbol: "sparkles",
-        help: String(localized: "Open Ask in Tab"),
-        isShown: { $0.hasAsk }, isEnabled: { $0.canShowAsk }, perform: { $0.actions?.askTab() })
+        name: "askTab", title: String(localized: "Open Agents in Tab"), symbol: askExpand.symbol,
+        help: String(localized: "Open Agents in Tab"),
+        isShown: { $0.hasAsk && !$0.model.isShowingAskSurface }, isEnabled: { $0.canShowAsk },
+        perform: { $0.actions?.askTab() })
     static let ask = BrowserToolbarItem(
-        name: BrowserToolbarArrangement.askToggle, title: String(localized: "Ask"), symbol: "sidebar.right",
-        help: String(localized: "Toggle Ask Sidebar (⌥⌘A)"), isShown: { $0.hasAsk }, isEnabled: { $0.canShowAsk },
-        perform: { $0.actions?.ask() })
+        name: BrowserToolbarArrangement.askToggle, title: String(localized: "Agents"), symbol: "sparkles",
+        showsViewInPalette: true, isShown: { $0.hasAsk }, isEnabled: { $0.canUseAsk },
+        view: { $0.host(BrowserToolbarAsk(state: $0)) },
+        menu: { $0.menu(BrowserAskCommands(state: $0).labelStyle(.titleAndIcon)) })
     static let newTab = BrowserToolbarItem(
         name: "newTab", title: String(localized: "New Tab"), symbol: "plus", isEnabled: { !$0.isLocked },
-        perform: { $0.model.openNewTab() })
+        view: { $0.host(BrowserToolbarNewTabButton(state: $0)) }, perform: { $0.model.openNewTab() })
     static let askHistory = BrowserToolbarItem(
         name: BrowserToolbarArrangement.askItems[0], title: String(localized: "Recent Chats"),
         symbol: "clock.arrow.circlepath", isShown: { $0.canShowAsk },
@@ -92,14 +113,18 @@ struct BrowserToolbarItem {
     static let askNew = BrowserToolbarItem(
         name: BrowserToolbarArrangement.askItems[1], title: String(localized: "New Chat"), symbol: "square.and.pencil",
         help: String(localized: "New Chat"), perform: { $0.askHeader.content?.newThread() })
+    static let askExpand = BrowserToolbarItem(
+        name: BrowserToolbarArrangement.askExpand, title: String(localized: "Open in Tab"),
+        symbol: "arrow.up.left.and.arrow.down.right", help: String(localized: "Open in Tab"),
+        perform: { $0.actions?.askTab() })
     static let askMore = BrowserToolbarItem(
-        name: BrowserToolbarArrangement.askItems[2], title: String(localized: "More actions"), symbol: "ellipsis",
+        name: BrowserToolbarArrangement.askItems[3], title: String(localized: "More actions"), symbol: "ellipsis",
         help: String(localized: "More actions"), isEnabled: { $0.activeDrawerThreadID != nil },
         menu: { $0.askHeader.content?.actions() ?? NSMenu() })
 
     static let all = [
-        sidebar, spaces, history, blocking, location, downloads, share, activity, askTab, ask, newTab, askHistory,
-        askNew, askMore,
+        spaces, history, blocking, location, update, viewScreen, downloads, share, activity, askTab, ask, newTab,
+        askHistory, askNew, askExpand, askMore,
     ]
 
     // MARK: - Variables
@@ -107,6 +132,7 @@ struct BrowserToolbarItem {
     let name: String
     let title: String
     let symbol: String
+    var icon: (@MainActor (BrowserToolbarState) -> NSImage?)?
     var help: String?
     /// Whether the customization palette draws the item as the toolbar does, rather than its symbol.
     var showsViewInPalette = false
@@ -125,8 +151,11 @@ struct BrowserToolbarItem {
         let extensions = state.extensions
         guard let item = extensions.items.first(where: { $0.id == name }) else { return nil }
         return BrowserToolbarItem(
-            name: name, title: extensions.title(of: item), symbol: "puzzlepiece.extension", showsViewInPalette: true,
-            view: { $0.host($0.extensions.button(for: item)) }, perform: { $0.extensions.perform(item) })
+            name: name, title: extensions.title(of: item), symbol: "puzzlepiece.extension",
+            icon: { $0.extensions.icon(for: item) }, showsViewInPalette: true,
+            view: { $0.host($0.extensions.button(for: item)) },
+            menu: { $0.menu(WebKitExtensionOverflowMenu(actions: $0.extensions, item: item)) },
+            perform: { $0.extensions.perform(item) })
     }
 
     // MARK: - Actions - Toolbar
@@ -163,10 +192,8 @@ struct BrowserToolbarItem {
         if name == BrowserToolbarArrangement.location || BrowserToolbarArrangement.askItems.contains(name) {
             item.visibilityPriority = .high
         }
-        // Last in line, it would be the first in the overflow menu, and either pane's button stays as panes move.
-        if [BrowserToolbarArrangement.askToggle, Self.sidebar.name].contains(name) {
-            item.visibilityPriority = .init(rawValue: 500)
-        }
+        // Last in line, it would be the first in the overflow menu, and it stays as Ask's pane moves.
+        if name == BrowserToolbarArrangement.askToggle { item.visibilityPriority = .init(rawValue: 500) }
         return item
     }
 
@@ -174,13 +201,17 @@ struct BrowserToolbarItem {
         let item = NSMenuItem(title: title, action: #selector(BrowserWindowToolbar.press), keyEquivalent: "")
         item.target = toolbar
         item.representedObject = name
+        item.image = overflowImage(in: toolbar.state)
         return item
     }
 
-    /// Gives `item` its image and its own menu, which it needs only once it is in the overflow menu.
+    func overflowImage(in state: BrowserToolbarState) -> NSImage? {
+        icon?(state) ?? NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+    }
+
+    /// The toolbar can overflow before the extension finishes loading its artwork.
     func fill(_ item: NSMenuItem, in state: BrowserToolbarState) {
-        guard item.image == nil else { return }
-        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        item.submenu = menu?(state)
+        if icon != nil || item.image == nil { item.image = overflowImage(in: state) }
+        if item.submenu == nil { item.submenu = menu?(state) }
     }
 }

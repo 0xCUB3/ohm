@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "command-line-chats-use-your-model",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "A chat started from the ohm command right after Ohm opens uses your default model."
+    }
+  ]
+}

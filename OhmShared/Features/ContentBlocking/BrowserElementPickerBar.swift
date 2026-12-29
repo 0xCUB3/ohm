@@ -55,8 +55,12 @@ struct BrowserElementPickerBar: View {
         .padding(14)
         .frame(minWidth: 300)
         .fixedSize(horizontal: true, vertical: false)
-        .background(.regularMaterial, in: .rect(cornerRadius: 20, style: .continuous))
-        .shadow(color: .black.opacity(0.18), radius: 14, y: 4)
+        #if os(macOS)
+            .orbitFloatingSurface(in: .rect(cornerRadius: 20, style: .continuous), prominence: .popover)
+        #else
+            .background(.regularMaterial, in: .rect(cornerRadius: 20, style: .continuous))
+            .shadow(color: .black.opacity(0.18), radius: 14, y: 4)
+        #endif
         .contentShape(.rect(cornerRadius: 20))
         .onGeometryChange(for: CGRect.self) {
             $0.frame(in: .global)

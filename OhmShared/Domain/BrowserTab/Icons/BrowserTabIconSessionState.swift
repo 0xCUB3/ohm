@@ -15,9 +15,15 @@ struct BrowserTabIconSessionItem: Equatable, Sendable {
 /// What every tab's page icon follows in one workspace, compared between
 /// changes so pages are given their tabs' icons only when one moved.
 struct BrowserTabIconSessionState: Equatable, Sendable {
+    // MARK: - Types
+
     typealias Item = BrowserTabIconSessionItem
 
+    // MARK: - Variables
+
     let items: [Item]
+
+    // MARK: - Initializers
 
     init(items: [Item]) {
         self.items = items
@@ -27,14 +33,23 @@ struct BrowserTabIconSessionState: Equatable, Sendable {
     /// keeps.
     @MainActor
     init(workspace: WorkspaceModel?, images: FaviconAssets) {
+        let spaces = workspace?.spaces.models ?? []
+        var items: [Item] = []
+        items.reserveCapacity(spaces.reduce(0) { $0 + $1.tabs.models.count })
+        for space in spaces {
+            for tab in space.tabs.models { items.append(Item(tab, images: images)) }
+        }
+        self.init(items: items)
+    }
+}
+
+extension BrowserTabIconSessionItem {
+    // MARK: - Initializers
+
+    @MainActor
+    init(_ tab: TabStateModel, images: FaviconAssets) {
         self.init(
-            items: (workspace?.spaces.models ?? []).flatMap { space in
-                space.tabs.models.map { tab in
-                    Item(
-                        id: tab.id, url: tab.url, faviconIdentity: images.icon(of: tab.id)?.identity,
-                        faviconURL: tab.faviconURL, iconAccent: tab.iconAccent, iconMode: tab.iconMode,
-                        symbol: tab.symbol)
-                }
-            })
+            id: tab.id, url: tab.url, faviconIdentity: images.icon(of: tab.id)?.identity, faviconURL: tab.faviconURL,
+            iconAccent: tab.iconAccent, iconMode: tab.iconMode, symbol: tab.symbol)
     }
 }

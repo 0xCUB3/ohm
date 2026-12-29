@@ -66,8 +66,8 @@ public sealed class SettingsDestination {
     public static readonly SettingsDestination Links = new(
         name: "links",
         title: "Links",
-        subtitle: "Quick Window and Peek",
-        searchTerms: "external apps Quick Window Peek pinned saved routing open",
+        subtitle: "Mini Window and Peek",
+        searchTerms: "external apps Mini Window Quick Window Peek pinned saved routing open",
         symbol: "link",
         color: Sage,
         placement: SettingsSidebarPlacement.Leading,
@@ -216,9 +216,9 @@ public sealed class SettingsDestination {
     /// in, and the Mac an iPhone or iPad asks.
     public static readonly SettingsDestination Ask = new(
         name: "ask",
-        title: "Ask",
+        title: "Agents",
         subtitle: "Providers, models and projects",
-        searchTerms: "Ask AI assistant chat Claude Codex model effort provider API key project folder workspace Mac approvals memory routines",
+        searchTerms: "Agents Ohm Agent Ask AI assistant chat Claude Codex model effort provider API key project folder workspace Mac approvals memory routines",
         symbol: "bubble.left.and.text.bubble.right.fill",
         color: Sky,
         placement: SettingsSidebarPlacement.Trailing,
@@ -241,8 +241,8 @@ public sealed class SettingsDestination {
     public static readonly SettingsDestination Memory = new(
         name: "memory",
         title: "Memory",
-        subtitle: "What Ask remembers",
-        searchTerms: "Memory remember recall forget facts preferences routines learned history Ask AI personal context review edit delete clear",
+        subtitle: "What Agents remember",
+        searchTerms: "Memory remember recall forget facts preferences routines learned history Agents Ask AI personal context review edit delete clear",
         symbol: "brain.head.profile.fill",
         color: Butter,
         placement: SettingsSidebarPlacement.Trailing,

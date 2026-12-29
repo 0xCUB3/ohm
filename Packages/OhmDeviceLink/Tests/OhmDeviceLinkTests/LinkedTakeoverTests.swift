@@ -91,7 +91,43 @@ struct LinkedTakeoverTests {
         }
     }
 
+    /// Turns every call down in its own words.
+    private struct RefusingCapability: LinkCapability {
+        let id = TakeoverWire.capabilityID
+        let refusal: String
+
+        func minimumScope(for method: String) -> DeviceLinkScope { .tabsOnly }
+        func serve(_ call: LinkCall, peer: PeerContext) async throws -> LinkReply {
+            throw DeviceLinkError.requestFailed(refusal)
+        }
+    }
+
     // MARK: - Tests
+
+    @Test("A host that turns a call down is quoted, and only a failed handshake casts doubt on who it is")
+    func aRefusedCallKeepsTheHostsWords() async throws {
+        let refusal = "This page or app window isn’t available for remote Live Page."
+        let (clientPipe, hostPipe) = LoopbackPipe.makePair()
+        async let hostChannel = SecureChannel.establish(
+            over: hostPipe, localIdentity: DeviceIdentity(name: "Mac", kind: .macDesktop), isInitiator: false)
+        async let clientChannel = SecureChannel.establish(
+            over: clientPipe, localIdentity: DeviceIdentity(name: "iPad", kind: .iPad), isInitiator: true)
+        let host = LinkSession(channel: try await hostChannel, grantedScope: .approve)
+        let session = LinkSession(channel: try await clientChannel, grantedScope: .approve)
+        await host.register(RefusingCapability(refusal: refusal))
+        await host.start()
+        await session.start()
+
+        let error = await #expect(throws: DeviceLinkError.self) {
+            _ = try await DeviceLinkClient(session: session).openTakeover(
+                TakeoverOpenRequest(target: .chat(chatID: UUID()), viewportWidth: 800, viewportHeight: 600))
+        }
+        #expect(error == .requestFailed(refusal))
+        #expect(error?.localizedDescription == refusal)
+        #expect(DeviceLinkError.handshakeFailed("bad key").localizedDescription.hasPrefix("Could not verify"))
+        await session.close()
+        await host.close()
+    }
 
     @Test("Unicast takeover frames reach only the owning peer session and reject competing or reconnected sessions")
     func unicastIsolatesCompetingAndReconnectedPeers() async throws {
@@ -339,6 +375,62 @@ struct LinkedTakeoverTests {
         #expect(
             leaseActions.withLock { $0 }
                 == ["revoke:\(targetSessionID.uuidString)", "restore:\(targetSessionID.uuidString)"])
+    }
+
+    @Test("Updates from a Mac that names no site or field still decode, and an older Mac still reads new typing")
+    func updatesDecodeAcrossVersions() throws {
+        let old = #"{"accepted":true,"geometryGeneration":3,"textInputFocused":true,"rejectedStaleGeometry":false}"#
+        let response = try JSONDecoder().decode(TakeoverUpdateResponse.self, from: Data(old.utf8))
+        #expect(response == TakeoverUpdateResponse(accepted: true, geometryGeneration: 3, textInputFocused: true))
+        #expect(response.siteOrigin == nil)
+        #expect(response.textInputKind == nil)
+        #expect(response.textInputRect == nil)
+        #expect(response.textInputBlocked == nil)
+        #expect(response.supportsCredentialFill == nil)
+
+        // An unknown future field kind falls back to nil without breaking the stream.
+        let futureKind =
+            #"{"accepted":true,"geometryGeneration":4,"textInputFocused":true,"rejectedStaleGeometry":false,"textInputKind":"futurePasskeyPrompt"}"#
+        let futureResponse = try JSONDecoder().decode(TakeoverUpdateResponse.self, from: Data(futureKind.utf8))
+        #expect(futureResponse.accepted && futureResponse.textInputKind == nil)
+
+        let rich = TakeoverUpdateResponse(
+            accepted: true, geometryGeneration: 5, textInputFocused: true,
+            textInputPoint: TakeoverPoint(u: 0.4, v: 0.3),
+            textInputRect: TakeoverRect(u: 0.2, v: 0.25, width: 0.4, height: 0.08),
+            textInputKind: .currentPassword, textInputHasUsername: true, textInputHasPassword: true,
+            textInputBlocked: false, siteHost: "example.com", siteOrigin: "https://example.com",
+            supportsCredentialFill: true)
+        #expect(try JSONDecoder().decode(TakeoverUpdateResponse.self, from: JSONEncoder().encode(rich)) == rich)
+
+        struct OlderEvent: Decodable {
+            let kind: TakeoverInputEvent.Kind
+            let modifiers: UInt64
+            let text: String?
+        }
+        let event = TakeoverInputEvent(
+            kind: .text, text: "a", secretOrigin: "https://example.com", secretRole: .password)
+        #expect(try JSONDecoder().decode(OlderEvent.self, from: JSONEncoder().encode(event)).text == "a")
+        let typed = #"{"kind":"text","modifiers":0,"text":"a"}"#
+        #expect(
+            try JSONDecoder().decode(TakeoverInputEvent.self, from: Data(typed.utf8))
+                == TakeoverInputEvent(kind: .text, text: "a"))
+    }
+
+    @Test("A simulator travels as its own kind, and only to a device that says it knows the kind")
+    func simulatorsTravelOnlyToDevicesThatKnowThem() throws {
+        let surface = RemoteAgentSurface(
+            id: UUID(), kind: .device, title: "iPhone 17", siteHost: "iOS 27.2", bundleID: "ios", isWorking: true)
+        let response = RemoteAgentSurfacesResponse(surfaces: [surface])
+        let wire = try JSONEncoder().encode(response)
+        #expect(String(decoding: wire, as: UTF8.self).contains(#""kind":"device""#))
+        #expect(try JSONDecoder().decode(RemoteAgentSurfacesResponse.self, from: wire) == response)
+
+        let asked = try JSONEncoder().encode(RemoteAgentSurfacesRequest(chatID: UUID()))
+        #expect(try JSONDecoder().decode(RemoteAgentSurfacesRequest.self, from: asked).acceptsDevices == true)
+        let older = #"{"chatID":"\#(UUID().uuidString)","includePreviews":true}"#
+        #expect(
+            try JSONDecoder().decode(RemoteAgentSurfacesRequest.self, from: Data(older.utf8)).acceptsDevices == nil)
     }
 
     @Test("Credit backpressure bounds unacked frames and validates normalized coordinates and approval SignInNeed")

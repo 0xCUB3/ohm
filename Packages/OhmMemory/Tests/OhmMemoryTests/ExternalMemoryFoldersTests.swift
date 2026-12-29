@@ -119,4 +119,101 @@ struct ExternalMemoryFoldersTests {
             in: [notesDir.path], query: "gamma substituted", limit: 5, defaultsSuite: suite)
         #expect(afterReload.isEmpty)
     }
+
+    @Test("Isolated sessions route ExternalMemoryPreferences to an isolated defaults suite")
+    func isolatedSessionDefaultsSuite() {
+        #expect(ExternalMemoryPreferences.defaultsSuiteName(for: [:]) == "app.ohm.browser")
+        #expect(
+            ExternalMemoryPreferences.defaultsSuiteName(for: ["OHM_ISOLATED_PERSISTENCE_ID": "   "])
+                == "app.ohm.browser")
+
+        let ephemeral = ExternalMemoryPreferences.defaultsSuiteName(for: ["OHM_ISOLATED_SESSION": "1"])
+        #expect(ephemeral.hasPrefix("app.ohm.browser.isolated.ephemeral-"))
+        #expect(ephemeral == ExternalMemoryPreferences.defaultsSuiteName(for: ["OHM_ISOLATED_SESSION": "1"]))
+
+        let persistent = ExternalMemoryPreferences.defaultsSuiteName(
+            for: ["OHM_ISOLATED_PERSISTENCE_ID": "Bench-42"])
+        #expect(persistent == "app.ohm.browser.isolated.bench-42")
+        #expect(
+            ExternalMemoryPreferences.defaultsSuiteName(
+                for: ["OHM_ISOLATED_SESSION": "1", "OHM_ISOLATED_PERSISTENCE_ID": "Bench-42"])
+                == persistent)
+
+        let persistenceID = "ext-test-\(UUID().uuidString.lowercased())"
+        let isolatedSuite = ExternalMemoryPreferences.defaultsSuiteName(
+            for: ["OHM_ISOLATED_PERSISTENCE_ID": persistenceID])
+        let isolatedDefaults = ExternalMemoryPreferences.defaults(
+            for: ["OHM_ISOLATED_PERSISTENCE_ID": persistenceID])
+        defer { isolatedDefaults.removePersistentDomain(forName: isolatedSuite) }
+
+        let probePath = "/tmp/ohm-isolated-probe-\(persistenceID)"
+        ExternalMemoryPreferences.save([probePath], to: isolatedDefaults, notify: false)
+        #expect(ExternalMemoryPreferences.load(from: isolatedDefaults) == [probePath])
+        let otherSuite = ExternalMemoryPreferences.defaultsSuiteName(
+            for: ["OHM_ISOLATED_PERSISTENCE_ID": "other-\(persistenceID)"])
+        let otherDefaults = UserDefaults(suiteName: otherSuite)!
+        defer { otherDefaults.removePersistentDomain(forName: otherSuite) }
+        #expect(ExternalMemoryPreferences.load(from: otherDefaults).isEmpty)
+    }
+
+    @Test("Cached folder scan reuses results until files are added, modified, or the root is swapped")
+    func cachedScanInvalidatesOnAddModifyAndSymlinkSwap() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ohm-ext-mem-cache-\(UUID().uuidString)", isDirectory: true)
+        let notesDir = root.appendingPathComponent("notes", isDirectory: true)
+        let subDir = notesDir.appendingPathComponent("nested", isDirectory: true)
+        let decoyDir = root.appendingPathComponent("decoy", isDirectory: true)
+        try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: decoyDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let alphaURL = notesDir.appendingPathComponent("alpha.md")
+        try "# Alpha\nOriginal alpha guidance".write(to: alphaURL, atomically: true, encoding: .utf8)
+        try "# Alpha\nDecoy injected guidance".write(
+            to: decoyDir.appendingPathComponent("alpha.md"), atomically: true, encoding: .utf8)
+
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        ExternalMemoryPreferences.save([notesDir.path], to: defaults, notify: false)
+        let pins = ExternalMemoryPreferences.loadPins(from: defaults)
+
+        let index = ExternalMemoryIndex()
+        let first = await index.candidates(in: [notesDir.path], query: "alpha guidance", limit: 5, pins: pins)
+        #expect(first.count == 1)
+        #expect(first[0].verifiedOnDisk)
+        #expect(await index.scanCount == 1)
+
+        // Second query with unchanged directory tree reuses the cached scan without re-enumerating.
+        let cached = await index.candidates(in: [notesDir.path], query: "alpha guidance", limit: 5, pins: pins)
+        #expect(cached.count == 1)
+        #expect(cached[0].verifiedOnDisk)
+        #expect(await index.scanCount == 1)
+
+        // Adding a file in root invalidates the snapshot.
+        try "# Beta\nFresh beta note".write(
+            to: notesDir.appendingPathComponent("beta.md"), atomically: true, encoding: .utf8)
+        let afterAdd = await index.candidates(in: [notesDir.path], query: "fresh beta", limit: 5, pins: pins)
+        #expect(afterAdd.count == 1)
+        #expect(await index.scanCount == 2)
+
+        // Adding a file in a nested subdirectory invalidates via its subdirectory stamp.
+        try "# Nested\nDeep nested delta note".write(
+            to: subDir.appendingPathComponent("delta.md"), atomically: true, encoding: .utf8)
+        let afterNested = await index.candidates(in: [notesDir.path], query: "deep nested delta", limit: 5, pins: pins)
+        #expect(afterNested.count == 1)
+        #expect(await index.scanCount == 3)
+
+        // In-place modification (atomically: false) is detected immediately without needing a directory rescan.
+        try Data("# Alpha\nUpdated in-place zirconium note".utf8).write(to: alphaURL, options: [])
+        let afterModify = await index.candidates(in: [notesDir.path], query: "zirconium", limit: 5, pins: pins)
+        #expect(afterModify.count == 1)
+        #expect(afterModify[0].excerpt.contains("Updated in-place"))
+
+        // Swapping the root directory for a symlink rejects immediately and never serves decoy or cached entries.
+        try FileManager.default.removeItem(at: notesDir)
+        try FileManager.default.createSymbolicLink(atPath: notesDir.path, withDestinationPath: decoyDir.path)
+        let afterSymlink = await index.candidates(
+            in: [notesDir.path], query: "alpha decoy zirconium", limit: 5, pins: pins)
+        #expect(afterSymlink.isEmpty)
+    }
 }

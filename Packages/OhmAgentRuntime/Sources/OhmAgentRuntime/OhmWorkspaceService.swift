@@ -79,13 +79,17 @@ public struct FileFingerprint: Sendable, Equatable, Codable {
     init(_ info: stat, bytes: Data, isComplete: Bool = true) {
         version = Version(info)
         let digest = SHA256.hash(data: bytes.prefix(OhmWorkspaceService.maxReadBytes))
-        var hex = [UInt8]()
-        hex.reserveCapacity(64)
-        for byte in digest {
-            hex.append(OhmWorkspaceService.hexDigits[Int(byte >> 4)])
-            hex.append(OhmWorkspaceService.hexDigits[Int(byte & 0x0F)])
+        sha256 = String(unsafeUninitializedCapacity: 64) { buffer in
+            var index = 0
+            for byte in digest {
+                let hi = byte >> 4
+                let lo = byte & 0x0F
+                buffer[index] = hi < 10 ? 0x30 + hi : 0x57 + hi
+                buffer[index + 1] = lo < 10 ? 0x30 + lo : 0x57 + lo
+                index += 2
+            }
+            return index
         }
-        sha256 = String(decoding: hex, as: UTF8.self)
         truncated = bytes.count > OhmWorkspaceService.maxReadBytes
         self.isComplete = isComplete && !truncated
     }
@@ -299,9 +303,8 @@ public actor OhmWorkspaceService {
     private static let gitRemoteSchemes: Set<String> = [
         "http", "https", "ssh", "git", "git+http", "git+https", "git+ssh",
     ]
-    private static let aiCoAuthorRx = try! NSRegularExpression(
-        pattern: #"\b(?:claude|codex|copilot)\b"#, options: .caseInsensitive)
-    fileprivate static let hexDigits = Array("0123456789abcdef".utf8)
+    private static let childDirectoryKeys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
+    private static let childDirectoryKeySet = Set(childDirectoryKeys)
 
     // MARK: - Variables
 
@@ -475,7 +478,7 @@ public actor OhmWorkspaceService {
                     scored.append((candidate, Self.modificationDate(path) ?? .distantPast))
                 }
                 guard depth < Self.maxScanDepth, !info.hasGit else { continue }
-                queue += Self.childDirectories(of: path).map { ($0, depth + 1) }
+                for child in Self.childDirectories(of: path) { queue.append((child, depth + 1)) }
             }
         }
         return scored.sorted { ($0.candidate.score, $0.modified) > ($1.candidate.score, $1.modified) }
@@ -663,6 +666,49 @@ public actor OhmWorkspaceService {
             command, in: root, home: homePath, timeout: timeout, outputCap: Self.maxRunOutputBytes)
     }
 
+    /// How to start `command` outside a turn. Full Access runs it as the person's own shell would, as it does the
+    /// agents' own commands. Any other chat gets the folder question and the sandbox of `workspace_run`.
+    func prepareBackgroundCommand(
+        command: String, candidatePath: String?, timeoutSeconds: Double?, context: AgentPolicyContext, isSandboxed: Bool
+    ) async throws -> OhmBackgroundCommandSpec {
+        guard SubprocessLifecycle.sanitizedNonEmpty(command) != nil else {
+            throw WorkspaceError.invalidArguments("Missing 'command'")
+        }
+        let timeout = min(
+            max(timeoutSeconds ?? OhmBackgroundCommandWatcher.defaultTimeoutSeconds, 1),
+            OhmBackgroundCommandWatcher.maxTimeoutSeconds)
+        guard isSandboxed else {
+            let raw = SubprocessLifecycle.sanitizedNonEmpty(candidatePath)
+            let folder =
+                raw.map { SubprocessLifecycle.expandingTilde($0, home: homeDirectory.path) }
+                ?? boundWorkspaceURL?.path ?? homeDirectory.path
+            guard Self.isDirectory(folder) else { throw WorkspaceError.notADirectory(folder) }
+            return OhmBackgroundCommandSpec(
+                executable: "/bin/zsh", arguments: ["-c", command],
+                workingDirectory: URL(fileURLWithPath: folder, isDirectory: true),
+                environment: SubprocessLifecycle.loginEnvironment(), timeoutSeconds: timeout)
+        }
+        let root = try await authorizedRoot(candidatePath: candidatePath, toolName: "workspace_run", context: context)
+        _ = try openRoot(root)
+        guard access(Self.sandboxExecutable, X_OK) == 0 else { throw WorkspaceError.sandboxUnavailable }
+        let scratchURL = try SubprocessLifecycle.makePrivateTempDir(prefix: "ohm-run")
+        let scratch = Self.canonicalPath(scratchURL.path) ?? scratchURL.path
+        do {
+            return OhmBackgroundCommandSpec(
+                executable: Self.sandboxExecutable,
+                arguments: [
+                    "-p", try Self.seatbeltProfile(workspace: root, temporary: scratch, home: homePath), "/bin/sh",
+                    "-c", command,
+                ],
+                workingDirectory: URL(fileURLWithPath: root, isDirectory: true),
+                environment: Self.sandboxEnvironment(workspace: root, temporary: scratch), timeoutSeconds: timeout,
+                scratchDirectory: scratchURL)
+        } catch {
+            SubprocessLifecycle.removePrivateTempDir(scratchURL)
+            throw error
+        }
+    }
+
     // MARK: - Authorization
 
     private func authorizedRoot(candidatePath: String?, toolName: String, context: AgentPolicyContext) async throws
@@ -773,6 +819,15 @@ public actor OhmWorkspaceService {
             && !isInside(canonical, root: home + "/Library")
     }
 
+    /// The folder at `raw` wherever it is, for an agent that may reach all of them.
+    public static func existingDirectory(_ raw: String) -> URL? {
+        let expanded = SubprocessLifecycle.expandingTilde(raw, home: NSHomeDirectory())
+        guard !raw.contains("\0"), expanded.hasPrefix("/"), let path = canonicalPath(expanded), isDirectory(path) else {
+            return nil
+        }
+        return URL(filePath: path, directoryHint: .isDirectory)
+    }
+
     public static func validatedWorkspaceDirectory(
         _ raw: String,
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
@@ -826,11 +881,11 @@ public actor OhmWorkspaceService {
     }
 
     static func holdsSecrets(_ path: String) -> Bool {
-        let names = path.lowercased().split(separator: "/").map(String.init)
-        return !secretNames.isDisjoint(with: names) || names.last.map(isSensitiveSecretFile) == true
+        let names = path.lowercased().split(separator: "/")
+        return names.contains { secretNames.contains(String($0)) } || names.last.map(isSensitiveSecretFile) == true
     }
 
-    private static func isSensitiveSecretFile(_ loweredName: String) -> Bool {
+    private static func isSensitiveSecretFile(_ loweredName: some StringProtocol) -> Bool {
         loweredName == ".env" || loweredName.hasPrefix(".env.") || loweredName == "id_rsa"
             || loweredName == "id_ed25519" || loweredName == "id_ecdsa" || loweredName.hasSuffix(".pem")
             || loweredName.hasSuffix(".key") || loweredName.hasSuffix(".p12")
@@ -924,15 +979,16 @@ public actor OhmWorkspaceService {
 
     static func readPrefix(_ file: OpenDescriptor, limit: Int, raw: String) throws -> Data {
         var data = Data()
-        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
-        while data.count < limit {
-            let count = Darwin.read(file.fd, &buffer, min(buffer.count, limit - data.count))
-            if count < 0, errno == EINTR { continue }
-            guard count >= 0 else { throw WorkspaceError.io("Could not read \(raw): \(errorText())") }
-            if count == 0 { break }
-            data.append(contentsOf: buffer[0..<count])
+        return try withUnsafeTemporaryAllocation(of: UInt8.self, capacity: min(limit, 64 * 1024)) { buffer in
+            while data.count < limit {
+                let count = Darwin.read(file.fd, buffer.baseAddress, min(buffer.count, limit - data.count))
+                if count < 0, errno == EINTR { continue }
+                guard count >= 0 else { throw WorkspaceError.io("Could not read \(raw): \(errorText())") }
+                if count == 0 { break }
+                data.append(contentsOf: buffer[0..<count])
+            }
+            return data
         }
-        return data
     }
 
     private static func directoryEntryName(_ entry: UnsafeMutablePointer<dirent>) -> String? {
@@ -1026,14 +1082,12 @@ public actor OhmWorkspaceService {
     }
 
     static func childDirectories(of path: String) -> [String] {
-        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
-        let keySet = Set(keys)
         let children =
             (try? FileManager.default.contentsOfDirectory(
                 at: URL(fileURLWithPath: path, isDirectory: true),
-                includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])) ?? []
+                includingPropertiesForKeys: childDirectoryKeys, options: [.skipsHiddenFiles])) ?? []
         return children.compactMap { child in
-            let values = try? child.resourceValues(forKeys: keySet)
+            let values = try? child.resourceValues(forKeys: childDirectoryKeySet)
             guard values?.isDirectory == true, values?.isSymbolicLink != true,
                 !skippedDirectoryNames.contains(child.lastPathComponent)
             else { return nil }
@@ -1059,120 +1113,12 @@ public actor OhmWorkspaceService {
         return fstatat(parent.fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 && info.st_mode & S_IFMT != S_IFLNK
     }
 
-    /// Removes a directory atomically by moving it to `<path>.removing-<tmp>`, unlinking symlinks first, sorting
-    /// `.git` last, and rolling the rename back on failure before `.git` is touched.
-    public static func removeDirectoryAtomically(at path: String) throws {
-        let target = path.hasSuffix("/") && path.count > 1 ? String(path.dropLast()) : path
-        var st = stat()
-        guard lstat(target, &st) == 0 else {
-            if errno == ENOENT { return }
-            throw WorkspaceError.io("Could not stat \(target): \(errorText())")
-        }
-        guard st.st_mode & S_IFMT == S_IFDIR else {
-            guard unlink(target) == 0 else { throw WorkspaceError.io("Could not unlink \(target): \(errorText())") }
-            return
-        }
-        let staged = "\(target).removing-\(UUID().uuidString.prefix(8))"
-        guard rename(target, staged) == 0 else {
-            throw WorkspaceError.io("Could not stage \(target) for removal: \(errorText())")
-        }
-        var gitTouched = false
-        do {
-            try removeTreeSorted(staged, sortGitLast: true, onRemovingGit: { gitTouched = true })
-        } catch {
-            if !gitTouched, access(target, F_OK) != 0 { _ = rename(staged, target) }
-            throw error
-        }
-    }
-
-    private static func removeTreeSorted(
-        _ path: String, sortGitLast: Bool, onRemovingGit: () -> Void
-    ) throws {
-        guard let dir = opendir(path) else {
-            if errno == ENOENT { return }
-            throw WorkspaceError.io("Could not open \(path): \(errorText())")
-        }
-        var entries: [(name: String, isDir: Bool, priority: Int)] = []
-        while let entry = readdir(dir) {
-            guard let name = directoryEntryName(entry) else { continue }
-            var st = stat()
-            guard lstat(path + "/" + name, &st) == 0 else {
-                if errno == ENOENT { continue }
-                closedir(dir)
-                throw WorkspaceError.io("Could not stat \(path)/\(name): \(errorText())")
-            }
-            let mode = st.st_mode & S_IFMT
-            let isDir = mode == S_IFDIR
-            let priority = sortGitLast && name == ".git" ? 3 : mode == S_IFLNK ? 0 : isDir ? 2 : 1
-            entries.append((name, isDir, priority))
-        }
-        closedir(dir)
-
-        for entry in entries.sorted(by: { $0.priority < $1.priority }) {
-            let child = path + "/" + entry.name
-            if sortGitLast && entry.name == ".git" { onRemovingGit() }
-            if entry.isDir {
-                try removeTreeSorted(child, sortGitLast: false, onRemovingGit: onRemovingGit)
-            } else if unlink(child) != 0 && errno != ENOENT {
-                throw WorkspaceError.io("Could not unlink \(child): \(errorText())")
-            }
-        }
-        if rmdir(path) != 0 && errno != ENOENT {
-            throw WorkspaceError.io("Could not remove \(path): \(errorText())")
-        }
-    }
-
     // MARK: - Git
 
     struct GitInfo {
         var hasGit = false
         var branch: String?
         var remote: String?
-    }
-
-    /// Strips `Co-authored-by: Claude/Codex/Copilot` trailers outside fenced code blocks when preparing merge messages.
-    public static func stripAICoAuthoredTrailers(from message: String) -> String {
-        let hadTrailingNewline = message.hasSuffix("\n")
-        var kept: [Substring] = []
-        var strippedAny = false
-        var fenceChar: Character?
-        var fenceLength = 0
-
-        for line in message.split(separator: "\n", omittingEmptySubsequences: false) {
-            let leadingSpaces = line.prefix(while: { $0 == " " }).count
-            let candidate = leadingSpaces <= 3 ? line.dropFirst(leadingSpaces) : line[...]
-            if let active = fenceChar {
-                let run = candidate.prefix(while: { $0 == active }).count
-                if run >= fenceLength && candidate.dropFirst(run).allSatisfy({ $0 == " " || $0 == "\t" || $0 == "\r" })
-                {
-                    fenceChar = nil
-                    fenceLength = 0
-                }
-                kept.append(line)
-                continue
-            }
-            if let first = candidate.first, first == "`" || first == "~" {
-                let run = candidate.prefix(while: { $0 == first }).count
-                if run >= 3 && (first != "`" || !candidate.dropFirst(run).contains("`")) {
-                    fenceChar = first
-                    fenceLength = run
-                    kept.append(line)
-                    continue
-                }
-            }
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.lowercased().hasPrefix("co-authored-by:") {
-                let author = String(trimmed.dropFirst("co-authored-by:".count))
-                if aiCoAuthorRx.firstMatch(in: author, range: NSRange(location: 0, length: author.utf16.count)) != nil {
-                    strippedAny = true
-                    continue
-                }
-            }
-            kept.append(line)
-        }
-        guard strippedAny else { return message }
-        while let last = kept.last, last.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { kept.removeLast() }
-        return kept.isEmpty ? "" : kept.joined(separator: "\n") + (hadTrailingNewline ? "\n" : "")
     }
 
     func gitInfo(at path: String) -> GitInfo {

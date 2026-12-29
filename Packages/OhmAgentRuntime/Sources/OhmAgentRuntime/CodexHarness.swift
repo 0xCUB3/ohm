@@ -31,6 +31,7 @@ public actor CodexHarness: WarmSessionHarness {
 
     struct WarmKey: WarmSessionKey {
         let permissionMode: HarnessPermissionMode
+        let sandboxMode: CodexSandboxMode
         let approvalPolicy: String
         let workingDirPath: String
         let mcpSocketPath: String?
@@ -38,16 +39,17 @@ public actor CodexHarness: WarmSessionHarness {
         let model: String?
         let baseInstructions: String?
         let persistSession: Bool
+        let compactLimit: AskCompactionLimit?
 
         init(request: HarnessRequest) {
             permissionMode = request.effectivePermissionMode
+            sandboxMode = request.codexSandboxMode
             approvalPolicy = CodexHarness.desiredApprovalPolicy(for: request)
             workingDirPath = request.spawnDirectory.path
-            mcpSocketPath = request.mcpSocketPath
-            mcpNonce = request.mcpNonce
-            model = request.model
-            baseInstructions = request.staticResolvedSystemInstructions
+            (mcpSocketPath, mcpNonce) = (request.mcpSocketPath, request.mcpNonce)
+            (model, baseInstructions) = (request.model, request.staticResolvedSystemInstructions)
             persistSession = request.persistSession
+            compactLimit = request.compactLimit
         }
     }
 
@@ -70,7 +72,7 @@ public actor CodexHarness: WarmSessionHarness {
     private enum AppServerStartResult: Sendable {
         case started(WarmSession)
         case resumeFailed(String)
-        case unsupported(String)
+        case unsupported
         case failed(String)
     }
 
@@ -79,11 +81,6 @@ public actor CodexHarness: WarmSessionHarness {
         /// Codex has no app-server. `lostResume` says it also turned down the saved thread first.
         case unsupported(lostResume: Bool)
         case failed(String)
-    }
-
-    private enum CachedFeatures: Sendable {
-        case advertised(Set<String>)
-        case unavailable
     }
 
     // MARK: - Static Variables
@@ -95,6 +92,9 @@ public actor CodexHarness: WarmSessionHarness {
         "item/commandExecution/requestApproval",
         "item/fileChange/requestApproval",
     ]
+    /// The items that may go on past their turn.
+    private static let jobItemTypes: Set<String> = ["commandExecution", "collabAgentToolCall", "dynamicToolCall"]
+    private static let terminalsRequestID = "ohm-terminals"
     private static let unsupportedAppServerPatterns = [
         "unrecognized subcommand", "unknown subcommand", "unknown command", "invalid choice", "invalid subcommand",
         "no such subcommand", "unexpected argument",
@@ -106,10 +106,14 @@ public actor CodexHarness: WarmSessionHarness {
     private static let stderrAuthErrorPatterns = [
         "codex login", "not logged in", "invalid openai api key", "invalid api key", "api key is invalid",
     ]
-    private static let jsonDecoder = JSONDecoder()
+    private static let jsonDecoder: JSONDecoder = {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return decoder
+    }()
     private static let failedAppServerExecutables = Mutex<[String: Date]>([:])
     private static let catalogCache = Mutex<CatalogCacheEntry?>(nil)
-    private static let supportedFeaturesCache = Mutex<[String: CachedFeatures]>([:])
+    private static let supportedFeaturesCache = Mutex<[String: Set<String>]>([:])
 
     /// How Codex's model catalog describes its small models.
     static let smallTier = HarnessSmallTier(
@@ -133,6 +137,7 @@ public actor CodexHarness: WarmSessionHarness {
 
     public nonisolated let kind: HarnessKind = .codex
     public nonisolated let offers = HarnessOffers()
+    nonisolated let backgroundTasks = HarnessBackgroundTasks()
     private let executablePath: String
     private let nativePackageRoot: String?
     private let mode: CodexTransportMode
@@ -198,7 +203,7 @@ public actor CodexHarness: WarmSessionHarness {
         lastSessionID = nil
         let resumed = takeWarmSession(key: key) { explicitResume == nil || explicitResume == $0.threadID }
         return AsyncStream { continuation in
-            let task = Task.detached { [weak self] in
+            warm.streamTask = Task.detached { [weak self] in
                 guard let self else {
                     resumed?.end()
                     continuation.finish()
@@ -208,7 +213,6 @@ public actor CodexHarness: WarmSessionHarness {
                     request, key: key, resumed: resumed, resumeID: resumeID, generation: generation,
                     continuation: continuation)
             }
-            self.warm.streamTask = task
         }
     }
 
@@ -223,28 +227,26 @@ public actor CodexHarness: WarmSessionHarness {
         _ original: HarnessRequest, key: WarmKey, resumed: WarmSession?, resumeID savedResumeID: String?,
         generation: Int, continuation: AsyncStream<HarnessEvent>.Continuation
     ) async {
-        var session = resumed
-        var resumeID = savedResumeID
+        var (session, resumeID) = (resumed, savedResumeID)
         if session == nil, usesAppServer(for: original) {
             if !Self.isAppServerUnavailable(forExecutable: executablePath) {
                 switch await startServer(for: original, key: key, resumeID: resumeID) {
                 case .started(let started): session = started
                 case .unsupported(let lostResume): if lostResume { resumeID = nil }
                 case .failed(let message):
-                    await finishTurn(
+                    return await finishTurn(
                         generation: generation, with: .failed(message: Self.formatAppServerFailureMessage(message)),
                         on: continuation)
-                    return
                 }
             }
             if session == nil, key.approvalPolicy == "on-request" {
-                await finishTurn(
+                return await finishTurn(
                     generation: generation, with: .failed(message: Self.unsupportedApprovalsMessage), on: continuation)
-                return
             }
         }
-        let lostResume = session?.didFallbackFromResume ?? (resumeID != savedResumeID)
-        let request = lostResume ? original.withPrompt(original.fallbackPrompt) : original
+        let request =
+            (session?.didFallbackFromResume ?? (resumeID != savedResumeID))
+            ? original.withPrompt(original.fallbackPrompt) : original
         if let session {
             await runServerTurn(request, in: session, generation: generation, continuation: continuation)
         } else {
@@ -258,33 +260,27 @@ public actor CodexHarness: WarmSessionHarness {
     ) async {
         var session = kept
         session.didFallbackFromResume = false
-        let pid = session.child.pid
+        let sink = SteerableEventSink(continuation)
         let turn = InterruptibleTurn(child: session.child)
-        await setTurn(turn, pid: pid)
+        await setTurn(turn, pid: session.child.pid)
         await setLastSessionID(session.threadID)
-        let result = await runAppServerTurn(in: &session, request: request, turn: turn, continuation: continuation)
-        turn.settle()
-        await clearTurn(turn)
+        let result = await runAppServerTurn(in: &session, request: request, turn: turn, sink: sink)
         guard result.didDispatch else {
             let message = session.child.stderr.annotate("Codex app-server exited before starting the turn")
-            session.end()
-            await clearProcess(pid: pid)
+            await parkOrEnd(session, turn: turn, canPark: false)
             await setLastSessionID(nil)
-            await finishTurn(
-                generation: generation, with: .failed(message: Self.formatAppServerFailureMessage(message)),
-                on: continuation)
+            sink.yield(.failed(message: Self.formatAppServerFailureMessage(message)))
+            await clearStreamTask(generation: generation)
+            sink.finish()
             return
         }
         await saveThread(session.threadID, for: request)
         let canPark =
             (result.succeeded || (turn.wasInterrupted && result.sawTurnCompleted))
-            && !Task.isCancelled && request.persistSession && session.isRunning
-        if !(canPark ? await park(session) : false) {
-            session.end()
-            await clearProcess(pid: pid)
-        }
+            && !Task.isCancelled && request.persistSession
+        await parkOrEnd(session, turn: turn, canPark: canPark)
         await clearStreamTask(generation: generation)
-        continuation.finish()
+        sink.finish()
     }
 
     /// Runs the turn in a `codex exec` process that ends with it.
@@ -292,20 +288,17 @@ public actor CodexHarness: WarmSessionHarness {
         _ original: HarnessRequest, resumeID: String?, generation: Int,
         continuation: AsyncStream<HarnessEvent>.Continuation
     ) async {
-        if Task.isCancelled {
-            await finishTurn(generation: generation, with: nil, on: continuation)
-            return
-        }
+        if Task.isCancelled { return await finishTurn(generation: generation, with: nil, on: continuation) }
         // `codex exec` keeps the system instructions prefix it started with, so resumed turns never rewrite it.
         if resumeID == nil { await noteTold(original) }
         let request = await telling(original)
         var profile: CodexLeanProfile?
         if request.usesLeanProfile, resumeID == nil,
-            let (directory, written) = try? Self.writeLeanProfile(
+            let (dir, written) = try? Self.writeLeanProfile(
                 instructions: request.staticResolvedSystemInstructions ?? "", codexHome: codexHome)
         {
             profile = written
-            await setTurnConfigDirectory(directory)
+            await setTurnConfigDirectory(dir)
         }
         let spawned = SubprocessLifecycle.spawnJSONLChild(
             arguments: Self.buildArguments(
@@ -324,21 +317,17 @@ public actor CodexHarness: WarmSessionHarness {
             return
         }
         await recordSpawn(pid: pid)
-        var finalText = ""
-        var work = AgentWorkReader()
-        var hasThought = false
-        var threadID: String?
-        var rawTail = ""
-        var sawFailure = false
+        var (turnState, work, sawFailure) = (AppServerTurnState(), AgentWorkReader(), false)
+        var (threadID, rawTail): (String?, String) = (nil, "")
         let clock = ActivityClock()
         let watchdog = clock.watchTurn(request, pid: pid, timeoutSeconds: idleTimeoutSeconds)
         let sawTurnCompleted = SubprocessLifecycle.pumpLines(
             from: handle, clock: clock,
             onOverflow: { limit in
-                defer { sawFailure = true }
                 if !Task.isCancelled, !sawFailure {
                     continuation.yield(.failed(message: "codex output line exceeded \(limit) bytes"))
                 }
+                sawFailure = true
             },
             onLine: { line in
                 guard let obj = Self.parseJSONObject(line) else {
@@ -347,14 +336,9 @@ public actor CodexHarness: WarmSessionHarness {
                     return false
                 }
                 if let id = Self.threadID(from: obj) { threadID = id }
-                for event in Self.events(from: obj, finalText: &finalText) + work.codexExec(obj) {
+                for event in Self.events(from: obj, state: &turnState) + work.codexExec(obj) {
                     if case .failed = event { sawFailure = true }
-                    if case .reasoningDelta(let thought) = event {
-                        continuation.yield(.reasoningDelta(hasThought ? "\n\n" + thought : thought))
-                        hasThought = true
-                    } else {
-                        continuation.yield(event)
-                    }
+                    continuation.yield(event)
                 }
                 return (obj["type"] as? String) == "turn.completed"
             })
@@ -362,39 +346,19 @@ public actor CodexHarness: WarmSessionHarness {
         let completed = sawTurnCompleted && !Task.isCancelled && !sawFailure
         await noteTold(request, ifHeard: completed)
         if completed {
-            continuation.yield(.completed(finalText: finalText))
+            continuation.yield(.completed(finalText: turnState.finalText))
         } else if !Task.isCancelled, !sawFailure {
             var status: Int32 = 0
             var waitResult: pid_t
             repeat { waitResult = waitpid(pid, &status, 0) } while waitResult < 0 && errno == EINTR
-            let waitErrno = errno
             let failure =
                 clock.timeoutMessage(agentName: "Codex")
                 ?? Self.exitFailureMessage(
-                    waitResult: waitResult, status: status, waitErrno: waitErrno, stderrTail: rawTail)
-            continuation.yield(failure.map(HarnessEvent.failed) ?? .completed(finalText: finalText))
+                    waitResult: waitResult, status: status, waitErrno: errno, stderrTail: rawTail)
+            continuation.yield(failure.map(HarnessEvent.failed) ?? .completed(finalText: turnState.finalText))
         }
         watchdog.cancel()
-        continuation.finish()
-        if completed {
-            SubprocessLifecycle.reapAfterGrace(pid: pid)
-        } else {
-            SubprocessLifecycle.terminateProcessGroup(pid: pid)
-            SubprocessLifecycle.reap(pid: pid)
-        }
-        await clearProcess(pid: pid)
-        await clearStreamTask(generation: generation)
-    }
-
-    static func exitFailureMessage(
-        waitResult: pid_t, status: Int32, waitErrno: Int32, stderrTail: String
-    ) -> String? {
-        let fallback = stderrTail.isEmpty ? nil : stderrTail
-        guard waitResult >= 0 else { return fallback ?? "codex waitpid failed (errno \(waitErrno))" }
-        let signal = status & 0x7f
-        if signal != 0, signal != 0x7f { return fallback ?? "codex terminated by signal \(signal)" }
-        let code = (status >> 8) & 0xff
-        return signal == 0 && code != 0 ? (fallback ?? "codex exited with status \(code)") : nil
+        await finishOneShot(pid: pid, generation: generation, succeeded: completed, continuation: continuation)
     }
 
     // MARK: - Mutators
@@ -414,13 +378,11 @@ public actor CodexHarness: WarmSessionHarness {
     }
 
     public static func isAppServerUnavailable(forExecutable path: String, now: Date = Date()) -> Bool {
-        let resolved = resolvedExecutablePath(path)
+        let keys = [path, resolvedExecutablePath(path)]
         return failedAppServerExecutables.withLock { cache in
             var active = false
-            for key in [path, resolved] {
-                if let expiresAt = cache[key] {
-                    if expiresAt > now { active = true } else { cache.removeValue(forKey: key) }
-                }
+            for key in keys {
+                if let exp = cache[key] { if exp > now { active = true } else { cache.removeValue(forKey: key) } }
             }
             return active
         }
@@ -429,11 +391,10 @@ public actor CodexHarness: WarmSessionHarness {
     static func markAppServerUnavailable(
         forExecutable path: String, ttl: TimeInterval = appServerFailureTTL, now: Date = Date()
     ) {
-        let resolved = resolvedExecutablePath(path)
         let expiresAt = now.addingTimeInterval(ttl)
         failedAppServerExecutables.withLock {
             $0[path] = expiresAt
-            $0[resolved] = expiresAt
+            $0[resolvedExecutablePath(path)] = expiresAt
         }
     }
 
@@ -441,8 +402,7 @@ public actor CodexHarness: WarmSessionHarness {
         Set(
             output.split(whereSeparator: \.isNewline).compactMap { line in
                 let parts = line.split(whereSeparator: \.isWhitespace)
-                guard let name = parts.first, !name.isEmpty,
-                    !(parts.count >= 2 && parts[1].lowercased() == "removed")
+                guard let name = parts.first, !name.isEmpty, parts.count < 2 || parts[1].lowercased() != "removed"
                 else { return nil }
                 return String(name)
             })
@@ -460,22 +420,18 @@ public actor CodexHarness: WarmSessionHarness {
             FileManager.default.isExecutableFile(atPath: expanded)
         else { return nil }
         let cacheKey = SubprocessLifecycle.fileStatStamp(expanded) ?? expanded
-        if let cached = supportedFeaturesCache.withLock({ $0[cacheKey] }) {
-            if case .advertised(let features) = cached { return features }
-            return nil
-        }
+        if let cached = supportedFeaturesCache.withLock({ $0[cacheKey] }) { return cached.isEmpty ? nil : cached }
         let env = childEnvironment(nonce: nil, packageRoot: packageRoot, extraEnvironment: extraEnvironment)
-        let parsed: Set<String>? = {
+        let parsed: Set<String> = {
             guard
                 let result = try? HarnessDiscovery.probe(
                     executable: expanded, arguments: ["features", "list"], environment: env, timeoutSeconds: 2.0),
                 !result.output.isEmpty
-            else { return nil }
-            let features = parseSupportedFeatures(from: result.output)
-            return features.isEmpty ? nil : features
+            else { return [] }
+            return parseSupportedFeatures(from: result.output)
         }()
-        supportedFeaturesCache.withLock { $0[cacheKey] = parsed.map(CachedFeatures.advertised) ?? .unavailable }
-        return parsed
+        supportedFeaturesCache.withLock { $0[cacheKey] = parsed }
+        return parsed.isEmpty ? nil : parsed
     }
 
     // MARK: - Actions - App-Server Lifecycle & Turn Execution
@@ -495,17 +451,14 @@ public actor CodexHarness: WarmSessionHarness {
     }
 
     static func isUnsupportedAppServerError(_ message: String) -> Bool {
-        let lower = message.lowercased()
-        return lower.contains("app-server") && unsupportedAppServerPatterns.contains(where: lower.contains)
+        message.lowercased().contains("app-server") && containsAny(message, unsupportedAppServerPatterns)
     }
 
     static func isAuthError(_ message: String) -> Bool {
         let marker = message.range(of: ". stderr: ")
-        let primary = String(marker.map { message[..<$0.lowerBound] } ?? message[...]).lowercased()
-        if primaryAuthErrorPatterns.contains(where: primary.contains) { return true }
-        guard let marker else { return false }
-        let stderr = message[marker.upperBound...].lowercased()
-        return stderrAuthErrorPatterns.contains(where: stderr.contains)
+        let primary = String(marker.map { message[..<$0.lowerBound] } ?? message[...])
+        return containsAny(primary, primaryAuthErrorPatterns)
+            || marker.map { containsAny(String(message[$0.upperBound...]), stderrAuthErrorPatterns) } == true
     }
 
     static func formatAppServerFailureMessage(_ message: String) -> String {
@@ -540,42 +493,35 @@ public actor CodexHarness: WarmSessionHarness {
         for request: HarnessRequest, key: WarmKey, resumeThreadID: String?
     ) -> AppServerStartResult {
         let catalog = request.usesLeanProfile ? Self.writeLeanModelCatalog(codexHome: codexHome) : nil
-        let child: SubprocessLifecycle.PersistentChild
-        switch SubprocessLifecycle.spawnPersistentChild(
+        let spawned = SubprocessLifecycle.spawnPersistentChild(
             arguments: Self.appServerArguments(
                 executablePath: executablePath, ohmBinaryPath: ohmBinaryPath, ohmMCPBaseArgs: ohmMCPBaseArgs,
                 request: request, modelCatalogPath: catalog?.1, packageRoot: nativePackageRoot,
                 extraEnvironment: extraEnvironment, codexHome: codexHome),
             environment: Self.childEnvironment(
                 nonce: request.mcpNonce, packageRoot: nativePackageRoot, extraEnvironment: extraEnvironment),
-            workingDirectory: request.spawnDirectory
-        ) {
-        case .success(let spawned):
-            child = spawned
-            liveHandshakePID.set(spawned.pid)
-        case .failure(let error):
+            workingDirectory: request.spawnDirectory)
+        guard case .success(let child) = spawned else {
             if let directory = catalog?.0 { SubprocessLifecycle.removePrivateTempDir(directory) }
-            return .failed("posix_spawn failed for codex (\(error.status))")
+            if case .failure(let error) = spawned { return .failed("posix_spawn failed for codex (\(error.status))") }
+            return .failed("posix_spawn failed for codex")
         }
+        liveHandshakePID.set(child.pid)
         defer { liveHandshakePID.clear(ifMatching: child.pid) }
-
         var buffer = LineBuffer()
         let clock = ActivityClock()
-        let watchdog = clock.startWatchdog(timeoutSeconds: min(idleTimeoutSeconds, 20.0)) {
-            SubprocessLifecycle.terminateProcessGroup(pid: child.pid)
-        }
+        let watchdog = Self.startPrewarmWatchdog(pid: child.pid, clock: clock, idleTimeout: idleTimeoutSeconds)
         defer { watchdog.cancel() }
-
         func abort(_ message: String) -> AppServerStartResult {
             SubprocessLifecycle.closeAndReap(child)
             if let directory = catalog?.0 { SubprocessLifecycle.removePrivateTempDir(directory) }
             return .failed(clock.timeoutMessage(agentName: "Codex") ?? child.stderr.annotate(message))
         }
-        func call(
-            _ method: String, id: Int, _ params: [String: Any], failure: String? = nil
-        ) -> (result: [String: Any]?, error: String?) {
-            let message = Self.rpc(id, method: method, params: params)
-            guard SubprocessLifecycle.writeJSONLine(message, to: child.inWriteFD) else { return (nil, nil) }
+        func call(_ method: String, id: Int, _ params: [String: Any], failure: String? = nil)
+            -> ([String: Any]?, String?)
+        {
+            guard SubprocessLifecycle.writeJSONLine(Self.rpc(id, method: method, params: params), to: child.inWriteFD)
+            else { return (nil, nil) }
             while !Task.isCancelled, let line = buffer.next(from: child.outReadFD, clock: clock) {
                 guard let obj = Self.parseJSONObject(line), obj["id"] as? Int == id else { continue }
                 if let error = obj["error"] {
@@ -585,7 +531,6 @@ public actor CodexHarness: WarmSessionHarness {
             }
             return (nil, nil)
         }
-
         if Task.isCancelled { return abort("Cancelled") }
         let greeting = call(
             "initialize", id: 1,
@@ -594,30 +539,27 @@ public actor CodexHarness: WarmSessionHarness {
                 "capabilities": ["experimentalApi": true],
             ],
             failure: "codex app-server initialize failed")
-        guard greeting.result != nil else {
-            let failure = abort(greeting.error ?? "codex app-server exited before initialize response")
-            if case .failed(let message) = failure, Self.isUnsupportedAppServerError(message) {
-                return .unsupported(message)
-            }
+        guard greeting.0 != nil else {
+            let failure = abort(greeting.1 ?? "codex app-server exited before initialize response")
+            if case .failed(let message) = failure, Self.isUnsupportedAppServerError(message) { return .unsupported }
             return failure
         }
         guard
             SubprocessLifecycle.writeJSONLine(
                 ["jsonrpc": "2.0", "method": "initialized", "params": [:]], to: child.inWriteFD)
         else { return abort("codex app-server exited after initialize") }
-
         let (method, params) = Self.appServerThreadParams(
             request: request, baseInstructions: key.baseInstructions, resumeThreadID: resumeThreadID)
         let opened = call(method, id: 2, params)
-        if let error = opened.error, method == "thread/resume" {
+        if let error = opened.1, method == "thread/resume" {
             _ = abort(error)
             return .resumeFailed(error)
         }
-        let thread = opened.result?["thread"] as? [String: Any]
+        let thread = opened.0?["thread"] as? [String: Any]
         guard let threadID = thread?["id"] as? String, !threadID.isEmpty else {
-            return abort(opened.error ?? "codex app-server exited before \(method) response")
+            return abort(opened.1 ?? "codex app-server exited before \(method) response")
         }
-        let model = ((opened.result?["model"] as? String) ?? (thread?["model"] as? String))
+        let model = ((opened.0?["model"] as? String) ?? (thread?["model"] as? String))
             .flatMap(SubprocessLifecycle.sanitizedNonEmpty)
         if request.effectivePermissionMode == .fullAccess { Self.askForSkills(on: child) }
         return .started(
@@ -626,12 +568,6 @@ public actor CodexHarness: WarmSessionHarness {
                 resolvedModel: model))
     }
 
-    /// Codex answers for the folder it runs in.
-    private static func rpc(_ id: Any, method: String, params: [String: Any] = [:]) -> [String: Any] {
-        ["jsonrpc": "2.0", "id": id, "method": method, "params": params]
-    }
-
-    /// Codex answers for the folder it runs in.
     private static func askForSkills(on child: SubprocessLifecycle.PersistentChild) {
         _ = SubprocessLifecycle.writeJSONLine(rpc("ohm-skills", method: "skills/list"), to: child.inWriteFD)
     }
@@ -654,10 +590,97 @@ public actor CodexHarness: WarmSessionHarness {
         }
     }
 
+    /// Without a turn out, whatever Codex tells of its threads belongs to no later one.
+    nonisolated func hearsWhileParked(_ message: [String: Any], in session: WarmSession) -> Bool {
+        if hears(message, in: session) || hearsJob(in: message, ofThread: session.threadID) { return true }
+        guard let method = message["method"] as? String else { return message["id"] is String }
+        let params = message["params"] as? [String: Any]
+        if method == "turn/started", let turnID = Self.turnID(in: params) {
+            backgroundTasks.beganUnaskedTurn(interrupt: Self.interruptRequest(turnID, inThread: session.threadID))
+        }
+        return message["id"] == nil
+    }
+
+    /// Notes what `message` says of the commands and subagents thread `threadID` runs, and answers whether it says
+    /// nothing else to a turn of that thread. A subagent has a thread of its own, which the same Codex tells of.
+    private nonisolated func hearsJob(in message: [String: Any], ofThread threadID: String) -> Bool {
+        if message["id"] as? String == Self.terminalsRequestID {
+            let list = message["result"] as? [String: Any]
+            if let terminals = list?["data"] as? [[String: Any]], !(list?["nextCursor"] is String) {
+                let live = Set(terminals.compactMap { $0["itemId"] as? String })
+                backgroundTasks.forget { $0.kind == "commandExecution" && !live.contains($0.id) }
+            }
+            return true
+        }
+        guard message["id"] == nil, let params = message["params"] as? [String: Any] else { return false }
+        let thread = params["threadId"] as? String ?? threadID
+        let item = params["item"] as? [String: Any]
+        switch (message["method"] as? String, thread == threadID) {
+        case ("turn/started", false):
+            backgroundTasks.callBegan(
+                HarnessBackgroundJob(
+                    id: thread, title: "Subagent", kind: "subagent",
+                    stop: Self.turnID(in: params).map { Self.interruptRequest($0, inThread: thread) }))
+            return true
+        case ("turn/completed", false):
+            let turn = params["turn"] as? [String: Any]
+            let answer = (turn?["items"] as? [[String: Any]])?.last { $0["type"] as? String == "agentMessage" }
+            backgroundTasks.ended(
+                thread, outcome: turn?["status"] as? String ?? "completed", summary: answer?["text"] as? String)
+            return true
+        case ("item/started", true):
+            if let job = item.flatMap({ Self.job(from: $0, inThread: threadID) }) { backgroundTasks.callBegan(job) }
+            return false
+        case ("item/commandExecution/outputDelta", true):
+            if let id = params["itemId"] as? String, let chunk = params["delta"] as? String, !chunk.isEmpty {
+                backgroundTasks.update(id: id, appendingOutput: chunk)
+            }
+            return false
+        case ("item/completed", true):
+            guard let item, let id = item["id"] as? String else { return false }
+            return backgroundTasks.ended(
+                id, outcome: item["status"] as? String ?? "completed", exitCode: item["exitCode"] as? Int,
+                output: item["aggregatedOutput"] as? String)
+        default: return false
+        }
+    }
+
+    private static func job(from item: [String: Any], inThread threadID: String) -> HarnessBackgroundJob? {
+        guard let id = item["id"] as? String, let type = item["type"] as? String else { return nil }
+        if type == "subAgentActivity", item["kind"] as? String == "started",
+            let thread = item["agentThreadId"] as? String
+        {
+            let name = (item["agentPath"] as? String)?.split(separator: "/").last.map(String.init)
+            return HarnessBackgroundJob(id: thread, title: name ?? "Subagent", kind: "subagent", stop: nil)
+        }
+        guard jobItemTypes.contains(type), item["status"] as? String ?? "inProgress" == "inProgress" else { return nil }
+        let rawCommand = item["command"] as? String
+        let title =
+            rawCommand.map { HarnessToolKind.readableCommandTitle($0) }
+            ?? codexToolDetail(itemType: type, item: item)?.target ?? item["tool"] as? String
+        let stop = (item["processId"] as? String).map {
+            rpc(
+                "ohm-stop", method: "thread/backgroundTerminals/terminate",
+                params: ["threadId": threadID, "processId": $0])
+        }
+        let kind = type == "collabAgentToolCall" ? "subagent" : type
+        return HarnessBackgroundJob(id: id, title: title, kind: kind, command: rawCommand, stop: stop)
+    }
+
+    private static func turnID(in params: [String: Any]?) -> String? {
+        SubprocessLifecycle.sanitizedNonEmpty(
+            (params?["turn"] as? [String: Any])?["id"] as? String ?? params?["turnId"] as? String)
+    }
+
+    private static func interruptRequest(_ turnID: String, inThread threadID: String) -> [String: Any] {
+        rpc("ohm-interrupt", method: "turn/interrupt", params: ["threadId": threadID, "turnId": turnID])
+    }
+
     static func desiredApprovalPolicy(for request: HarnessRequest) -> String {
         let mode = request.effectivePermissionMode
         let asks =
-            mode == .askInFolder
+            request.codexSandboxMode == .workspaceWrite
+            || mode == .askInFolder
             || (mode == .guardMode && !request.policyContext.isPrivateSpace
                 && request.policyContext.trustDialMode != .look)
         return asks && request.policyContext.approvalHandler != nil ? "on-request" : "never"
@@ -677,21 +700,19 @@ public actor CodexHarness: WarmSessionHarness {
     private static func extractCommand(from params: [String: Any]?) -> String? {
         guard let params else { return nil }
         for key in ["command", "argv", "parsedCmd"] {
-            let value = params[key]
-            if let s = sanitizedNonEmpty(value as? String) { return s }
-            if let list = value as? [String], let joined = sanitizedNonEmpty(list.joined(separator: " ")) {
-                return joined
-            }
-            if let dict = value as? [String: Any] {
-                if let cmd = sanitizedNonEmpty((dict["cmd"] as? String) ?? (dict["command"] as? String)) { return cmd }
-                if let argv = dict["argv"] as? [String], let joined = sanitizedNonEmpty(argv.joined(separator: " ")) {
-                    return joined
+            let raw: String? =
+                switch params[key] {
+                case let s as String: s
+                case let list as [String]: list.joined(separator: " ")
+                case let dict as [String: Any]:
+                    (dict["cmd"] as? String) ?? (dict["command"] as? String)
+                        ?? (dict["argv"] as? [String])?.joined(separator: " ")
+                case let dicts as [[String: Any]]:
+                    dicts.compactMap { sanitizedNonEmpty(($0["cmd"] as? String) ?? ($0["command"] as? String)) }
+                        .joined(separator: " && ")
+                default: nil
                 }
-            }
-            if let dicts = value as? [[String: Any]] {
-                let parts = dicts.compactMap { sanitizedNonEmpty(($0["cmd"] as? String) ?? ($0["command"] as? String)) }
-                if !parts.isEmpty { return parts.joined(separator: " && ") }
-            }
+            if let clean = sanitizedNonEmpty(raw) { return clean }
         }
         return nil
     }
@@ -700,35 +721,36 @@ public actor CodexHarness: WarmSessionHarness {
         guard let params else { return [] }
         var items: [String] = []
         var seen: Set<String> = []
-        func appendUnique(_ value: String?) {
+        func add(_ value: String?) {
             if let clean = sanitizedNonEmpty(value), seen.insert(clean).inserted { items.append(clean) }
         }
         for key in ["changes", "files"] {
-            if let dicts = params[key] as? [[String: Any]] {
+            switch params[key] {
+            case let dicts as [[String: Any]]:
                 for entry in dicts {
                     guard let path = sanitizedNonEmpty((entry["path"] as? String) ?? (entry["filePath"] as? String))
                     else { continue }
-                    let kind = sanitizedNonEmpty((entry["kind"] as? String) ?? (entry["type"] as? String))
-                    appendUnique(kind.map { "\($0) \(path)" } ?? path)
+                    add(
+                        sanitizedNonEmpty((entry["kind"] as? String) ?? (entry["type"] as? String))
+                            .map { "\($0) \(path)" } ?? path)
                 }
-            } else if let list = params[key] as? [String] {
-                for item in list { appendUnique(item) }
-            } else if let map = params[key] as? [String: Any] {
-                for key in map.keys.sorted() { appendUnique(key) }
+            case let list as [String]: list.forEach(add)
+            case let map as [String: Any]: map.keys.sorted().forEach(add)
+            default: break
             }
         }
-        for key in ["path", "filePath", "grantRoot"] { appendUnique(params[key] as? String) }
+        for key in ["path", "filePath", "grantRoot"] { add(params[key] as? String) }
         return items
     }
 
     private static func makeApprovalRequest(method: String, params: [String: Any]?) -> AgentApprovalRequest? {
         guard supportedApprovalMethods.contains(method) else { return nil }
         let explicitTool = ["toolName", "tool"].compactMap { sanitizedNonEmpty(params?[$0] as? String) }.first
-        func build(_ defaultTool: String, summary: String, detail: String) -> AgentApprovalRequest {
+        func build(_ fallback: String, summary: String, detail: String) -> AgentApprovalRequest {
             AgentApprovalRequest(
-                toolName: String((explicitTool ?? defaultTool).prefix(64)), domain: "", actionSummary: summary,
-                reversibility: .irreversible, detail: ApprovalTextSanitizer.bounded(detail, limit: 16_000),
-                kind: .command)
+                toolName: String((explicitTool ?? fallback).prefix(64)), domain: "",
+                actionSummary: summary, reversibility: .irreversible,
+                detail: ApprovalTextSanitizer.bounded(detail, limit: 16_000), kind: .command)
         }
         if method == "item/commandExecution/requestApproval" {
             guard let command = extractCommand(from: params) else { return nil }
@@ -745,25 +767,49 @@ public actor CodexHarness: WarmSessionHarness {
             detail: changes.joined(separator: "\n"))
     }
 
+    /// Puts Codex's own questions to the person. Codex names no item for them, so the step they show as is made here.
+    private static func answer(
+        toQuestionsIn params: [String: Any], id: Any, for request: HarnessRequest, clock: ActivityClock,
+        sink: SteerableEventSink
+    ) async -> [String: Any] {
+        let raw = params["questions"] as? [[String: Any]] ?? []
+        guard !raw.contains(where: { $0["isSecret"] as? Bool == true }) else {
+            return OhmMCPProtocol.error(
+                id: id, code: -32602, message: "Ask for secrets with Ohm's request_secret, which keeps them private.")
+        }
+        do {
+            let questions = try UserQuestionRequest(questions: raw)
+            let (step, tool) = (params["itemId"] as? String ?? UUID().uuidString, AgentToolCatalog.askQuestionToolName)
+            sink.yield(.toolCallStarted(name: tool, callID: step))
+            sink.yield(.toolCallWork(callID: step, AgentStepWork(input: questions.text)))
+            let response = await request.askUser(questions, clock: clock)
+            if response.submitted {
+                let summary = response.answers.map(\.summary).joined(separator: "\n")
+                sink.yield(.toolCallWork(callID: step, AgentStepWork(output: summary)))
+            }
+            sink.yield(.toolCallFinished(name: tool, callID: step, isError: false))
+            return OhmMCPProtocol.result(id: id, response.codexResult)
+        } catch { return OhmMCPProtocol.error(id: id, code: -32602, message: error.localizedDescription) }
+    }
+
     /// Runs one `app-server` turn off the actor so `stop()` / Kill Switch never blocks behind `read()`.
     private nonisolated func runAppServerTurn(
         in warm: inout WarmSession, request: HarnessRequest, turn: InterruptibleTurn,
-        continuation: AsyncStream<HarnessEvent>.Continuation
+        sink: SteerableEventSink
     ) async -> (didDispatch: Bool, succeeded: Bool, sawTurnCompleted: Bool) {
         let rpcID = warm.nextRPCID
         // Reserve rpcID + 1 for a potential turn/interrupt request.
         warm.nextRPCID += 2
         let turnParams = Self.appServerTurnStartParams(threadID: warm.threadID, request: request)
         guard !Task.isCancelled,
-            SubprocessLifecycle.writeJSONLine(
-                Self.rpc(rpcID, method: "turn/start", params: turnParams), to: warm.child.inWriteFD)
+            writePrompt(Self.rpc(rpcID, method: "turn/start", params: turnParams), to: warm.child)
         else { return (false, false, false) }
 
         var emittedModel = (request.model?.isEmpty == false ? request.model : nil) ?? warm.resolvedModel
-        if let emittedModel, !emittedModel.isEmpty { continuation.yield(.modelResolved(emittedModel)) }
+        if let emittedModel, !emittedModel.isEmpty { sink.yield(.modelResolved(emittedModel)) }
 
         var turnState = AppServerTurnState()
-        var fileChanges: [String: [String: Any]] = [:]
+        var fileChanges: [String: Any] = [:]
         var work = AgentWorkReader()
         var usage: HarnessEvent?
         var sawFailure = false
@@ -779,12 +825,13 @@ public actor CodexHarness: WarmSessionHarness {
         func noteTurnID(_ raw: String?) {
             guard let id = SubprocessLifecycle.sanitizedNonEmpty(raw) else { return }
             turnID = id
+            turn.allowSteer(threadID: threadID, turnID: id, sink: sink)
             turn.allowInterrupt(
                 Self.rpc(rpcID + 1, method: "turn/interrupt", params: ["threadId": threadID, "turnId": id]))
         }
 
         while !Task.isCancelled, let line = warm.readBuffer.next(from: warm.child.outReadFD, clock: clock) {
-            guard let obj = Self.parseJSONObject(line), !hears(obj, from: warm.child, in: warm.key.permissionMode)
+            guard let obj = Self.parseJSONObject(line), !hears(obj, in: warm), !hearsJob(in: obj, ofThread: threadID)
             else { continue }
 
             if let reqMethod = obj["method"] as? String, let reqID = obj["id"] {
@@ -792,30 +839,42 @@ public actor CodexHarness: WarmSessionHarness {
                 if reqMethod.contains("requestApproval") {
                     let reqParams = obj["params"] as? [String: Any]
                     let accept: Bool
-                    if request.effectivePermissionMode == .fullAccess {
+                    if request.codexSandboxMode == .fullAccess {
                         accept = true
                     } else if !Self.supportedApprovalMethods.contains(reqMethod) {
                         accept = reqMethod.lowercased().contains("mcp") && Self.isOhmMCPApproval(reqParams)
                     } else {
                         // Codex names the files a change is for only in the item it started with.
-                        let started = (reqParams?["itemId"] as? String).flatMap { fileChanges[$0] } ?? [:]
-                        let about = started.merging(reqParams ?? [:]) { $1 is NSNull ? $0 : $1 }
+                        var about = reqParams ?? [:]
+                        if let id = reqParams?["itemId"] as? String, let changes = fileChanges[id],
+                            about["changes"] == nil || about["changes"] is NSNull
+                        {
+                            about["changes"] = changes
+                        }
                         accept = await request.allows(
                             Self.makeApprovalRequest(method: reqMethod, params: about), clock: clock)
                     }
-                    reply = ["jsonrpc": "2.0", "id": reqID, "result": ["decision": accept ? "accept" : "decline"]]
+                    reply = OhmMCPProtocol.result(id: reqID, ["decision": accept ? "accept" : "decline"])
+                } else if reqMethod == "item/tool/requestUserInput" {
+                    reply = await Self.answer(
+                        toQuestionsIn: obj["params"] as? [String: Any] ?? [:], id: reqID, for: request, clock: clock,
+                        sink: sink)
                 } else {
-                    reply = [
-                        "jsonrpc": "2.0", "id": reqID,
-                        "error": ["code": -32601, "message": "Unsupported: \(reqMethod)"],
-                    ]
+                    reply = OhmMCPProtocol.error(id: reqID, code: -32601, message: "Unsupported: \(reqMethod)")
                 }
                 _ = SubprocessLifecycle.writeJSONLine(reply, to: warm.child.inWriteFD)
                 continue
             }
+            if let steerID = obj["id"] as? String, steerID.hasPrefix("ohm-steer-") {
+                let accepted = obj["error"] == nil
+                if turn.resolveSteer(id: steerID, accepted: accepted), accepted {
+                    turnState.noteSteered()
+                }
+                continue
+            }
             if let id = obj["id"] as? Int, id == rpcID {
                 if let err = obj["error"] as? [String: Any] {
-                    continuation.yield(
+                    sink.yield(
                         .failed(message: (err["message"] as? String) ?? "codex app-server turn/start failed"))
                     return (true, false, false)
                 }
@@ -825,26 +884,36 @@ public actor CodexHarness: WarmSessionHarness {
 
             let method = (obj["method"] as? String) ?? ""
             let params = obj["params"] as? [String: Any]
+            if let item = params?["item"] as? [String: Any], let id = item["id"] as? String {
+                fileChanges[id] = method == "item/started" ? item["changes"] : nil
+            }
+            if let thread = params?["threadId"] as? String, thread != threadID {
+                // A subagent's calls show here, but its words are no part of this answer.
+                for event in Self.callEvents(method: method, params: params) + work.codex(method, params) {
+                    sink.yield(event)
+                }
+                continue
+            }
             switch method {
             case "turn/started", "model/rerouted":
                 let reported = params?["turn"] as? [String: Any]
-                if method == "turn/started" {
-                    noteTurnID((reported?["id"] as? String) ?? (params?["turnId"] as? String))
-                }
+                if method == "turn/started" { noteTurnID(Self.turnID(in: params)) }
                 let rawModel =
                     (params?["toModel"] as? String) ?? (reported?["model"] as? String) ?? (params?["model"] as? String)
                 if let model = SubprocessLifecycle.sanitizedNonEmpty(rawModel), model != emittedModel {
                     emittedModel = model
-                    continuation.yield(.modelResolved(model))
+                    sink.yield(.modelResolved(model))
                 }
             case "item/started", "item/reasoning/summaryTextDelta", "item/reasoning/textDelta",
                 "item/agentMessage/delta", "item/completed", "item/commandExecution/outputDelta", "turn/plan/updated":
-                if let item = params?["item"] as? [String: Any], let id = item["id"] as? String {
-                    fileChanges[id] = method == "item/started" ? item["changes"].map { ["changes": $0] } : nil
+                if method == "item/commandExecution/outputDelta",
+                    let id = params?["itemId"] as? String, let chunk = params?["delta"] as? String, !chunk.isEmpty
+                {
+                    backgroundTasks.update(id: id, appendingOutput: chunk)
                 }
                 for event in turnState.processNotification(method: method, params: params) + work.codex(method, params)
                 {
-                    continuation.yield(event)
+                    sink.yield(event)
                 }
             case "thread/tokenUsage/updated":
                 let tokenUsage = params?["tokenUsage"] as? [String: Any]
@@ -854,6 +923,8 @@ public actor CodexHarness: WarmSessionHarness {
                         outputTokens: (counted["outputTokens"] as? Int) ?? 0, costMicros: 0)
                 }
             case "turn/completed":
+                // One Codex began unasked before this may only end now.
+                if let ended = Self.turnID(in: params), ended != turnID { continue }
                 sawTurnCompleted = true
                 if let turn = params?["turn"] as? [String: Any], let status = turn["status"] as? String,
                     status == "failed" || status == "interrupted"
@@ -873,17 +944,24 @@ public actor CodexHarness: WarmSessionHarness {
             if sawTurnCompleted { break }
         }
 
-        if let usage { continuation.yield(usage) }
+        if sawTurnCompleted, backgroundTasks.hasCallOut {
+            // Codex may never tell that a command cut short with its turn has ended.
+            _ = SubprocessLifecycle.writeJSONLine(
+                Self.rpc(
+                    Self.terminalsRequestID, method: "thread/backgroundTerminals/list", params: ["threadId": threadID]),
+                to: warm.child.inWriteFD)
+        }
+        if let usage { sink.yield(usage) }
         if Task.isCancelled { return (true, false, sawTurnCompleted) }
         if sawFailure {
-            continuation.yield(.failed(message: turnErrorMessage ?? "codex turn failed"))
+            sink.yield(.failed(message: turnErrorMessage ?? "codex turn failed"))
             return (true, false, sawTurnCompleted)
         }
         guard sawTurnCompleted else {
             let message =
                 clock.timeoutMessage(agentName: "Codex")
                 ?? warm.child.stderr.annotate("codex app-server exited before turn.completed")
-            continuation.yield(.failed(message: message))
+            sink.yield(.failed(message: message))
             return (true, false, false)
         }
         if request.asksForSuggestion, let turnID {
@@ -893,177 +971,151 @@ public actor CodexHarness: WarmSessionHarness {
                     params: ["threadId": threadID, "sourceTurnId": turnID]),
                 to: warm.child.inWriteFD)
         }
-        continuation.yield(.completed(finalText: turnState.answer))
+        sink.yield(.completed(finalText: turnState.answer))
         return (true, true, true)
     }
 
     struct AppServerTurnState {
+        private struct ItemState {
+            var isCommentary = false
+            var streamedReasoning = false
+            var streamedText = ""
+            var lastSummaryIndex: Int?
+        }
+
         var finalText = ""
         private var pictures: [String] = []
-        var commentaryItemIDs: Set<String> = []
-        var streamableItemIDs: Set<String> = []
-        var streamedItemIDs: Set<String> = []
-        var streamedAnswerTextByItemID: [String: String] = [:]
-        var streamedReasoningItemIDs: Set<String> = []
-        var streamedCommentaryByItemID: [String: String] = [:]
-        var bufferedDeltasByItemID: [String: String] = [:]
-        var lastReasoningSummaryIndexByItemID: [String: Int] = [:]
+        private var items: [String: ItemState] = [:]
+        private var hasProse = false
         private var hasEmittedReasoning = false
         private var reasoningEndsWithNewline = false
 
-        /// The whole answer. What was said before a later call is no part of it, but every picture is.
-        var answer: String {
-            (pictures.filter { !finalText.contains($0) } + [finalText]).filter { !$0.isEmpty }.joined(separator: "\n\n")
+        /// Clears text emitted before a mid-turn `turn/steer` so the steered turn's final answer starts clean.
+        mutating func noteSteered() {
+            finalText = ""
+            hasProse = false
+            pictures.removeAll()
         }
 
-        private mutating func emitReasoning(_ text: String, itemID: String = "", needsBreak: Bool = false)
+        /// The whole answer. What was said before a later call is no part of it, but every picture is.
+        var answer: String {
+            var parts = pictures.filter { !finalText.contains($0) }
+            if !finalText.isEmpty { parts.append(finalText) }
+            return parts.joined(separator: "\n\n")
+        }
+
+        private mutating func emitReasoning(_ text: String, needsBreak: Bool = false)
             -> [HarnessEvent]
         {
             guard !text.isEmpty else { return [] }
-            let out = (needsBreak && !text.hasPrefix("\n")) ? "\n\n\(text)" : text
-            if !itemID.isEmpty { streamedReasoningItemIDs.insert(itemID) }
-            hasEmittedReasoning = true
-            reasoningEndsWithNewline = out.hasSuffix("\n")
+            let out = needsBreak && !text.hasPrefix("\n") ? "\n\n\(text)" : text
+            (hasEmittedReasoning, reasoningEndsWithNewline) = (true, out.hasSuffix("\n"))
             return [.reasoningDelta(out)]
         }
 
-        private mutating func emitCommentary(_ text: String, itemID: String) -> [HarnessEvent] {
-            guard !text.isEmpty else { return [] }
-            let isFirst = streamedCommentaryByItemID[itemID, default: ""].isEmpty
-            streamedCommentaryByItemID[itemID, default: ""].append(text)
-            return emitReasoning(
-                text, itemID: itemID, needsBreak: isFirst && hasEmittedReasoning && !reasoningEndsWithNewline)
-        }
-
-        private mutating func emitAnswer(_ text: String, itemID: String, checkJoin: Bool) -> [HarnessEvent] {
-            guard !text.isEmpty else { return [] }
-            let out =
-                checkJoin && !finalText.isEmpty && !finalText.hasSuffix("\n") && !text.hasPrefix("\n")
-                ? "\n\n\(text)" : text
-            if !itemID.isEmpty {
-                streamedItemIDs.insert(itemID)
-                streamedAnswerTextByItemID[itemID, default: ""].append(text)
+        /// A message is public even when the agent supplies its phase only at completion.
+        /// Keep the answer separate so the terminal snapshot never repeats a progress note.
+        private mutating func message(_ text: String, id: String, commentary: Bool = false, snapshot: Bool = false)
+            -> [HarnessEvent]
+        {
+            var item = items.removeValue(forKey: id) ?? ItemState()
+            if commentary && !item.isCommentary {
+                if !item.streamedText.isEmpty, finalText.hasSuffix(item.streamedText) {
+                    finalText.removeLast(item.streamedText.count)
+                    if finalText.hasSuffix("\n\n") { finalText.removeLast(2) }
+                }
+                item.isCommentary = true
             }
-            finalText.append(out)
-            return [.textDelta(out)]
-        }
-
-        private mutating func picture(from item: [String: Any]) -> [HarnessEvent] {
-            guard let picture = CodexHarness.pictureMarkdown(from: item) else { return [] }
-            let out = CodexHarness.joinParagraph(finalText, picture)
-            pictures.append(picture)
-            finalText.append(out)
-            return [.textDelta(out)]
+            defer { if !id.isEmpty { items[id] = item } }
+            let chunk = snapshot ? HarnessEvent.unseenSuffix(of: text, after: item.streamedText) : text
+            guard let chunk, !chunk.isEmpty else { return [] }
+            let starts = item.streamedText.isEmpty && (snapshot || !id.isEmpty)
+            let separate = starts && !chunk.hasPrefix("\n") && !finalText.hasSuffix("\n")
+            let delta = separate && (hasProse || !finalText.isEmpty) ? "\n\n" + chunk : chunk
+            if !item.isCommentary { finalText += finalText.isEmpty ? chunk : delta }
+            item.streamedText += chunk
+            hasProse = true
+            return [.textDelta(delta)]
         }
 
         mutating func processNotification(method: String, params: [String: Any]?) -> [HarnessEvent] {
             switch method {
             case "item/started":
                 guard let item = params?["item"] as? [String: Any] else { return [] }
-                let itemType = (item["type"] as? String) ?? ""
-                let itemID = (item["id"] as? String) ?? UUID().uuidString
+                let (itemType, itemID) = ((item["type"] as? String) ?? "", (item["id"] as? String) ?? UUID().uuidString)
                 if let detail = CodexHarness.codexToolDetail(itemType: itemType, item: item) {
                     finalText = ""
-                    bufferedDeltasByItemID.removeAll()
+                    hasProse = false
                     return CodexHarness.toolEvents(started: true, callID: itemID, detail: detail, item: item)
                 }
-                guard itemType == "agentMessage" else { return [] }
-                let phase = item["phase"] as? String
-                if phase == "commentary" {
-                    commentaryItemIDs.insert(itemID)
-                    return bufferedDeltasByItemID.removeValue(forKey: itemID).map { emitCommentary($0, itemID: itemID) }
-                        ?? []
-                }
-                guard phase == nil || phase == "final_answer" || phase == "partial_answer" else { return [] }
-                streamableItemIDs.insert(itemID)
-                return bufferedDeltasByItemID.removeValue(forKey: itemID).map {
-                    emitAnswer($0, itemID: itemID, checkJoin: true)
-                } ?? []
+                guard ["agentMessage", "agent_message", "message"].contains(itemType) else { return [] }
+                return message(
+                    item["text"] as? String ?? "", id: itemID, commentary: item["phase"] as? String == "commentary",
+                    snapshot: true)
 
             case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
                 guard let delta = params?["delta"] as? String, !delta.isEmpty else { return [] }
                 let itemID = (params?["itemId"] as? String) ?? ""
-                let isNew = !itemID.isEmpty && streamedReasoningItemIDs.insert(itemID).inserted
-                var needsBreak = isNew && hasEmittedReasoning && !reasoningEndsWithNewline
+                var entry = items[itemID] ?? ItemState()
+                var needsBreak =
+                    !itemID.isEmpty && !entry.streamedReasoning && hasEmittedReasoning && !reasoningEndsWithNewline
+                if !itemID.isEmpty { entry.streamedReasoning = true }
                 if method == "item/reasoning/summaryTextDelta",
-                    let summaryIndex = (params?["summaryIndex"] as? Int) ?? (params?["summary_index"] as? Int)
+                    let idx = (params?["summaryIndex"] as? Int) ?? (params?["summary_index"] as? Int)
                 {
-                    let key = itemID.isEmpty ? "__default__" : itemID
-                    if let prev = lastReasoningSummaryIndexByItemID[key], summaryIndex > prev { needsBreak = true }
-                    lastReasoningSummaryIndexByItemID[key] = summaryIndex
+                    if let prev = entry.lastSummaryIndex, idx > prev { needsBreak = true }
+                    entry.lastSummaryIndex = idx
                 }
+                items[itemID] = entry
                 return emitReasoning(delta, needsBreak: needsBreak)
 
             case "item/agentMessage/delta":
                 guard let delta = params?["delta"] as? String, !delta.isEmpty else { return [] }
                 let itemID = (params?["itemId"] as? String) ?? ""
-                if !itemID.isEmpty, commentaryItemIDs.contains(itemID) { return emitCommentary(delta, itemID: itemID) }
-                if !itemID.isEmpty, !streamableItemIDs.contains(itemID) {
-                    bufferedDeltasByItemID[itemID, default: ""].append(delta)
-                    return []
-                }
-                return emitAnswer(
-                    delta, itemID: itemID, checkJoin: !itemID.isEmpty && !streamedItemIDs.contains(itemID))
+                return message(delta, id: itemID, commentary: params?["phase"] as? String == "commentary")
 
             case "item/completed":
                 guard let item = params?["item"] as? [String: Any] else { return [] }
-                let itemType = (item["type"] as? String) ?? ""
-                let itemID = (item["id"] as? String) ?? ""
+                let (itemType, itemID) = ((item["type"] as? String) ?? "", (item["id"] as? String) ?? "")
                 if let detail = CodexHarness.codexToolDetail(itemType: itemType, item: item) {
-                    return CodexHarness.toolEvents(started: false, callID: itemID, detail: detail, item: item)
-                        + picture(from: item)
+                    var events = CodexHarness.toolEvents(started: false, callID: itemID, detail: detail, item: item)
+                    if let picture = CodexHarness.pictureMarkdown(from: item) {
+                        let out = CodexHarness.joinParagraph(finalText, picture)
+                        pictures.append(picture)
+                        finalText.append(out)
+                        events.append(.textDelta(out))
+                    }
+                    return events
                 }
                 if itemType == "reasoning" {
-                    guard !streamedReasoningItemIDs.contains(itemID),
+                    guard items[itemID]?.streamedReasoning != true,
                         let thought = CodexHarness.reasoningText(from: item)
                     else { return [] }
                     return emitReasoning(thought, needsBreak: hasEmittedReasoning && !reasoningEndsWithNewline)
                 }
-                guard itemType == "agentMessage" else { return [] }
-                let buffered = bufferedDeltasByItemID.removeValue(forKey: itemID) ?? ""
-                let text = (item["text"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? buffered
-                if (item["phase"] as? String) == "commentary" || commentaryItemIDs.contains(itemID) {
-                    // Already streamed into `finalText` because `item/started` omitted `phase`: append unseen suffix once.
-                    if !itemID.isEmpty, let streamedAnswer = streamedAnswerTextByItemID[itemID] {
-                        guard !text.isEmpty, text.hasPrefix(streamedAnswer) else { return [] }
-                        let suffix = String(text.dropFirst(streamedAnswer.count))
-                        guard !suffix.isEmpty else { return [] }
-                        streamedAnswerTextByItemID[itemID] = text
-                        finalText.append(suffix)
-                        return [.textDelta(suffix)]
-                    }
-                    let streamed = streamedCommentaryByItemID[itemID, default: ""]
-                    if streamed.isEmpty { return emitCommentary(text, itemID: itemID) }
-                    return text.hasPrefix(streamed)
-                        ? emitCommentary(String(text.dropFirst(streamed.count)), itemID: itemID) : []
-                }
-                guard !streamedItemIDs.contains(itemID), !text.isEmpty else { return [] }
-                let delta = CodexHarness.joinParagraph(finalText, text)
-                finalText.append(delta)
-                if !itemID.isEmpty { streamedAnswerTextByItemID[itemID] = text }
-                return [.textDelta(delta)]
+                guard ["agentMessage", "agent_message", "message"].contains(itemType) else { return [] }
+                return message(
+                    item["text"] as? String ?? "", id: itemID, commentary: item["phase"] as? String == "commentary",
+                    snapshot: true)
 
-            default:
-                return []
+            default: return []
             }
         }
     }
 
     // MARK: - Actions - Arguments & Lean Profile
 
-    public static func combinedPrompt(for request: HarnessRequest) -> String {
-        guard let systemPrompt = SubprocessLifecycle.sanitizedNonEmpty(request.resolvedSystemInstructions) else {
-            return request.prompt
-        }
-        return "\(systemPrompt)\n\n\(request.prompt)"
-    }
+    public static func combinedPrompt(for request: HarnessRequest) -> String { combinedPromptText(for: request) }
 
-    private static func appendFolderFilesOff(to args: inout [String], for request: HarnessRequest) {
-        if request.folderInstructions != nil, !request.usesLeanProfile { args += ["-c", "project_doc_max_bytes=0"] }
-    }
-
-    private static func appendServiceTier(to args: inout [String], for request: HarnessRequest) {
+    private static func appendCommonOverrides(to args: inout [String], for request: HarnessRequest, codexHome: URL) {
         if request.fastMode { args += ["-c", "service_tier=\"\(request.fastTierID ?? "priority")\""] }
+        if request.folderInstructions != nil, !request.usesLeanProfile { args += ["-c", "project_doc_max_bytes=0"] }
+        guard let limit = request.compactLimit else { return }
+        // Codex runs a model in less than its whole window unless told to, and would compact there first.
+        let listedWindow = listedModels(codexHome: codexHome).first { $0.id == request.model }?.contextWindow
+        let window = listedWindow.flatMap { $0 > 0 ? $0 : nil }
+        if let window { args += ["-c", "model_context_window=\(window)"] }
+        args += ["-c", "model_auto_compact_token_limit=\(limit.tokens(in: window))"]
     }
 
     private static func setFastAndModel(in params: inout [String: Any], for request: HarnessRequest) {
@@ -1104,9 +1156,8 @@ public actor CodexHarness: WarmSessionHarness {
         return config.matches(of: /(?m)^\[plugins\."([\w@-]+)"\]/).map { String($0.1) }.filter { plugin in
             let parts = plugin.split(separator: "@", maxSplits: 1)
             guard parts.count == 2 else { return false }
-            let (name, source) = (parts[0], parts[1])
-            if ["browser", "computer-use", "visualize"].contains(where: name.hasSuffix) { return true }
-            let versions = codexHome.appendingPathComponent("plugins/cache/\(source)/\(name)")
+            if ["browser", "computer-use", "visualize"].contains(where: parts[0].hasSuffix) { return true }
+            let versions = codexHome.appendingPathComponent("plugins/cache/\(parts[1])/\(parts[0])")
             return (try? FileManager.default.contentsOfDirectory(at: versions, includingPropertiesForKeys: nil))?
                 .contains { FileManager.default.fileExists(atPath: $0.appendingPathComponent(".mcp.json").path) }
                 == true
@@ -1117,24 +1168,23 @@ public actor CodexHarness: WarmSessionHarness {
         to args: inout [String], ohmBinaryPath: String, ohmMCPBaseArgs: [String], request: HarnessRequest,
         codexHome: URL
     ) {
-        if request.forbidsTools {
-            appendExternalMCPServersOff(to: &args, codexHome: codexHome)
-            return
-        }
-        guard let socketPath = request.mcpSocketPath, !socketPath.isEmpty else { return }
-        var mcpArgs = ohmMCPBaseArgs + ["--socket", socketPath]
-        if let nonce = request.mcpNonce, !nonce.isEmpty { mcpArgs += ["--nonce", nonce] }
+        if request.forbidsTools { return appendExternalMCPServersOff(to: &args, codexHome: codexHome) }
+        guard
+            let spec = MCPSpec(
+                command: ohmBinaryPath, baseArgs: ohmMCPBaseArgs, socketPath: request.mcpSocketPath,
+                nonce: request.mcpNonce)
+        else { return }
         appendExternalMCPServersOff(to: &args, codexHome: codexHome)
+        if !request.usesLeanProfile { args += ["-c", "web_search=\"disabled\""] }
         args += [
-            "-c", "mcp_servers.ohm.command=\(tomlQuotedString(ohmBinaryPath))",
-            "-c", "mcp_servers.ohm.args=\(jsonStringArray(mcpArgs))",
+            "-c", "mcp_servers.ohm.command=\(tomlQuotedString(spec.command))",
+            "-c", "mcp_servers.ohm.args=\(OhmJSON.string(spec.args, fallback: "[]"))",
             // A tool call can wait a day for the person's answer.
             "-c", "mcp_servers.ohm.tool_timeout_sec=86400",
             // Codex otherwise has the agent look a tool up first, which costs a turn in every chat.
             "-c", "mcp_servers.ohm.omit_tools_from=[\"code_mode\",\"deferred\"]",
         ]
-        let includeWorkspaceRun = request.effectivePermissionMode != .fullAccess
-        for tool in AgentToolCatalog.askMCPTools where includeWorkspaceRun || tool.name != "workspace_run" {
+        for tool in AgentToolCatalog.allTools {
             args += ["-c", "mcp_servers.ohm.tools.\(tool.name).approval_mode=\"approve\""]
         }
     }
@@ -1145,16 +1195,16 @@ public actor CodexHarness: WarmSessionHarness {
         extraEnvironment: [String: String] = [:], codexHome: URL? = nil
     ) -> [String] {
         var args = [executablePath, "app-server", "--listen", "stdio://", "-c", reasoningSummaryOverride]
-        appendServiceTier(to: &args, for: request)
+        let codexHome = codexHome ?? codexHomeURL(extraEnvironment: extraEnvironment)
+        appendCommonOverrides(to: &args, for: request, codexHome: codexHome)
         if request.usesLeanProfile {
             appendLeanGuardOverrides(
                 to: &args, modelCatalogPath: modelCatalogPath, executablePath: executablePath,
                 packageRoot: packageRoot, extraEnvironment: extraEnvironment, isAppServer: true)
         }
-        appendFolderFilesOff(to: &args, for: request)
         appendToolConfigOverrides(
             to: &args, ohmBinaryPath: ohmBinaryPath, ohmMCPBaseArgs: ohmMCPBaseArgs, request: request,
-            codexHome: codexHome ?? codexHomeURL(extraEnvironment: extraEnvironment))
+            codexHome: codexHome)
         return args
     }
 
@@ -1168,17 +1218,18 @@ public actor CodexHarness: WarmSessionHarness {
         var args = [executablePath, "exec"]
         if isResuming { args.append("resume") }
         args += [
-            "--json", "--skip-git-repo-check",
-            "-c", "model_reasoning_effort=\(tomlQuotedString(request.reasoningEffort.codexValue))",
-            "-c", reasoningSummaryOverride,
+            "--json", "--skip-git-repo-check", "-c",
+            "model_reasoning_effort=\(tomlQuotedString(request.reasoningEffort.codexValue))", "-c",
+            reasoningSummaryOverride,
         ]
-        appendServiceTier(to: &args, for: request)
         if !request.persistSession && !isResuming { args.append("--ephemeral") }
-        appendFolderFilesOff(to: &args, for: request)
-        if request.effectivePermissionMode == .fullAccess {
+        let codexHome = codexHome ?? codexHomeURL(extraEnvironment: extraEnvironment)
+        appendCommonOverrides(to: &args, for: request, codexHome: codexHome)
+        let sandbox = request.codexSandboxMode
+        if sandbox == .fullAccess {
             args.append("--dangerously-bypass-approvals-and-sandbox")
         } else {
-            args += isResuming ? ["-c", "sandbox_mode=\"read-only\""] : ["--sandbox", "read-only"]
+            args += isResuming ? ["-c", "sandbox_mode=\"\(sandbox.rawValue)\""] : ["--sandbox", sandbox.rawValue]
             if request.effectivePermissionMode == .readFolder { args.append("--ignore-rules") }
             if request.usesLeanProfile {
                 appendLeanGuardOverrides(
@@ -1193,12 +1244,10 @@ public actor CodexHarness: WarmSessionHarness {
         if !isResuming { args += ["-C", request.spawnDirectory.path] }
         appendToolConfigOverrides(
             to: &args, ohmBinaryPath: ohmBinaryPath, ohmMCPBaseArgs: ohmMCPBaseArgs, request: request,
-            codexHome: codexHome ?? codexHomeURL(extraEnvironment: extraEnvironment))
-        if let resumeID, !resumeID.isEmpty {
-            args += [resumeID, request.prompt]
-        } else {
-            args.append(leanProfile == nil ? combinedPrompt(for: request) : request.userMessageForPersistentTurn)
-        }
+            codexHome: codexHome)
+        args +=
+            resumeID.flatMap { $0.isEmpty ? nil : [$0, request.prompt] }
+            ?? [leanProfile == nil ? combinedPrompt(for: request) : request.userMessageForPersistentTurn]
         return args
     }
 
@@ -1218,7 +1267,7 @@ public actor CodexHarness: WarmSessionHarness {
     ) -> (method: String, params: [String: Any]) {
         var threadParams: [String: Any] = [
             "cwd": request.spawnDirectory.path,
-            "sandbox": request.effectivePermissionMode == .fullAccess ? "danger-full-access" : "read-only",
+            "sandbox": request.codexSandboxMode.rawValue,
             "approvalPolicy": desiredApprovalPolicy(for: request),
             "config": ["features.concurrent_reasoning_summaries": true, "model_reasoning_summary": "auto"],
         ]
@@ -1247,16 +1296,17 @@ public actor CodexHarness: WarmSessionHarness {
         return turnParams
     }
 
-    private static func writeLeanModelCatalog(codexHome: URL = codexHomeURL()) -> (URL, String)? {
-        guard let catalog = cachedLeanModelCatalog(codexHome: codexHome),
-            let dir = try? SubprocessLifecycle.makePrivateTempDir(prefix: "ohm-codex")
-        else { return nil }
-        guard let fileURL = try? SubprocessLifecycle.writePrivateFile(catalog, named: "model-catalog.json", in: dir)
-        else {
-            SubprocessLifecycle.removePrivateTempDir(dir)
-            return nil
+    private static func writeCatalogFile(in dir: URL, codexHome: URL) -> String? {
+        cachedLeanModelCatalog(codexHome: codexHome).flatMap {
+            try? SubprocessLifecycle.writePrivateFile($0, named: "model-catalog.json", in: dir).path
         }
-        return (dir, fileURL.path)
+    }
+
+    private static func writeLeanModelCatalog(codexHome: URL = codexHomeURL()) -> (URL, String)? {
+        guard let dir = try? SubprocessLifecycle.makePrivateTempDir(prefix: "ohm-codex") else { return nil }
+        if let path = writeCatalogFile(in: dir, codexHome: codexHome) { return (dir, path) }
+        SubprocessLifecycle.removePrivateTempDir(dir)
+        return nil
     }
 
     static func writeLeanProfile(
@@ -1265,33 +1315,29 @@ public actor CodexHarness: WarmSessionHarness {
         let dir = try SubprocessLifecycle.makePrivateTempDir(prefix: "ohm-codex")
         let instructionsURL = try SubprocessLifecycle.writePrivateFile(
             Data(instructions.utf8), named: "instructions.md", in: dir)
-        let catalogPath = cachedLeanModelCatalog(codexHome: codexHome).flatMap {
-            try? SubprocessLifecycle.writePrivateFile($0, named: "model-catalog.json", in: dir).path
-        }
-        return (dir, CodexLeanProfile(instructionsPath: instructionsURL.path, modelCatalogPath: catalogPath))
+        return (
+            dir,
+            CodexLeanProfile(
+                instructionsPath: instructionsURL.path,
+                modelCatalogPath: writeCatalogFile(in: dir, codexHome: codexHome))
+        )
     }
 
     /// The models Codex offers this account, from the catalog it keeps in its own folder.
     static func listedModels(codexHome: URL = codexHomeURL()) -> [HarnessListedModel] {
         struct Catalog: Decodable {
             struct Model: Decodable {
-                enum CodingKeys: String, CodingKey {
-                    case slug, description, visibility
-                    case displayName = "display_name"
-                    case inputs = "input_modalities"
-                    case efforts = "supported_reasoning_levels"
-                    case defaultEffort = "default_reasoning_level"
-                    case speeds = "additional_speed_tiers"
-                }
                 struct Effort: Decodable { let effort: String }
                 let slug: String
                 let displayName: String?
                 let description: String?
                 let visibility: String?
-                let inputs: [String]?
-                let efforts: [Effort]?
-                let defaultEffort: String?
-                let speeds: [String]?
+                let inputModalities: [String]?
+                let supportedReasoningLevels: [Effort]?
+                let defaultReasoningLevel: String?
+                let additionalSpeedTiers: [String]?
+                let contextWindow: Int?
+                let maxContextWindow: Int?
             }
             let models: [Model]
         }
@@ -1299,7 +1345,7 @@ public actor CodexHarness: WarmSessionHarness {
             let catalog = try? jsonDecoder.decode(Catalog.self, from: data)
         else { return [] }
         return catalog.models
-            .filter { ($0.visibility ?? "list") == "list" && $0.inputs?.contains("text") != false }
+            .filter { ($0.visibility ?? "list") == "list" && $0.inputModalities?.contains("text") != false }
             .map { model in
                 // Codex writes "GPT-6.1-Sol" beside "GPT-6.1 Terra".
                 let name = (model.displayName ?? model.slug).replacing(/(\d)-([A-Z])/) {
@@ -1307,8 +1353,10 @@ public actor CodexHarness: WarmSessionHarness {
                 }
                 return HarnessListedModel(
                     id: model.slug, name: name, summary: model.description ?? "",
-                    efforts: model.efforts?.map(\.effort) ?? [], defaultEffort: model.defaultEffort,
-                    supportsFast: model.speeds?.contains("fast"))
+                    efforts: model.supportedReasoningLevels?.map(\.effort) ?? [],
+                    defaultEffort: model.defaultReasoningLevel,
+                    supportsFast: model.additionalSpeedTiers?.contains("fast"),
+                    contextWindow: model.maxContextWindow ?? model.contextWindow)
             }
     }
 
@@ -1380,21 +1428,8 @@ public actor CodexHarness: WarmSessionHarness {
         }
     }
 
-    private static func parseJSONObject(_ data: Data) -> [String: Any]? {
-        (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-    }
-
-    private static func joinParagraph(_ existing: String, _ text: String) -> String {
-        existing.isEmpty ? text : "\n\n\(text)"
-    }
-
     private static func tomlQuotedString(_ value: String) -> String {
         "\"\(value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))\""
-    }
-
-    private static func jsonStringArray(_ values: [String]) -> String {
-        (try? JSONSerialization.data(withJSONObject: values, options: [.withoutEscapingSlashes]))
-            .flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
     }
 
     // MARK: - Actions - Stream Parsing
@@ -1402,68 +1437,58 @@ public actor CodexHarness: WarmSessionHarness {
     static func itemFailed(_ item: [String: Any]) -> Bool {
         let status = ((item["status"] as? String) ?? "").lowercased()
         let exitCode = (item["exitCode"] as? Int) ?? (item["exit_code"] as? Int) ?? 0
-        return status == "failed" || exitCode != 0 || codexItemHasError(item)
+        return status == "failed" || exitCode != 0 || (item["error"] as? [String: Any]) != nil
+            || (item["error"] as? String)?.isEmpty == false
+    }
+
+    private static func callEvents(method: String, params: [String: Any]?) -> [HarnessEvent] {
+        guard ["item/started", "item/completed"].contains(method), let item = params?["item"] as? [String: Any],
+            let id = item["id"] as? String,
+            let detail = codexToolDetail(itemType: item["type"] as? String ?? "", item: item)
+        else { return [] }
+        return toolEvents(started: method == "item/started", callID: id, detail: detail, item: item)
     }
 
     static func toolEvents(started: Bool, callID: String, detail: ToolDetail, item: [String: Any]) -> [HarnessEvent] {
-        let head: HarnessEvent =
-            if started {
-                .toolCallStarted(name: detail.name, callID: callID)
-            } else {
-                .toolCallFinished(
-                    name: detail.name, callID: callID, isError: itemFailed(item),
-                    failure: itemFailed(item) ? HarnessEvent.failureText(item["error"] ?? item["result"]) : nil)
-            }
-        return [
-            head,
-            .toolCallDetail(
-                callID: callID, kind: detail.kind, target: detail.target, count: detail.count,
-                intent: HarnessToolKind.intent(in: item)),
-        ]
+        let failed = !started && itemFailed(item)
+        return toolEventPair(
+            started: started, name: detail.name, callID: callID, kind: detail.kind, target: detail.target,
+            count: detail.count, input: item, isError: failed,
+            failure: failed ? HarnessEvent.failureText(item["error"] ?? item["result"]) : nil)
     }
 
     static func threadID(from obj: [String: Any]) -> String? {
-        guard (obj["type"] as? String) == "thread.started", let id = obj["thread_id"] as? String, !id.isEmpty else {
-            return nil
-        }
-        return id
+        (obj["type"] as? String) == "thread.started"
+            ? SubprocessLifecycle.sanitizedNonEmpty(obj["thread_id"] as? String) : nil
     }
 
     static func events(from obj: [String: Any], finalText: inout String) -> [HarnessEvent] {
+        var state = AppServerTurnState()
+        state.finalText = finalText
+        let out = events(from: obj, state: &state)
+        finalText = state.finalText
+        return out
+    }
+
+    private static func events(from obj: [String: Any], state: inout AppServerTurnState) -> [HarnessEvent] {
         let type = (obj["type"] as? String) ?? (obj["method"] as? String) ?? ""
         switch type {
         case "thread.started", "session.configured":
             return SubprocessLifecycle.sanitizedNonEmpty(obj["model"] as? String).map { [.modelResolved($0)] } ?? []
         case "item.started", "item.updated", "item.completed":
             guard let item = obj["item"] as? [String: Any] else { return [] }
-            let itemType = (item["type"] as? String) ?? ""
-            if type != "item.started", itemType == "agent_message" || itemType == "message" {
-                guard let text = item["text"] as? String, !text.isEmpty else { return [] }
-                if (item["phase"] as? String) == "commentary" { return [.reasoningDelta(text)] }
-                let delta = joinParagraph(finalText, text)
-                finalText.append(delta)
-                return [.textDelta(delta)]
+            if type == "item.updated" {
+                let itemType = (item["type"] as? String) ?? ""
+                let status = ((item["status"] as? String) ?? "").lowercased()
+                guard
+                    ["agentMessage", "agent_message", "message"].contains(itemType)
+                        || status == "completed" || itemFailed(item)
+                else { return [] }
             }
-            if type == "item.completed", itemType == "reasoning" {
-                return reasoningText(from: item).map { [.reasoningDelta($0)] } ?? []
-            }
-            guard let detail = codexToolDetail(itemType: itemType, item: item) else { return [] }
-            let id = (item["id"] as? String) ?? UUID().uuidString
-            if type == "item.started" {
-                finalText = ""
-                return toolEvents(started: true, callID: id, detail: detail, item: item)
-            }
-            let status = ((item["status"] as? String) ?? "").lowercased()
-            guard type == "item.completed" || (type == "item.updated" && (status == "completed" || itemFailed(item)))
-            else { return [] }
-            return toolEvents(started: false, callID: id, detail: detail, item: item)
-        case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
-            guard let delta = (obj["params"] as? [String: Any])?["delta"] as? String, !delta.isEmpty else { return [] }
-            return [.reasoningDelta(delta)]
-        case "item/agentMessage/delta":
-            guard let delta = (obj["params"] as? [String: Any])?["delta"] as? String, !delta.isEmpty else { return [] }
-            finalText.append(delta)
-            return [.textDelta(delta)]
+            return state.processNotification(
+                method: type == "item.started" ? "item/started" : "item/completed", params: ["item": item])
+        case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta", "item/agentMessage/delta":
+            return state.processNotification(method: type, params: obj["params"] as? [String: Any])
         case "turn.completed":
             guard let usage = obj["usage"] as? [String: Any] else { return [] }
             return [
@@ -1472,11 +1497,9 @@ public actor CodexHarness: WarmSessionHarness {
                     outputTokens: (usage["output_tokens"] as? Int) ?? 0, costMicros: 0)
             ]
         case "error", "turn.failed":
-            guard let msg = (obj["message"] as? String) ?? ((obj["error"] as? [String: Any])?["message"] as? String)
-            else { return [] }
-            return [.failed(message: msg)]
-        default:
-            return []
+            return ((obj["message"] as? String) ?? ((obj["error"] as? [String: Any])?["message"] as? String))
+                .map { [.failed(message: $0)] } ?? []
+        default: return []
         }
     }
 
@@ -1498,14 +1521,10 @@ public actor CodexHarness: WarmSessionHarness {
         return joined.isEmpty ? nil : joined
     }
 
-    static func codexItemHasError(_ item: [String: Any]) -> Bool {
-        (item["error"] as? [String: Any]) != nil || (item["error"] as? String)?.isEmpty == false
-    }
-
     static func codexToolDetail(itemType: String, item: [String: Any]) -> ToolDetail? {
         switch itemType {
         case "command_execution", "commandExecution":
-            let cmd = ((item["command"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let cmd = SubprocessLifecycle.sanitizedNonEmpty(item["command"] as? String) ?? ""
             if let action = (item["commandActions"] as? [[String: Any]])?.first {
                 switch (action["type"] as? String) ?? "" {
                 case "read":
@@ -1518,40 +1537,40 @@ public actor CodexHarness: WarmSessionHarness {
                 case "listFiles":
                     return ("locate", .read, HarnessToolKind.extractTarget(from: action, keys: ["path"]).target, nil)
                 default:
-                    let actionCmd = HarnessToolKind.extractTarget(from: action, keys: ["command"]).target ?? cmd
-                    return (
-                        "shell", .command, actionCmd.isEmpty ? nil : HarnessToolKind.readableCommandTitle(actionCmd),
-                        nil
-                    )
+                    let text = HarnessToolKind.extractTarget(from: action, keys: ["command"]).target ?? cmd
+                    return ("shell", .command, text.isEmpty ? nil : HarnessToolKind.readableCommandTitle(text), nil)
                 }
             }
             return ("shell", .command, cmd.isEmpty ? nil : HarnessToolKind.readableCommandTitle(cmd), nil)
         case "file_change", "fileChange":
             let changes = item["changes"] as? [[String: Any]]
-            let firstPath =
+            let path =
                 changes?.compactMap { SubprocessLifecycle.sanitizedNonEmpty($0["path"] as? String) }.first
                 ?? HarnessToolKind.extractTarget(from: item, keys: ["path", "file_path"]).target
-            return (firstPath ?? "file_change", .edit, firstPath, (changes?.count ?? 0) > 1 ? changes?.count : nil)
+            return (path ?? "file_change", .edit, path, (changes?.count ?? 0) > 1 ? changes?.count : nil)
         case "web_search", "webSearch":
             let query =
                 HarnessToolKind.extractTarget(from: item, keys: ["query"]).target
                 ?? HarnessToolKind.extractTarget(from: item["action"] as? [String: Any], keys: ["query"]).target
             return (query ?? "web_search", .webSearch, query, nil)
         case "mcp_tool_call", "mcpToolCall":
-            let rawTool = (item["tool"] as? String) ?? (item["name"] as? String) ?? itemType
+            let args =
+                (item["arguments"] as? [String: Any]) ?? (item["arguments"] as? String).flatMap(OhmJSON.parseObject)
             let server = SubprocessLifecycle.sanitizedNonEmpty(item["server"] as? String)
+            let rawTool = HarnessToolKind.stepName(
+                (item["tool"] as? String) ?? (item["name"] as? String) ?? itemType, args, server: server)
             let tool =
                 HarnessToolKind.isOhmToolName(rawTool, server: server)
                 ? HarnessToolKind.canonicalOhmToolName(rawTool)
                 : rawTool.trimmingCharacters(in: .whitespacesAndNewlines)
-            let kind = HarnessToolKind.ohmToolKind(for: rawTool, server: server) ?? .mcp
-            let arguments =
-                (item["arguments"] as? [String: Any]) ?? (item["arguments"] as? String).flatMap(OhmJSON.parseObject)
-            let extracted = HarnessToolKind.extractTarget(
-                from: arguments,
-                keys: ["url", "urls", "query", "file_path", "path", "pattern", "command", "cmd", "selector"])
-            let target = extracted.target ?? server.flatMap { $0.lowercased() == "ohm" ? nil : "\($0)/\(tool)" }
-            return (tool, kind, target.map(HarnessToolKind.scrubURLTarget), extracted.count)
+            let found = HarnessToolKind.extractTarget(
+                from: args,
+                keys: ["url", "urls", "query", "file_path", "path", "pattern", "command", "cmd", "selector", "app"])
+            let value = found.target ?? server.flatMap { $0.lowercased() == "ohm" ? nil : "\($0)/\(tool)" }
+            return (
+                tool, HarnessToolKind.ohmToolKind(for: rawTool, server: server) ?? .mcp,
+                value.map(HarnessToolKind.scrubURLTarget), found.count
+            )
         case "collabAgentToolCall":
             let prompt = (item["prompt"] as? String)?.split(whereSeparator: \.isNewline).first.map(String.init)
             switch item["tool"] as? String {

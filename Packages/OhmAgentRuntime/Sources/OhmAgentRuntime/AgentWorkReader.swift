@@ -15,6 +15,7 @@ struct AgentWorkReader {
             isOhms && (tool.hasPrefix("vault_") || tool.hasPrefix("memory_") || tool.hasPrefix("computer"))
         }
         var isEval: Bool { tool == "browser_evaluate" || tool == "browser_repl" }
+        var isQuestion: Bool { UserQuestionRequest.isAsked(by: tool) }
     }
 
     // MARK: - Variables
@@ -31,8 +32,9 @@ struct AgentWorkReader {
         return content.compactMap { item in
             switch item["type"] as? String {
             case "tool_use":
-                guard let id = item["id"] as? String, let name = item["name"] as? String else { return nil }
+                guard let id = item["id"] as? String, let used = item["name"] as? String else { return nil }
                 let input = item["input"] as? [String: Any]
+                let name = HarnessToolKind.stepName(used, input)
                 return started(id, tool: name, kind: ClaudeCodeHarness.toolDetail(name: name, input: input).kind, input)
             case "tool_result":
                 guard let id = item["tool_use_id"] as? String else { return nil }
@@ -172,9 +174,10 @@ struct AgentWorkReader {
             }
         case "web_search", "webSearch": work.links = Self.links(in: item["results"])
         case "mcp_tool_call", "mcpToolCall":
-            let tool = item["tool"] as? String ?? type
             let input =
                 item["arguments"] as? [String: Any] ?? (item["arguments"] as? String).flatMap(OhmJSON.parseObject)
+            let tool = HarnessToolKind.stepName(
+                item["tool"] as? String ?? type, input, server: item["server"] as? String)
             let named = (item["server"] as? String ?? "").lowercased() == "ohm" ? "ohm/" + tool : tool
             let given = started(id, tool: named, kind: .mcp, input ?? [:])
             return Self.list(isDone ? finished(id, result: item["result"]) : given)
@@ -221,6 +224,7 @@ struct AgentWorkReader {
     }
 
     private static func given(_ input: [String: Any], to call: Call) -> AgentStepWork {
+        if call.isQuestion { return AgentStepWork(input: (try? UserQuestionRequest(toolArguments: input))?.text) }
         switch call.kind {
         case .command:
             let cmd = nonEmpty(input, "command", "cmd") ?? (input["command"] as? [String])?.joined(separator: " ")
@@ -261,6 +265,9 @@ struct AgentWorkReader {
     }
 
     private static func found(_ text: String?, details: [String: Any]?, by call: Call) -> AgentStepWork {
+        if call.isQuestion {
+            return AgentStepWork(output: UserQuestionResponse.summary(ofResult: text, details: details))
+        }
         let object = call.isOhms ? text.flatMap(OhmJSON.parseObject) : nil
         switch call.kind {
         case .command:

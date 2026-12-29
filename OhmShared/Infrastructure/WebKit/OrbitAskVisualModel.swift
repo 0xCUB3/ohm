@@ -33,6 +33,7 @@ final class OrbitAskVisualModel {
         cache.totalCostLimit = 24 << 20
         return cache
     }()
+    private static var recordKeys: Set<String> = []
     private static let restTime = Duration.seconds(1)
     private static let glideTime = Duration.seconds(0.35)
     private static let narrowest: CGFloat = 160
@@ -48,6 +49,7 @@ final class OrbitAskVisualModel {
     private(set) var picture: CGImage?
     /// Whether the visual holds a single SVG that can be saved as one.
     private(set) var isDrawing = false
+    var isVisible: Bool { isNear }
 
     @ObservationIgnored var glides = true
     /// Called when the visual resizes while its top is above the viewport, so content below stays anchored.
@@ -67,8 +69,25 @@ final class OrbitAskVisualModel {
 
     // MARK: - Actions - Showing
 
-    /// Drops cached visual snapshots and measurements under critical memory pressure.
-    static func relieveMemoryPressure() { records.removeAllObjects() }
+    /// Drops cached PNG snapshots on `.warning` (preserving layout heights/state) and everything on `.critical`.
+    static func relieveMemoryPressure(_ level: MemoryPressureLevel = .critical) {
+        if level == .critical {
+            records.removeAllObjects()
+            recordKeys.removeAll()
+            return
+        }
+        for key in Array(recordKeys) {
+            guard let record = records.object(forKey: key as NSString) else {
+                recordKeys.remove(key)
+                continue
+            }
+            if record.picture != nil {
+                record.picture = nil
+                record.pictureScheme = ""
+                records.setObject(record, forKey: key as NSString, cost: 0)
+            }
+        }
+    }
 
     /// Sets what to draw; an unchanged visual keeps its page and only updates its theme.
     func set(_ next: OrbitAskVisualDrawing) {
@@ -99,6 +118,10 @@ final class OrbitAskVisualModel {
             let made = Record()
             made.state = next.state
             Self.records.setObject(made, forKey: key)
+            if Self.recordKeys.count > 250 {
+                Self.recordKeys = Self.recordKeys.filter { Self.records.object(forKey: $0 as NSString) != nil }
+            }
+            Self.recordKeys.insert(next.key)
             record = made
         }
         isDrawing = record?.isDrawing ?? false
@@ -247,29 +270,32 @@ final class OrbitAskVisualModel {
 
     // MARK: - Actions - Resting
 
-    /// Saves the visual's snapshot and control state, then releases its page back to the pool.
-    func putAway() async {
+    /// Saves the visual's control state (and optional snapshot), then releases its page back to the pool.
+    func putAway(storingPicture: Bool = true) async {
         guard let page, let record, let drawing else { return }
         guard isLive, !isRendering else {
             work?.cancel()
             return release(page)
         }
         async let state = page.state()
-        let look = await page.picture()
+        let look = storingPicture ? await page.picture() : nil
         let saved = await state
         guard self.page === page, self.record === record else { return }
         if let saved, saved != record.state {
             record.state = saved
             onState?(drawing.block.key, saved)
         }
-        if let look {
+        if storingPicture, let look {
             let encoded = await Self.encoded(look)
             record.picture = encoded
             record.pictureScheme = drawing.theme.scheme
             Self.records.setObject(record, forKey: drawing.key as NSString, cost: encoded?.count ?? 0)
+            Self.recordKeys.insert(drawing.key)
+        } else if !storingPicture {
+            picture = nil
         }
         guard self.page === page, self.record === record else { return }
-        if isNear { picture = look }
+        if storingPicture, isNear { picture = look }
         release(page)
     }
 

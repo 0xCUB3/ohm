@@ -1,5 +1,7 @@
 import AppKit
 import Foundation
+import OhmPageProbe
+import WebKit
 
 /// Ohm-owned actions placed around an engine's page context menu.
 struct BrowserPageContextMenuAction {
@@ -7,10 +9,12 @@ struct BrowserPageContextMenuAction {
 
     enum Kind: Equatable {
         case search
+        case askAboutSelection
         case peek
         case split
         case space(UUID)
         case quickWindow
+        case askAboutElement
         case blockElement
         case toggleAdBlocker
     }
@@ -21,7 +25,7 @@ struct BrowserPageContextMenuAction {
         case trailing
     }
 
-    /// Runs the row on the page; Quick Windows and Peeks have no navigation context.
+    /// Runs the row on the page; Mini Windows and Peeks have no navigation context.
     typealias Perform = @MainActor (BrowserPage, BrowserPageNavigationContext?, BrowserTabRuntimeAssignment?) -> Bool
 
     // MARK: - Variables
@@ -68,7 +72,7 @@ struct BrowserPageContextMenuAction {
 
     static func quickWindow(_ linkURL: URL) -> BrowserPageContextMenuAction {
         .init(
-            kind: .quickWindow, title: String(localized: "Open Link in New Quick Window"),
+            kind: .quickWindow, title: String(localized: "Open Link in Mini Window"),
             symbolName: "macwindow.badge.plus", linkURL: linkURL, selectionText: nil
         ) { page, _, _ in page.openInQuickWindow(linkURL) }
     }
@@ -93,6 +97,29 @@ struct BrowserPageContextMenuAction {
             linkURL: linkURL, selectionText: nil
         ) { page, _, _ in
             page.openLinkInSplitView(linkURL)
+            return true
+        }
+    }
+
+    /// Asks about the element at `point`, where the menu opened.
+    static func askAboutElement(at point: CGPoint?) -> BrowserPageContextMenuAction {
+        .init(
+            kind: .askAboutElement, placement: .trailing, title: String(localized: "Ask About Element"),
+            symbolName: "scope", linkURL: nil, selectionText: nil
+        ) { page, context, _ in
+            page.comeForwardForAsk(from: context)
+            page.askAboutElement(at: point)
+            return true
+        }
+    }
+
+    static func askAboutSelection(_ selectionText: String) -> BrowserPageContextMenuAction {
+        .init(
+            kind: .askAboutSelection, title: String(localized: "Ask About Selection"), symbolName: "sparkles",
+            linkURL: nil, selectionText: selectionText
+        ) { page, context, _ in
+            page.comeForwardForAsk(from: context)
+            page.askAboutSelection()
             return true
         }
     }
@@ -174,7 +201,9 @@ struct BrowserPageContextMenu {
         }
         var spaces: NSMenu?
         var previousSpace: BrowserPageContextMenuAction?
-        for action in actions {
+        // Chromium reports a selection without saying it is in a field, where alone an engine offers Paste.
+        let isInField = menu.items.contains { $0.keyEquivalent == "v" && $0.keyEquivalentModifierMask == .command }
+        for action in actions where !(isInField && action.kind == .askAboutSelection) {
             switch action.placement {
             case .trailing:
                 trailing.append(item(for: action))
@@ -229,7 +258,9 @@ struct BrowserPageContextMenu {
 }
 
 extension BrowserPage {
-    func contextMenuActions(linkURL: URL?, selectionText: String?) -> [BrowserPageContextMenuAction] {
+    func contextMenuActions(
+        linkURL: URL?, selectionText: String?, isEditable: Bool = false
+    ) -> [BrowserPageContextMenuAction] {
         guard let context = linkNavigationContext else {
             guard let linkURL, ExternalWebLink.accepts(linkURL) else { return [] }
             return [.quickWindow(linkURL)]
@@ -239,6 +270,7 @@ extension BrowserPage {
         if let linkURL, ExternalWebLink.accepts(linkURL), linkDestinationHost.canOpenLink(from: source) {
             actions.append(.peek(linkURL))
             if splitLinkHost.canOpenLink(context.tabID, context.assignment) { actions.append(.split(linkURL)) }
+            actions.append(.quickWindow(linkURL))
             for space in linkDestinationHost.otherSpaces(from: source) {
                 actions.append(.space(space, opening: linkURL))
             }
@@ -246,6 +278,10 @@ extension BrowserPage {
         if let selectionText, let search = linkDestinationHost.selectionSearch(for: selectionText, from: source) {
             actions.append(.search(selectionText, with: search.engineTitle))
         }
+        if let selectionText, !isEditable, isOpenToAsk, !selectionText.allSatisfy(\.isWhitespace) {
+            actions.append(.askAboutSelection(selectionText))
+        }
+        if offersElementToAsk(in: context) { actions.append(.askAboutElement(at: pointerOnPage)) }
         if canPickElementToBlock { actions.append(.blockElement) }
         if let adBlockerAction = adBlockerContextMenuAction(for: context.spaceID) { actions.append(adBlockerAction) }
         return actions
@@ -253,10 +289,17 @@ extension BrowserPage {
 
     /// Page-scoped context menu rows that do not require a fresh link/selection capture.
     func pageOnlyContextMenuActions() -> [BrowserPageContextMenuAction] {
-        guard let context = linkNavigationContext,
-            let adBlockerAction = adBlockerContextMenuAction(for: context.spaceID)
-        else { return [] }
-        return [adBlockerAction]
+        guard let context = linkNavigationContext else { return [] }
+        let asking =
+            offersElementToAsk(in: context) ? [BrowserPageContextMenuAction.askAboutElement(at: pointerOnPage)] : []
+        return asking + [adBlockerContextMenuAction(for: context.spaceID)].compactMap(\.self)
+    }
+
+    /// Shows the page's tab, whose window hands what the person asks about to Ask.
+    fileprivate func comeForwardForAsk(from context: BrowserPageNavigationContext?) {
+        guard let context, let pages = host, pages.activePage !== self else { return }
+        pages.browser.selectTab(context.tabID)
+        pages.select()
     }
 
     private func assignment(for context: BrowserPageNavigationContext) -> BrowserTabRuntimeAssignment {
@@ -270,6 +313,26 @@ extension BrowserPage {
                 core: pages.browser.core, spaceID: spaceID, url: live.documentURL ?? live.displayURL)
         else { return nil }
         return .toggleAdBlocker(action)
+    }
+
+    /// A page someone is building is asked about by its elements: a local dev page, or any while the chat has a folder.
+    private func offersElementToAsk(in context: BrowserPageNavigationContext) -> Bool {
+        offersElements
+            && (PageDevToolsScript.isLoopbackDevOrigin(live.documentURL ?? live.displayURL)
+                || Self.askFolder(context.spaceID) != nil)
+    }
+
+    /// Where the pointer is on the page, in its own points before a pinch, or nil when it is elsewhere.
+    private var pointerOnPage: CGPoint? {
+        guard let window = nativeView.window, pageZoom > 0 else { return nil }
+        let place = window.mouseLocationOutsideOfEventStream
+        // Docked developer tools lie under the engine's own view, which shows the page.
+        let shown = nativeView.subviews.last { $0.frame.contains(nativeView.convert(place, from: nil)) }
+        let view: NSView = webKitView ?? shown ?? nativeView
+        let point = view.convert(place, from: nil)
+        guard view.bounds.contains(point) else { return nil }
+        let top = view.isFlipped ? point.y : view.bounds.height - point.y
+        return CGPoint(x: (point.x - contentOrigin.x) / pageZoom, y: (top - contentOrigin.y) / pageZoom)
     }
 
     private var canPickElementToBlock: Bool {

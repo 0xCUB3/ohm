@@ -110,6 +110,9 @@ public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
     /// Host-local opt-in allowing this peer to view and drive live pages or windows during handoff.
     /// Always defaults to `false` for both existing and newly paired peers.
     public var allowsRemoteTakeover: Bool
+    public var allowsScreenSharing: Bool
+    /// Host-local opt-in allowing this peer to control mouse and keyboard during Screen Sharing without re-prompting.
+    public var allowsScreenControl: Bool
     public var routes: [LinkRoute]
     public var pairedAt: Date
     public var lastSeenAt: Date
@@ -129,6 +132,8 @@ public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
         publicKeyData: Data = Data(),
         grantedScope: DeviceLinkScope,
         allowsRemoteTakeover: Bool = false,
+        allowsScreenSharing: Bool = false,
+        allowsScreenControl: Bool = false,
         routes: [LinkRoute] = [],
         pairedAt: Date = Date(),
         lastSeenAt: Date = Date()
@@ -140,6 +145,8 @@ public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
         self.publicKeyData = publicKeyData
         self.grantedScope = grantedScope
         self.allowsRemoteTakeover = allowsRemoteTakeover
+        self.allowsScreenSharing = allowsScreenSharing
+        self.allowsScreenControl = allowsScreenControl && allowsScreenSharing
         self.routes = routes
         self.pairedAt = pairedAt
         self.lastSeenAt = lastSeenAt
@@ -154,6 +161,9 @@ public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
         publicKeyData = try c.decodeIfPresent(Data.self, forKey: .publicKeyData) ?? Data()
         grantedScope = try c.decode(DeviceLinkScope.self, forKey: .grantedScope)
         allowsRemoteTakeover = try c.decodeIfPresent(Bool.self, forKey: .allowsRemoteTakeover) ?? false
+        allowsScreenSharing = try c.decodeIfPresent(Bool.self, forKey: .allowsScreenSharing) ?? false
+        allowsScreenControl =
+            (try c.decodeIfPresent(Bool.self, forKey: .allowsScreenControl) ?? false) && allowsScreenSharing
         let rawRoutes = try c.decodeIfPresent([LenientRoute].self, forKey: .routes) ?? []
         routes = rawRoutes.compactMap(\.route)
         pairedAt = try c.decode(Date.self, forKey: .pairedAt)
@@ -214,5 +224,146 @@ public struct ShareableTab: Identifiable, Codable, Sendable, Hashable {
         self.urlString = urlString
         self.isActive = isActive
         self.lastActiveAt = lastActiveAt
+    }
+}
+
+/// Memory pressure state reported by a host Mac for offload and multi-Mac routing.
+public enum DeviceMemoryPressure: String, Codable, Sendable, Equatable, Hashable, CaseIterable {
+    case normal
+    case warning
+    case critical
+
+    fileprivate var routingPenalty: Double {
+        switch self {
+        case .normal: 0
+        case .warning: 2.0
+        case .critical: 10.0
+        }
+    }
+}
+
+/// Lightweight host health telemetry attached to existing Device Link responses.
+public struct DeviceHostLoad: Codable, Sendable, Equatable, Hashable {
+    public static let overloadLoadRatioThreshold = 0.85
+
+    public var loadRatio: Double
+    public var memoryPressure: DeviceMemoryPressure
+    public var activeTurns: Int
+    public var maxConcurrentTurns: Int
+    public var sampledAt: Date
+
+    public init(
+        loadRatio: Double,
+        memoryPressure: DeviceMemoryPressure = .normal,
+        activeTurns: Int = 0,
+        maxConcurrentTurns: Int = 4,
+        sampledAt: Date = Date()
+    ) {
+        self.loadRatio = loadRatio
+        self.memoryPressure = memoryPressure
+        self.activeTurns = activeTurns
+        self.maxConcurrentTurns = maxConcurrentTurns
+        self.sampledAt = sampledAt
+    }
+
+    public var isOverloaded: Bool {
+        loadRatio >= Self.overloadLoadRatioThreshold
+            || memoryPressure != .normal
+            || activeTurns >= maxConcurrentTurns
+    }
+
+    /// Lower is a better candidate for new or offloaded work.
+    /// Every non-overloaded host scores strictly below every overloaded host.
+    public var routingScore: Double {
+        let clampedLoad = max(0, loadRatio)
+        let turnRatio = Double(max(0, activeTurns)) / Double(max(1, maxConcurrentTurns))
+        let overloadPenalty = isOverloaded ? 2.0 : 0.0
+        return clampedLoad + turnRatio * 0.5 + memoryPressure.routingPenalty + overloadPenalty
+    }
+
+    /// Copy stripping raw `loadRatio` and `sampledAt` jitter so broadcast change-detection
+    /// fires only when overload state, pressure level, or active turn counts change.
+    public var broadcastKey: DeviceHostLoad {
+        DeviceHostLoad(
+            loadRatio: isOverloaded ? 1.0 : 0.0,
+            memoryPressure: memoryPressure,
+            activeTurns: activeTurns,
+            maxConcurrentTurns: maxConcurrentTurns,
+            sampledAt: .distantPast)
+    }
+
+    public static func sample(
+        activeTurns: Int,
+        maxConcurrentTurns: Int,
+        memoryPressure: DeviceMemoryPressure = .normal,
+        sampledAt: Date = Date()
+    ) -> DeviceHostLoad {
+        let coreCount = max(1, ProcessInfo.processInfo.activeProcessorCount)
+        var oneMinuteLoad: Double = 0
+        #if canImport(Darwin)
+            var averages = [Double](repeating: 0, count: 3)
+            if getloadavg(&averages, 3) >= 1 {
+                oneMinuteLoad = max(0, averages[0])
+            }
+        #endif
+        return DeviceHostLoad(
+            loadRatio: oneMinuteLoad / Double(coreCount),
+            memoryPressure: memoryPressure,
+            activeTurns: max(0, activeTurns),
+            maxConcurrentTurns: max(1, maxConcurrentTurns),
+            sampledAt: sampledAt)
+    }
+
+    /// Peer facts evaluated when choosing an automatic offload target.
+    public struct OffloadCandidate: Sendable, Equatable {
+        public let id: UUID
+        public let hasAskAndTabsScope: Bool
+        public let isReachable: Bool
+        public let load: DeviceHostLoad?
+        public let hasReadyProvider: Bool
+        public let supportsSpace: Bool
+
+        public init(
+            id: UUID,
+            hasAskAndTabsScope: Bool,
+            isReachable: Bool,
+            load: DeviceHostLoad?,
+            hasReadyProvider: Bool,
+            supportsSpace: Bool = true
+        ) {
+            self.id = id
+            self.hasAskAndTabsScope = hasAskAndTabsScope
+            self.isReachable = isReachable
+            self.load = load
+            self.hasReadyProvider = hasReadyProvider
+            self.supportsSpace = supportsSpace
+        }
+
+        public var isEligible: Bool {
+            guard hasAskAndTabsScope, isReachable, hasReadyProvider, supportsSpace,
+                let load, !load.isOverloaded
+            else { return false }
+            return true
+        }
+    }
+
+    /// Picks the lowest-`routingScore` eligible peer, refusing Private Spaces, Locked Spaces,
+    /// and turns bound to an unshared local folder.
+    public static func selectOffloadTarget(
+        isPrivateSpace: Bool,
+        isLockedSpace: Bool,
+        hasLocalFolder: Bool,
+        candidates: [OffloadCandidate]
+    ) -> UUID? {
+        guard !isPrivateSpace, !isLockedSpace, !hasLocalFolder else { return nil }
+        return
+            candidates
+            .filter(\.isEligible)
+            .min { lhs, rhs in
+                let leftScore = lhs.load?.routingScore ?? .infinity
+                let rightScore = rhs.load?.routingScore ?? .infinity
+                if leftScore != rightScore { return leftScore < rightScore }
+                return lhs.id.uuidString < rhs.id.uuidString
+            }?.id
     }
 }

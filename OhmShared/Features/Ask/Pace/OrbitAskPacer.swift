@@ -1,13 +1,13 @@
 import Foundation
 
 /// How much of a reply shows while it is being written. Words come out at the pace the agent writes at on average, from
-/// a small buffer, so they arrive evenly however unevenly they were sent, and never much more than a third of a second late.
+/// a tight buffer, so they arrive evenly however unevenly they were sent without lagging behind the model.
 struct OrbitAskPacer {
     // MARK: - Static Variables
 
     /// The longest a word waits, and how much is kept in hand, in seconds of writing.
-    private static let longestWait = 0.36
-    private static let leastWait = 0.2
+    private static let longestWait = 0.08
+    private static let leastWait = 0.03
     /// How long the average pace looks back.
     private static let memory = 0.8
 

@@ -5,6 +5,28 @@ import XCTest
 
 @MainActor
 final class BrowserPageTranslationTests: XCTestCase {
+    func testTranslationNoticesRespectPrivateSessionsSpacesAndWindows() {
+        let page = BrowserPageTranslation()
+        let window = UUID()
+        page.noticeSpaceID = UUID()
+        let url = URL(string: "https://translation.example")
+        page.documentURLDidChange(from: url, to: url)
+        var privateSites = Set<String>()
+        func notices(in id: UUID) -> Bool {
+            BrowserPageTranslationHost.notesSite(page, in: id, privateSites: &privateSites)
+        }
+        XCTAssertTrue(notices(in: window))
+        XCTAssertFalse(notices(in: window))
+        privateSites.removeAll()
+        XCTAssertTrue(notices(in: window))
+        page.isPrivateBrowsing = false
+        XCTAssertTrue(notices(in: window))
+        XCTAssertFalse(notices(in: window))
+        XCTAssertTrue(notices(in: UUID()))
+        page.noticeSpaceID = UUID()
+        XCTAssertTrue(notices(in: window))
+    }
+
     func testTranslationPreservesEditableContentAndWebsiteChangesOnRestore() async throws {
         let web = try await fixture()
         let document = BrowserTranslationDocument(webView: web)
@@ -101,6 +123,46 @@ final class BrowserPageTranslationTests: XCTestCase {
         unsupported.act()
         XCTAssertNotNil(unsupported.problem, "Asking for one Apple doesn't have says so.")
         XCTAssertEqual(unsupported.phase, .unavailable)
+    }
+
+    func testEveryLanguageThePersonReadsIsOfferedAndTranslatesThePagesOwnWords() async throws {
+        let web = try await fixture()
+        let translation = BrowserPageTranslation(
+            preferredLanguages: { ["en-US", "en-GB", "tlh", "fr-FR"] },
+            support: { _, target in target == "tlh" ? .unsupported : .installed(isFast: false) })
+        await translation.look(at: BrowserTranslationDocument(webView: web))
+        XCTAssertEqual(translation.choices, ["en-US", "fr-FR"])
+        await translation.start()
+        let first = Task { await translation.run(using: StandInTranslator()) }
+        try await waitUntil("the page to translate") { translation.phase == .translated }
+        XCTAssertEqual(translation.choices, ["fr-FR"])
+
+        translation.translate(to: "fr-FR")
+        await first.value
+        try await waitUntil("the next session") { translation.configuration?.target?.languageCode == .french }
+        let second = Task { await translation.run(using: StandInTranslator()) }
+        try await waitUntil("the page to translate again") { translation.phase == .translated }
+        let heading = try await text(of: "h1", in: web)
+        XCTAssertEqual(heading, "en:Hola mundo", "The second translation reads the original, not the first one.")
+        XCTAssertEqual(translation.choices, ["en-US"])
+        translation.showOriginal()
+        await second.value
+    }
+
+    func testATranslationThatLeavingThePageInterruptedGoesOnWhenItReturns() async throws {
+        let web = try await fixture()
+        let translation = translation(reading: ["en-US"])
+        await translation.look(at: BrowserTranslationDocument(webView: web))
+        await translation.start()
+        translation.suspend()
+        XCTAssertEqual(translation.phase, .offered)
+        translation.resume()
+        try await waitUntil("the translation to go on") { translation.configuration != nil }
+        XCTAssertTrue(translation.isWorking)
+
+        translation.act()
+        translation.resume()
+        XCTAssertEqual(translation.phase, .offered, "One the person stopped stays stopped.")
     }
 
     func testTranslatesWhatThePageHasAndGainsAndGivesTheOriginalBack() async throws {

@@ -31,14 +31,13 @@ internal sealed class SyncStager {
         #region Actions - Supersession
 
         /// The request that covers the edits of `earlier` and `later`, keeping
-        /// the newer request's session and metadata while joining removals in
-        /// chronological order.
+        /// the newer request's session. The queue holds every uncommitted
+        /// removal, including those of a superseded request.
         public static Request? Covering(Request? earlier, Request? later) {
             if (earlier is null) return later;
             if (later is null) return earlier;
-            var (older, newer) = earlier.QueueVersion > later.QueueVersion ? (later, earlier) : (earlier, later);
+            var newer = earlier.QueueVersion > later.QueueVersion ? earlier : later;
             return newer with {
-                Removals = older.Removals.Joining(newer.Removals),
                 Due = earlier.Due < later.Due ? earlier.Due : later.Due,
                 Delay = earlier.Delay < later.Delay ? earlier.Delay : later.Delay,
                 Since = earlier.Since < later.Since ? earlier.Since : later.Since
@@ -74,7 +73,7 @@ internal sealed class SyncStager {
     private ulong committedVersion;
     /// Uncommitted edit removals keyed by their `QueueVersion`, pruned once
     /// covered by `committedVersion`.
-    private readonly List<(ulong Version, SyncRemovals Removals)> outstandingRemovals = [];
+    private readonly Queue<(ulong Version, SyncRemovals.Edit Edit)> outstandingRemovals = new();
     private bool stopped;
 
     #endregion
@@ -97,16 +96,14 @@ internal sealed class SyncStager {
             if (stopped) return;
             requested++;
             lastQueued++;
-            var delta = SyncRemovals.None.Adding(new(previous, next, edit.Reason, edit.Deleted, edit.Emptied));
-            outstandingRemovals.Add((lastQueued, delta));
-            var removals = Pending;
+            outstandingRemovals.Enqueue((lastQueued, new(previous, next, edit.Reason, edit.Deleted, edit.Emptied)));
             var now = owner.Clock.Now;
             var waiting = queued ?? staging;
             var delay = waiting is { } earlier && earlier.Delay < edit.Urgency.Delay ? earlier.Delay : edit.Urgency.Delay;
             var since = waiting?.Since ?? now;
             var due = now + delay;
             if (edit.Urgency.MaximumWait is { } maximum && since + maximum < due) due = since + maximum;
-            queued = new(next, edit.Reason, removals, due, turns, requested, delay, since, lastQueued);
+            queued = new(next, edit.Reason, SyncRemovals.None, due, turns, requested, delay, since, lastQueued);
             worker ??= Start();
             Monitor.PulseAll(NativeSessionAuthority.Gate);
         }
@@ -129,7 +126,8 @@ internal sealed class SyncStager {
         requested++;
         settled = requested;
         Monitor.PulseAll(NativeSessionAuthority.Gate);
-        return (replaced, lastQueued, Pending);
+        var removals = Pending;
+        return (replaced is null ? null : replaced with { Removals = removals }, lastQueued, removals);
     }
 
     /// Queues again a request whose superseding stage did not commit, unless a
@@ -150,7 +148,7 @@ internal sealed class SyncStager {
                 needsTurn = true;
             } else if (replaced.QueueVersion == lastQueued) {
                 requested++;
-                queued = replaced with { Removals = Pending, Turn = turns, Sequence = requested };
+                queued = replaced with { Removals = SyncRemovals.None, Turn = turns, Sequence = requested };
                 worker ??= Start();
                 Monitor.PulseAll(NativeSessionAuthority.Gate);
                 needsTurn = true;
@@ -165,7 +163,7 @@ internal sealed class SyncStager {
     /// removals it covers. The caller holds the session gate.
     internal void RecordSessionCommit(ulong coversVersion) {
         if (coversVersion > committedVersion) committedVersion = coversVersion;
-        outstandingRemovals.RemoveAll(entry => entry.Version <= committedVersion);
+        while (outstandingRemovals.TryPeek(out var first) && first.Version <= committedVersion) outstandingRemovals.Dequeue();
     }
 
     /// Whether a worker stage for `sequence` and `queueVersion` may still
@@ -174,15 +172,8 @@ internal sealed class SyncStager {
 
     /// The edits no committed stage covers yet, in chronological order. The
     /// caller holds the session gate.
-    private SyncRemovals Pending {
-        get {
-            var removals = SyncRemovals.None;
-            foreach (var entry in outstandingRemovals)
-                if (entry.Version > committedVersion)
-                    removals = removals.Joining(entry.Removals);
-            return removals;
-        }
-    }
+    private SyncRemovals Pending => outstandingRemovals.Count == 0 ? SyncRemovals.None
+        : new([.. outstandingRemovals.Select(entry => entry.Edit)]);
 
     /// The host finished a turn, so the stages it queued may start.
     public void TurnEnded() {
@@ -257,7 +248,7 @@ internal sealed class SyncStager {
         }
 
         Request Take() {
-            var next = queued!;
+            var next = queued! with { Removals = Pending };
             queued = null;
             staging = next;
             return next;

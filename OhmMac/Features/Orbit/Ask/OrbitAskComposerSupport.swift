@@ -1,4 +1,5 @@
 import AppKit
+import QuickLookUI
 import SwiftUI
 
 // MARK: - Native Ask Composer Text View
@@ -81,7 +82,10 @@ struct OrbitAskComposerTextView: NSViewRepresentable {
         textView.minSize = NSSize(width: 0, height: minHeight)
         textView.ghost = ghost
         let targetFont = NSFont.systemFont(ofSize: fontSize)
-        if textView.font != targetFont { textView.font = targetFont }
+        if textView.font != targetFont {
+            textView.font = targetFont
+            textView.refreshLayout()
+        }
         if !textView.hasMarkedText(), textView.string != text {
             context.coordinator.isApplyingProgrammatic = true
             textView.string = text
@@ -103,22 +107,14 @@ struct OrbitAskComposerTextView: NSViewRepresentable {
         }
     }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
-        guard let textView = nsView.documentView as? OrbitAskComposerNSTextView,
-            let container = textView.textContainer, let layoutManager = textView.layoutManager
-        else { return nil }
+        guard let textView = nsView.documentView as? OrbitAskComposerNSTextView else { return nil }
         let width = proposal.width ?? nsView.bounds.width
-        guard width > 0 else { return CGSize(width: 1, height: minHeight) }
-        if abs(container.containerSize.width - width) > 0.5 {
-            container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
-        }
-        layoutManager.ensureLayout(for: container)
-        let inset = textView.textContainerInset.height * 2
-        let lineHeight = layoutManager.defaultLineHeight(for: textView.font ?? .systemFont(ofSize: fontSize))
-        let rawHeight = max(lineHeight + inset, layoutManager.usedRect(for: container).height + inset)
+        guard width > 0, width.isFinite else { return CGSize(width: 1, height: minHeight) }
+        guard let rawHeight = textView.measuredHeight(at: width) else { return nil }
         let needsScroll = rawHeight > maxHeight + 1
         if nsView.hasVerticalScroller != needsScroll {
             nsView.hasVerticalScroller = needsScroll
-            if needsScroll { textView.scrollRangeToVisible(textView.selectedRange()) }
+            if needsScroll { textView.revealCaretIfNeeded() }
         }
         return CGSize(width: width, height: min(maxHeight, max(minHeight, ceil(rawHeight))))
     }
@@ -133,7 +129,9 @@ struct OrbitAskComposerTextView: NSViewRepresentable {
         var isApplyingProgrammatic = false
         init(parent: OrbitAskComposerTextView) {
             self.parent = parent
-            self.lastFocusRequest = parent.focusRequest
+            // New Chat can replace the editor in the same update that requests focus.
+            // Only a visible editor that still wants focus should replay that request on attachment.
+            self.lastFocusRequest = parent.isVisible && parent.isFocused ? 0 : parent.focusRequest
         }
         func textDidChange(_ notification: Notification) {
             guard !isApplyingProgrammatic, let textView else { return }
@@ -155,8 +153,17 @@ struct OrbitAskComposerTextView: NSViewRepresentable {
 
 @MainActor
 final class OrbitAskComposerNSTextView: NSTextView {
+    // MARK: - Static Variables
+
     private static let returnKeyCodes: Set<UInt16> = [36, 76]
     private static let escapeKeyCode: UInt16 = 53
+    /// Gray, and still read easily on glass, where the system's own secondary label is too faint.
+    private static let ghostColor = NSColor(name: nil) {
+        $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(white: 1, alpha: 0.65) : NSColor(white: 0, alpha: 0.62)
+    }
+    // MARK: - Variables
+
     weak var coordinator: OrbitAskComposerTextView.Coordinator?
     var ghost: OrbitAskComposerTextView.Ghost? {
         didSet {
@@ -169,11 +176,55 @@ final class OrbitAskComposerNSTextView: NSTextView {
     private var pendingFocus = false
     private var focusGeneration: UInt64 = 0
 
+    /// Measurements belong to the current text and font revision only.
+    private var heights: [CGFloat: CGFloat] = [:]
+
+    // MARK: - Actions - Layout
+
+    func measuredHeight(at width: CGFloat) -> CGFloat? {
+        if let height = heights[width] { return height }
+        guard let textContainer, let layoutManager, let font else { return nil }
+        if textContainer.containerSize.width != width {
+            textContainer.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
+        }
+        layoutManager.ensureLayout(for: textContainer)
+        let height =
+            max(layoutManager.defaultLineHeight(for: font), layoutManager.usedRect(for: textContainer).height)
+            + textContainerInset.height * 2
+        if heights.count >= 4 { heights.removeAll(keepingCapacity: true) }
+        heights[width] = height
+        return height
+    }
+
     func refreshLayout() {
+        heights.removeAll(keepingCapacity: true)
         needsDisplay = true
         invalidateIntrinsicContentSize()
-        scrollRangeToVisible(selectedRange())
+        if enclosingScrollView?.hasVerticalScroller == true { revealCaretIfNeeded() }
     }
+
+    func revealCaretIfNeeded() {
+        let caret = selectedRange()
+        guard isVisible, !hasMarkedText(), caret.length == 0, caret.location != NSNotFound,
+            !visibleRect.isEmpty, let layoutManager, let textStorage, caret.location <= textStorage.length
+        else { return }
+        let line: NSRect
+        if caret.location == textStorage.length, layoutManager.extraLineFragmentTextContainer != nil {
+            line = layoutManager.extraLineFragmentRect
+        } else {
+            guard textStorage.length > 0 else { return }
+            let index = min(caret.location, textStorage.length - 1)
+            let glyph = layoutManager.glyphIndexForCharacter(at: index)
+            line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        }
+        let top = line.minY + textContainerOrigin.y
+        if top < visibleRect.minY || top + line.height > visibleRect.maxY { scrollRangeToVisible(caret) }
+    }
+
+    // MARK: - Actions - Focus and input
+
+    override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { false }
+
     func requestFocus() {
         guard isVisible else { return cancelPendingFocus() }
         pendingFocus = true
@@ -213,7 +264,7 @@ final class OrbitAskComposerNSTextView: NSTextView {
         }
         let font = font ?? .systemFont(ofSize: 13.5)
         let words = NSMutableAttributedString(
-            string: ghost.words, attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor])
+            string: ghost.words, attributes: [.font: font, .foregroundColor: Self.ghostColor])
         if ghost.takesTab {
             let tab = NSAttributedString(
                 string: "  ⇥", attributes: [.font: font, .foregroundColor: NSColor.tertiaryLabelColor])
@@ -306,6 +357,12 @@ struct OrbitAskHostMenu: View {
                 }
             }
             .labelStyle(.titleAndIcon)
+            ForEach(ask.hosts.filter { !$0.isLocal && $0.isReachable }) { mac in
+                if let id = mac.id {
+                    Section(mac.name) { OrbitViewScreenButton(macID: id, macName: mac.name) }
+                        .labelStyle(.titleAndIcon)
+                }
+            }
         } label: {
             Label(
                 selectedHost?.name ?? String(localized: "This Mac"),

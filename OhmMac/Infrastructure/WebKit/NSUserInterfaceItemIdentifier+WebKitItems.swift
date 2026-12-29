@@ -7,7 +7,15 @@ extension NSUserInterfaceItemIdentifier {
     /// their localized titles.
     static let webKitSearchWeb = Self("WKMenuItemIdentifierSearchWeb")
     static let webKitOpenLinkInNewWindow = Self("WKMenuItemIdentifierOpenLinkInNewWindow")
+    static let webKitOpenImageInNewWindow = Self("WKMenuItemIdentifierOpenImageInNewWindow")
+    static let webKitOpenMediaInNewWindow = Self("WKMenuItemIdentifierOpenMediaInNewWindow")
+    static let webKitOpenFrameInNewWindow = Self("WKMenuItemIdentifierOpenFrameInNewWindow")
     static let webKitPaste = Self("WKMenuItemIdentifierPaste")
     static let webKitDownloadImage = Self("WKMenuItemIdentifierDownloadImage")
-    static let copyLink = NSUserInterfaceItemIdentifier("WKMenuItemIdentifierCopyLink")
+    static let webKitCopyImage = Self("WKMenuItemIdentifierCopyImage")
+    static let webKitCopyLink = Self("WKMenuItemIdentifierCopyLink")
+    static let webKitCopyMediaLink = Self("WKMenuItemIdentifierCopyMediaLink")
+    static let webKitCopyLinkWithHighlight = Self("WKMenuItemIdentifierCopyLinkWithHighlight")
+    static let webKitShowHideMediaControls = Self("WKMenuItemIdentifierShowHideMediaControls")
+    static let webKitShareMenu = Self("WKMenuItemIdentifierShareMenu")
 }

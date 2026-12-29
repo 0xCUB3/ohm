@@ -80,7 +80,7 @@ struct OrbitFilterListAdder: View {
                     Section {
                         fields
                     } footer: {
-                        if let failure { Text(verbatim: failure).foregroundStyle(.red) }
+                        if let failure { Text(verbatim: failure).foregroundStyle(OhmStatusTone.danger.color) }
                     }
                 }
                 .navigationTitle("Add Filter List")

@@ -47,7 +47,8 @@ struct OrbitMobilePageStage: View {
         let page: MobileBrowserPage? =
             isLocked || slot.tab?.surface != .webPage
             ? nil : isShown ? model.selectedPage : slot.tab.flatMap { model.pages.swipePreviewPage(for: $0.id) }
-        let isAsk = slot.tab?.nativeView == .ask && model.presentation.conversation != nil
+        let isAsk =
+            OhmAIFeatures.shared.isEnabled && slot.tab?.nativeView == .ask && model.presentation.conversation != nil
         let hasPicture = slot.tab.map { model.tabPictures[$0.id] != nil } == true
         let isBlank = (page?.committedNavigationCount ?? 0) == 0 && page?.live.failure == nil
         let isWeb = slot.tab?.surface == .webPage && !isLocked && slot.id != drag.outgoingID
@@ -60,10 +61,11 @@ struct OrbitMobilePageStage: View {
                 OrbitMobilePageCardView(
                     model: model, tab: slot.tab, page: page, bottomOverlayInset: bottomInset,
                     systemSafeAreaTop: safeArea.top + topBarInset,
-                    systemSafeAreaBottom: coversBottomSafeArea ? safeArea.bottom : 0
+                    systemSafeAreaBottom: coversBottomSafeArea ? safeArea.bottom : 0,
+                    systemSafeAreaSides: isAsk ? safeArea : EdgeInsets()
                 )
                 .padding(.top, page == nil ? safeArea.top + topBarInset : 0)
-                .padding(.leading, safeArea.leading).padding(.trailing, safeArea.trailing)
+                .padding(.leading, isAsk ? 0 : safeArea.leading).padding(.trailing, isAsk ? 0 : safeArea.trailing)
                 .ignoresSafeArea(isAsk ? .container : .all, edges: .bottom).transition(.identity)
             }
             if awaitsPage, let tab = slot.tab {
@@ -254,14 +256,29 @@ private struct OrbitIPadSplitCard: View {
     let model: MobileBrowserRootModel
     let tab: TabStateModel
     let space: SpaceModel
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.ohmAccent) private var ohmAccent
 
     var body: some View {
+        let isFocused = tab.id == model.browser.shownTab?.id
         OrbitMobilePageCardView(
             model: model, tab: tab,
             page: model.pages.residentPage(
                 matching: BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)),
             cornerRadius: OrbitMobileTokens.ipadWebViewCornerRadius,
-            onFocusTap: tab.id == model.browser.shownTab?.id ? nil : { model.focusSplitCard(tab.id) })
+            onFocusTap: isFocused ? nil : { model.focusSplitCard(tab.id) }
+        )
+        .overlay {
+            if isFocused {
+                RoundedRectangle(cornerRadius: OrbitMobileTokens.ipadWebViewCornerRadius, style: .continuous)
+                    .strokeBorder(
+                        ohmAccent.opacity(colorScheme == .dark ? 0.65 : 0.45),
+                        lineWidth: 1.5
+                    )
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
     }
 }
 

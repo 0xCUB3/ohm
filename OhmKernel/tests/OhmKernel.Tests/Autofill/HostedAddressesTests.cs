@@ -119,7 +119,7 @@ public sealed partial class BrowserContractsTests {
         Assert.Equal(revision, window.OfferRevision);
 
         if (expires) {
-            host.Clock.Now += TimeSpan.FromSeconds(31);
+            host.Clock.Now += TimeSpan.FromSeconds(106);
         } else {
             Assert.Equal(LoginVaultStatus.Success,
                 window.Choose(page, first.NotNow!.Handle, MustNotDeliver, addressSink: null, cardVerified: false));
@@ -129,7 +129,7 @@ public sealed partial class BrowserContractsTests {
         Assert.Equal(!cardFirst, second.IsCard);
         Assert.NotEqual(Assert.Single(first.Choices).Handle, Assert.Single(second.Choices).Handle);
         Assert.False(Observe(document));
-        host.Clock.Now += TimeSpan.FromSeconds(46);
+        host.Clock.Now += TimeSpan.FromSeconds(121);
         Assert.True(window.Recheck(page));
         Assert.Null(window.Offer);
         Assert.Equal(LoginVaultStatus.StaleRevision,

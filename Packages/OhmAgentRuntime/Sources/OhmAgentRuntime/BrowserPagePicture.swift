@@ -12,13 +12,18 @@ public struct BrowserPagePicture: Sendable {
     public let title: String
     /// Where the page is, down to the place shown.
     public let address: String
+    /// The engine that actually rendered the pixels, including a hidden copy.
+    public let engine: String?
+    public let fallbackNote: String?
 
     // MARK: - Initializers
 
-    public init(data: Data, title: String, address: String) {
+    public init(data: Data, title: String, address: String, engine: String? = nil, fallbackNote: String? = nil) {
         self.data = data
         self.title = title
         self.address = address
+        self.engine = engine
+        self.fallbackNote = fallbackNote
     }
 
     // MARK: - Actions
@@ -26,11 +31,19 @@ public struct BrowserPagePicture: Sendable {
     /// Keeps the picture in `folder`, once however often it is taken, and answers its path and Markdown line.
     func saveFile(in folder: URL) throws -> (path: String, markdown: String) {
         let hash = SHA256.hash(data: data).prefix(6).map { String(format: "%02x", $0) }.joined()
-        let (small, type) = compact()
         let name = title.split { !$0.isLetter && !$0.isNumber }.prefix(8).joined(separator: " ")
-        let file = folder.appending(
-            path: "\(name.isEmpty ? "Page" : name) \(hash).\(type.preferredFilenameExtension ?? "png")")
-        if !FileManager.default.fileExists(atPath: file.path) {
+        func place(for type: UTType) -> URL {
+            folder.appending(
+                path: "\(name.isEmpty ? "Page" : name) \(hash).\(type.preferredFilenameExtension ?? "png")")
+        }
+        // Looked for before the picture is decoded and compressed, which takes far longer than the look.
+        let kept = [UTType.heic, .jpeg, .png].map(place).first { FileManager.default.fileExists(atPath: $0.path) }
+        let file: URL
+        if let kept {
+            file = kept
+        } else {
+            let (small, type) = compact()
+            file = place(for: type)
             try FileManager.default.createDirectory(
                 at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             try small.write(to: file, options: .atomic)

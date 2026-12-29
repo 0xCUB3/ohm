@@ -118,6 +118,8 @@
 	<string>public.app-category.productivity</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Ohm uses Automation only when you ask it to control another Mac app.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>
@@ -144,21 +146,27 @@
 	<string>Ohm finds and connects to your paired iPhone, iPad and other Macs on your local network.</string>
 	<key>NSLocationUsageDescription</key>
 	<string>Websites can request your location when you choose to share it.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Websites can request your location when you choose to share it.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Websites can request microphone access for calls and other browser features.</string>
-	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Ohm listens to a bot check's audio challenge to solve it.</string>
+	<string>Websites can request microphone access for calls and other browser features, and Ohm listens while you dictate or record a meeting.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Ohm turns your dictation and recorded meetings into text on this Mac, and listens to a bot check's audio challenge to solve it.</string>
 	<key>NSUserActivityTypes</key>
 	<array>
 		<string>NSUserActivityTypeBrowsingWeb</string>
 		<string>ASCredentialExchangeActivity</string>
 	</array>
 	<key>SUAutomaticallyUpdate</key>
-	<false/>
+	<true/>
 	<key>SUEnableAutomaticChecks</key>
-	<false/>
+	<true/>
+	<key>SUFeedURL</key>
+	<string>https://raw.githubusercontent.com/0xCUB3/ohm/updates/appcast-experimental.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>LF4tgLwFomWuKfM3GRavVHwCkfug+ABSgBG+STNS16E=</string>
 	<key>SURequireSignedFeed</key>
 	<true/>
 	<key>SUScheduledCheckInterval</key>
@@ -193,5 +201,7 @@
 	</array>
 	<key>OhmCloudKitContainerIdentifier</key>
 	<string>iCloud.app.ohm.browser</string>
+	<key>OhmGitCommit</key>
+	<string>$(OHM_GIT_COMMIT)</string>
 </dict>
 </plist>

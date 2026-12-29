@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "agents-hear-of-stalled-pages",
+      "category": "fixed",
+      "platforms": [
+        "mac"
+      ],
+      "message": "Agents are told when a page still waits for its server or failed to load, instead of getting a blank page."
+    }
+  ]
+}

@@ -102,6 +102,53 @@ struct OhmPageProbeExecutor {
         return transcript
     }
 
+    /// Reads the page's text and, when the page carries media captions, appends a compact transcript within `maxChars`.
+    func attachedExcerpt(maxChars: Int) async -> String? {
+        guard let part = try? await read(maxChars: maxChars) else { return nil }
+        let pageText = part.blocks.joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !part.media.isEmpty else { return pageText.isEmpty ? nil : pageText }
+        let pageBudget = min(maxChars / 4, 3_500)
+        let transcriptBudget = max(2_000, maxChars - min(pageText.count, pageBudget) - 120)
+        guard let captions = try? await transcript(language: nil, offset: 0, maxChars: transcriptBudget),
+            !captions.cues.isEmpty
+        else {
+            return pageText.isEmpty ? nil : pageText
+        }
+        let headerParts = [captions.language, captions.duration.map(Self.formatClock)].compactMap { $0 }
+        let header =
+            headerParts.isEmpty ? "Transcript:" : "Transcript (\(headerParts.joined(separator: ", "))):"
+        var lines = [header]
+        var remaining = transcriptBudget
+        for cue in captions.cues {
+            let line = "[\(Self.formatClock(cue.at))] \(cue.text)"
+            if line.count + 1 > remaining, lines.count > 1 { break }
+            lines.append(line)
+            remaining -= line.count + 1
+        }
+        let transcriptText = lines.joined(separator: "\n")
+        if pageText.isEmpty { return transcriptText }
+        let trimmedPage = pageText.count > pageBudget ? String(pageText.prefix(pageBudget)) : pageText
+        return "\(trimmedPage)\n\n\(transcriptText)"
+    }
+
+    private static func formatClock(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.rounded(.down)))
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        let secs = total % 60
+        return hours > 0
+            ? String(format: "%d:%02d:%02d", hours, minutes, secs)
+            : String(format: "%d:%02d", minutes, secs)
+    }
+
+    /// The page's media, and what is said in the main one around a moment.
+    func mediaMoment(_ request: PageMediaMoment.Request) async throws -> PageMediaMoment {
+        guard let moment = PageMediaMoment(decoding: try await run(PageMediaScript.momentScript(request))) else {
+            throw OhmPageScriptFailure(message: "The page didn't say what media it has.")
+        }
+        return moment
+    }
+
     /// Glides the element `ref` names into view when it isn't there already.
     func reveal(_ ref: String) async throws -> PageShowOutcome {
         PageShowOutcome(decoding: try await run(ProbeScript.revealScript(ref: ref)))

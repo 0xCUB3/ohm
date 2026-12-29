@@ -3,8 +3,34 @@ const makeBridge = () => {
   const printLayout = typeof readerModePrintLayout !== "undefined" && readerModePrintLayout;
   let host = null;
   let shadow = null;
+  let surface = null;
   let articleRoot = null;
   let savedPageState = null;
+
+  // The Auto theme is the stylesheet's own colors, which follow the page's color scheme.
+  const themes = {
+    white: {
+      scheme: "light", ground: "#ffffff", ink: "#1d1d1f", muted: "#6b6b70", link: "#0b5cad",
+      quote: "#515156", bar: "#c7c7cc", code: "#f2f2f4", line: "#d6d6da"
+    },
+    sepia: {
+      scheme: "light", ground: "#f6ecd9", ink: "#43321f", muted: "#75603f", link: "#8a4210",
+      quote: "#614c33", bar: "#cdb994", code: "#ebdec5", line: "#d5c4a4"
+    },
+    gray: {
+      scheme: "dark", ground: "#3b3a39", ink: "#ebe8e2", muted: "#b9b4ab", link: "#a3caff",
+      quote: "#d3cec5", bar: "#7b766e", code: "#4a4846", line: "#66625c"
+    },
+    black: {
+      scheme: "dark", ground: "#000000", ink: "#d8d5ce", muted: "#9b968d", link: "#8bbcff",
+      quote: "#bab5ac", bar: "#58544d", code: "#1b1a19", line: "#403d39"
+    }
+  };
+  const paletteNames = ["ground", "ink", "muted", "link", "quote", "bar", "code", "line"];
+  const fonts = {
+    serif: 'ui-serif, Georgia, Cambria, "Times New Roman", serif',
+    sans: "ui-sans-serif, system-ui, -apple-system, sans-serif"
+  };
 
   const normalizedText = (element) =>
     (element?.innerText || element?.textContent || "")
@@ -55,13 +81,56 @@ const makeBridge = () => {
     }
   };
 
-  const sanitize = (source) => {
+  const imageSchemes = new Set(["http:", "https:", "data:", "blob:"]);
+
+  // An address can hold commas of its own, so only one after a space or a size parts two images.
+  const srcsetAddresses = (image) =>
+    ["srcset", "data-srcset"]
+      .flatMap((name) => (image.getAttribute(name) || "").split(/,\s+|(?<=\s[\d.]+[wx]),/))
+      .map((candidate) => candidate.trim().split(/\s+/))
+      .map(([address, size]) => ({ address, size: Number.parseFloat(size) || 1 }))
+      .sort((first, second) => second.size - first.size)
+      .map(({ address }) => address);
+
+  // What the page shows, unless that only holds the place of an image it has yet to load.
+  const imageAddress = (image) => {
+    const shown = image.currentSrc || image.getAttribute("src");
+    const isPlaceholder = !shown || shown.startsWith("data:")
+      || (image.complete && image.naturalWidth <= 48);
+    const deferred = [
+      ...["data-src", "data-original", "data-lazy-src"].map((name) => image.getAttribute(name)),
+      ...srcsetAddresses(image)
+    ];
+    for (const address of isPlaceholder ? [...deferred, shown] : [shown, ...deferred]) {
+      const resolved = safeURL(address, imageSchemes);
+      if (resolved) return resolved;
+    }
+    return null;
+  };
+
+  const sanitize = (source, removedByline = null) => {
     const wrapper = document.createElement("div");
     const clone = source.cloneNode(true);
+    // Only the page's own elements know what they show, so each is matched with its copy
+    // before anything is removed. A custom element can add children to its copy.
+    const originals = Array.from(source.querySelectorAll("*"));
+    const copies = Array.from(clone.querySelectorAll("*"));
+    const isPaired = originals.length === copies.length;
+    const imageSources = new Map();
+    copies.forEach((copy, index) => {
+      const original = isPaired ? originals[index] : copy;
+      if (isPaired && (getComputedStyle(original).display === "none" || original === removedByline)) {
+        copy.remove();
+      } else if (copy.tagName === "IMG") {
+        imageSources.set(copy, imageAddress(original));
+      }
+    });
+    // A section hidden until found is the article's own, folded up.
     clone.querySelectorAll(
       "script, style, noscript, template, iframe, frame, object, embed, " +
       "form, input, textarea, select, option, button, video, audio, canvas, " +
-      "svg, dialog, [contenteditable]"
+      "svg, dialog, nav, [role='navigation'], [contenteditable], " +
+      "[hidden]:not([hidden='until-found' i])"
     ).forEach((element) => element.remove());
     wrapper.appendChild(clone);
 
@@ -85,7 +154,7 @@ const makeBridge = () => {
         ? safeURL(element.getAttribute("href"), new Set(["http:", "https:", "mailto:", "tel:"]))
         : null;
       const src = element.tagName === "IMG"
-        ? safeURL(element.getAttribute("src"), new Set(["http:", "https:", "data:", "blob:"]))
+        ? imageSources.get(element)
         : null;
       const alt = element.tagName === "IMG" ? element.getAttribute("alt") : null;
       const dateTime = element.tagName === "TIME" ? element.getAttribute("datetime") : null;
@@ -125,12 +194,47 @@ const makeBridge = () => {
     return value || location.hostname;
   };
 
+  const isRemovableByline = (candidate, element) => {
+    if (element.closest("blockquote, figure, figcaption, aside, footer, table, pre, li")) {
+      return false;
+    }
+    const elementText = normalizedText(element);
+    const parent = element.parentElement;
+    if (parent && parent !== candidate) {
+      const hasSiblingText = Array.from(parent.childNodes).some(
+        (node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim().length > 0
+      );
+      if (hasSiblingText) return false;
+      if (
+        ["P", "SPAN", "SMALL", "EM", "STRONG", "ADDRESS"].includes(parent.tagName) &&
+        normalizedText(parent) !== elementText
+      ) {
+        return false;
+      }
+    }
+    const header = element.closest("header");
+    if (header && candidate.contains(header)) {
+      const firstBody = Array.from(candidate.querySelectorAll("p"))
+        .find((paragraph) => !header.contains(paragraph) && normalizedText(paragraph).length >= 40);
+      return !firstBody || Boolean(header.compareDocumentPosition(firstBody) & Node.DOCUMENT_POSITION_FOLLOWING);
+    }
+    const firstBody = Array.from(candidate.querySelectorAll("p"))
+      .find(
+        (paragraph) =>
+          !paragraph.contains(element) && paragraph !== element && normalizedText(paragraph).length >= 40
+      );
+    return !firstBody || Boolean(element.compareDocumentPosition(firstBody) & Node.DOCUMENT_POSITION_FOLLOWING);
+  };
+
   const articleByline = (candidate) => {
     const element = candidate.querySelector(
       "[rel='author'], [itemprop='author'], .byline, .author"
     );
     const value = normalizedText(element);
-    return value.length <= 160 ? value : "";
+    if (!element || !value || value.length > 160) {
+      return { element: null, text: "", removable: false };
+    }
+    return { element, text: value, removable: isRemovableByline(candidate, element) };
   };
 
   const availability = () => articleCandidate() !== null;
@@ -143,27 +247,56 @@ const makeBridge = () => {
     }
   };
 
-  const activate = () => {
-    if (host?.isConnected) return true;
+  const applyStyle = (requested) => {
+    if (!host?.isConnected || !surface) return false;
+    const progress = host.scrollTop / Math.max(host.scrollHeight, 1);
+    const palette = Object.hasOwn(themes, requested?.theme) ? themes[requested.theme] : null;
+    // The page around the article, which shows behind a phone's bars, takes the theme with it.
+    const paper = document.documentElement.style;
+    paper.setProperty("--ohm-reader-paper", palette?.ground || "light-dark(#fbfaf7, #1d1d1c)");
+    paper.setProperty("--ohm-reader-scheme", palette?.scheme || "light dark");
+    for (const name of paletteNames) {
+      if (palette) {
+        surface.style.setProperty(`--reader-${name}`, palette[name]);
+      } else {
+        surface.style.removeProperty(`--reader-${name}`);
+      }
+    }
+    surface.style.setProperty(
+      "--reader-font", Object.hasOwn(fonts, requested?.font) ? fonts[requested.font] : fonts.serif
+    );
+    const scale = Number(requested?.scale) || 1;
+    surface.style.setProperty("--reader-scale", String(Math.min(Math.max(scale, 0.5), 3)));
+    if (progress > 0) host.scrollTop = progress * host.scrollHeight;
+    return true;
+  };
+
+  const activate = (requested) => {
+    if (host?.isConnected) return applyStyle(requested);
     if (savedPageState) deactivate();
     const candidate = articleCandidate();
     if (!candidate || !document.documentElement || !document.body) return false;
 
     const title = articleTitle(candidate);
     const byline = articleByline(candidate);
-    const content = sanitize(candidate);
+    const content = sanitize(candidate, byline.removable ? byline.element : null);
     const duplicateTitle = content.querySelector("h1");
     if (duplicateTitle && normalizedText(duplicateTitle) === title) {
       duplicateTitle.remove();
     }
+    content.querySelectorAll("header").forEach((header) => {
+      if (!normalizedText(header) && !header.querySelector("img, figure, time, picture, hr, table")) {
+        header.remove();
+      }
+    });
 
     host = document.createElement("div");
     host.id = hostIdentifier;
     host.setAttribute("data-ohm-reader-mode", "active");
     const hostStyles = {
       position: "fixed", inset: "0", zIndex: "2147483647",
-      overflow: "auto", background: "Canvas", color: "CanvasText",
-      colorScheme: "light dark", contain: "strict"
+      overflow: "auto", background: "var(--ohm-reader-paper)", color: "CanvasText",
+      colorScheme: "var(--ohm-reader-scheme)", contain: "strict", outline: "none"
     };
     if (printLayout) {
       // Keep the Reader pane fixed on screen and let the article paginate on paper.
@@ -182,20 +315,23 @@ const makeBridge = () => {
       :host { color-scheme: light dark; }
       * { box-sizing: border-box; }
       .surface {
+        --reader-ground: #fbfaf7; --reader-ink: #25231f; --reader-muted: #6f6a60;
+        --reader-link: #315f9a; --reader-quote: #58534c; --reader-bar: #c5bfb4;
+        --reader-code: #efede8; --reader-line: #d5d0c7;
         min-height: 100%; padding: clamp(36px, 7vw, 96px) 24px 96px;
-        background: #fbfaf7; color: #25231f;
-        font-family: ui-serif, Georgia, Cambria, "Times New Roman", serif;
-        font-size: clamp(18px, 1.1vw + 14px, 23px); line-height: 1.72;
+        background: var(--reader-ground); color: var(--reader-ink);
+        font-family: var(--reader-font);
+        font-size: calc(clamp(18px, 1.1vw + 14px, 23px) * var(--reader-scale)); line-height: 1.72;
       }
       main { max-width: 70ch; margin: 0 auto; }
       h1 {
         margin: 0 0 16px; color: inherit;
         font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
-        font-size: clamp(38px, 5vw, 68px); line-height: 1.04;
+        font-size: calc(clamp(38px, 5vw, 68px) * var(--reader-scale)); line-height: 1.04;
         letter-spacing: -0.035em;
       }
       .byline {
-        margin: 0 0 40px; color: #6f6a60;
+        margin: 0 0 40px; color: var(--reader-muted);
         font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
         font-size: 0.76em; line-height: 1.4;
       }
@@ -207,36 +343,44 @@ const makeBridge = () => {
       }
       img { display: block; max-width: 100%; height: auto; margin: 1.6em auto; border-radius: 10px; }
       figure { margin-inline: 0; }
-      figcaption { color: #6f6a60; font-size: 0.78em; line-height: 1.45; }
-      a { color: #315f9a; text-decoration-thickness: 0.08em; text-underline-offset: 0.14em; }
-      blockquote { margin-inline: 0; padding-left: 1.1em; border-left: 3px solid #c5bfb4; color: #58534c; }
-      pre { overflow: auto; padding: 1em; border-radius: 8px; background: #efede8; font-size: 0.78em; }
+      figcaption { color: var(--reader-muted); font-size: 0.78em; line-height: 1.45; }
+      a { color: var(--reader-link); text-decoration-thickness: 0.08em; text-underline-offset: 0.14em; }
+      blockquote {
+        margin-inline: 0; padding-left: 1.1em;
+        border-left: 3px solid var(--reader-bar); color: var(--reader-quote);
+      }
       code, kbd, samp { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.86em; }
-      table { width: 100%; border-collapse: collapse; font-size: 0.82em; }
-      th, td { padding: 0.55em; border: 1px solid #d5d0c7; text-align: start; }
+      pre {
+        overflow: auto; padding: 1em; border-radius: 8px;
+        background: var(--reader-code); font-size: 0.78em; line-height: 1.5;
+      }
+      pre code { font-size: inherit; }
+      /* Pages without a doctype keep a table from inheriting its color. */
+      table { width: 100%; border-collapse: collapse; color: inherit; font-size: 0.82em; }
+      th, td { padding: 0.55em; border: 1px solid var(--reader-line); text-align: start; }
       @media (prefers-color-scheme: dark) {
-        .surface { background: #1d1d1c; color: #e9e6df; }
-        .byline, figcaption { color: #aaa49a; }
-        a { color: #8bbcff; }
-        blockquote { border-color: #656057; color: #c8c3ba; }
-        pre { background: #2a2927; }
-        th, td { border-color: #4c4944; }
+        .surface {
+          --reader-ground: #1d1d1c; --reader-ink: #e9e6df; --reader-muted: #aaa49a;
+          --reader-link: #8bbcff; --reader-quote: #c8c3ba; --reader-bar: #656057;
+          --reader-code: #2a2927; --reader-line: #4c4944;
+        }
       }
       @media (max-width: 600px) {
-        .surface { padding: 32px 20px 72px; font-size: 19px; }
-        h1 { font-size: 38px; }
+        .surface { padding: 32px 20px 72px; font-size: calc(19px * var(--reader-scale)); }
+        h1 { font-size: calc(38px * var(--reader-scale)); }
       }
       ${printLayout ? `@media print {
-        .surface { min-height: 0; padding: 0; background: white; color: #25231f; font-size: 12pt; }
+        .surface {
+          --reader-ground: white !important; --reader-ink: #25231f !important;
+          --reader-muted: #6f6a60 !important; --reader-link: #315f9a !important;
+          --reader-quote: #58534c !important; --reader-bar: #c5bfb4 !important;
+          --reader-code: #efede8 !important; --reader-line: #d5d0c7 !important;
+          min-height: 0; padding: 0; font-size: 12pt;
+        }
         h1 { font-size: 26pt; }
-        .byline, figcaption { color: #6f6a60; }
-        a { color: #315f9a; }
-        blockquote { border-color: #c5bfb4; color: #58534c; }
-        pre { background: #efede8; }
-        th, td { border-color: #d5d0c7; }
       }` : ""}
     `;
-    const surface = document.createElement("div");
+    surface = document.createElement("div");
     surface.className = "surface";
     const main = document.createElement("main");
     main.setAttribute("role", "main");
@@ -244,10 +388,10 @@ const makeBridge = () => {
     const heading = document.createElement("h1");
     heading.textContent = title;
     main.appendChild(heading);
-    if (byline) {
+    if (byline.text) {
       const author = document.createElement("p");
       author.className = "byline";
-      author.textContent = byline;
+      author.textContent = byline.text;
       main.appendChild(author);
     }
     articleRoot = document.createElement("div");
@@ -259,10 +403,19 @@ const makeBridge = () => {
 
     const root = document.documentElement;
     const body = document.body;
-    const printSheet = printLayout ? new CSSStyleSheet() : null;
-    if (printSheet) {
-      printSheet.replaceSync(`@media print {
-        html { --ohm-reader-root-overflow: visible !important; }
+    const pageSheet = printLayout ? new CSSStyleSheet() : null;
+    if (pageSheet) {
+      pageSheet.replaceSync(`
+      html {
+        background: var(--ohm-reader-paper) !important;
+        color-scheme: var(--ohm-reader-scheme) !important;
+      }
+      @media print {
+        html {
+          --ohm-reader-root-overflow: visible !important;
+          --ohm-reader-paper: white !important;
+          --ohm-reader-scheme: light !important;
+        }
         html > body[inert] { display: none !important; }
         #${hostIdentifier} {
           --ohm-reader-position: static !important;
@@ -270,11 +423,11 @@ const makeBridge = () => {
           --ohm-reader-containment: none !important;
         }
       }`);
-      document.adoptedStyleSheets = [...document.adoptedStyleSheets, printSheet];
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, pageSheet];
     }
     savedPageState = {
       root,
-      printSheet,
+      pageSheet,
       overflowX: root.style.getPropertyValue("overflow-x"),
       overflowXPriority: root.style.getPropertyPriority("overflow-x"),
       overflowY: root.style.getPropertyValue("overflow-y"),
@@ -290,7 +443,14 @@ const makeBridge = () => {
     root.style.setProperty("overflow-x", overflow, "important");
     root.style.setProperty("overflow-y", overflow, "important");
     root.appendChild(host);
+    applyStyle(requested);
     host.scrollTop = 0;
+    // Takes the keyboard, so Space, the arrows and Page Down scroll the article right away.
+    host.tabIndex = -1;
+    host.focus({ preventScroll: true });
+    if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      host.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150, easing: "ease-out" });
+    }
     addEventListener("pagehide", deactivate, { once: true });
     return true;
   };
@@ -300,15 +460,18 @@ const makeBridge = () => {
     host?.remove();
     host = null;
     shadow = null;
+    surface = null;
     articleRoot = null;
     const previous = savedPageState;
     if (!previous) return true;
     savedPageState = null;
 
-    if (previous.printSheet) {
-      document.adoptedStyleSheets = document.adoptedStyleSheets.filter((sheet) => sheet !== previous.printSheet);
+    if (previous.pageSheet) {
+      document.adoptedStyleSheets = document.adoptedStyleSheets.filter((sheet) => sheet !== previous.pageSheet);
     }
 
+    previous.root.style.removeProperty("--ohm-reader-paper");
+    previous.root.style.removeProperty("--ohm-reader-scheme");
     restoreOverflow(previous.root.style, "overflow-x", previous.overflowX, previous.overflowXPriority);
     restoreOverflow(previous.root.style, "overflow-y", previous.overflowY, previous.overflowYPriority);
     if (previous.bodyHadAriaHidden) {
@@ -330,7 +493,7 @@ const makeBridge = () => {
     ).length || 0
   });
 
-  return { document, availability, activate, deactivate, snapshot };
+  return { document, availability, activate, applyStyle, deactivate, snapshot };
 };
 
 let bridge = globalThis.__ohmReaderModeBridge;
@@ -338,9 +501,11 @@ if (!bridge || bridge.document !== document) {
   globalThis.__ohmReaderModeBridge = makeBridge();
 }
 const current = globalThis.__ohmReaderModeBridge;
+const requestedStyle = typeof readerModeStyle !== "undefined" ? readerModeStyle : null;
 switch (action) {
   case "availability": return current.availability();
-  case "activate": return current.activate();
+  case "activate": return current.activate(requestedStyle);
+  case "style": return current.applyStyle(requestedStyle);
   case "deactivate": return current.deactivate();
   case "snapshot": return current.snapshot();
   default: return null;

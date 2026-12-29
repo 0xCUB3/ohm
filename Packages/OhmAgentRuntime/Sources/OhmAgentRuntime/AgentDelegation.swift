@@ -5,6 +5,7 @@ import OhmCore
 
 public enum AgentDelegationLimits {
     public static let maxDepth = 2
+    public static let maxActiveSubagents = 8
     public static let maxWaitMilliseconds = 45_000
     public static let defaultWaitMilliseconds = 45_000
 }
@@ -12,6 +13,7 @@ public enum AgentDelegationLimits {
 public enum AgentDelegationError: LocalizedError, Sendable, Equatable {
     case unavailable
     case depthExceeded(maxDepth: Int)
+    case tooManyActive(max: Int)
     case privateOrLocked
     case macNotFoundOrUnreachable(String)
     case providerUnavailable(String)
@@ -26,6 +28,8 @@ public enum AgentDelegationError: LocalizedError, Sendable, Equatable {
             "Delegation is unavailable in this session."
         case .depthExceeded(let maxDepth):
             "Maximum delegation depth (\(maxDepth)) reached. Do the work yourself instead of delegating further."
+        case .tooManyActive(let max):
+            "Maximum active subagents (\(max)) reached. Wait for one to finish before starting another."
         case .privateOrLocked:
             "Cannot delegate or access threads in a Private or locked Space."
         case .macNotFoundOrUnreachable(let mac):
@@ -50,14 +54,20 @@ public struct AgentOrchestrationTarget: Codable, Sendable, Equatable {
     public let provider: String?
     public let model: String?
     public let effort: String?
-    /// Optional Mac UUID or display name. Nil targets the current Mac.
+    /// Optional Mac UUID or display name. Nil targets the Mac the calling chat runs on.
     public let mac: String?
+    /// The folder to work in on another Mac. Nil finds the calling chat's repository there.
+    public let workspace: String?
 
-    public init(provider: String? = nil, model: String? = nil, effort: String? = nil, mac: String? = nil) {
+    public init(
+        provider: String? = nil, model: String? = nil, effort: String? = nil, mac: String? = nil,
+        workspace: String? = nil
+    ) {
         self.provider = provider
         self.model = model
         self.effort = effort
         self.mac = mac
+        self.workspace = workspace
     }
 }
 
@@ -121,19 +131,22 @@ public struct AgentOrchestratorMacInfo: Codable, Sendable, Equatable {
     public let isLocal: Bool
     public let isReachable: Bool
     public let providers: [AgentOrchestratorProviderInfo]
+    public let load: DeviceHostLoad?
 
     public init(
         deviceID: String?,
         name: String,
         isLocal: Bool,
         isReachable: Bool,
-        providers: [AgentOrchestratorProviderInfo]
+        providers: [AgentOrchestratorProviderInfo],
+        load: DeviceHostLoad? = nil
     ) {
         self.deviceID = deviceID
         self.name = name
         self.isLocal = isLocal
         self.isReachable = isReachable
         self.providers = providers
+        self.load = load
     }
 }
 
@@ -182,6 +195,10 @@ public enum AgentThreadSendMode: String, Codable, Sendable, Equatable {
 }
 
 public struct AgentDelegateTaskRequest: Codable, Sendable, Equatable {
+    private enum CodingKeys: String, CodingKey {
+        case task, target, title, role, isolation, mode, timeoutMs, callerTrustDial
+    }
+
     public let task: String
     public let target: AgentOrchestrationTarget?
     public let title: String?
@@ -211,42 +228,17 @@ public struct AgentDelegateTaskRequest: Codable, Sendable, Equatable {
         self.timeoutMs = timeoutMs
         self.callerTrustDial = callerTrustDial
     }
-}
 
-public struct AgentDelegatedTaskResult: Codable, Sendable, Equatable {
-    public let taskId: String
-    public let childThreadId: String
-    public let provider: String?
-    public let model: String?
-    public let mac: String?
-    public let status: String
-    public let workState: String?
-    public let summary: String?
-    public let worktreePath: String?
-    public let next: String?
-
-    public init(
-        taskId: String,
-        childThreadId: String,
-        provider: String?,
-        model: String?,
-        mac: String? = nil,
-        status: String,
-        workState: String? = nil,
-        summary: String? = nil,
-        worktreePath: String? = nil,
-        next: String? = nil
-    ) {
-        self.taskId = taskId
-        self.childThreadId = childThreadId
-        self.provider = provider
-        self.model = model
-        self.mac = mac
-        self.status = status
-        self.workState = workState
-        self.summary = summary
-        self.worktreePath = worktreePath
-        self.next = next
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        task = try container.decode(String.self, forKey: .task)
+        target = try container.decodeIfPresent(AgentOrchestrationTarget.self, forKey: .target)
+        title = try container.decodeIfPresent(String.self, forKey: .title)
+        role = try container.decodeIfPresent(String.self, forKey: .role)
+        isolation = try container.decodeIfPresent(AgentDelegationIsolation.self, forKey: .isolation) ?? .shared
+        mode = try container.decodeIfPresent(AgentDelegationMode.self, forKey: .mode) ?? .async
+        timeoutMs = try container.decodeIfPresent(Int.self, forKey: .timeoutMs)
+        callerTrustDial = try container.decodeIfPresent(TrustDialMode.self, forKey: .callerTrustDial) ?? .ask
     }
 }
 
@@ -260,6 +252,8 @@ public struct AgentDelegatedTaskStatus: Codable, Sendable, Equatable {
     public let status: String
     public let summary: String?
     public let worktreePath: String?
+    /// What to do about a task just given that is still under way.
+    public var next: String?
 
     public init(
         taskId: String,
@@ -283,6 +277,9 @@ public struct AgentDelegatedTaskStatus: Codable, Sendable, Equatable {
         self.worktreePath = worktreePath
     }
 }
+
+/// What `delegate_task` answers is how the task stands.
+public typealias AgentDelegatedTaskResult = AgentDelegatedTaskStatus
 
 public struct AgentDelegatedTaskCancelResult: Codable, Sendable, Equatable {
     public let taskId: String
@@ -490,7 +487,7 @@ public struct AgentThreadSendResult: Codable, Sendable, Equatable {
 
 public protocol AgentOrchestrationHost: Sendable {
     func capabilities(search: String?) async throws -> AgentOrchestratorCapabilities
-    func delegateTask(_ request: AgentDelegateTaskRequest) async throws -> AgentDelegatedTaskResult
+    func delegateTask(_ request: AgentDelegateTaskRequest) async throws -> AgentDelegatedTaskStatus
     func taskStatus(taskID: UUID) async throws -> AgentDelegatedTaskStatus
     func taskCancel(taskID: UUID) async throws -> AgentDelegatedTaskCancelResult
     func threadList(_ request: AgentThreadListRequest) async throws -> AgentThreadListResult
@@ -527,7 +524,7 @@ public enum AgentWorktreeManager {
         return out.isEmpty ? "task" : out
     }
 
-    private static func canonicalPath(_ path: String) -> String {
+    public static func canonicalPath(_ path: String) -> String {
         if let resolved = realpath(path, nil) {
             defer { free(resolved) }
             return String(cString: resolved)
@@ -535,14 +532,23 @@ public enum AgentWorktreeManager {
         return URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
     }
 
-    private static func isInsideOrEqual(_ path: String, root: String) -> Bool {
+    public static func isInsideOrEqual(_ path: String, root: String) -> Bool {
         path == root || path.hasPrefix(root.hasSuffix("/") ? root : root + "/")
+    }
+
+    /// What a new worktree starts from.
+    public enum Base: Sendable {
+        /// The commit the folder has checked out, without its uncommitted edits.
+        case head
+        /// What the repository's origin has on its default branch now.
+        case origin
     }
 
     public static func createWorktree(
         repoPath: String,
         taskID: UUID,
         title: String? = nil,
+        from base: Base = .head,
         root: URL = defaultRoot
     ) async throws -> (path: String, branch: String) {
         let canonicalRepo = canonicalPath(repoPath)
@@ -558,15 +564,45 @@ public enum AgentWorktreeManager {
             throw AgentDelegationError.worktreeFailed("Repository root lies outside the authorized workspace.")
         }
         let repoGit = Git(canonicalTopLevel)
+        let start = try await commit(for: base, in: repoGit)
         let branch = "ohm/\(slug(from: title))-\(taskID.uuidString.prefix(8).lowercased())"
         let destination = root.appendingPathComponent(taskID.uuidString.lowercased(), isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         do {
-            _ = try await repoGit.runAsync(["worktree", "add", "-b", branch, destination.path, "HEAD"])
+            _ = try await repoGit.runAsync(["worktree", "add", "-b", branch, destination.path, start])
         } catch {
             throw AgentDelegationError.worktreeFailed(error.localizedDescription)
         }
         return (destination.path, branch)
+    }
+
+    /// The branch the folder is on, or its bare commit where the branch says something else, once the repository the
+    /// worktree goes to is known to have it.
+    private static func commit(for base: Base, in git: Git) async throws -> String {
+        if case .origin = base {
+            do {
+                _ = try await git.runAsync(["fetch", "--quiet", "--no-recurse-submodules", "origin"])
+                if (try? await git.runAsync(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD"])) == nil {
+                    _ = try await git.runAsync(["remote", "set-head", "origin", "--auto"])
+                }
+                return try await git.runAsync(["rev-parse", "--verify", "refs/remotes/origin/HEAD^{commit}"])
+            } catch {
+                throw AgentDelegationError.worktreeFailed(
+                    "The repository's origin could not be read. \(error.localizedDescription)")
+            }
+        }
+        guard let head = try? await git.runAsync(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) else {
+            throw AgentDelegationError.worktreeFailed("The repository has no commit to start from.")
+        }
+        let common = try await git.runAsync(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        guard (try? await Git(common).runAsync(["cat-file", "-e", "\(head)^{commit}"])) != nil else {
+            throw AgentDelegationError.worktreeFailed(
+                "The repository doesn't have the commit this chat works on. Use isolation \"shared\" instead.")
+        }
+        guard let branch = try? await git.runAsync(["symbolic-ref", "--quiet", "--short", "HEAD"]),
+            (try? await git.runAsync(["rev-parse", "--verify", "--quiet", "refs/heads/\(branch)^{commit}"])) == head
+        else { return head }
+        return branch
     }
 
     public static func removeWorktree(at path: String, repoRoot: String, branch: String? = nil) async {

@@ -28,6 +28,8 @@ public sealed class ContentBridgeTests {
         var debug = app.Query(new ContentBridgeSource(ContentBridge.Credentials, IncludeTestingHooks: true));
 
         Assert.DoesNotContain("inspectForTesting", release.Source, StringComparison.Ordinal);
+        Assert.Contains("humanChallenge()", release.Source, StringComparison.Ordinal);
+        Assert.Contains("humanChallenge()", debug.Source, StringComparison.Ordinal);
         Assert.Contains("inspectForTesting", debug.Source, StringComparison.Ordinal);
         Assert.Contains("captureForTesting", debug.Source, StringComparison.Ordinal);
         Assert.Contains("focusForTesting", debug.Source, StringComparison.Ordinal);

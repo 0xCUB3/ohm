@@ -17,6 +17,7 @@ public enum OhmScheduledTaskError: Error, Sendable, Equatable {
 /// Terminal outcome recorded after a scheduled task fires.
 public enum OhmScheduledTaskStatus: String, Sendable, Codable, Equatable {
     case succeeded
+    case skipped
     case skippedByGate
     case failed
 }
@@ -32,6 +33,16 @@ public enum OhmTaskSchedule: Sendable, Codable, Equatable {
     case interval(everySeconds: Int)
     case fixedTime(hour: Int, minute: Int, weekdays: [Int]?)
     case once(runAt: Date)
+    case webhook(OhmWebhookSchedule)
+
+    public var webhook: OhmWebhookSchedule? {
+        if case .webhook(let hook) = self { return hook }
+        return nil
+    }
+
+    // MARK: - Static Variables
+
+    public static let minimumIntervalSeconds = 60
 
     // MARK: - Actions - Calculation
 
@@ -39,8 +50,9 @@ public enum OhmTaskSchedule: Sendable, Codable, Equatable {
     public func validate() throws {
         switch self {
         case .interval(let everySeconds):
-            guard everySeconds > 0 else {
-                throw OhmScheduledTaskError.invalidSchedule("Interval must be greater than zero seconds.")
+            guard everySeconds >= Self.minimumIntervalSeconds else {
+                throw OhmScheduledTaskError.invalidSchedule(
+                    "Interval must be at least \(Self.minimumIntervalSeconds) seconds.")
             }
         case .fixedTime(let hour, let minute, let weekdays):
             guard (0...23).contains(hour) else {
@@ -54,6 +66,7 @@ public enum OhmTaskSchedule: Sendable, Codable, Equatable {
                     throw OhmScheduledTaskError.invalidSchedule("Weekday must be between 1 and 7.")
                 }
             }
+        case .webhook(let hook): try hook.validate()
         case .once:
             break
         }
@@ -63,7 +76,7 @@ public enum OhmTaskSchedule: Sendable, Codable, Equatable {
     public func nextFireDate(after reference: Date, calendar: Calendar = .current) -> Date? {
         switch self {
         case .interval(let everySeconds):
-            guard everySeconds > 0 else { return nil }
+            guard everySeconds >= Self.minimumIntervalSeconds else { return nil }
             return reference.addingTimeInterval(TimeInterval(everySeconds))
         case .fixedTime(let hour, let minute, let weekdays):
             guard (0...23).contains(hour), (0...59).contains(minute) else { return nil }
@@ -80,6 +93,7 @@ public enum OhmTaskSchedule: Sendable, Codable, Equatable {
                     after: reference, matching: components, matchingPolicy: .nextTimePreservingSmallerComponents,
                     repeatedTimePolicy: .first, direction: .forward)
             }.min()
+        case .webhook: return nil
         case .once(let runAt):
             return runAt > reference ? runAt : nil
         }
@@ -104,13 +118,22 @@ public struct OhmScheduledTask: Sendable, Codable, Identifiable, Equatable {
     public var ownerSpaceID: UUID?
     public var freshSession: Bool
     public var sendMode: OhmScheduledTaskSendMode
+    public var providerID: String?
+    public var modelID: String?
+    public var effortID: String?
     public var workspacePath: String?
-    /// Legacy optional field kept for JSON compatibility; arbitrary shell execution is permanently disabled.
-    public var gateScript: String?
+    public var gateCommand: String?
+    public var gateTimeoutSeconds: Int
+    public var skipIfBusy: Bool
     public var lastRunAt: Date?
     public var nextRunAt: Date?
     public var lastStatus: OhmScheduledTaskStatus?
     public var lastStatusNote: String?
+    public var lastError: String?
+
+    private enum LegacyCodingKeys: String, CodingKey {
+        case gateScript
+    }
 
     public init(
         id: UUID = UUID(),
@@ -123,12 +146,18 @@ public struct OhmScheduledTask: Sendable, Codable, Identifiable, Equatable {
         ownerSpaceID: UUID? = nil,
         freshSession: Bool = true,
         sendMode: OhmScheduledTaskSendMode = .queue,
+        providerID: String? = nil,
+        modelID: String? = nil,
+        effortID: String? = nil,
+        gateCommand: String? = nil,
+        gateTimeoutSeconds: Int = 30,
+        skipIfBusy: Bool = false,
         workspacePath: String? = nil,
-        gateScript: String? = nil,
         lastRunAt: Date? = nil,
         nextRunAt: Date? = nil,
         lastStatus: OhmScheduledTaskStatus? = nil,
-        lastStatusNote: String? = nil
+        lastStatusNote: String? = nil,
+        lastError: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -140,15 +169,28 @@ public struct OhmScheduledTask: Sendable, Codable, Identifiable, Equatable {
         self.ownerSpaceID = ownerSpaceID
         self.freshSession = freshSession
         self.sendMode = sendMode
+        self.providerID = providerID
+        self.modelID = modelID
+        self.effortID = effortID
+        self.gateCommand = gateCommand
+        self.gateTimeoutSeconds = ScheduledTaskGatePolicy().timeout(seconds: gateTimeoutSeconds)
+        self.skipIfBusy = skipIfBusy
         self.workspacePath = workspacePath
-        self.gateScript = gateScript
         self.lastRunAt = lastRunAt
         self.nextRunAt = nextRunAt
         self.lastStatus = lastStatus
         self.lastStatusNote = lastStatusNote
+        self.lastError = lastError
     }
 
     public init(from decoder: Decoder) throws {
+        let legacy = try decoder.container(keyedBy: LegacyCodingKeys.self)
+        if let rawGate = try legacy.decodeIfPresent(String.self, forKey: .gateScript),
+            !rawGate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            throw DecodingError.dataCorruptedError(
+                forKey: .gateScript, in: legacy, debugDescription: OhmScheduledTaskStore.legacyGateDisabledNote)
+        }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)
         title = try c.decode(String.self, forKey: .title)
@@ -160,49 +202,159 @@ public struct OhmScheduledTask: Sendable, Codable, Identifiable, Equatable {
         ownerSpaceID = try c.decodeIfPresent(UUID.self, forKey: .ownerSpaceID)
         freshSession = try c.decode(Bool.self, forKey: .freshSession)
         sendMode = try c.decodeIfPresent(OhmScheduledTaskSendMode.self, forKey: .sendMode) ?? .queue
+        providerID = try c.decodeIfPresent(String.self, forKey: .providerID)
+        modelID = try c.decodeIfPresent(String.self, forKey: .modelID)
+        effortID = try c.decodeIfPresent(String.self, forKey: .effortID)
+        gateCommand = try c.decodeIfPresent(String.self, forKey: .gateCommand)
+        gateTimeoutSeconds = ScheduledTaskGatePolicy().timeout(
+            seconds: try c.decodeIfPresent(Int.self, forKey: .gateTimeoutSeconds) ?? 30)
+        skipIfBusy = try c.decodeIfPresent(Bool.self, forKey: .skipIfBusy) ?? false
         workspacePath = try c.decodeIfPresent(String.self, forKey: .workspacePath)
-        gateScript = try c.decodeIfPresent(String.self, forKey: .gateScript)
         lastRunAt = try c.decodeIfPresent(Date.self, forKey: .lastRunAt)
         nextRunAt = try c.decodeIfPresent(Date.self, forKey: .nextRunAt)
         lastStatus = try c.decodeIfPresent(OhmScheduledTaskStatus.self, forKey: .lastStatus)
         lastStatusNote = try c.decodeIfPresent(String.self, forKey: .lastStatusNote)
+        lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
+        try validateGate()
+        try schedule.validate()
     }
-}
 
-/// Pure dispatch decision guard verifying scheduled-task invariants.
-public struct ScheduledTaskDispatchGate: Sendable, Equatable {
-    public private(set) var enabled = false
-    public private(set) var isOnce = false
-    public private(set) var hasGateScript = false
-    public private(set) var gatePassed = false
-    public private(set) var fires = false
-    public private(set) var dispatchesLLM = false
-    public private(set) var enabledAfter = false
+    func validateGate() throws {
+        guard let gateCommand else { return }
+        guard !gateCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !gateCommand.utf8.contains(0),
+            workspacePath.map({ $0.hasPrefix("/") && !$0.utf8.contains(0) }) ?? true
+        else { throw OhmScheduledTaskError.invalidSchedule("Invalid gate command or workspace.") }
+    }
 
-    public init() {}
+    public struct ModelSelection: Sendable, Equatable {
+        public let providerID: String?
+        public let modelID: String?
+        public let effortID: String?
 
-    // gdp: law Disabled tasks never fire: !enabled implies !fires
-    // gdp: law Disabled tasks never dispatch LLM: !enabled implies !dispatchesLLM
-    // gdp: law Once schedules disable after firing: (isOnce && fires) implies !enabledAfter
-    // gdp: law Non-zero gate skips LLM dispatch: (hasGateScript && !gatePassed) implies !dispatchesLLM
-    // gdp: law LLM dispatch requires firing: dispatchesLLM implies fires
-    // gdp: law Firing a repeating task keeps it enabled: (fires && !isOnce) implies enabledAfter
-
-    /// Evaluates whether a due task may fire, whether it dispatches to an LLM, and whether it remains enabled.
-    public mutating func evaluate(enabled: Bool, isOnce: Bool, hasGateScript: Bool, gatePassed: Bool) {
-        self.enabled = enabled
-        self.isOnce = isOnce
-        self.hasGateScript = hasGateScript
-        self.gatePassed = gatePassed
-        if !enabled {
-            fires = false
-            dispatchesLLM = false
-            enabledAfter = false
-        } else {
-            fires = true
-            dispatchesLLM = !hasGateScript || gatePassed
-            enabledAfter = !isOnce
+        public init(providerID: String? = nil, modelID: String? = nil, effortID: String? = nil) {
+            self.providerID = providerID
+            self.modelID = modelID
+            self.effortID = effortID
         }
+    }
+
+    /// Validates an optional provider/model/effort choice against available providers.
+    /// Passing `model: "default"` clears the saved choice.
+    public static func resolveModel(
+        provider rawProvider: String?,
+        model rawModel: String?,
+        effort rawEffort: String?,
+        existing: OhmScheduledTask? = nil,
+        in providers: [AgentOrchestratorProviderInfo]
+    ) throws -> ModelSelection {
+        func nonEmpty(_ value: String?) -> String? {
+            guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+                return nil
+            }
+            return trimmed
+        }
+        let requestedProvider = nonEmpty(rawProvider)
+        let requestedModel = nonEmpty(rawModel)
+        let requestedEffort = nonEmpty(rawEffort)
+        if requestedModel?.lowercased() == "default"
+            || (requestedModel == nil && requestedProvider?.lowercased() == "default")
+        {
+            return .init()
+        }
+        guard requestedProvider != nil || requestedModel != nil || requestedEffort != nil else {
+            return .init(providerID: existing?.providerID, modelID: existing?.modelID, effortID: existing?.effortID)
+        }
+        let ready = providers.filter(\.isReady)
+        let chosenProvider: AgentOrchestratorProviderInfo
+        if let requestedProvider {
+            let lower = requestedProvider.lowercased()
+            guard
+                let match = providers.first(where: {
+                    $0.id.lowercased() == lower
+                        || $0.label.localizedCaseInsensitiveCompare(requestedProvider) == .orderedSame
+                })
+            else {
+                let names = ready.map(\.id).joined(separator: ", ")
+                let suffix = names.isEmpty ? "" : " Available: \(names)."
+                throw OhmScheduledTaskError.invalidSchedule("Unknown provider '\(requestedProvider)'.\(suffix)")
+            }
+            guard match.isReady else {
+                throw OhmScheduledTaskError.invalidSchedule("Provider '\(match.label)' is not ready.")
+            }
+            chosenProvider = match
+        } else if let requestedModel {
+            let matchesModel: (AgentOrchestratorProviderInfo) -> Bool = { provider in
+                provider.models.contains {
+                    $0.id == requestedModel || $0.label.localizedCaseInsensitiveCompare(requestedModel) == .orderedSame
+                }
+            }
+            if let existingID = existing?.providerID,
+                let current = ready.first(where: { $0.id == existingID && matchesModel($0) })
+            {
+                chosenProvider = current
+            } else {
+                let candidates = ready.filter(matchesModel)
+                guard candidates.count == 1, let match = candidates.first else {
+                    if candidates.count > 1 {
+                        let names = candidates.map(\.id).joined(separator: ", ")
+                        throw OhmScheduledTaskError.invalidSchedule(
+                            "Model '\(requestedModel)' matches multiple providers (\(names)). Specify provider.")
+                    }
+                    throw OhmScheduledTaskError.invalidSchedule("Unknown model '\(requestedModel)'.")
+                }
+                chosenProvider = match
+            }
+        } else {
+            guard let existingID = existing?.providerID,
+                let current = providers.first(where: { $0.id == existingID })
+            else {
+                throw OhmScheduledTaskError.invalidSchedule("Specify provider and model when setting effort.")
+            }
+            guard current.isReady else {
+                throw OhmScheduledTaskError.invalidSchedule("Provider '\(current.label)' is not ready.")
+            }
+            chosenProvider = current
+        }
+
+        let chosenModel: AgentOrchestratorModelInfo?
+        if let requestedModel {
+            guard
+                let match = chosenProvider.models.first(where: {
+                    $0.id == requestedModel || $0.label.localizedCaseInsensitiveCompare(requestedModel) == .orderedSame
+                })
+            else {
+                throw OhmScheduledTaskError.invalidSchedule(
+                    "Unknown model '\(requestedModel)' for \(chosenProvider.label).")
+            }
+            chosenModel = match
+        } else if requestedProvider == nil, let existingModelID = existing?.modelID {
+            chosenModel = chosenProvider.models.first { $0.id == existingModelID }
+        } else {
+            chosenModel = chosenProvider.models.first(where: \.isDefault) ?? chosenProvider.models.first
+        }
+
+        let resolvedEffort: String?
+        if let requestedEffort {
+            guard let chosenModel, !chosenModel.efforts.isEmpty else {
+                throw OhmScheduledTaskError.invalidSchedule(
+                    "Model '\(chosenModel?.label ?? requestedModel ?? chosenProvider.label)' has no effort options.")
+            }
+            let lower = requestedEffort.lowercased()
+            guard
+                let match = chosenModel.efforts.first(where: {
+                    $0.id.lowercased() == lower
+                        || $0.label.localizedCaseInsensitiveCompare(requestedEffort) == .orderedSame
+                })
+            else {
+                let names = chosenModel.efforts.map(\.id).joined(separator: ", ")
+                throw OhmScheduledTaskError.invalidSchedule(
+                    "Unknown effort '\(requestedEffort)' for \(chosenModel.label). Available: \(names).")
+            }
+            resolvedEffort = match.id
+        } else {
+            resolvedEffort = chosenModel?.defaultEffort
+        }
+        return .init(providerID: chosenProvider.id, modelID: chosenModel?.id, effortID: resolvedEffort)
     }
 }
 
@@ -211,25 +363,35 @@ public struct ScheduledTaskDispatchGate: Sendable, Equatable {
 /// Zero-idle scheduled task store backed by a single coalesced `DispatchSourceTimer`.
 ///
 /// No directory or file is created on disk when zero tasks exist, and no timer is armed
-/// when zero enabled tasks have a pending `nextRunAt`. Shell `gateScript` execution is removed.
+/// when zero enabled tasks have a pending `nextRunAt`.
 public final class OhmScheduledTaskStore: Sendable {
     // MARK: - Types
 
-    public typealias GateRunner = @Sendable (_ script: String, _ workspacePath: String?) async -> Bool
     public typealias DispatchHandler = @Sendable (_ task: OhmScheduledTask) async throws -> Void
     public typealias DeliveryHandler = @Sendable (_ task: OhmScheduledTask) async throws -> Bool
 
+    private struct LossyTask: Decodable {
+        let task: OhmScheduledTask?
+        init(from decoder: Decoder) throws { task = try? OhmScheduledTask(from: decoder) }
+    }
+
     private struct State {
+        var server: OhmScheduledWebhookServer?
+        var stopped = false
         var loaded = false
         var tasks: [UUID: OhmScheduledTask] = [:]
+        var waitingByThread: [UUID: [OhmScheduledTask]] = [:]
         var timer: DispatchSourceTimer?
         var armedFireDate: Date?
         var inFlightIDs: Set<UUID> = []
+        var onChange: (@Sendable () -> Void)?
     }
 
     // MARK: - Static Variables
 
+    public static let tasksChanged = Notification.Name("OhmScheduledTasksChanged")
     public static let legacyGateDisabledNote = "legacy shell gate scripts are disabled"
+    private static let deliveryFailedNote = "Scheduled task delivery failed."
     public static let defaultStoreURL: URL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/Ohm/Ask/schedules.json")
 
@@ -238,8 +400,9 @@ public final class OhmScheduledTaskStore: Sendable {
     public let storeURL: URL
     private let calendar: Calendar
     private let now: @Sendable () -> Date
-    private let gateRunner: GateRunner?
     private let deliveryHandler: DeliveryHandler
+    private let preflight: DispatchHandler
+    public var webhookServer: OhmScheduledWebhookServer? { state.withLock { $0.server } }
     private let timerQueue: DispatchQueue
     private let state = Mutex<State>(State())
 
@@ -255,13 +418,12 @@ public final class OhmScheduledTaskStore: Sendable {
         storeURL: URL = OhmScheduledTaskStore.defaultStoreURL,
         calendar: Calendar = .current,
         now: @escaping @Sendable () -> Date = Date.init,
-        gateRunner: GateRunner? = nil,
         dispatchHandler: @escaping DispatchHandler = { _ in }
     ) {
         self.storeURL = storeURL
         self.calendar = calendar
         self.now = now
-        self.gateRunner = gateRunner
+        self.preflight = { _ in }
         self.deliveryHandler = { task in
             try await dispatchHandler(task)
             return true
@@ -273,13 +435,13 @@ public final class OhmScheduledTaskStore: Sendable {
         storeURL: URL = OhmScheduledTaskStore.defaultStoreURL,
         calendar: Calendar = .current,
         now: @escaping @Sendable () -> Date = Date.init,
-        gateRunner: GateRunner? = nil,
+        preflight: @escaping DispatchHandler = { _ in },
         delivering: @escaping DeliveryHandler
     ) {
         self.storeURL = storeURL
         self.calendar = calendar
         self.now = now
-        self.gateRunner = gateRunner
+        self.preflight = preflight
         self.deliveryHandler = delivering
         self.timerQueue = DispatchQueue(label: "app.ohm.agent.scheduler", qos: .utility)
     }
@@ -288,14 +450,26 @@ public final class OhmScheduledTaskStore: Sendable {
 
     // MARK: - Actions - CRUD
 
+    /// Installs a callback invoked after any persisted task set mutation or timer delivery.
+    public func setChangeHandler(_ handler: (@Sendable () -> Void)?) {
+        state.withLock { $0.onChange = handler }
+    }
+
+    private func notifyChange() {
+        let handler = state.withLock { $0.onChange }
+        handler?()
+        NotificationCenter.default.post(name: Self.tasksChanged, object: nil)
+    }
+
     /// Loads persisted tasks if present on disk and arms the timer for the earliest due task.
     public func loadIfNeeded() {
-        let shouldArm: Date? = state.withLock { current in
-            guard !current.loaded else { return nil }
-            loadLocked(&current)
-            return earliestFireDate(in: current.tasks)
+        let hasTasks = state.withLock { current in
+            if !current.loaded { loadLocked(&current) }
+            current.stopped = false
+            return !current.tasks.isEmpty
         }
-        if let shouldArm { armTimer(for: shouldArm) }
+        reconcile()
+        if hasTasks { notifyChange() }
     }
 
     /// Returns true if the caller matching `(ownerThreadID, ownerSpaceID)` may access `task`.
@@ -309,19 +483,46 @@ public final class OhmScheduledTaskStore: Sendable {
     public func list(ownerThreadID: UUID? = nil, ownerSpaceID: UUID? = nil) -> [OhmScheduledTask] {
         state.withLock { current in
             if !current.loaded { loadLocked(&current) }
-            return current.tasks.values
-                .filter { Self.isAuthorized($0, ownerThreadID: ownerThreadID, ownerSpaceID: ownerSpaceID) }
-                .sorted { lhs, rhs in
-                    switch (lhs.nextRunAt, rhs.nextRunAt) {
-                    case (let left?, let right?) where left != right: return left < right
-                    case (_?, nil): return true
-                    case (nil, _?): return false
-                    default:
-                        let titleOrder = lhs.title.localizedStandardCompare(rhs.title)
-                        return titleOrder != .orderedSame
-                            ? titleOrder == .orderedAscending : lhs.id.uuidString < rhs.id.uuidString
-                    }
-                }
+            return Self.sorted(
+                current.tasks.values.filter {
+                    Self.isAuthorized($0, ownerThreadID: ownerThreadID, ownerSpaceID: ownerSpaceID)
+                })
+        }
+    }
+
+    /// Returns every persisted task regardless of thread or Space owner, sorted by next fire date, then title, then id.
+    public func allTasks() -> [OhmScheduledTask] {
+        state.withLock { current in
+            if !current.loaded { loadLocked(&current) }
+            return Self.sorted(current.tasks.values)
+        }
+    }
+
+    /// Returns enabled waiting tasks bound to `threadID` (one-shot timers and same-chat watchers) in O(1) without
+    /// copying or sorting the full task store.
+    public func activeWaitingTasks(for threadID: UUID) -> [OhmScheduledTask] {
+        state.withLock { current in
+            if !current.loaded { loadLocked(&current) }
+            return current.waitingByThread[threadID] ?? []
+        }
+    }
+
+    private static func trimmedNonEmpty(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        return trimmed
+    }
+
+    private static func sorted(_ tasks: some Sequence<OhmScheduledTask>) -> [OhmScheduledTask] {
+        tasks.sorted { lhs, rhs in
+            switch (lhs.nextRunAt, rhs.nextRunAt) {
+            case (let left?, let right?) where left != right: return left < right
+            case (_?, nil): return true
+            case (nil, _?): return false
+            default:
+                let titleOrder = lhs.title.localizedStandardCompare(rhs.title)
+                return titleOrder != .orderedSame
+                    ? titleOrder == .orderedAscending : lhs.id.uuidString < rhs.id.uuidString
+            }
         }
     }
 
@@ -334,6 +535,19 @@ public final class OhmScheduledTaskStore: Sendable {
             else { return nil }
             return found
         }
+    }
+
+    /// Accept the editable fields only. The store owns run history and the first fire date.
+    @discardableResult
+    public func create(_ draft: OhmScheduledTask) throws -> OhmScheduledTask {
+        try create(
+            id: draft.id, title: draft.title, prompt: draft.prompt, schedule: draft.schedule, enabled: draft.enabled,
+            boundThreadID: draft.boundThreadID, ownerThreadID: draft.ownerThreadID, ownerSpaceID: draft.ownerSpaceID,
+            freshSession: draft.freshSession, sendMode: draft.sendMode,
+            providerID: draft.providerID, modelID: draft.modelID, effortID: draft.effortID,
+            gateCommand: draft.gateCommand,
+            gateTimeoutSeconds: draft.gateTimeoutSeconds, skipIfBusy: draft.skipIfBusy,
+            workspacePath: draft.workspacePath)
     }
 
     /// Creates, validates, persists, and schedules a new task.
@@ -349,8 +563,13 @@ public final class OhmScheduledTaskStore: Sendable {
         ownerSpaceID: UUID? = nil,
         freshSession: Bool = true,
         sendMode: OhmScheduledTaskSendMode = .queue,
-        workspacePath: String? = nil,
-        gateScript: String? = nil
+        providerID: String? = nil,
+        modelID: String? = nil,
+        effortID: String? = nil,
+        gateCommand: String? = nil,
+        gateTimeoutSeconds: Int = 30,
+        skipIfBusy: Bool = false,
+        workspacePath: String? = nil
     ) throws -> OhmScheduledTask {
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -365,17 +584,22 @@ public final class OhmScheduledTaskStore: Sendable {
         let task = OhmScheduledTask(
             id: id, title: trimmedTitle, prompt: trimmedPrompt, schedule: schedule, enabled: effectiveEnabled,
             boundThreadID: boundThreadID, ownerThreadID: ownerThreadID ?? boundThreadID, ownerSpaceID: ownerSpaceID,
-            freshSession: freshSession, sendMode: sendMode, workspacePath: Self.cleanOptional(workspacePath),
-            gateScript: Self.cleanOptional(gateScript), lastRunAt: nil,
-            nextRunAt: effectiveEnabled ? computedNext : nil, lastStatus: nil)
+            freshSession: freshSession, sendMode: sendMode,
+            providerID: Self.trimmedNonEmpty(providerID), modelID: Self.trimmedNonEmpty(modelID),
+            effortID: Self.trimmedNonEmpty(effortID), gateCommand: gateCommand,
+            gateTimeoutSeconds: gateTimeoutSeconds, skipIfBusy: skipIfBusy, workspacePath: workspacePath,
+            lastRunAt: nil, nextRunAt: effectiveEnabled ? computedNext : nil, lastStatus: nil)
 
-        let nextFire = try state.withLock { current -> Date? in
+        try state.withLock { current in
             if !current.loaded { loadLocked(&current) }
+            guard current.tasks[task.id] == nil else { throw OhmScheduledTaskError.unauthorized(task.id) }
+            try task.validateGate()
+            try persist(Array(current.tasks.values) + [task])
             current.tasks[task.id] = task
-            try persist(Array(current.tasks.values))
-            return earliestFireDate(in: current.tasks)
+            rebuildWaitingIndexLocked(&current)
         }
-        reconcileTimer(with: nextFire)
+        reconcile()
+        notifyChange()
         return task
     }
 
@@ -383,17 +607,17 @@ public final class OhmScheduledTaskStore: Sendable {
     @discardableResult
     public func update(
         id: UUID, ownerThreadID: UUID? = nil, ownerSpaceID: UUID? = nil,
-        _ mutate: (inout OhmScheduledTask) -> Void
+        _ mutate: (inout OhmScheduledTask) throws -> Void
     ) throws -> OhmScheduledTask {
         let reference = now()
-        let (updated, nextFire) = try state.withLock { current -> (OhmScheduledTask, Date?) in
+        let updated = try state.withLock { current -> OhmScheduledTask in
             if !current.loaded { loadLocked(&current) }
             guard let existing = current.tasks[id] else { throw OhmScheduledTaskError.notFound(id) }
             guard Self.isAuthorized(existing, ownerThreadID: ownerThreadID, ownerSpaceID: ownerSpaceID) else {
                 throw OhmScheduledTaskError.unauthorized(id)
             }
             var candidate = existing
-            mutate(&candidate)
+            try mutate(&candidate)
             candidate = OhmScheduledTask(
                 id: existing.id,
                 title: candidate.title.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -401,13 +625,19 @@ public final class OhmScheduledTaskStore: Sendable {
                 schedule: candidate.schedule, enabled: candidate.enabled,
                 boundThreadID: candidate.boundThreadID, ownerThreadID: existing.ownerThreadID,
                 ownerSpaceID: existing.ownerSpaceID, freshSession: candidate.freshSession,
-                sendMode: candidate.sendMode, workspacePath: Self.cleanOptional(candidate.workspacePath),
-                gateScript: Self.cleanOptional(candidate.gateScript), lastRunAt: candidate.lastRunAt,
-                nextRunAt: candidate.nextRunAt, lastStatus: candidate.lastStatus,
-                lastStatusNote: candidate.lastStatusNote)
+                sendMode: candidate.sendMode,
+                providerID: Self.trimmedNonEmpty(candidate.providerID),
+                modelID: Self.trimmedNonEmpty(candidate.modelID),
+                effortID: Self.trimmedNonEmpty(candidate.effortID),
+                gateCommand: candidate.gateCommand,
+                gateTimeoutSeconds: candidate.gateTimeoutSeconds,
+                skipIfBusy: candidate.skipIfBusy, workspacePath: candidate.workspacePath,
+                lastRunAt: candidate.lastRunAt, nextRunAt: candidate.nextRunAt, lastStatus: candidate.lastStatus,
+                lastStatusNote: candidate.lastStatusNote, lastError: candidate.lastError)
             guard !candidate.title.isEmpty else { throw OhmScheduledTaskError.emptyTitle }
             guard !candidate.prompt.isEmpty else { throw OhmScheduledTaskError.emptyPrompt }
             try candidate.schedule.validate()
+            try candidate.validateGate()
 
             if !candidate.enabled {
                 candidate.nextRunAt = nil
@@ -415,11 +645,13 @@ public final class OhmScheduledTaskStore: Sendable {
                 candidate.nextRunAt = candidate.schedule.nextFireDate(after: reference, calendar: calendar)
                 if candidate.schedule.isOnce && candidate.nextRunAt == nil { candidate.enabled = false }
             }
+            try persist(current.tasks.values.filter { $0.id != id } + [candidate])
             current.tasks[id] = candidate
-            try persist(Array(current.tasks.values))
-            return (candidate, earliestFireDate(in: current.tasks))
+            rebuildWaitingIndexLocked(&current)
+            return candidate
         }
-        reconcileTimer(with: nextFire)
+        reconcile()
+        notifyChange()
         return updated
     }
 
@@ -445,17 +677,18 @@ public final class OhmScheduledTaskStore: Sendable {
 
     /// Deletes a task after checking ownership. Removes `schedules.json` if it was the last task.
     public func delete(id: UUID, ownerThreadID: UUID? = nil, ownerSpaceID: UUID? = nil) throws {
-        let nextFire = try state.withLock { current -> Date? in
+        try state.withLock { current in
             if !current.loaded { loadLocked(&current) }
             guard let existing = current.tasks[id] else { throw OhmScheduledTaskError.notFound(id) }
             guard Self.isAuthorized(existing, ownerThreadID: ownerThreadID, ownerSpaceID: ownerSpaceID) else {
                 throw OhmScheduledTaskError.unauthorized(id)
             }
+            try persist(current.tasks.values.filter { $0.id != id })
             current.tasks.removeValue(forKey: id)
-            try persist(Array(current.tasks.values))
-            return earliestFireDate(in: current.tasks)
+            rebuildWaitingIndexLocked(&current)
         }
-        reconcileTimer(with: nextFire)
+        reconcile()
+        notifyChange()
     }
 
     // MARK: - Actions - Execution
@@ -474,49 +707,105 @@ public final class OhmScheduledTaskStore: Sendable {
             guard current.inFlightIDs.insert(id).inserted else { return nil }
             return found
         }
-        guard let claimed else { return .skippedByGate }
+        guard let claimed else { return .skipped }
         return await executeClaimed(task: claimed, manual: true)
     }
 
-    /// Cancels any armed timer without deleting tasks (e.g. during shutdown).
+    /// Disarms all triggers, including late completions during shutdown.
     public func stopTimer() {
-        let existingTimer = state.withLock { current -> DispatchSourceTimer? in
-            defer {
-                current.timer = nil
-                current.armedFireDate = nil
-            }
-            return current.timer
+        state.withLock { current in
+            current.stopped = true
+            current.timer?.cancel()
+            current.timer = nil
+            current.armedFireDate = nil
+            current.server?.stop()
+            current.server = nil
         }
-        existingTimer?.cancel()
     }
 
-    // MARK: - Actions - Timer & Persistence
+    // MARK: - Actions - Tool replies
 
-    private func reconcileTimer(with earliest: Date?) {
-        stopTimer()
-        if let earliest { armTimer(for: earliest) }
+    public func webhookURL(for task: OhmScheduledTask, publicBase: URL? = nil) -> URL? {
+        guard let hook = task.schedule.webhook else { return nil }
+        let base =
+            publicBase ?? webhookServer?.localBaseURL ?? URL(
+                string: "http://127.0.0.1:\(OhmScheduledWebhookServer.defaultPort)")!
+        return hook.url(base: base, id: task.id)
     }
 
-    private func armTimer(for fireDate: Date) {
-        let delay = max(0, fireDate.timeIntervalSince(now()))
-        let timer = DispatchSource.makeTimerSource(queue: timerQueue)
-        timer.schedule(deadline: .now() + delay, repeating: .never, leeway: .milliseconds(50))
-        timer.setEventHandler { [weak self] in self?.handleTimerFired() }
-        let replaced = state.withLock { current -> DispatchSourceTimer? in
-            defer {
-                current.timer = timer
-                current.armedFireDate = fireDate
-            }
-            return current.timer
+    public func reply(for task: OhmScheduledTask, publicBase: URL? = nil) -> [String: Any] {
+        var result = OhmJSON.object(task) as? [String: Any] ?? [:]
+        result["nextRunAt"] = task.nextRunAt?.ISO8601Format()
+        result["lastRunAt"] = task.lastRunAt?.ISO8601Format()
+        if let local = webhookURL(for: task) {
+            result["localWebhookUrl"] = local.absoluteString
+            result["webhookUrl"] = webhookURL(for: task, publicBase: publicBase)?.absoluteString
+            result["isPubliclyReachable"] = task.enabled && webhookServer != nil && publicBase != nil
         }
-        replaced?.cancel()
-        timer.resume()
+        return result
+    }
+
+    // MARK: - Actions - Triggers
+
+    private func reconcile() {
+        state.withLock { current in
+            guard !current.stopped else { return }
+            if current.tasks.values.contains(where: { $0.enabled && $0.schedule.webhook != nil }) {
+                if current.server == nil {
+                    current.server = OhmScheduledWebhookServer { [weak self] request in
+                        self?.receive(request) ?? .missing
+                    }
+                }
+            } else {
+                current.server?.stop()
+                current.server = nil
+            }
+            let next = current.tasks.values.filter { $0.enabled && !current.inFlightIDs.contains($0.id) }.compactMap(
+                \.nextRunAt
+            ).min()
+            guard current.armedFireDate != next else { return }
+            current.timer?.cancel()
+            current.timer = nil
+            current.armedFireDate = next
+            guard let next else { return }
+            let timer = DispatchSource.makeTimerSource(queue: timerQueue)
+            timer.schedule(
+                deadline: .now() + max(0, next.timeIntervalSince(now())), repeating: .never, leeway: .milliseconds(50))
+            timer.setEventHandler { [weak self] in self?.handleTimerFired() }
+            current.timer = timer
+            timer.resume()
+        }
+    }
+
+    private func receive(_ request: OhmScheduledWebhookServer.Request) -> OhmScheduledWebhookServer.Response {
+        guard var task = state.withLock({ $0.tasks[request.id] }), task.enabled, var hook = task.schedule.webhook else {
+            return .missing
+        }
+        let response = hook.accept(request, now: now())
+        guard response == .accepted else { return response }
+        return state.withLock { current in
+            guard !current.stopped, current.tasks[request.id] == task else { return .unavailable }
+            guard !current.inFlightIDs.contains(request.id) else { return .unavailable }
+            task.schedule = .webhook(hook)
+            if hook.dedupe != nil {
+                do { try persist(current.tasks.values.filter { $0.id != request.id } + [task]) } catch {
+                    return .unavailable
+                }
+            }
+            current.tasks[request.id] = task
+            rebuildWaitingIndexLocked(&current)
+            current.inFlightIDs.insert(request.id)
+            Task { [task, hook] in
+                await self.executeClaimed(task: task, manual: false, event: hook.reference(for: request))
+            }
+            return .accepted
+        }
     }
 
     private func handleTimerFired() {
         let reference = now()
-        let (dueTasks, nextFutureDate) = state.withLock { current -> ([OhmScheduledTask], Date?) in
-            guard current.loaded else { return ([], nil) }
+        let dueTasks = state.withLock { current -> [OhmScheduledTask] in
+            guard current.loaded, !current.stopped else { return [] }
             current.timer = nil
             current.armedFireDate = nil
             var due: [OhmScheduledTask] = []
@@ -526,13 +815,9 @@ public final class OhmScheduledTaskStore: Sendable {
             {
                 due.append(task)
             }
-            let remaining = current.tasks.values
-                .filter { $0.enabled && !current.inFlightIDs.contains($0.id) }
-                .compactMap(\.nextRunAt)
-                .min()
-            return (due, remaining)
+            return due
         }
-        reconcileTimer(with: nextFutureDate)
+        reconcile()
         for task in dueTasks {
             Task { [weak self] in
                 guard let self else { return }
@@ -542,85 +827,65 @@ public final class OhmScheduledTaskStore: Sendable {
     }
 
     @discardableResult
-    private func executeClaimed(task: OhmScheduledTask, manual: Bool) async -> OhmScheduledTaskStatus {
-        let hasLegacyGateScript =
-            task.gateScript.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
-        if hasLegacyGateScript, gateRunner == nil {
-            let reference = now()
-            let nextFire = state.withLock { current -> Date? in
-                current.inFlightIDs.remove(task.id)
-                guard var stored = current.tasks[task.id] else { return earliestFireDate(in: current.tasks) }
-                stored.enabled = false
-                stored.nextRunAt = nil
-                stored.lastRunAt = reference
-                stored.lastStatus = .failed
-                stored.lastStatusNote = Self.legacyGateDisabledNote
-                current.tasks[task.id] = stored
-                try? persist(Array(current.tasks.values))
-                return earliestFireDate(in: current.tasks)
-            }
-            reconcileTimer(with: nextFire)
-            return .failed
-        }
-
-        let useInjectedGate = gateRunner != nil && hasLegacyGateScript
-        let gatePassed: Bool
-        if let runner = gateRunner, let script = task.gateScript {
-            gatePassed = await runner(script, task.workspacePath)
-        } else {
-            gatePassed = true
-        }
-
+    private func executeClaimed(task: OhmScheduledTask, manual: Bool, event: String? = nil) async
+        -> OhmScheduledTaskStatus
+    {
         // Re-check task existence and enabled state immediately before dispatch.
         let liveTask: OhmScheduledTask? = state.withLock { current in
             guard let stored = current.tasks[task.id] else {
                 current.inFlightIDs.remove(task.id)
                 return nil
             }
-            if !manual && !stored.enabled {
+            if current.stopped || stored != task || (!manual && !stored.enabled) {
                 current.inFlightIDs.remove(task.id)
                 return nil
             }
             return stored
         }
         guard let liveTask else {
-            reconcileTimer(with: state.withLock { earliestFireDate(in: $0.tasks) })
-            return .skippedByGate
+            reconcile()
+            return .skipped
         }
 
-        var gate = ScheduledTaskDispatchGate()
-        gate.evaluate(
-            enabled: manual ? true : liveTask.enabled,
-            isOnce: liveTask.schedule.isOnce,
-            hasGateScript: useInjectedGate,
-            gatePassed: gatePassed)
-
         let finishedStatus: OhmScheduledTaskStatus
-        if !gate.fires || !gate.dispatchesLLM {
-            finishedStatus = .skippedByGate
-        } else {
-            do {
-                let delivered = try await deliveryHandler(liveTask)
-                finishedStatus = delivered ? .succeeded : .failed
-            } catch {
-                finishedStatus = .failed
-            }
+        let finishedError: String?
+        var skipNote: String?
+        do {
+            try await preflight(liveTask)
+            guard state.withLock({ !$0.stopped && $0.tasks[task.id] == liveTask }) else { throw CancellationError() }
+            var wake = liveTask
+            let output = try await OhmScheduledTaskGate.run(liveTask)
+            if let event { wake.prompt += "\n\n" + event }
+            if let output { wake.prompt += "\n\n" + output }
+            guard state.withLock({ !$0.stopped && $0.tasks[task.id] == liveTask }) else { throw CancellationError() }
+            let delivered = try await deliveryHandler(wake)
+            finishedStatus = delivered ? .succeeded : .failed
+            finishedError = delivered ? nil : Self.deliveryFailedNote
+        } catch let skip as OhmScheduledTaskGate.Skip {
+            skipNote = skip.note
+            finishedStatus = .skipped
+            finishedError = nil
+        } catch {
+            finishedStatus = .failed
+            finishedError = error.localizedDescription.isEmpty ? Self.deliveryFailedNote : error.localizedDescription
         }
 
         let reference = now()
-        let nextFire = state.withLock { current -> Date? in
+        state.withLock { current in
             current.inFlightIDs.remove(task.id)
-            guard var stored = current.tasks[task.id] else { return earliestFireDate(in: current.tasks) }
+            guard var stored = current.tasks[task.id], stored == liveTask else { return }
             stored.lastRunAt = reference
             stored.lastStatus = finishedStatus
-            stored.lastStatusNote = nil
-            let consumeOnce = stored.schedule.isOnce && gate.fires && finishedStatus != .failed
-            if !manual {
+            stored.lastError = finishedError
+            stored.lastStatusNote = skipNote ?? finishedError
+            let consumeOnce = stored.schedule.isOnce && finishedStatus != .failed
+            if !manual || finishedStatus == .skipped {
                 if consumeOnce {
                     stored.enabled = false
                     stored.nextRunAt = nil
                 } else if stored.schedule.isOnce && finishedStatus == .failed {
                     stored.nextRunAt = nil
+                    stored.lastStatusNote = "One-shot task failed: \(finishedError ?? Self.deliveryFailedNote)"
                 } else if stored.enabled {
                     stored.nextRunAt = stored.schedule.nextFireDate(after: reference, calendar: calendar)
                 }
@@ -629,30 +894,40 @@ public final class OhmScheduledTaskStore: Sendable {
                 stored.nextRunAt = nil
             }
             current.tasks[task.id] = stored
+            rebuildWaitingIndexLocked(&current)
             try? persist(Array(current.tasks.values))
-            return earliestFireDate(in: current.tasks)
         }
-        reconcileTimer(with: nextFire)
+        reconcile()
+        notifyChange()
         return finishedStatus
-    }
-
-    private func earliestFireDate(in tasks: [UUID: OhmScheduledTask]) -> Date? {
-        tasks.values.filter(\.enabled).compactMap(\.nextRunAt).min()
     }
 
     private func loadLocked(_ current: inout State) {
         current.loaded = true
         guard let data = try? Data(contentsOf: storeURL),
-            let decoded = try? Self.makeDecoder().decode([OhmScheduledTask].self, from: data)
+            let decoded = try? Self.makeDecoder().decode([LossyTask].self, from: data)
         else { return }
         let reference = now()
-        for var task in decoded {
-            if task.enabled && task.nextRunAt == nil {
+        for var task in decoded.compactMap(\.task) {
+            if task.schedule.webhook != nil { task.nextRunAt = nil }
+            if task.enabled && task.nextRunAt == nil && !(task.schedule.isOnce && task.lastStatus == .failed) {
                 task.nextRunAt = task.schedule.nextFireDate(after: reference, calendar: calendar)
                 if task.schedule.isOnce && task.nextRunAt == nil { task.enabled = false }
             }
             current.tasks[task.id] = task
         }
+        rebuildWaitingIndexLocked(&current)
+    }
+
+    private func rebuildWaitingIndexLocked(_ current: inout State) {
+        var index: [UUID: [OhmScheduledTask]] = [:]
+        for task in current.tasks.values
+        where task.enabled && task.nextRunAt != nil && (task.schedule.isOnce || !task.freshSession) {
+            guard let threadID = task.boundThreadID else { continue }
+            index[threadID, default: []].append(task)
+        }
+        for key in index.keys { index[key] = Self.sorted(index[key]!) }
+        current.waitingByThread = index
     }
 
     private func persist(_ tasks: [OhmScheduledTask]) throws {
@@ -672,6 +947,7 @@ public final class OhmScheduledTaskStore: Sendable {
 
     private static func makeEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
+        encoder.userInfo[OhmWebhookSchedule.privateStore] = true
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .custom { date, encoder in
             var container = encoder.singleValueContainer()
@@ -703,10 +979,4 @@ public final class OhmScheduledTaskStore: Sendable {
         return formatter
     }
 
-    private static func cleanOptional(_ value: String?) -> String? {
-        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
-            return nil
-        }
-        return trimmed
-    }
 }

@@ -18,6 +18,9 @@ struct BrowserMacApplicationAction: Hashable {
     static let passwords = BrowserMacApplicationAction(name: "passwords", title: "Passwords…", symbol: "key") {
         $0.openPasswords()
     }
+    static let reportProblem = BrowserMacApplicationAction(
+        name: "reportProblem", title: "Report a Problem…", symbol: "exclamationmark.bubble",
+        isEnabled: { $0.activeActions?.browser.core.state.setupCompleted != false }, perform: { $0.reportProblem() })
     static let commandLineAgents = BrowserMacApplicationAction(
         name: "commandLineAgents", title: "Stop Command Line Agents", symbol: "stop.circle", keyEquivalent: ".",
         modifiers: [.command, .option],

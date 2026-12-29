@@ -33,8 +33,8 @@ public sealed class PaletteQuery {
     /// Nothing but whitespace was typed.
     public bool IsEmpty => terms.Length == 0;
 
-    /// One word of at least two characters with nothing typed after it,
-    /// which may name a place, such as a tab or a site, rather than a search.
+    /// One word of any length with nothing typed after it, which may name a
+    /// place, such as a tab or a site, rather than a search.
     public bool IsName { get; }
 
     private readonly Rune[][] terms;
@@ -58,7 +58,7 @@ public sealed class PaletteQuery {
         }
         if (current.Count > 0) found.Add([.. current]);
         terms = [.. found];
-        IsName = terms.Length == 1 && terms[0].Length >= 2 && typed.TrimStart().Length == Text.Length;
+        IsName = terms.Length == 1 && terms[0].Length >= 1 && typed.TrimStart().Length == Text.Length;
     }
 
     #endregion
@@ -92,18 +92,19 @@ public sealed class PaletteQuery {
     public bool Prefixes(string text) {
         ArgumentNullException.ThrowIfNull(text);
         if (IsEmpty) return false;
-        var folded = new List<Rune>();
-        foreach (var rune in text.EnumerateRunes()) folded.Add(IsWhitespace(rune) ? new Rune(' ') : Folded(rune));
-        int position = 0;
+        var runes = text.EnumerateRunes();
         for (int index = 0; index < terms.Length; index++) {
+            if (!runes.MoveNext()) return false;
             if (index > 0) {
-                if (position >= folded.Count || folded[position] != new Rune(' ')) return false;
-                while (position < folded.Count && folded[position] == new Rune(' ')) position++;
+                if (!IsWhitespace(runes.Current)) return false;
+                do {
+                    if (!runes.MoveNext()) return false;
+                } while (IsWhitespace(runes.Current));
             }
-            foreach (var rune in terms[index]) {
-                if (position >= folded.Count || folded[position] != rune) return false;
-                position++;
-            }
+            var term = terms[index];
+            if (Folded(runes.Current) != term[0]) return false;
+            for (int position = 1; position < term.Length; position++)
+                if (!runes.MoveNext() || Folded(runes.Current) != term[position]) return false;
         }
         return true;
     }

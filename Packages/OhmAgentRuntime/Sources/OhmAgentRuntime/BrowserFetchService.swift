@@ -178,61 +178,50 @@ public enum BrowserFetchService {
                 state.finished = true
                 let continuation = state.continuation
                 state.continuation = nil
-                if state.blocked || state.truncated || state.statusRejected {
-                    return (continuation, .success(Self.snapshot(state)))
-                }
-                if state.callerCancelled {
-                    return (continuation, .failure(CancellationError()))
-                }
-                if let error {
-                    return (continuation, .failure(error))
-                }
-                return (continuation, .success(Self.snapshot(state)))
+                let result: Result<BoundedFetchResult, Error> =
+                    state.blocked || state.truncated || state.statusRejected
+                    ? .success(Self.snapshot(state))
+                    : state.callerCancelled
+                        ? .failure(CancellationError())
+                        : error.map(Result.failure) ?? .success(Self.snapshot(state))
+                return (continuation, result)
             }
-            pending?.0?.resume(returning: pending!.1)
+            if let pending, let continuation = pending.0 { continuation.resume(returning: pending.1) }
         }
 
         private func configureLimit(for response: URLResponse, finalURL: URL) {
             let http = response as? HTTPURLResponse
             let contentType = (http?.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
             let status = http?.statusCode ?? 200
-            let lowerRaw = rawURL.lowercased()
-            let paths = [initialURL.path, finalURL.path]
-            let isBinaryHeaderOrPath =
-                contentType.contains("application/pdf") || lowerRaw.hasSuffix(".pdf")
-                || paths.contains { $0.lowercased().hasSuffix(".pdf") }
-                || contentType.contains("application/zip") || contentType.contains("application/x-zip")
-                || paths.contains { $0.lowercased().hasSuffix(".zip") }
+            let isBinary = BrowserFetchService.isBinaryHeaderOrPath(
+                contentType: contentType, paths: [initialURL.path, finalURL.path], rawURL: rawURL)
             bodyState.withLock { state in
                 state.response = response
-                if let textLimit = state.textLimit {
-                    if status < 400 && isBinaryHeaderOrPath {
-                        state.limit = state.maxLimit
-                        state.canUpgradeToBinary = false
-                    } else {
-                        state.limit = min(textLimit, state.maxLimit)
-                        state.canUpgradeToBinary = status < 400
-                    }
+                if let textLimit = state.textLimit, status >= 400 || !isBinary {
+                    state.limit = min(textLimit, state.maxLimit)
+                    state.canUpgradeToBinary = status < 400
                 } else {
                     state.limit = state.maxLimit
                     state.canUpgradeToBinary = false
                 }
                 if response.expectedContentLength > 0 {
-                    let initialReserve = min(Int(response.expectedContentLength), min(state.limit, 1 * 1024 * 1024))
+                    let cap = Int64(min(state.limit, 1_048_576))
+                    let initialReserve = Int(min(response.expectedContentLength, cap))
                     if initialReserve > 0 { state.data.reserveCapacity(initialReserve) }
                 }
             }
         }
 
         private func hasBinaryMagic(existing: Data, incoming: Data) -> Bool {
-            var prefix = [UInt8]()
-            prefix.reserveCapacity(5)
-            for byte in existing.prefix(5) { prefix.append(byte) }
-            if prefix.count < 5 {
-                for byte in incoming.prefix(5 - prefix.count) { prefix.append(byte) }
+            let e = existing.count
+            let total = e + incoming.count
+            guard total >= 4 else { return false }
+            func byte(_ i: Int) -> UInt8 {
+                i < e ? existing[existing.startIndex + i] : incoming[incoming.startIndex + i - e]
             }
-            if prefix.starts(with: BrowserFetchService.pdfMagic) { return true }
-            return prefix.starts(with: [0x50, 0x4B, 0x03, 0x04]) || prefix.starts(with: [0x50, 0x4B, 0x05, 0x06])
+            let (b0, b1, b2, b3) = (byte(0), byte(1), byte(2), byte(3))
+            if b0 == 0x50 && b1 == 0x4B && ((b2 == 0x03 && b3 == 0x04) || (b2 == 0x05 && b3 == 0x06)) { return true }
+            return total >= 5 && b0 == 0x25 && b1 == 0x50 && b2 == 0x44 && b3 == 0x46 && byte(4) == 0x2D
         }
 
         private func expireWaiter(id: UUID) {
@@ -375,6 +364,7 @@ public enum BrowserFetchService {
     // MARK: - Static Variables
 
     public static let maxBatchConcurrency = 4
+    public static let sharedBatchMaxChars = 16_000
     public static let maxResponseBodyBytes = 512 * 1024 * 1024
     public static let maxTextResponseBodyBytes = 8 * 1024 * 1024
     private static let maxStructuredTables = 12
@@ -440,7 +430,6 @@ public enum BrowserFetchService {
     private static let colspanRx = pattern(#"\bcolspan\s*=\s*["']?(\d+)"#)
     private static let specListRx = pattern(#"<dl\b[^>]*>((?:(?!<dl\b)[\s\S])*?)</dl\s*>"#)
     private static let specItemRx = pattern(#"<(dt|dd)\b[^>]*>([\s\S]*?)(?=<dt\b|<dd\b|</dt\s*>|</dd\s*>|$)"#)
-    private static let driveLetterRx = pattern(#"^[A-Za-z]:"#, options: [])
     private static let ddgResultLinkRx = pattern(#"<a\b[^>]*result-link[^>]*>[\s\S]*?</a>"#)
     private static let ddgHrefRx = pattern(#"href=["']([^"']+)["']"#)
     private static let ddgSnippetRx = pattern(#"<td\b[^>]*result-snippet[^>]*>([\s\S]*?)</td>"#)
@@ -524,16 +513,191 @@ public enum BrowserFetchService {
 
     // MARK: - Fetching
 
+    private static func lowercasedOrigins(_ origins: Set<String>?) -> Set<String>? {
+        guard let origins else { return nil }
+        return origins.allSatisfy { $0.utf8.allSatisfy { $0 < 65 || $0 > 90 } }
+            ? origins : Set(origins.map { $0.lowercased() })
+    }
+
+    private static func isZipHeaderOrPath(contentType: String, paths: [String]) -> Bool {
+        let type = contentType.lowercased()
+        return type.contains("application/zip") || type.contains("application/x-zip")
+            || paths.contains { $0.lowercased().hasSuffix(".zip") }
+    }
+
+    private static func isBinaryHeaderOrPath(contentType: String, paths: [String], rawURL: String) -> Bool {
+        contentType.contains("application/pdf") || rawURL.lowercased().hasSuffix(".pdf")
+            || paths.contains { $0.lowercased().hasSuffix(".pdf") }
+            || isZipHeaderOrPath(contentType: contentType, paths: paths)
+    }
+
+    private static let queryStopWords: Set<String> = [
+        "the", "and", "for", "that", "this", "with", "from", "what", "how", "why", "when", "where", "who",
+        "are", "was", "were", "can", "does", "did", "will", "would", "should", "could", "into", "about",
+        "have", "has", "had", "not", "but", "you", "your", "our", "their", "there", "then", "than", "also",
+        "more", "most", "some", "any", "all", "each", "only", "just", "over", "after", "before", "between",
+    ]
+
+    /// Rewrites modern JS-heavy Reddit hosts to `old.reddit.com` so fetched HTML is light and complete.
+    public static func rewriteForLightFetch(_ url: URL) -> URL {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+            let host = components.host?.lowercased(),
+            host == "reddit.com" || host == "www.reddit.com" || host == "sh.reddit.com" || host == "new.reddit.com"
+        else { return url }
+        components.host = "old.reddit.com"
+        return components.url ?? url
+    }
+
     public static func fetchMany(
         urls: [String], maxChars: Int = 12_000, maxLinks: Int = 40, grep: String? = nil, offset: Int = 0,
-        allowedOrigins: Set<String>? = nil
+        allowedOrigins: Set<String>? = nil, question: String? = nil, totalMaxChars: Int? = sharedBatchMaxChars
     ) async -> [FetchedPage] {
-        let origins = allowedOrigins.map { Set($0.map { $0.lowercased() }) }
-        return await urls.concurrentMap(maxConcurrency: maxBatchConcurrency) {
+        guard !urls.isEmpty else { return [] }
+        let origins = lowercasedOrigins(allowedOrigins)
+        if urls.count == 1 {
+            var single = await fetchOne(
+                rawURL: urls[0], maxChars: maxChars, maxLinks: maxLinks, grep: grep, offset: offset,
+                allowedOrigins: origins)
+            if let question, parseGrepTerms(grep).isEmpty, !single.text.isEmpty {
+                let budget = max(1_000, maxChars)
+                let ranked = rankExcerpts(single.text, for: question)
+                if ranked != single.text {
+                    single = trimFetchedPage(single, to: budget, text: ranked, reordered: true)
+                }
+            }
+            return [single]
+        }
+        let perURLFloor = max(1_000, maxChars)
+        let capSum = perURLFloor > Int.max / urls.count ? Int.max : perURLFloor * urls.count
+        let sharedBudget = max(1_000, totalMaxChars.map { min($0, capSum) } ?? capSum)
+        let extractBudget = min(sharedBudget, max(perURLFloor, sharedBudget))
+        var pages = await urls.concurrentMap(maxConcurrency: maxBatchConcurrency) {
             await fetchOne(
-                rawURL: $0, maxChars: maxChars, maxLinks: maxLinks, grep: grep, offset: offset,
+                rawURL: $0, maxChars: extractBudget, maxLinks: maxLinks, grep: grep, offset: offset,
                 allowedOrigins: origins)
         }
+        let reorderQuestion = parseGrepTerms(grep).isEmpty ? question : nil
+        balanceBatchBudget(&pages, totalBudget: sharedBudget, question: reorderQuestion)
+        return pages
+    }
+
+    /// Re-ranks page blocks for `question` when present and shares `totalBudget` fairly across `pages` (water-filling).
+    static func balanceBatchBudget(_ pages: inout [FetchedPage], totalBudget: Int, question: String? = nil) {
+        let budget = max(0, totalBudget)
+        var reordered = Array(repeating: false, count: pages.count)
+        if let question, !trim(question).isEmpty {
+            for i in pages.indices where pages[i].error == nil && !pages[i].text.isEmpty {
+                let ranked = rankExcerpts(pages[i].text, for: question)
+                if ranked != pages[i].text {
+                    pages[i] = FetchedPage(
+                        url: pages[i].url, finalURL: pages[i].finalURL, status: pages[i].status,
+                        contentType: pages[i].contentType, title: pages[i].title, text: ranked,
+                        links: pages[i].links, truncated: pages[i].truncated, error: pages[i].error,
+                        needsBrowserFallback: pages[i].needsBrowserFallback, nextOffset: nil)
+                    reordered[i] = true
+                }
+            }
+        }
+        let active = pages.indices
+            .filter { pages[$0].error == nil && !pages[$0].text.isEmpty }
+            .sorted { pages[$0].text.count < pages[$1].text.count }
+        guard !active.isEmpty else { return }
+        var remaining = budget
+        var left = active.count
+        for idx in active {
+            let share = max(0, remaining / left)
+            let currentLen = pages[idx].text.count
+            let allowed = min(currentLen, share)
+            if currentLen > allowed {
+                pages[idx] = trimFetchedPage(
+                    pages[idx], to: allowed, text: pages[idx].text, reordered: reordered[idx])
+            }
+            remaining -= pages[idx].text.count
+            left -= 1
+        }
+    }
+
+    private static func trimFetchedPage(
+        _ page: FetchedPage, to limit: Int, text: String, reordered: Bool
+    ) -> FetchedPage {
+        let clipped: String
+        if limit <= 0 {
+            clipped = ""
+        } else if text.count <= limit {
+            clipped = text
+        } else if limit == 1 {
+            clipped = "…"
+        } else {
+            let rawPrefix = text.prefix(limit - 1)
+            let cut: Substring
+            if let nl = rawPrefix.lastIndex(of: "\n"),
+                rawPrefix.distance(from: rawPrefix.startIndex, to: nl) > limit / 2
+            {
+                cut = rawPrefix[..<nl]
+            } else if let sp = rawPrefix.lastIndex(of: " "),
+                rawPrefix.distance(from: rawPrefix.startIndex, to: sp) > limit / 2
+            {
+                cut = rawPrefix[..<sp]
+            } else {
+                cut = rawPrefix
+            }
+            clipped = String(cut).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+        }
+        let didCut = text.count > limit
+        return FetchedPage(
+            url: page.url, finalURL: page.finalURL, status: page.status, contentType: page.contentType,
+            title: page.title, text: clipped, links: page.links,
+            truncated: page.truncated || didCut, error: page.error,
+            needsBrowserFallback: page.needsBrowserFallback,
+            nextOffset: (didCut || reordered) ? nil : page.nextOffset)
+    }
+
+    /// Re-orders paragraphs/lines so sections most relevant to `question` come first, preserving ties in document order.
+    static func rankExcerpts(_ text: String, for question: String) -> String {
+        let terms = Array(
+            Set(
+                question.lowercased()
+                    .split { !$0.isLetter && !$0.isNumber }
+                    .map(String.init)
+                    .filter { $0.count >= 2 && !queryStopWords.contains($0) }))
+        guard !terms.isEmpty else { return text }
+        let phrase =
+            terms.count >= 2
+            ? question.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+                .filter { $0.count >= 2 && !queryStopWords.contains($0) }.joined(separator: " ")
+            : ""
+        let doubleNewline = text.components(separatedBy: "\n\n").filter { !trim($0).isEmpty }
+        let useDouble = doubleNewline.count >= 3
+        let blocks = useDouble ? doubleNewline : text.components(separatedBy: "\n").filter { !trim($0).isEmpty }
+        guard blocks.count >= 2 else { return text }
+        let scored = blocks.enumerated().map { idx, block -> (idx: Int, score: Int, text: String) in
+            let lower = block.lowercased()
+            var distinct = 0
+            var hits = 0
+            for term in terms {
+                var count = 0
+                var searchRange = lower.startIndex..<lower.endIndex
+                while count < 3, let found = lower.range(of: term, range: searchRange) {
+                    count += 1
+                    searchRange = found.upperBound..<lower.endIndex
+                }
+                if count > 0 {
+                    distinct += 1
+                    hits += count
+                }
+            }
+            var score = distinct * 10 + hits * 2
+            if !phrase.isEmpty && lower.contains(phrase) { score += 3 }
+            if score > 0 && trim(block).hasPrefix("#") { score += 2 }
+            if idx == 0 && score > 0 { score += 1 }
+            return (idx, score, block)
+        }
+        guard scored.contains(where: { $0.score > 0 }) else { return text }
+        let ordered = scored.sorted { a, b in
+            if a.score != b.score { return a.score > b.score }
+            return a.idx < b.idx
+        }
+        return ordered.map(\.text).joined(separator: useDouble ? "\n\n" : "\n")
     }
 
     public static func fetchOne(
@@ -542,9 +706,13 @@ public enum BrowserFetchService {
     ) async -> FetchedPage {
         let budget = max(1_000, maxChars)
         let linkCap = offset > 0 ? 0 : max(5, maxLinks)
-        let origins = allowedOrigins.map { Set($0.map { $0.lowercased() }) }
-        guard let url = parseURL(rawURL), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https"
+        let origins = lowercasedOrigins(allowedOrigins)
+        guard let parsedURL = parseURL(rawURL), let scheme = parsedURL.scheme?.lowercased(),
+            scheme == "http" || scheme == "https"
         else { return page(rawURL, error: "Invalid http/https URL") }
+        let lightURL = rewriteForLightFetch(parsedURL)
+        let url =
+            (lightURL != parsedURL && isOriginAllowed(lightURL, allowedOrigins: origins)) ? lightURL : parsedURL
         guard isOriginAllowed(url, allowedOrigins: origins),
             await FetchTargetPolicy.isResolvedTargetAllowedAsync(initialURL: url, candidateURL: url)
         else { return page(rawURL, error: "Blocked private or disallowed host") }
@@ -657,11 +825,15 @@ public enum BrowserFetchService {
         return URL(string: sanitized, encodingInvalidCharacters: false) ?? URL(string: sanitized)
     }
 
+    public static func containsChallengeMarker(in html: String) -> Bool {
+        let head = html.prefix(64_000).lowercased()
+        return botChallengeMarkers.contains { head.contains($0) }
+    }
+
     static func isBotChallenge(status: Int, mitigatedHeader: String?, body: Data) -> Bool {
         guard status == 403 || status == 429 || status == 503 else { return false }
         if mitigatedHeader != nil { return true }
-        let head = String(decoding: body.prefix(64_000), as: UTF8.self).lowercased()
-        return botChallengeMarkers.contains { head.contains($0) }
+        return containsChallengeMarker(in: String(decoding: body.prefix(64_000), as: UTF8.self))
     }
 
     // MARK: - Grep & Paging
@@ -677,6 +849,7 @@ public enum BrowserFetchService {
     ) -> (text: String, hitCount: Int, truncated: Bool) {
         let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         var out = ""
+        var outCount = 0
         var hits = 0
         var truncated = false
         for (i, line) in lines.enumerated() {
@@ -686,11 +859,12 @@ public enum BrowserFetchService {
             let end = min(lines.count - 1, i + contextAfter)
             let snippet = trim(normalize(lines[start...end].joined(separator: " ")))
             let entry = "\(label(i)) \(snippet)\n"
-            if used + out.count + entry.count > budget {
+            if used + outCount + entry.count > budget {
                 truncated = true
                 break
             }
             out += entry
+            outCount += entry.count
             hits += 1
         }
         return (out, hits, truncated)
@@ -796,12 +970,14 @@ public enum BrowserFetchService {
                     read.append(first)
                 }
                 out += "\n\n=== PDF MATCHES (\(grepTerms.joined(separator: " | "))) ===\n"
+                var outCount = out.count
                 for i in indices {
                     guard let pageText = doc.page(at: i)?.string, !pageText.isEmpty else { continue }
                     let matched = grepLines(
-                        in: pageText, terms: grepTerms, budget: budget, used: out.count, contextAfter: 2,
+                        in: pageText, terms: grepTerms, budget: budget, used: outCount, contextAfter: 2,
                         label: { _ in "[p.\(i + 1)]" }, normalize: { replacing(horizontalSpaceRx, in: $0, with: " ") })
                     out += matched.text
+                    outCount += matched.text.count
                     if matched.hitCount > 0 && read.last != i { read.append(i) }
                     if matched.truncated {
                         truncated = true
@@ -809,6 +985,7 @@ public enum BrowserFetchService {
                     }
                 }
             } else {
+                var outCount = out.count
                 for i in indices {
                     guard let pageText = SubprocessLifecycle.sanitizedNonEmpty(doc.page(at: i)?.string) else {
                         continue
@@ -816,8 +993,8 @@ public enum BrowserFetchService {
                     let cleanPage = replacing(
                         blankLinesRx, in: replacing(horizontalSpaceRx, in: pageText, with: " "), with: "\n\n")
                     let chunk = "\n--- Page \(i + 1) ---\n" + cleanPage
-                    if out.count + chunk.count > budget {
-                        let rem = max(0, budget - out.count - 1)
+                    if outCount + chunk.count > budget {
+                        let rem = max(0, budget - outCount - 1)
                         if rem > 40 {
                             out += String(chunk.prefix(rem)) + "…"
                             read.append(i)
@@ -826,6 +1003,7 @@ public enum BrowserFetchService {
                         break
                     }
                     out += chunk
+                    outCount += chunk.count
                     read.append(i)
                 }
             }
@@ -852,7 +1030,8 @@ public enum BrowserFetchService {
 
         private static func hiddenTextFindings(on page: PDFPage, number: Int) -> [PDFHiddenTextFinding] {
             guard let attributed = page.attributedString, attributed.length > 0 else { return [] }
-            let text = attributed.string as NSString
+            let rawText = attributed.string
+            let text = rawText as NSString
             var ink: PDFInkMap?
             func showsInk(_ range: NSRange) -> Bool {
                 if ink == nil { ink = PDFInkMap(page) }
@@ -862,7 +1041,12 @@ public enum BrowserFetchService {
             var spans: [(range: NSRange, size: Double, kinds: [PDFHiddenTextFinding.Kind])] = []
             attributed.enumerateAttributes(in: NSRange(location: 0, length: attributed.length)) { attrs, range, _ in
                 let run = text.substring(with: range)
-                guard run.unicodeScalars.filter(CharacterSet.alphanumerics.contains).count >= 3 else { return }
+                var alnumCount = 0
+                for scalar in run.unicodeScalars where CharacterSet.alphanumerics.contains(scalar) {
+                    alnumCount += 1
+                    if alnumCount >= 3 { break }
+                }
+                guard alnumCount >= 3 else { return }
                 let size = pdfFontSize(attrs[.font]) ?? 12
                 let color = pdfColor(attrs[.foregroundColor])
                 var kinds: [PDFHiddenTextFinding.Kind] = size <= 2.5 ? [.tinyFont] : []
@@ -871,7 +1055,7 @@ public enum BrowserFetchService {
                 }
                 if !kinds.isEmpty { spans.append((range, size, kinds)) }
             }
-            for match in aiBaitRx.matches(in: text as String, range: NSRange(location: 0, length: text.length)) {
+            for match in aiBaitRx.matches(in: rawText, range: NSRange(location: 0, length: text.length)) {
                 if let idx = spans.firstIndex(where: { NSLocationInRange(match.range.location, $0.range) }) {
                     if !spans[idx].kinds.contains(.promptInjection) { spans[idx].kinds.append(.promptInjection) }
                 } else if !showsInk(match.range) {
@@ -1030,8 +1214,10 @@ public enum BrowserFetchService {
         }
         let text = stripTags(replacing(blockTagRx, in: cleaned, with: "\n"))
             .split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
+            .compactMap { line in
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                return trimmed.isEmpty ? nil : trimmed
+            }
             .joined(separator: "\n")
 
         guard !structured.text.isEmpty, offset == 0 else {
@@ -1094,23 +1280,28 @@ public enum BrowserFetchService {
         }
         guard !rendered.isEmpty else { return ("", false) }
 
-        var out =
-            "=== STRUCTURED DATA (\(plural(tableCount, "table")), \(plural(listCount, "spec list"))) ==="
+        var out = "=== STRUCTURED DATA (\(plural(tableCount, "table")), \(plural(listCount, "spec list"))) ==="
+        var outCount = out.count
         var truncated = blocks.count > rendered.count && rendered.count >= maxStructuredTables
         for (index, blockText) in rendered.enumerated() {
             let chunk = "\n" + blockText
-            if out.count + chunk.count > maxChars {
+            if outCount + chunk.count > maxChars {
                 var partial = ""
+                var partialCount = 0
+                var partialLines = 0
                 for line in chunk.split(separator: "\n", omittingEmptySubsequences: false) {
-                    if out.count + partial.count + line.count + 1 > maxChars - 40 { break }
+                    if outCount + partialCount + line.count + 1 > maxChars - 40 { break }
                     partial += line + "\n"
+                    partialCount += line.count + 1
+                    if !line.isEmpty { partialLines += 1 }
                 }
-                if partial.split(separator: "\n").count > 2 { out += partial.dropLast() }
+                if partialLines > 2 { out += partial.dropLast() }
                 out += "\n(\(rendered.count - index) structured block(s) cut to fit)"
                 truncated = true
                 break
             }
             out += chunk
+            outCount += chunk.count
         }
         return (out, truncated)
     }
@@ -1141,12 +1332,12 @@ public enum BrowserFetchService {
                     cells.append(cleanCellText(rowNS.substring(with: cell.range(at: 3))))
                     if span > 1 {
                         spansWholeRow = true
-                        cells += Array(repeating: "", count: min(span, maxStructuredColumns) - 1)
+                        cells.append(contentsOf: repeatElement("", count: min(span, maxStructuredColumns) - 1))
                     }
                 }
                 guard cells.contains(where: { !$0.isEmpty }) else { continue }
                 let inHead = headRanges.contains { NSLocationInRange(row.range.location, $0) }
-                let filled = cells.filter { !$0.isEmpty }.count
+                let filled = cells.reduce(0) { $0 + ($1.isEmpty ? 0 : 1) }
                 block.rows.append(
                     .init(
                         cells: Array(cells.prefix(maxStructuredColumns)),
@@ -1229,9 +1420,12 @@ public enum BrowserFetchService {
             }
         } else {
             func markdownRow(_ cells: [String]) -> String {
-                let padded = cells + Array(repeating: "", count: max(0, columns - cells.count))
-                return "| " + padded.map { $0.replacingOccurrences(of: "|", with: "\\|") }.joined(separator: " | ")
-                    + " |"
+                var row = "|"
+                for i in 0..<columns {
+                    let cell = i < cells.count ? cells[i].replacingOccurrences(of: "|", with: "\\|") : ""
+                    row += " \(cell) |"
+                }
+                return row
             }
             var body = rows
             let header =
@@ -1267,7 +1461,10 @@ public enum BrowserFetchService {
                 return "control characters in name"
             }
             if path.hasPrefix("/") { return "absolute path" }
-            if BrowserFetchService.match(BrowserFetchService.driveLetterRx, in: path) != nil {
+            if let first = path.utf8.first, path.utf8.dropFirst().first == UInt8(ascii: ":"),
+                (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(first)
+                    || (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(first)
+            {
                 return "drive-letter path"
             }
             return path.split(separator: "/", omittingEmptySubsequences: false).contains("..")
@@ -1279,9 +1476,7 @@ public enum BrowserFetchService {
         guard data.starts(with: [0x50, 0x4B, 0x03, 0x04]) || data.starts(with: [0x50, 0x4B, 0x05, 0x06]) else {
             return false
         }
-        let type = contentType.lowercased()
-        return type.contains("application/zip") || type.contains("application/x-zip")
-            || paths.contains { $0.lowercased().hasSuffix(".zip") }
+        return isZipHeaderOrPath(contentType: contentType, paths: paths)
     }
 
     static func inspectZipArchive(data: Data, budget: Int, grepTerms: [String] = []) -> (text: String, truncated: Bool)?
@@ -1294,7 +1489,7 @@ public enum BrowserFetchService {
         }
         guard let (entries, declaredCount) = data.withUnsafeBytes({ readZipCentralDirectory($0) }) else { return nil }
         let totalUncompressed = entries.reduce(0) { $0 + $1.uncompressedSize }
-        let unsafeCount = entries.filter { $0.unsafePathReason != nil }.count
+        let unsafeCount = entries.reduce(0) { $0 + ($1.unsafePathReason != nil ? 1 : 0) }
         var out =
             "ZIP archive (\(plural(declaredCount, "entry", "entries")), \(formatBytes(data.count)) compressed, "
             + "\(formatBytes(totalUncompressed)) uncompressed)\n"
@@ -1327,7 +1522,7 @@ public enum BrowserFetchService {
 
         out += "\nPreviews:\n"
         let perFileBudget = max(600, min(6_000, (budget - out.count) / previewable.count - 80))
-        var (inflatedTotal, truncated) = (0, false)
+        var (outCount, inflatedTotal, truncated) = (out.count, 0, false)
         for entry in previewable {
             let cap = entry.fileExtension == "pdf" ? zipMaxPDFBytesPerFile : zipMaxTextBytesPerFile
             guard inflatedTotal + min(cap, entry.uncompressedSize) <= zipMaxTotalInflatedBytes else {
@@ -1346,13 +1541,14 @@ public enum BrowserFetchService {
                 preview = "(could not decompress)"
             }
             let chunk = "--- \(displayName(entry.name)) ---\n\(preview)\n"
-            if out.count + chunk.count > budget {
-                let room = budget - out.count - 1
+            if outCount + chunk.count > budget {
+                let room = budget - outCount - 1
                 if room > 80 { out += String(chunk.prefix(room)) + "…" }
                 truncated = true
                 break
             }
             out += chunk
+            outCount += chunk.count
         }
         return (out, truncated)
     }
@@ -1440,7 +1636,7 @@ public enum BrowserFetchService {
                     readingFrom: { length in
                         let end = min(offset + length, compressed.count)
                         defer { offset = end }
-                        return end > offset ? compressed.subdata(in: (sliceStart + offset)..<(sliceStart + end)) : nil
+                        return end > offset ? compressed[(sliceStart + offset)..<(sliceStart + end)] : nil
                     })
             else { return nil }
             var output = Data()
@@ -1492,13 +1688,29 @@ public enum BrowserFetchService {
     public static func searchMany(
         queries: [String], limit: Int = 8, fetchTop: Int = 0, grep: String? = nil, maxChars: Int = 6_000
     ) async -> [SearchResponse] {
-        await queries.concurrentMap {
-            await searchOne(query: $0, limit: limit, fetchTop: fetchTop, grep: grep, maxChars: maxChars)
+        var responses = await queries.concurrentMap {
+            await searchOne(
+                query: $0, limit: limit, fetchTop: fetchTop, grep: grep, maxChars: maxChars,
+                totalMaxChars: sharedBatchMaxChars)
         }
+        if responses.count > 1, fetchTop > 0 {
+            let positions = responses.indices.flatMap { r in
+                (responses[r].fetched?.indices ?? 0..<0).map { (r, $0) }
+            }
+            if positions.count > 1 {
+                var allFetched = positions.map { responses[$0.0].fetched![$0.1] }
+                balanceBatchBudget(&allFetched, totalBudget: sharedBatchMaxChars)
+                for (offset, pos) in positions.enumerated() {
+                    responses[pos.0].fetched![pos.1] = allFetched[offset]
+                }
+            }
+        }
+        return responses
     }
 
     public static func searchOne(
-        query: String, limit: Int = 8, fetchTop: Int = 0, grep: String? = nil, maxChars: Int = 6_000
+        query: String, limit: Int = 8, fetchTop: Int = 0, grep: String? = nil, maxChars: Int = 6_000,
+        totalMaxChars: Int? = sharedBatchMaxChars
     ) async -> SearchResponse {
         guard let trimmed = SubprocessLifecycle.sanitizedNonEmpty(query),
             let endpoint = URL(string: "https://lite.duckduckgo.com/lite/")
@@ -1525,7 +1737,8 @@ public enum BrowserFetchService {
             let fetched =
                 fetchCount > 0
                 ? await fetchMany(
-                    urls: hits.prefix(fetchCount).map(\.url), maxChars: maxChars, maxLinks: 12, grep: grep)
+                    urls: hits.prefix(fetchCount).map(\.url), maxChars: maxChars, maxLinks: 12, grep: grep,
+                    question: trimmed, totalMaxChars: totalMaxChars)
                 : nil
             return SearchResponse(query: trimmed, hits: hits, fetched: fetched, error: nil)
         } catch {
@@ -1570,6 +1783,7 @@ public enum BrowserFetchService {
         guard s.contains("&") else { return s }
         let ns = s as NSString
         var out = ""
+        out.reserveCapacity(s.utf8.count)
         var cursor = 0
         for m in matches(entityRx, in: s) {
             out += ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))

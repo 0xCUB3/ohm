@@ -78,9 +78,11 @@ extension BrowserPageEngineAdapter {
 /// still pending as the tab returns. A video already floating returns to the page
 /// because the core ends it once a window shows the page again.
 @MainActor
-protocol BrowserPagePictureInPictureController: AnyObject {
+protocol BrowserPagePictureInPictureController: BrowserAutomaticPictureInPictureClient {
     var canRestoreSource: Bool { get }
     var protectsPageResidency: Bool { get }
+    func enterPictureInPicture()
+    func exitPictureInPicture()
     func requestAutomaticEntry(
         for trigger: BrowserAutomaticPictureInPictureCoordinator.Trigger,
         authorize: @escaping @MainActor () -> Bool
@@ -92,6 +94,28 @@ protocol BrowserPagePictureInPictureController: AnyObject {
 }
 
 extension BrowserPagePictureInPictureController {
+    var commandTitle: String {
+        isPictureInPictureActive
+            ? String(localized: "Exit Picture in Picture") : String(localized: "Enter Picture in Picture")
+    }
+
+    var commandSymbol: String { isPictureInPictureActive ? "pip.exit" : "pip.enter" }
+
+    var canTogglePictureInPicture: Bool {
+        isPictureInPictureActive || canAutomaticallyEnterPictureInPicture(includesMuted: true)
+    }
+
+    func enterPictureInPicture() {
+        BrowserAutomaticPictureInPictureCoordinator.shared.requestManualEntry(from: self)
+    }
+
+    /// The desktop player has one presentation across all windows. Restore
+    /// it just as its Return to Tab control does, independent of redocking.
+    func exitPictureInPicture() {
+        guard isPictureInPictureActive else { return }
+        NSApp.windows.compactMap { $0 as? BrowserPictureInPictureWindow }.first(where: \.isVisible)?.onRestore()
+    }
+
     var canRestoreSource: Bool { false }
     var protectsPageResidency: Bool { false }
     func navigationDidCommit() {}

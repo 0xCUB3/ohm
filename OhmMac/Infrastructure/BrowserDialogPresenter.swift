@@ -126,11 +126,31 @@ final class BrowserDialogPresenter {
             buttons: refusal.offersImport
                 ? [String(localized: "Import Passkey…"), String(localized: PromptLabel.cancel.text)]
                 : [String(localized: PromptLabel.cancel.text)])
-        alert.icon = NSImage(systemSymbolName: "person.badge.key.fill", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 40, weight: .regular))
+        alert.icon = Self.passkeyIcon
         alert.buttons.last?.keyEquivalent = "\u{1b}"
         let response = await run(alert, on: window)
         return refusal.offersImport && response == .alertFirstButtonReturn
+    }
+
+    /// Asks which of `accounts` signs in to `site`, the first one selected, and answers nil once cancelled.
+    func presentPasskeyChoice(
+        _ accounts: [PasskeyAccount], site: String, on window: NSWindow, dismissal: BrowserPromptDismissal
+    ) async -> UUID? {
+        let alert = makeAlert(
+            title: String(localized: "Choose a Passkey for “\(site)”"),
+            buttons: [String(localized: "Continue"), String(localized: PromptLabel.cancel.text)])
+        alert.icon = Self.passkeyIcon
+        alert.buttons.last?.keyEquivalent = "\u{1b}"
+        let list = PasskeyAccountList(accounts) { [weak alert] in alert?.buttons.first?.performClick(nil) }
+        alert.accessoryView = list
+        alert.window.initialFirstResponder = list.table
+        let response = await run(alert, on: window, dismissal: dismissal)
+        return response == .alertFirstButtonReturn ? list.selectedID : nil
+    }
+
+    private static var passkeyIcon: NSImage? {
+        NSImage(systemSymbolName: "person.badge.key.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 40, weight: .regular))
     }
 
     // MARK: - Actions - Files
@@ -153,25 +173,41 @@ final class BrowserDialogPresenter {
     func presentFileAccessFailure(
         _ error: Error, request: URLRequest, completion: @escaping @MainActor @Sendable () -> Void
     ) {
-        let nsError = error as NSError
-        guard nsError.domain == NSCocoaErrorDomain && nsError.code == CocoaError.fileReadNoPermission.rawValue else {
+        guard Self.isPermissionDenied(error) else {
             let summary = String(localized: "Ohm couldn’t open the selected files.")
             BrowserNoticeCenter.shared.post(.failure("\(summary) \(error.localizedDescription)"))
             completion()
             return
         }
+        let permission = BrowserSystemPermission.filesAndFolders
         let message =
             error.localizedDescription + " "
-            + String(localized: "Allow Ohm in Privacy & Security > Files and Folders, then choose the files again.")
+            + String(localized: "Allow Ohm in \(permission.settingsPath), then choose the files again.")
         let alert = makeScriptAlert(
             message: message, request: request, display: nil,
-            buttons: [String(localized: "Open Files and Folders Settings"), String(localized: "OK")])
+            buttons: [String(localized: "Open Files & Folders Settings"), String(localized: "OK")])
         present(alert) { response in
-            if response == .alertFirstButtonReturn, let url = BrowserSystemSettingsPage.files {
-                NSWorkspace.shared.open(url)
+            if response == .alertFirstButtonReturn {
+                BrowserSystemPermissionMonitor.shared.openSettings(for: permission)
             }
             completion()
         }
+    }
+
+    private static func isPermissionDenied(_ error: Error) -> Bool {
+        var current: NSError? = error as NSError
+        var depth = 0
+        while let nsError = current, depth < 8 {
+            if nsError.domain == NSCocoaErrorDomain && nsError.code == CocoaError.fileReadNoPermission.rawValue {
+                return true
+            }
+            if nsError.domain == NSPOSIXErrorDomain && (nsError.code == Int(EACCES) || nsError.code == Int(EPERM)) {
+                return true
+            }
+            current = nsError.userInfo[NSUnderlyingErrorKey] as? NSError
+            depth += 1
+        }
+        return false
     }
 
     // MARK: - Actions - Authentication
@@ -237,47 +273,82 @@ final class BrowserDialogPresenter {
 
     // MARK: - Actions - System permissions
 
+    func recoverCapture(_ device: SitePermission, on window: NSWindow) async {
+        let permission: BrowserSystemPermission = device == .camera ? .camera : .microphone
+        guard let url = permission.settingsURL else { return }
+        await presentSystemPermissionRecovery(
+            title: String(localized: "\(permission.title) Access Is Off for Ohm"),
+            message: String(localized: "Allow Ohm in \(permission.settingsPath), then return to continue."),
+            openButtonTitle: String(localized: "Open System Settings"), settingsURL: url, window: window)
+    }
+
     func recoverGeolocationSystemAuthorization() async {
-        guard let url = BrowserSystemSettingsPage.location else { return }
+        let permission = BrowserSystemPermission.location
+        guard let url = permission.settingsURL else { return }
         await presentSystemPermissionRecovery(
             title: String(localized: "Location Access Is Off for Ohm"),
             message: String(
                 localized:
-                    "macOS is blocking Ohm from receiving a location, even when this site is allowed. Turn on Ohm in Privacy & Security > Location Services. This request will continue when you return."
+                    "Allow Ohm in \(permission.settingsPath), then return to continue."
             ),
-            openButtonTitle: String(localized: "Open Location Settings"), settingsURL: url)
+            openButtonTitle: String(localized: "Open System Settings"), settingsURL: url)
     }
 
     func recoverNotificationSystemAuthorization() async {
-        guard let url = BrowserSystemSettingsPage.notifications else { return }
+        let permission = BrowserSystemPermission.notifications
+        guard let url = permission.settingsURL else { return }
         await presentSystemPermissionRecovery(
             title: String(localized: "Notifications Are Off for Ohm"),
             message: String(
                 localized:
-                    "macOS is blocking Ohm notifications, even when this site is allowed. Turn on Allow notifications for Ohm. This request will continue when you return."
+                    "Allow Ohm in \(permission.settingsPath), then return to continue."
             ),
-            openButtonTitle: String(localized: "Open Notification Settings"), settingsURL: url)
+            openButtonTitle: String(localized: "Open System Settings"), settingsURL: url)
     }
 
     private func presentSystemPermissionRecovery(
-        title: String, message: String, openButtonTitle: String, settingsURL: URL
+        title: String, message: String, openButtonTitle: String, settingsURL: URL, window: NSWindow? = nil
     ) async {
         let alert = makeAlert(
             title: title, message: message, style: .warning,
             buttons: [openButtonTitle, String(localized: "Not Now")])
-        guard await run(alert) == .alertFirstButtonReturn, NSWorkspace.shared.open(settingsURL) else { return }
+        guard await run(alert, on: window) == .alertFirstButtonReturn, NSWorkspace.shared.open(settingsURL) else {
+            return
+        }
         await waitForApplicationReturn()
     }
 
     private func waitForApplicationReturn() async {
         if NSApp.isActive {
-            for await _ in NotificationCenter.default.notifications(named: NSApplication.didResignActiveNotification) {
-                break
-            }
+            let resigned = await waitForNotification(NSApplication.didResignActiveNotification, timeout: .seconds(2))
+            guard resigned else { return }
         }
         if !NSApp.isActive {
-            for await _ in NotificationCenter.default.notifications(named: NSApplication.didBecomeActiveNotification) {
-                break
+            _ = await waitForNotification(NSApplication.didBecomeActiveNotification, timeout: nil)
+        }
+    }
+
+    private func waitForNotification(_ name: Notification.Name, timeout: Duration?) async -> Bool {
+        await withCheckedContinuation { continuation in
+            var done = false
+            var observer: NSObjectProtocol?
+            var timer: Task<Void, Never>?
+            let finish: @MainActor (Bool) -> Void = { matched in
+                guard !done else { return }
+                done = true
+                timer?.cancel()
+                if let observer { NotificationCenter.default.removeObserver(observer) }
+                observer = nil
+                continuation.resume(returning: matched)
+            }
+            observer = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { finish(true) }
+            }
+            if let timeout {
+                timer = Task { @MainActor in
+                    try? await Task.sleep(for: timeout)
+                    finish(false)
+                }
             }
         }
     }
@@ -421,6 +492,7 @@ final class BrowserDialogPresenter {
             title: String(localized: "Quit and cancel \(count) downloads in progress?"),
             style: .warning,
             buttons: [String(localized: "Keep Browsing"), String(localized: "Quit")])
+        alert.buttons.first?.keyEquivalent = "\u{1b}"
         return await run(alert, comesForward: true, dismissal: dismissal) == .alertSecondButtonReturn
     }
 
@@ -442,6 +514,7 @@ final class BrowserDialogPresenter {
         dismissal: BrowserPromptDismissal? = nil,
         completion: @escaping @MainActor @Sendable (NSApplication.ModalResponse) -> Void
     ) {
+        guard dismissal?.isDismissed != true else { return completion(.cancel) }
         if comesForward, !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
         let host = preferred ?? hostWindow
         Self.adapt(alert, to: host)
@@ -453,6 +526,7 @@ final class BrowserDialogPresenter {
             completion(alert.runModal())
             return
         }
+        guard window.isVisible else { return completion(.cancel) }
         dismissal?.attach { [weak window, weak alert] in
             guard let window, let alert, alert.window.sheetParent === window else { return }
             window.endSheet(alert.window, returnCode: .cancel)
@@ -471,6 +545,98 @@ final class BrowserDialogPresenter {
         _ panel: NSOpenPanel, completion: @escaping @MainActor @Sendable (NSApplication.ModalResponse) -> Void
     ) {
         guard let window = hostWindow else { return completion(panel.runModal()) }
+        guard window.isVisible else { return completion(.cancel) }
         panel.beginSheetModal(for: window, completionHandler: completion)
+    }
+}
+
+/// A table that takes Return as its question's default button would, which a focused table keeps to itself.
+private final class ReturnTakingTable: NSTableView {
+    var confirm: () -> Void = {}
+
+    override func keyDown(with event: NSEvent) {
+        guard ["\r", "\u{3}"].contains(event.charactersIgnoringModifiers) else { return super.keyDown(with: event) }
+        if !event.isARepeat { confirm() }
+    }
+}
+
+/// The accounts of a passkey question, one of which is always selected. A double-click takes one at once.
+private final class PasskeyAccountList: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
+    // MARK: - Static Variables
+
+    private static let rowHeight: CGFloat = 40
+    /// The rows that show before the list scrolls, with half of the next one to say so.
+    private static let shownRows: CGFloat = 5.5
+
+    // MARK: - Variables
+
+    let table = ReturnTakingTable()
+    private let accounts: [PasskeyAccount]
+    private let confirm: () -> Void
+
+    var selectedID: UUID? { accounts.indices.contains(table.selectedRow) ? accounts[table.selectedRow].id : nil }
+
+    // MARK: - Initializers
+
+    init(_ accounts: [PasskeyAccount], confirm: @escaping () -> Void) {
+        self.accounts = accounts
+        self.confirm = confirm
+        let height = Self.rowHeight * min(CGFloat(accounts.count), Self.shownRows)
+        super.init(frame: NSRect(x: 0, y: 0, width: 280, height: height + 2))
+        let column = NSTableColumn()
+        column.width = 260
+        table.addTableColumn(column)
+        table.headerView = nil
+        table.rowHeight = Self.rowHeight
+        table.intercellSpacing = .zero
+        table.style = .plain
+        table.allowsEmptySelection = false
+        table.dataSource = self
+        table.delegate = self
+        table.target = self
+        table.doubleAction = #selector(confirmRow)
+        table.confirm = confirm
+        table.setAccessibilityLabel(String(localized: "Passkeys"))
+        documentView = table
+        hasVerticalScroller = CGFloat(accounts.count) > Self.shownRows
+        borderType = .lineBorder
+        table.reloadData()
+        table.selectRowIndexes([0], byExtendingSelection: false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    // MARK: - Actions - Rows
+
+    @objc private func confirmRow() { if table.clickedRow >= 0 { confirm() } }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { accounts.count }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let account = accounts[row]
+        let title = NSTextField(labelWithString: account.title)
+        title.font = .systemFont(ofSize: 13)
+        let detail = NSTextField(labelWithString: account.detail)
+        detail.font = .systemFont(ofSize: 11)
+        detail.textColor = .secondaryLabelColor
+        for label in [title, detail] {
+            label.lineBreakMode = .byTruncatingMiddle
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+        let labels = NSStackView(views: [title, detail])
+        labels.orientation = .vertical
+        labels.alignment = .leading
+        labels.spacing = 0
+        labels.translatesAutoresizingMaskIntoConstraints = false
+        let cell = NSTableCellView()
+        cell.textField = title
+        cell.addSubview(labels)
+        NSLayoutConstraint.activate([
+            labels.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 8),
+            labels.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -8),
+            labels.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+        ])
+        return cell
     }
 }

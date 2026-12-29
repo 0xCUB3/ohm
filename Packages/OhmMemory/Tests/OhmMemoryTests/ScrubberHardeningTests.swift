@@ -68,6 +68,24 @@ struct ScrubberHardeningTests {
             MemoryRiskScanner.scrubSecrets("access_token=\(fill("abcXYZ", 3))&page=2").scrubbed
                 == "access_token= [REDACTED:secret]&page=2")
         #expect(MemoryRiskScanner.scrubSecrets("Authorization: Bearer \(jwt)").detectedKinds == ["jwt"])
+
+        // Natural-language password phrasings (bare, quoted, backticked, and qualified) redact cleanly.
+        for (input, secret) in [
+            ("I use the password W50swordfish99 for staging", "W50swordfish99"),
+            ("For kubernetes I use the password \"W50quoted77\" daily", "W50quoted77"),
+            ("I'm using the password 'W50single88' now", "W50single88"),
+            ("Log in with the password `W50tick99` here", "W50tick99"),
+            ("I use this password W50this44 for CI", "W50this44"),
+            ("I use the staging password W50stage33 for deploys", "W50stage33"),
+            ("The terraform password W50bare55 works", "W50bare55"),
+        ] {
+            let result = MemoryRiskScanner.scrubSecrets(input)
+            #expect(!result.scrubbed.contains(secret), "leaked \(secret) in: \(result.scrubbed)")
+            #expect(result.detectedKinds.contains("spoken_secret"), "missed kind for: \(input)")
+        }
+        let safePhrase = "You should use the password generator instead."
+        #expect(MemoryRiskScanner.scrubSecrets(safePhrase).scrubbed == safePhrase)
+        #expect(MemoryRiskScanner.scrubSecrets(safePhrase).detectedKinds.isEmpty)
     }
 
     @Test("Scrubber leaves SHAs, UUIDs, URLs, prose, and code identifiers untouched")

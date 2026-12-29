@@ -18,7 +18,7 @@ enum BrowserWebsiteDataStore {
 
     /// Private cookie property naming the top-level partition site (`scheme://site`) for CHIPS cookies.
     private nonisolated static let storagePartitionKey = HTTPCookiePropertyKey("StoragePartition")
-    /// Private WebKit selector used to flush `Cookies.binarycookies` atomically before quit or backgrounding.
+    /// Private WebKit selector used to write `Cookies.binarycookies` atomically without waiting for its own delay.
     private static let flushCookiesSelector = NSSelectorFromString("_flushCookiesToDiskWithCompletionHandler:")
 
     private static let categoryTypes: [BrowsingDataCategory: Set<String>] = [
@@ -150,7 +150,7 @@ enum BrowserWebsiteDataStore {
         group.notify(queue: .main) { MainActor.assumeIsolated(done) }
     }
 
-    /// Flushes persistent cookies atomically to disk before quit or backgrounding.
+    /// Flushes persistent cookies atomically to disk.
     static func flushCookies(in dataStore: WKWebsiteDataStore) async {
         let cookieStore = dataStore.httpCookieStore
         guard cookieStore.responds(to: flushCookiesSelector),

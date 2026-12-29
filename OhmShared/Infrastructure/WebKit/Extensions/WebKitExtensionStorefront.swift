@@ -232,7 +232,9 @@ final class WebKitExtensionStorefront {
           function schedule() {
             if (pending) return;
             pending = true;
-            requestAnimationFrame(function() { pending = false; render(); });
+            var flush = function() { pending = false; render(); };
+            if (document.hidden) setTimeout(flush, 0);
+            else requestAnimationFrame(flush);
           }
           // Ohm asks before it adds anything, so the click never reaches the store's
           // own handler. The host checks the extension's name against the page's address.
@@ -253,6 +255,7 @@ final class WebKitExtensionStorefront {
             request();
           }, true);
           window.addEventListener('resize', function() { schedule(); });
+          window.addEventListener('popstate', function() { schedule(); });
           new MutationObserver(schedule).observe(document.documentElement,
               { childList: true, subtree: true, characterData: true });
           window.__ohmStore = {

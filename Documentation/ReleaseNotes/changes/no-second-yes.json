@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "no-second-yes",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Agents no longer ask you to confirm something your message already asked for."
+    }
+  ]
+}

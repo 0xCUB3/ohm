@@ -2,10 +2,6 @@ import SwiftUI
 
 /// Shared press style for Favorites tiles that honors Reduce Motion.
 struct OrbitFavoriteTileButtonStyle: ButtonStyle {
-    // MARK: - Static Variables
-
-    static let pressAnimation = Animation.spring(duration: 0.13, bounce: 0)
-
     // MARK: - Variables
 
     let pressedScale: CGFloat
@@ -17,7 +13,7 @@ struct OrbitFavoriteTileButtonStyle: ButtonStyle {
         configuration.label
             .scaleEffect(configuration.isPressed && !reduceMotion ? pressedScale : 1)
             .opacity(configuration.isPressed ? 0.82 : 1)
-            .animation(reduceMotion ? nil : Self.pressAnimation, value: configuration.isPressed)
+            .animation(OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion), value: configuration.isPressed)
     }
 }
 
@@ -62,7 +58,7 @@ struct OrbitStartFavoriteTileView<Icon: View>: View {
         }
         .buttonStyle(OrbitFavoriteTileButtonStyle(pressedScale: 0.94))
         .onHover { hovering in
-            withAnimation(reduceMotion ? nil : OrbitFavoriteTileButtonStyle.pressAnimation) { isHovered = hovering }
+            withAnimation(OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion)) { isHovered = hovering }
         }
         .accessibilityLabel(Text(verbatim: title))
     }

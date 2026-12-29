@@ -9,10 +9,11 @@ import Network
 /// app starts, so a launch opens no connection and converts no list while the
 /// first window settles, then every hour while it runs, and whenever the lists
 /// change, so a list the person adds or turns on arrives at once. While the
-/// device lacks a list it subscribes to, as on its first launch, it asks at
-/// once and every few seconds instead: nothing blocks what only that list names. It
-/// asks for nothing while the device is offline, so no download fails for that,
-/// and asks as soon as it is back. It
+/// device lacks a list it subscribes to, as on its first launch, it waits for
+/// the first page or the launch delay instead of opening connections while the
+/// app sits idle, then asks every minute until they arrive: nothing blocks what
+/// only that list names. It asks for nothing while the device is offline, so no
+/// download fails for that, and asks as soon as it is back. It
 /// sends no cookies or stored credentials, follows redirects to https addresses
 /// alone, puts a list's included parts in their places, and stops a download that
 /// grows past what the core keeps.
@@ -57,10 +58,21 @@ final class BrowserFilterListUpdater {
     private let core: OhmKernel
     private let session: URLSession
     private var schedule: Task<Void, Never>?
+    private var initialWait: Task<Void, Never>?
+    private var hasStartedChecking = false
     private var isChecking = false
     /// Whether a check came in while one ran.
     private var checksAgain = false
+    /// Backoff exponent for consecutive checks that still lack a subscribed list.
+    private var missingAttempts = 0
+    /// Continuation woken when connectivity returns while offline.
+    private var onlineWaiter: CheckedContinuation<Void, Never>?
     private let network = NWPathMonitor()
+
+    isolated deinit {
+        onlineWaiter?.resume()
+        onlineWaiter = nil
+    }
     /// Whether the device reaches the network, as far as the system knows.
     private(set) var isOnline = true
 
@@ -86,9 +98,9 @@ final class BrowserFilterListUpdater {
 
     // MARK: - Actions - Scheduling
 
-    /// Checks a minute from now, or at once while a list is missing, then as
-    /// often as that asks and whenever the lists or Super Copy change, until
-    /// the updater goes away.
+    /// Checks a minute from now, or once the first page opens while a list is
+    /// missing, then as often as that asks and whenever the lists or Super
+    /// Copy change, until the updater goes away.
     func start() {
         guard schedule == nil else { return }
         network.pathUpdateHandler = { [weak self] path in
@@ -96,16 +108,73 @@ final class BrowserFilterListUpdater {
             Task { @MainActor [weak self] in
                 guard let self, self.isOnline != isOnline else { return }
                 self.isOnline = isOnline
-                if isOnline { await self.check() }
+                if isOnline {
+                    self.missingAttempts = 0
+                    self.onlineWaiter?.resume()
+                    self.onlineWaiter = nil
+                    if self.hasStartedChecking { await self.check() }
+                }
             }
         }
         network.start(queue: .main)
         schedule = Task { [weak self] in
-            if self?.lacksList != true { try? await Task.sleep(for: Self.launchDelay) }
+            guard let lacksList = self?.lacksList else { return }
+            if lacksList {
+                if self?.core.state.pages.isEmpty == true {
+                    let wait = Task<Void, Never> { _ = try? await Task.sleep(for: Self.launchDelay) }
+                    self?.initialWait = wait
+                    self?.watchForFirstPage()
+                    await wait.value
+                    self?.initialWait = nil
+                }
+            } else {
+                try? await Task.sleep(for: Self.launchDelay)
+            }
+            guard !Task.isCancelled else { return }
+            self?.hasStartedChecking = true
             self?.checkWhenListsChange()
             while !Task.isCancelled {
-                await self?.check()
-                try? await Task.sleep(for: self?.lacksList == true ? Self.missingInterval : Self.interval)
+                guard let self else { return }
+                if !self.isOnline {
+                    await withCheckedContinuation { continuation in
+                        if self.isOnline || Task.isCancelled {
+                            continuation.resume()
+                        } else {
+                            self.onlineWaiter = continuation
+                        }
+                    }
+                    continue
+                }
+                await self.check()
+                let interval: Duration
+                if self.lacksList {
+                    let shift = min(self.missingAttempts, 6)
+                    self.missingAttempts += 1
+                    interval = min(Self.interval, Self.missingInterval * (1 << shift))
+                } else {
+                    self.missingAttempts = 0
+                    interval = Self.interval
+                }
+                try? await Task.sleep(for: interval)
+            }
+        }
+    }
+
+    /// Wakes the initial launch wait as soon as a page opens, so a first
+    /// install downloads missing lists when browsing begins without opening
+    /// connections during a cold idle launch.
+    private func watchForFirstPage() {
+        guard !hasStartedChecking else { return }
+        withObservationTracking {
+            if !core.state.pages.isEmpty { initialWait?.cancel() }
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, !self.hasStartedChecking else { return }
+                if !self.core.state.pages.isEmpty {
+                    self.initialWait?.cancel()
+                } else {
+                    self.watchForFirstPage()
+                }
             }
         }
     }

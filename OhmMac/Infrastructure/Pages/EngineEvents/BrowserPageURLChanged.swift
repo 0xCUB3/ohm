@@ -13,5 +13,6 @@ struct BrowserPageURLChanged: BrowserPageEngineEvent {
         page.translation.documentURLDidChange(from: previous, to: current)
         page.refreshNavigationState()
         page.credentialState.didChangeTopLevelURL(to: current)
+        OhmPagePreviewCoordinator.shared.markPageDirty(page.enginePage.id)
     }
 }

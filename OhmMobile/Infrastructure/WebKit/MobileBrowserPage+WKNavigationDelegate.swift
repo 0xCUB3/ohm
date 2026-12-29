@@ -17,7 +17,6 @@ extension MobileBrowserPage: WKNavigationDelegate {
         beginGeolocationNavigation()
         // WebKit accepted the navigation Ohm asked for, so the authorization
         // that came with it is spent.
-        webKitPage.engine.bindAppInitiatedNavigation(navigation)
         consumeAppInitiatedURL()
         pendingServerTrustIdentity = nil
         credentialState.didStartNavigation()
@@ -34,13 +33,14 @@ extension MobileBrowserPage: WKNavigationDelegate {
         }
         blockedRequests.send()
         if let url = webView.url { reporter.committed(url) }
+        prepareStorefront(for: webView.url)
         blockedRequests.startDocument()
         zoomSession.committed(webView.url)
         mediaSessionCoordinator?.didCommitNavigation()
         committedNavigationCount &+= 1
         // A new document drops the supplements that described the old one; a
         // return to history keeps the entries the person may go forward to.
-        webKitPage.engine.documentDidCommit(for: navigation)
+        webKitPage.engine.documentDidCommit()
         navigationHistory.documentDidCommit(in: webView.backForwardList)
         reporter.stateChanged()
         webKitPage.resetAutomaticDownloads()
@@ -65,7 +65,7 @@ extension MobileBrowserPage: WKNavigationDelegate {
         guard isCurrentNavigation(navigation),
             let redirectedURL = webView.url
         else { return }
-        webKitPage.engine.recordAppInitiatedRedirect(redirectedURL, for: navigation)
+        prepareStorefront(for: redirectedURL)
         navigationHistory.redirectLink(to: redirectedURL)
         reporter.redirected(to: redirectedURL)
     }
@@ -96,26 +96,14 @@ extension MobileBrowserPage: WKNavigationDelegate {
             webKitPage.engine.noteRestoredRequest(navigationAction.request)
         }
         // A new-tab link to a file downloads from this page, so no tab slides
-        // in only to close again once the file arrives.
-        if followsLinkTap, navigationAction.targetFrame == nil, Self.namesFile(navigationAction.request.url) {
+        // in only to close again once the file arrives. If a web page answers
+        // instead, `didBecome` opens the tab after all.
+        if Self.guessesFile(navigationAction) {
             decisionHandler(.download)
             return
         }
-        let isApp = isAppInitiated(navigationAction)
-        if navigationAction.targetFrame?.isMainFrame == true, isApp, let url = navigationAction.request.url {
-            webKitPage.engine.recordAppInitiatedWebNavigation(url)
-        }
-        let decision =
-            !isApp && isAppInitiatedRedirect(navigationAction)
-            ? BrowserNavigationDecision.classify(
-                url: navigationAction.request.url,
-                hasTargetFrame: navigationAction.targetFrame != nil,
-                shouldPerformDownload: navigationAction.shouldPerformDownload,
-                isAppInitiated: false,
-                navigationType: navigationAction.navigationType,
-                isAppInitiatedRedirect: true
-            )
-            : navigationDecider.decision(for: navigationAction, isAppInitiated: isApp)
+        let decision = navigationDecider.decision(
+            for: navigationAction, isAppInitiated: isAppInitiated(navigationAction))
         decision.apply(to: self, for: navigationAction, in: webView, decisionHandler: decisionHandler)
     }
 
@@ -146,7 +134,13 @@ extension MobileBrowserPage: WKNavigationDelegate {
         navigationAction: WKNavigationAction,
         didBecome download: WKDownload
     ) {
-        startDownload(download, from: navigationAction.request.url)
+        var openPage: (@MainActor () -> Void)?
+        if Self.guessesFile(navigationAction) {
+            let request = navigationAction.request
+            let selecting = corePage.selectsOpenedWindow(gesture: navigationAction.linkGesture)
+            openPage = { [weak self] in self?.openLinkInNewTab(request, selecting: selecting) }
+        }
+        startDownload(download, from: navigationAction.request.url, openPage: openPage)
         discardEmptySurfaceIfNeeded()
     }
 
@@ -161,10 +155,18 @@ extension MobileBrowserPage: WKNavigationDelegate {
 
     /// Hands a download the page's web view started to WebKit's binding, which
     /// runs it as the engine's own. Only Ohm's trusted activation bridge counts
-    /// it as the person's own.
-    private func startDownload(_ download: WKDownload, from url: URL?) {
+    /// it as the person's own. `openPage` shows what a guessed file turned out
+    /// to be when a web page answers.
+    private func startDownload(
+        _ download: WKDownload, from url: URL?, openPage: (@MainActor () -> Void)? = nil
+    ) {
         let isPressed = downloadSourceStore.consume(destinationURL: url) != nil
-        webKitPage.startDownload(download, isUserInitiated: isPressed && webView.window != nil)
+        guard let binding = webKitPage.binding else {
+            download.cancel { _ in }
+            return
+        }
+        binding.downloads.start(
+            download, from: webKitPage, isUserInitiated: isPressed && webView.window != nil, openPage: openPage)
     }
 
     func webView(
@@ -181,7 +183,8 @@ extension MobileBrowserPage: WKNavigationDelegate {
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         webKitPage.engine.cancelPendingRestoreReload()
-        webKitPage.engine.clearAppInitiatedRedirect()
+        sitePermissionSession.resetMediaGrants()
+        sitePermissionRequests.cancelAll()
         faviconSession.invalidate()
         translation.reset()
         readerModeSession.invalidate()
@@ -196,7 +199,6 @@ extension MobileBrowserPage: WKNavigationDelegate {
         withError error: any Error
     ) {
         webKitPage.engine.cancelPendingRestoreReload()
-        webKitPage.engine.clearAppInitiatedRedirect(for: navigation)
         if isCurrentNavigation(navigation) { navigationHistory.clearPendingLink() }
         httpAuthenticationSession.authenticationFailed()
         recordNavigationFailure(
@@ -212,7 +214,6 @@ extension MobileBrowserPage: WKNavigationDelegate {
         withError error: any Error
     ) {
         webKitPage.engine.cancelPendingRestoreReload()
-        webKitPage.engine.clearAppInitiatedRedirect(for: navigation)
         if isCurrentNavigation(navigation) { navigationHistory.clearPendingLink() }
         httpAuthenticationSession.authenticationFailed()
         recordNavigationFailure(

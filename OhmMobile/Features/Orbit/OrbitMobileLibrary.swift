@@ -1,132 +1,296 @@
+import Combine
 import SwiftUI
 
 /// The Space's history, newest first and grouped by day.
 struct OrbitMobileHistoryList: View {
-    // MARK: - Types
-
-    private struct Day: Identifiable {
-        let id: Date
-        let entries: [HistoryEntryState]
-    }
-
     // MARK: - Static Variables
 
-    private static let dayFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .full
-        formatter.timeStyle = .none
-        formatter.doesRelativeDateFormatting = true
-        return formatter
-    }()
+    private static let clearRanges: [(range: BrowsingDataRange, symbol: String)] = [
+        (.lastHour, "clock"),
+        (.lastDay, "clock.arrow.circlepath"),
+        (.lastWeek, "calendar"),
+    ]
 
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
     var query = ""
+    var showsClearInToolbar = true
 
-    private var days: [Day] {
-        guard let space = model.browser.shownSpace, !model.selectedSpaceIsLocked else { return [] }
-        let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let entries = space.groupHistory.filter { entry in
-            URL(string: entry.url)?.webScheme != nil
-                && (words.isEmpty || entry.title.localizedCaseInsensitiveContains(words)
-                    || entry.url.localizedCaseInsensitiveContains(words))
+    @State private var cache = OrbitLibraryCache()
+    @State private var isConfirmingClearAll = false
+
+    private var isPrivate: Bool { model.browser.isPrivateBrowsing }
+    private var canInspectHistory: Bool {
+        model.browser.shownSpace != nil && !model.selectedSpaceIsLocked && !isPrivate
+    }
+
+    /// The shown Space's history, or nil while it may not show.
+    private var history: [OrbitLibraryDay]? {
+        guard canInspectHistory, let space = model.browser.shownSpace else { return nil }
+        return cache.days(of: space) { assignment in
+            canInspectHistory ? space.groupHistory.compactMap { OrbitLibraryPage($0, in: assignment) } : []
         }
-        return Dictionary(grouping: entries) { Calendar.current.startOfDay(for: $0.lastVisitedAt) }
-            .map { Day(id: $0.key, entries: $0.value) }
-            .sorted { $0.id > $1.id }
     }
 
     // MARK: - Body
 
     var body: some View {
-        let days = days
+        let history = history
+        let days = history?.matching(query) ?? []
+        let canClear = history?.isEmpty == false
+        let favicons = history == nil ? [:] : cache.hostFavicons(in: model.browser, spaceAccess: model.spaceAccess)
         List {
             ForEach(days) { day in
                 Section {
-                    ForEach(day.entries) { entry in
+                    ForEach(day.pages) { page in
                         Button {
-                            open(entry)
+                            open(page, inNewTab: !model.opensInShownTab)
                         } label: {
-                            OrbitMobileLibraryRow(title: entry.title, address: entry.url)
+                            OrbitMobileLibraryRow(
+                                page: page, favicon: page.faviconKey.flatMap { favicons[$0] }, time: page.time)
                         }
                         .tint(.primary)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            Button(role: .destructive) {
+                                remove(page)
+                            } label: {
+                                Label("Delete", systemImage: "trash")
+                            }
+                        }
+                        .contextMenu {
+                            Group {
+                                Button {
+                                    open(page, inNewTab: true)
+                                } label: {
+                                    Label("Open in New Tab", systemImage: "plus.square.on.square")
+                                }
+                                Button {
+                                    copyLink(page)
+                                } label: {
+                                    Label("Copy Link", systemImage: "link")
+                                }
+                                Divider()
+                                Button(role: .destructive) {
+                                    remove(page)
+                                } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                            }
+                            .labelStyle(.titleAndIcon)
+                        }
                     }
                 } header: {
-                    Text(Self.dayFormatter.string(from: day.id))
+                    if !showsClearInToolbar, day.id == days.first?.id, canClear {
+                        HStack {
+                            Text(verbatim: day.title)
+                            Spacer()
+                            clearHistoryMenu
+                                .font(.subheadline.weight(.medium))
+                                .textCase(nil)
+                        }
+                    } else {
+                        Text(verbatim: day.title)
+                    }
                 }
                 .headerProminence(.increased)
             }
         }
         .overlay {
-            if days.isEmpty {
-                if query.isEmpty {
+            if let space = model.browser.shownSpace, model.selectedSpaceIsLocked {
+                ContentUnavailableView {
+                    Label("Space Locked", systemImage: "lock.fill")
+                } actions: {
+                    SpaceUnlockButton(space: space, access: model.spaceAccess)
+                }
+            } else if isPrivate {
+                ContentUnavailableView("Private Space", systemImage: "eye.slash")
+            } else if days.isEmpty {
+                if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     ContentUnavailableView("No History", systemImage: "clock")
                 } else {
                     ContentUnavailableView.search(text: query)
                 }
             }
         }
+        .onReceive(OrbitLibraryCache.clockChanges) { _ in cache.clear() }
+        .toolbar {
+            if showsClearInToolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    clearHistoryMenu
+                        .disabled(!canClear)
+                }
+            }
+        }
+        .confirmationDialog(
+            "Clear All History?",
+            isPresented: $isConfirmingClearAll,
+            titleVisibility: .visible
+        ) {
+            Button("Clear All History", role: .destructive) {
+                clearHistory(.allTime)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This removes every visited page from this Space’s history.")
+        }
+    }
+
+    private var clearHistoryMenu: some View {
+        Menu {
+            OrbitHistoryClearMenuItems(
+                ranges: Self.clearRanges,
+                onClear: clearHistory,
+                onConfirmAll: { isConfirmingClearAll = true })
+        } label: {
+            Label("Clear", systemImage: "trash")
+        }
     }
 
     // MARK: - Actions
 
-    private func open(_ entry: HistoryEntryState) {
+    /// The shown Space, while it may show and is still the one that listed `page`.
+    private func space(listing page: OrbitLibraryPage) -> SpaceModel? {
+        guard canInspectHistory, let space = model.browser.shownSpace,
+            BrowserSpaceRuntimeAssignment(space: space) == page.assignment
+        else { return nil }
+        return space
+    }
+
+    private func open(_ page: OrbitLibraryPage, inNewTab: Bool) {
+        guard space(listing: page) != nil else { return }
         model.send(.close)
-        model.open(entry.url, inNewTab: !model.opensInShownTab)
+        model.open(page.address, inNewTab: inNewTab)
+    }
+
+    private func copyLink(_ page: OrbitLibraryPage) {
+        guard space(listing: page) != nil, let url = page.webURL else { return }
+        let title = page.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let link = model.browser.core.linkToCopy(url, title: title.isEmpty ? nil : title)
+        if BrowserPageLinkClipboard.copy(link) {
+            model.pages.notices.show(.urlCopied)
+        }
+    }
+
+    private func remove(_ page: OrbitLibraryPage) {
+        guard let space = space(listing: page) else { return }
+        _ = model.browser.removeHistoryAddress(page.address, in: space.id)
+    }
+
+    private func clearHistory(_ range: BrowsingDataRange) {
+        guard canInspectHistory, let space = model.browser.shownSpace else { return }
+        _ = model.browser.clearHistory(in: space.id, range: range)
     }
 }
 
-/// The tabs the Space put away, most recent first.
+/// The tabs the Space put away, most recent first and grouped by day.
 struct OrbitMobileArchiveList: View {
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
     var query = ""
 
-    private var entries: [ArchivedTabState] {
-        guard let space = model.browser.shownSpace, !model.selectedSpaceIsLocked else { return [] }
-        let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return space.archive.entries
-            .filter {
-                words.isEmpty || $0.tab.title.localizedCaseInsensitiveContains(words)
-                    || $0.tab.url?.localizedCaseInsensitiveContains(words) == true
-            }
-            .sorted { $0.archivedAt > $1.archivedAt }
+    @State private var cache = OrbitLibraryCache()
+
+    private var canInspectArchive: Bool {
+        model.browser.shownSpace != nil && !model.selectedSpaceIsLocked
+    }
+
+    /// The shown Space's archive, or nil while it may not show.
+    private var archive: [OrbitLibraryDay]? {
+        guard canInspectArchive, let space = model.browser.shownSpace else { return nil }
+        return cache.days(of: space) { assignment in
+            canInspectArchive ? space.archive.entries.map { OrbitLibraryPage($0, in: assignment) } : []
+        }
     }
 
     // MARK: - Body
 
     var body: some View {
-        let entries = entries
-        List(entries, id: \.tab.id) { entry in
-            Button {
-                restore(entry)
-            } label: {
-                OrbitMobileLibraryRow(
-                    title: entry.tab.displayTitle, address: entry.tab.url ?? "")
+        let archive = archive
+        let days = archive?.matching(query) ?? []
+        let favicons = archive == nil ? [:] : cache.hostFavicons(in: model.browser, spaceAccess: model.spaceAccess)
+        let tabFavicons = model.browser.core.state.favicons
+        List {
+            ForEach(days) { day in
+                Section {
+                    ForEach(day.pages) { page in
+                        Button {
+                            restore(page)
+                        } label: {
+                            OrbitMobileLibraryRow(
+                                page: page,
+                                favicon: tabFavicons.icon(of: page.id) ?? page.faviconKey.flatMap { favicons[$0] },
+                                time: page.time)
+                        }
+                        .tint(.primary)
+                        .contextMenu {
+                            Group {
+                                Button {
+                                    restore(page)
+                                } label: {
+                                    Label("Restore Tab", systemImage: "arrow.uturn.backward")
+                                }
+                                if page.webURL != nil {
+                                    Button {
+                                        copyLink(page)
+                                    } label: {
+                                        Label("Copy Link", systemImage: "link")
+                                    }
+                                }
+                            }
+                            .labelStyle(.titleAndIcon)
+                        }
+                    }
+                } header: {
+                    Text(verbatim: day.title)
+                }
+                .headerProminence(.increased)
             }
-            .tint(.primary)
         }
         .overlay {
-            if entries.isEmpty {
-                if query.isEmpty {
+            if let space = model.browser.shownSpace, model.selectedSpaceIsLocked {
+                ContentUnavailableView {
+                    Label("Space Locked", systemImage: "lock.fill")
+                } actions: {
+                    SpaceUnlockButton(space: space, access: model.spaceAccess)
+                }
+            } else if days.isEmpty {
+                if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     ContentUnavailableView("No Archived Tabs", systemImage: "archivebox")
                 } else {
                     ContentUnavailableView.search(text: query)
                 }
             }
         }
+        .onReceive(OrbitLibraryCache.clockChanges) { _ in cache.clear() }
     }
 
     // MARK: - Actions
 
-    private func restore(_ entry: ArchivedTabState) {
-        guard let space = model.browser.shownSpace else { return }
+    /// The shown Space, while it may show and is still the one that listed `page`.
+    private func space(listing page: OrbitLibraryPage) -> SpaceModel? {
+        guard canInspectArchive, let space = model.browser.shownSpace,
+            BrowserSpaceRuntimeAssignment(space: space) == page.assignment
+        else { return nil }
+        return space
+    }
+
+    private func restore(_ page: OrbitLibraryPage) {
+        guard let space = space(listing: page) else { return }
         model.send(.close)
-        guard model.browser.restoreArchivedTab(entry.tab.id, matching: BrowserSpaceRuntimeAssignment(space: space))
+        guard model.browser.restoreArchivedTab(page.id, matching: BrowserSpaceRuntimeAssignment(space: space))
         else { return }
         model.pages.select()
+    }
+
+    private func copyLink(_ page: OrbitLibraryPage) {
+        guard space(listing: page) != nil, let url = page.webURL else { return }
+        let title = page.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let link = model.browser.core.linkToCopy(url, title: title.isEmpty ? nil : title)
+        if BrowserPageLinkClipboard.copy(link) {
+            model.pages.notices.show(.urlCopied)
+        }
     }
 }
 
@@ -136,9 +300,12 @@ struct OrbitMobileLibrarySheet<Content: View>: View {
 
     let title: LocalizedStringKey
     let prompt: LocalizedStringKey
+    let notices: BrowserNotices
+    let isLocked: Bool
     let dismiss: () -> Void
     @ViewBuilder let content: (String) -> Content
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var query = ""
 
     // MARK: - Body
@@ -150,9 +317,21 @@ struct OrbitMobileLibrarySheet<Content: View>: View {
                 .searchable(text: $query, prompt: Text(prompt))
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Done", systemImage: "checkmark", action: dismiss)
+                        Button("Done", action: dismiss).keyboardShortcut(.cancelAction)
                     }
                 }
+        }
+        .overlay(alignment: .top) {
+            Group {
+                if !isLocked, let notice = notices.shown {
+                    OrbitMobileNoticeToastView(notice: notice)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 10)
+                        .allowsHitTesting(notice.action != nil)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+            }
+            .animation(reduceMotion ? nil : OrbitMobileTokens.contentMotion, value: notices.shown)
         }
     }
 }
@@ -161,36 +340,64 @@ struct OrbitMobileLibrarySheet<Content: View>: View {
 private struct OrbitMobileLibraryRow: View {
     // MARK: - Variables
 
-    let title: String
-    let address: String
+    let page: OrbitLibraryPage
+    let favicon: FaviconAssets.Image?
+    let time: String
 
-    private var host: String? { OrbitMobileTokens.displayHost(for: URL(string: address)) }
-
-    private var shownTitle: String {
-        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? host ?? address : trimmed
-    }
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.displayScale) private var displayScale
 
     // MARK: - Body
 
     var body: some View {
-        HStack(spacing: 16) {
-            Text(verbatim: String((host ?? shownTitle).prefix(1)).uppercased())
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white)
-                .frame(width: 28, height: 28)
-                .background(Color(uiColor: .systemGray3), in: .rect(cornerRadius: 7))
-                .accessibilityHidden(true)
+        HStack(spacing: 14) {
+            faviconView
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: shownTitle)
-                Text(verbatim: address)
+                Text(verbatim: page.shownTitle)
+                    .foregroundStyle(.primary)
+                Text(verbatim: page.host ?? page.address)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
             .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading)
+            Text(verbatim: time)
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
         }
         .padding(.vertical, 6)
         .contentShape(.rect)
+    }
+
+    @ViewBuilder
+    private var faviconView: some View {
+        if let favicon,
+            let image = OrbitFaviconCache.shared.image(for: favicon, targetPoints: 28, scale: displayScale)
+        {
+            let needsLightBacking = colorScheme == .dark && OrbitFaviconCache.shared.isDarkMark(favicon)
+            Image(uiImage: image)
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+                .frame(width: 20, height: 20)
+                .frame(width: 28, height: 28)
+                .background(
+                    needsLightBacking ? Color.white : Color(uiColor: .tertiarySystemFill),
+                    in: .rect(cornerRadius: 7, style: .continuous)
+                )
+                .accessibilityHidden(true)
+        } else {
+            fallbackBadge
+        }
+    }
+
+    private var fallbackBadge: some View {
+        Text(verbatim: String((page.host ?? page.shownTitle).prefix(1)).uppercased())
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.white)
+            .frame(width: 28, height: 28)
+            .background(Color(uiColor: .systemGray3), in: .rect(cornerRadius: 7))
+            .accessibilityHidden(true)
     }
 }

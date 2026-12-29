@@ -2885,6 +2885,11 @@ struct AcknowledgeUploads: Intent, CloudSyncIntent, Equatable, Sendable {
     let removed: [SyncRecordReference]
 }
 
+struct AcquirePageResidency: Intent, PageIntent, Equatable, Sendable {
+    let pageID: UUID
+    let token: UUID
+}
+
 struct ActivateMediaSession: PageRequest, Equatable, Sendable {
     typealias Answer = Bool
 
@@ -3175,7 +3180,7 @@ struct AppPreferences: Equatable, Sendable {
                 PaletteSourceChoice(source: PaletteSource.history, isEnabled: true, limit: nil),
                 PaletteSourceChoice(source: PaletteSource.actions, isEnabled: true, limit: nil),
                 PaletteSourceChoice(source: PaletteSource.spaces, isEnabled: true, limit: nil),
-                PaletteSourceChoice(source: PaletteSource.archivedTabs, isEnabled: false, limit: nil),
+                PaletteSourceChoice(source: PaletteSource.archivedTabs, isEnabled: true, limit: nil),
                 PaletteSourceChoice(source: PaletteSource.suggestions, isEnabled: true, limit: nil),
                 PaletteSourceChoice(source: PaletteSource.settingsPages, isEnabled: true, limit: nil),
                 PaletteSourceChoice(source: PaletteSource.scopes, isEnabled: true, limit: nil),
@@ -3197,7 +3202,8 @@ struct AppPreferences: Equatable, Sendable {
         offersTabTidying: false,
         floatsMutedVideo: false,
         hidesNowPlaying: false,
-        closesWindowWithLastTab: true
+        closesWindowWithLastTab: true,
+        opensExternalLinksInMiniWindow: false
     )
 
     var startup: StartupBehavior
@@ -3224,6 +3230,7 @@ struct AppPreferences: Equatable, Sendable {
     var floatsMutedVideo: Bool
     var hidesNowPlaying: Bool
     var closesWindowWithLastTab: Bool
+    var opensExternalLinksInMiniWindow: Bool
 }
 
 struct AppPreferencesChanged: CoreChange, Equatable, Sendable {
@@ -4075,6 +4082,10 @@ struct CloseWindow: Intent, WindowIntent, Equatable, Sendable {
 
 struct CloseWorkspace: Intent, WorkspaceIntent, Equatable, Sendable {
     let workspaceID: UUID
+}
+
+struct ClosingTab: Equatable, Sendable {
+    let tabID: UUID?
 }
 
 struct CloudAccountChecked: Intent, CloudSyncControlIntent, Equatable, Sendable {
@@ -6390,6 +6401,12 @@ struct ImportSpaces: Intent, ImportWorkspace, SessionIntent, Equatable, Sendable
     let spaces: [SpaceState.Seed]
 }
 
+struct ImportedSpaces: Equatable, Sendable {
+    let spaces: [SpaceState]
+    let extensions: [ImportSpaceExtensions]
+    let leftOut: [ImportLeftOut]
+}
+
 struct ImportedTab: Equatable, Sendable {
     let tabID: UUID
     let source: Int
@@ -6485,6 +6502,22 @@ struct InstalledExtension: Equatable, Sendable, Identifiable {
 struct InstalledExtensionsChanged: CoreChange, Equatable, Sendable {
     let profileID: UUID
     let extensions: [InstalledExtension]
+}
+
+struct InstalledImportProfile: Equatable, Sendable, Identifiable {
+    let id: String
+    let name: String
+}
+
+struct InstalledImportProfiles: Query, Equatable, Sendable {
+    typealias Answer = [InstalledImportProfile]
+
+    let source: ImportSource
+}
+
+struct InstalledImportSources: Query, Equatable, Sendable {
+    typealias Answer = [ImportSource]
+
 }
 
 struct InteractionState: Equatable, Sendable {
@@ -7636,6 +7669,7 @@ struct OpenPage: Intent, PageIntent, Equatable, Sendable {
     let windowID: UUID
     let transient: TransientPresentation?
     let openerPageID: UUID?
+    let openerTabID: UUID?
 }
 
 struct OpenPrivateWindow: Equatable, Sendable {
@@ -8305,7 +8339,7 @@ struct PalettePreferences: Equatable, Sendable {
             PaletteSourceChoice(source: PaletteSource.history, isEnabled: true, limit: nil),
             PaletteSourceChoice(source: PaletteSource.actions, isEnabled: true, limit: nil),
             PaletteSourceChoice(source: PaletteSource.spaces, isEnabled: true, limit: nil),
-            PaletteSourceChoice(source: PaletteSource.archivedTabs, isEnabled: false, limit: nil),
+            PaletteSourceChoice(source: PaletteSource.archivedTabs, isEnabled: true, limit: nil),
             PaletteSourceChoice(source: PaletteSource.suggestions, isEnabled: true, limit: nil),
             PaletteSourceChoice(source: PaletteSource.settingsPages, isEnabled: true, limit: nil),
             PaletteSourceChoice(source: PaletteSource.scopes, isEnabled: true, limit: nil),
@@ -8945,6 +8979,13 @@ struct RadialDrawnFill: Equatable, Sendable {
     let straight: ColorFill
 }
 
+struct ReadInstalledImport: Query, Equatable, Sendable {
+    typealias Answer = ImportedSpaces
+
+    let source: ImportSource
+    let profileID: String
+}
+
 struct ReadPageConsole: PageRequest, Equatable, Sendable {
     typealias Answer = PageConsoleLog
 
@@ -9070,6 +9111,11 @@ struct ReleaseNotesDue: CoreChange, Equatable, Sendable {
 struct ReleasePage: Intent, PageIntent, Equatable, Sendable {
     let pageID: UUID
     let keepsState: Bool
+}
+
+struct ReleasePageResidency: Intent, PageIntent, Equatable, Sendable {
+    let pageID: UUID
+    let token: UUID
 }
 
 struct ReleaseQuickWindowPage: Intent, PageIntent, Equatable, Sendable {
@@ -11343,6 +11389,15 @@ struct StaleUnlockRequest: Equatable, Sendable {
     let requestID: UUID
 }
 
+struct StandaloneQuickWindowDestination: Equatable, Sendable {
+    let spaceID: UUID?
+}
+
+struct StandaloneQuickWindowSpace: Query, Equatable, Sendable {
+    typealias Answer = StandaloneQuickWindowDestination
+
+}
+
 struct StandardMenuChoice: Equatable, Sendable {
     let action: StandardMenuAction
 }
@@ -11729,6 +11784,12 @@ struct TabState: Equatable, Sendable, Identifiable {
             agentID: agentID
         )
     }
+}
+
+struct TabToClose: Query, Equatable, Sendable {
+    typealias Answer = ClosingTab
+
+    let windowID: UUID
 }
 
 struct TabToFolderChoice: Equatable, Sendable {
@@ -12886,6 +12947,7 @@ struct AppPreferenceSwitch: Hashable, Sendable {
     static let learnsPaletteChoices = AppPreferenceSwitch(tag: 21, name: "learnsPaletteChoices")
     static let showsNowPlaying = AppPreferenceSwitch(tag: 22, name: "showsNowPlaying")
     static let closesWindowWithLastTab = AppPreferenceSwitch(tag: 23, name: "closesWindowWithLastTab")
+    static let opensExternalLinksInMiniWindow = AppPreferenceSwitch(tag: 24, name: "opensExternalLinksInMiniWindow")
 
     static let all: [AppPreferenceSwitch] = [
         offersTranslation,
@@ -12911,7 +12973,8 @@ struct AppPreferenceSwitch: Hashable, Sendable {
         completesInline,
         learnsPaletteChoices,
         showsNowPlaying,
-        closesWindowWithLastTab
+        closesWindowWithLastTab,
+        opensExternalLinksInMiniWindow
     ]
 
     static func named(_ name: String?) -> AppPreferenceSwitch? {
@@ -13312,7 +13375,7 @@ struct ArchiveFilterGroup: Hashable, Sendable {
     static let quickWindow = ArchiveFilterGroup(
         tag: 3,
         name: "quickWindow",
-        title: LocalizedStringResource("Quick Windows"),
+        title: LocalizedStringResource("Mini Windows"),
         symbol: "timer"
     )
 
@@ -13445,7 +13508,7 @@ struct ArchiveReason: Hashable, Sendable {
         storedReason: "quickWindow",
         deletionOrigin: nil,
         filterGroup: ArchiveFilterGroup.quickWindow,
-        title: LocalizedStringResource("Quick Window"),
+        title: LocalizedStringResource("Mini Window"),
         symbol: "timer",
         tone: nil,
         isExplicitDeletion: false,
@@ -17517,7 +17580,7 @@ struct DockMenuCommand: Hashable, Sendable {
         tag: 1,
         name: "newQuickWindow",
         command: ShortcutCommand.newQuickWindow,
-        title: LocalizedStringResource("New Quick Window")
+        title: LocalizedStringResource("New Mini Window")
     )
     static let newPrivateWindow = DockMenuCommand(
         tag: 2,
@@ -19000,7 +19063,7 @@ struct ExternalLinkDestination: Hashable, Sendable {
     static let quickWindow = ExternalLinkDestination(
         tag: 0,
         name: "quickWindow",
-        title: LocalizedStringResource("Quick Window"),
+        title: LocalizedStringResource("Mini Window"),
         opensQuickWindow: true,
         asksForSpace: false
     )
@@ -22375,7 +22438,7 @@ struct MenuLabel: Hashable, Sendable {
     static let openLinkInNewQuickWindow = MenuLabel(
         tag: 129,
         name: "openLinkInNewQuickWindow",
-        text: LocalizedStringResource("Open Link in New Quick Window")
+        text: LocalizedStringResource("Open Link in Mini Window")
     )
     static let searchWith = MenuLabel(
         tag: 130,
@@ -22657,7 +22720,7 @@ struct NativeView: Hashable, Sendable {
     static let ask = NativeView(
         tag: 2,
         name: "ask",
-        title: LocalizedStringResource("Ask"),
+        title: LocalizedStringResource("Agents"),
         symbol: "bubble.left.and.text.bubble.right.fill",
         placement: TabPlacement.current,
         opensOnce: true
@@ -26374,7 +26437,7 @@ struct PaletteOpening: Hashable, Sendable {
         tag: 4,
         name: "quickWindow",
         modifiers: [.option],
-        title: LocalizedStringResource("Open in Quick Window"),
+        title: LocalizedStringResource("Open in Mini Window"),
         symbol: "macwindow"
     )
 
@@ -27032,7 +27095,7 @@ struct PaletteSource: Hashable, Sendable {
         detail: nil,
         section: PaletteSection.archived,
         isSection: true,
-        isEnabledByDefault: false,
+        isEnabledByDefault: true,
         restingSection: nil,
         defaultLimit: 3,
         isArranged: true
@@ -29729,8 +29792,8 @@ struct SettingsDestination: Hashable, Sendable {
         formAccessibilityIdentifier: "settings-form-links",
         title: LocalizedStringResource("Links"),
         navigationTitle: LocalizedStringResource("Links"),
-        subtitle: LocalizedStringResource("Quick Window and Peek"),
-        searchTerms: LocalizedStringResource("external apps Quick Window Peek pinned saved routing open"),
+        subtitle: LocalizedStringResource("Mini Window and Peek"),
+        searchTerms: LocalizedStringResource("external apps Mini Window Quick Window Peek pinned saved routing open"),
         symbol: "link",
         color: BrandColor(red: 0.5529411764705883, green: 0.7490196078431373, blue: 0.6039215686274509, alpha: 1),
         placement: SettingsSidebarPlacement.leading,
@@ -29937,10 +30000,10 @@ struct SettingsDestination: Hashable, Sendable {
         name: "ask",
         accessibilityIdentifier: "settings-ask",
         formAccessibilityIdentifier: "settings-form-ask",
-        title: LocalizedStringResource("Ask"),
-        navigationTitle: LocalizedStringResource("Ask"),
+        title: LocalizedStringResource("Agents"),
+        navigationTitle: LocalizedStringResource("Agents"),
         subtitle: LocalizedStringResource("Providers, models and projects"),
-        searchTerms: LocalizedStringResource("Ask AI assistant chat Claude Codex model effort provider API key project folder workspace Mac approvals memory routines"),
+        searchTerms: LocalizedStringResource("Agents Ohm Agent Ask AI assistant chat Claude Codex model effort provider API key project folder workspace Mac approvals memory routines"),
         symbol: "bubble.left.and.text.bubble.right.fill",
         color: BrandColor(red: 0.3843137254901961, green: 0.6627450980392157, blue: 0.8470588235294118, alpha: 1),
         placement: SettingsSidebarPlacement.trailing,
@@ -29969,8 +30032,8 @@ struct SettingsDestination: Hashable, Sendable {
         formAccessibilityIdentifier: "settings-form-memory",
         title: LocalizedStringResource("Memory"),
         navigationTitle: LocalizedStringResource("Memory"),
-        subtitle: LocalizedStringResource("What Ask remembers"),
-        searchTerms: LocalizedStringResource("Memory remember recall forget facts preferences routines learned history Ask AI personal context review edit delete clear"),
+        subtitle: LocalizedStringResource("What Agents remember"),
+        searchTerms: LocalizedStringResource("Memory remember recall forget facts preferences routines learned history Agents Ask AI personal context review edit delete clear"),
         symbol: "brain.head.profile.fill",
         color: BrandColor(red: 0.9490196078431372, green: 0.7568627450980392, blue: 0.3058823529411765, alpha: 1),
         placement: SettingsSidebarPlacement.trailing,
@@ -30158,12 +30221,12 @@ struct SettingsFootnote: Hashable, Sendable {
     static let blockingSitesFromPageMenu = SettingsFootnote(
         tag: 17,
         name: "blockingSitesFromPageMenu",
-        text: LocalizedStringResource("Turn blocking off for a site from its page menu. Ad blocking settings stay on this device.")
+        text: LocalizedStringResource("Turn blocking off for a site from its page menu. Sites paused in a locked Space stay on this device.")
     )
     static let blockingSitesFromSiteControls = SettingsFootnote(
         tag: 18,
         name: "blockingSitesFromSiteControls",
-        text: LocalizedStringResource("Turn blocking off for a site from its Site Controls. Ad blocking settings stay on this device.")
+        text: LocalizedStringResource("Turn blocking off for a site from its Site Controls. Sites paused in a locked Space stay on this device.")
     )
     static let superCopy = SettingsFootnote(
         tag: 19,
@@ -32389,7 +32452,7 @@ struct SettingsSection: Hashable, Sendable {
     static let quickWindow = SettingsSection(
         tag: 16,
         name: "quickWindow",
-        title: LocalizedStringResource("Quick Window")
+        title: LocalizedStringResource("Mini Window")
     )
     static let peek = SettingsSection(tag: 17, name: "peek", title: LocalizedStringResource("Peek"))
     static let routing = SettingsSection(tag: 18, name: "routing", title: LocalizedStringResource("Routing"))
@@ -33483,7 +33546,7 @@ struct ShortcutCommand: Hashable, Sendable {
         defaultShortcuts: [
             ShortcutDefault(
                 platform: DevicePlatform.desktop,
-                keys: KeyCombination(key: "n", isSpecialKey: false, modifiers: [.command, .option]),
+                keys: KeyCombination(key: "n", isSpecialKey: false, modifiers: [.command, .option, .shift]),
                 yieldsToOverrides: true
             )
         ],
@@ -33545,8 +33608,8 @@ struct ShortcutCommand: Hashable, Sendable {
         kind: .newQuickWindow,
         name: "newQuickWindow",
         section: ShortcutSection.everyday,
-        title: LocalizedStringResource("New Quick Window"),
-        searchTerms: LocalizedStringResource("little arc quick lookup"),
+        title: LocalizedStringResource("New Mini Window"),
+        searchTerms: LocalizedStringResource("little arc quick window lookup"),
         menuTitle: nil,
         symbol: "macwindow.badge.plus",
         requiredCapability: nil,
@@ -33555,7 +33618,7 @@ struct ShortcutCommand: Hashable, Sendable {
         defaultShortcuts: [
             ShortcutDefault(
                 platform: DevicePlatform.desktop,
-                keys: KeyCombination(key: "n", isSpecialKey: false, modifiers: [.command, .option, .shift]),
+                keys: KeyCombination(key: "n", isSpecialKey: false, modifiers: [.command, .option]),
                 yieldsToOverrides: true
             ),
             ShortcutDefault(
@@ -36511,9 +36574,9 @@ struct ShortcutCommand: Hashable, Sendable {
         kind: .toggleAskPanel,
         name: "toggleAskPanel",
         section: ShortcutSection.view,
-        title: LocalizedStringResource("Show or Hide Ask"),
-        searchTerms: LocalizedStringResource("Ask AI assistant chat panel Claude Codex"),
-        menuTitle: LocalizedStringResource("Show Ask"),
+        title: LocalizedStringResource("Show or Hide Agents"),
+        searchTerms: LocalizedStringResource("Agents Ask AI assistant chat panel Claude Codex"),
+        menuTitle: LocalizedStringResource("Show Agents"),
         symbol: "bubble.left.and.text.bubble.right",
         requiredCapability: nil,
         selects: nil,
@@ -36542,8 +36605,8 @@ struct ShortcutCommand: Hashable, Sendable {
         kind: .openAsk,
         name: "openAsk",
         section: ShortcutSection.view,
-        title: LocalizedStringResource("Open Ask"),
-        searchTerms: LocalizedStringResource("Ask AI assistant chat threads projects workbench"),
+        title: LocalizedStringResource("Open Agents"),
+        searchTerms: LocalizedStringResource("Agents Ask AI assistant chat threads projects workbench"),
         menuTitle: nil,
         symbol: "bubble.left.and.text.bubble.right.fill",
         requiredCapability: nil,
@@ -39910,11 +39973,25 @@ struct SpaceAccent: Hashable, Sendable {
     var legacyColors: [BrandColor] { facts.legacyColors }
     var house: SpaceBranding { facts.house }
     var swatch: BrandColor { facts.swatch }
+    var followsSystemAccent: Bool { facts.followsSystemAccent }
     private let facts: Facts
 
-    private init(tag: Int, name: String, legacyColors: [BrandColor], house: SpaceBranding, swatch: BrandColor) {
+    private init(
+        tag: Int,
+        name: String,
+        legacyColors: [BrandColor],
+        house: SpaceBranding,
+        swatch: BrandColor,
+        followsSystemAccent: Bool
+    ) {
         self.tag = tag
-        facts = Facts(name: name, legacyColors: legacyColors, house: house, swatch: swatch)
+        facts = Facts(
+            name: name,
+            legacyColors: legacyColors,
+            house: house,
+            swatch: swatch,
+            followsSystemAccent: followsSystemAccent
+        )
     }
 
     static let indigo = SpaceAccent(
@@ -39995,7 +40072,8 @@ struct SpaceAccent: Hashable, Sendable {
                 ]
             )
         ),
-        swatch: BrandColor(red: 0.29, green: 0.25, blue: 0.58, alpha: 1)
+        swatch: BrandColor(red: 0.29, green: 0.25, blue: 0.58, alpha: 1),
+        followsSystemAccent: false
     )
     static let orange = SpaceAccent(
         tag: 1,
@@ -40075,7 +40153,8 @@ struct SpaceAccent: Hashable, Sendable {
                 ]
             )
         ),
-        swatch: BrandColor(red: 0.85, green: 0.27, blue: 0.2, alpha: 1)
+        swatch: BrandColor(red: 0.85, green: 0.27, blue: 0.2, alpha: 1),
+        followsSystemAccent: false
     )
     static let teal = SpaceAccent(
         tag: 2,
@@ -40150,7 +40229,8 @@ struct SpaceAccent: Hashable, Sendable {
                 ]
             )
         ),
-        swatch: BrandColor(red: 0.12, green: 0.49, blue: 0.52, alpha: 1)
+        swatch: BrandColor(red: 0.12, green: 0.49, blue: 0.52, alpha: 1),
+        followsSystemAccent: false
     )
     static let rose = SpaceAccent(
         tag: 3,
@@ -40230,10 +40310,464 @@ struct SpaceAccent: Hashable, Sendable {
                 ]
             )
         ),
-        swatch: BrandColor(red: 0.72, green: 0.25, blue: 0.42, alpha: 1)
+        swatch: BrandColor(red: 0.72, green: 0.25, blue: 0.42, alpha: 1),
+        followsSystemAccent: false
+    )
+    static let blue = SpaceAccent(
+        tag: 4,
+        name: "blue",
+        legacyColors: [
+            BrandColor(red: 0, green: 0.33, blue: 0.579, alpha: 1),
+            BrandColor(red: 0.149, green: 0.446, blue: 0.716, alpha: 1),
+            BrandColor(red: 0.859, green: 0.921, blue: 0.952, alpha: 1)
+        ],
+        house: SpaceBranding(
+            colors: ColorPalette(
+                colors: [
+                    BrandColor(red: 0, green: 0.33, blue: 0.579, alpha: 1),
+                    BrandColor(red: 0.859, green: 0.921, blue: 0.952, alpha: 1),
+                    BrandColor(red: 0.149, green: 0.446, blue: 0.716, alpha: 1)
+                ]
+            ),
+            bannerPattern: SpaceBannerPattern.solid,
+            bannerStrength: 1,
+            readabilityFade: 0.45,
+            keepsControlsReadable: true,
+            themeMode: SpaceThemeMode.banner,
+            gradientAngle: 0,
+            textureStrength: 0,
+            iconStyle: SpaceIconStyle.layeredOhm,
+            symbolColor: nil,
+            ohm: SpaceOhm(
+                backplate: OhmBackplate.banner,
+                fieldDivision: OhmFieldDivision.barry,
+                ordinary: OhmOrdinary.none,
+                trim: OhmTrim.line,
+                symbol: OhmSymbol.fish,
+                chargeLayout: OhmChargeLayout.single,
+                backplateColorIndex: 2,
+                secondaryFieldColorIndex: 0,
+                ordinaryColorIndex: 1,
+                trimColorIndex: 1,
+                symbolColorIndex: 1,
+                startingPresetID: nil,
+                edgeColorIndex: 0,
+                palette: nil,
+                charge: nil,
+                plateScale: 1,
+                edgeWidth: 0.2,
+                divisionCount: 6,
+                finish: OhmFinish.flat,
+                ordinaryWidth: 1,
+                trimWeight: 0.75,
+                trimDetail: 12,
+                chargeScale: 1.2,
+                chargeOffset: 0,
+                chargeWeight: OhmChargeWeight.bold,
+                sheenAngle: 45,
+                sealTeeth: 12,
+                showsOutline: false,
+                depth: OhmDepth.soft,
+                paletteGradients: nil
+            ),
+            renderingVersion: 5,
+            folderColorIntensity: 0,
+            textColorMode: SpaceTextColorMode.automatic,
+            hasCustomAppearance: false,
+            gradientKind: nil,
+            symbolGradient: nil,
+            colorGradients: PaletteGradients(
+                slots: [
+                    BrandGradient(
+                        colors: ColorPalette(colors: [BrandColor(red: 0, green: 0.51, blue: 0.61, alpha: 1)]),
+                        kind: nil,
+                        angle: 90
+                    )
+                ]
+            )
+        ),
+        swatch: BrandColor(red: 0.149, green: 0.446, blue: 0.716, alpha: 1),
+        followsSystemAccent: false
+    )
+    static let green = SpaceAccent(
+        tag: 5,
+        name: "green",
+        legacyColors: [
+            BrandColor(red: 0.118, green: 0.169, blue: 0.133, alpha: 1),
+            BrandColor(red: 0.243, green: 0.361, blue: 0.263, alpha: 1),
+            BrandColor(red: 0.553, green: 0.749, blue: 0.604, alpha: 1)
+        ],
+        house: SpaceBranding(
+            colors: ColorPalette(
+                colors: [
+                    BrandColor(red: 0.118, green: 0.169, blue: 0.133, alpha: 1),
+                    BrandColor(red: 0.984, green: 0.961, blue: 0.902, alpha: 1),
+                    BrandColor(red: 0.553, green: 0.749, blue: 0.604, alpha: 1)
+                ]
+            ),
+            bannerPattern: SpaceBannerPattern.solid,
+            bannerStrength: 1,
+            readabilityFade: 0.45,
+            keepsControlsReadable: true,
+            themeMode: SpaceThemeMode.banner,
+            gradientAngle: 0,
+            textureStrength: 0,
+            iconStyle: SpaceIconStyle.layeredOhm,
+            symbolColor: nil,
+            ohm: SpaceOhm(
+                backplate: OhmBackplate.softShield,
+                fieldDivision: OhmFieldDivision.plain,
+                ordinary: OhmOrdinary.none,
+                trim: OhmTrim.none,
+                symbol: OhmSymbol.sprout,
+                chargeLayout: OhmChargeLayout.single,
+                backplateColorIndex: 2,
+                secondaryFieldColorIndex: 0,
+                ordinaryColorIndex: 1,
+                trimColorIndex: 1,
+                symbolColorIndex: 1,
+                startingPresetID: nil,
+                edgeColorIndex: 0,
+                palette: nil,
+                charge: nil,
+                plateScale: 1,
+                edgeWidth: 0,
+                divisionCount: 4,
+                finish: OhmFinish.flat,
+                ordinaryWidth: 1,
+                trimWeight: 0.75,
+                trimDetail: 12,
+                chargeScale: 1.21,
+                chargeOffset: 0,
+                chargeWeight: OhmChargeWeight.bold,
+                sheenAngle: 45,
+                sealTeeth: 12,
+                showsOutline: false,
+                depth: OhmDepth.figure,
+                paletteGradients: nil
+            ),
+            renderingVersion: 6,
+            folderColorIntensity: 0,
+            textColorMode: SpaceTextColorMode.automatic,
+            hasCustomAppearance: false,
+            gradientKind: nil,
+            symbolGradient: nil,
+            colorGradients: PaletteGradients(
+                slots: [
+                    BrandGradient(
+                        colors: ColorPalette(colors: [BrandColor(red: 0.243, green: 0.361, blue: 0.263, alpha: 1)]),
+                        kind: nil,
+                        angle: 90
+                    )
+                ]
+            )
+        ),
+        swatch: BrandColor(red: 0.238, green: 0.469, blue: 0.308, alpha: 1),
+        followsSystemAccent: false
+    )
+    static let pink = SpaceAccent(
+        tag: 6,
+        name: "pink",
+        legacyColors: [
+            BrandColor(red: 0.72, green: 0.25, blue: 0.42, alpha: 1),
+            BrandColor(red: 0.914, green: 0.376, blue: 0.294, alpha: 1),
+            BrandColor(red: 0.984, green: 0.961, blue: 0.902, alpha: 1)
+        ],
+        house: SpaceBranding(
+            colors: ColorPalette(
+                colors: [
+                    BrandColor(red: 0.165, green: 0.118, blue: 0.227, alpha: 1),
+                    BrandColor(red: 0.949, green: 0.757, blue: 0.306, alpha: 1),
+                    BrandColor(red: 0.914, green: 0.376, blue: 0.294, alpha: 1)
+                ]
+            ),
+            bannerPattern: SpaceBannerPattern.solid,
+            bannerStrength: 1,
+            readabilityFade: 0.45,
+            keepsControlsReadable: true,
+            themeMode: SpaceThemeMode.banner,
+            gradientAngle: 0,
+            textureStrength: 0,
+            iconStyle: SpaceIconStyle.layeredOhm,
+            symbolColor: nil,
+            ohm: SpaceOhm(
+                backplate: OhmBackplate.circle,
+                fieldDivision: OhmFieldDivision.plain,
+                ordinary: OhmOrdinary.none,
+                trim: OhmTrim.none,
+                symbol: OhmSymbol.spark,
+                chargeLayout: OhmChargeLayout.single,
+                backplateColorIndex: 2,
+                secondaryFieldColorIndex: 0,
+                ordinaryColorIndex: 1,
+                trimColorIndex: 1,
+                symbolColorIndex: 1,
+                startingPresetID: nil,
+                edgeColorIndex: 0,
+                palette: nil,
+                charge: nil,
+                plateScale: 1,
+                edgeWidth: 0,
+                divisionCount: 4,
+                finish: OhmFinish.flat,
+                ordinaryWidth: 1,
+                trimWeight: 0.75,
+                trimDetail: 12,
+                chargeScale: 1.21,
+                chargeOffset: 0,
+                chargeWeight: OhmChargeWeight.bold,
+                sheenAngle: 45,
+                sealTeeth: 12,
+                showsOutline: false,
+                depth: OhmDepth.figure,
+                paletteGradients: nil
+            ),
+            renderingVersion: 6,
+            folderColorIntensity: 0,
+            textColorMode: SpaceTextColorMode.automatic,
+            hasCustomAppearance: false,
+            gradientKind: nil,
+            symbolGradient: nil,
+            colorGradients: PaletteGradients(
+                slots: [
+                    BrandGradient(
+                        colors: ColorPalette(colors: [BrandColor(red: 0.349, green: 0.188, blue: 0.31, alpha: 1)]),
+                        kind: nil,
+                        angle: 90
+                    )
+                ]
+            )
+        ),
+        swatch: BrandColor(red: 0.84, green: 0.33, blue: 0.57, alpha: 1),
+        followsSystemAccent: false
+    )
+    static let purple = SpaceAccent(
+        tag: 7,
+        name: "purple",
+        legacyColors: [
+            BrandColor(red: 0.165, green: 0.118, blue: 0.227, alpha: 1),
+            BrandColor(red: 0.349, green: 0.188, blue: 0.31, alpha: 1),
+            BrandColor(red: 0.949, green: 0.757, blue: 0.306, alpha: 1)
+        ],
+        house: SpaceBranding(
+            colors: ColorPalette(
+                colors: [
+                    BrandColor(red: 0.165, green: 0.118, blue: 0.227, alpha: 1),
+                    BrandColor(red: 0.949, green: 0.757, blue: 0.306, alpha: 1),
+                    BrandColor(red: 0.914, green: 0.376, blue: 0.294, alpha: 1)
+                ]
+            ),
+            bannerPattern: SpaceBannerPattern.solid,
+            bannerStrength: 1,
+            readabilityFade: 0.45,
+            keepsControlsReadable: true,
+            themeMode: SpaceThemeMode.banner,
+            gradientAngle: 0,
+            textureStrength: 0,
+            iconStyle: SpaceIconStyle.layeredOhm,
+            symbolColor: nil,
+            ohm: SpaceOhm(
+                backplate: OhmBackplate.circle,
+                fieldDivision: OhmFieldDivision.plain,
+                ordinary: OhmOrdinary.none,
+                trim: OhmTrim.none,
+                symbol: OhmSymbol.spark,
+                chargeLayout: OhmChargeLayout.single,
+                backplateColorIndex: 2,
+                secondaryFieldColorIndex: 0,
+                ordinaryColorIndex: 1,
+                trimColorIndex: 1,
+                symbolColorIndex: 1,
+                startingPresetID: nil,
+                edgeColorIndex: 0,
+                palette: nil,
+                charge: nil,
+                plateScale: 1,
+                edgeWidth: 0,
+                divisionCount: 4,
+                finish: OhmFinish.flat,
+                ordinaryWidth: 1,
+                trimWeight: 0.75,
+                trimDetail: 12,
+                chargeScale: 1.21,
+                chargeOffset: 0,
+                chargeWeight: OhmChargeWeight.bold,
+                sheenAngle: 45,
+                sealTeeth: 12,
+                showsOutline: false,
+                depth: OhmDepth.figure,
+                paletteGradients: nil
+            ),
+            renderingVersion: 6,
+            folderColorIntensity: 0,
+            textColorMode: SpaceTextColorMode.automatic,
+            hasCustomAppearance: false,
+            gradientKind: nil,
+            symbolGradient: nil,
+            colorGradients: PaletteGradients(
+                slots: [
+                    BrandGradient(
+                        colors: ColorPalette(colors: [BrandColor(red: 0.349, green: 0.188, blue: 0.31, alpha: 1)]),
+                        kind: nil,
+                        angle: 90
+                    )
+                ]
+            )
+        ),
+        swatch: BrandColor(red: 0.54, green: 0.3, blue: 0.74, alpha: 1),
+        followsSystemAccent: false
+    )
+    static let graphite = SpaceAccent(
+        tag: 8,
+        name: "graphite",
+        legacyColors: [
+            BrandColor(red: 0.091, green: 0.095, blue: 0.106, alpha: 1),
+            BrandColor(red: 0.184, green: 0.189, blue: 0.202, alpha: 1),
+            BrandColor(red: 0.482, green: 0.514, blue: 0.549, alpha: 1)
+        ],
+        house: SpaceBranding(
+            colors: ColorPalette(
+                colors: [
+                    BrandColor(red: 0.091, green: 0.095, blue: 0.106, alpha: 1),
+                    BrandColor(red: 0.894, green: 0.868, blue: 0.814, alpha: 1),
+                    BrandColor(red: 0.184, green: 0.189, blue: 0.202, alpha: 1)
+                ]
+            ),
+            bannerPattern: SpaceBannerPattern.solid,
+            bannerStrength: 1,
+            readabilityFade: 0.45,
+            keepsControlsReadable: true,
+            themeMode: SpaceThemeMode.banner,
+            gradientAngle: 0,
+            textureStrength: 0.3,
+            iconStyle: SpaceIconStyle.layeredOhm,
+            symbolColor: nil,
+            ohm: SpaceOhm(
+                backplate: OhmBackplate.seal,
+                fieldDivision: OhmFieldDivision.plain,
+                ordinary: OhmOrdinary.none,
+                trim: OhmTrim.doubleRing,
+                symbol: OhmSymbol.raven,
+                chargeLayout: OhmChargeLayout.single,
+                backplateColorIndex: 2,
+                secondaryFieldColorIndex: 0,
+                ordinaryColorIndex: 1,
+                trimColorIndex: 1,
+                symbolColorIndex: 1,
+                startingPresetID: nil,
+                edgeColorIndex: 0,
+                palette: nil,
+                charge: nil,
+                plateScale: 1,
+                edgeWidth: 0.45,
+                divisionCount: 4,
+                finish: OhmFinish.flat,
+                ordinaryWidth: 1,
+                trimWeight: 0.9,
+                trimDetail: 12,
+                chargeScale: 1.2,
+                chargeOffset: 0,
+                chargeWeight: OhmChargeWeight.bold,
+                sheenAngle: 45,
+                sealTeeth: 12,
+                showsOutline: false,
+                depth: OhmDepth.none,
+                paletteGradients: nil
+            ),
+            renderingVersion: 5,
+            folderColorIntensity: 0,
+            textColorMode: SpaceTextColorMode.automatic,
+            hasCustomAppearance: false,
+            gradientKind: nil,
+            symbolGradient: nil,
+            colorGradients: nil
+        ),
+        swatch: BrandColor(red: 0.44, green: 0.46, blue: 0.5, alpha: 1),
+        followsSystemAccent: false
+    )
+    static let system = SpaceAccent(
+        tag: 9,
+        name: "system",
+        legacyColors: [
+            BrandColor(red: 0.08, green: 0.15, blue: 0.23, alpha: 1),
+            BrandColor(red: 0.22, green: 0.42, blue: 0.64, alpha: 1),
+            BrandColor(red: 0.88, green: 0.67, blue: 0.25, alpha: 1)
+        ],
+        house: SpaceBranding(
+            colors: ColorPalette(
+                colors: [
+                    BrandColor(red: 0.09, green: 0.133, blue: 0.22, alpha: 1),
+                    BrandColor(red: 0.949, green: 0.757, blue: 0.306, alpha: 1),
+                    BrandColor(red: 0.914, green: 0.376, blue: 0.294, alpha: 1)
+                ]
+            ),
+            bannerPattern: SpaceBannerPattern.solid,
+            bannerStrength: 1,
+            readabilityFade: 0.45,
+            keepsControlsReadable: true,
+            themeMode: SpaceThemeMode.banner,
+            gradientAngle: 0,
+            textureStrength: 0,
+            iconStyle: SpaceIconStyle.layeredOhm,
+            symbolColor: nil,
+            ohm: SpaceOhm(
+                backplate: OhmBackplate.softShield,
+                fieldDivision: OhmFieldDivision.plain,
+                ordinary: OhmOrdinary.none,
+                trim: OhmTrim.none,
+                symbol: OhmSymbol.brightStar,
+                chargeLayout: OhmChargeLayout.single,
+                backplateColorIndex: 2,
+                secondaryFieldColorIndex: 0,
+                ordinaryColorIndex: 1,
+                trimColorIndex: 1,
+                symbolColorIndex: 1,
+                startingPresetID: nil,
+                edgeColorIndex: 0,
+                palette: nil,
+                charge: nil,
+                plateScale: 1,
+                edgeWidth: 0,
+                divisionCount: 4,
+                finish: OhmFinish.flat,
+                ordinaryWidth: 1,
+                trimWeight: 0.75,
+                trimDetail: 12,
+                chargeScale: 1.21,
+                chargeOffset: 0,
+                chargeWeight: OhmChargeWeight.bold,
+                sheenAngle: 45,
+                sealTeeth: 12,
+                showsOutline: false,
+                depth: OhmDepth.figure,
+                paletteGradients: nil
+            ),
+            renderingVersion: 6,
+            folderColorIntensity: 0,
+            textColorMode: SpaceTextColorMode.automatic,
+            hasCustomAppearance: false,
+            gradientKind: nil,
+            symbolGradient: nil,
+            colorGradients: PaletteGradients(
+                slots: [
+                    BrandGradient(
+                        colors: ColorPalette(
+                            colors: [
+                                BrandColor(red: 0.18, green: 0.294, blue: 0.408, alpha: 1),
+                                BrandColor(red: 0.353, green: 0.608, blue: 0.784, alpha: 1)
+                            ]
+                        ),
+                        kind: nil,
+                        angle: 75
+                    )
+                ]
+            )
+        ),
+        swatch: BrandColor(red: 0.22, green: 0.42, blue: 0.64, alpha: 1),
+        followsSystemAccent: true
     )
 
-    static let all: [SpaceAccent] = [indigo, orange, teal, rose]
+    static let all: [SpaceAccent] = [indigo, orange, teal, rose, blue, green, pink, purple, graphite, system]
 
     static func named(_ name: String?) -> SpaceAccent? {
         all.first { $0.name == name }
@@ -40252,12 +40786,20 @@ struct SpaceAccent: Hashable, Sendable {
         let legacyColors: [BrandColor]
         let house: SpaceBranding
         let swatch: BrandColor
+        let followsSystemAccent: Bool
 
-        init(name: String, legacyColors: [BrandColor], house: SpaceBranding, swatch: BrandColor) {
+        init(
+            name: String,
+            legacyColors: [BrandColor],
+            house: SpaceBranding,
+            swatch: BrandColor,
+            followsSystemAccent: Bool
+        ) {
             self.name = name
             self.legacyColors = legacyColors
             self.house = house
             self.swatch = swatch
+            self.followsSystemAccent = followsSystemAccent
         }
     }
 }
@@ -45777,6 +46319,18 @@ struct UrlScheme: Hashable, Sendable {
         disposition: ExternalSchemeDisposition.blocked,
         appInitiatedDisposition: ExternalSchemeDisposition.engine
     )
+    static let xSafariHttp = UrlScheme(
+        tag: 10,
+        name: "x-safari-http",
+        disposition: ExternalSchemeDisposition.blocked,
+        appInitiatedDisposition: ExternalSchemeDisposition.blocked
+    )
+    static let xSafariHttps = UrlScheme(
+        tag: 11,
+        name: "x-safari-https",
+        disposition: ExternalSchemeDisposition.blocked,
+        appInitiatedDisposition: ExternalSchemeDisposition.blocked
+    )
 
     static let all: [UrlScheme] = [
         http,
@@ -45788,7 +46342,9 @@ struct UrlScheme: Hashable, Sendable {
         data,
         webKitExtension,
         javaScript,
-        file
+        file,
+        xSafariHttp,
+        xSafariHttps
     ]
 
     static func named(_ name: String?) -> UrlScheme? {
@@ -45857,7 +46413,7 @@ struct UtilityFilter: Hashable, Sendable {
     static let archiveQuickWindow = UtilityFilter(
         tag: 4,
         name: "archive.quickWindow",
-        title: LocalizedStringResource("Quick Windows"),
+        title: LocalizedStringResource("Mini Windows"),
         symbol: "timer"
     )
     static let historyToday = UtilityFilter(
@@ -47663,11 +48219,7 @@ final class TabStateModel: ObservedModel, Identifiable {
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ImportPreview {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ImportProfile {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ImportedCredential {}
-@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ImportedSpaces {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ImportedWorkspace {}
-@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum InstalledImportProfile {}
-@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum InstalledImportProfiles {}
-@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum InstalledImportSources {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum InternalLinkFollowed {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum LaunchSetup {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum LaunchSetupGate {}
@@ -47718,7 +48270,6 @@ final class TabStateModel: ObservedModel, Identifiable {
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ProtectedMediaUnavailable {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ReadArchive {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ReadImport {}
-@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ReadInstalledImport {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ReaderModeBridge {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ReaderModeState {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ReaderModeStep {}
@@ -47787,8 +48338,6 @@ final class TabStateModel: ObservedModel, Identifiable {
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SpectrumHue {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SplitDropTarget {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SplitGroupContextMenu {}
-@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum StandaloneQuickWindowDestination {}
-@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum StandaloneQuickWindowSpace {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum StoreListingExtension {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum StoreListingInstall {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum StoreListingMatch {}

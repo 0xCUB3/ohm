@@ -1,12 +1,12 @@
 import SwiftUI
 @_spi(Textual) import SwiftUIMath
 
-/// Shared bounded `NSCache` factory with automatic eviction under macOS/iOS memory pressure.
 private final class MathCacheBox<Value>: @unchecked Sendable {
     let value: Value
     init(_ value: Value) { self.value = value }
 }
 
+/// Shared bounded `NSCache` factory with automatic eviction under macOS/iOS memory pressure.
 private final class MathCacheRegistry: @unchecked Sendable {
     static let shared = MathCacheRegistry()
     private let lock = NSLock()
@@ -21,31 +21,26 @@ private final class MathCacheRegistry: @unchecked Sendable {
 
     static func make<Value: AnyObject>(countLimit: Int, totalCostLimit: Int) -> NSCache<NSString, Value> {
         let cache = NSCache<NSString, Value>()
-        cache.countLimit = countLimit
-        cache.totalCostLimit = totalCostLimit
-        shared.lock.lock()
-        shared.evictors.append { [weak cache] in cache?.removeAllObjects() }
-        shared.lock.unlock()
+        (cache.countLimit, cache.totalCostLimit) = (countLimit, totalCostLimit)
+        shared.lock.withLock { shared.evictors.append { [weak cache] in cache?.removeAllObjects() } }
         return cache
     }
 
     private func evictAll() {
-        lock.lock()
-        let current = evictors
-        lock.unlock()
-        for evict in current { evict() }
+        for evict in lock.withLock({ evictors }) { evict() }
     }
 }
 
 /// Shared scanner for LaTeX environment tags (`\begin{...}` / `\end{...}`) and escape-aware brace matching.
 private enum LaTeXScanner {
-    static func readEnvironment(
-        prefix: String, in text: String, at index: String.Index
-    ) -> (name: String, nextIndex: String.Index)? {
-        guard text[index...].hasPrefix(prefix) else { return nil }
-        let nameStart = text.index(index, offsetBy: prefix.count)
-        guard let close = text[nameStart...].firstIndex(of: "}") else { return nil }
-        return (String(text[nameStart..<close]), text.index(after: close))
+    static func nextEnvironment(
+        in text: String, at index: String.Index
+    ) -> (isBegin: Bool, name: String, nextIndex: String.Index)? {
+        let isBegin = text[index...].hasPrefix("\\begin{")
+        guard isBegin || text[index...].hasPrefix("\\end{") else { return nil }
+        let start = text.index(index, offsetBy: isBegin ? 7 : 5)
+        guard let close = text[start...].firstIndex(of: "}") else { return nil }
+        return (isBegin, String(text[start..<close]), text.index(after: close))
     }
 
     static func endOfBraces(in text: String, from start: String.Index) -> String.Index {
@@ -75,6 +70,17 @@ private enum LaTeXScanner {
         return (start..<fullEnd, String(text[text.index(after: open)..<text.index(before: fullEnd)]))
     }
 
+    static func replaceAll(_ command: String, in text: inout String, keepArgument: Bool) {
+        while let match = findCommand(command, in: text) {
+            text.replaceSubrange(match.fullRange, with: keepArgument ? match.argument : "")
+        }
+    }
+
+    static func stripOuter(_ open: String, _ close: String, from text: String) -> String? {
+        guard text.hasPrefix(open), text.hasSuffix(close) else { return nil }
+        return String(text.dropFirst(open.count).dropLast(close.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     static func skipOptionalBrackets(in text: String, from start: String.Index) -> String.Index {
         guard start < text.endIndex, text[start] == "[" else { return start }
         return text[start...].firstIndex(of: "]").map { text.index(after: $0) } ?? text.endIndex
@@ -87,8 +93,7 @@ private enum LaTeXScanner {
 
 /// Parses Markdown text into blocks including display math (`$$...$$`, `\[...\]`),
 /// pipe tables, headings, code fences, and paragraphs, and splits inline paragraphs
-/// into Markdown spans and inline LaTeX spans (`$...$`, `\(...\)`), ignoring code fences
-/// and inline code spans and avoiding false positives on currency (`$5`).
+/// into Markdown spans and inline LaTeX spans (`$...$`, `\(...\)`).
 enum BrowserAskMathParser {
     // MARK: - Types
 
@@ -153,6 +158,9 @@ enum BrowserAskMathParser {
         "gather", "gather*", "gathered", "multline", "multline*",
     ]
     private static let taskBoxes: [(String, Bool)] = [("[ ] ", false), ("[x] ", true), ("[X] ", true)]
+    private static let bulletMarkers: Set<Substring> = ["-", "*", "+", "•"]
+    private static let horizontalRuleChars: Set<Character> = ["-", "*", "_"]
+    private static let inlineMathOperators: Set<Character> = Set("\\^_=<>+-/*")
 
     // MARK: - Actions
 
@@ -178,40 +186,33 @@ enum BrowserAskMathParser {
     }
 
     static func blocks(in text: String) -> [Block] {
-        var result: [Block] = []
-        var paragraph: [String] = []
-        var code: (marker: Character, length: Int, language: String?, lines: [String])?
+        var (result, paragraph) = ([Block](), [Substring]())
+        var code: (marker: Character, length: Int, language: String?, lines: [Substring])?
         var mathBlock: (closing: String, lines: [String])?
-        let lines = text.components(separatedBy: "\n")
-        var lineIndex = 0
-        var list: [ListItem] = []
-        var listIndents: [Int] = []
-        var isAfterBlank = false
-
-        func endParagraphText() {
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        var (lineIndex, isAfterBlank, list, listIndents) = (0, false, [ListItem](), [Int]())
+        func flushParagraph() {
             if !paragraph.isEmpty { result.append(.paragraph(paragraph.joined(separator: "\n"))) }
             paragraph = []
         }
-        func endList() {
+        func flushList() {
             if !list.isEmpty { result.append(.list(list)) }
-            list = []
-            listIndents = []
+            (list, listIndents) = ([], [])
         }
-        func endParagraph() {
-            endList()
-            endParagraphText()
+        func flushAll() {
+            flushList()
+            flushParagraph()
         }
-        func addsToList(_ line: String) -> Bool {
+        func addsToList(_ line: Substring) -> Bool {
             let indent = line.prefix { $0 == " " || $0 == "\t" }.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
-            guard let item = listItem(line.trimmingCharacters(in: .whitespaces)) else {
+            let trimmedLine = line.trimmingCharacters(in: .whitespaces)
+            guard let item = listItem(trimmedLine) else {
                 guard !list.isEmpty, !isAfterBlank || indent >= 2 else { return false }
-                list[list.count - 1].text += (isAfterBlank ? "\n\n" : "\n") + line.trimmingCharacters(in: .whitespaces)
+                list[list.count - 1].text += (isAfterBlank ? "\n\n" : "\n") + trimmedLine
                 return true
             }
-            if list.isEmpty, case .number(let number) = item.marker, number.dropLast() != "1", !paragraph.isEmpty {
-                return false
-            }
-            endParagraphText()
+            if list.isEmpty, case .number(let n) = item.marker, n.dropLast() != "1", !paragraph.isEmpty { return false }
+            flushParagraph()
             while let last = listIndents.last, indent < last { listIndents.removeLast() }
             list.append(
                 ListItem(
@@ -224,131 +225,121 @@ enum BrowserAskMathParser {
         while lineIndex < lines.count {
             let line = lines[lineIndex]
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-
+            let currentIndex = lineIndex
+            lineIndex += 1
             if let openCode = code {
-                if let closeFence = codeFenceMarker(in: trimmed),
-                    closeFence.character == openCode.marker,
-                    closeFence.length >= openCode.length,
-                    trimmed.dropFirst(closeFence.length).trimmingCharacters(in: .whitespaces).isEmpty
+                if let close = codeFenceMarker(in: trimmed), close.character == openCode.marker,
+                    close.length >= openCode.length,
+                    trimmed.dropFirst(close.length).trimmingCharacters(in: .whitespaces).isEmpty
                 {
                     result.append(.code(language: openCode.language, code: openCode.lines.joined(separator: "\n")))
                     code = nil
                 } else {
                     code?.lines.append(line)
                 }
-                lineIndex += 1
                 continue
             }
             if let openMath = mathBlock {
                 if trimmed.hasSuffix(openMath.closing) {
-                    let isEnv = openMath.closing.hasPrefix("\\end{")
-                    let last = isEnv ? trimmed : String(trimmed.dropLast(openMath.closing.count))
+                    let last =
+                        openMath.closing.hasPrefix("\\end{")
+                        ? trimmed : String(trimmed.dropLast(openMath.closing.count))
                     let body = (openMath.lines + [last]).joined(separator: "\n")
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                     if !body.isEmpty { result.append(.displayMath(body)) }
                     mathBlock = nil
                 } else {
-                    mathBlock?.lines.append(line)
+                    mathBlock?.lines.append(String(line))
                 }
-                lineIndex += 1
                 continue
             }
-            if let parsedTable = parseTable(in: lines, startingAt: lineIndex) {
-                endParagraph()
-                result.append(parsedTable.block)
-                lineIndex = parsedTable.nextIndex
+            if let table = parseTable(in: lines, startingAt: currentIndex) {
+                flushAll()
+                result.append(table.block)
+                lineIndex = table.nextIndex
                 continue
             }
-            if let openFence = codeFenceMarker(in: trimmed) {
-                let info = trimmed.dropFirst(openFence.length).trimmingCharacters(in: .whitespaces)
-                if openFence.character != "`" || !info.contains("`") {
-                    endParagraph()
-                    code = (openFence.character, openFence.length, info.isEmpty ? nil : info, [])
-                    lineIndex += 1
+            if let open = codeFenceMarker(in: trimmed) {
+                let info = trimmed.dropFirst(open.length).trimmingCharacters(in: .whitespaces)
+                if open.character != "`" || !info.contains("`") {
+                    flushAll()
+                    code = (open.character, open.length, info.isEmpty ? nil : info, [])
                     continue
                 }
             }
             if let pictures = pictures(in: trimmed) {
-                endParagraph()
+                flushAll()
                 if case .pictures(let before)? = result.last {
                     result[result.count - 1] = .pictures(before + pictures)
                 } else {
                     result.append(.pictures(pictures))
                 }
             } else if trimmed.hasPrefix("<details"),
-                let end = lines[lineIndex...].firstIndex(where: { $0.contains("</details>") })
+                let end = lines[currentIndex...].firstIndex(where: { $0.contains("</details>") })
             {
-                endParagraph()
-                result.append(details(lines[lineIndex...end].joined(separator: "\n")))
+                flushAll()
+                result.append(details(lines[currentIndex...end].joined(separator: "\n")))
                 lineIndex = end + 1
-                isAfterBlank = false
-                continue
             } else if isHorizontalRule(trimmed) {
-                endParagraph()
+                flushAll()
                 result.append(.divider)
-            } else if let closing = trimmed.hasPrefix("$$") ? "$$" : trimmed.hasPrefix("\\[") ? "\\]" : nil {
-                endParagraph()
+            } else if let closing = trimmed.hasPrefix("$$") ? "$$" : (trimmed.hasPrefix("\\[") ? "\\]" : nil) {
+                flushAll()
                 let afterOpen = String(trimmed.dropFirst(2))
                 let first = afterOpen.trimmingCharacters(in: .whitespaces)
-                if let closeRange = afterOpen.range(of: closing), closeRange.upperBound == afterOpen.endIndex {
-                    let inner = String(afterOpen[..<closeRange.lowerBound]).trimmingCharacters(in: .whitespaces)
+                if let close = afterOpen.range(of: closing), close.upperBound == afterOpen.endIndex {
+                    let inner = String(afterOpen[..<close.lowerBound]).trimmingCharacters(in: .whitespaces)
                     if !inner.isEmpty { result.append(.displayMath(inner)) }
-                } else if afterOpen.contains(closing), let inlineSplit = splitInlineDisplayMath(line) {
-                    result.append(contentsOf: inlineSplit)
+                } else if afterOpen.contains(closing), let split = splitInlineDisplayMath(line) {
+                    result.append(contentsOf: split)
                 } else {
                     mathBlock = (closing, first.isEmpty ? [] : [first])
                 }
-            } else if let env = LaTeXScanner.readEnvironment(prefix: "\\begin{", in: trimmed, at: trimmed.startIndex),
+            } else if let env = LaTeXScanner.nextEnvironment(in: trimmed, at: trimmed.startIndex), env.isBegin,
                 bareDisplayEnvs.contains(env.name)
             {
-                endParagraph()
+                flushAll()
                 let closing = "\\end{\(env.name)}"
                 if trimmed.contains(closing) {
                     result.append(.displayMath(trimmed))
                 } else {
                     mathBlock = (closing, [trimmed])
                 }
-            } else if let inlineSplit = splitInlineDisplayMath(line) {
-                endParagraph()
-                result.append(contentsOf: inlineSplit)
+            } else if let split = splitInlineDisplayMath(line) {
+                flushAll()
+                result.append(contentsOf: split)
             } else if trimmed.isEmpty {
-                endParagraphText()
+                flushParagraph()
                 isAfterBlank = true
-                lineIndex += 1
                 continue
             } else if let heading = parseHeading(trimmed) {
-                endParagraph()
+                flushAll()
                 result.append(.heading(level: heading.level, text: heading.text))
             } else if isQuoteLine(trimmed) {
-                endList()
-                if let last = paragraph.last, !isQuoteLine(last) { endParagraph() }
-                paragraph.append(trimmed)
+                flushList()
+                if let last = paragraph.last, !isQuoteLine(String(last)) { flushAll() }
+                paragraph.append(trimmed[...])
             } else if !addsToList(line) {
-                endList()
-                if let last = paragraph.last, isQuoteLine(last) { endParagraph() }
+                flushList()
+                if let last = paragraph.last, isQuoteLine(String(last)) { flushAll() }
                 paragraph.append(line)
             }
             isAfterBlank = false
-            lineIndex += 1
         }
 
         if let openCode = code {
             result.append(.code(language: openCode.language, code: openCode.lines.joined(separator: "\n")))
         }
         if let openMath = mathBlock, !openMath.lines.isEmpty {
-            // Unclosed display math while streaming: render cleanly as raw text until closed.
-            endList()
-            paragraph.append(openMath.lines.joined(separator: "\n"))
+            flushList()
+            paragraph.append(openMath.lines.joined(separator: "\n")[...])
         }
-        endParagraph()
+        flushAll()
         return result
     }
 
     static func inlineSegments(in text: String) -> [InlineSegment] {
-        var segments: [InlineSegment] = []
-        var buffer = ""
-        let chars = Array(text)
-        var i = 0
+        var (segments, buffer, chars, i) = ([InlineSegment](), "", Array(text), 0)
         func flush() {
             if !buffer.isEmpty { segments.append(.markdown(buffer)) }
             buffer = ""
@@ -359,23 +350,24 @@ enum BrowserAskMathParser {
                 i = appendCodeSpan(in: chars, from: i, to: &buffer)
                 continue
             }
-            if ch == "\\", i + 1 < chars.count, chars[i + 1] == "(",
-                let closeIdx = findClosingParenMath(in: chars, from: i + 2)
-            {
-                let inner = String(chars[(i + 2)..<closeIdx]).trimmingCharacters(in: .whitespaces)
-                if !inner.isEmpty {
-                    flush()
-                    segments.append(.math(inner, raw: String(chars[i..<(closeIdx + 2)])))
-                    i = closeIdx + 2
+            if ch == "\\", i + 1 < chars.count {
+                if chars[i + 1] == "(",
+                    let closeIdx = findClosingPair(
+                        in: chars, from: i + 2, first: "\\", second: ")", stopAtNewline: true)
+                {
+                    let inner = String(chars[(i + 2)..<closeIdx]).trimmingCharacters(in: .whitespaces)
+                    if !inner.isEmpty {
+                        flush()
+                        segments.append(.math(inner, raw: String(chars[i..<(closeIdx + 2)])))
+                        i = closeIdx + 2
+                        continue
+                    }
+                } else if chars[i + 1] == "$" {
+                    buffer.append("$")
+                    i += 2
                     continue
                 }
-            }
-            if ch == "\\", i + 1 < chars.count, chars[i + 1] == "$" {
-                buffer.append("$")
-                i += 2
-                continue
-            }
-            if ch == "$", i + 1 < chars.count, chars[i + 1] != "$",
+            } else if ch == "$", i + 1 < chars.count, chars[i + 1] != "$",
                 let closeIdx = findClosingDollarMath(in: chars, from: i + 1)
             {
                 let inner = String(chars[(i + 1)..<closeIdx])
@@ -393,25 +385,28 @@ enum BrowserAskMathParser {
         return segments
     }
 
+    private static func runLength(of target: Character, in chars: [Character], from start: Int) -> Int {
+        var idx = start
+        while idx < chars.count, chars[idx] == target { idx += 1 }
+        return idx - start
+    }
+
     private static func appendCodeSpan(
         in chars: [Character], from start: Int, to out: inout String, requireClosed: Bool = false
     ) -> Int {
-        let span = codeSpan(in: chars, from: start)
-        let end = (!requireClosed || span.isClosed) ? span.end : start + chars[start...].prefix { $0 == "`" }.count
+        let ticks = runLength(of: "`", in: chars, from: start)
+        var (i, isClosed) = (start + ticks, false)
+        while i < chars.count {
+            let run = runLength(of: "`", in: chars, from: i)
+            i += max(1, run)
+            if run == ticks {
+                isClosed = true
+                break
+            }
+        }
+        let end = (!requireClosed || isClosed) ? i : start + ticks
         out.append(contentsOf: chars[start..<end])
         return end
-    }
-
-    /// Where the code span that opens at `start` ends, and whether it closes.
-    private static func codeSpan(in chars: [Character], from start: Int) -> (end: Int, isClosed: Bool) {
-        let ticks = chars[start...].prefix { $0 == "`" }.count
-        var i = start + ticks
-        while i < chars.count {
-            let run = chars[i...].prefix { $0 == "`" }.count
-            i += max(1, run)
-            if run == ticks { return (i, true) }
-        }
-        return (i, false)
     }
 
     private static func details(_ html: String) -> Block {
@@ -433,7 +428,7 @@ enum BrowserAskMathParser {
         let marker = trimmed[..<space]
         let text = trimmed[space...].trimmingCharacters(in: .whitespaces)
         guard !text.isEmpty else { return nil }
-        if ["-", "*", "+", "•"].contains(marker) {
+        if bulletMarkers.contains(marker) {
             for (box, isDone) in taskBoxes where text.hasPrefix(box) {
                 return (.task(isDone: isDone), String(text.dropFirst(box.count)))
             }
@@ -446,11 +441,17 @@ enum BrowserAskMathParser {
     }
 
     private static func isHorizontalRule(_ trimmed: String) -> Bool {
-        let stripped = trimmed.filter { !$0.isWhitespace }
-        guard stripped.count >= 3, let first = stripped.first, first == "-" || first == "*" || first == "_" else {
-            return false
+        var (first, count): (Character?, Int) = (nil, 0)
+        for ch in trimmed where !ch.isWhitespace {
+            if let expected = first {
+                guard ch == expected else { return false }
+            } else {
+                guard horizontalRuleChars.contains(ch) else { return false }
+                first = ch
+            }
+            count += 1
         }
-        return stripped.allSatisfy { $0 == first }
+        return count >= 3
     }
 
     private static func parseHeading(_ trimmed: String) -> (level: Int, text: String)? {
@@ -463,13 +464,9 @@ enum BrowserAskMathParser {
     }
 
     /// Splits a paragraph line containing inline display math (`$$...$$` or `\[...\]`) outside code spans.
-    private static func splitInlineDisplayMath(_ line: String) -> [Block]? {
+    private static func splitInlineDisplayMath(_ line: Substring) -> [Block]? {
         guard line.contains("$$") || line.contains("\\[") else { return nil }
-        var blocks: [Block] = []
-        var buffer = ""
-        let chars = Array(line)
-        var i = 0
-        var foundDisplay = false
+        var (blocks, buffer, chars, i, found) = ([Block](), "", Array(line), 0, false)
         func flush() {
             let trimmed = buffer.trimmingCharacters(in: .whitespaces)
             if !trimmed.isEmpty { blocks.append(.paragraph(trimmed)) }
@@ -480,18 +477,16 @@ enum BrowserAskMathParser {
                 i = appendCodeSpan(in: chars, from: i, to: &buffer)
                 continue
             }
-            if i + 1 < chars.count,
-                (chars[i] == "$" && chars[i + 1] == "$") || (chars[i] == "\\" && chars[i + 1] == "[")
-            {
-                let close: [Character] = chars[i] == "$" ? ["$", "$"] : ["\\", "]"]
-                if let closeIdx = (i + 2..<max(i + 2, chars.count - 1)).first(where: {
-                    chars[$0...($0 + 1)].elementsEqual(close)
-                }) {
+            let isDollar = i + 1 < chars.count && chars[i] == "$" && chars[i + 1] == "$"
+            let isBracket = i + 1 < chars.count && chars[i] == "\\" && chars[i + 1] == "["
+            if isDollar || isBracket {
+                let (c0, c1): (Character, Character) = isDollar ? ("$", "$") : ("\\", "]")
+                if let closeIdx = findClosingPair(in: chars, from: i + 2, first: c0, second: c1, stopAtNewline: false) {
                     let inner = String(chars[(i + 2)..<closeIdx]).trimmingCharacters(in: .whitespaces)
                     if !inner.isEmpty {
                         flush()
                         blocks.append(.displayMath(inner))
-                        foundDisplay = true
+                        found = true
                         i = closeIdx + 2
                         continue
                     }
@@ -500,18 +495,19 @@ enum BrowserAskMathParser {
             buffer.append(chars[i])
             i += 1
         }
-        guard foundDisplay else { return nil }
+        guard found else { return nil }
         flush()
         return blocks
     }
 
-    private static func parseTable(in lines: [String], startingAt startIndex: Int) -> (block: Block, nextIndex: Int)? {
+    private static func parseTable(
+        in lines: [Substring], startingAt startIndex: Int
+    ) -> (block: Block, nextIndex: Int)? {
         guard startIndex + 2 < lines.count,
             let headers = splitTableCells(lines[startIndex]), !headers.isEmpty,
             let alignments = parseTableAlignments(lines[startIndex + 1]), alignments.count == headers.count
         else { return nil }
-        var rows: [[String]] = []
-        var idx = startIndex + 2
+        var (rows, idx) = ([[String]](), startIndex + 2)
         while idx < lines.count {
             let trimmed = lines[idx].trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty, trimmed.contains("|"), let cells = splitTableCells(lines[idx]) else { break }
@@ -522,13 +518,10 @@ enum BrowserAskMathParser {
         return rows.isEmpty ? nil : (.table(headers: headers, alignments: alignments, rows: rows), idx)
     }
 
-    private static func splitTableCells(_ line: String) -> [String]? {
+    private static func splitTableCells(_ line: Substring) -> [String]? {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         guard trimmed.contains("|") else { return nil }
-        var cells: [String] = []
-        var current = ""
-        let chars = Array(trimmed)
-        var i = 0
+        var (cells, current, chars, i) = ([String](), "", Array(trimmed), 0)
         while i < chars.count {
             if chars[i] == "`" {
                 i = appendCodeSpan(in: chars, from: i, to: &current, requireClosed: true)
@@ -555,24 +548,26 @@ enum BrowserAskMathParser {
         return cells.isEmpty ? nil : cells
     }
 
-    private static func parseTableAlignments(_ line: String) -> [TableAlignment]? {
+    private static func parseTableAlignments(_ line: Substring) -> [TableAlignment]? {
         guard let cells = splitTableCells(line), !cells.isEmpty else { return nil }
         var alignments: [TableAlignment] = []
         alignments.reserveCapacity(cells.count)
         for cell in cells {
-            let trimmed = cell.trimmingCharacters(in: .whitespaces)
-            let (lead, trail) = (trimmed.hasPrefix(":"), trimmed.hasSuffix(":"))
-            let core = trimmed.dropFirst(lead ? 1 : 0).dropLast(trail && trimmed.count > (lead ? 1 : 0) ? 1 : 0)
+            let t = cell.trimmingCharacters(in: .whitespaces)
+            let (lead, trail) = (t.hasPrefix(":"), t.hasSuffix(":"))
+            let core = t.dropFirst(lead ? 1 : 0).dropLast(trail && t.count > (lead ? 1 : 0) ? 1 : 0)
             guard !core.isEmpty, core.allSatisfy({ $0 == "-" }) else { return nil }
             alignments.append(lead && trail ? .center : (trail ? .trailing : .leading))
         }
         return alignments
     }
 
-    private static func findClosingParenMath(in chars: [Character], from start: Int) -> Int? {
+    private static func findClosingPair(
+        in chars: [Character], from start: Int, first: Character, second: Character, stopAtNewline: Bool
+    ) -> Int? {
         for j in start..<max(start, chars.count - 1) {
-            if chars[j] == "\n" { return nil }
-            if chars[j] == "\\", chars[j + 1] == ")" { return j }
+            if stopAtNewline && chars[j] == "\n" { return nil }
+            if chars[j] == first, chars[j + 1] == second { return j }
         }
         return nil
     }
@@ -580,8 +575,7 @@ enum BrowserAskMathParser {
     private static func findClosingDollarMath(in chars: [Character], from start: Int) -> Int? {
         guard start < chars.count, !chars[start].isWhitespace else { return nil }
         var j = start
-        while j < chars.count {
-            if chars[j] == "\n" { return nil }
+        while j < chars.count, chars[j] != "\n" {
             if chars[j] == "\\", j + 1 < chars.count {
                 j += 2
                 continue
@@ -598,7 +592,7 @@ enum BrowserAskMathParser {
     /// Distinguishes `$0 < c < 1$` or `$M$` from currency pairs like `$5 and $10`.
     private static func isLikelyInlineMath(_ inner: String) -> Bool {
         guard let first = inner.first, first.isNumber, inner.split(separator: " ").count >= 2 else { return true }
-        return inner.contains { "\\^_=<>+-/*".contains($0) }
+        return inner.contains { inlineMathOperators.contains($0) }
     }
 }
 
@@ -628,14 +622,32 @@ struct BrowserAskDisplayMathBlock: View {
 
     private static let linesCache: NSCache<NSString, MathCacheBox<MeasuredLines>> = MathCacheRegistry.make(
         countLimit: 512, totalCostLimit: 2 * 1_024 * 1_024)
-    private static let unwrappedEnvs = ["equation*", "equation", "multline*", "multline"]
-    private static let envAliases: [(String, String)] = [
+    private static let unwrappedEnvTags: [(open: String, close: String)] = [
+        "equation*", "equation", "multline*", "multline",
+    ].map { ("\\begin{\($0)}", "\\end{\($0)}") }
+    private static let envAliasPairs: [(from: String, to: String)] = [
         ("align*", "aligned"), ("align", "aligned"), ("gather*", "gather"),
         ("gathered", "gather"), ("dcases", "cases"), ("rcases", "cases"),
-    ]
-    private static let macroAliases: [(String, String)] = [
-        ("\\operatorname{", "\\mathrm{"), ("\\boldsymbol{", "\\bm{"),
-        ("\\mathbbm{", "\\mathbb{"), ("\\iff", "\\Longleftrightarrow"),
+    ].flatMap { [("\\begin{\($0.0)}", "\\begin{\($0.1)}"), ("\\end{\($0.0)}", "\\end{\($0.1)}")] }
+    /// What SwiftUIMath typesets in place of each macro it doesn't know, by the macro's whole name.
+    private static let macroAliases: [Substring: String] = [
+        "varnothing": #"\emptyset"#, "smallsetminus": #"\setminus"#,
+        "dots": #"\ldots"#, "dotsc": #"\ldots"#, "dotso": #"\ldots"#,
+        "dotsb": #"\cdots"#, "dotsm": #"\cdots"#, "dotsi": #"\cdots"#,
+        "iff": #"\Longleftrightarrow"#, "impliedby": #"\Longleftarrow"#,
+        "coloneqq": ":=", "eqqcolon": "=:", "leqslant": #"\leq"#, "geqslant": #"\geq"#,
+        "subsetneq": #"\subset"#, "supsetneq": #"\supset"#,
+        "nsubseteq": #"\not\subseteq"#, "nsupseteq": #"\not\supseteq"#,
+        "nmid": #"\text{∤}"#, "colon": ":", "lesssim": #"\text{≲}"#, "gtrsim": #"\text{≳}"#,
+        "triangleq": #"\text{≜}"#, "rtimes": #"\text{⋊}"#, "ltimes": #"\text{⋉}"#,
+        "checkmark": #"\text{✓}"#,
+        "longmapsto": #"\mapsto"#, "hookrightarrow": #"\rightarrow"#, "twoheadrightarrow": #"\rightarrow"#,
+        "rightharpoonup": #"\rightarrow"#, "therefore": #"\text{∴}"#, "because": #"\text{∵}"#,
+        "blacksquare": #"\square"#, "qed": #"\square"#, "dbinom": #"\binom"#, "tbinom": #"\binom"#,
+        "operatorname": #"\mathrm"#, "operatorname*": #"\mathrm"#, "boldsymbol": #"\bm"#,
+        "mathbbm": #"\mathbb"#, "mathscr": #"\mathcal"#, "lvert": "|", "rvert": "|", "lVert": #"\|"#, "rVert": #"\|"#,
+        // The space TeX sets around a binary operator, and not `\,`, whose comma would split a wide equation.
+        "bmod": #"\>\mathrm{mod}\>"#, "notag": "", "nonumber": "",
     ]
     private static let commaSeparators = [
         ",\\qquad", ", \\qquad", ",\\quad", ", \\quad", ",\\;", ", \\;",
@@ -645,18 +657,24 @@ struct BrowserAskDisplayMathBlock: View {
     private static let matrixEnvs: Set<String> = [
         "matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix", "smallmatrix", "array", "cases",
     ]
+    private static var overflowMask: some View {
+        HStack(spacing: 0) {
+            Rectangle()
+            LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: 24)
+        }
+    }
 
     // MARK: - Variables
 
     let latex: String
     var fontSize: CGFloat = 15
-    @State private var containerWidth: CGFloat = 480
+    @Environment(\.orbitAskWidth) private var contentWidth
 
     // MARK: - Actions
 
     var body: some View {
         let font = Math.Font(name: .latinModern, size: fontSize)
-        let availableWidth = max(220, containerWidth - 2)
+        let availableWidth = max(220, (contentWidth ?? 480) - 2)
         let prepared = Self.extractDisplayDecorations(latex)
         let lines = Self.renderableLines(from: prepared.body, font: font, maxWidth: availableWidth)
         Group {
@@ -668,64 +686,43 @@ struct BrowserAskDisplayMathBlock: View {
                                 ScrollView(.horizontal, showsIndicators: false) {
                                     equation(line.expr, font: font, isBoxed: prepared.isBoxed).padding(.trailing, 28)
                                 }
-                                .defaultScrollAnchor(.leading)
-                                .mask {
-                                    HStack(spacing: 0) {
-                                        Rectangle()
-                                        LinearGradient(
-                                            colors: [.black, .clear], startPoint: .leading, endPoint: .trailing
-                                        )
-                                        .frame(width: 24)
-                                    }
-                                }
+                                .defaultScrollAnchor(.leading).mask { Self.overflowMask }
                             } else {
                                 equation(line.expr, font: font, isBoxed: prepared.isBoxed)
                                     .frame(maxWidth: .infinity).allowsHitTesting(false)
                             }
                             if let tag = prepared.tag, index == lines.count - 1 {
-                                Text(verbatim: "(\(tag))")
-                                    .font(.system(size: max(11, fontSize - 2)))
+                                Text(verbatim: "(\(tag))").font(.system(size: max(11, fontSize - 2)))
                                     .foregroundStyle(.secondary).monospacedDigit()
                             }
                         }
                     }
                 }
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity)
-                .accessibilityLabel(Text(verbatim: latex))
+                .padding(.vertical, 6).frame(maxWidth: .infinity).accessibilityLabel(Text(verbatim: latex))
                 .contextMenu {
                     Button("Copy LaTeX", systemImage: "doc.on.doc") { OrbitAskMarkdownView.copyString(latex) }
+                        .labelStyle(.titleAndIcon)
                 }
             } else {
                 Text(verbatim: latex).font(.caption.monospaced()).foregroundStyle(.primary).textSelection(.enabled)
             }
         }
-        .onGeometryChange(for: CGFloat.self) {
-            $0.size.width
-        } action: { newWidth in
-            if newWidth > 40, abs(containerWidth - newWidth) > 2 { containerWidth = newWidth }
-        }
     }
 
     private func equation(_ latex: String, font: Math.Font, isBoxed: Bool) -> some View {
         Math(Self.unbroken(#"\displaystyle "# + latex))
-            .mathTypesettingStyle(.display)
-            .mathFont(font)
-            .mathRenderingMode(.multicolor)
-            .padding(.vertical, isBoxed ? 8 : 2)
-            .padding(.horizontal, isBoxed ? 10 : 0)
+            .mathTypesettingStyle(.display).mathFont(font).mathRenderingMode(.multicolor)
+            .padding(.vertical, isBoxed ? 8 : 2).padding(.horizontal, isBoxed ? 10 : 0)
             .overlay {
                 if isBoxed {
-                    RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(
-                        .secondary.opacity(0.6), lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .strokeBorder(.secondary.opacity(0.6), lineWidth: 1)
                 }
             }
     }
 
     /// `formula` in one piece so pixel-rounded widths never break it across lines.
-    static func unbroken(_ formula: String) -> String {
-        #"\begin{matrix}"# + formula + #"\end{matrix}"#
-    }
+    static func unbroken(_ formula: String) -> String { #"\begin{matrix}"# + formula + #"\end{matrix}"# }
 
     /// Extracts an outer `\boxed{...}` frame and optional `\tag{...}` label.
     static func extractDisplayDecorations(_ raw: String) -> DisplayDecorations {
@@ -737,8 +734,7 @@ struct BrowserAskDisplayMathBlock: View {
             text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         var isBoxed = false
-        if text.hasPrefix("\\boxed{"),
-            let boxedRange = LaTeXScanner.findCommand("\\boxed", in: text),
+        if text.hasPrefix("\\boxed{"), let boxedRange = LaTeXScanner.findCommand("\\boxed", in: text),
             boxedRange.fullRange == text.startIndex..<text.endIndex
         {
             isBoxed = true
@@ -758,56 +754,52 @@ struct BrowserAskDisplayMathBlock: View {
             let bounds = Math.typographicBounds(for: prepared, fitting: .unspecified, font: font, style: .display)
             if bounds.width > 0.5, bounds.size.height > 0.5 {
                 let stackedPieces = splitTopLevelQuadSeparators(prepared)
-                let stacked = stackedPieces.count > 1 ? measured(stackedPieces, font: font) : nil
-                let whole = RenderLine(expr: prepared, width: bounds.width)
-                entry = MeasuredLines(whole: whole, stacked: stacked, fallback: [])
+                entry = MeasuredLines(
+                    whole: RenderLine(expr: prepared, width: bounds.width),
+                    stacked: stackedPieces.count > 1 ? measured(stackedPieces, font: font) : nil, fallback: [])
             } else {
                 let unwrapped = unwrapAlignedEnvironment(prepared)
-                entry = MeasuredLines(
-                    whole: nil, stacked: nil, fallback: measured(splitTopLevelEquations(unwrapped), font: font) ?? [])
+                let fallback = measured(splitTopLevelEquations(unwrapped), font: font) ?? []
+                entry = MeasuredLines(whole: nil, stacked: nil, fallback: fallback)
             }
             linesCache.setObject(MathCacheBox(entry), forKey: key, cost: max(1, raw.utf8.count * 2 + 64))
         }
         guard let whole = entry.whole else { return entry.fallback }
-        if whole.width > maxWidth, let stacked = entry.stacked { return stacked }
-        return [whole]
+        return whole.width > maxWidth ? (entry.stacked ?? [whole]) : [whole]
     }
 
     /// Translates KaTeX/AMS environments and macros into equivalents SwiftUIMath typesets natively.
     static func prepareForSwiftUIMath(_ raw: String) -> String {
         var out = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        for env in unwrappedEnvs {
-            let open = "\\begin{\(env)}"
-            let close = "\\end{\(env)}"
-            if out.hasPrefix(open), out.hasSuffix(close) {
-                out = String(out.dropFirst(open.count).dropLast(close.count))
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-            }
+        for (open, close) in unwrappedEnvTags {
+            if let inner = LaTeXScanner.stripOuter(open, close, from: out) { out = inner }
         }
-        for (from, to) in envAliases {
-            out = out.replacingOccurrences(of: "\\begin{\(from)}", with: "\\begin{\(to)}")
-                .replacingOccurrences(of: "\\end{\(from)}", with: "\\end{\(to)}")
-        }
+        for (from, to) in envAliasPairs { out = out.replacingOccurrences(of: from, with: to) }
         out = convertArrayEnvironmentsToMatrix(out)
-        for (from, to) in macroAliases { out = out.replacingOccurrences(of: from, with: to) }
-        while let boxed = LaTeXScanner.findCommand("\\boxed", in: out) {
-            out.replaceSubrange(boxed.fullRange, with: boxed.argument)
-        }
-        while let tag = LaTeXScanner.findCommand("\\tag", in: out) {
-            out.removeSubrange(tag.fullRange)
-        }
+        out = replaceMacros(in: out)
+        LaTeXScanner.replaceAll("\\boxed", in: &out, keepArgument: true)
+        LaTeXScanner.replaceAll("\\underbrace", in: &out, keepArgument: true)
+        LaTeXScanner.replaceAll("\\overbrace", in: &out, keepArgument: true)
+        LaTeXScanner.replaceAll("\\tag", in: &out, keepArgument: false)
         return out.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Reads one command at a time, so neither a longer name such as `\bigcup` nor the text after a `\\` is taken for a
+    /// macro. A delimiter's size goes and the delimiter stays, except for `.`, which stands for none.
+    private static func replaceMacros(in text: String) -> String {
+        text.replacing(
+            /\\(?:(?<size>(?:[bB]igg?[lrm]?|middle)(?![A-Za-z])(?:\s*\.)?)|(?<name>operatorname\*|[A-Za-z]+)|(?<colon>:)|.)/
+        ) { command in
+            if command.size != nil { return "" }
+            if command.colon != nil { return #"\>"# }
+            return command.name.flatMap { macroAliases[$0] } ?? String(command.0)
+        }
     }
 
     /// Splits a wide equation on top-level spacing/comma separators outside environments and delimiters.
     static func splitTopLevelQuadSeparators(_ text: String) -> [String] {
-        var parts: [String] = []
-        var current = ""
-        var envDepth = 0
-        var braceDepth = 0
-        var parenDepth = 0
-        var i = text.startIndex
-
+        var (parts, current, i) = ([String](), "", text.startIndex)
+        var (envDepth, braceDepth, parenDepth) = (0, 0, 0)
         func splitIfEquations(at nextIdx: String.Index) -> Bool {
             let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
             let remainder = text[nextIdx...].trimmingCharacters(in: .whitespacesAndNewlines)
@@ -817,16 +809,9 @@ struct BrowserAskDisplayMathBlock: View {
             i = nextIdx
             return true
         }
-
         while i < text.endIndex {
-            if let env = LaTeXScanner.readEnvironment(prefix: "\\begin{", in: text, at: i) {
-                envDepth += 1
-                current.append(contentsOf: text[i..<env.nextIndex])
-                i = env.nextIndex
-                continue
-            }
-            if let env = LaTeXScanner.readEnvironment(prefix: "\\end{", in: text, at: i) {
-                envDepth = max(0, envDepth - 1)
+            if let env = LaTeXScanner.nextEnvironment(in: text, at: i) {
+                envDepth = env.isBegin ? envDepth + 1 : max(0, envDepth - 1)
                 current.append(contentsOf: text[i..<env.nextIndex])
                 i = env.nextIndex
                 continue
@@ -875,34 +860,31 @@ struct BrowserAskDisplayMathBlock: View {
         let lines = pieces.compactMap { piece -> RenderLine? in
             let cleaned = prepareForSwiftUIMath(normalize(piece))
             let bounds = Math.typographicBounds(for: cleaned, fitting: .unspecified, font: font, style: .display)
-            guard bounds.width > 0.5, bounds.size.height > 0.5 else { return nil }
-            return RenderLine(expr: cleaned, width: bounds.width)
+            return bounds.width > 0.5 && bounds.size.height > 0.5 ? RenderLine(expr: cleaned, width: bounds.width) : nil
         }
         return lines.count == pieces.count ? lines : nil
     }
 
     private static func unwrapAlignedEnvironment(_ text: String) -> String {
-        guard text.hasPrefix("\\begin{aligned}"), text.hasSuffix("\\end{aligned}") else { return text }
-        return String(text.dropFirst("\\begin{aligned}".count).dropLast("\\end{aligned}".count))
-            .replacingOccurrences(of: "&=", with: "=")
-            .replacingOccurrences(of: "&", with: "")
+        guard let inner = LaTeXScanner.stripOuter("\\begin{aligned}", "\\end{aligned}", from: text) else {
+            return text
+        }
+        return inner.replacingOccurrences(of: "&=", with: "=").replacingOccurrences(of: "&", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func convertArrayEnvironmentsToMatrix(_ text: String) -> String {
         guard text.contains("\\begin{array}") else { return text }
-        var out = ""
+        var (out, i) = ("", text.startIndex)
         out.reserveCapacity(text.count)
-        var i = text.startIndex
         while i < text.endIndex {
-            if let env = LaTeXScanner.readEnvironment(prefix: "\\begin{", in: text, at: i), env.name == "array" {
-                out.append("\\begin{matrix}")
+            if let env = LaTeXScanner.nextEnvironment(in: text, at: i), env.name == "array" {
+                out.append(env.isBegin ? "\\begin{matrix}" : "\\end{matrix}")
                 i = env.nextIndex
-                while i < text.endIndex, text[i].isWhitespace { i = text.index(after: i) }
-                if i < text.endIndex, text[i] == "{" { i = LaTeXScanner.endOfBraces(in: text, from: i) }
-            } else if let env = LaTeXScanner.readEnvironment(prefix: "\\end{", in: text, at: i), env.name == "array" {
-                out.append("\\end{matrix}")
-                i = env.nextIndex
+                if env.isBegin {
+                    while i < text.endIndex, text[i].isWhitespace { i = text.index(after: i) }
+                    if i < text.endIndex, text[i] == "{" { i = LaTeXScanner.endOfBraces(in: text, from: i) }
+                }
             } else {
                 out.append(text[i])
                 i = text.index(after: i)
@@ -914,33 +896,25 @@ struct BrowserAskDisplayMathBlock: View {
     /// Wraps cell-leading `-` inside matrix/array environments as `{-}` for tight unary spacing.
     private static func wrapMatrixCellLeadingUnaryMinus(_ text: String) -> String {
         guard text.contains("\\begin{"), text.contains("-") else { return text }
-        var out = ""
+        var (out, i, matrixDepth, atCellStart) = ("", text.startIndex, 0, false)
         out.reserveCapacity(text.count + 16)
-        var i = text.startIndex
-        var matrixDepth = 0
-        var atCellStart = false
-
         while i < text.endIndex {
-            if let env = LaTeXScanner.readEnvironment(prefix: "\\begin{", in: text, at: i) {
+            if let env = LaTeXScanner.nextEnvironment(in: text, at: i) {
                 out.append(contentsOf: text[i..<env.nextIndex])
                 i = env.nextIndex
                 if matrixEnvs.contains(env.name) {
-                    matrixDepth += 1
-                    if env.name == "array", i < text.endIndex, text[i] == "{" {
-                        let end = LaTeXScanner.endOfBraces(in: text, from: i)
-                        out.append(contentsOf: text[i..<end])
-                        i = end
+                    if env.isBegin {
+                        matrixDepth += 1
+                        if env.name == "array", i < text.endIndex, text[i] == "{" {
+                            let end = LaTeXScanner.endOfBraces(in: text, from: i)
+                            out.append(contentsOf: text[i..<end])
+                            i = end
+                        }
+                        atCellStart = true
+                    } else {
+                        matrixDepth = max(0, matrixDepth - 1)
+                        atCellStart = false
                     }
-                    atCellStart = true
-                }
-                continue
-            }
-            if let env = LaTeXScanner.readEnvironment(prefix: "\\end{", in: text, at: i) {
-                out.append(contentsOf: text[i..<env.nextIndex])
-                i = env.nextIndex
-                if matrixEnvs.contains(env.name) {
-                    matrixDepth = max(0, matrixDepth - 1)
-                    atCellStart = false
                 }
                 continue
             }
@@ -953,32 +927,27 @@ struct BrowserAskDisplayMathBlock: View {
                     continue
                 }
                 let ch = text[i]
-                let isLeadingMinus = atCellStart && ch == "-"
-                out.append(isLeadingMinus ? "{-}" : String(ch))
+                if atCellStart && ch == "-" { out.append("{-}") } else { out.append(ch) }
                 atCellStart = ch == "&" || (atCellStart && ch.isWhitespace)
-                i = text.index(after: i)
-                continue
+            } else {
+                out.append(text[i])
             }
-            out.append(text[i])
             i = text.index(after: i)
         }
         return out
     }
 
     private static func splitTopLevelEquations(_ text: String) -> [String] {
-        var result: [String] = []
-        var current = ""
-        var envDepth = 0
+        var (result, current, envDepth) = ([String](), "", 0)
         for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty { continue }
             current = current.isEmpty ? trimmed : "\(current) \(trimmed)"
             envDepth = max(0, envDepth + LaTeXScanner.environmentDepthDelta(in: trimmed))
             if envDepth == 0 {
-                let piece = current.hasSuffix("\\\\") ? String(current.dropLast(2)) : current
-                if !piece.trimmingCharacters(in: .whitespaces).isEmpty {
-                    result.append(piece.trimmingCharacters(in: .whitespaces))
-                }
+                let piece = (current.hasSuffix("\\\\") ? String(current.dropLast(2)) : current)
+                    .trimmingCharacters(in: .whitespaces)
+                if !piece.isEmpty { result.append(piece) }
                 current = ""
             }
         }
@@ -1010,6 +979,7 @@ struct BrowserAskRichParagraph: View {
     var font: Font = .system(size: 13.5)
     var mathFontSize: CGFloat = 14
     var isMuted: Bool = false
+    @Environment(\.ohmAccent) private var ohmAccent
 
     // MARK: - Actions
 
@@ -1019,11 +989,7 @@ struct BrowserAskRichParagraph: View {
                 markdown: raisingNotes(in: text),
                 options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
         else { return AttributedString(text) }
-        var styled = parsed
-        for run in styled.runs where run.inlinePresentationIntent?.contains(.code) == true {
-            styled[run.range].backgroundColor = .primary.opacity(0.08)
-        }
-        return styled
+        return parsed
     }
 
     static func linkedMathFallback(latex: String, raw: String, link: URL) -> AttributedString {
@@ -1037,12 +1003,9 @@ struct BrowserAskRichParagraph: View {
         let key = text as NSString
         if let hit = runsCache.object(forKey: key) { return hit.value }
         let segments = BrowserAskMathParser.inlineSegments(in: text)
-        let runs: [InlineRun]
-        if !segments.contains(where: { if case .math = $0 { true } else { false } }) {
-            runs = [.attributed(inlineMarkdown(text))]
-        } else {
-            runs = mergeInlineMath(segments, source: text)
-        }
+        let runs: [InlineRun] =
+            segments.contains { if case .math = $0 { true } else { false } }
+            ? mergeInlineMath(segments, source: text) : [.attributed(inlineMarkdown(text))]
         runsCache.setObject(MathCacheBox(runs), forKey: key, cost: max(1, text.utf8.count * 2 + 64))
         return runs
     }
@@ -1050,36 +1013,69 @@ struct BrowserAskRichParagraph: View {
     var body: some View {
         let runs = Self.inlineRuns(in: text)
         if runs.count == 1, case .attributed(let attributed) = runs[0] {
-            Text(sized(attributed)).font(font).foregroundStyle(isMuted ? .secondary : .primary)
+            let composed = composedText(attributed)
+            styledParagraph(composed.text, hasCode: composed.hasCode)
+                .font(font).foregroundStyle(isMuted ? .secondary : .primary)
                 .fixedSize(horizontal: false, vertical: true)
         } else if runs.count == 1, case .math(let latex, let raw, let url?) = runs[0] {
             Link(destination: url) {
-                mathText(latex: latex, raw: raw).modifier(BrowserAskInlineMathOverlay(color: .accentColor))
+                mathText(latex: latex, raw: raw).modifier(BrowserAskInlineMathOverlay(color: ohmAccent))
             }
             .font(font).fixedSize(horizontal: false, vertical: true)
         } else {
-            runs.reduce(Text("")) { partial, run in
-                switch run {
-                case .attributed(let attributed): return partial + Text(sized(attributed))
-                case .math(let latex, let raw, let url):
-                    let piece =
-                        url.map { Text(Self.linkedMathFallback(latex: latex, raw: raw, link: $0)) }
-                        ?? mathText(latex: latex, raw: raw)
-                    return partial + piece
-                }
-            }
-            .modifier(BrowserAskInlineMathOverlay(color: isMuted ? .secondary : .primary))
-            .font(font).foregroundStyle(isMuted ? .secondary : .primary)
-            .fixedSize(horizontal: false, vertical: true)
+            let composed = composedRuns(runs)
+            styledParagraph(composed.text, hasCode: composed.hasCode)
+                .modifier(BrowserAskInlineMathOverlay(color: isMuted ? .secondary : .primary))
+                .font(font).foregroundStyle(isMuted ? .secondary : .primary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    private func sized(_ text: AttributedString) -> AttributedString {
-        var text = text
-        for run in text.runs where run.inlinePresentationIntent?.contains(.code) == true {
-            text[run.range].font = .system(size: mathFontSize * 0.88, design: .monospaced)
+    @ViewBuilder
+    private func styledParagraph(_ content: Text, hasCode: Bool) -> some View {
+        if hasCode { content.textRenderer(OrbitInlineCodeRenderer()) } else { content }
+    }
+
+    private func composedRuns(_ runs: [InlineRun]) -> (text: Text, hasCode: Bool) {
+        var pieces: [Text] = []
+        var hasCode = false
+        for run in runs {
+            switch run {
+            case .attributed(let attributed):
+                let composed = composedText(attributed)
+                if composed.hasCode { hasCode = true }
+                pieces.append(composed.text)
+            case .math(let latex, let raw, let url):
+                pieces.append(
+                    url.map { Text(Self.linkedMathFallback(latex: latex, raw: raw, link: $0)) }
+                        ?? mathText(latex: latex, raw: raw))
+            }
         }
-        return text
+        return (join(pieces), hasCode)
+    }
+
+    private func composedText(_ attributed: AttributedString) -> (text: Text, hasCode: Bool) {
+        let hasCode = attributed.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true }
+        guard hasCode else { return (Text(attributed), false) }
+        var pieces: [Text] = []
+        var drewPill = false
+        for run in attributed.runs {
+            var segment = AttributedString(attributed[run.range])
+            if run.inlinePresentationIntent?.contains(.code) == true {
+                segment.font = .system(size: mathFontSize * 0.88, design: .monospaced)
+                let isBlank = segment.characters.allSatisfy(\.isWhitespace)
+                if !isBlank { drewPill = true }
+                pieces.append(isBlank ? Text(segment) : Text(segment).customAttribute(OrbitInlineCodeAttribute()))
+            } else {
+                pieces.append(Text(segment))
+            }
+        }
+        return (join(pieces), drewPill)
+    }
+
+    private func join(_ pieces: [Text]) -> Text {
+        guard let first = pieces.first else { return Text(verbatim: "") }
+        return pieces.dropFirst().reduce(first) { Text("\($0)\($1)") }
     }
 
     private func mathText(latex: String, raw: String) -> Text {
@@ -1101,10 +1097,12 @@ struct BrowserAskRichParagraph: View {
     private static func mergeInlineMath(
         _ segments: [BrowserAskMathParser.InlineSegment], source: String
     ) -> [InlineRun] {
-        let existing = Set(source.unicodeScalars)
-        var nextScalar: UInt32 = 0xE000
-        var placeholders: [Unicode.Scalar: (latex: String, raw: String)] = [:]
-        var combined = ""
+        // Skip building a scalar set unless the source actually contains Private Use Area characters.
+        let hasPUA = source.unicodeScalars.contains { (0xE000...0xF8FF).contains($0.value) }
+        let existing = hasPUA ? Set(source.unicodeScalars) : []
+        var (nextScalar, placeholders, combined): (UInt32, [Unicode.Scalar: (latex: String, raw: String)], String) = (
+            0xE000, [:], ""
+        )
         combined.reserveCapacity(source.count)
         for segment in segments {
             switch segment {
@@ -1127,8 +1125,7 @@ struct BrowserAskRichParagraph: View {
         let scalars = parsed.unicodeScalars
         var runs: [InlineRun] = []
         for run in parsed.runs {
-            var chunkStart = run.range.lowerBound
-            var cursor = chunkStart
+            var (chunkStart, cursor) = (run.range.lowerBound, run.range.lowerBound)
             func flush(_ end: AttributedString.Index) {
                 guard chunkStart < end else { return }
                 let slice = String(String.UnicodeScalarView(scalars[chunkStart..<end]))
@@ -1150,6 +1147,26 @@ struct BrowserAskRichParagraph: View {
     }
 }
 
+private struct OrbitInlineCodeAttribute: TextAttribute {}
+
+private struct OrbitInlineCodeRenderer: TextRenderer {
+    func draw(layout: Text.Layout, in ctx: inout GraphicsContext) {
+        let fill = Color.primary.opacity(0.08)
+        for line in layout {
+            for run in line where run[OrbitInlineCodeAttribute.self] != nil {
+                let rect = run.typographicBounds.rect
+                guard rect.width > 0.5, rect.height > 0.5 else { continue }
+                ctx.fill(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous).path(in: rect.insetBy(dx: -2, dy: -1)),
+                    with: .color(fill))
+            }
+            for run in line {
+                ctx.draw(run)
+            }
+        }
+    }
+}
+
 /// A formula within a sentence. Measurements are cached in a bounded `NSCache` so scrolling never re-parses LaTeX.
 struct BrowserAskInlineFormula: TextAttribute {
     // MARK: - Static Variables
@@ -1164,9 +1181,7 @@ struct BrowserAskInlineFormula: TextAttribute {
     let size: CGSize
     let descent: CGFloat
 
-    var room: Text {
-        Text(Image(size: size) { _ in }).baselineOffset(-descent).customAttribute(self)
-    }
+    var room: Text { Text(Image(size: size) { _ in }).baselineOffset(-descent).customAttribute(self) }
 
     // MARK: - Initializers
 
@@ -1182,9 +1197,7 @@ struct BrowserAskInlineFormula: TextAttribute {
         let bounds = Math.typographicBounds(for: wrapped, fitting: .unspecified, font: mathFont, style: .text)
         guard bounds.width > 0.5, bounds.size.height > 0.5 else { return nil }
         let bare = Math.typographicBounds(for: formula, fitting: .unspecified, font: mathFont, style: .text)
-        latex = wrapped
-        font = mathFont
-        size = CGSize(width: bounds.width + 2, height: bounds.size.height)
+        (latex, font, size) = (wrapped, mathFont, CGSize(width: bounds.width + 2, height: bounds.size.height))
         descent = bare.descent + (bounds.size.height - bare.size.height) / 2
         Self.cache.setObject(MathCacheBox(self), forKey: key, cost: max(1, wrapped.utf8.count + 64))
     }
@@ -1210,16 +1223,12 @@ private struct BrowserAskInlineMathOverlay: ViewModifier {
             GeometryReader { proxy in
                 ForEach(Self.placed(in: layouts, proxy)) { item in
                     Math(item.formula.latex)
-                        .mathTypesettingStyle(.text)
-                        .mathFont(item.formula.font)
+                        .mathTypesettingStyle(.text).mathFont(item.formula.font)
                         // The plain mode draws through a mask, which comes out empty on a sidebar in a page's color.
-                        .mathRenderingMode(.multicolor(base: color))
-                        .fixedSize()
-                        .position(item.center)
+                        .mathRenderingMode(.multicolor(base: color)).fixedSize().position(item.center)
                 }
             }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+            .allowsHitTesting(false).accessibilityHidden(true)
         }
     }
 
@@ -1227,13 +1236,15 @@ private struct BrowserAskInlineMathOverlay: ViewModifier {
         var result: [Placed] = []
         for text in layouts {
             let origin = proxy[text.origin]
-            for run in text.layout.flatMap(Array.init) {
-                guard let formula = run[BrowserAskInlineFormula.self] else { continue }
-                let rect = run.typographicBounds.rect
-                result.append(
-                    Placed(
-                        id: result.count, formula: formula,
-                        center: CGPoint(x: origin.x + rect.midX, y: origin.y + rect.midY)))
+            for line in text.layout {
+                for run in line {
+                    guard let formula = run[BrowserAskInlineFormula.self] else { continue }
+                    let rect = run.typographicBounds.rect
+                    result.append(
+                        Placed(
+                            id: result.count, formula: formula,
+                            center: CGPoint(x: origin.x + rect.midX, y: origin.y + rect.midY)))
+                }
             }
         }
         return result
@@ -1261,11 +1272,8 @@ final class BrowserAskFormulaAttachment: NSTextAttachment {
         if let hit = cache.object(forKey: key) { return hit }
         guard let formula = BrowserAskInlineFormula(raw, fontSize: fontSize) else { return nil }
         let view = Math(formula.latex)
-            .mathTypesettingStyle(.text)
-            .mathFont(formula.font)
-            .mathRenderingMode(.multicolor(base: color))
-            .fixedSize()
-            .frame(width: formula.size.width, height: formula.size.height)
+            .mathTypesettingStyle(.text).mathFont(formula.font).mathRenderingMode(.multicolor(base: color))
+            .fixedSize().frame(width: formula.size.width, height: formula.size.height)
             .environment(\.colorScheme, colorScheme)
         let data = NSMutableData()
         ImageRenderer(content: view).render { size, draw in

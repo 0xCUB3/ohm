@@ -122,9 +122,8 @@ public sealed class CredentialCaptureEvent {
         if (source == CredentialUsernameSource.None && form.Purpose.FindsAccountByCurrentPassword
             && SignInForm.FieldAt(facts.Fields, form.CurrentPassword)?.HasValue == true)
             source = CredentialUsernameSource.CurrentPassword;
-        if (source == CredentialUsernameSource.None)
-            return CredentialCaptureDecision.For(CredentialCaptureAction.Ignore, clearsUsernameHint: true);
         return CredentialCaptureDecision.For(CredentialCaptureAction.CaptureCandidate, source,
+            clearsUsernameHint: source == CredentialUsernameSource.None,
             isCrossOriginFrame: facts.FrameOrigin != facts.TopLevelOrigin, form: form,
             passwordKind: form.KeptPassword == form.CurrentPassword ? CredentialPasswordKind.Current : CredentialPasswordKind.New);
     }

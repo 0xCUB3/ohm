@@ -34,6 +34,8 @@ final class OrbitAskHeader {
 
     // MARK: - Variables
 
+    /// The repository of the conversation's folder.
+    let git = OrbitAskGitModel()
     var showsThreadList = false
     var recentlySettled: Settled?
     @ObservationIgnored var content: Content?
@@ -45,5 +47,6 @@ final class OrbitAskHeader {
         showsThreadList = false
         recentlySettled = nil
         content = nil
+        git.follow(nil)
     }
 }

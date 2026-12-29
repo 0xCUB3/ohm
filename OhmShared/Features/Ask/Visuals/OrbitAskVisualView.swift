@@ -14,10 +14,10 @@ struct OrbitAskVisualView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.orbitAskVisualHost) private var host
     @Environment(\.orbitAskPlaces) private var places
+    @Environment(\.orbitAskWidth) private var contentWidth
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) private var textScale: CGFloat = 1
     @State private var model = OrbitAskVisualModel()
-    @State private var width: CGFloat = 0
     @State private var isVisible = false
     @State private var sheet: OrbitAskVisualSheet.Page?
 
@@ -45,7 +45,7 @@ struct OrbitAskVisualView: View {
     private var reservedHeight: CGFloat {
         guard block.kind == .chart else { return block.reservedHeight }
         return OrbitAskChartView.height(
-            width: width, fontSize: theme.fontSize, hasSubtitle: block.source.contains("\"subtitle\""))
+            width: contentWidth ?? 0, fontSize: theme.fontSize, hasSubtitle: block.source.contains("\"subtitle\""))
     }
 
     // MARK: - Body
@@ -82,7 +82,7 @@ struct OrbitAskVisualView: View {
         // Track visibility via appear/disappear instead of reading scroll-view bounds every scroll frame.
         .onAppear {
             isVisible = true
-            model.moved(isNear: true, width: width)
+            model.moved(isNear: true, width: contentWidth ?? 0)
         }
         .onDisappear {
             isVisible = false
@@ -91,10 +91,9 @@ struct OrbitAskVisualView: View {
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width
         } action: { nextWidth in
-            width = nextWidth
             if isVisible { model.moved(isNear: true, width: nextWidth) }
         }
-        .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: block.isComplete)
+        .animation(OhmMotion.resolved(OhmMotion.morph, reduceMotion: reduceMotion), value: block.isComplete)
         .sheet(item: $sheet) { page in
             OrbitAskVisualSheet(
                 block: block, theme: theme, page: page, model: model, hasMoments: host.videoPage() != nil
@@ -126,7 +125,11 @@ struct OrbitAskVisualView: View {
                 }
             }
         }
-        .animation(reduceMotion || model.phase == .waiting ? nil : .smooth(duration: 0.35), value: model.phase)
+        .animation(
+            OhmMotion.resolved(
+                OhmMotion.morph, reduceMotion: reduceMotion || model.phase == .waiting),
+            value: model.phase
+        )
         // The model moves the height itself, outside the fade's animation.
         .frame(height: model.height ?? reservedHeight, alignment: .top)
         .clipped()

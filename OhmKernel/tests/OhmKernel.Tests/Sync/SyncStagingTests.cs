@@ -29,6 +29,35 @@ public sealed partial class BrowserContractsTests {
         owner.Handle(new RenameTab(Guid.Empty, SpaceId(session["spaces"]![0]!), tab, title), DateTimeOffset.UtcNow, new TestIds());
 
     [Fact]
+    public void RepeatedEditsKeepTheirOrderAcrossFailedSupersessionAndCommit() {
+        var fixture = SavedSession();
+        var (owner, sync) = Syncing(fixture.Document["session"]!);
+        var original = owner.Current;
+        var renamed = WithTabTitle(original, fixture.Tab, "Renamed");
+        var folder = Guid.NewGuid();
+        var edit = SyncStaging.Edit.Emptying([folder]);
+        sync.Queue(original, renamed, edit);
+        var first = Assert.IsType<SyncStager.Request>(sync.Supersede());
+        sync.Queue(renamed, original, SyncStaging.Expiry);
+        sync.Queue(original, renamed, edit);
+        sync.Requeue(first);
+        var retry = Assert.IsType<SyncStager.Request>(sync.Supersede());
+
+        Assert.Single(first.Removals.Edits);
+        Assert.Equal([renamed, original, renamed], retry.Removals.Edits.Select(change => change.Next));
+        Assert.Contains(SyncRecordKind.Folder.RecordName(folder), retry.Removals.Emptied);
+        sync.Requeue(retry);
+        sync.Flush();
+
+        sync.Queue(renamed, original, SyncStaging.Edit);
+        var last = Assert.IsType<SyncStager.Request>(sync.Supersede());
+        Assert.Same(original, Assert.Single(last.Removals.Edits).Next);
+        Assert.Empty(last.Removals.Emptied);
+        sync.Requeue(last);
+        sync.Flush();
+    }
+
+    [Fact]
     public void ARecordAnEarlierEditOfABurstRemovedIsDeletedForThatEditsReason() {
         var fixture = SavedSession(); var session = fixture.Document["session"]!.AsObject();
         session.Remove("disposableSeedMarker");

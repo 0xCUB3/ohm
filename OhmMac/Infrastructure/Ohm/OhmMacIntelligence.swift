@@ -1,6 +1,8 @@
 import AppKit
 import Foundation
+import Observation
 import OhmAgentRuntime
+import OhmMemory
 
 extension OhmIntelligenceHost {
     /// The Mac's Ohm: Ask runs here on the person's agents and drives the
@@ -11,11 +13,20 @@ extension OhmIntelligenceHost {
             let browser = OhmOhmBrowserBridge(application: application)
             var host: OhmMacDeviceLinkHost?
             var localBackend: OhmMacAskBackend?
+            var consolidation: MemoryConsolidationScheduler?
             let intelligence = OhmIntelligence(
                 local: { bridge, memory in
                     bridge.installMacSleepObservers()
                     let backend = OhmMacAskBackend(browser: browser, memory: memory)
                     localBackend = backend
+                    let writer = MemoryDistillationWriter(settings: backend.providerSettings)
+                    let distiller = MemoryDistiller(memory: memory) { question, model, mayAsk in
+                        await writer.answer(question, with: model, mayAsk: mayAsk)
+                    }
+                    memory.distiller = distiller
+                    backend.onTurnStart = { [weak distiller] in distiller?.giveWay() }
+                    consolidation = MemoryConsolidationScheduler(
+                        application: application, memory: memory, distiller: distiller)
                     return backend
                 },
                 hosting: { bridge, ask in
@@ -23,10 +34,20 @@ extension OhmIntelligenceHost {
                     return host
                 },
                 onMemoryPressure: {
+                    await MainActor.run { browser.reapIdleAgentTabs(aggressively: true) }
+                    await MainActor.run { consolidation?.distiller.relieveMemoryPressure() }
                     await localBackend?.relieveMemoryPressure()
                     await OhmMenuBarWatcher.shared.relieveMemoryPressure()
-                    await MainActor.run { browser.reapIdleAgentTabs(aggressively: true) }
+                    await ContextBlockStore.shared.relieveMemoryPressure()
                 })
+            consolidation?.start()
+            intelligence.memory.onLearnPastChats = { [weak distiller = consolidation?.distiller] access in
+                await distiller?.distillPastChatsPreview(limit: 25, spaceID: access.spaceID) ?? []
+            }
+            application.vault.isInFullAccess = { [weak ask = intelligence.ask] in
+                OhmAskTrust.saved.dial == .handsFree || ask.map(hasFullAccessFolder) == true
+            }
+            followFullAccessFolders(of: intelligence.ask, vault: application.vault)
             localBackend?.makeOrchestrationHost = { [weak ask = intelligence.ask] threadID, turnID in
                 ask?.orchestrationHost(for: threadID, turnID: turnID)
             }
@@ -37,12 +58,122 @@ extension OhmIntelligenceHost {
                     source: source, outcome: outcome, summary: summary, taskIDs: taskIDs)
                 ask.enqueueWake(notification, prompt: prompt, in: threadID, mode: mode, generation: generation)
             }
-            localBackend?.registerBackgroundJobHandler = { [weak ask = intelligence.ask] threadID, id, title, awaited in
-                guard let ask, ask.visibleThread(threadID) != nil else { return }
-                ask.registerBackgroundTask(
-                    AskPendingBackgroundTask(id: id, source: .backgroundTask, title: title),
-                    in: threadID,
-                    awaited: awaited)
+            localBackend?.onBackgroundWorkChanged = { [weak ask = intelligence.ask] in
+                ask?.notifyBackgroundWorkChanged()
+            }
+            // Show active same-chat watchers (freshSession == false) and one-shot timers as waiting;
+            // keep standing fresh-session routines (like daily digests) out of the waiting bar.
+            intelligence.ask.registerPendingWorkProvider(
+                AskSessionStore.PendingWorkProvider(
+                    id: "scheduled-tasks",
+                    tasks: { [weak localBackend, weak ask = intelligence.ask] threadID in
+                        guard let store = localBackend?.liveScheduledTaskStore else { return [] }
+                        let fallbackStart =
+                            ask?.threadMetadataSnapshot(threadID)?.turns.last?.finishedAt
+                            ?? ask?.threadMetadataSnapshot(threadID)?.updatedAt
+                            ?? Date.distantPast
+                        return store.activeWaitingTasks(for: threadID).map { task in
+                            AskPendingBackgroundTask(
+                                id: task.id.uuidString, source: .scheduledTask, title: task.title,
+                                startedAt: task.lastRunAt ?? fallbackStart)
+                        }
+                    },
+                    cancelTask: { [weak localBackend] threadID, taskID in
+                        guard let store = localBackend?.liveScheduledTaskStore, let uuid = UUID(uuidString: taskID),
+                            let task = store.activeWaitingTasks(for: threadID).first(where: { $0.id == uuid })
+                        else { return false }
+                        if task.schedule.isOnce {
+                            return
+                                (try? store.delete(
+                                    id: uuid, ownerThreadID: task.ownerThreadID, ownerSpaceID: task.ownerSpaceID))
+                                != nil
+                        }
+                        return
+                            (try? store.pause(
+                                id: uuid, ownerThreadID: task.ownerThreadID, ownerSpaceID: task.ownerSpaceID)) != nil
+                    },
+                    cancelAll: { [weak localBackend] threadID in
+                        guard let store = localBackend?.liveScheduledTaskStore else { return }
+                        for task in store.activeWaitingTasks(for: threadID) {
+                            if task.schedule.isOnce {
+                                try? store.delete(
+                                    id: task.id, ownerThreadID: task.ownerThreadID, ownerSpaceID: task.ownerSpaceID)
+                            } else {
+                                _ = try? store.pause(
+                                    id: task.id, ownerThreadID: task.ownerThreadID, ownerSpaceID: task.ownerSpaceID)
+                            }
+                        }
+                    }))
+            intelligence.ask.registerPendingWorkProvider(
+                AskSessionStore.PendingWorkProvider(
+                    id: "pr-watches",
+                    tasks: { [weak localBackend] threadID in
+                        (localBackend?.livePullRequestWatcher?.watches(forThread: threadID) ?? []).map {
+                            let repository = $0.repository.split(separator: "/").last.map(String.init) ?? $0.repository
+                            return AskPendingBackgroundTask(
+                                id: $0.id.uuidString, source: .monitor, title: "\(repository) #\($0.prNumber)",
+                                startedAt: $0.startedAt)
+                        }
+                    },
+                    cancelTask: { [weak localBackend] threadID, taskID in
+                        localBackend?.cancelPRWatch(id: taskID, in: threadID) == true
+                    },
+                    cancelAll: { [weak localBackend] in localBackend?.cancelAllPRWatches(in: $0) }))
+            intelligence.ask.registerPendingWorkProvider(
+                AskSessionStore.PendingWorkProvider(
+                    id: "watched-commands",
+                    tasks: { [weak localBackend] threadID in
+                        (localBackend?.commandWatchSnapshots(in: threadID) ?? []).map {
+                            AskPendingBackgroundTask(
+                                id: $0.id.uuidString, source: .backgroundTask, title: $0.title,
+                                startedAt: $0.startedAt, command: $0.command,
+                                output: $0.output.isEmpty ? nil : $0.output)
+                        }
+                    },
+                    cancelTask: { [weak localBackend] threadID, taskID in
+                        localBackend?.cancelCommandWatch(id: taskID, in: threadID) == true
+                    },
+                    cancelAll: { [weak localBackend] in localBackend?.cancelAllCommandWatches(in: $0) }))
+            intelligence.ask.registerPendingWorkProvider(
+                AskSessionStore.PendingWorkProvider(
+                    id: "watched-downloads",
+                    tasks: { [weak localBackend] threadID in
+                        (localBackend?.downloadWatchSnapshots(in: threadID) ?? []).map {
+                            AskPendingBackgroundTask(
+                                id: $0.id.uuidString, source: .download, title: $0.title,
+                                startedAt: $0.startedAt, output: $0.progress)
+                        }
+                    },
+                    cancelTask: { [weak localBackend] threadID, taskID in
+                        localBackend?.cancelDownloadWatch(id: taskID, in: threadID) == true
+                    },
+                    cancelAll: { [weak localBackend] in localBackend?.cancelAllDownloadWatches(in: $0) }))
+            intelligence.ask.registerPendingWorkProvider(
+                AskSessionStore.PendingWorkProvider(
+                    id: "harness-background-tasks",
+                    tasks: { [weak localBackend] threadID in
+                        (localBackend?.harnessBackgroundTasks(in: threadID) ?? []).map { task in
+                            let source: AskWakeSource =
+                                switch task.kind.lowercased() {
+                                case "subagent", "local_agent", "remote_agent", "in_process_teammate",
+                                    "local_workflow", "collabagenttoolcall":
+                                    .delegatedTask
+                                case "monitor": .monitor
+                                case "timer": .scheduledTask
+                                default: .backgroundTask
+                                }
+                            return AskPendingBackgroundTask(
+                                id: task.id, source: source, title: task.title, startedAt: task.startedAt,
+                                command: task.command, output: task.output)
+                        }
+                    },
+                    cancelTask: { [weak localBackend] threadID, taskID in
+                        localBackend?.cancelHarnessBackgroundTask(id: taskID, in: threadID) == true
+                    },
+                    cancelAll: { [weak localBackend] in localBackend?.cancelAllHarnessBackgroundTasks(in: $0) }))
+            // Stopping a chat's turn ends what it watches, though not what it scheduled.
+            intelligence.ask.orchestration.onCancelAllBackgroundTasks = { [weak localBackend] in
+                localBackend?.cancelAllTrackedBackgroundTasks(in: $0)
             }
             localBackend?.scheduledTaskDeliverer = { [weak ask = intelligence.ask] task in
                 guard let ask else { return false }
@@ -51,6 +182,7 @@ extension OhmIntelligenceHost {
             localBackend?.installCancellationGenerationProvider { [weak ask = intelligence.ask] threadID in
                 ask?.currentCancellationGeneration(for: threadID) ?? 1
             }
+            localBackend?.subagentModels = { [weak ask = intelligence.ask] in ask?.subagentModels(for: $0) }
             localBackend?.secretAttributionProvider = { [weak ask = intelligence.ask] threadID in
                 guard let thread = ask?.threadMetadata(threadID) else { return (nil, nil, nil) }
                 let provider = thread.providerID.flatMap { ask?.provider($0)?.title } ?? thread.providerID
@@ -76,8 +208,12 @@ extension OhmIntelligenceHost {
                 }
                 ask?.setPendingSecretPrompt(prompt, for: threadID)
             }
+            intelligence.ask.onQuit = { [weak localBackend] in localBackend?.suspendBackgroundCommands() }
             intelligence.ask.answerSecretPrompt = { [weak localBackend] requestID, values, approved in
                 localBackend?.answerSecret(requestID: requestID, values: values, approved: approved)
+            }
+            localBackend?.onQuestionRequestChanged = { [weak ask = intelligence.ask] threadID, request in
+                ask?.setPendingQuestion(request, for: threadID)
             }
             localBackend?.windowIDProvider = { [weak application, weak ask = intelligence.ask] threadID in
                 guard let application else { return nil }
@@ -106,13 +242,36 @@ extension OhmIntelligenceHost {
                 return application.stackedWindowIDs.first
             }
             intelligence.ask.sendChat = { [weak host] in
-                await host?.send($0) ?? .refused(String(localized: "Ask is closing."))
+                await host?.send($0) ?? .refused(String(localized: "Agents are closing."))
             }
             intelligence.ask.openLink = {
                 browser.openLink($0, from: $1, inBackground: NSEvent.modifierFlags.contains(.command))
             }
             intelligence.ask.readFolder = WorkspaceFolderFacts.facts
             return intelligence
+        }
+    }
+
+    // MARK: - Actions - Full Access
+
+    /// Whether the person gave agents Full Access in one of this Mac's folders, whatever they chose for the Mac.
+    private static func hasFullAccessFolder(_ ask: AskSessionStore) -> Bool {
+        ask.folders.values.contains { $0.settings.dial == .handsFree }
+    }
+
+    /// The owner's approval to sign in ends with the last folder in Full Access, as it does with the Mac's own.
+    private static func followFullAccessFolders(
+        of ask: AskSessionStore, vault: OhmAgentVaultController, wasOn: Bool? = nil
+    ) {
+        let isOn = hasFullAccessFolder(ask)
+        if let wasOn, wasOn != isOn { vault.fullAccess.modeChanged(asks: false) }
+        withObservationTracking {
+            _ = hasFullAccessFolder(ask)
+        } onChange: { [weak ask, weak vault] in
+            Task { @MainActor in
+                guard let ask, let vault else { return }
+                followFullAccessFolders(of: ask, vault: vault, wasOn: isOn)
+            }
         }
     }
 }
@@ -130,9 +289,11 @@ extension BrowserMacApplication {
     }
 
     /// Ends every agent process Ask started and its socket at once, as the
-    /// app quits; nothing waits for the agents to finish.
+    /// app quits; nothing waits for the agents to finish. Their turns are saved for the next launch first, before an
+    /// agent's end can look like a failure.
     func stopOhm() {
-        guard intelligence != nil else { return }
+        guard let intelligence else { return }
+        intelligence.ask.suspendForRestart()
         SubprocessLifecycle.terminateAllTrackedProcessGroupsSynchronously()
         Task { await ohm.shutdown() }
     }

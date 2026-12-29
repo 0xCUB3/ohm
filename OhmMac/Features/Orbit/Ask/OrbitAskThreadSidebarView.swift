@@ -1,9 +1,125 @@
 import AppKit
 import SwiftUI
 
-/// Searchable conversation history shared by Ask tabs and the inspector.
+/// What the lists and menus of one Agents surface share: the vertical sidebar's chats and the full Agents tab beside
+/// them, or the inspector's title and its header.
+@Observable
+@MainActor
+final class OrbitAskChatState {
+    // MARK: - Variables
+
+    let header = OrbitAskHeader()
+    var pendingDeletion: BrowserAskThread?
+    var editedFolder: AskFolder?
+    /// How wide the chat's title may be where the window's toolbar shows it.
+    var titleRoom: CGFloat = 120
+    /// Counts the times something outside the message field sent the keyboard there.
+    private(set) var focusRequests = 0
+    @ObservationIgnored private var undoClearTask: Task<Void, Never>?
+
+    // MARK: - Mutators
+
+    func requestFocus() { focusRequests &+= 1 }
+
+    /// Offers to undo settling `chat` for a moment, or no longer offers it.
+    func offerUndo(of settled: OrbitAskHeader.Settled?) {
+        undoClearTask?.cancel()
+        header.recentlySettled = settled
+        guard settled != nil else { return }
+        undoClearTask = Task {
+            try? await Task.sleep(for: .seconds(4))
+            if !Task.isCancelled { header.recentlySettled = nil }
+        }
+    }
+}
+
+/// What the person does to chats, wherever they are listed.
+@MainActor
+struct OrbitAskChatActions {
+    // MARK: - Variables
+
+    let state: OrbitAskChatState
+    let ask: AskSessionStore
+    let model: BrowserRootModel?
+
+    private var spaceID: UUID? { model?.browser.shownSpace?.id }
+
+    // MARK: - Actions - Showing
+
+    /// Shows chat `id`, in its own Space.
+    func open(_ id: UUID) {
+        state.header.showsThreadList = false
+        guard let chat = ask.visibleThread(id) else { return }
+        if ask.spaceID(of: chat) == spaceID { ask.show(id) } else { model?.chrome.askDrawerRequest = .show(id) }
+    }
+
+    /// Starts a chat in `folder`, or in the one last used here.
+    func start(in folder: AskFolder? = nil) {
+        let created = ask.startThread(
+            in: spaceID, on: folder?.hostID, workspacePath: folder?.path, adoptsUnsavedComposer: false)
+        if let folder { ask.setFolder(folder, for: created.id) }
+        state.header.showsThreadList = false
+        state.requestFocus()
+    }
+
+    // MARK: - Actions - Changing
+
+    func perform(_ action: AskChatAction, on chat: BrowserAskThread) {
+        // The one the person chose from may be some words behind.
+        guard let chat = ask.visibleThread(chat.id) else { return }
+        switch action {
+        case .settle where chat.isSettled: ask.unsettleThread(chat.id)
+        case .settle: settle(chat)
+        case .pin: ask.togglePin(chat.id)
+        case .copy:
+            OrbitAskMarkdownView.copyString(chat.transcript)
+            model?.chrome.showNotice(.copied)
+        case .fork: if let forked = ask.forkThread(chat.id) { open(forked.id) }
+        case .markUnread: ask.markUnread(chat.id)
+        case .delete: state.pendingDeletion = chat
+        }
+    }
+
+    /// Settles `chat` and offers to undo it. The open one makes way for the next in the list.
+    private func settle(_ chat: BrowserAskThread) {
+        let isOpen = chat.id == ask.current(in: spaceID)?.id
+        let next = ask.triageBuckets(in: spaceID, workingShelfEnabled: OrbitAskThreadSidebar.workingShelfIsOn)
+            .next(after: chat.id)?.id
+        guard ask.settleThread(chat.id) else { return }
+        // A blank chat is gone rather than settled.
+        state.offerUndo(of: ask.thread(chat.id) == nil ? nil : .init(chat: chat, wasOpen: isOpen))
+        if isOpen, let next { ask.show(next) }
+    }
+
+    func undoSettle() {
+        guard let settled = state.header.recentlySettled, ask.visibleThread(settled.chat.id) != nil else { return }
+        ask.undoSettle(of: settled.chat)
+        if settled.wasOpen { ask.show(settled.chat.id) }
+        state.offerUndo(of: nil)
+    }
+}
+
+/// Searchable conversation history shared by the vertical sidebar, the full Agents tab and the menu under a chat's
+/// title.
 struct OrbitAskThreadSidebar: View {
+    // MARK: - Static Variables
+
+    private static let rowHeight: CGFloat = 40
+    private static let workingShelfKey = "ohm.ask.workingShelfEnabled"
+
+    static var workingShelfIsOn: Bool { UserDefaults.standard.object(forKey: workingShelfKey) as? Bool ?? true }
+
     // MARK: - Types
+
+    /// Where the list shows, which decides what is above its search.
+    enum Place {
+        /// On the Agents side of the vertical sidebar.
+        case sidebar
+        /// Beside the chat in the full Agents tab, where it can be hidden.
+        case tab(hide: () -> Void)
+        /// Under the chat's title.
+        case popover
+    }
 
     private struct RowHeader: Equatable {
         let id: UUID
@@ -27,9 +143,13 @@ struct OrbitAskThreadSidebar: View {
             let title: String
             let isPinned, isSettled, hostIsReachable: Bool
             let status: BrowserAskLifecycleState
-            let providerID, hostName, workspacePath, spaceName, spaceSymbol, lastTurnProviderID, summary: String?
+            let providerSymbol: String
+            let providerID, hostName, workspacePath, spaceName, spaceSymbol, summary: String?
             let hostDeviceID, lastTurnID: UUID?
             let turnCount, minuteBucket: Int
+            let waitingSince, workingSince: Date?
+            let activeSubagentCount, totalSubagentCount: Int
+            let hasChildPendingApproval: Bool
         }
 
         var entries: [Key: (signature: Signature, snapshot: OrbitAskSidebarRowSnapshot)] = [:]
@@ -55,22 +175,103 @@ struct OrbitAskThreadSidebar: View {
         let showsHost: Bool
     }
 
+    /// The search over the chats, in the address field's recessed capsule, which stays quieter than the selected chat.
+    private struct SearchField: View {
+        @Binding var text: String
+        /// Escape in an empty field.
+        let onExit: () -> Void
+        @Environment(\.colorScheme) private var colorScheme
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @FocusState private var isFocused: Bool
+        @State private var isHovered = false
+
+        var body: some View {
+            let shape = Capsule()
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                TextField("Search", text: $text)
+                    .textFieldStyle(.plain)
+                    .focused($isFocused)
+                    .onExitCommand { if text.isEmpty { onExit() } else { text = "" } }
+                    .accessibilityLabel("Search Chats")
+                if !text.isEmpty {
+                    Button("Clear Search", systemImage: "xmark.circle.fill") { text = "" }
+                        .buttonStyle(BrowserFieldButtonStyle())
+                        .help("Clear Search")
+                }
+            }
+            .padding(.leading, 12)
+            .padding(.trailing, 6)
+            .frame(height: OrbitSidebarMetrics.fieldHeight)
+            .background(
+                isHovered ? OrbitTokens.fieldHover(for: colorScheme) : OrbitTokens.fieldFill(for: colorScheme),
+                in: shape
+            )
+            .overlay {
+                shape
+                    .strokeBorder(OrbitTokens.fieldLine(for: colorScheme), lineWidth: 0.5)
+                    .allowsHitTesting(false)
+            }
+            .contentShape(shape)
+            .onTapGesture { isFocused = true }
+            .onHover { hovering in
+                withAnimation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion)) {
+                    isHovered = hovering
+                }
+            }
+        }
+    }
+
+    /// A bar above the list, whose rows fade out as they reach it. The system's own scroll edge draws a hard line there
+    /// once a sidebar that was closed opens.
+    private struct TopBar<Bar: View>: ViewModifier {
+        @ViewBuilder let bar: Bar
+
+        func body(content: Content) -> some View {
+            VStack(spacing: 0) {
+                bar
+                content.orbitScrollEdgeFade(top: 8, bottom: 0)
+            }
+        }
+    }
+
+    /// The sidebar's lifted pill and hover fill behind chat rows, in place of the list's own highlight.
+    private struct RowGround: View {
+        let state: OrbitRowGround.State
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+        var body: some View {
+            OrbitRowGround(state: state, radius: OrbitSidebarMetrics.rowRadius)
+                .animation(
+                    OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion),
+                    value: state == .hovered
+                )
+                .padding(.horizontal, 8)
+                .background { PlainSelection() }
+        }
+    }
+
+    /// Has the list around it draw no highlight of its own, and keep its selection for the keyboard.
+    private struct PlainSelection: NSViewRepresentable {
+        final class Finder: NSView {
+            override func viewDidMoveToWindow() {
+                super.viewDidMoveToWindow()
+                var view = superview
+                while let next = view, !(next is NSTableView) { view = next.superview }
+                (view as? NSTableView)?.selectionHighlightStyle = .none
+            }
+        }
+
+        func makeNSView(context: Context) -> Finder { Finder() }
+        func updateNSView(_ view: Finder, context: Context) {}
+    }
+
     // MARK: - Variables
 
-    let ask: AskSessionStore
+    let actions: OrbitAskChatActions
+    let place: Place
+    let spaceID: UUID?
     let selectedThreadID: UUID?
-    let isUndoOffered: Bool
-    let onSelect: (UUID) -> Void
-    let onUndoSettle: () -> Void
-    let perform: (AskChatAction, BrowserAskThread) -> Void
-    let browser: BrowserStore?
-    /// Starts a chat, in a folder when given.
-    let onNewThread: (AskFolder?) -> Void
-    let onEditFolder: (AskFolder) -> Void
-    /// Whether the list has its own button for a new chat.
-    let showsNewThread: Bool
-    let onExitSearch: () -> Void
-    var onPrefetch: ((UUID) -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var renamingFieldFocused: Bool
     @State private var searchText = ""
@@ -79,7 +280,7 @@ struct OrbitAskThreadSidebar: View {
     @State private var rowsAreMoving = false
     @State private var renamingThreadID: UUID?
     @State private var renameDraft = ""
-    @AppStorage("ohm.ask.workingShelfEnabled") private var workingShelfEnabled = true
+    @AppStorage(Self.workingShelfKey) private var workingShelfEnabled = true
     @AppStorage("orbit.ask.pinnedShelfExpanded") private var pinnedExpanded = true
     @AppStorage("orbit.ask.activeShelfExpanded") private var activeExpanded = true
     @AppStorage("orbit.ask.workingShelfExpanded") private var workingExpanded = true
@@ -90,48 +291,39 @@ struct OrbitAskThreadSidebar: View {
     private let closedFolders = OrbitAskClosedFolders()
     @State private var rowCache = RowSnapshotCache()
 
+    private var ask: AskSessionStore { actions.ask }
+    private var browser: BrowserStore? { actions.model?.browser }
+    private var isUndoOffered: Bool { actions.state.header.recentlySettled != nil }
+    private var isPopover: Bool { if case .popover = place { true } else { false } }
     private var showHost: Bool { ask.hosts.count > 1 }
 
     // MARK: - Body
 
     var body: some View {
         let currentBuckets = ask.triageBuckets(
-            in: browser?.shownSpace?.id, workingShelfEnabled: workingShelfEnabled, query: searchText)
-        let folders = ask.folderChoices(in: browser?.shownSpace?.id)
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                OrbitSettingsSearchField(
-                    text: $searchText, accessibilityLabel: String(localized: "Search Chats"), onExit: onExitSearch)
-                if !folders.isEmpty {
-                    OrbitAskFolderFilter(ask: ask, choices: folders).menuStyle(.button).buttonStyle(.borderless)
-                        .fixedSize()
-                }
-                if showsNewThread {
-                    Button("New Chat", systemImage: "square.and.pencil") { onNewThread(nil) }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                        .help("New Chat")
-                        .accessibilityIdentifier("orbit-ask-new-thread")
-                }
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 36)
-
+            in: spaceID, workingShelfEnabled: workingShelfEnabled, query: searchText)
+        let folders = ask.folderChoices(in: spaceID)
+        OrbitAskKept(key: key(of: currentBuckets, folders: folders)) {
+            list(of: currentBuckets, folders: folders)
+        }
+        .equatable()
+        // Over the list rather than in its place, so that the search keeps the keyboard as its matches run out.
+        .overlay {
             if currentBuckets.isEmpty {
-                Text(searchText.isEmpty ? "No Chats" : "No Results")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                OrbitAskKept(key: key(of: currentBuckets, folders: folders)) {
-                    list(of: currentBuckets, folders: folders)
+                if searchText.isEmpty {
+                    ContentUnavailableView("No Chats", systemImage: "bubble.left.and.text.bubble.right")
+                        .controlSize(.small)
+                } else {
+                    ContentUnavailableView.search(text: searchText).controlSize(.small)
                 }
-                .equatable()
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .modifier(TopBar { header(folders: folders) })
         // What the person types filters at once. A chat that leaves a shelf goes as the others close the gap.
         .transaction(value: searchText) { $0.animation = nil }
-        .animation(reduceMotion ? nil : .default, value: currentBuckets.ids)
-        .animation(reduceMotion ? nil : .default, value: isUndoOffered)
+        .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: currentBuckets.ids)
+        .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: isUndoOffered)
         .onChange(of: currentBuckets.ids) { rowsAreMoving = true }
         .task { await ask.readFolders() }
         .task(id: currentBuckets.ids) {
@@ -140,12 +332,71 @@ struct OrbitAskThreadSidebar: View {
         }
     }
 
+    // MARK: - Actions - Header
+
+    private func header(folders: [AskFolderGroup]) -> some View {
+        VStack(spacing: 0) {
+            switch place {
+            case .sidebar:
+                Button {
+                    actions.start()
+                } label: {
+                    HStack(spacing: OrbitSidebarMetrics.iconSpacing) {
+                        Image(systemName: "square.and.pencil")
+                            .frame(width: OrbitSidebarMetrics.iconSize, height: OrbitSidebarMetrics.iconSize)
+                        Text("New Chat")
+                    }
+                    .font(OrbitSidebarMetrics.titleFont)
+                    .padding(.horizontal, OrbitSidebarMetrics.rowInset)
+                    .frame(maxWidth: .infinity, minHeight: OrbitSidebarMetrics.rowHeight, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(SidebarActionStyle())
+                .foregroundStyle(.secondary)
+                .padding(.bottom, 6)
+                .accessibilityIdentifier("orbit-ask-new-thread")
+            case .tab(let hide):
+                // In line with the chat's own header, whose button for the list is where this one is.
+                HStack(spacing: 0) {
+                    Button("Hide Chat List", systemImage: "sidebar.left", action: hide)
+                        .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
+                        .help("Hide Chat List").accessibilityIdentifier("orbit-ask-toggle-history")
+                    Spacer(minLength: 8)
+                    Button("New Chat", systemImage: "square.and.pencil") { actions.start() }
+                        .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
+                        .help("New Chat").accessibilityIdentifier("orbit-ask-new-thread")
+                }
+                .frame(height: OrbitTokens.titlebarControlSize)
+                .padding(.vertical, 8)
+            case .popover: Color.clear.frame(height: 8)
+            }
+            HStack(spacing: 8) {
+                SearchField(text: $searchText) {
+                    actions.state.header.showsThreadList = false
+                    actions.state.requestFocus()
+                }
+                if !folders.isEmpty && (!isPopover || folders.count > 1) {
+                    HStack(spacing: 0) { OrbitAskFolderFilter(ask: ask, choices: folders).menuStyle(.button) }
+                        .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
+                }
+            }
+            .padding(.bottom, 8)
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(BrowserFieldButtonStyle.titlebar)
+        .padding(.horizontal, 8)
+    }
+
     // MARK: - Actions - List
 
     private func list(of currentBuckets: AskSessionStore.TriageBuckets, folders: [AskFolderGroup]) -> some View {
-        List(selection: Binding(get: { selectedThreadID }, set: { if let id = $0 { onSelect(id) } })) {
+        let showsFolderGrouping = !isPopover || folders.count > 1
+        // The list sets its selection to what it already is as it appears, which chooses nothing.
+        let selection = Binding(
+            get: { selectedThreadID }, set: { if let id = $0, id != selectedThreadID { select(id) } })
+        return List(selection: selection) {
             threadSection("Pinned", isExpanded: $pinnedExpanded, items: currentBuckets.pinned)
-            if groupsByFolder, !folders.isEmpty, searchText.isEmpty {
+            if groupsByFolder, showsFolderGrouping, !folders.isEmpty, searchText.isEmpty {
                 ForEach(ask.folderGroups(of: currentBuckets.active + currentBuckets.working)) {
                     folderSection($0)
                 }
@@ -158,10 +409,23 @@ struct OrbitAskThreadSidebar: View {
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
+        .onDeleteCommand {
+            guard renamingThreadID == nil, let id = selectedThreadID, let chat = ask.visibleThread(id) else { return }
+            actions.perform(.delete, on: chat)
+        }
+    }
+
+    private func select(_ id: UUID) {
+        actions.open(id)
+        actions.state.requestFocus()
     }
 
     private func key(of buckets: AskSessionStore.TriageBuckets, folders: [AskFolderGroup]) -> ListKey {
-        let chats = buckets.pinned + buckets.active + buckets.working + buckets.elsewhere + buckets.settled
+        let includeSettledRows = settledExpanded || !searchText.isEmpty
+        let visibleChats = buckets.pinned + buckets.active + buckets.working + buckets.elsewhere
+        let settledOpen =
+            includeSettledRows ? buckets.settled : buckets.settled.filter { $0.id == selectedThreadID }
+        let chats = visibleChats + settledOpen
         let now = Date()
         let minuteBucket = Int(now.timeIntervalSince1970 / 60)
         var rows: [OrbitAskSidebarRowSnapshot] = []
@@ -169,14 +433,17 @@ struct OrbitAskThreadSidebar: View {
         var headers: [RowHeader] = []
         headers.reserveCapacity(chats.count)
         for chat in chats {
-            rows.append(snapshot(of: chat, now: now, minuteBucket: minuteBucket))
+            let subagents = ask.subagentSummary(for: chat.id)
+            let state = ask.effectiveLifecycleState(of: chat, subagents: subagents)
+            rows.append(
+                snapshot(of: chat, now: now, minuteBucket: minuteBucket, subagents: subagents, state: state))
             headers.append(
                 RowHeader(
                     id: chat.id,
                     isPinned: chat.isPinned,
                     isSettled: chat.isSettled,
                     hasUnread: chat.hasUnread,
-                    lifecycleState: chat.lifecycleState,
+                    lifecycleState: state,
                     hostDeviceID: chat.hostDeviceID,
                     workspacePath: chat.workspacePath,
                     leaseHeldByUser: chat.leaseHeldByUser))
@@ -192,19 +459,27 @@ struct OrbitAskThreadSidebar: View {
     }
 
     private func snapshot(
-        of item: BrowserAskThread, group: AskFolderGroup? = nil, now: Date = Date(), minuteBucket: Int? = nil
+        of item: BrowserAskThread, group: AskFolderGroup? = nil, now: Date = Date(), minuteBucket: Int? = nil,
+        subagents precomputedSubagents: AskSessionStore.AskSubagentSummary? = nil,
+        state precomputedState: BrowserAskLifecycleState? = nil
     ) -> OrbitAskSidebarRowSnapshot {
         let host = ask.host(of: item)
-        let space = browser?.otherSpace(of: item, in: ask)
-        let lastTurn = item.turns.last
+        let space = ask.spaceID(of: item).flatMap { $0 == spaceID ? nil : browser?.spaceModel($0) }
+        let provider = OrbitAskSidebarRowSnapshot.provider(of: item, in: ask)
+        let subagents = precomputedSubagents ?? ask.subagentSummary(for: item.id)
+        let state = precomputedState ?? ask.effectiveLifecycleState(of: item, subagents: subagents)
         let signature = RowSnapshotCache.Signature(
-            updatedAt: item.updatedAt, title: item.title, isPinned: item.isPinned, isSettled: item.isSettled,
-            hostIsReachable: host?.isReachable ?? false, status: item.lifecycleState, providerID: item.providerID,
-            hostName: host?.name, workspacePath: item.workspacePath, spaceName: space?.settings.name,
-            spaceSymbol: space?.settings.symbol, lastTurnProviderID: lastTurn?.providerID,
-            summary: group == nil ? nil : item.shortLiveSummary, hostDeviceID: item.hostDeviceID,
-            lastTurnID: lastTurn?.id, turnCount: item.turnCount,
-            minuteBucket: minuteBucket ?? Int(now.timeIntervalSince1970 / 60))
+            updatedAt: item.updatedAt, title: item.title, isPinned: item.isPinned, isSettled: state == .settled,
+            hostIsReachable: host?.isReachable ?? false, status: state, providerSymbol: provider.symbol,
+            providerID: provider.id, hostName: host?.name, workspacePath: item.workspacePath,
+            spaceName: space?.settings.name,
+            spaceSymbol: space?.settings.symbol,
+            summary: group == nil ? item.questionPreview : item.shortLiveSummary, hostDeviceID: item.hostDeviceID,
+            lastTurnID: item.turns.last?.id, turnCount: item.turnCount,
+            minuteBucket: minuteBucket ?? Int(now.timeIntervalSince1970 / 60),
+            waitingSince: subagents.waitingSince, workingSince: item.runningTurn?.startedAt,
+            activeSubagentCount: subagents.activeCount, totalSubagentCount: subagents.totalCount,
+            hasChildPendingApproval: subagents.hasChildPendingApproval)
         let cacheKey = RowSnapshotCache.Key(id: item.id, groupID: group?.id)
         if let entry = rowCache.entries[cacheKey], entry.signature == signature { return entry.snapshot }
         let built = OrbitAskSidebarRowSnapshot.from(thread: item, ask: ask, space: space, group: group, now: now)
@@ -214,13 +489,41 @@ struct OrbitAskThreadSidebar: View {
 
     // MARK: - Actions - Rows
 
+    /// A shelf of chats, which says how many it holds while it is closed.
     @ViewBuilder
     private func threadSection(
-        _ title: LocalizedStringKey, isExpanded: Binding<Bool>, items: [BrowserAskThread]
+        _ title: LocalizedStringKey, isExpanded: Binding<Bool>, items: [BrowserAskThread], offersUndo: Bool = false
     ) -> some View {
         if !items.isEmpty {
-            Section(title, isExpanded: shown(isExpanded)) {
+            let isExpanded = shown(isExpanded)
+            Section(isExpanded: isExpanded) {
                 ForEach(items) { threadRow($0).tag($0.id) }
+            } header: {
+                HStack(spacing: 5) {
+                    HStack(spacing: 5) {
+                        Text(title).foregroundStyle(.secondary)
+                        if !isExpanded.wrappedValue {
+                            Text(items.count, format: .number).monospacedDigit().foregroundStyle(.tertiary)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        guard searchText.isEmpty else { return }
+                        withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) {
+                            isExpanded.wrappedValue.toggle()
+                        }
+                    }
+                    if offersUndo {
+                        Spacer(minLength: 4)
+                        // Only words, no taller than the title's, so the rows stay where they are as it comes and goes.
+                        Button("Undo", action: actions.undoSettle)
+                            .buttonStyle(.borderless)
+                            .fontWeight(.regular)
+                            .foregroundStyle(.tint)
+                            // The list shows its own arrow there under the pointer.
+                            .padding(.trailing, 16)
+                    }
+                }
             }
         }
     }
@@ -233,24 +536,9 @@ struct OrbitAskThreadSidebar: View {
     /// The settled chats, last in the list. Closed, the section still shows the chat that is open.
     @ViewBuilder
     private func settledSection(_ items: [BrowserAskThread]) -> some View {
-        if !items.isEmpty {
-            let isExpanded = shown($settledExpanded)
-            Section(isExpanded: isExpanded) {
-                ForEach(items) { threadRow($0).tag($0.id) }
-            } header: {
-                HStack(spacing: 6) {
-                    Text("Settled")
-                    Text(items.count, format: .number).monospacedDigit().foregroundStyle(.tertiary)
-                    Spacer(minLength: 4)
-                    // No taller than the words, so the rows stay where they are when it comes and goes.
-                    if isUndoOffered { Button("Undo", action: onUndoSettle).controlSize(.small).frame(height: 14) }
-                }
-                // The list shows its own arrow there under the pointer.
-                .padding(.trailing, 16)
-            }
-            if !isExpanded.wrappedValue, let open = items.first(where: { $0.id == selectedThreadID }) {
-                threadRow(open).tag(open.id)
-            }
+        threadSection("Settled", isExpanded: $settledExpanded, items: items, offersUndo: isUndoOffered)
+        if !shown($settledExpanded).wrappedValue, let open = items.first(where: { $0.id == selectedThreadID }) {
+            threadRow(open).tag(open.id)
         }
     }
 
@@ -260,15 +548,26 @@ struct OrbitAskThreadSidebar: View {
             ForEach(group.chats) { threadRow($0, group: group).tag($0.id) }
         } header: {
             OrbitAskFolderHeader(
-                ask: ask, group: group, isExpanded: isExpanded.wrappedValue, onNewChat: { onNewThread($0) },
-                onEdit: onEditFolder)
+                ask: ask, group: group, isExpanded: isExpanded.wrappedValue, onNewChat: { actions.start(in: $0) },
+                onEdit: { actions.state.editedFolder = $0 })
         }
     }
 
-    @ViewBuilder
     private func threadRow(_ item: BrowserAskThread, group: AskFolderGroup? = nil) -> some View {
+        let isSelected = item.id == selectedThreadID
+        let isHovered = item.id == hoveredThreadID && !rowsAreMoving
+        let state: OrbitRowGround.State = isSelected ? .selected : (isHovered ? .hovered : .idle)
+        return rowContent(item, group: group)
+            .listRowBackground(RowGround(state: state))
+    }
+
+    @ViewBuilder
+    private func rowContent(_ item: BrowserAskThread, group: AskFolderGroup?) -> some View {
         if renamingThreadID == item.id {
             TextField("Chat title", text: $renameDraft)
+                .font(OrbitAskSidebarRowContent.titleFont)
+                .padding(.leading, OrbitAskSidebarRowContent.gutter)
+                .frame(minHeight: Self.rowHeight)
                 .focused($renamingFieldFocused)
                 .onAppear { renamingFieldFocused = true }
                 .onSubmit { commitRename(for: item) }
@@ -278,24 +577,35 @@ struct OrbitAskThreadSidebar: View {
                 }
         } else {
             let isHovered = item.id == hoveredThreadID && !rowsAreMoving
+            let settleBlocker = isHovered ? ask.effectiveLifecycleState(of: item).settleBlocker : nil
             OrbitAskSidebarRowContent(
                 snapshot: snapshot(of: item, group: group),
                 showHost: showHost,
                 isSelected: item.id == selectedThreadID,
                 hidesRelativeTime: isHovered,
-                onPrefetch: onPrefetch.map { prefetch in { prefetch(item.id) } }
+                onPrefetch: { ask.prefetchThread(item.id) }
+            )
+            .contentShape(Rectangle())
+            .simultaneousGesture(
+                // A click on the current chat leaves List's selection unchanged.
+                TapGesture().onEnded { actions.state.header.showsThreadList = false },
+                isEnabled: isPopover && item.id == selectedThreadID
             )
             // Over the time, which keeps its place, so nothing in the row moves under the pointer.
             .overlay(alignment: .topTrailing) {
                 if isHovered {
-                    AskChatActionButton(action: .settle, chat: item, perform: perform)
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(item.lifecycleState.settleBlocker == nil ? .primary : .tertiary)
+                    AskChatActionButton(
+                        action: .settle, chat: item, perform: actions.perform,
+                        settleBlocker: settleBlocker
+                    )
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .frame(height: 16)
+                    .foregroundStyle(settleBlocker == nil ? .primary : .tertiary)
                 }
             }
-            .animation(.easeOut(duration: 0.15), value: isHovered)
-            .frame(minHeight: 38)
+            .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: isHovered)
+            .frame(minHeight: Self.rowHeight)
             .onHover { hovering in
                 if hovering {
                     hoveredThreadID = item.id
@@ -303,11 +613,14 @@ struct OrbitAskThreadSidebar: View {
                     hoveredThreadID = nil
                 }
             }
-            .askChatSwipes(for: item, perform: perform)
+            .askChatSwipes(for: item, perform: actions.perform)
             .contextMenu {
                 Group {
                     ForEach(AskChatAction.allCases.filter { $0 != .delete }) { action in
-                        AskChatActionButton(action: action, chat: item, perform: perform)
+                        AskChatActionButton(
+                            action: action, chat: item, perform: actions.perform,
+                            settleBlocker: action == .settle
+                                ? ask.effectiveLifecycleState(of: item).settleBlocker : nil)
                     }
                     Divider()
                     Button("Rename", systemImage: "pencil") {
@@ -316,7 +629,7 @@ struct OrbitAskThreadSidebar: View {
                     }
                     if let browser { AskChatSpaceMenu(chat: item, ask: ask, browser: browser) }
                     AskChatMacMenu(chat: item, ask: ask)
-                    AskChatActionButton(action: .delete, chat: item, perform: perform)
+                    AskChatActionButton(action: .delete, chat: item, perform: actions.perform)
                 }
                 .labelStyle(.titleAndIcon)
             }

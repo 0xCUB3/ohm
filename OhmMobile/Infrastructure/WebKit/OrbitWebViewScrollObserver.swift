@@ -70,6 +70,7 @@ final class OrbitWebViewScrollObserver {
         if next == 0 || next == 1 {
             rest(isCollapsed: next == 1)
         } else if scrollView.isTracking {
+            if let current = fraction, abs(next - current) < 0.005 { return }
             var transaction = Transaction()
             transaction.tracksVelocity = true
             withTransaction(transaction) { fraction = next }

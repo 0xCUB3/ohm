@@ -122,6 +122,16 @@ public enum MemoryRiskScanner {
                 "$1 [REDACTED:sudo_password]$2"
             ),
             (
+                "spoken_secret",
+                #"(?i)\b((?:password|passphrase|passcode|api[ _-]?key|access[ _-]?token|verification code|recovery phrase|seed phrase)\s+(?:is|was)\s+)(?!\[REDACTED:)[^\r\n]+"#,
+                "$1[REDACTED:secret]"
+            ),
+            (
+                "spoken_secret",
+                #"(?i)\b((?:(?:use|uses|used|using|with|enter|type|set|keep)\s+(?:(?:the|my|our|this|a)\s+)?(?:[A-Za-z0-9_-]+\s+)?|the\s+[A-Za-z0-9_-]+\s+)(?:password|passphrase|passcode)\s+)(?!\[REDACTED:|(?:manager|managers|generator|generators|field|fields|prompt|prompts|dialog|setting|settings|policy|policies|sharing|reset|autofill|entry|entries|check|checks|store|vault|sync|list|history|hint|rule|rules|strength|length|change|recovery|rotation|export|import|format|form|screen|page|step|flow|for|to|on|in|at|of|with|from|that|this|works|failed|error)\b)(?:"[^"\r\n]{4,}"|'[^'\r\n]{4,}'|`[^`\r\n]{4,}`|[^\s"'`,;()\[\]{}<>]{4,})"#,
+                "$1[REDACTED:secret]"
+            ),
+            (
                 "assigned_secret",
                 #"(?i)(?:\b|(?<=%[0-9a-f]{2}))(aws_secret_access_key|api[_-]?key|apikey|client[_-]?secret|secret(?:[_-]?key)?|access[_-]?token|refresh[_-]?token|auth[_-]?token|private[_-]?key|token|password|passwd)(\\?["']?)\s*([:=]|%3[ad])\s*(?!\[REDACTED:)(?:"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|\\"(?:[^"\\\r\n]|\\[^"\r\n])*\\"|(?![$<{]|(?:string|number|boolean|bool|int|str|null|nil|none|true|false|undefined)\b|[A-Za-z_]+(?:\.[A-Za-z_]+)+(?:[\s,;)]|$))[^\s"'`,;&()\[\]{}<>]{4,}(?![(.\[\w]))"#,
                 "$1$2$3 [REDACTED:secret]"

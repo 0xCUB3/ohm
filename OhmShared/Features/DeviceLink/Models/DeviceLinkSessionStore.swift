@@ -91,6 +91,22 @@ final class DeviceLinkSessionStore {
             }
         }
     }
+    /// Exchanges session records with newly linked device `id` so peer Spaces
+    /// land before onboarding finishes.
+    func exchangeAfterLink(_ id: UUID) async throws {
+        setSyncing(true)
+        standings[id] = .syncing
+        do {
+            try await bridge.exchange(with: id)
+            standings[id] = .upToDate
+        } catch {
+            if let mac = paired.first(where: { $0.id == id }) {
+                standings[id] =
+                    error as? PeerSyncError == .refused ? .waiting(.syncOff(on: mac.name)) : .waiting(.device(mac.name))
+            }
+            throw error
+        }
+    }
     private func followMacs() {
         let macs = isSyncing ? Set(paired.filter(\.isMac).map(\.id)) : []
         for (id, follower) in followers where !macs.contains(id) {
@@ -210,28 +226,47 @@ final class DeviceLinkSessionStore {
         browsing?.cancel()
         (browsing, nearby, linking) = (nil, [], outcome)
     }
-    func revoke(_ id: UUID) async {
-        let closing = bridge.detach(id)
-        let persistenceError = bridge.lastError
+    @discardableResult
+    func revoke(_ id: UUID) async -> Bool {
+        let result = bridge.detach(id)
+        guard result.persisted else {
+            if let error = bridge.lastError { problem = error.localizedDescription }
+            return false
+        }
+        problem = nil
         await hosting?.revoke(id)
-        await closing?.value
+        await result.closing?.value
         onRevoke?(id)
-        if let persistenceError { problem = persistenceError.localizedDescription }
+        return true
     }
-    func setAccess(_ access: BrowserDeviceLinkAccess, for id: UUID) async {
+    @discardableResult
+    func setAccess(_ access: BrowserDeviceLinkAccess, for id: UUID) async -> Bool {
         await updateDevice(bridge.setAccess(access, for: id)) { await hosting?.setAccess(access, for: id) }
     }
-    func setRemoteTakeover(_ allowed: Bool, for id: UUID) async {
+    @discardableResult
+    func setAllowsScreenSharing(_ allowed: Bool, for peerID: UUID) async -> Bool {
+        await updateDevice(bridge.setAllowsScreenSharing(allowed, for: peerID)) {}
+    }
+
+    @discardableResult
+    func setAllowsScreenControl(_ allowed: Bool, for peerID: UUID) async -> Bool {
+        await updateDevice(bridge.setAllowsScreenControl(allowed, for: peerID)) {}
+    }
+
+    @discardableResult
+    func setRemoteTakeover(_ allowed: Bool, for id: UUID) async -> Bool {
         await updateDevice(bridge.setRemoteTakeover(allowed, for: id)) {
             await hosting?.setRemoteTakeover(allowed, for: id)
         }
     }
-    private func updateDevice(_ applied: Bool, _ syncHost: () async -> Void) async {
+    private func updateDevice(_ applied: Bool, _ syncHost: () async -> Void) async -> Bool {
         guard applied else {
             if let error = bridge.lastError { problem = error.localizedDescription }
-            return
+            return false
         }
+        problem = nil
         await syncHost()
+        return true
     }
 
     // MARK: - Actions - Hosting

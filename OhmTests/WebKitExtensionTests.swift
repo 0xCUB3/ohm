@@ -105,6 +105,45 @@ final class WebKitExtensionTests: XCTestCase {
 
     // MARK: - Actions - Profiles
 
+    func testListingAndPreparingPagesShareOneManifestReadPerProfile() throws {
+        let binding = WebKitEngineBinding(keepsProfilesInMemory: true, runsExtensions: true)
+        let installed = UUID()
+        let empty = UUID()
+        let folder = root.appendingPathComponent(installed.uuidString)
+        let manifest = folder.appendingPathComponent("extensions.json")
+        let record = WebKitExtensionRecord(
+            id: String(repeating: "a", count: 32), name: "Sample", version: "1.0", summary: "",
+            permissions: [], sites: [])
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try JSONEncoder().encode([record]).write(to: manifest)
+        var reads: [String] = []
+        let store = WebKitExtensionStore(
+            binding: binding, folder: root, windows: { [] }, isLocked: { _ in false },
+            loadRecords: { directory in
+                reads.append(directory.lastPathComponent)
+                let records = WebKitExtensionProfile.loadRecords(from: directory)
+                // A second read during profile construction would lose the installed extension.
+                if !records.isEmpty { try? FileManager.default.removeItem(at: manifest) }
+                return records
+            })
+        func configuration(for id: UUID) -> WKWebViewConfiguration {
+            let configuration = WKWebViewConfiguration()
+            store.prepare(configuration, for: id, store: binding.store(for: id))
+            return configuration
+        }
+
+        store.list(ListEngineExtensions(profileID: installed))
+        let first = configuration(for: installed)
+        let controller = try XCTUnwrap(first.webExtensionController)
+        XCTAssertFalse(first.userContentController.userScripts.isEmpty)
+        XCTAssertTrue(configuration(for: installed).webExtensionController === controller)
+        store.list(ListEngineExtensions(profileID: empty))
+        XCTAssertNil(configuration(for: empty).webExtensionController)
+        XCTAssertEqual(reads, [installed.uuidString, empty.uuidString])
+        store.erase(installed)
+        XCTAssertNil(configuration(for: installed).webExtensionController)
+    }
+
     func testEachProfileKeepsItsOwnExtensionsBetweenLaunches() async throws {
         let archive = try archive(
             [
@@ -202,6 +241,22 @@ final class WebKitExtensionTests: XCTestCase {
 
     // MARK: - Actions - Pages
 
+    func testWebViewLookupRejectsReplacedAndReleasedPages() {
+        let binding = WebKitEngineBinding(keepsProfilesInMemory: true)
+        let original = binding.keep(makePage(binding: binding, isPrivate: false))
+        let replacement = binding.keep(makePage(binding: binding, isPrivate: true, id: original.id))
+        XCTAssertNil(binding.page(showing: original.webView))
+        XCTAssertTrue(binding.page(showing: replacement.webView) === replacement)
+
+        var transient: WebKitEnginePage? = binding.keep(makePage(binding: binding, isPrivate: false))
+        guard let view = transient?.webView, let id = transient?.id else { return XCTFail("Missing page") }
+        XCTAssertTrue(binding.page(showing: view) === transient)
+        transient = nil
+        XCTAssertNil(binding.page(showing: view))
+        XCTAssertNil(binding.pages[id])
+        XCTAssertTrue(binding.page(showing: replacement.webView) === replacement)
+    }
+
     /// `strict-dynamic` makes WebKit refuse an extension's script without an
     /// event, which left Return YouTube Dislike waiting on YouTube.
     func testAnExtensionsListedScriptsRunOnceUnderAStrictPagePolicy() async throws {
@@ -255,11 +310,114 @@ final class WebKitExtensionTests: XCTestCase {
         XCTAssertEqual(found, ["content": "1", "listed": "ran as page load", "unlisted": "error"])
     }
 
-    // MARK: - Helpers
+    func testStorefrontInstallsOnlyOnNormalChromeWebStorePagesAndRewritesAddToDesktop() async throws {
+        let binding = WebKitEngineBinding(keepsProfilesInMemory: true, runsExtensions: true)
+        let store = WebKitExtensionStore(binding: binding, folder: root, windows: { [] }, isLocked: { _ in false })
+        binding.extensions = store
+
+        let otherPage = makePage(binding: binding, isPrivate: false)
+        store.prepareStorefront(for: URL(string: "https://example.com/")!, on: otherPage)
+        XCTAssertTrue(otherPage.webView.configuration.userContentController.userScripts.isEmpty)
+
+        let privatePage = makePage(binding: binding, isPrivate: true)
+        store.prepareStorefront(
+            for: URL(string: "https://chromewebstore.google.com/detail/\(String(repeating: "a", count: 32))")!,
+            on: privatePage)
+        XCTAssertTrue(privatePage.webView.configuration.userContentController.userScripts.isEmpty)
+
+        let storePage = makePage(binding: binding, isPrivate: false)
+        store.prepareStorefront(
+            for: URL(string: "https://chromewebstore.google.com/category/extensions")!, on: storePage)
+        XCTAssertEqual(storePage.webView.configuration.userContentController.userScripts.count, 1)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 390, height: 844), styleMask: [.borderless], backing: .buffered,
+            defer: false)
+        window.contentView = storePage.webView
+        defer { window.contentView = nil }
+
+        let listingID = String(repeating: "a", count: 32)
+        let categoryURL = URL(string: "https://chromewebstore.google.com/category/extensions")!
+        storePage.webView.loadHTMLString(
+            """
+            <main><section>
+              <h1>Sample Extension</h1>
+              <button disabled><span jsname="V67aGc">Add to Desktop</span></button>
+            </section></main>
+            """, baseURL: categoryURL)
+
+        let world = WKContentWorld.world(name: "OhmExtensionStore")
+        var loaded = false
+        for _ in 0..<50 where !loaded {
+            try await Task.sleep(for: .milliseconds(100))
+            loaded =
+                (try? await storePage.webView.callAsyncJavaScript(
+                    "return Boolean(window.__ohmStore);", arguments: [:], in: nil, contentWorld: world)) as? Bool
+                == true
+        }
+        XCTAssertTrue(loaded)
+
+        // Simulate CWS SPA navigation to a listing detail page.
+        _ = try await storePage.webView.callAsyncJavaScript(
+            """
+            history.pushState({}, '', '/detail/sample/\(listingID)');
+            const span = document.querySelector('span[jsname="V67aGc"]');
+            if (span) span.textContent = 'Add to Desktop';
+            """, arguments: [:], in: nil, contentWorld: world)
+
+        var state = ""
+        for _ in 0..<50 where state != "Add to Ohm|false|Add to Ohm" {
+            try await Task.sleep(for: .milliseconds(100))
+            let result = try? await storePage.webView.callAsyncJavaScript(
+                """
+                const b = document.querySelector('button');
+                return b ? b.textContent.trim() + '|' + b.disabled + '|' + b.getAttribute('aria-label') : '';
+                """, arguments: [:], in: nil, contentWorld: world)
+            state = result as? String ?? ""
+        }
+        XCTAssertEqual(state, "Add to Ohm|false|Add to Ohm")
+
+        let installedLabel =
+            try await storePage.webView.callAsyncJavaScript(
+                """
+                window.__ohmStore.apply({ id: '\(listingID)', installed: true, busy: false });
+                return document.querySelector('button')?.textContent.trim() ?? '';
+                """, arguments: [:], in: nil, contentWorld: world) as? String
+        XCTAssertEqual(installedLabel, "Added to Ohm")
+    }
+
+    func testCRX3PackageLoadsInWKWebExtension() async throws {
+        let zipURL = try archive([
+            "manifest.json": #"{"manifest_version":3,"name":"CRX Sample","version":"1.0"}"#
+        ])
+        let zipData = try Data(contentsOf: zipURL)
+        let signed = try SignedPackage()
+        let crxData = try signed.data(archive: zipData)
+        let crxURL = root.appendingPathComponent("\(signed.extensionID).crx")
+        try crxData.write(to: crxURL)
+
+        let web = try await WKWebExtension(resourceBaseURL: crxURL)
+        XCTAssertEqual(web.displayName, "CRX Sample")
+    }
+
+    // MARK: - Actions - Fixtures
+
+    private func makePage(binding: WebKitEngineBinding, isPrivate: Bool, id: UUID = UUID()) -> WebKitEnginePage {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: configuration)
+        let page = WebKitEnginePage(
+            id: id, profileID: UUID(), webView: webView, contentRuleLists: [],
+            ownsUserContentController: true, isPrivate: isPrivate)
+        page.binding = binding
+        return page
+    }
 
     private func profile(_ name: String) -> WebKitExtensionProfile {
-        WebKitExtensionProfile(
-            id: UUID(), folder: root.appendingPathComponent(name), packages: WebKitExtensionPackages(folder: root),
+        let folder = root.appendingPathComponent(name)
+        return WebKitExtensionProfile(
+            id: UUID(), folder: folder, records: WebKitExtensionProfile.loadRecords(from: folder),
+            packages: WebKitExtensionPackages(folder: root),
             store: .nonPersistent(), delegate: delegate, pools: { [] })
     }
 

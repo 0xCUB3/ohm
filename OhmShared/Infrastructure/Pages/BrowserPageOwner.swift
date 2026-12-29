@@ -192,7 +192,6 @@ extension BrowserPageOwner {
     var canGoForward: Bool { activePage?.live.canGoForward == true }
     var backHistory: [BrowserNavigationHistoryItem] { activePage?.backHistory ?? [] }
     var forwardHistory: [BrowserNavigationHistoryItem] { activePage?.forwardHistory ?? [] }
-    var pageZoomLabel: String { (activePage?.pageZoom ?? 1).pageZoomPercentage }
     func goBack() { activePage?.goBack() }
     func goForward() { activePage?.goForward() }
     func goBack(to item: BrowserNavigationHistoryItem) { activePage?.goToHistory(item) }

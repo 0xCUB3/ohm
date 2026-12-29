@@ -155,10 +155,6 @@ final class MobileBrowserWindowSceneModel {
         else { return false }
         let assignment = BrowserSpaceRuntimeAssignment(space: space)
         guard browser.spaceModel(matching: assignment) != nil else { return false }
-        if placement.opensQuickWindow {
-            transientBrowsing.presentQuickWindow(BrowserQuickWindowRequest(url: url, spaceAssignment: assignment))
-            return true
-        }
         guard browser.openNewTab(url: url, matching: assignment) != nil else { return false }
         pages.selectAndNavigate(to: url.absoluteString)
         return true
@@ -222,9 +218,10 @@ final class MobileBrowserWindowSceneModel {
         let backgroundTask = MobileBackgroundTask(named: "Save pending edits")
         Task { [browser, pages] in
             await BrowserPersistenceFlush().run {
+                // Cookies go first, so a slow save cannot use up the time they need.
+                await browser.core.engines.flushPersistentData()
                 await browser.flushPendingSyncPersistenceUntilSettled()
                 await pages.flushPendingTabStateWrites()
-                await browser.core.engines.flushPersistentData()
             }
             backgroundTask.end()
         }

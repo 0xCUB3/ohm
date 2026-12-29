@@ -97,6 +97,8 @@ internal sealed partial class InstalledBrowser {
 
     internal IReadOnlyList<InstalledImportLocation> WindowsLocations { get; }
 
+    internal IReadOnlyList<InstalledImportLocation> MacLocations { get; }
+
     private readonly Func<ImportFolder, IReadOnlyList<ImportProfile>> profiles;
     private readonly Func<ImportFolder, IReadOnlyList<ImportPasswordStore>> passwordStores;
     private readonly SessionReader sessions;
@@ -125,6 +127,7 @@ internal sealed partial class InstalledBrowser {
         this.sessionFiles = sessionFiles ?? ((_, path) => [path]);
         this.bookmarkFiles = bookmarkFiles ?? ((_, path) => [path]);
         WindowsLocations = windowsLocations ?? [];
+        MacLocations = source.IsListed ? [new(Environment.SpecialFolder.UserProfile, source.DataFolder)] : [];
     }
 
     #endregion

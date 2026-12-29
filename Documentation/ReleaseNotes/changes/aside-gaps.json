@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "ask-composer-mic-button",
+      "category": "new",
+      "message": "A microphone button beside Send writes what you say into your message, right on your Mac.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "command-bar-closed-tabs-and-chats",
+      "category": "improved",
+      "message": "Search finds recently closed tabs, and chats by any words in them.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "agent-activity-history-search",
+      "category": "improved",
+      "message": "Agents find pages you visited by title, address or day when Context Awareness is on. Private windows and locked Spaces stay out.",
+      "platforms": ["mac"]
+    }
+  ]
+}

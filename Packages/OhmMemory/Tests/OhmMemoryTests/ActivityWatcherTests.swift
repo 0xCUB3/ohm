@@ -36,7 +36,7 @@ struct ActivityWatcherGateTests {
 
         var checkGate = initial
         let initialAllowed = checkGate.evaluateCapture(
-            secureInputActive: false, excluded: false, screenRecordingGranted: true)
+            secureInputActive: false, excluded: false, screenRecordingGranted: true, accessibilityGranted: true)
         #expect(!initialAllowed)
         #expect(!checkGate.lastCaptureAllowed)
 
@@ -50,9 +50,12 @@ struct ActivityWatcherGateTests {
             let screenTextRequiresAll =
                 !gate.lastScreenTextAllowed
                 || (gate.lastCaptureAllowed && gate.screenTextEnabled && gate.screenRecordingGranted)
+            let accessibilityTextRequiresAll =
+                !gate.lastAccessibilityTextAllowed
+                || (gate.lastCaptureAllowed && gate.screenTextEnabled && gate.accessibilityGranted)
             let privateQueryBlocks = !gate.queryIsPrivateSpace || (!gate.lastQueryAllowed && !gate.storeOpened)
             return disabledBlocks && pausedBlocks && screenBlocks && spaceBlocks && secureBlocks && excludedBlocks
-                && screenTextRequiresAll && privateQueryBlocks
+                && screenTextRequiresAll && accessibilityTextRequiresAll && privateQueryBlocks
         }
 
         // Sweep all meaningful configuration, environment, capture, and query combinations.
@@ -73,16 +76,24 @@ struct ActivityWatcherGateTests {
                                     #expect(verifyLaws(gate))
                                     for secure in [false, true] {
                                         for excluded in [false, true] {
-                                            for granted in [false, true] {
+                                            for (granted, trusted) in [
+                                                (false, false), (false, true), (true, false), (true, true),
+                                            ] {
                                                 let allowed = gate.evaluateCapture(
                                                     secureInputActive: secure, excluded: excluded,
-                                                    screenRecordingGranted: granted)
+                                                    screenRecordingGranted: granted, accessibilityGranted: trusted)
                                                 let expected =
                                                     enabled && !paused && !locked && !asleep && !isPrivate
                                                     && !isLocked && !secure && !excluded
                                                 #expect(allowed == expected)
                                                 #expect(
                                                     gate.lastScreenTextAllowed == (expected && screenText && granted))
+                                                #expect(
+                                                    gate.lastAccessibilityTextAllowed
+                                                        == (expected && screenText && trusted))
+                                                // Every refusal has a reason to show, and only a refusal does.
+                                                let reason = gate.skipReason(excludedBy: excluded ? .app : nil)
+                                                #expect((reason == nil) == allowed)
                                                 #expect(verifyLaws(gate))
                                                 transitions += 1
                                             }
@@ -106,7 +117,7 @@ struct ActivityWatcherGateTests {
                 }
             }
         }
-        #expect(transitions == 1_024)
+        #expect(transitions == 2_048)
     }
 
     @Test("Built-in password managers and user exclusions are always blocked")
@@ -145,174 +156,41 @@ struct ActivityWatcherGateTests {
     }
 }
 
-// MARK: - ActivityMemoryStore
+// MARK: - ActivityWatcherPreferences
 
-@Suite("ActivityWatcher: SQLite FTS5 store, scrubbing, dedup, retention, and isolation")
-struct ActivityMemoryStoreTests {
-    @Test("Records scrub secrets before disk, enforce 0600 permissions, and skip password managers")
-    func scrubbingPermissionsAndBuiltInProtection() async throws {
-        let dir = try makeTempDirectory("ohm-activity-scrub")
-        defer { try? FileManager.default.removeItem(at: dir) }
+@Suite("ActivityWatcher: preferences and pauses")
+struct ActivityWatcherPreferencesTests {
+    @Test("A pause outlasts a relaunch and ends on time, and settings from before pauses were kept still load")
+    func pausePersistence() throws {
+        let suite = "ohm-activity-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "ohm.activityWatcher.enabled")
+        defaults.set(["Slack"], forKey: "ohm.activityWatcher.excludedApps")
 
-        let spy = ActivitySpy()
-        let dbURL = dir.appendingPathComponent("activity.sqlite")
-        let store = ActivityMemoryStore(databaseURL: dbURL, spy: spy)
-
-        // Password managers are refused before opening SQLite.
-        let skipped = try await store.record(
-            ActivityObservation(
-                bundleID: "com.1password.1password", appName: "1Password",
-                windowTitle: "Personal Vault", summaryText: "Master key"))
-        #expect(skipped == nil)
-        #expect(spy.events.isEmpty)
-        #expect(await !store.isOpen)
-
-        let secretToken = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
-        let recorded = try #require(
-            try await store.record(
-                ActivityObservation(
-                    bundleID: "com.apple.Terminal",
-                    appName: "Terminal",
-                    windowTitle: "deploy token \(secretToken)",
-                    url: "https://user:supersecret@api.example.com/v1?token=my_secret_query_val&ok=1",
-                    summaryText: "Authorization: Bearer super_secret_bearer_token_987654\nBuilding OhmMemory"
-                )))
-
-        #expect(!recorded.windowTitle.contains(secretToken))
-        #expect(recorded.windowTitle.contains("[REDACTED:github_token]"))
-        #expect(recorded.url?.contains("supersecret") == false)
-        #expect(recorded.url?.contains("my_secret_query_val") == false)
-        #expect(!recorded.summaryText.contains("super_secret_bearer_token_987654"))
-        #expect(recorded.summaryText.contains("Building OhmMemory"))
-
-        // Verify 0600 file permissions on activity.sqlite.
-        var st = stat()
-        #expect(lstat(dbURL.path, &st) == 0)
-        #expect((st.st_mode & 0o777) == 0o600)
-
-        // Verify raw secret bytes never touched disk.
-        await store.relieveMemoryPressure()
-        let rawDB = try Data(contentsOf: dbURL)
-        #expect(!String(decoding: rawDB, as: UTF8.self).contains(secretToken))
-        #expect(!String(decoding: rawDB, as: UTF8.self).contains("super_secret_bearer_token_987654"))
-    }
-
-    @Test(
-        "Consecutive identical observations extend lastSeenAt; FTS5 matches prefixes and camelCase; Private Space reads nothing"
-    )
-    func dedupSearchAndPrivateSpaceIsolation() async throws {
-        let dir = try makeTempDirectory("ohm-activity-search")
-        defer { try? FileManager.default.removeItem(at: dir) }
+        var preferences = ActivityWatcherPreferences.load(from: defaults)
+        #expect(preferences.isEnabled && preferences.excludedApps == ["Slack"])
+        #expect(preferences.pauseEnd() == nil)
 
         let now = Date(timeIntervalSince1970: 1_800_000_000)
-        let spy = ActivitySpy()
-        let store = ActivityMemoryStore(
-            databaseURL: dir.appendingPathComponent("activity.sqlite"), spy: spy, nowProvider: { now })
-        let ordinary = MemoryAccessContext(spaceID: "space-a", isPrivateSpace: false)
-        let privateCtx = MemoryAccessContext(spaceID: "space-a", isPrivateSpace: true)
-
-        let first = try #require(
-            try await store.record(
-                ActivityObservation(
-                    timestamp: now.addingTimeInterval(-120),
-                    bundleID: "com.apple.dt.Xcode",
-                    appName: "Xcode",
-                    windowTitle: "MemoryRouter.swift — ohm-browser",
-                    summaryText: "Upgrading memory router ranking and CodeMirror prefix search"
-                )))
-        let merged = try #require(
-            try await store.record(
-                ActivityObservation(
-                    timestamp: now.addingTimeInterval(-60),
-                    bundleID: "com.apple.dt.Xcode",
-                    appName: "Xcode",
-                    windowTitle: "MemoryRouter.swift — ohm-browser",
-                    summaryText: "Upgrading memory router ranking and CodeMirror prefix search"
-                )))
-        #expect(merged.id == first.id)
-        #expect(merged.seenCount == 2)
-        #expect(merged.timestamp == first.timestamp)
-        #expect(merged.lastSeenAt == now.addingTimeInterval(-60))
-
-        _ = try await store.record(
-            ActivityObservation(
-                timestamp: now.addingTimeInterval(-30),
-                bundleID: "app.ohm.browser",
-                appName: "Ohm",
-                windowTitle: "Pull Request #42",
-                url: "https://github.com/ohm/browser/pull/42",
-                summaryText: "Reviewing activity-watcher privacy gate"
-            ))
-
-        let stats = try await store.stats()
-        #expect(stats.rowCount == 2)
-
-        // Prefix, camelCase, kebab-case, and hostile FTS queries.
-        #expect(try await store.search(query: "codemir", context: ordinary).map(\.id) == [first.id])
-        #expect(try await store.search(query: "MemoryRouter", context: ordinary).map(\.id) == [first.id])
-        #expect(try await store.search(query: "activity-watch", context: ordinary).count == 1)
-        #expect(try await store.search(query: "\"unclosed OR NEAR(", context: ordinary).isEmpty)
-        #expect(try await store.recent(limit: 10, app: "Xcode", context: ordinary).map(\.id) == [first.id])
-
-        // Relieve memory pressure closes every SQLite file descriptor.
-        await store.relieveMemoryPressure()
-        #expect(await !store.isOpen)
-        #expect(openDescriptors(under: dir) == 0)
-
-        // Private Space queries return empty with ZERO SQLite opens.
-        spy.reset()
-        #expect(try await store.recent(limit: 10, context: privateCtx).isEmpty)
-        #expect(try await store.search(query: "MemoryRouter", context: privateCtx).isEmpty)
-        #expect(spy.events.isEmpty)
-        #expect(await !store.isOpen)
+        preferences.pausedUntil = ActivityPause.thirtyMinutes.end(from: now)
+        preferences.save(to: defaults, notify: false)
+        let relaunched = ActivityWatcherPreferences.load(from: defaults)
+        #expect(relaunched.pauseEnd(at: now.addingTimeInterval(29 * 60)) == now.addingTimeInterval(30 * 60))
+        #expect(relaunched.pauseEnd(at: now.addingTimeInterval(30 * 60)) == nil)
     }
 
-    @Test("Retention pruning and maxRows cap keep the activity database strictly bounded")
-    func retentionAndRowCapPruning() async throws {
-        let dir = try makeTempDirectory("ohm-activity-prune")
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let now = Date(timeIntervalSince1970: 1_800_000_000)
-        let store = ActivityMemoryStore(
-            databaseURL: dir.appendingPathComponent("activity.sqlite"),
-            retentionDays: 7,
-            maxRows: 3,
-            nowProvider: { now }
-        )
-        let ctx = MemoryAccessContext(spaceID: "space-a", isPrivateSpace: false)
-
-        // An expired observation (10 days old) is pruned immediately.
-        _ = try await store.record(
-            ActivityObservation(
-                timestamp: now.addingTimeInterval(-10 * 86_400),
-                bundleID: "com.example.old", appName: "OldApp", windowTitle: "Expired"))
-        #expect(try await store.stats().rowCount == 0)
-
-        // Recording 5 distinct recent observations keeps only the newest 3 (maxRows == 3).
-        for index in 1...5 {
-            _ = try await store.record(
-                ActivityObservation(
-                    timestamp: now.addingTimeInterval(-Double(6 - index) * 60),
-                    bundleID: "com.example.app\(index)",
-                    appName: "App\(index)",
-                    windowTitle: "Window \(index)",
-                    summaryText: "Unique token item\(index)"
-                ))
+    @Test("Until Tomorrow ends at the next 6 in the morning, across midnight and a clock change")
+    func untilTomorrow() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "America/New_York"))
+        func date(_ month: Int, _ day: Int, _ hour: Int) throws -> Date {
+            try #require(calendar.date(from: DateComponents(year: 2027, month: month, day: day, hour: hour)))
         }
-        let recent = try await store.recent(limit: 10, context: ctx)
-        #expect(recent.map(\.appName) == ["App5", "App4", "App3"])
-        // FTS5 trigger also purged pruned rows.
-        #expect(try await store.search(query: "item1", context: ctx).isEmpty)
-        #expect(try await store.search(query: "item5", context: ctx).count == 1)
-
-        // Clear olderThan removes selectively, clear(since:) purges a recent window, clear() empties completely.
-        let removedOld = try await store.clear(olderThan: now.addingTimeInterval(-150))
-        #expect(removedOld == 1)
-        let removedRecent = try await store.clear(since: now.addingTimeInterval(-90))
-        #expect(removedRecent == 1)
-        let removedAll = try await store.clear()
-        #expect(removedAll == 1)
-        #expect(try await store.stats().rowCount == 0)
+        let pause = ActivityPause.untilTomorrow
+        #expect(try pause.end(from: date(1, 5, 15), calendar: calendar) == date(1, 6, 6))
+        #expect(try pause.end(from: date(1, 6, 1), calendar: calendar) == date(1, 6, 6))
+        #expect(try pause.end(from: date(3, 13, 22), calendar: calendar) == date(3, 14, 6))
     }
 }
 
@@ -408,8 +286,9 @@ struct MemoryRouterUpgradeTests {
             at: notesDir.appendingPathComponent("linked.md"), withDestinationURL: outsideFile)
 
         let index = MemorySearchIndex(databaseURL: vaultDir.appendingPathComponent(".index/memory.sqlite"))
-        let vault = MemoryVault(rootDirectory: vaultDir, searchIndex: index)
-        let router = MemoryRouter(vault: vault, externalFoldersProvider: { [notesDir.path] })
+        let vault = MemoryVault(
+            rootDirectory: vaultDir, searchIndex: index, externalFoldersProvider: { [notesDir.path] })
+        let router = MemoryRouter(vault: vault)
         let ordinary = MemoryAccessContext(spaceID: "space-a", isPrivateSpace: false)
         let privateCtx = MemoryAccessContext(spaceID: "space-a", isPrivateSpace: true)
 
@@ -420,6 +299,16 @@ struct MemoryRouterUpgradeTests {
         #expect(bundle.renderedPrompt.contains("[REDACTED:github_token]"))
         #expect(!bundle.renderedPrompt.contains("obsidian leak"))
         #expect(try await router.assembleContext(for: privateCtx, query: "obsidian").isEmpty)
+
+        // Recall, listings and whole reads see the same scrubbed note, and a Private Space none of it.
+        let hit = try #require(try await vault.recall(query: "obsidian", context: ordinary).first)
+        let listed = await vault.externalNoteSummaries(context: ordinary)
+        #expect(listed.map { "memory:\($0.id)" } == [hit.id])
+        let id = try #require(listed.first?.id)
+        #expect(await vault.readExternalNote(id: id, context: ordinary)?.body.contains("REDACTED") == true)
+        #expect(try await vault.recall(query: "obsidian", context: privateCtx).isEmpty)
+        #expect(await vault.externalNoteSummaries(context: privateCtx).isEmpty)
+        #expect(await vault.readExternalNote(id: id, context: privateCtx) == nil)
         #expect(try String(contentsOf: noteURL, encoding: .utf8).contains(secret))
     }
 }

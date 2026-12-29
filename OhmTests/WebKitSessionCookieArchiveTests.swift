@@ -62,7 +62,7 @@ final class WebKitSessionCookieArchiveTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("ohm-session-cookie-restore-\(UUID().uuidString)", isDirectory: true)
         let profileID = UUID()
-        let storeIdentifier = BrowserLaunchEnvironment.current.websiteDataStoreIdentifier(forProfileID: profileID)
+        removeStoreAfterTest(for: profileID)
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let archive = WebKitSessionCookieArchive(directory: directory)
@@ -99,8 +99,103 @@ final class WebKitSessionCookieArchiveTests: XCTestCase {
             cookiesAtNavigation.contains { $0.name == "wide" && $0.value == "1" && $0.domain.contains("youtube.com") },
             "Expected restored wide=1 cookie before first navigation, got: \(cookiesAtNavigation)"
         )
-        try? await WKWebsiteDataStore.remove(forIdentifier: storeIdentifier)
     }
+
+    func testFlushDuringSessionCookieRestoreKeepsTheArchive() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ohm-session-cookie-flush-\(UUID().uuidString)", isDirectory: true)
+        let profileID = UUID()
+        removeStoreAfterTest(for: profileID)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let archive = WebKitSessionCookieArchive(directory: directory)
+        let wide = SiteCookie(
+            name: "wide", value: "1", domain: "youtube.com", hostOnly: false, path: "/",
+            expires: nil, secure: false, httpOnly: false, sameSite: .lax, partition: nil)
+        archive.save([wide], for: profileID)
+
+        let binding = WebKitEngineBinding(keepsProfilesInMemory: false, sessionCookies: archive)
+        _ = binding.store(for: profileID)
+        await binding.flushPersistentData()
+
+        XCTAssertEqual(archive.load(for: profileID).map(\.name), ["wide"])
+    }
+
+    /// A site rotates one cookie and expires another, then WebKit's networking
+    /// process dies long before its own delayed write. The next rotation runs
+    /// in the process WebKit starts in its place.
+    func testCookiesAResponseChangesSurviveACrashSoonAfter() async throws {
+        let profileID = UUID()
+        removeStoreAfterTest(for: profileID)
+        let server = try BrowserPrivacyHTTPServer()
+        server.overrideResponse = { request in
+            let cookies =
+                request.path == "/sign-in"
+                ? "Set-Cookie: token=old; Max-Age=86400\r\nSet-Cookie: gone=1; Max-Age=86400\r\n"
+                : "Set-Cookie: token=\(request.path); Max-Age=86400\r\nSet-Cookie: gone=; Max-Age=0\r\n"
+            return ("200 OK", "Content-Type: text/html\r\n\(cookies)", Data("ok".utf8))
+        }
+        try await server.start()
+        defer { server.stop() }
+
+        let binding = WebKitEngineBinding(
+            keepsProfilesInMemory: false, sessionCookies: WebKitSessionCookieArchive(directory: nil))
+        let store = binding.store(for: profileID)
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = store
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        func visit(_ path: String) async {
+            let loaded = expectation(description: path)
+            let delegate = NavigationFinish { loaded.fulfill() }
+            webView.navigationDelegate = delegate
+            webView.load(URLRequest(url: server.url(host: "127.0.0.1", path: path)))
+            await fulfillment(of: [loaded], timeout: 5)
+        }
+        func networkProcess() throws -> pid_t {
+            try XCTUnwrap(store.value(forKey: "_networkProcessIdentifier") as? NSNumber).int32Value
+        }
+        func crash() async throws {
+            let process = try networkProcess()
+            XCTAssertGreaterThan(process, 0)
+            guard process > 0 else { return }
+            kill(process, SIGKILL)
+            for _ in 0..<100 where try networkProcess() == process { try await Task.sleep(for: .milliseconds(20)) }
+        }
+
+        await visit("/sign-in")
+        await BrowserWebsiteDataStore.flushCookies(in: store)
+        for rotation in ["/first", "/second"] {
+            _ = binding.store(for: profileID)
+            await visit(rotation)
+            try await Task.sleep(for: .seconds(2))
+            try await crash()
+            let survivors = await store.httpCookieStore.allCookies().map { "\($0.name)=\($0.value)" }
+            XCTAssertEqual(survivors, ["token=\(rotation)"])
+        }
+    }
+
+    /// WebKit refuses to remove a store in use, so this waits until the test has let its store go.
+    private func removeStoreAfterTest(for profileID: UUID) {
+        let identifier = BrowserLaunchEnvironment.current.websiteDataStoreIdentifier(forProfileID: profileID)
+        addTeardownBlock { @MainActor in
+            for _ in 0..<100 {
+                do { return try await WKWebsiteDataStore.remove(forIdentifier: identifier) } catch {
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+            }
+            XCTFail("The test's website data store was never released")
+        }
+    }
+}
+
+@MainActor
+private final class NavigationFinish: NSObject, WKNavigationDelegate {
+    private let finished: () -> Void
+
+    init(_ finished: @escaping () -> Void) {
+        self.finished = finished
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { finished() }
 }
 
 @MainActor

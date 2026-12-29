@@ -26,8 +26,10 @@ struct OrchestrationAndCodexTests {
 
         #expect(args.contains("model_reasoning_summary=\"auto\""))
         #expect(args.contains("service_tier=\"priority\""))
+        #expect(args.contains("web_search=\"disabled\""))
         #expect(!args.contains("mcp_servers.ohm.tools.workspace_run.approval_mode=\"approve\""))
         #expect(args.contains("mcp_servers.ohm.tools.delegate_task.approval_mode=\"approve\""))
+        #expect(args.contains("mcp_servers.ohm.tools.device.approval_mode=\"approve\""))
 
         let askRequest = HarnessRequest(
             prompt: "Read repo",
@@ -40,7 +42,9 @@ struct OrchestrationAndCodexTests {
         let askArgs = CodexHarness.appServerArguments(
             executablePath: "/usr/local/bin/codex", request: askRequest,
             codexHome: URL(fileURLWithPath: "/tmp/missing-codex-home"))
-        #expect(askArgs.contains("mcp_servers.ohm.tools.workspace_run.approval_mode=\"approve\""))
+        #expect(askArgs.contains("web_search=\"disabled\""))
+        #expect(askArgs.contains("mcp_servers.ohm.tools.device.approval_mode=\"approve\""))
+        #expect(!askArgs.contains("mcp_servers.ohm.tools.workspace_run.approval_mode=\"approve\""))
 
         let (_, startParams) = CodexHarness.appServerThreadParams(
             request: request, baseInstructions: nil, resumeThreadID: nil)
@@ -56,6 +60,47 @@ struct OrchestrationAndCodexTests {
         let turnParams = CodexHarness.appServerTurnStartParams(threadID: "thread-123", request: request)
         #expect(turnParams["serviceTier"] as? String == "priority")
         #expect(turnParams["summary"] as? String == "auto")
+    }
+
+    @Test("A chat compacts at the chosen limit within its model's own window, and by the agent's own rule without one")
+    func compactionLimit() throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: "ohm-codex-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let cache =
+            #"{"models":[{"slug":"wide","context_window":272000,"max_context_window":1000000},"#
+            + #"{"slug":"small","context_window":200000}]}"#
+        try Data(cache.utf8).write(to: home.appending(path: "models_cache.json"))
+        func overrides(_ model: String, _ limit: Int?) -> [[String]] {
+            let request = HarnessRequest(
+                prompt: "Go", model: model, compactLimit: AskCompactionLimit(tokens: limit), persistSession: true)
+            return [
+                CodexHarness.appServerArguments(executablePath: "codex", request: request, codexHome: home),
+                CodexHarness.buildArguments(executablePath: "codex", request: request, codexHome: home),
+            ].map { $0.filter { $0.hasPrefix("model_context") || $0.hasPrefix("model_auto_compact") } }
+        }
+        for found in overrides("wide", 850_000) {
+            #expect(found == ["model_context_window=1000000", "model_auto_compact_token_limit=850000"])
+        }
+        for found in overrides("small", 850_000) {
+            #expect(found == ["model_context_window=200000", "model_auto_compact_token_limit=200000"])
+        }
+        #expect(overrides("unlisted", 400_000).allSatisfy { $0 == ["model_auto_compact_token_limit=400000"] })
+        #expect(overrides("wide", nil) == [[], []])
+
+        let variable = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
+        let automatic = HarnessRequest(prompt: "Go", persistSession: true)
+        let limited = HarnessRequest(
+            prompt: "Go", compactLimit: AskCompactionLimit(tokens: 850_000), persistSession: true)
+        #expect(ClaudeCodeHarness.environment(for: limited, base: [:])[variable] == "850000")
+        #expect(ClaudeCodeHarness.environment(for: automatic, base: [:])[variable] == nil)
+        // A warm session started under another limit can't take the turn.
+        #expect(ClaudeCodeHarness.WarmKey(request: limited) != ClaudeCodeHarness.WarmKey(request: automatic))
+        #expect(CodexHarness.WarmKey(request: limited) != CodexHarness.WarmKey(request: automatic))
+        #expect(AskCompactionLimit(tokens: 0) == nil)
+        #expect(AskCompactionLimit(tokens: 99_000_000)?.tokens == 2_000_000)
+        #expect(AskCompactionLimit(tokens: 400_000)?.tokens(in: 0) == 400_000)
+        #expect(AskCompactionLimit(tokens: 400_000)?.tokens(in: -100) == 400_000)
     }
 
     @Test("Codex command tool detail strips zsh wrapper into concise readable titles")
@@ -83,14 +128,14 @@ struct OrchestrationAndCodexTests {
             as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String }
         #expect(askTools.contains("delegate_task"))
         #expect(askTools.contains("orchestrator_capabilities"))
-        #expect(askTools.contains("thread_launch"))
+        #expect(askTools.contains("thread"))
         #expect(!askTools.contains("workspace_run"))
 
         let externalTools =
             ((OhmMCPProtocol.toolsListResult(includeWorkspaceTools: false)["tools"] as? [[String: Any]]) ?? [])
             .compactMap { $0["name"] as? String }
         #expect(!externalTools.contains("delegate_task"))
-        #expect(!externalTools.contains("thread_launch"))
+        #expect(!externalTools.contains("thread"))
     }
 
     @Test("AgentWorktreeManager creates isolated checkout from HEAD without uncommitted edits")
@@ -116,5 +161,112 @@ struct OrchestrationAndCodexTests {
         let worktreeFile = try String(
             contentsOf: URL(fileURLWithPath: created.path).appendingPathComponent("file.txt"), encoding: .utf8)
         #expect(worktreeFile == "committed\n")
+    }
+
+    @Test("A worktree off origin has what origin has, and one with nothing to start from says so")
+    func worktreeBases() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-wt-test-\(UUID().uuidString)")
+        let (origin, repo) = (root.appendingPathComponent("origin"), root.appendingPathComponent("repo"))
+        let worktrees = root.appendingPathComponent("worktrees", isDirectory: true)
+        try FileManager.default.createDirectory(at: origin, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = Git(origin.path)
+        try source("init", "--quiet")
+        await #expect(throws: AgentDelegationError.self) {
+            try await AgentWorktreeManager.createWorktree(repoPath: origin.path, taskID: UUID(), root: worktrees)
+        }
+        try source("commit", "--quiet", "--allow-empty", "-m", "first")
+        try Git(root.path)("clone", "--quiet", origin.path, repo.path)
+        await #expect(throws: AgentDelegationError.self) {
+            try await AgentWorktreeManager.createWorktree(
+                repoPath: origin.path, taskID: UUID(), from: .origin, root: worktrees)
+        }
+
+        try Git(repo.path)("commit", "--quiet", "--allow-empty", "-m", "only here")
+        try source("commit", "--quiet", "--allow-empty", "-m", "newer there")
+        let theirs = try await AgentWorktreeManager.createWorktree(
+            repoPath: repo.path, taskID: UUID(), from: .origin, root: worktrees)
+        #expect(try Git(theirs.path)("log", "-1", "--format=%s") == "newer there")
+
+        // A worktree of a detached worktree starts from the commit that one is at.
+        try Git(theirs.path)("checkout", "--quiet", "--detach")
+        try Git(theirs.path)("commit", "--quiet", "--allow-empty", "-m", "detached")
+        let nested = try await AgentWorktreeManager.createWorktree(
+            repoPath: theirs.path, taskID: UUID(), root: worktrees)
+        #expect(try Git(nested.path)("log", "-1", "--format=%s") == "detached")
+    }
+
+    @Test("delegate_task batches shared context, caps batch size, and blocks worktree in Look mode")
+    func delegateTaskBatchingAndGuardrails() async throws {
+        actor RecordingHost: AgentOrchestrationHost {
+            var requests: [AgentDelegateTaskRequest] = []
+            func capabilities(search: String?) async throws -> AgentOrchestratorCapabilities {
+                .init(
+                    currentProvider: "claude", currentModel: "sonnet", currentEffort: "high", trustDial: "ask",
+                    delegationDepth: 0, macs: [])
+            }
+            func delegateTask(_ request: AgentDelegateTaskRequest) async throws -> AgentDelegatedTaskStatus {
+                requests.append(request)
+                return .init(
+                    taskId: UUID().uuidString, childThreadId: UUID().uuidString, provider: request.target?.provider,
+                    model: request.target?.model, workState: "working", status: "running")
+            }
+            func taskStatus(taskID: UUID) async throws -> AgentDelegatedTaskStatus {
+                throw AgentDelegationError.taskNotFound(taskID)
+            }
+            func taskCancel(taskID: UUID) async throws -> AgentDelegatedTaskCancelResult {
+                throw AgentDelegationError.taskNotFound(taskID)
+            }
+            func threadList(_ request: AgentThreadListRequest) async throws -> AgentThreadListResult {
+                .init(threads: [])
+            }
+            func threadRead(threadID: UUID, maxTurns: Int?) async throws -> AgentThreadReadResult {
+                throw AgentDelegationError.threadNotFound(threadID)
+            }
+            func threadLaunch(_ request: AgentThreadLaunchRequest) async throws -> AgentThreadLaunchResult {
+                throw AgentDelegationError.unavailable
+            }
+            func threadSend(_ request: AgentThreadSendRequest) async throws -> AgentThreadSendResult {
+                throw AgentDelegationError.unavailable
+            }
+        }
+        let host = RecordingHost()
+        let dispatcher = AgentToolDispatcher()
+        await dispatcher.setOrchestrationHost(host)
+
+        let batchArgs = OhmJSON.string([
+            "context": "Shared repo rules",
+            "tasks": [
+                ["task": "Check A", "title": "A", "target": ["model": "haiku"]],
+                ["task": "Check B", "title": "B"],
+            ],
+        ])
+        let result = await dispatcher.dispatch(
+            AgentToolCall(name: "delegate_task", argumentsJSON: batchArgs),
+            context: AgentPolicyContext(trustDialMode: .handsFree))
+        #expect(!result.isError)
+        let recorded = await host.requests
+        #expect(recorded.count == 2)
+        #expect(recorded.allSatisfy { $0.mode == .wait }, "A group's results come back together.")
+        #expect(recorded.allSatisfy { $0.task.hasPrefix("Shared repo rules\n\nTask:\n") })
+        let byTitle = Dictionary(uniqueKeysWithValues: recorded.map { ($0.title ?? "", $0) })
+        #expect(byTitle["A"]?.target?.model == "haiku")
+
+        // Look mode blocks a batch containing worktree isolation.
+        let blocked = await dispatcher.dispatch(
+            AgentToolCall(
+                name: "delegate_task",
+                argumentsJSON: OhmJSON.string([
+                    "tasks": [["task": "Edit", "isolation": "worktree"]]
+                ])),
+            context: AgentPolicyContext(trustDialMode: .look))
+        #expect(blocked.isError)
+
+        // Exceeding maxActiveSubagents in a batch is refused.
+        let tooMany = (0..<(AgentDelegationLimits.maxActiveSubagents + 1)).map { ["task": "Item \($0)"] }
+        let capped = await dispatcher.dispatch(
+            AgentToolCall(name: "delegate_task", argumentsJSON: OhmJSON.string(["tasks": tooMany])),
+            context: AgentPolicyContext(trustDialMode: .handsFree))
+        #expect(capped.isError)
     }
 }

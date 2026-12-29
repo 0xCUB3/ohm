@@ -105,6 +105,7 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate, NSToolbar
             }
         )
         .environment(application.ohm)
+        .environment(application.softwareUpdates)
         .environment(application.vault)
         .environment(application.sync)
         .environment(resolvedBrowser.core)
@@ -263,6 +264,7 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate, NSToolbar
                 onHeightChange: onHeightChange
             )
             .onChange(of: showsFeatureFlags) { onPanesChange() }
+            .onChange(of: OhmAIFeatures.shared.isEnabled) { onPanesChange() }
             .onChange(of: browser.core.state.offers(.extensions)) { onPanesChange() }
         }
     }

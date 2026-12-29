@@ -88,6 +88,103 @@ final class BrowserCredentialFormTests: XCTestCase {
         XCTAssertNil(BrowserCredentialFormMessage(body: older))
     }
 
+    func testBridgeDefersTokenReadingIDAndMutationObserverUntilNeeded() async throws {
+        let configuration = WKWebViewConfiguration()
+        let probeScript = WKUserScript(
+            source: """
+                (() => {
+                  globalThis.__ohmProbe = { randomCalls: 0, observerCalls: 0 };
+                  const originalGetRandomValues = globalThis.crypto.getRandomValues.bind(globalThis.crypto);
+                  globalThis.crypto.getRandomValues = (array) => {
+                    globalThis.__ohmProbe.randomCalls += 1;
+                    return originalGetRandomValues(array);
+                  };
+                  const OriginalObserver = globalThis.MutationObserver;
+                  globalThis.MutationObserver = function(callback) {
+                    globalThis.__ohmProbe.observerCalls += 1;
+                    return new OriginalObserver(callback);
+                  };
+                  globalThis.MutationObserver.prototype = OriginalObserver.prototype;
+                })();
+                """,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true,
+            in: BrowserCredentialContentBridge.contentWorld
+        )
+        configuration.userContentController.addUserScript(probeScript)
+        _ = BrowserCredentialContentBridge.install(in: configuration.userContentController) { _ in }
+        let webView = WKWebView(frame: .init(x: 0, y: 0, width: 800, height: 600), configuration: configuration)
+        let waiter = CredentialBridgeNavigationWaiter(webView: webView)
+        try await waiter.load(
+            simulatedRequest: URLRequest(url: URL(string: "https://forms.ohm.test/")!),
+            responseHTML: "<!doctype html><html><body><p>No forms here.</p></body></html>"
+        )
+
+        let before = try await webView.callAsyncJavaScript(
+            "return { ...globalThis.__ohmProbe };",
+            arguments: [:],
+            in: nil,
+            contentWorld: BrowserCredentialContentBridge.contentWorld
+        )
+        let beforeProbe = try XCTUnwrap(before as? [String: Any])
+        XCTAssertEqual(beforeProbe["randomCalls"] as? Int, 0)
+        XCTAssertEqual(beforeProbe["observerCalls"] as? Int, 0)
+
+        _ = try await webView.callAsyncJavaScript(
+            """
+            const form = document.createElement('form');
+            form.id = 'login';
+            form.innerHTML = '<input id="u" autocomplete="username" style="width:120px;height:24px"><input id="p" type="password" style="width:120px;height:24px">';
+            document.body.appendChild(form);
+            return true;
+            """,
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        )
+
+        let firstResult = try await inspect("#login", in: webView)
+        let secondResult = try await inspect("#login", in: webView)
+        let first = try XCTUnwrap(firstResult)
+        let second = try XCTUnwrap(secondResult)
+        let firstFormID = try XCTUnwrap(first["formID"] as? String)
+        let secondFormID = try XCTUnwrap(second["formID"] as? String)
+        let firstReadingID = try XCTUnwrap(first["readingID"] as? Int)
+        let secondReadingID = try XCTUnwrap(second["readingID"] as? Int)
+        XCTAssertEqual(firstFormID, secondFormID)
+        XCTAssertEqual(secondReadingID, firstReadingID + 1)
+
+        let afterInspect = try await webView.callAsyncJavaScript(
+            "return { ...globalThis.__ohmProbe };",
+            arguments: [:],
+            in: nil,
+            contentWorld: BrowserCredentialContentBridge.contentWorld
+        )
+        let afterInspectProbe = try XCTUnwrap(afterInspect as? [String: Any])
+        XCTAssertEqual(afterInspectProbe["randomCalls"] as? Int, 2)
+        XCTAssertEqual(afterInspectProbe["observerCalls"] as? Int, 0)
+
+        let watched = try await webView.callAsyncJavaScript(
+            """
+            if (!globalThis.__ohmCredentialBridge?.offerPasswordStep()) return false;
+            return globalThis.__ohmCredentialBridge?.holdKeys(formID, true, true) === true;
+            """,
+            arguments: ["formID": firstFormID],
+            in: nil,
+            contentWorld: BrowserCredentialContentBridge.contentWorld
+        )
+        XCTAssertEqual(watched as? Bool, true)
+
+        let afterWatch = try await webView.callAsyncJavaScript(
+            "return { ...globalThis.__ohmProbe };",
+            arguments: [:],
+            in: nil,
+            contentWorld: BrowserCredentialContentBridge.contentWorld
+        )
+        let afterWatchProbe = try XCTUnwrap(afterWatch as? [String: Any])
+        XCTAssertEqual(afterWatchProbe["observerCalls"] as? Int, 1)
+    }
+
     func testIsolatedBridgeReadsAndFillsAnOrdinaryLoginForm() async throws {
         let webView = try await credentialBridgeWebView(
             html: """
@@ -143,6 +240,28 @@ final class BrowserCredentialFormTests: XCTestCase {
         let staleReading = try await fill(
             formID: formID, readingID: readingID + 100, entries: [["index": 0, "value": "x"]], in: webView)
         XCTAssertFalse(staleReading)
+    }
+
+    func testReadingStopsAtFortyOwnedFieldsInDocumentOrder() async throws {
+        let inside = (1...38).map { "<input id='field-\($0)'>" }.joined()
+        let webView = try await credentialBridgeWebView(
+            html: """
+                <!doctype html>
+                <input form="login" id="user" autocomplete="username">
+                <form id="login"><input disabled><input type="search">\(inside)</form>
+                <input form="login" id="secret" type="password">
+                <input form="login" id="overflow">
+                """)
+        _ = try await webView.callAsyncJavaScript(
+            """
+            Object.defineProperty(document.querySelector("#overflow"), "form", {
+              get() { throw new Error("Read beyond the field limit"); }
+            });
+            """, arguments: [:], in: nil, contentWorld: BrowserCredentialContentBridge.contentWorld)
+        let reading = try await inspect("#login", in: webView)
+        let fields = try XCTUnwrap(reading?["fields"] as? [[String: Any]])
+        let expected = ["user"] + (1...38).map { "field-\($0)" } + ["secret"]
+        XCTAssertEqual(fields.compactMap { $0["id"] as? String }, expected)
     }
 
     func testIsolatedBridgeRejectsOriginMismatchAndClearsOnPagehide() async throws {

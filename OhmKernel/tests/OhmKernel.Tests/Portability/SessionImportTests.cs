@@ -47,7 +47,7 @@ public sealed partial class BrowserContractsTests {
 
         Assert.Equal(["Arc Work", "Gradient", "Single"], spaces.Select(space => space.Settings.Name));
         var work = spaces[0];
-        Assert.Equal(("ohm.emoji:🏛️", SpaceAccent.Indigo), (work.Settings.Symbol, work.Settings.Accent));
+        Assert.Equal(("ohm.emoji:🏛️", SpaceAccent.Blue), (work.Settings.Symbol, work.Settings.Accent));
         // Favorites are pinned, Today's tabs stay open whatever lists hold them,
         // and pinned lists become saved folders. A file address is dropped.
         Assert.Equal([

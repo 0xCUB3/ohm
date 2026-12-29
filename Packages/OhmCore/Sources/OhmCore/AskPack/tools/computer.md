@@ -1,1 +1,7 @@
-Control another Mac app when needed (use `browser_*` for web). Batch known actions in `steps` (auto-opens app, stops on first error, returns outline diff `+`/`~`/`-`). `ref` is an outline ref or exact control name. Actions: `apps`, `windows`, `open`, `tree` (`full`), `click` (`button`, `count`, `modifiers`), `type` (`replace`), `key`, `set`, `menu` (`path`, prefer over shortcuts), `scroll` (`direction`, `pages`), `drag` (`toRef`/`toX`/`toY`), `select`, `read`, `wait` (`text`, `gone`, `seconds`), `screenshot` (`region`, `inPicture`). Cmd-Shift-G jumps open/save panels. All actions except `apps`/`windows` require `app`/`bundleId`. Prompts once per app and every payment; if denied, continue without it.
+Prefer `browser_*` tools for websites. Use `computer` for native Mac apps.
+- `state`: returns outline + `state` id (diff after first look unless `full`), and a picture when `picture: true` or no outline. Never launches a quit app unless `open: true` is passed (reply says "opened"). Options: `query`, `region`, `text`/`gone`/`seconds`.
+- `act`: `do` = `click`, `type`, `key`, `set`, `select`, `scroll`, `drag`, `menu`, `show`. Pass `state` id and `ref` or picture `x`/`y`. AX first, then background events; `front: true` only when approved.
+- `steps`: ordered list of `state`/`act` (pictures allowed); stops on refusal/change with fresh state.
+- Loops: `computer(…)` in `browser_repl`, not a shell.
+- `windows`: list windows (or apps if no app given).
+Use `show` to hand protected controls (like Safari's extension switch) to the person in one sentence. Open/Save: ⌘⇧G, path, Return.

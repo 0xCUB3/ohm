@@ -10,7 +10,7 @@ public sealed record FormSubmission(SubmitTrigger Trigger, bool InFormElement, s
     /// Labels of controls that send a sign-in, sign-up or password change, in
     /// the languages Ohm's patterns cover.
     private static readonly Regex SendingLabel = new(
-        @"^\W*(sign|log)[\s-]*(in|on|up)\b|^\W*(login|continue(?!\s+(as\s+)?guest)|next|submit|register|create|join|save|change|update|reset|set password|confirm|verify)\b|^\W*(anmelden|einloggen|weiter|registrieren|speichern|ändern|se connecter|connexion|continuer|suivant|s'inscrire|valider|iniciar sesión|entrar|continuar|siguiente|registrarse|guardar|accedi|continua|avanti|registrati|salva|inloggen|aanmelden|doorgaan|volgende|opslaan)\b",
+        @"^\W*(sign|log)[\s-]*(in|on|up)\b|^\W*(login|continue(?!\s+(as\s+)?guest)|next|submit|register|create|join|save|change|update|reset|set password|confirm|verify|done|ok|proceed|finish|complete|apply|send|go|let'?s go)\b|^\W*(anmelden|einloggen|weiter|registrieren|speichern|ändern|se connecter|connexion|continuer|suivant|s'inscrire|valider|iniciar sesión|entrar|continuar|siguiente|registrarse|guardar|accedi|continua|avanti|registrati|salva|inloggen|aanmelden|doorgaan|volgende|opslaan)\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     #endregion

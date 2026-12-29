@@ -57,19 +57,20 @@ struct OrbitSettingsView: View {
                 case .shortcuts: (String(localized: "Shortcuts"), "keyboard")
                 case .advanced: (String(localized: "Advanced"), "gearshape.2")
                 case .featureFlags: (String(localized: "Feature Flags"), "flag.2.crossed")
-                case .aiAndMemory: (String(localized: "Ask"), "bubble.left.and.text.bubble.right")
+                case .aiAndMemory: (String(localized: "Agents"), "bubble.left.and.text.bubble.right")
             #else
-                case .aiAndMemory: (String(localized: "Ask & Memory"), "cpu")
+                case .aiAndMemory: (String(localized: "Agents"), "cpu")
             #endif
             }
         }
 
+        @MainActor
         static func from(_ destination: BrowserSettingsDestination?) -> SectionID {
             switch destination {
             case .adBlocking: .adBlocker
             case .spaces: .spaces
             case .extensions: .extensions
-            case .ask, .memory, .agents: .aiAndMemory
+            case .ask, .memory, .agents: OhmAIFeatures.shared.isEnabled ? .aiAndMemory : .general
             case .devices: .devices
             case .passwords: .passwords
             case .privacy: .privacy
@@ -85,9 +86,14 @@ struct OrbitSettingsView: View {
         }
 
         #if os(macOS)
-            static func panes(offersExtensions: Bool, showsFeatureFlags: Bool) -> [SectionID] {
-                allCases.filter {
+            @MainActor
+            static func panes(
+                offersExtensions: Bool, showsFeatureFlags: Bool, showsAI: Bool? = nil
+            ) -> [SectionID] {
+                let showsAI = showsAI ?? OhmAIFeatures.shared.isEnabled
+                return allCases.filter {
                     ($0 != .extensions || offersExtensions) && ($0 != .featureFlags || showsFeatureFlags)
+                        && ($0 != .aiAndMemory || showsAI)
                 }
             }
         #else
@@ -97,12 +103,18 @@ struct OrbitSettingsView: View {
                 let items: [SectionID]
             }
 
-            static var sidebarGroups: [SidebarGroup] {
-                [
+            @MainActor
+            static func sidebarGroups(showsAI: Bool? = nil) -> [SidebarGroup] {
+                let showsAI = showsAI ?? OhmAIFeatures.shared.isEnabled
+                let secondaryGroup: SidebarGroup =
+                    showsAI
+                    ? .init(id: "agents", title: String(localized: "Agents"), items: [.aiAndMemory, .devices])
+                    : .init(id: "devices", title: String(localized: "Devices"), items: [.devices])
+                return [
                     .init(
                         id: "browser", title: String(localized: "Browser"),
                         items: [.general, .spaces, .adBlocker, .extensions]),
-                    .init(id: "agents", title: String(localized: "Agents"), items: [.aiAndMemory, .devices]),
+                    secondaryGroup,
                     .init(id: "privacy", title: String(localized: "Privacy"), items: [.passwords, .privacy]),
                 ]
             }
@@ -111,8 +123,9 @@ struct OrbitSettingsView: View {
                 switch self {
                 case .general:
                     [
-                        "appearance", "theme", "dark", "light", "search", "search engine", "suggestions", "working",
-                        "thread rows", "startup", "new tab", "private", "icon",
+                        "appearance", "theme", "dark", "light", "accent", "highlight", "color", "colour", "search",
+                        "search engine", "suggestions", "working", "thread rows", "startup", "new tab", "private",
+                        "icon",
                     ]
                 case .adBlocker:
                     [
@@ -124,7 +137,10 @@ struct OrbitSettingsView: View {
                 case .extensions:
                     ["extension", "extensions", "add-on", "addon", "chrome", "web store", "plugin", "plugins"]
                 case .aiAndMemory:
-                    ["ai", "ask", "agent", "agents", "memory", "vault", "notes", "mac", "default mac"]
+                    [
+                        "ai", "ask", "agent", "agents", "ohm agent", "memory", "vault", "notes", "mac", "default mac",
+                        "live activity", "live activities", "dynamic island", "lock screen",
+                    ]
                 case .devices:
                     [
                         "device", "devices", "sync", "icloud", "cloud", "conflict", "link", "device link", "pair",
@@ -133,7 +149,7 @@ struct OrbitSettingsView: View {
                 case .passwords:
                     [
                         "password", "passwords", "vault", "passkey", "passkeys", "totp", "2fa", "otp", "autofill",
-                        "credentials", "login", "keychain", "import", "cxf",
+                        "credentials", "login", "keychain", "import",
                     ]
                 case .privacy:
                     [
@@ -149,10 +165,14 @@ struct OrbitSettingsView: View {
                     || searchKeywords.contains { $0.contains(normalizedQuery) }
             }
 
-            static func filteredSidebarGroups(matching query: String) -> [SidebarGroup] {
+            @MainActor
+            static func filteredSidebarGroups(
+                matching query: String, showsAI: Bool? = nil
+            ) -> [SidebarGroup] {
+                let groups = sidebarGroups(showsAI: showsAI)
                 let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                guard !normalized.isEmpty else { return sidebarGroups }
-                return sidebarGroups.compactMap { group in
+                guard !normalized.isEmpty else { return groups }
+                return groups.compactMap { group in
                     let matches = group.items.filter { $0.matchesSearch(normalized, groupTitle: group.title) }
                     return matches.isEmpty ? nil : SidebarGroup(id: group.id, title: group.title, items: matches)
                 }
@@ -170,14 +190,19 @@ struct OrbitSettingsView: View {
         @Binding var sectionSelection: SectionID
         @Binding var focusedProviderID: String?
         let onHeightChange: (CGFloat) -> Void
+        /// The height of the pane shown, which the window keeps unless What’s New needs more.
+        @State private var paneHeight: CGFloat = 0
     #else
         var initialSection: SectionID = .general
+        @AppStorage(OhmMobileAccentColor.storageKey) private var accentColor = OhmMobileAccentColor.ohm
         @State private var searchQuery = ""
         @State private var splitSelection: SectionID?
         @Environment(\.horizontalSizeClass) private var horizontalSizeClass
         var onDismiss: (() -> Void)? = nil
     #endif
     @State private var searchCatalog: BrowserSearchCatalog
+    @State private var showsWhatsNew = false
+    private var aiFeatures: OhmAIFeatures { OhmAIFeatures.shared }
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.filterListUpdater) private var filterListUpdater
 
@@ -224,53 +249,96 @@ struct OrbitSettingsView: View {
                     .onGeometryChange(for: CGFloat.self) {
                         $0.size.height
                     } action: {
-                        onHeightChange($0)
+                        paneHeight = $0
+                        reportHeight()
                     }
             }
             .scrollBounceBehavior(.basedOnSize)
             .scrollIndicators(.never)
+            .orbitWhatsNew(isPresented: $showsWhatsNew)
+            .onChange(of: showsWhatsNew) { reportHeight() }
+            .onChange(of: sectionSelection) { showsWhatsNew = false }
+            .onChange(of: aiFeatures.isEnabled, initial: true) { _, enabled in
+                if !enabled, sectionSelection == .aiAndMemory { sectionSelection = .general }
+            }
         #else
-            let filteredGroups = SectionID.filteredSidebarGroups(matching: searchQuery)
+            let filteredGroups = SectionID.filteredSidebarGroups(matching: searchQuery, showsAI: aiFeatures.isEnabled)
+            let offersWhatsNew = OrbitWhatsNewView.matchesSearch(searchQuery)
             NavigationSplitView {
                 List(selection: $splitSelection) {
                     ForEach(filteredGroups) { group in
                         Section(group.title) {
                             ForEach(group.items) { section in
-                                NavigationLink(value: section) {
-                                    Label(section.title, systemImage: section.symbol).symbolRenderingMode(.monochrome)
-                                }
+                                NavigationLink(value: section) { sidebarLabel(for: section) }
                             }
                         }
                     }
+                    if offersWhatsNew { Section { whatsNewButton.tint(accentColor.tintColor) } }
                 }
-                .overlay { if filteredGroups.isEmpty { ContentUnavailableView.search(text: searchQuery) } }
+                // What the selected row is filled with, under white.
+                .tint(accentColor.fillColor)
+                .overlay {
+                    if filteredGroups.isEmpty, !offersWhatsNew { ContentUnavailableView.search(text: searchQuery) }
+                }
                 .searchable(text: $searchQuery, prompt: Text("Search"))
                 .navigationTitle("Settings")
                 .toolbar { if horizontalSizeClass == .compact { doneToolbar } }
             } detail: {
-                let activeSection = splitSelection ?? .general
+                let activeSection =
+                    (!aiFeatures.isEnabled && splitSelection == .aiAndMemory) ? .general : (splitSelection ?? .general)
                 NavigationStack {
                     iosSectionView(for: activeSection)
                         .navigationTitle(activeSection.title)
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar { doneToolbar }
                 }
+                .tint(accentColor.tintColor)
                 .id(activeSection)
             }
+            .tint(accentColor.tintColor)
+            .orbitWhatsNew(isPresented: $showsWhatsNew)
             .onAppear { if horizontalSizeClass == .regular, splitSelection == nil { splitSelection = .general } }
             .onChange(of: initialSection) { _, newValue in
-                splitSelection = (horizontalSizeClass == .compact && newValue == .general) ? nil : newValue
+                let target = (!aiFeatures.isEnabled && newValue == .aiAndMemory) ? .general : newValue
+                splitSelection = (horizontalSizeClass == .compact && target == .general) ? nil : target
+            }
+            .onChange(of: aiFeatures.isEnabled, initial: true) { _, enabled in
+                if !enabled, splitSelection == .aiAndMemory { splitSelection = .general }
             }
         #endif
     }
 
     // MARK: - Actions - Platform Layout
 
+    #if !os(macOS)
+        /// Only a list beside its pane fills the selected row. On a phone the rows lead to their panes.
+        private func sidebarLabel(for section: SectionID) -> some View {
+            let isFilled = horizontalSizeClass == .regular && splitSelection == section
+            let color = isFilled ? Color.white : accentColor.tintColor ?? .accentColor
+            return Label {
+                Text(section.title)
+            } icon: {
+                Image(systemName: section.symbol).foregroundStyle(color)
+            }
+            .symbolRenderingMode(.monochrome)
+        }
+    #endif
+
+    private var whatsNewButton: some View {
+        Button("What’s New", systemImage: "gift") { showsWhatsNew = true }
+    }
+
     #if os(macOS)
+        private func reportHeight() {
+            onHeightChange(showsWhatsNew ? max(paneHeight, OrbitWhatsNewView.windowHeight) : paneHeight)
+        }
+
         @ViewBuilder
         private var macPane: some View {
             switch sectionSelection {
-            case .general: OrbitGeneralSettingsPane(searchCatalog: searchCatalog)
+            case .general:
+                OrbitGeneralSettingsPane(searchCatalog: searchCatalog)
+                    .overlay(alignment: .bottomTrailing) { whatsNewButton.padding(OrbitSettingsMetrics.margin) }
             case .tabs: OrbitTabsSettingsPane(core: browser.core)
             case .passwords: OrbitVaultSettingsPane(browser: browser, spaceAccess: spaceAccess)
             case .search: OrbitSearchSettingsPane(searchCatalog: searchCatalog)
@@ -285,10 +353,14 @@ struct OrbitSettingsView: View {
                 OrbitExtensionsSettingsPane(browser: browser, spaceAccess: spaceAccess)
                     .frame(minHeight: OrbitSettingsMetrics.listHeight)
             case .aiAndMemory:
-                OrbitAIMemorySettingsPane(browser: browser, ohm: ohm, focusedProviderID: $focusedProviderID)
+                if aiFeatures.isEnabled {
+                    OrbitAIMemorySettingsPane(browser: browser, ohm: ohm, focusedProviderID: $focusedProviderID)
+                } else {
+                    OrbitGeneralSettingsPane(searchCatalog: searchCatalog)
+                }
             case .devices: OrbitDevicesSettingsPane(ohm: ohm)
             case .shortcuts: OrbitShortcutsSettingsPane(shortcuts: shortcuts)
-            case .advanced: OrbitAdvancedSettingsPane(browser: browser, commandLineFailure: ohm?.commandLineFailure)
+            case .advanced: OrbitAdvancedSettingsPane(browser: browser)
             case .featureFlags: OrbitFeatureFlagsSettingsPane()
             }
         }
@@ -306,7 +378,11 @@ struct OrbitSettingsView: View {
             case .extensions:
                 OrbitMobileExtensionsSettingsPane(browser: browser, spaceAccess: spaceAccess, onDismiss: onDismiss)
             case .aiAndMemory:
-                OrbitAIMemorySettingsPane(browser: browser, ohm: ohm, onOpenDevices: { splitSelection = .devices })
+                if aiFeatures.isEnabled {
+                    OrbitAIMemorySettingsPane(browser: browser, ohm: ohm, onOpenDevices: { splitSelection = .devices })
+                } else {
+                    OrbitGeneralSettingsPane(searchCatalog: searchCatalog, core: browser.core)
+                }
             case .devices: OrbitDevicesSettingsPane(ohm: ohm)
             case .passwords: OrbitVaultSettingsPane(browser: browser, spaceAccess: spaceAccess)
             case .privacy: OrbitPrivacySettingsPane(browser: browser, spaceAccess: spaceAccess)
@@ -344,7 +420,7 @@ struct OrbitSettingsSpacePickerSection: View {
 
     var body: some View {
         if spaces.count > 1 {
-            Section("Space") {
+            Section {
                 Picker("Space", selection: $selection) {
                     ForEach(spaces) { Text($0.settings.name).tag(Optional($0.id)) }
                 }

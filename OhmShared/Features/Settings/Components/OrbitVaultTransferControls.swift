@@ -1,6 +1,7 @@
 import AuthenticationServices
 import OhmCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Starts an import or an export and shows the one thing there is to say about it: how to begin, how
 /// far it is, or what it came to.
@@ -11,6 +12,7 @@ struct OrbitVaultTransferControls: View {
     let vault: OhmAgentVaultController
 
     @State private var showsDetails = false
+    @State private var choosesCSV = false
 
     /// Whether an import has items left, which starting an export would forget.
     private var hasPendingImport: Bool {
@@ -20,32 +22,71 @@ struct OrbitVaultTransferControls: View {
         }
     }
 
+    /// Whether a file can be chosen: no export is running, and no import has items it would forget.
+    private var canImportCSV: Bool {
+        switch vault.imports.state {
+        case .empty, .done, .failed(_, canRetry: false): !isExporting
+        case .reading, .ready, .working, .failed: false
+        }
+    }
+
     private var isExporting: Bool {
         if case .working = vault.exports.state { true } else { false }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                #if os(macOS)
-                    Button("Import from Passwords…") { OrbitSettingsPlatform.openApplePasswordsApp() }
-                #endif
-                OrbitVaultExportButton(
-                    title: "Export Passwords…", ids: nil, browser: browser, vault: vault
-                )
-                .disabled(hasPendingImport)
-            }
-            .disabled(isExporting)
-            status
-        }
         #if os(macOS)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    choosingCSV(importMenu)
+                    exportButton
+                }
+                currentStatus
+            }
             // One width in every state, so the centered form doesn't shift as the text changes.
             .frame(width: OrbitSettingsMetrics.captionWidth, alignment: .leading)
+        #else
+            // Rows of their own, since a tap on a form row presses every plain button in it.
+            choosingCSV(Button("Import from CSV…") { choosesCSV = true }.disabled(!canImportCSV))
+            exportButton
+            currentStatus
         #endif
-        .onChange(of: hasPendingImport) { showsDetails = false }
+    }
+
+    // MARK: - Actions - Starting
+
+    #if os(macOS)
+        private var importMenu: some View {
+            Menu("Import") {
+                Group {
+                    Button("From Passwords…", systemImage: "key") { OrbitSettingsPlatform.openApplePasswordsApp() }
+                    Button("From CSV…", systemImage: "tablecells") { choosesCSV = true }
+                        .disabled(!canImportCSV)
+                }
+                .labelStyle(.titleAndIcon)
+            }
+            .fixedSize()
+            .disabled(isExporting)
+        }
+    #endif
+
+    private var exportButton: some View {
+        OrbitVaultExportButton(title: "Export Passwords…", ids: nil, browser: browser, vault: vault)
+            .disabled(hasPendingImport || isExporting)
+    }
+
+    private func choosingCSV(_ control: some View) -> some View {
+        control.fileImporter(isPresented: $choosesCSV, allowedContentTypes: [.commaSeparatedText]) { result in
+            guard case .success(let file) = result else { return }
+            vault.imports.importCSV(from: file, browser: browser)
+        }
     }
 
     // MARK: - Actions - Status
+
+    private var currentStatus: some View {
+        status.onChange(of: hasPendingImport) { showsDetails = false }
+    }
 
     @ViewBuilder
     private var status: some View {
@@ -66,7 +107,7 @@ struct OrbitVaultTransferControls: View {
             #if os(macOS)
                 note("In Passwords, choose File > Export Data to Another App, then choose Ohm.")
             #else
-                note("To import, open Passwords, choose Export Data to Another App, then choose Ohm.")
+                note("To import, open Apple Passwords, choose Export Data to Another App, then choose Ohm.")
             #endif
         case .working: waiting("Exporting passwords…")
         case .done(let report):

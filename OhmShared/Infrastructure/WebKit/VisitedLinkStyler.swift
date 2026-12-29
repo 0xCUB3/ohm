@@ -29,6 +29,17 @@ enum BrowserVisitedLinkStyler {
         private static let lastScannedDocument = NSMapTable<WKWebView, ScannedDocument>.weakToStrongObjects()
         /// Each Space's visited links, which all its pages color by, so a new tab doesn't fill a store of its own.
         private static var stores: [UUID: NSObject] = [:]
+        private static var warningPressureSource: (any DispatchSourceMemoryPressure)?
+
+        private static func installWarningPressureObserverIfNeeded() {
+            guard warningPressureSource == nil else { return }
+            let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning], queue: .main)
+            source.setEventHandler {
+                MainActor.assumeIsolated { relieveMemoryPressure() }
+            }
+            warningPressureSource = source
+            source.resume()
+        }
 
         /// Has a page opened in `spaceID` color links by what that Space's other pages know.
         static func share(in spaceID: UUID, _ configuration: WKWebViewConfiguration) {
@@ -45,7 +56,7 @@ enum BrowserVisitedLinkStyler {
             stores.removeValue(forKey: spaceID)
         }
 
-        /// Drops cached visited-link tracking tables on critical memory pressure.
+        /// Drops cached visited-link tracking tables on warning or critical memory pressure.
         static func relieveMemoryPressure() {
             lastScannedDocument.removeAllObjects()
             BrowserNativeVisitedLinkStore.relieveMemoryPressure()
@@ -60,26 +71,55 @@ enum BrowserVisitedLinkStyler {
     ) async {
         guard let pageURL = webView.url, supports(pageURL) else { return }
         #if os(macOS)
+            installWarningPressureObserverIfNeeded()
             guard let store = BrowserNativeVisitedLinkStore(configuration: webView.configuration) else { return }
             let known = store.known
             if history.isEmpty {
-                if !known.addresses.isEmpty || !known.normalized.isEmpty {
+                if !known.addresses.isEmpty || !known.normalized.isEmpty || known.lastHistoryCount != 0 {
                     store.removeAll()
-                    known.addresses.removeAll()
-                    known.normalized.removeAll()
+                    known.reset()
                 }
                 return
             }
-            let addresses = history.prefix(maximumVisitedURLCount).map(\.url)
-            let gone = known.addresses.subtracting(addresses)
+            let prefixCount = min(history.count, maximumVisitedURLCount)
+            let headURL = history[0].url
+            let tailIndex = prefixCount - 1
+            let tailURL = history[tailIndex].url
+            let delta = history.count - known.lastHistoryCount
             var storeReset = false
-            if !gone.isEmpty, !gone.isSubset(of: history.dropFirst(maximumVisitedURLCount).map(\.url)) {
-                store.removeAll()
-                known.addresses.removeAll()
-                known.normalized.removeAll()
-                storeReset = true
+            let new: [String]
+            if delta == 0, known.lastHistoryCount > 0, headURL == known.lastHeadURL, tailURL == known.lastTailURL {
+                new = []
+            } else if delta > 0, delta <= 64, let lastHeadURL = known.lastHeadURL,
+                let lastTailURL = known.lastTailURL, known.lastTailIndex >= 0,
+                delta < history.count, history[delta].url == lastHeadURL,
+                (known.lastTailIndex + delta) < history.count,
+                history[known.lastTailIndex + delta].url == lastTailURL
+            {
+                new = history[0..<min(delta, prefixCount)].map(\.url).filter { known.addresses.insert($0).inserted }
+            } else if delta > 0, delta <= 64, let lastHeadURL = known.lastHeadURL,
+                let lastTailURL = known.lastTailURL, known.lastTailIndex >= 0,
+                headURL == lastHeadURL, known.lastTailIndex < history.count,
+                history[known.lastTailIndex].url == lastTailURL,
+                known.lastTailIndex + 1 <= prefixCount
+            {
+                new = history[(known.lastTailIndex + 1)..<prefixCount].map(\.url).filter {
+                    known.addresses.insert($0).inserted
+                }
+            } else {
+                let addresses = history.prefix(maximumVisitedURLCount).map(\.url)
+                let gone = known.addresses.subtracting(addresses)
+                if !gone.isEmpty, !gone.isSubset(of: history.dropFirst(maximumVisitedURLCount).map(\.url)) {
+                    store.removeAll()
+                    known.reset()
+                    storeReset = true
+                }
+                new = addresses.filter { known.addresses.insert($0).inserted }
             }
-            let new = addresses.filter { known.addresses.insert($0).inserted }
+            known.lastHistoryCount = history.count
+            known.lastHeadURL = headURL
+            known.lastTailURL = tailURL
+            known.lastTailIndex = tailIndex
             if !new.isEmpty {
                 // The core names the address history keeps for each, and none
                 // for one it does not keep, such as a local file, in one call.
@@ -89,6 +129,7 @@ enum BrowserVisitedLinkStyler {
                 store.add(kept.compactMap(URL.init(string:)))
             }
             guard !known.normalized.isEmpty else { return }
+            guard !webView.isHiddenOrHasHiddenAncestor, webView.window?.isVisible != false else { return }
             let currentItem = webView.backForwardList.currentItem
             let currentURL = pageURL.absoluteString
             if new.isEmpty, !storeReset,
@@ -168,6 +209,19 @@ enum BrowserVisitedLinkStyler {
         final class Known {
             var addresses: Set<String> = []
             var normalized: Set<String> = []
+            var lastHistoryCount = 0
+            var lastHeadURL: String?
+            var lastTailURL: String?
+            var lastTailIndex = -1
+
+            func reset() {
+                addresses.removeAll()
+                normalized.removeAll()
+                lastHistoryCount = 0
+                lastHeadURL = nil
+                lastTailURL = nil
+                lastTailIndex = -1
+            }
         }
 
         private static let known = NSMapTable<NSObject, Known>.weakToStrongObjects()

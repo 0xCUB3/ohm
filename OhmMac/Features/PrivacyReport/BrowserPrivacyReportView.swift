@@ -32,19 +32,13 @@ struct BrowserPrivacyReportView: View {
         }
     }
 
-    private enum Shown: Hashable {
-        case websites
-        case trackers
-    }
-
     // MARK: - Variables
 
     let browser: BrowserStore
     let space: SpaceModel
     let access: BrowserSpaceAccessController
     @Environment(\.scenePhase) private var scenePhase
-    @State private var report: PrivacyReport?
-    @State private var list = Shown.websites
+    @State private var list = OrbitPrivacyReportSection.websites
     @State private var order = [KeyPathComparator(\Row.related, order: .reverse)]
 
     private var isLocked: Bool { access.isLocked(space) }
@@ -64,12 +58,21 @@ struct BrowserPrivacyReportView: View {
             .padding(.top, 44)
             .padding(.bottom, 44)
 
-            Text("Last 30 days").foregroundStyle(.secondary).padding(.leading, 20).padding(.bottom, 8)
-            if let report, !isLocked {
-                summary(report)
-                table(report).padding(.top, 20)
+            if isLocked {
+                ContentUnavailableView {
+                    Label("Space Locked", systemImage: "lock.fill")
+                } actions: {
+                    SpaceUnlockButton(space: space, access: access)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ContentUnavailableView("This Space is locked", systemImage: "lock")
+                OrbitPrivacyReportContent(
+                    browser: browser, space: space, reloadTrigger: AnyHashable(scenePhase == .active)
+                ) { report in
+                    Text("Last 30 days").foregroundStyle(.secondary).padding(.leading, 20).padding(.bottom, 8)
+                    summary(report)
+                    table(report).padding(.top, 20)
+                }
             }
         }
         .font(.system(size: 13))
@@ -77,8 +80,6 @@ struct BrowserPrivacyReportView: View {
         .padding(.bottom, 40)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color(nsColor: .textBackgroundColor))
-        .task(id: [isLocked, scenePhase == .active]) { refresh() }
-        .onChange(of: space.history.entries.count) { refresh() }
     }
 
     // MARK: - Actions - Layout
@@ -93,7 +94,7 @@ struct BrowserPrivacyReportView: View {
             }
             card("Most contacted tracker") {
                 if let most = report.trackers.first {
-                    Text("\(most.domain) was blocked on \(most.related.count) websites")
+                    Text("\(most.domain) was blocked on ^[\(most.related.count) website](inflect: true)")
                 } else {
                     Text("No trackers blocked yet")
                 }
@@ -117,8 +118,8 @@ struct BrowserPrivacyReportView: View {
         let rows = (list == .websites ? report.websites : report.trackers).map(Row.init).sorted(using: order)
         return VStack(spacing: 0) {
             Picker("Show", selection: $list) {
-                Text("Websites").tag(Shown.websites)
-                Text("Trackers").tag(Shown.trackers)
+                Text("Websites").tag(OrbitPrivacyReportSection.websites)
+                Text("Trackers").tag(OrbitPrivacyReportSection.trackers)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -141,14 +142,5 @@ struct BrowserPrivacyReportView: View {
         }
         .clipShape(.rect(cornerRadius: 8, style: .continuous))
         .overlay { RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.quaternary) }
-    }
-
-    // MARK: - Actions - Report
-
-    private func refresh() {
-        report =
-            isLocked
-            ? nil
-            : try? browser.core.query(GetPrivacyReport(workspaceID: browser.family.workspaceID, spaceID: space.id))
     }
 }

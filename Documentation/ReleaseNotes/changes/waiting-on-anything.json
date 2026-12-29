@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "ask-waiting-row-details-and-live-clock",
+      "category": "improved",
+      "message": "Show a compact Waiting row with live elapsed time, expandable command output, and Stop while a chat waits on background work or runs a turn across Mac, iPhone, and iPad.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-watch-background-command-and-download",
+      "category": "new",
+      "message": "Let agents run detached background commands and watch Ohm downloads with instant wake notifications instead of polling.",
+      "platforms": ["mac"]
+    }
+  ]
+}

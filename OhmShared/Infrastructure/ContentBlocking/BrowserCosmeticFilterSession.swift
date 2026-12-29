@@ -18,9 +18,13 @@ final class BrowserCosmeticFilterSession {
     /// hands over: a batch carries thousands of names, which a round trip
     /// through JSON would copy twice on the main thread.
     private struct WireMessage {
+        // MARK: - Variables
+
         let url: String
         let first: Bool
         let retry: Bool
+        let documentID: String?
+        let retired: Bool
         let picker: BrowserElementPicker.Report?
         let block: String?
         let unblock: String?
@@ -31,12 +35,17 @@ final class BrowserCosmeticFilterSession {
         /// Whether the message asks about nothing a later batch could hide.
         var isEmptyBatch: Bool { !first && classes.isEmpty && ids.isEmpty && resources.isEmpty }
 
+        // MARK: - Initializers
+
         /// The message, or nil when a field holds a value of the wrong type,
         /// as JSON decoding would reject it.
         init?(_ body: Any) {
             guard let body = body as? [String: Any], let url = body["url"] as? String,
                 let first = Self.optional(body["first"], Self.bool),
                 let retry = Self.optional(body["retry"], Self.bool),
+                let documentID = Self.optional(body["documentID"], Self.string),
+                documentID.map(BrowserContentMessage.isValidIdentity) ?? true,
+                let retired = Self.optional(body["retired"], Self.bool),
                 let picker = Self.optional(body["picker"], Self.report),
                 let block = Self.optional(body["block"], Self.string),
                 let unblock = Self.optional(body["unblock"], Self.string),
@@ -47,6 +56,8 @@ final class BrowserCosmeticFilterSession {
             self.url = url
             self.first = first ?? false
             self.retry = retry ?? false
+            self.documentID = documentID
+            self.retired = retired ?? false
             self.picker = picker
             self.block = block
             self.unblock = unblock
@@ -54,6 +65,8 @@ final class BrowserCosmeticFilterSession {
             self.ids = ids ?? []
             self.resources = resources ?? []
         }
+
+        // MARK: - Actions - Decoding
 
         /// A field that may be absent or null, read as nil, or else must be
         /// what `read` reads; nil when it is not.
@@ -99,6 +112,107 @@ final class BrowserCosmeticFilterSession {
         }
     }
 
+    /// Hashable identity for deduplicating `PageResource` entries in a batch.
+    private struct ResourceKey: Hashable {
+        // MARK: - Variables
+
+        let kind: Int
+        let url: String
+
+        // MARK: - Initializers
+
+        init(_ resource: PageResource) {
+            kind = resource.kind.tag
+            url = resource.url
+        }
+    }
+
+    /// Prefer the engine's document identity, then the isolated bridge's.
+    /// An SPA can change its URL without replacing its document, and sibling
+    /// frames at the same URL still need independent replies.
+    private struct FrameKey: Hashable {
+        // MARK: - Types
+
+        enum Identity: Hashable {
+            case document(String)
+            case bridge(String)
+            case main
+            case subframe(ObjectIdentifier)
+        }
+
+        // MARK: - Variables
+
+        let identity: Identity
+        let isMainFrame: Bool
+        let securityProtocol: String
+        let host: String
+        let port: Int
+
+        // MARK: - Initializers
+
+        init(_ frame: BrowserContentFrame, documentID: String?) {
+            identity =
+                frame.document.flatMap { $0.isEmpty ? nil : Identity.document($0) }
+                ?? documentID.map(Identity.bridge)
+                ?? (frame.isMainFrame ? .main : .subframe(ObjectIdentifier(frame.handle)))
+            isMainFrame = frame.isMainFrame
+            securityProtocol = frame.securityProtocol
+            host = frame.host
+            port = frame.port
+        }
+    }
+
+    /// What decides what the page's documents hide: the core's filter, and
+    /// where Ohm blocks.
+    private struct FilterState: Equatable {
+        // MARK: - Variables
+
+        let revision: Int
+        let blocks: Bool
+        let sites: [SiteContentBlocking]
+
+        // MARK: - Initializers
+
+        @MainActor
+        init(_ state: CoreState) {
+            revision = state.cosmeticFilterRevision
+            blocks = state.contentBlockingPolicy.blocksContent
+            sites = state.blockingSites
+        }
+    }
+
+    /// Pending non-first mutation batch accumulated while a frame query runs.
+    private struct PendingBatch {
+        // MARK: - Variables
+
+        let frame: BrowserContentFrame
+        let siteURL: String
+        var documentURL: String
+        var classes: [String] = []
+        var seenClasses: Set<String> = []
+        var ids: [String] = []
+        var seenIDs: Set<String> = []
+        var resources: [PageResource] = []
+        var seenResources: Set<ResourceKey> = []
+
+        var isEmpty: Bool { classes.isEmpty && ids.isEmpty && resources.isEmpty }
+
+        // MARK: - Mutators
+
+        mutating func merge(_ message: WireMessage) {
+            documentURL = message.url
+            for name in message.classes where seenClasses.insert(name).inserted {
+                classes.append(name)
+            }
+            for id in message.ids where seenIDs.insert(id).inserted {
+                ids.append(id)
+            }
+            for resource in message.resources where seenResources.insert(ResourceKey(resource)).inserted {
+                resources.append(resource)
+            }
+        }
+    }
+
     // MARK: - Variables
 
     private let core: OhmKernel
@@ -111,9 +225,19 @@ final class BrowserCosmeticFilterSession {
     private var mainFrame: BrowserContentFrame?
     /// The documents of the page that asked since its top document started,
     /// which ask again when the core has a new filter.
-    private var documents: [BrowserContentFrame] = []
-    /// Whether the session follows the core's filter.
-    private var followsFilter = false
+    private var documents: [FrameKey: BrowserContentFrame] = [:]
+    private var refreshPending: Set<FrameKey> = []
+    private var refreshing = false
+    /// The filter the documents last asked under, once the session follows
+    /// the core's.
+    private var followedFilter: FilterState?
+    /// Incremented when a new top document replaces the previous one so stale
+    /// off-main query results never inject CSS into the new document.
+    private var documentGeneration: UInt64 = 0
+    /// Frames with a non-first `DocumentCosmetics` query currently in flight.
+    private var inFlightFrames: Set<FrameKey> = []
+    /// Coalesced non-first batches waiting behind an in-flight frame query.
+    private var pendingBatches: [FrameKey: PendingBatch] = [:]
 
     /// Whether Ohm blocks at all, so a rule the picker writes would apply.
     var blocksContent: Bool { core.state.filterLists.isOn }
@@ -139,7 +263,13 @@ final class BrowserCosmeticFilterSession {
 
     /// Answers one message from the bridge in `frame`'s document.
     func receive(_ body: Any, from frame: BrowserContentFrame) {
-        guard let message = WireMessage(body), let site = siteURL() else { return }
+        guard let message = WireMessage(body) else { return }
+        let frameKey = FrameKey(frame, documentID: message.documentID)
+        if message.retired {
+            retire(frameKey)
+            return
+        }
+        guard let site = siteURL() else { return }
         guard site.webScheme != nil else {
             // An http/https iframe under a non-web top page gets no rules; tell
             // it once so its bridge stops retrying.
@@ -152,10 +282,16 @@ final class BrowserCosmeticFilterSession {
             }
             return
         }
-        if message.first, !message.retry {
-            if frame.isMainFrame { documents = [] }
-            documents.append(frame)
-            if !followsFilter { followFilter() }
+        if message.first {
+            if frame.isMainFrame, !message.retry {
+                documents.removeAll()
+                refreshPending.removeAll()
+                documentGeneration &+= 1
+                inFlightFrames.removeAll()
+                pendingBatches.removeAll()
+            }
+            documents[frameKey] = frame
+            if followedFilter == nil { followFilter() }
         }
         if frame.isMainFrame {
             mainFrame = frame
@@ -178,28 +314,128 @@ final class BrowserCosmeticFilterSession {
         }
         // A later batch that names nothing has nothing new to hide.
         guard !message.isEmptyBatch else { return }
-        let query = DocumentCosmetics(
-            spaceID: spaceID, siteURL: site.absoluteString, documentURL: message.url,
-            first: message.first, classes: message.classes, ids: message.ids, resources: message.resources)
-        guard let answer = try? core.query(query), let reply = Self.reply(to: answer, first: message.first) else {
+        let siteString = site.absoluteString
+        let generation = documentGeneration
+        if message.first {
+            let query = DocumentCosmetics(
+                spaceID: spaceID, siteURL: siteString, documentURL: message.url,
+                first: true, classes: message.classes, ids: message.ids, resources: message.resources)
+            dispatchQuery(query, for: frame, siteURL: siteString, generation: generation, frameKey: frameKey)
             return
         }
-        let evaluate = evaluate
-        Task { _ = try? await evaluate(BrowserCosmeticFilterContentBridge.applyBody, ["answer": reply], frame) }
+        if let waiting = pendingBatches[frameKey], !Self.sameSite(waiting.siteURL, siteString) {
+            pendingBatches.removeValue(forKey: frameKey)
+        }
+        var batch =
+            pendingBatches.removeValue(forKey: frameKey)
+            ?? PendingBatch(frame: frame, siteURL: siteString, documentURL: message.url)
+        batch.merge(message)
+        guard !batch.isEmpty else { return }
+        if inFlightFrames.contains(frameKey) {
+            pendingBatches[frameKey] = batch
+            return
+        }
+        flushBatch(batch, for: frameKey, generation: generation)
     }
 
-    /// Has every document ask again once the core has a new filter, so a page
-    /// open as a list arrives hides what it names without loading again.
+    private func flushBatch(_ batch: PendingBatch, for frameKey: FrameKey, generation: UInt64) {
+        inFlightFrames.insert(frameKey)
+        let query = DocumentCosmetics(
+            spaceID: spaceID, siteURL: batch.siteURL, documentURL: batch.documentURL,
+            first: false, classes: batch.classes, ids: batch.ids, resources: batch.resources)
+        dispatchQuery(query, for: batch.frame, siteURL: batch.siteURL, generation: generation, frameKey: frameKey)
+    }
+
+    /// Runs `DocumentCosmetics` off `@MainActor` (the core answers outside its
+    /// lock) and verifies generation and site before injecting CSS back on
+    /// `@MainActor`. The bridge names each class once, so an answer is dropped
+    /// only when its document went: a page that moves within itself, as Reddit
+    /// does from post to post, changes its address and keeps its document.
+    private func dispatchQuery(
+        _ query: DocumentCosmetics,
+        for frame: BrowserContentFrame,
+        siteURL expectedSite: String,
+        generation: UInt64,
+        frameKey: FrameKey
+    ) {
+        let core = core
+        let tracked = documents[frameKey] != nil
+        Task { [weak self] in
+            let answer = await Task.detached(priority: .userInitiated) {
+                try? core.query(query)
+            }.value
+            // A later generation may already be using the same main-frame key.
+            guard let self, documentGeneration == generation else { return }
+            guard !tracked || documents[frameKey] != nil else { return }
+            let currentSite = siteURL()?.absoluteString ?? ""
+            if !query.first {
+                inFlightFrames.remove(frameKey)
+                if let next = pendingBatches.removeValue(forKey: frameKey), Self.sameSite(next.siteURL, currentSite) {
+                    flushBatch(next, for: frameKey, generation: generation)
+                }
+            }
+            guard Self.sameSite(currentSite, expectedSite), let answer,
+                let reply = Self.reply(to: answer, first: query.first)
+            else { return }
+            await deliver(
+                BrowserCosmeticFilterContentBridge.applyBody, ["answer": reply], to: frame, key: frameKey,
+                generation: generation)
+        }
+    }
+
+    /// Whether two of the page's addresses are of one site, which is all that
+    /// decides whether Ohm blocks there.
+    private static func sameSite(_ first: String, _ second: String) -> Bool {
+        if first == second { return true }
+        guard let origin = URL(string: first).flatMap(SiteOrigin.init(url:)) else { return false }
+        return origin == URL(string: second).flatMap(SiteOrigin.init(url:))
+    }
+
+    /// Both scripts return true. A nil result means the engine lost the document.
+    /// A thrown evaluation error can be transient, so keep the frame for retries.
+    private func deliver(
+        _ body: String, _ arguments: [String: Any], to frame: BrowserContentFrame, key: FrameKey, generation: UInt64
+    ) async {
+        do {
+            let result = try await evaluate(body, arguments, frame)
+            if result == nil, generation == documentGeneration, documents[key]?.handle === frame.handle {
+                retire(key)
+            }
+        } catch {
+            return
+        }
+    }
+
+    private func retire(_ key: FrameKey) {
+        guard let frame = documents.removeValue(forKey: key) else { return }
+        if frame.isMainFrame { mainFrame = nil }
+        refreshPending.remove(key)
+        pendingBatches.removeValue(forKey: key)
+        inFlightFrames.remove(key)
+    }
+
+    /// Has every document ask again once the core has a new filter or blocks
+    /// elsewhere, so a page open as a list arrives, or as blocking comes back
+    /// on, hides what the lists name without loading again.
     private func followFilter() {
-        followsFilter = true
-        withObservationTracking {
-            _ = core.state.cosmeticFilterRevision
+        followedFilter = withObservationTracking {
+            FilterState(core.state)
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                let previous = followedFilter
                 followFilter()
-                for document in documents {
-                    _ = try? await evaluate(BrowserCosmeticFilterContentBridge.refreshBody, [:], document)
+                // The lists also change as they download, which hides nothing new.
+                guard followedFilter != previous else { return }
+                refreshPending.formUnion(documents.keys)
+                guard !refreshing else { return }
+                refreshing = true
+                defer { refreshing = false }
+                while let key = refreshPending.popFirst() {
+                    guard let frame = documents[key] else { continue }
+                    await deliver(
+                        BrowserCosmeticFilterContentBridge.refreshBody, [:], to: frame, key: key,
+                        generation: documentGeneration)
                 }
             }
         }
@@ -229,13 +465,19 @@ final class BrowserCosmeticFilterSession {
 
     // MARK: - Actions - Picker
 
+    /// Install and use the picker in one evaluation in the same top document.
+    /// Any of pick, describe or reveal can be the first request after navigation.
+    private func evaluatePicker(_ body: String, _ arguments: [String: Any]) async throws -> Any? {
+        guard let mainFrame else { return nil }
+        return try await evaluate(BrowserCosmeticFilterContentBridge.pickerSource + "\n" + body, arguments, mainFrame)
+    }
+
     /// Starts the element picker in the page's top document, from what the
     /// person last right-clicked when `fromContextMenu`. Answers whether it
     /// started, which it cannot before the document's bridge first posts.
     func pickElement(fromContextMenu: Bool) async -> Bool {
-        guard let mainFrame else { return false }
         let options = BrowserCosmeticFilterContentBridge.pickerOptions(fromContextMenu: fromContextMenu)
-        let started = try? await evaluate(BrowserCosmeticFilterContentBridge.pickBody, ["options": options], mainFrame)
+        let started = try? await evaluatePicker(BrowserCosmeticFilterContentBridge.pickBody, ["options": options])
         return started as? Bool ?? false
     }
 
@@ -244,9 +486,9 @@ final class BrowserCosmeticFilterSession {
     /// What each of `selectors` hides in the page's top document, by selector;
     /// one the document does not hold is absent.
     func describe(_ selectors: [String]) async -> [String: BrowserHiddenElement] {
-        guard let mainFrame, !selectors.isEmpty,
-            let answer = try? await evaluate(
-                BrowserCosmeticFilterContentBridge.describeBody, ["selectors": selectors], mainFrame) as? String,
+        guard !selectors.isEmpty,
+            let answer = try? await evaluatePicker(
+                BrowserCosmeticFilterContentBridge.describeBody, ["selectors": selectors]) as? String,
             let found = try? JSONDecoder().decode([BrowserHiddenElement?].self, from: Data(answer.utf8)),
             found.count == selectors.count
         else { return [:] }
@@ -258,9 +500,7 @@ final class BrowserCosmeticFilterSession {
     /// whether all of it shows, which a style the document loaded with can
     /// prevent until the page loads again.
     func reveal(_ selectors: [String]) async -> Bool {
-        guard let mainFrame else { return false }
-        let shown = try? await evaluate(
-            BrowserCosmeticFilterContentBridge.revealBody, ["selectors": selectors], mainFrame)
+        let shown = try? await evaluatePicker(BrowserCosmeticFilterContentBridge.revealBody, ["selectors": selectors])
         return shown as? Bool ?? false
     }
 

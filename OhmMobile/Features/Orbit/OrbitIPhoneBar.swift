@@ -7,7 +7,6 @@ struct OrbitIPhoneBar: View {
     fileprivate static let spacing: CGFloat = 8
     fileprivate static let tuckedLabelScale: CGFloat = 0.78
     fileprivate static let tuckedMaximumWidth: CGFloat = 240
-    private static let labelInset: CGFloat = 46
     fileprivate static let nameWidth: CGFloat = 90
     fileprivate static let placeholderWidth: CGFloat = 170
 
@@ -22,82 +21,116 @@ struct OrbitIPhoneBar: View {
     let isOnTop: Bool
     let privateBrowsing: MobilePrivateBrowsingSwitch
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @State private var width = OrbitMobileTokens.iphoneBarWidth
     @State private var labelWidths: [UUID: CGFloat] = [:]
     @GestureState private var isDragging = false
 
     private var browser: BrowserStore { model.browser }
+    private var effectiveCanAsk: Bool { canAsk && OhmAIFeatures.shared.isEnabled }
+    /// Whether there is a way to Ask, which the Ask tab has no use for.
+    private var offersAsk: Bool { effectiveCanAsk && browser.shownTab?.nativeView != .ask }
     private var drag: OrbitMobilePageDrag { model.overview.drag }
     private var isSpaceLocked: Bool { model.selectedSpaceIsLocked }
-    private var currentTuck: CGFloat { isOnTop ? 0 : scroll.fraction ?? (bars == .collapsed ? 1 : 0) }
     private var shownLabelWidth: CGFloat? { browser.shownTab.flatMap { labelWidths[$0.id] } }
     private var barHeight: CGFloat {
         isOnTop ? OrbitMobileTokens.ipadFieldHeight : OrbitMobileTokens.iphoneCapsuleHeight
     }
-    private var fullWidth: CGFloat {
-        isOnTop ? OrbitMobileTokens.landscapeFieldWidth : max(120, width - 2 * (barHeight + Self.spacing))
+    private var showsForward: Bool { model.selectedPage?.live.canGoForward == true }
+    private var leadingGroupWidth: CGFloat { showsForward ? barHeight * 2 - 8 : barHeight }
+    private var barGlass: Glass { OrbitMobileTokens.barGlass(for: colorScheme) }
+    private var bottomPillWidth: CGFloat {
+        max(120, width - leadingGroupWidth - barHeight - 2 * Self.spacing)
+    }
+    private var pillCenterOffset: CGFloat {
+        (leadingGroupWidth - barHeight) / 2
     }
 
     // MARK: - Body
 
     var body: some View {
-        Group { if isOnTop { GlassEffectContainer(spacing: Self.spacing) { topBar } } else { bottomBar } }
-            .dynamicTypeSize(OrbitMobileTokens.barTextLimit)
-            .sensoryFeedback(.selection, trigger: browser.shownTab?.id) { _, _ in drag.isMoving }
-            .animation(OrbitMobileTokens.contentMotion) { $0.opacity(drag.hidesBar ? 0 : 1) }
-            .modifier(
-                OrbitIPhoneBarDragGesture(scroll: scroll, bars: bars, isOnTop: isOnTop, gesture: dragGesture)
-            )
-            .onChange(of: isDragging) { _, isDragging in if !isDragging { endDrag() } }
-            .onChange(of: isOnTop) { endDrag() }.onDisappear { endDrag() }
+        Group {
+            if isOnTop { GlassEffectContainer(spacing: Self.spacing) { topBar } } else { bottomBar }
+        }
+        .dynamicTypeSize(OrbitMobileTokens.barTextLimit)
+        .allowsHitTesting(bars != .field && !model.overview.phase.hidesPage)
+        .accessibilityHidden(bars == .field || model.overview.phase.hidesPage)
+        .sensoryFeedback(.selection, trigger: browser.shownTab?.id) { _, _ in drag.isMoving }
+        .animation(OhmMotion.resolved(OrbitMobileTokens.contentMotion, reduceMotion: reduceMotion)) {
+            $0.opacity(drag.hidesBar ? 0 : 1)
+        }
+        .onChange(of: isDragging) { _, isDragging in if !isDragging { endDrag() } }
+        .onChange(of: isOnTop) { endDrag() }.onDisappear { endDrag() }
     }
 
     /// Each part keeps its own glass so Back and Tabs fade cleanly instead of drawing at full strength.
     private var bottomBar: some View {
         ZStack(alignment: .bottom) {
             HStack {
-                sideButton(edge: 1) { OrbitIPhoneBackButton(model: model, size: barHeight) }
+                sideButton(edge: 1) { historyControls }
                 Spacer(minLength: 0)
-                sideButton(edge: -1) { tabsButton.glassEffect(.regular.interactive(), in: .circle) }
+                sideButton(edge: -1) { tabsButton.glassEffect(barGlass, in: .circle) }
             }
-            addressPill
+            addressPill(fullWidth: bottomPillWidth)
                 .modifier(
                     OrbitIPhoneAddressPillTuck(
-                        scroll: scroll, bars: bars, isOnTop: isOnTop, fullWidth: fullWidth, labelWidth: shownLabelWidth)
+                        scroll: scroll, bars: bars, isOnTop: isOnTop, fullWidth: bottomPillWidth,
+                        labelWidth: shownLabelWidth, centerOffset: pillCenterOffset)
                 )
                 .modifier(OrbitMobileFieldHandover(progress: bars == .field ? 1 : 0))
-                .animation(reduceMotion ? nil : OrbitMobileTokens.tabMotion, value: bars == .field)
+                .animation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion), value: bars == .field)
         }
         .frame(height: barHeight, alignment: .bottom)
+        .accessibilityElement(children: .contain)
+        .animation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion), value: showsForward)
         .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
     }
 
     private var topBar: some View {
-        ZStack {
-            HStack {
-                OrbitIPhoneBackButton(model: model, size: barHeight)
-                Spacer()
-                HStack(spacing: 0) {
-                    if canAsk {
-                        Button("Ask Ohm", systemImage: "sparkles", action: model.startAsking)
-                            .frame(width: barHeight, height: barHeight).contentShape(.rect)
-                    }
-                    Button("New Tab", systemImage: "plus", action: model.openNewTabAndSearch)
-                        .frame(width: barHeight, height: barHeight).contentShape(.rect).disabled(isSpaceLocked)
-                    tabsButton
-                }
-                .labelStyle(.iconOnly).font(.title3).buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .capsule)
+        HStack(spacing: Self.spacing) {
+            historyControls
+            GeometryReader { space in
+                // The stack has already reserved both button groups and the gaps.
+                // Center on the bar until the wider capsule pushes the pill over.
+                let fullWidth = min(OrbitMobileTokens.landscapeFieldWidth, space.size.width)
+                let trailingWidth = barHeight * (offersAsk ? 3 : 2)
+                let shift = min((trailingWidth - leadingGroupWidth) / 2, (space.size.width - fullWidth) / 2)
+                addressPill(fullWidth: fullWidth)
+                    .frame(width: fullWidth)
+                    .position(x: space.size.width / 2 + shift, y: barHeight / 2)
             }
-            addressPill.frame(width: fullWidth)
+            HStack(spacing: 0) {
+                if offersAsk {
+                    Button("Ask Ohm", systemImage: "sparkles", action: model.askOhm)
+                        .frame(width: barHeight, height: barHeight).contentShape(.rect)
+                }
+                Button("New Tab", systemImage: "plus", action: model.openNewTabAndSearch)
+                    .frame(width: barHeight, height: barHeight).contentShape(.rect).disabled(isSpaceLocked)
+                tabsButton
+            }
+            .labelStyle(.iconOnly).font(.title3).buttonStyle(.plain)
+            .glassEffect(barGlass, in: .capsule)
         }
+        .frame(height: barHeight)
+    }
+
+    private var historyControls: some View {
+        HStack(spacing: 0) {
+            OrbitIPhoneHistoryButton(
+                model: model, isForward: false, width: showsForward ? barHeight - 4 : barHeight, height: barHeight)
+            if showsForward {
+                OrbitIPhoneHistoryButton(model: model, isForward: true, width: barHeight - 4, height: barHeight)
+            }
+        }
+        .glassEffect(barGlass, in: .capsule)
+        .accessibilityElement(children: .contain)
     }
 
     // MARK: - Actions - Buttons
 
     private func sideButton(edge: CGFloat, @ViewBuilder button: () -> some View) -> some View {
         OrbitIPhoneSideButton(
-            edge: edge, scroll: scroll, bars: bars, fullWidth: fullWidth, labelWidth: shownLabelWidth,
+            edge: edge, scroll: scroll, bars: bars, fullWidth: bottomPillWidth, labelWidth: shownLabelWidth,
             content: button()
         )
     }
@@ -108,16 +141,19 @@ struct OrbitIPhoneBar: View {
 
     // MARK: - Actions - Address
 
-    private var addressPill: some View {
+    private func addressPill(fullWidth: CGFloat) -> some View {
         ZStack {
             let slots = drag.slots(shown: browser.shownTab, neighbor: neighbor, canAdd: canAddTab)
             ForEach(slots) { slot in
-                if slot.side == 0 || abs(slot.side + drag.barTravel) < 0.9 { pill(slot).transition(.identity) }
+                if slot.side == 0 || abs(slot.side + drag.barTravel) < 0.9 {
+                    pill(slot, fullWidth: fullWidth).transition(.identity)
+                }
             }
         }
+        .accessibilityElement(children: .contain)
     }
 
-    private func pill(_ slot: OrbitMobilePageDrag.Slot) -> some View {
+    private func pill(_ slot: OrbitMobilePageDrag.Slot, fullWidth: CGFloat) -> some View {
         let isShown = slot.side == 0
         let position = max(-1, min(1, slot.side + drag.barTravel))
         let away = abs(position)
@@ -132,26 +168,31 @@ struct OrbitIPhoneBar: View {
             fullWidth: fullWidth,
             labelWidth: shownLabelWidth,
             barHeight: barHeight,
-            label: label(slot, baseWidth: baseWidth, away: away)
+            label: label(slot, fullWidth: fullWidth, baseWidth: baseWidth, away: away),
+            dragGesture: dragGesture
         ) {
             if isShown {
-                HStack(spacing: 2) {
-                    OrbitIPhonePageMenuButton(model: model, height: barHeight)
-                    Spacer(minLength: 0)
-                    OrbitMobileAgentBeadsPill(model: model)
-                    OrbitIPhoneReloadButton(model: model, canAsk: canAsk && !isOnTop, height: barHeight)
+                OrbitIPhonePageMenuButton(model: model, height: barHeight)
+            }
+        } trailing: {
+            if isShown {
+                HStack(spacing: 0) {
+                    if effectiveCanAsk { OrbitMobileAgentBeadsPill(model: model) }
+                    OrbitIPhoneReloadButton(model: model, canAsk: offersAsk && !isOnTop, height: barHeight)
                 }
-                .padding(.horizontal, 2)
             }
         } progress: {
             if isShown, let page = model.selectedPage { OrbitMobileLoadingProgress(page: page, height: 2.5) }
         }
     }
 
-    private func label(_ slot: OrbitMobilePageDrag.Slot, baseWidth: CGFloat, away: CGFloat) -> some View {
+    private func label(_ slot: OrbitMobilePageDrag.Slot, fullWidth: CGFloat, baseWidth: CGFloat, away: CGFloat)
+        -> some View
+    {
         Button(action: {
-            if currentTuck >= 0.5 {
-                withAnimation(reduceMotion ? nil : OrbitMobileTokens.tabMotion) {
+            let isTucked = !isOnTop && (scroll.fraction ?? (bars == .collapsed ? 1 : 0)) >= 0.5
+            if isTucked {
+                withAnimation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion)) {
                     model.send(.scrolled(isCollapsed: false))
                 }
             } else if isSpaceLocked {
@@ -170,25 +211,23 @@ struct OrbitIPhoneBar: View {
         .buttonStyle(.plain)
         .modifier(
             OrbitIPhoneAddressControls(
-                model: model, canAsk: canAsk, scroll: scroll, bars: bars, isOnTop: isOnTop)
+                model: model, canAsk: offersAsk, scroll: scroll, bars: bars, isOnTop: isOnTop)
         )
         .accessibilityHidden(slot.side != 0)
     }
 
     private func slotLabel(_ slot: OrbitMobilePageDrag.Slot, baseWidth: CGFloat, away: CGFloat) -> some View {
         let isPlaceholder = isSpaceLocked || (slot.tab.map(OrbitMobileTokens.isStartSurface) ?? true)
-        let inset = isPlaceholder ? 28 + barHeight : 24 + (2 * Self.labelInset - 24) * (1 - min(1, away * 8))
+        let alignsLeading = isPlaceholder && !isSpaceLocked && (isOnTop || bars != .collapsed) && away == 0
         return OrbitIPhoneAddressLabel(
             model: model, tab: slot.tab, isShown: slot.side == 0, isPlaceholder: isPlaceholder
         )
         .onGeometryChange(for: CGFloat.self, of: \.size.width) { newWidth in
             if away == 0 { labelWidths[slot.id] = newWidth }
         }
-        .frame(
-            width: max(40, (away == 0 ? fullWidth : baseWidth) - inset),
-            alignment: isPlaceholder && !isSpaceLocked ? .leading : .center
-        )
-        .offset(x: isPlaceholder && !isSpaceLocked ? -barHeight / 2 : 0)
+        .padding(.leading, alignsLeading ? 12 : 6)
+        .padding(.trailing, alignsLeading ? (effectiveCanAsk ? 2 : 12) : 6)
+        .frame(maxWidth: .infinity, alignment: alignsLeading ? .leading : .center)
     }
 
     // MARK: - Actions - Gestures
@@ -220,23 +259,78 @@ struct OrbitIPhoneBar: View {
 
 // MARK: - Parts
 
-private func barIcon(_ symbol: String, font: Font, width: CGFloat = 44, height: CGFloat) -> some View {
-    Image(systemName: symbol).font(font).foregroundStyle(.primary).frame(width: width, height: height)
+/// Subtle dark-appearance backing gradient behind the bottom bar capsules so
+/// bright webpage content softens before crossing the liquid glass edge.
+/// Isolated as its own view so scroll fraction updates skip shell layout.
+struct OrbitIPhoneBottomBarScrim: View {
+    private static let expandedHeight: CGFloat = OrbitMobileTokens.iphoneCapsuleHeight + 44
+    private static let collapseReduction: CGFloat = 48
+    private static let gradient = LinearGradient(
+        stops: [
+            .init(color: .clear, location: 0),
+            .init(color: .black.opacity(0.16), location: 0.36),
+            .init(color: .black.opacity(0.42), location: 0.72),
+            .init(color: .black.opacity(0.68), location: 1),
+        ],
+        startPoint: .top,
+        endPoint: .bottom
+    )
+
+    let model: MobileBrowserRootModel
+    let scroll: OrbitWebViewScrollObserver
+    let bars: BrowserPresentation.Bars
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let tuck = scroll.fraction ?? (bars == .collapsed ? 1 : 0)
+        let height = max(0, Self.expandedHeight - Self.collapseReduction * tuck)
+        let hidesForDrag = model.overview.drag.hidesBar
+        Color.clear
+            .frame(maxWidth: .infinity)
+            .frame(height: height)
+            .background {
+                Self.gradient
+                    .ignoresSafeArea(edges: [.horizontal, .bottom])
+            }
+            .opacity(Double(1 - 0.55 * tuck))
+            .modifier(OrbitMobileFieldHandover(progress: bars == .field ? 1 : 0))
+            .animation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion), value: bars == .field)
+            .animation(OhmMotion.resolved(OrbitMobileTokens.contentMotion, reduceMotion: reduceMotion)) {
+                $0.opacity(hidesForDrag ? 0 : 1)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+private func barIcon(
+    _ symbol: String, font: Font, width: CGFloat = 36, height: CGFloat, tint: Color = .primary
+) -> some View {
+    Image(systemName: symbol).font(font).foregroundStyle(tint).frame(width: width, height: height)
         .contentShape(.rect)
 }
 
-private struct OrbitIPhoneBackButton: View {
+private struct OrbitIPhoneHistoryButton: View {
     let model: MobileBrowserRootModel
-    let size: CGFloat
+    let isForward: Bool
+    let width: CGFloat
+    let height: CGFloat
     var body: some View {
         let page = model.selectedPage
-        Button(action: { model.selectedPage?.goBack() }) {
-            Image(systemName: "chevron.left").font(.title3.weight(.medium))
-                .frame(width: size, height: size).contentShape(.circle)
+        Button(action: { if isForward { model.selectedPage?.goForward() } else { model.selectedPage?.goBack() } }) {
+            Image(systemName: isForward ? "chevron.right" : "chevron.left").font(.title3.weight(.medium))
+                .frame(width: width, height: height)
         }
-        .buttonStyle(.plain).disabled(page?.live.canGoBack != true)
-        .glassEffect(.regular.interactive(), in: .circle).accessibilityLabel("Back")
-        .contextMenu { if let page { OrbitMobileHistoryItems(model: model, page: page, isForward: false) } }
+        .frame(width: width, height: height)
+        .contentShape(.rect)
+        .buttonStyle(.plain).disabled((isForward ? page?.live.canGoForward : page?.live.canGoBack) != true)
+        .accessibilityLabel(isForward ? "Forward" : "Back")
+        .contextMenu {
+            if let page {
+                Group { OrbitMobileHistoryItems(model: model, page: page, isForward: isForward) }
+                    .labelStyle(.titleAndIcon)
+            }
+        }
     }
 }
 
@@ -253,10 +347,15 @@ private struct OrbitIPhoneTabsButton: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
-            Button("New Tab", systemImage: "plus", action: model.openNewTabAndSearch).disabled(isLocked)
-            OrbitMobilePrivateBrowsingButton(isPrivate: model.browser.isPrivateBrowsing, toggle: privateBrowsing.toggle)
-            OrbitIPhoneCloseItems(model: model)
-            OrbitIPhoneSpacesSection(model: model)
+            Group {
+                Button("New Tab", systemImage: "plus", action: model.openNewTabAndSearch).disabled(isLocked)
+                OrbitMobileRecentlyClosedMenu(model: model)
+                OrbitMobilePrivateBrowsingButton(
+                    isPrivate: model.browser.isPrivateBrowsing, toggle: privateBrowsing.toggle)
+                OrbitIPhoneCloseItems(model: model)
+                OrbitIPhoneSpacesSection(model: model)
+            }
+            .labelStyle(.titleAndIcon)
         }
         .accessibilityLabel(Text("Tab Overview"))
         .accessibilityValue(count > 0 && !isLocked ? (count == 1 ? Text("1 tab") : Text("\(count) tabs")) : Text(""))
@@ -270,21 +369,23 @@ private struct OrbitIPhoneAddressLabel: View {
     let isPlaceholder: Bool
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: isPlaceholder ? 6 : 10) {
             if model.selectedSpaceIsLocked {
                 Image(systemName: "lock.fill").font(.footnote.weight(.medium))
             } else if isPlaceholder {
-                Image(systemName: "magnifyingglass").font(.body.weight(.medium))
+                Image(systemName: "magnifyingglass").font(.subheadline.weight(.medium))
             } else if model.browser.isPrivateBrowsing {
                 Image(systemName: "hand.raised.fill").font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.secondary)
             }
             Text(
                 verbatim: isShown
-                    ? model.addressTitle : tab.map(model.addressTitle(for:)) ?? String(localized: "Search or Go")
+                    ? model.addressTitle
+                    : tab.map(model.addressTitle(for:)) ?? String(localized: "Search or enter website name")
             )
             .font(isPlaceholder ? .subheadline : .body).foregroundStyle(isPlaceholder ? .secondary : .primary)
             .lineLimit(1)
+            .minimumScaleFactor(isPlaceholder ? 0.9 : 1)
         }
     }
 }
@@ -313,21 +414,6 @@ private struct OrbitIPhoneTuckMetrics {
     }
 }
 
-private struct OrbitIPhoneBarDragGesture<G: Gesture>: ViewModifier {
-    let scroll: OrbitWebViewScrollObserver
-    let bars: BrowserPresentation.Bars
-    let isOnTop: Bool
-    let gesture: G
-
-    private var isTuckedHalfway: Bool {
-        !isOnTop && (scroll.fraction ?? (bars == .collapsed ? 1 : 0)) >= 0.5
-    }
-
-    func body(content: Content) -> some View {
-        content.highPriorityGesture(gesture, including: isTuckedHalfway ? .subviews : .all)
-    }
-}
-
 private struct OrbitIPhoneSideButton<Content: View>: View {
     let edge: CGFloat
     let scroll: OrbitWebViewScrollObserver
@@ -352,17 +438,24 @@ private struct OrbitIPhoneAddressPillTuck: ViewModifier {
     let isOnTop: Bool
     let fullWidth: CGFloat
     let labelWidth: CGFloat?
+    let centerOffset: CGFloat
 
     func body(content: Content) -> some View {
         let metrics = OrbitIPhoneTuckMetrics(
             scroll: scroll, bars: bars, isOnTop: isOnTop, fullWidth: fullWidth, labelWidth: labelWidth)
         content
             .frame(width: metrics.pillWidth)
-            .offset(y: OrbitMobileTokens.iphoneTuckedDrop * metrics.tuck)
+            .offset(x: centerOffset * (1 - metrics.tuck), y: OrbitMobileTokens.iphoneTuckedDrop * metrics.tuck)
     }
 }
 
-private struct OrbitIPhonePillShell<LabelContent: View, ControlsContent: View, ProgressContent: View>: View {
+private struct OrbitIPhonePillShell<
+    LabelContent: View,
+    DragContent: Gesture,
+    LeadingContent: View,
+    TrailingContent: View,
+    ProgressContent: View
+>: View {
     let scroll: OrbitWebViewScrollObserver
     let bars: BrowserPresentation.Bars
     let isOnTop: Bool
@@ -373,8 +466,13 @@ private struct OrbitIPhonePillShell<LabelContent: View, ControlsContent: View, P
     let labelWidth: CGFloat?
     let barHeight: CGFloat
     let label: LabelContent
-    let controls: ControlsContent
+    let dragGesture: DragContent
+    let leading: LeadingContent
+    let trailing: TrailingContent
     let progress: ProgressContent
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var leadingWidth: CGFloat = 0
+    @State private var trailingWidth: CGFloat = 0
 
     init(
         scroll: OrbitWebViewScrollObserver,
@@ -387,7 +485,9 @@ private struct OrbitIPhonePillShell<LabelContent: View, ControlsContent: View, P
         labelWidth: CGFloat?,
         barHeight: CGFloat,
         label: LabelContent,
-        @ViewBuilder controls: () -> ControlsContent,
+        dragGesture: DragContent,
+        @ViewBuilder leading: () -> LeadingContent,
+        @ViewBuilder trailing: () -> TrailingContent,
         @ViewBuilder progress: () -> ProgressContent
     ) {
         self.scroll = scroll
@@ -400,7 +500,9 @@ private struct OrbitIPhonePillShell<LabelContent: View, ControlsContent: View, P
         self.labelWidth = labelWidth
         self.barHeight = barHeight
         self.label = label
-        self.controls = controls()
+        self.dragGesture = dragGesture
+        self.leading = leading()
+        self.trailing = trailing()
         self.progress = progress()
     }
 
@@ -409,12 +511,39 @@ private struct OrbitIPhonePillShell<LabelContent: View, ControlsContent: View, P
             scroll: scroll, bars: bars, isOnTop: isOnTop, fullWidth: fullWidth, labelWidth: labelWidth)
         let tuck = metrics.tuck
         let width = max(0, metrics.pillWidth * (1 - away) - OrbitIPhoneBar.spacing * away)
-        ZStack {
-            label
+        let controlsOpacity = Double(1 - min(1, max(tuck * 2, away * 8)))
+        let collapsesControls = tuck > 0 || away > 0
+        let controlsWeight = 1 - min(1, max(tuck, away * 4))
+        let hidesControls = tuck > 0.05 || away > 0.05
+        let allowsControlTaps = tuck < 0.5 && away <= 0.05
+        HStack(spacing: 0) {
             if isShown {
-                controls
-                    .opacity(Double(1 - min(1, max(tuck * 2, away * 8))))
-                    .allowsHitTesting(tuck < 0.5).accessibilityHidden(tuck >= 0.5)
+                leading
+                    .fixedSize(horizontal: true, vertical: false)
+                    .onGeometryChange(for: CGFloat.self, of: \.size.width) { leadingWidth = $0 }
+                    .frame(
+                        width: collapsesControls ? leadingWidth * controlsWeight : nil,
+                        height: barHeight,
+                        alignment: .leading
+                    )
+                    .opacity(controlsOpacity)
+                    .allowsHitTesting(allowsControlTaps)
+                    .accessibilityHidden(hidesControls)
+            }
+            label
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if isShown {
+                trailing
+                    .fixedSize(horizontal: true, vertical: false)
+                    .onGeometryChange(for: CGFloat.self, of: \.size.width) { trailingWidth = $0 }
+                    .frame(
+                        width: collapsesControls ? trailingWidth * controlsWeight : nil,
+                        height: barHeight,
+                        alignment: .trailing
+                    )
+                    .opacity(controlsOpacity)
+                    .allowsHitTesting(allowsControlTaps)
+                    .accessibilityHidden(hidesControls)
             }
         }
         .frame(width: width, height: barHeight + (OrbitMobileTokens.iphoneTuckedHeight - barHeight) * tuck)
@@ -422,7 +551,9 @@ private struct OrbitIPhonePillShell<LabelContent: View, ControlsContent: View, P
             if isShown, tuck == 0 { progress }
         }
         .clipShape(.capsule).contentShape(.capsule.inset(by: -8 * tuck))
-        .glassEffect(.regular.interactive(), in: .capsule)
+        .highPriorityGesture(dragGesture, isEnabled: isShown)
+        .glassEffect(OrbitMobileTokens.barGlass(for: colorScheme), in: .capsule)
+        .accessibilityElement(children: .contain)
         .opacity(Double(min(1, max(0, width / barHeight - 1) * 2)))
         .offset(x: (position < 0 ? -1 : 1) * (metrics.pillWidth - width) / 2).allowsHitTesting(isShown)
     }
@@ -471,7 +602,9 @@ private struct OrbitIPhoneAddressControls: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .contextMenu { OrbitIPhoneAddressMenu(model: model, canAsk: canAsk) }
+            .contextMenu {
+                Group { OrbitIPhoneAddressMenu(model: model, canAsk: canAsk) }.labelStyle(.titleAndIcon)
+            }
             .accessibilityLabel(Text(model.addressTitle))
             .modifier(
                 OrbitIPhoneAddressHint(
@@ -479,9 +612,9 @@ private struct OrbitIPhoneAddressControls: ViewModifier {
             )
             .accessibilityActions {
                 if canAsk {
-                    Button("Switch to Ask") {
+                    Button("Switch to Agents") {
                         hapticCount += 1
-                        model.startAsking()
+                        model.askOhm()
                     }
                 }
                 if !model.selectedSpaceIsLocked {
@@ -518,22 +651,26 @@ private struct OrbitIPhoneAddressMenu: View {
     let canAsk: Bool
 
     var body: some View {
-        if let page = model.selectedPage, let url = page.live.displayURL {
-            let copied = model.browser.core.linkToCopy(url, title: page.live.title)
-            if let cleanURL = copied.url {
-                ShareLink(item: cleanURL) { Label("Share", systemImage: "square.and.arrow.up") }
-                Button("Copy", systemImage: "doc.on.doc") { BrowserPageLinkClipboard.copy(copied) }
+        Group {
+            if let page = model.selectedPage, let url = page.live.displayURL {
+                let copied = model.browser.core.linkToCopy(url, title: page.live.title)
+                if let cleanURL = copied.url {
+                    ShareLink(item: cleanURL) { Label("Share", systemImage: "square.and.arrow.up") }
+                    Button("Copy", systemImage: "doc.on.doc") { BrowserPageLinkClipboard.copy(copied) }
+                }
             }
-        }
-        if !model.selectedSpaceIsLocked, UIPasteboard.general.hasStrings || UIPasteboard.general.hasURLs {
-            Button("Paste and Go", systemImage: "doc.on.clipboard") {
-                guard let text = UIPasteboard.general.string ?? UIPasteboard.general.url?.absoluteString else { return }
-                model.open(text, inNewTab: !model.opensInShownTab)
+            if !model.selectedSpaceIsLocked, UIPasteboard.general.hasStrings || UIPasteboard.general.hasURLs {
+                Button("Paste and Go", systemImage: "doc.on.clipboard") {
+                    guard let text = UIPasteboard.general.string ?? UIPasteboard.general.url?.absoluteString else {
+                        return
+                    }
+                    model.open(text, inNewTab: !model.opensInShownTab)
+                }
             }
+            if canAsk { Button("Ask Ohm", systemImage: "sparkles", action: model.askOhm) }
+            OrbitIPhoneCloseItems(model: model)
         }
-        if canAsk { Button("Ask Ohm", systemImage: "sparkles", action: model.startAsking) }
-        OrbitIPhoneSpacesSection(model: model)
-        OrbitIPhoneCloseItems(model: model)
+        .labelStyle(.titleAndIcon)
     }
 }
 
@@ -561,6 +698,7 @@ private struct OrbitIPhoneCloseItems: View {
 private struct OrbitIPhonePageMenuButton: View {
     let model: MobileBrowserRootModel
     let height: CGFloat
+    @Environment(\.ohmAccent) private var ohmAccent
     private var browser: BrowserStore { model.browser }
 
     private func showsMark(over page: MobileBrowserPage) -> Bool {
@@ -578,31 +716,43 @@ private struct OrbitIPhonePageMenuButton: View {
     var body: some View {
         if let page = model.selectedPage, let tab = browser.shownTab, tab.surface == .webPage {
             let showsMark = showsMark(over: page)
+            let isReaderActive = page.readerModeState.isActive
             Menu {
-                OrbitMobileExtensionsMenuSection(model: model)
-                if page.live.canGoForward {
-                    Menu {
-                        OrbitMobileHistoryItems(model: model, page: page, isForward: true)
-                    } label: {
-                        Label("Forward", systemImage: "arrow.right")
-                    } primaryAction: {
-                        if model.selectedPage === page { page.goForward() }
+                Group {
+                    OrbitMobileExtensionsMenuSection(model: model)
+                    OrbitMobileTabMenu(tab: tab, model: model)
+                }
+                .labelStyle(.titleAndIcon)
+            } label: {
+                barIcon(
+                    isReaderActive
+                        ? "text.page.fill" : (page.readerModeState.canToggle ? "line.3.horizontal" : "text.page"),
+                    font: .body,
+                    height: height,
+                    tint: isReaderActive ? ohmAccent : .primary
+                )
+                // The symbol calls itself "Drag", in automation even while hidden.
+                .accessibilityLabel(Text(verbatim: "")).accessibilityHidden(true)
+                .overlay {
+                    if showsMark {
+                        Circle().fill(ohmAccent)
+                            .frame(width: 7, height: 7).offset(x: 9, y: -7)
+                            .allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }
-                OrbitMobileTabMenu(tab: tab, model: model, onAskAboutPage: model.startAsking)
-                OrbitIPhoneSpacesSection(model: model)
-            } label: {
-                barIcon(page.readerModeState.canToggle ? "line.3.horizontal" : "text.page", font: .body, height: height)
-                    .overlay {
-                        if showsMark {
-                            Circle().fill(Color.accentColor).frame(width: 7, height: 7).offset(x: 9, y: -7)
-                                .allowsHitTesting(false).accessibilityHidden(true)
-                        }
-                    }
             }
-            .menuOrder(.fixed).buttonStyle(.plain).background { MobileExtensionAnchor() }
+            .menuOrder(.fixed)
+            .buttonStyle(.plain)
+            .accessibilityLabel("Page Menu")
+            .accessibilityValue(
+                isReaderActive && showsMark
+                    ? Text("Reader, Extensions active")
+                    : isReaderActive
+                        ? Text("Reader")
+                        : showsMark ? Text("Extensions active") : Text("")
+            )
+            .background { MobileExtensionAnchor().accessibilityHidden(true) }
             .modifier(OrbitMobileExtensionsPreloader(model: model))
-            .accessibilityLabel("Page Menu").accessibilityValue(showsMark ? Text("Extensions active") : Text(""))
         }
     }
 }
@@ -622,7 +772,7 @@ private struct OrbitIPhoneReloadButton: View {
             } else if canAsk {
                 button("Ask Ohm", symbol: "sparkles") {
                     hapticCount += 1
-                    model.startAsking()
+                    model.askOhm()
                 }
             }
         }
@@ -647,7 +797,7 @@ struct OrbitMobileLoadingProgress: View {
             let progress = min(1, max(0.08, page.estimatedProgress))
             Rectangle().fill(Color(uiColor: .systemBlue)).frame(height: height)
                 .scaleEffect(x: progress, anchor: layoutDirection == .rightToLeft ? .trailing : .leading)
-                .animation(reduceMotion ? nil : OrbitMobileTokens.contentMotion, value: progress)
+                .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: progress)
                 .allowsHitTesting(false).accessibilityHidden(true)
         }
     }
@@ -664,6 +814,8 @@ struct OrbitMobileFieldHandover: ViewModifier, Animatable {
 
     func body(content: Content) -> some View {
         let ramp = min(1, max(0, progress) * 8)
-        content.animation(nil) { $0.opacity(Double(isArrival ? ramp : 1 - ramp)) }
+        content
+            .animation(nil) { $0.opacity(Double(isArrival ? ramp : 1 - ramp)) }
+            .accessibilityHidden(isArrival ? ramp <= 0.05 : ramp >= 0.95)
     }
 }

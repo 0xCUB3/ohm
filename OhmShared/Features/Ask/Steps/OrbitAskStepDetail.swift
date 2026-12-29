@@ -19,7 +19,10 @@ struct OrbitAskStepDetail: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let picture { OrbitAskPictureView(name: "", source: picture, tallest: 260) }
+            if let picture {
+                OrbitAskPictureView(
+                    name: step.pictureName(in: actions.folder) ?? "", source: picture, tallest: 260)
+            }
             if let work {
                 if let command = work.command { commandCard(command, work) }
                 ForEach(work.changes, id: \.path) { change in changeCard(change) }
@@ -230,36 +233,32 @@ struct OrbitAskStepDetail: View {
 }
 
 /// Text that shows its first lines, and the rest when asked.
-private struct OrbitAskFoldingText: View {
+struct OrbitAskFoldingText: View {
     // MARK: - Variables
 
     let parts: [NSAttributedString]
     let lineHeight: CGFloat
     var lines = 4
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isOpen = false
-    @State private var height: CGFloat = 0
 
     private var folded: CGFloat { lineHeight * CGFloat(lines) }
-    private var isLong: Bool { height > folded + 1 }
 
     // MARK: - Body
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            OrbitAskText(parts: parts)
-                .onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
-                .frame(height: isLong && !isOpen ? folded : nil, alignment: .top)
+        OrbitAskFoldLayout(foldedHeight: folded, threshold: folded + 1, isOpen: isOpen, spacing: 3) {
+            OrbitAskText(parts: parts, clipsToHeight: true)
                 .clipped()
-            if isLong {
-                Button(isOpen ? "Show Less" : "Show More") {
-                    withAnimation(.smooth(duration: 0.22)) { isOpen.toggle() }
-                }
-                .buttonStyle(.plain)
-                .font(.orbitAsk(11.5, weight: .medium, iOS: .caption))
-                .foregroundStyle(.secondary)
+            Button(isOpen ? "Show Less" : "Show More") {
+                withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) { isOpen.toggle() }
             }
+            .buttonStyle(.plain)
+            .font(.orbitAsk(11.5, weight: .medium, iOS: .caption))
+            .foregroundStyle(.secondary)
         }
+        .clipped()
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

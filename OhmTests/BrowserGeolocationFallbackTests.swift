@@ -83,6 +83,50 @@ final class BrowserGeolocationBridgeTests: XCTestCase {
         XCTAssertEqual(report["openLength"] as? Int, 0)
     }
 
+    func testRelayNamesItsChannelsOnFirstUseWithRandomnessThePageCannotReplace() async throws {
+        let configuration = WKWebViewConfiguration()
+        configuration.userContentController.addUserScript(
+            WKUserScript(
+                source: """
+                    (() => {
+                      const native = crypto.randomUUID.bind(crypto);
+                      globalThis.nativeNames = 0;
+                      globalThis.pageNames = 0;
+                      crypto.randomUUID = () => { globalThis.nativeNames++; return native(); };
+                    })();
+                    """,
+                injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
+        var received: [[String: Any]] = []
+        let proxy = BrowserGeolocationContentBridge.install(in: configuration.userContentController) { message in
+            if let body = message.body as? [String: Any] { received.append(body) }
+        }
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        let url = try XCTUnwrap(URL(string: "https://location.ohm.test/"))
+        webView.loadSimulatedRequest(
+            URLRequest(url: url),
+            responseHTML: """
+                <title>Location</title>
+                <script>
+                  globalThis.namesAtLoad = nativeNames;
+                  crypto.randomUUID = () => { pageNames++; return "chosen-by-the-page"; };
+                </script>
+                """)
+        try await waitUntil("the location document") {
+            guard webView.url == url, !webView.isLoading else { return false }
+            return try await webView.evaluateJavaScript("typeof namesAtLoad") as? String == "number"
+        }
+
+        let watchID = try await webView.evaluateJavaScript("navigator.geolocation.watchPosition(() => {});")
+        XCTAssertEqual(watchID as? Int, 1, "The first use returns its watch at once")
+        try await waitUntil("the native messages") { received.count == 2 }
+        XCTAssertEqual(received.compactMap { $0["action"] as? String }, ["queryPermission", "watchPosition"])
+        XCTAssertEqual(Set(received.compactMap { $0["documentIdentifier"] as? String }).count, 1)
+
+        let counts = try await webView.evaluateJavaScript("[namesAtLoad, nativeNames, pageNames]") as? [Int]
+        XCTAssertEqual(counts, [0, 3, 0], "Two channels and one document, all named by the first use")
+        withExtendedLifetime(proxy) {}
+    }
+
     private enum Revocation: CaseIterable { case block, ask, originReset, spaceReset }
     /// The page, and the window that opened it through the core, which lives as
     /// long as the page.

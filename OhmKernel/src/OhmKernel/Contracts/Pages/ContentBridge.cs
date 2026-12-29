@@ -10,6 +10,8 @@ public sealed class ContentBridge {
 
     private const string ResourcePrefix = "OhmKernel.Resources.ContentBridges.";
     private const string TestingHooksToken = "/*__OHM_TESTING_HOOKS__*/";
+    // Apple hosts split the canonical script here to defer the picker until first use.
+    private const string PickerBoundary = "\n/*__OHM_ELEMENT_PICKER__*/\n";
 
     /// Cosmetic hiding, procedural filters, empty ad-slot collapsing, and the
     /// element picker.
@@ -17,7 +19,8 @@ public sealed class ContentBridge {
         name: "cosmetic_filter",
         handlerName: "ohmCosmetics",
         mainFrameOnly: false,
-        resourceName: "cosmetic-filter.js");
+        resourceName: "cosmetic-filter.js",
+        pickerResourceName: "element-picker.js");
 
     /// Login, passkey-adjacent, and autofill form detection, filling, and
     /// submission capture.
@@ -64,8 +67,6 @@ public sealed class ContentBridge {
 
     #region Variables
 
-    private readonly string resourceName;
-    private readonly string? testingResourceName;
     private readonly Lazy<string> baseSource;
     private readonly Lazy<string>? testingSource;
 
@@ -83,14 +84,17 @@ public sealed class ContentBridge {
     #region Constructors
 
     private ContentBridge(string name, string handlerName, bool mainFrameOnly, string resourceName,
-        string? testingResourceName = null) {
+        string? testingResourceName = null, string? pickerResourceName = null) {
         Name = name;
         HandlerName = handlerName;
         MainFrameOnly = mainFrameOnly;
-        this.resourceName = resourceName;
-        this.testingResourceName = testingResourceName;
-        baseSource = new(() => LoadResource(this.resourceName).TrimEnd('\n'));
-        testingSource = this.testingResourceName is { } testing
+        baseSource = new(() => {
+            var source = LoadResource(resourceName).TrimEnd('\n');
+            return pickerResourceName is null
+                ? source
+                : source + PickerBoundary + LoadResource(pickerResourceName).TrimEnd('\n');
+        });
+        testingSource = testingResourceName is { } testing
             ? new(() => LoadResource(testing)) : null;
     }
 

@@ -17,6 +17,8 @@ public struct HarnessListedModel: Codable, Sendable, Equatable {
     public let efforts: [HarnessReasoningEffort]
     public let defaultEffort: HarnessReasoningEffort?
     public let supportsFast: Bool?
+    /// The most tokens it can work in, where the catalog says.
+    public let contextWindow: Int?
 
     /// The name with its release, which some lists leave out of it.
     var releaseName: String {
@@ -35,7 +37,7 @@ public struct HarnessListedModel: Codable, Sendable, Equatable {
     /// `fullName` is the exact release `id` stands for, which its version is read from.
     public init(
         id: String, name: String, summary: String, fullName: String? = nil, efforts: [String] = [],
-        defaultEffort: String? = nil, supportsFast: Bool? = nil
+        defaultEffort: String? = nil, supportsFast: Bool? = nil, contextWindow: Int? = nil
     ) {
         self.id = id
         self.name = name
@@ -43,6 +45,7 @@ public struct HarnessListedModel: Codable, Sendable, Equatable {
         self.efforts = efforts.compactMap(HarnessReasoningEffort.init(rawValue:))
         self.defaultEffort = defaultEffort.flatMap(HarnessReasoningEffort.init(rawValue:))
         self.supportsFast = supportsFast
+        self.contextWindow = contextWindow
         let price = summary.firstMatch(of: /\$(\d+(?:\.\d+)?)\s*\/\s*\$(\d+(?:\.\d+)?)/)
         inputPrice = price.flatMap { Double($0.output.1) }
         outputPrice = price.flatMap { Double($0.output.2) }

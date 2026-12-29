@@ -16,5 +16,7 @@ struct BrowserPageNavigationStarted: BrowserPageEngineEvent {
         page.mediaSessionCoordinator?.prepareForNavigation()
         page.removeWebNotifications()
         page.elementPicker.finish()
+        page.cancelElementPicking()
+        page.devNavigationDidStart(to: page.live.pendingNavigationURL)
     }
 }

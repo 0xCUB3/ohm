@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "update-shows-build",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "The update button and Settings show the build an update brings, so an update with the same version number no longer looks like the one you have."
+    }
+  ]
+}

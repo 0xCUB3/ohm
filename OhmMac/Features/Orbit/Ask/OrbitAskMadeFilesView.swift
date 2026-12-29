@@ -1,8 +1,8 @@
 import AppKit
-import QuickLook
+import OhmCore
 import SwiftUI
 
-/// The files a finished turn made, under its reply: a click looks inside, and each drags out as the file itself.
+/// The files a finished turn made, under its reply: pictures show as thumbnails, and other files open or drag out.
 struct OrbitAskMadeFilesView: View {
     // MARK: - Static Variables
 
@@ -14,30 +14,52 @@ struct OrbitAskMadeFilesView: View {
     let workspacePath: String?
 
     @Environment(\.orbitAskVisualTabs) private var tabs
+    @Environment(\.orbitAskGit) private var git
+    @Environment(\.orbitQuickLookPreview) private var quickLookPreview
     @State private var files: [URL] = []
-    @State private var previewed: URL?
+
+    private var pictureFiles: [URL] {
+        files.filter { ChatFileLink.isImagePath($0.path) }
+    }
+
+    private var otherFiles: [URL] {
+        files.filter { !ChatFileLink.isImagePath($0.path) }
+    }
 
     // MARK: - Body
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(files.prefix(Self.maximumShown), id: \.self) { file in
-                row(file)
+        let pictures = pictureFiles
+        let others = otherFiles
+        VStack(alignment: .leading, spacing: 6) {
+            if !pictures.isEmpty {
+                OrbitAskViewedImagesView(
+                    images: pictures.map { OrbitAskPictureItem(name: $0.lastPathComponent, source: $0.path) },
+                    maxHeight: 112, singleMaxHeight: 160
+                )
+                .accessibilityIdentifier("orbit-ask-made-pictures")
             }
-            if files.count > Self.maximumShown {
-                Button("Show All \(files.count) in Finder") {
-                    NSWorkspace.shared.activateFileViewerSelecting(files)
+            if !others.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(others.prefix(Self.maximumShown), id: \.self) { file in
+                        row(file)
+                    }
+                    if others.count > Self.maximumShown {
+                        Button("Show All \(others.count) in Finder") {
+                            NSWorkspace.shared.activateFileViewerSelecting(others)
+                        }
+                        .buttonStyle(.link)
+                        .font(.system(size: 12))
+                    }
                 }
-                .buttonStyle(.link)
-                .font(.system(size: 12))
             }
         }
-        .quickLookPreview($previewed, in: files)
         .task(id: turn.finishedAt) {
             guard turn.finishedAt != nil else { return }
             let (turn, workspacePath) = (turn, workspacePath)
-            // What the reply shows is there already.
-            let shown = Set(OrbitAskMarkdown.files(in: turn.reply))
+            // What the reply already embeds or links as a picture is shown inline.
+            let rawShown = OrbitAskMarkdown.files(in: turn.reply) + OrbitAskMarkdown.linkedImageFiles(in: turn.reply)
+            let shown = Set(rawShown.compactMap { ChatFileLink.resolve($0, in: workspacePath) ?? $0 })
             files = await Task.detached(priority: .utility) {
                 BrowserAskMadeFiles(of: turn, workspacePath: workspacePath).urls
                     .filter { !shown.contains($0.path(percentEncoded: false)) }
@@ -50,9 +72,43 @@ struct OrbitAskMadeFilesView: View {
     @State private var icons: [String: NSImage] = [:]
 
     /// A tab opens what it can show and the preview the rest, so a script an agent wrote never runs from here.
+    /// One that isn't committed yet has its changes beside it.
     private func row(_ file: URL) -> some View {
-        Button {
-            if file.opensAsPage, let open = tabs.open { open(file) } else { previewed = file }
+        let change = git?.change(at: file)
+        return HStack(spacing: 6) {
+            pill(file, change: change)
+            if let git, let change {
+                Button {
+                    git.show(change)
+                } label: {
+                    HStack(spacing: 5) {
+                        if let added = change.additions, let removed = change.deletions, added + removed > 0 {
+                            OrbitAskLineCounts(lines: .init(added: added, removed: removed))
+                        }
+                        Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 8).frame(height: 30)
+                }
+                .buttonStyle(OrbitPressButtonStyle(cornerRadius: 8, showsHoverFill: true))
+                .help("Show Changes").accessibilityLabel("Show Changes")
+                .accessibilityIdentifier("orbit-ask-made-file-changes")
+            }
+        }
+    }
+
+    private func pill(_ file: URL, change: GitChangedFile?) -> some View {
+        let opensInTab = ChatFileLink(url: file)?.opensInBrowserTab == true
+        return Button {
+            if opensInTab, let open = tabs.open {
+                open(file)
+            } else if NSEvent.modifierFlags.contains(.option) {
+                quickLookPreview?(file, in: otherFiles)
+            } else if OrbitAskFileSafety.assess(url: file).allowsEditor {
+                OrbitAskEditorStore.shared.open(file, workspacePath: workspacePath)
+            } else {
+                OrbitAskEditorStore.shared.revealInFinder(file)
+            }
         } label: {
             HStack(spacing: 8) {
                 Group {
@@ -86,13 +142,13 @@ struct OrbitAskMadeFilesView: View {
         .help(file.path)
         .onDrag { NSItemProvider(contentsOf: file) ?? NSItemProvider() }
         .contextMenu {
-            Group {
-                Button("Quick Look", systemImage: "eye") { previewed = file }
-                Button("Show in Finder", systemImage: "folder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([file])
-                }
-            }
-            .labelStyle(.titleAndIcon)
+            OrbitAskFileContextMenuItems(
+                file: file,
+                workspacePath: workspacePath,
+                onOpenInTab: opensInTab ? tabs.open.map { open in { open(file) } } : nil,
+                onQuickLook: { quickLookPreview?(file, in: otherFiles) },
+                onShowChanges: change.flatMap { changed in git.map { g in { g.show(changed) } } }
+            )
         }
         .accessibilityIdentifier("orbit-ask-made-file")
     }

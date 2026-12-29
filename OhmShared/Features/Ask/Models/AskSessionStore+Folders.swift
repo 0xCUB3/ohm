@@ -23,9 +23,10 @@ extension AskSessionStore {
     /// Every folder a chat used on `macs`, this one being nil, the one used last first. None is of a locked Space's
     /// chat, or gone from this Mac.
     func recentFolders(on macs: Set<UUID?>) -> [AskFolder] {
-        let own = threads.filter { isVisible($0) && ($0.hasTurns || $0.remoteSessionID != nil) }.map {
-            (folder: AskFolder(hostID: $0.hostDeviceID, path: $0.workspacePath), usedAt: $0.updatedAt)
-        }
+        let own = threads.filter { !$0.isDelegatedChild && isVisible($0) && ($0.hasTurns || $0.remoteSessionID != nil) }
+            .map {
+                (folder: AskFolder(hostID: $0.hostDeviceID, path: $0.workspacePath), usedAt: $0.updatedAt)
+            }
         let told = macModels.flatMap { mac, models in
             (models.folders ?? [:]).map { (folder: AskFolder(hostID: mac, path: $0.key), usedAt: $0.value) }
         }
@@ -49,18 +50,37 @@ extension AskSessionStore {
     }
 
     func hearFolders(of mac: UUID) async {
-        guard let list = try? await remote.chats(on: mac) else { return }
+        let generation = macGenerations[mac, default: 0]
+        let wasPaired = deviceLink.pairedMacs.contains { $0.id == mac }
+        guard let list = try? await remote.chats(on: mac),
+            folderSessionRemainsCurrent(mac, generation: generation, wasPaired: wasPaired)
+        else { return }
         macModels[mac, default: .init()].entries = list.folders
         macModels[mac]?.folders = Dictionary(
-            list.chats.compactMap { chat in chat.thread.workspacePath.map { ($0, chat.thread.updatedAt) } },
+            list.chats.filter { !$0.thread.isDelegatedChild }.compactMap { chat in
+                chat.thread.workspacePath.map { ($0, chat.thread.updatedAt) }
+            },
             uniquingKeysWith: max)
         saveMacModels()
     }
 
     /// Does what `request` asks in the folders of Mac `mac`, or answers nil when it says no. Throws when it can't be
-    /// reached.
+    /// reached, or is no longer linked by the time it answers.
     func browseFolders(_ request: FolderBrowseRequest, on mac: UUID) async throws -> FolderListing? {
-        try await remote.browseFolders(request, on: mac)
+        let generation = macGenerations[mac, default: 0]
+        let wasPaired = deviceLink.pairedMacs.contains { $0.id == mac }
+        try Task.checkCancellation()
+        let listing = try await remote.browseFolders(request, on: mac)
+        guard folderSessionRemainsCurrent(mac, generation: generation, wasPaired: wasPaired) else {
+            try Task.checkCancellation()
+            throw URLError(.cannotConnectToHost)
+        }
+        return listing
+    }
+
+    private func folderSessionRemainsCurrent(_ mac: UUID, generation: Int, wasPaired: Bool) -> Bool {
+        guard !Task.isCancelled, macGenerations[mac, default: 0] == generation else { return false }
+        return !wasPaired || deviceLink.pairedMacs.contains { $0.id == mac }
     }
 
     /// Has chat `id` work in `folder`, on that folder's Mac, where the chat moves with what was said. A running chat
@@ -133,9 +153,6 @@ extension AskSessionStore {
         return chat.delegatedTrustCeiling.map { .strictest(base, $0) } ?? base
     }
 
-    /// Whether this Mac, or one of its folders, gives agents Full Access.
-    var givesFullAccess: Bool { trust.dial == .handsFree || folders.values.contains { $0.settings.dial == .handsFree } }
-
     /// Keeps `settings` for this Mac's folder `path`: only what differs from any other folder's.
     func keep(_ settings: ChatFolderSettings, for path: String) {
         let path = resolved(AskFolder(path: path)).path ?? path
@@ -152,7 +169,12 @@ extension AskSessionStore {
             keep(settings, for: path)
             return true
         }
-        guard await remote.changeFolder(path, settings, on: mac) else { return false }
+        let generation = macGenerations[mac, default: 0]
+        let wasPaired = deviceLink.pairedMacs.contains { $0.id == mac }
+        guard folderSessionRemainsCurrent(mac, generation: generation, wasPaired: wasPaired),
+            await remote.changeFolder(path, settings, on: mac),
+            folderSessionRemainsCurrent(mac, generation: generation, wasPaired: wasPaired)
+        else { return false }
         var entry = entry(of: folder)
         entry.settings = settings
         macModels[mac, default: .init()].entries = (macModels[mac]?.entries ?? []).filter { $0.path != path } + [entry]
@@ -205,7 +227,8 @@ extension AskSessionStore {
 
     /// The folders of Space `spaceID`'s chats, when there is more than one to tell apart.
     func folderChoices(in spaceID: UUID?) -> [AskFolderGroup] {
-        let groups = folderGroups(of: visibleThreads.filter { self.spaceID(of: $0) == spaceID && $0.hasTurns })
+        let groups = folderGroups(
+            of: visibleThreads.filter { $0.isListedChat && self.spaceID(of: $0) == spaceID && $0.hasTurns })
         return groups.count { $0.folder != nil } > 1 ? groups : []
     }
 }

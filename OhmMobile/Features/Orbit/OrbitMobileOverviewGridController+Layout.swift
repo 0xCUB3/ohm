@@ -10,11 +10,13 @@ extension OrbitMobileOverviewGridController {
         let aspect: CGFloat
         let spacing: CGFloat
 
-        init(width: CGFloat, traits: UITraitCollection) {
+        init(width: CGFloat, isLandscape: Bool, traits: UITraitCollection) {
             if traits.verticalSizeClass == .compact {
                 (columns, aspect, spacing) = (width > 720 ? 3 : 2, OrbitMobileTokens.cardLandscapeAspect, 16)
             } else if traits.horizontalSizeClass == .regular {
-                (columns, aspect, spacing) = (width >= 1000 ? 3 : 2, OrbitMobileTokens.cardWideAspect, 20)
+                let aspect =
+                    isLandscape ? OrbitMobileTokens.cardWideLandscapeAspect : OrbitMobileTokens.cardWideAspect
+                (columns, self.aspect, spacing) = (width >= 1000 ? 3 : 2, aspect, 20)
             } else {
                 (columns, aspect, spacing) = (width >= 540 ? 3 : 2, OrbitMobileTokens.cardUprightAspect, 16)
             }
@@ -23,9 +25,10 @@ extension OrbitMobileOverviewGridController {
 
     func makeLayout() -> UICollectionViewLayout {
         UICollectionViewCompositionalLayout { [weak self] index, environment in
-            let width = environment.container.effectiveContentSize.width
+            let size = environment.container.effectiveContentSize
+            let width = size.width
             let traits = environment.traitCollection
-            let cards = Cards(width: width, traits: traits)
+            let cards = Cards(width: width, isLandscape: size.width > size.height, traits: traits)
             let section = self?.dataSource.sectionIdentifier(for: index)
             let layout: NSCollectionLayoutSection
             if section == .tabs {

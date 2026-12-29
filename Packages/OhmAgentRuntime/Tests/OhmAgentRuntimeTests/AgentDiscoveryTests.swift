@@ -44,6 +44,13 @@ struct AgentDiscoveryTests {
     @Test("Kiro, fx and OpenCode say how they are signed in and list their own models, the default first")
     func agentCommands() throws {
         let directory = try folder([
+            "agy": """
+            case "$*" in
+            --version) echo "1.6.4";;
+            "acp --help") echo "Start the Agent Client Protocol (ACP) server";;
+            models) printf 'gemini-next-high\tGemini Next (High)\nother\tOther (Auto)\ngemini-next-low\tGemini Next (Low)\ngemini-next-high\tGemini Next (High)\n';;
+            esac
+            """,
             "kiro-cli": """
             case "$*" in
             --version) echo "kiro-cli 2.1.0";;
@@ -68,6 +75,10 @@ struct AgentDiscoveryTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let found = scan(directory)
         for id in ["kiro", "fx", "opencode"] { #expect(found[id]?.authStatus == .authenticated) }
+        let models = try #require(found["antigravity"]?.listedModels)
+        #expect(models.map(\.id) == ["gemini-next", "other"])
+        #expect(models.map(\.name) == ["Gemini Next", "Other (Auto)"])
+        #expect(models.first?.efforts == [.low, .high])
         #expect(found["kiro"]?.authDetail == nil && found["fx"]?.authDetail == "Google")
         #expect(found["kiro"]?.listedModels.map(\.name) == ["auto", "Ay"])
         #expect(found["fx"]?.listedModels.map(\.id) == ["m1", "m2"])

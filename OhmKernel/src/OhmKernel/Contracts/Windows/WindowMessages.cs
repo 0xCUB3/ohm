@@ -22,6 +22,9 @@ public enum TearOffRefusal {
 /// about, or null for a Space without tabs.
 public sealed record FallbackTabIndex(int? Index);
 
+/// The tab Close Tab closes, or null when it closes the window.
+public sealed record ClosingTab(Guid? TabId);
+
 /// What a window's person switches between in the Space it shows: up to five
 /// items, the one on screen first, then the rest most recent first. Empty
 /// when the window shows no tab there.

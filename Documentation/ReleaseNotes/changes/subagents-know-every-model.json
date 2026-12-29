@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "subagents-know-every-model",
+      "category": "improved",
+      "platforms": [
+        "mac"
+      ],
+      "message": "Agents know the models of every provider you're signed in to, so you can ask for one by name when they hand out work."
+    }
+  ]
+}

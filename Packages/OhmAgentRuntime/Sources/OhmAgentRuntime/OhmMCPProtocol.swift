@@ -204,21 +204,24 @@ public enum OhmMCPProtocol {
         ]
     }
 
-    /// `includeWorkspaceTools` adds the `workspace_*` and orchestration tools that only Ohm's own Ask harnesses may call.
-    public static func toolsListResult(
-        includeWorkspaceTools: Bool = false,
-        excludedTools: Set<String> = [],
-        pack: AskPack = .current
-    ) -> [String: Any] {
-        let baseCatalog = includeWorkspaceTools ? AgentToolCatalog.askMCPTools : AgentToolCatalog.mcpTools
-        let catalog = excludedTools.isEmpty ? baseCatalog : baseCatalog.filter { !excludedTools.contains($0.name) }
-        let tools: [[String: Any]] = catalog.map { def in
+    private struct CachedToolSchema: @unchecked Sendable {
+        let name: String
+        let schema: Any
+        let annotations: [String: Any]
+    }
+
+    private struct CachedToolsList: @unchecked Sendable {
+        let descriptions: [String]
+        let full: [[String: Any]]
+    }
+
+    private static let mcpToolSchemas: [CachedToolSchema] = decodeSchemas(AgentToolCatalog.mcpTools)
+    private static let askMCPToolSchemas: [CachedToolSchema] = decodeSchemas(AgentToolCatalog.askMCPTools)
+    private static let toolsListCache = Mutex<[Bool: CachedToolsList]>([:])
+
+    private static func decodeSchemas(_ definitions: [AgentToolDefinition]) -> [CachedToolSchema] {
+        definitions.map { def in
             let schema = (try? JSONSerialization.jsonObject(with: Data(def.inputSchemaJSON.utf8))) ?? ["type": "object"]
-            var tool: [String: Any] = [
-                "name": def.name,
-                "description": pack.description(ofTool: def.name),
-                "inputSchema": schema,
-            ]
             var annotations: [String: Any] = [:]
             if def.isReadOnly {
                 annotations["readOnlyHint"] = true
@@ -230,10 +233,40 @@ public enum OhmMCPProtocol {
                 annotations["openWorldHint"] = false
                 if def.isIdempotent { annotations["idempotentHint"] = true }
             }
-            if !annotations.isEmpty { tool["annotations"] = annotations }
-            return tool
+            return CachedToolSchema(name: def.name, schema: schema, annotations: annotations)
         }
-        return ["tools": tools]
+    }
+
+    /// `includeWorkspaceTools` selects the Ask agent tool list (adds orchestration and `ask_question`).
+    public static func toolsListResult(
+        includeWorkspaceTools: Bool = false,
+        excludedTools: Set<String> = [],
+        pack: AskPack = .current
+    ) -> [String: Any] {
+        let schemas = includeWorkspaceTools ? askMCPToolSchemas : mcpToolSchemas
+        let descriptions = schemas.map { pack.description(ofTool: $0.name) }
+        let cached = toolsListCache.withLock { cache -> CachedToolsList in
+            if let hit = cache[includeWorkspaceTools], hit.descriptions == descriptions { return hit }
+            let full: [[String: Any]] = zip(schemas, descriptions).map { entry, description in
+                var tool: [String: Any] = [
+                    "name": entry.name,
+                    "description": description,
+                    "inputSchema": entry.schema,
+                ]
+                if !entry.annotations.isEmpty { tool["annotations"] = entry.annotations }
+                return tool
+            }
+            let built = CachedToolsList(descriptions: descriptions, full: full)
+            cache[includeWorkspaceTools] = built
+            return built
+        }
+        if excludedTools.isEmpty { return ["tools": cached.full] }
+        return [
+            "tools": cached.full.filter {
+                guard let name = $0["name"] as? String else { return false }
+                return !excludedTools.contains(name)
+            }
+        ]
     }
 
     public static func resourcesListResult() -> [String: Any] {
@@ -269,10 +302,12 @@ public enum OhmMCPProtocol {
             : error(id: id, code: -32004, message: stoppedByUserMessage, data: payload)
     }
 
-    /// `tools/call` result for a dispatched tool. Screenshots become a native MCP image block plus a metadata text
+    private static let pictureToolNames: Set<String> = ["browser_screenshot", "device", "browser_media"]
+
+    /// `tools/call` result for a dispatched tool. Pictures become a native MCP image block plus a metadata text
     /// block, never base64 stuffed in a string.
     public static func toolCallResult(_ result: AgentToolResult) -> [String: Any] {
-        if !result.isError, result.toolName == "browser_screenshot" || result.toolName == "device_screenshot",
+        if !result.isError, pictureToolNames.contains(result.toolName),
             var meta = OhmJSON.parseObject(result.contentJSON),
             let image = OhmJSON.extractScreenshotImage(from: &meta)
         {
@@ -289,7 +324,7 @@ public enum OhmMCPProtocol {
             (result.toolName == "computer" ? outline(in: result.contentJSON) : nil) ?? result.contentJSON,
             isError: result.isError)
         // The picture itself saves an agent the call that opens its file.
-        if !result.isError, result.toolName == "computer", let meta = OhmJSON.parseObject(result.contentJSON),
+        if result.toolName == "computer", let meta = OhmJSON.parseObject(result.contentJSON),
             let path = meta["path"] as? String, let mimeType = meta["mimeType"] as? String,
             let picture = FileManager.default.contents(atPath: path)
         {

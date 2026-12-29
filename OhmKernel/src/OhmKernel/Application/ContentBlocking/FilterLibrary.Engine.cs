@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 using OhmKernel.Contracts;
 using OhmKernel.Domain;
@@ -52,21 +53,21 @@ internal sealed partial class FilterLibrary {
     /// ask, the generic rules for the `classes` and `ids` it shows, one rule
     /// per selector so a selector the engine cannot read costs only itself, and
     /// the `resources` the filter blocks, whose elements collapse. Before the
-    /// filter is compiled, nothing, marked `Pending` so the document asks
-    /// again rather than keeping an empty first answer; so too while a device
+    /// filter is compiled, or once a compile failed, nothing, marked `Pending`
+    /// so the document asks again rather than keeping an empty first answer; so
+    /// too while a device
     /// that subscribes to lists has a filter without any, as from its first
     /// launch until they arrive. The ask never waits.
     public CosmeticFilters Cosmetics(string url, bool first, IReadOnlyList<string> classes, IReadOnlyList<string> ids,
         IReadOnlyList<PageResource> resources) {
         ArgumentNullException.ThrowIfNull(url);
-        return Reading((current, compiling) => current is { HoldsLists: false } && Lists(preferences()).Any()
+        return Reading((current, _) => current is null || (!current.HoldsLists && Lists(preferences()).Any())
             ? new(true, "", [], [], Pending: true)
-            : CosmeticsWith(current, compiling, url, first, classes, ids, resources));
+            : CosmeticsWith(current, url, first, classes, ids, resources));
     }
 
-    private static CosmeticFilters CosmeticsWith(ContentFilter? current, bool compiling, string url, bool first,
+    private static CosmeticFilters CosmeticsWith(ContentFilter current, string url, bool first,
         IReadOnlyList<string> classes, IReadOnlyList<string> ids, IReadOnlyList<PageResource> resources) {
-        if (current is null) return new(true, "", [], [], Pending: compiling);
         // A later ask about nothing new hides nothing new.
         if (!first && classes.Count == 0 && ids.Count == 0 && resources.Count == 0) return new(true, "", [], []);
         var page = current.ResourcesFor(url);
@@ -105,7 +106,8 @@ internal sealed partial class FilterLibrary {
         ArgumentNullException.ThrowIfNull(url);
         var (script, hidden) = Reading((current, _) => current is null ? ("", [])
             : (current.ResourcesFor(url).InjectedScript, current.SiteRules(url)), protectedPage);
-        return new(InWorld(PageWorld, script), HidingFromTheStart(hidden) + InWorld(IsolatedWorld, script));
+        return new(InWorld(PageWorld, WithoutPrematureXhrCaching(script)),
+            HidingFromTheStart(hidden) + InWorld(IsolatedWorld, script));
     }
 
     /// A script that applies `rules` until the bridge, whose own sheet holds
@@ -124,6 +126,19 @@ internal sealed partial class FilterLibrary {
 
         """;
 
+    [GeneratedRegex(@"const responseLength = typeof innerResponse === 'string'\s*\?\s*innerResponse\.length\s*:\s*undefined;",
+        RegexOptions.CultureInvariant)]
+    private static partial Regex XhrResponseLengthPattern();
+
+    /// Prevents uBlock's XHR response scriptlets from caching `null` while
+    /// `readyState` is below 4 for non-string response types such as `json`,
+    /// `arraybuffer` and `blob`, where `innerResponse.length` stays `undefined`
+    /// even after the completed response arrives.
+    private static string WithoutPrematureXhrCaching(string script) {
+        if (!script.Contains("innerResponse.length", StringComparison.Ordinal)) return script;
+        return XhrResponseLengthPattern().Replace(script, "if ( this.readyState !== 4 ) { return innerResponse; }\n$0");
+    }
+
     /// `script` as `world` runs it, or empty when no scriptlet in it runs there.
     private static string InWorld(string world, string script) =>
         script.Contains($"scriptletWorld !== '{world}'", StringComparison.Ordinal)
@@ -135,14 +150,17 @@ internal sealed partial class FilterLibrary {
     /// page reads only its own filter, which memory pressure never lets go of.
     /// The first ask starts compiling the filter, which no list change does
     /// before one, or loads back at once what an earlier compile saved; an
-    /// ask meanwhile waits for that load. No ask waits for a compile.
+    /// ask meanwhile waits for that load. No ask waits for a compile, and one
+    /// that comes a while after a compile failed starts another.
     private T Reading<T>(Func<ContentFilter?, bool, T> use, bool protectedPage = false) {
         ContentFilter? current;
         bool compiling;
         while (true) {
             bool rebuild = false;
             lock (gate) {
-                if (!stopped && (!engineWanted || (engine is null && engineLoading))) {
+                bool retries = engine is null && engineRetryAt <= clock.Now;
+                if (!stopped && (!engineWanted || (engine is null && engineLoading) || retries)) {
+                    if (retries) engineRetryAt = null;
                     engineLoading |= !engineWanted;
                     engineWanted = true;
                     rebuild = true;
@@ -311,9 +329,11 @@ internal sealed partial class FilterLibrary {
                     RefreshWantedEngine(chosen);
                     save = compiled is not null && !stopped && IsWantedEngine(key);
                 }
-                if (save) {
+                // Read back, the filter takes next to no memory; one that could
+                // not be saved, as on a full disk, blocks from memory all the same.
+                if (save && SaveEngine(key, inputs, resources, compiled!) is { } saved) {
                     built!.Dispose();
-                    built = SaveEngine(key, inputs, resources, compiled!);
+                    built = saved;
                 }
                 lock (gate) {
                     // Refresh `wantedEngine` again under `gate` in case a
@@ -346,6 +366,7 @@ internal sealed partial class FilterLibrary {
                     } else {
                         built?.Dispose();
                     }
+                    engineRetryAt = engine is null && built is null && !again ? clock.Now + FirstMissingRetry : null;
                 }
             }
         }
@@ -377,13 +398,17 @@ internal sealed partial class FilterLibrary {
     private string EngineKey(IReadOnlyList<Input> inputs) => FilterKey("engine:" + EngineRevision, engineConditions, inputs);
 
     /// The engine filter an earlier compile saved for `key`, with `resources`,
-    /// or null. A filter this library cannot read, such as one a previous
-    /// version saved, is compiled again.
+    /// or null. A filter this library cannot read, such as a damaged one or one
+    /// a previous version saved, is compiled again.
     private ContentFilter? SavedEngine(string key, IReadOnlyList<Input> inputs, string? resources) {
         if (folder is null) return null;
-        var saved = ContentFilter.Load(Path.Combine(folder, "engine", key[..16] + ".dat"), resources);
-        saved?.HoldsLists = HoldsLists(inputs);
-        return saved;
+        try {
+            var saved = ContentFilter.Load(Path.Combine(folder, "engine", key[..16] + ".dat"), resources);
+            saved?.HoldsLists = HoldsLists(inputs);
+            return saved;
+        } catch (Exception error) when (IsBuildFailure(error)) {
+            return null;
+        }
     }
 
     /// Whether `inputs` name a list the device downloaded.

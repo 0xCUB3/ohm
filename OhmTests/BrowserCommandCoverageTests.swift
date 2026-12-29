@@ -7,7 +7,7 @@ import XCTest
 final class BrowserCommandCoverageTests: XCTestCase {
     func testEveryCommandTheCoreOffersAMacRunsInTheMacShell() {
         let missing = ShortcutCommand.all.filter { BrowserMacCommand.of($0) == nil }.map(\.name)
-        // Only Windows offers these.
-        XCTAssertEqual(missing, ["newQuickWindow", "toggleDeveloperToolbar"])
+        // Only Windows offers this.
+        XCTAssertEqual(missing, ["toggleDeveloperToolbar"])
     }
 }

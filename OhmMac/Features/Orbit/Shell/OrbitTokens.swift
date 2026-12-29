@@ -25,36 +25,33 @@ enum OrbitTokens {
     static let webViewCornerRadius: CGFloat = windowCornerRadius - bezel
     /// Unified continuous corner radius for every floating card (Peek, Command Bar, popovers).
     static let floatCornerRadius: CGFloat = 12
-    /// Continuous corner radius for the floating Peek card.
-    static let peekCornerRadius: CGFloat = floatCornerRadius
     /// Continuous corner radius of Favorites tiles in Sidebar mode.
     static let favoriteTileRadius: CGFloat = 10
     /// Horizontal spacer width reserved for the three native traffic light buttons.
     static let trafficLightsSpacerWidth: CGFloat = 70
     /// The band the window's buttons are centered in beside a vertical sidebar.
     static let titlebarHeight: CGFloat = 52
+    /// Where that band's own controls start, past the window's buttons.
+    static let titlebarControlsInset: CGFloat = trafficLightsSpacerWidth + 18
+    /// A control in that band, as large as the window toolbar's own.
+    static let titlebarControlSize: CGFloat = if #available(macOS 26, *) { 36 } else { controlHeight }
     /// What the window's buttons and the sidebar's take from that band.
-    static let windowControlsWidth: CGFloat = trafficLightsSpacerWidth + 16 + controlHeight
+    static let windowControlsWidth: CGFloat = titlebarControlsInset + titlebarControlSize
 
     // MARK: - Motion
 
-    // Movement belongs to the window; controls answer a little faster.
-    static let morphSpring = Animation.spring(duration: 0.22, bounce: 0)
-    /// What the pointer brings up on a tab, such as its close button.
-    static let hoverFade = Animation.easeInOut(duration: 0.15)
-    /// Tabs opening, closing and trading places, in every layout.
-    static let tabMotion = Animation.smooth(duration: 0.28)
-    /// What changes with a sidebar that opens or closes, for as long as AppKit takes to move one. Anything longer has
-    /// the page's pane laid out again and again once the sidebar is still.
-    static let paneMotion = Animation.easeInOut(duration: 0.23)
-    static let microSpring = Animation.spring(duration: 0.13, bounce: 0)
-    static let sidebarOpenSpring = morphSpring
-    static let selectorSpring = microSpring
-    static let floatAppearSpring = morphSpring
-    static let floatDismissSpring = microSpring
-    static let findBarAppearSpring = morphSpring
-    static let findBarDismissSpring = microSpring
-    static let disclosureSpring = morphSpring
+    static let morphSpring = OhmMotion.morph
+    static let hoverFade = OhmMotion.hoverFade
+    static let tabMotion = OhmMotion.tabs
+    static let paneMotion = OhmMotion.chrome
+    static let microSpring = OhmMotion.micro
+    static let sidebarOpenSpring = OhmMotion.chrome
+    static let selectorSpring = OhmMotion.micro
+    static let floatAppearSpring = OhmMotion.chrome
+    static let floatDismissSpring = OhmMotion.micro
+    static let findBarAppearSpring = OhmMotion.chrome
+    static let findBarDismissSpring = OhmMotion.micro
+    static let disclosureSpring = OhmMotion.chrome
 
     // MARK: - Atmospheric Glass Palette
 
@@ -70,38 +67,30 @@ enum OrbitTokens {
     static func webCardShadow(for colorScheme: ColorScheme) -> Color {
         colorScheme == .dark ? Color.black.opacity(0.30) : Color.black.opacity(0.10)
     }
-}
 
-// MARK: - Fluid Blur-Scale-Opacity Transitions & Dual-Stage Elevation
+    /// Quiet recessed fill for sidebar and sheet search/address pills.
+    static func fieldFill(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.05)
+    }
 
-/// Asymmetric blur + scale + opacity transition modifier (Radian-calibrated):
-/// floating surfaces enter with crisp scale + 4 pt Gaussian bloom and spring bounce,
-/// and exit faster with zero bounce and a gentle 5-6 pt blur-out.
-private struct OrbitFluidPopModifier: ViewModifier {
-    let scale: CGFloat
-    let blur: CGFloat
-    let opacity: Double
-    let anchor: UnitPoint
+    /// Hovered recessed fill for sidebar and sheet search/address pills.
+    static func fieldHover(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.08)
+    }
 
-    func body(content: Content) -> some View {
-        content
-            .scaleEffect(scale, anchor: anchor)
-            .blur(radius: blur)
-            .opacity(opacity)
+    /// Quiet single hairline stroke for recessed search/address pills.
+    static func fieldLine(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark ? Color.white.opacity(0.05) : Color.black.opacity(0.05)
     }
 }
+
+// MARK: - Transitions & Elevation
 
 extension AnyTransition {
     static func orbitFluidPop(
         anchor: UnitPoint = .center, appearBlur: CGFloat = 4, dismissBlur: CGFloat = 5
     ) -> AnyTransition {
-        func away(_ blur: CGFloat) -> AnyTransition {
-            .modifier(
-                active: OrbitFluidPopModifier(
-                    scale: CGFloat(DesignMotion.entranceScale), blur: blur, opacity: 0, anchor: anchor),
-                identity: OrbitFluidPopModifier(scale: 1, blur: 0, opacity: 1, anchor: anchor))
-        }
-        return .asymmetric(insertion: away(appearBlur), removal: away(dismissBlur))
+        .scale(scale: OhmMotion.entranceScale, anchor: anchor).combined(with: .opacity)
     }
 }
 

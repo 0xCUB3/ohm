@@ -10,11 +10,11 @@ final class OrbitAskPace: NSObject {
     // MARK: - Static Variables
 
     /// How long a word takes to come in.
-    nonisolated static let fade = 0.24
-    /// The fewest seconds between two changes of what shows, which the fade makes one movement of.
-    private static let step = 1.0 / 15
+    nonisolated static let fade = 0.14
+    /// The fewest seconds between two changes of what shows, keeping SwiftUI text layout churn at 60 Hz.
+    private static let step = 1.0 / 60
     private static let glideFrameRate = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
-    private static let writeFrameRate = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 15)
+    private static let writeFrameRate = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 60)
 
     // MARK: - Variables
 
@@ -30,9 +30,9 @@ final class OrbitAskPace: NSObject {
     /// Moves the chat on toward its end by some seconds, and answers whether it still has to go on.
     @ObservationIgnored var glides: ((Double) -> Bool)?
     @ObservationIgnored private(set) var isGliding = false
+    @ObservationIgnored private(set) var frameDuration = 1.0 / 60
     @ObservationIgnored private var frame: CFTimeInterval = 0
     @ObservationIgnored private let fading = NSHashTable<OrbitAskTextView>.weakObjects()
-    @ObservationIgnored private var fadeTask: Task<Void, Never>?
     @ObservationIgnored private var clock: CADisplayLink?
     @ObservationIgnored private var last: CFTimeInterval = 0
 
@@ -72,20 +72,10 @@ final class OrbitAskPace: NSObject {
     /// Whether what `turn` says comes in rather than being there.
     func isComing(_ turn: BrowserAskTurn) -> Bool { turn.state.isRunning || turnID == turn.id }
 
-    /// Has the words `text` just got promote to full opacity after the fade hold without keeping the display link alive.
+    /// Drives newly added words in `text` along a smooth ease-out fade on the shared display clock.
     func fadeIn(_ text: OrbitAskTextView) {
         fading.add(text)
-        guard fadeTask == nil else { return }
-        fadeTask = Task { @MainActor [weak self] in
-            while let self, !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(120))
-                guard !Task.isCancelled else { break }
-                let now = CACurrentMediaTime()
-                for view in self.fading.allObjects where !view.layout.fadeOn(to: now) { self.fading.remove(view) }
-                if self.fading.count == 0 { break }
-            }
-            self?.fadeTask = nil
-        }
+        start()
     }
 
     /// Has the chat move to its end with the words.
@@ -105,28 +95,38 @@ final class OrbitAskPace: NSObject {
         guard clock == nil else { return }
         (last, frame) = (0, 0)
         clock = OrbitAskSpaceView.clock(target: self, selector: #selector(tick))
-        clock?.preferredFrameRateRange = isGliding ? Self.glideFrameRate : Self.writeFrameRate
+        clock?.preferredFrameRateRange =
+            isGliding || !fading.allObjects.isEmpty ? Self.glideFrameRate : Self.writeFrameRate
         clock?.add(to: .main, forMode: .common)
     }
 
     @objc private func tick(_ clock: CADisplayLink) {
         let now = CACurrentMediaTime()
-        if isGliding { isGliding = glides?(min(frame == 0 ? 1.0 / 60 : now - frame, 0.05)) == true }
-        frame = now
-        let rate = isGliding ? Self.glideFrameRate : Self.writeFrameRate
-        if clock.preferredFrameRateRange != rate { clock.preferredFrameRateRange = rate }
+        frameDuration = min(clock.targetTimestamp - clock.timestamp, 0.05)
+        let elapsed = frame == 0 ? frameDuration : min(clock.targetTimestamp - frame, 0.05)
+        frame = clock.targetTimestamp
         let passed = last == 0 ? Self.step : now - last
         let isBehind = isWriting && !pacer.isCaughtUp(with: reply.utf8)
-        if isBehind, passed >= Self.step - 0.004 {
+        if isBehind, passed >= Self.step - 0.002 {
             last = now
             pacer.advance(in: reply.utf8, by: min(passed, 0.1))
             let words = Self.closing(reply[..<reply.utf8.index(reply.startIndex, offsetBy: pacer.shown)])
-            // The first words take the place of what said the agent was thinking.
-            withAnimation(shown.isEmpty && !words.isEmpty ? OrbitAskWorkTimelineView.motion : nil) {
-                if words != shown { shown = words }
+            // The text fades independently. Only the scroll keeper animates changes in height.
+            if words != shown { shown = words }
+        }
+        if isGliding { isGliding = glides?(elapsed) == true }
+        let activeFading = fading.allObjects
+        let rate = isGliding || !activeFading.isEmpty ? Self.glideFrameRate : Self.writeFrameRate
+        if clock.preferredFrameRateRange != rate { clock.preferredFrameRateRange = rate }
+        var hasFading = false
+        for view in activeFading {
+            if view.layout.fadeOn(to: now) {
+                hasFading = true
+            } else {
+                fading.remove(view)
             }
         }
-        guard !isBehind, !isGliding else { return }
+        guard !isBehind, !isGliding, !hasFading else { return }
         if !isWriting { (turnID, shown) = (nil, "") }
         clock.invalidate()
         self.clock = nil

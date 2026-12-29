@@ -1,0 +1,28 @@
+{
+  "entries": [
+    {
+      "id": "guided-screen-control-once",
+      "category": "improved",
+      "message": "Remote screen control is granted once per linked device and persists until revoked, unlinked, or re-paired, while viewing and control wait cleanly with plain guidance and continue automatically once permissions or locks clear.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "unified-system-permissions",
+      "category": "improved",
+      "message": "Privacy settings now show every system permission's live status in one place on Mac, iPhone, and iPad, using one consistent prompt and guide across Ohm.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "screen-control-host-stability",
+      "category": "fixed",
+      "message": "Screen control prompts on the host Mac no longer block cancellation or timeout when Ohm has no open window, and timeouts now report that nobody answered instead of canceled.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "computer-use-approval-consistency",
+      "category": "fixed",
+      "message": "Agent computer use approvals consistently follow the chat's permission level and save Always Allow choices.",
+      "platforms": ["mac"]
+    }
+  ]
+}

@@ -89,22 +89,11 @@ final class BrowserCoreSessionAuthority {
     {
         let changes = try core.send(OpenWorkspace(kind: .persistent, seed: nil))
         let opened = Self.opened(by: changes)
-        var images: [UUID: Data] = [:]
-        var saved: [UUID: BrowserSavedFavicon] = [:]
-        var repaired: Set<UUID> = []
-        for space in opened.session.spaces {
-            for tab in space.tabs {
-                images[tab.id] = favicons.favicon(tabID: tab.id)
-                if tab.savedURL != nil { saved[tab.id] = favicons.savedFavicon(tabID: tab.id) }
-            }
-        }
-        for copied in changes.compactMap(\.tabCopied) where copied.workspaceID == opened.workspaceID {
-            images[copied.copyTabID] = favicons.favicon(tabID: copied.sourceTabID)
-            saved[copied.copyTabID] = favicons.savedFavicon(tabID: copied.sourceTabID)
-            repaired.insert(copied.copyTabID)
-        }
-        core.state.adoptImages(images, saved: saved, unkept: repaired, in: opened.workspaceID)
-        return BrowserCoreSessionAuthority(opened: opened, core: core)
+        let authority = BrowserCoreSessionAuthority(opened: opened, core: core)
+        guard let workspace = core.state.workspaces[opened.workspaceID] else { return authority }
+        let copies = changes.compactMap(\.tabCopied).filter { $0.workspaceID == opened.workspaceID }
+        core.state.favicons.restore(workspace, from: favicons, copies: copies, in: core.state)
+        return authority
     }
 
     /// Opens a workspace that borrows the Space `assignment` names, with its

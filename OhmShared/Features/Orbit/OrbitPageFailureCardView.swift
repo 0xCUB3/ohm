@@ -7,6 +7,10 @@ struct OrbitPageFailureCardView: View {
     let title: String
     let symbol: String
     let message: String?
+    private var suggestion: LocalizedStringResource?
+    private var code: String?
+    private var onCopyLink: (() -> Void)?
+    private var onReportProblem: (() -> Void)?
     let onRetry: () -> Void
     var onGoBack: (() -> Void)? = nil
     /// Goes on to a site whose certificate couldn't be verified.
@@ -28,7 +32,9 @@ struct OrbitPageFailureCardView: View {
         message: String? = nil,
         onRetry: @escaping () -> Void,
         onGoBack: (() -> Void)? = nil,
-        onVisit: (() -> Void)? = nil
+        onVisit: (() -> Void)? = nil,
+        onCopyLink: (() -> Void)? = nil,
+        onReportProblem: (() -> Void)? = nil
     ) {
         self.title = title
         self.symbol = symbol
@@ -36,13 +42,17 @@ struct OrbitPageFailureCardView: View {
         self.onRetry = onRetry
         self.onGoBack = onGoBack
         self.onVisit = onVisit
+        self.onCopyLink = onCopyLink
+        self.onReportProblem = onReportProblem
     }
 
     init(
         failure: PageFailure,
         onRetry: @escaping () -> Void,
         onGoBack: (() -> Void)? = nil,
-        onVisit: (() -> Void)? = nil
+        onVisit: (() -> Void)? = nil,
+        onCopyLink: (() -> Void)? = nil,
+        onReportProblem: (() -> Void)? = nil
     ) {
         let host =
             failure.url
@@ -60,8 +70,10 @@ struct OrbitPageFailureCardView: View {
             message: message,
             onRetry: onRetry,
             onGoBack: onGoBack,
-            onVisit: onVisit
+            onVisit: onVisit, onCopyLink: onCopyLink, onReportProblem: onReportProblem
         )
+        suggestion = failure.error.primarySuggestion
+        code = failure.error.code
     }
 
     // MARK: - Body
@@ -73,10 +85,18 @@ struct OrbitPageFailureCardView: View {
             if let message, !message.isEmpty {
                 Text(verbatim: message)
             }
+            if let suggestion { Text(suggestion) }
+            if let code { Text(verbatim: code).font(.caption.monospaced()).foregroundStyle(.secondary) }
         } actions: {
-            button("Try Again", action: onRetry)
+            button("Try Again", action: onRetry).keyboardShortcut(.defaultAction)
             if let onGoBack { button("Go Back", action: onGoBack) }
-            if let onVisit { button("Visit Website", action: onVisit) }
+            if let onCopyLink { button("Copy Link", action: onCopyLink) }
+            if let onVisit {
+                Button("Visit Website", role: .destructive, action: onVisit).buttonStyle(.bordered)
+            }
+            if let onReportProblem {
+                Button("Report a Problem", action: onReportProblem).buttonStyle(.borderless).controlSize(.small)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(backgroundColor)

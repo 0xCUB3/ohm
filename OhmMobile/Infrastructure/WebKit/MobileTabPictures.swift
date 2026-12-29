@@ -1,3 +1,4 @@
+import Dispatch
 import Observation
 import UIKit
 import WebKit
@@ -20,64 +21,106 @@ final class MobileTabPictures {
     /// Both on a wide window, whose cards are twice as large.
     private nonisolated static let wideWidth: CGFloat = 960
     private static let capacity = 120
-    private static let hotCapacity = 6
+    private static let hotCapacity = 2
     private nonisolated static let jpegQuality: CGFloat = 0.82
-    private static let decodedCostLimit = 96 * 1024 * 1024
+    private static let costLimit = 24 * 1024 * 1024
+    private static var work = ImageWork()
+    private static let liveInstances = NSHashTable<MobileTabPictures>.weakObjects()
+    private static var pressureSource: (any DispatchSourceMemoryPressure)?
+
+    // MARK: - Types
+
+    private struct ImageWork {
+        var workers = 0
+        var reserved = 0
+
+        // gdp: law Worker cap: result implies workers < 2
+        // gdp: law Reserved bytes fit: result implies reserved + cost <= limit
+        func canStart(cost: Int, limit: Int) -> Bool {
+            return workers < 2 && reserved + cost <= limit
+        }
+    }
+
+    /// A replacement gets a new identity. Work finishing for a closed tab,
+    /// a locked Space or an earlier snapshot cannot publish into its successor.
+    @MainActor
+    @Observable
+    fileprivate final class Picture {
+        let spaceID: UUID
+        let band: CGFloat
+        let cardSize: CGSize
+        var revision = 0
+        @ObservationIgnored var image: UIImage?
+        @ObservationIgnored var jpeg: Data?
+        @ObservationIgnored var task: Task<Void, Never>?
+
+        var cost: Int { (image.map(MobileTabPictures.imageCost) ?? 0) + (jpeg?.count ?? 0) }
+
+        init(spaceID: UUID, band: CGFloat, image: UIImage, cardSize: CGSize) {
+            self.spaceID = spaceID
+            self.band = band
+            self.image = image
+            self.cardSize = cardSize
+        }
+    }
 
     // MARK: - Variables
 
-    /// Bumped when any picture becomes ready so observers reading `subscript` refresh.
-    private var revision = 0
-    /// The tab whose fresh picture is still being captured.
     private(set) var pendingTabID: UUID?
-
-    /// The last pictures taken, whole and ready to draw.
-    @ObservationIgnored private var livePictures: [UUID: UIImage] = [:]
-    @ObservationIgnored private var encodedPictures: [UUID: Data] = [:]
-    @ObservationIgnored private let decodedPictures: NSCache<NSUUID, UIImage> = {
-        let cache = NSCache<NSUUID, UIImage>()
-        cache.totalCostLimit = decodedCostLimit
-        return cache
-    }()
-    /// How much of each picture's top the status bar covered, as a share of its width.
-    @ObservationIgnored private var bands: [UUID: CGFloat] = [:]
-    /// Most-recently-used tab IDs, oldest first.
+    private var pictures: [UUID: Picture] = [:]
     @ObservationIgnored private var order: [UUID] = []
-    @ObservationIgnored private var spaceByTab: [UUID: UUID] = [:]
-    @ObservationIgnored private var decodeTasks: [UUID: Task<Void, Never>] = [:]
-    @ObservationIgnored private var compressionTasks: [UUID: Task<Void, Never>] = [:]
-    /// Counts the times pictures were dropped, so none on its way then is kept.
-    @ObservationIgnored private var generation = 0
+    /// Queued work holds IDs only. New requests from visible cells go first.
+    @ObservationIgnored private var wanted: [UUID] = []
+    @ObservationIgnored private var captures: [UUID: (space: UUID, request: UUID)] = [:]
+
+    // MARK: - Initializers
+
+    init() {
+        Self.liveInstances.add(self)
+        Self.startPressureMonitorIfNeeded()
+    }
+
+    private static func startPressureMonitorIfNeeded() {
+        guard pressureSource == nil else { return }
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        source.setEventHandler {
+            MainActor.assumeIsolated {
+                guard let source = Self.pressureSource else { return }
+                let event = source.data
+                if event.contains(.critical) {
+                    for instance in liveInstances.allObjects { instance.forgetAll() }
+                } else if event.contains(.warning) {
+                    for instance in liveInstances.allObjects { instance.dropDecoded() }
+                }
+            }
+        }
+        pressureSource = source
+        source.resume()
+    }
 
     // MARK: - Actions - Reading
 
     /// The tab's picture, when it can be drawn at once.
     subscript(tabID: UUID) -> UIImage? {
-        _ = revision
-        return livePictures[tabID] ?? decodedPictures.object(forKey: tabID as NSUUID)
+        guard let picture = pictures[tabID] else { return nil }
+        _ = picture.revision
+        return picture.image
     }
 
     /// The blank band along the top of the tab's picture, as a share of its width, which its card leaves out.
-    func band(of tabID: UUID) -> CGFloat { bands[tabID] ?? 0 }
+    func band(of tabID: UUID) -> CGFloat { pictures[tabID]?.band ?? 0 }
 
-    /// Whether the tab has a picture that takes decoding first.
-    func isKept(_ tabID: UUID) -> Bool { encodedPictures[tabID] != nil }
+    func isKept(_ tabID: UUID) -> Bool { pictures[tabID]?.jpeg != nil }
 
-    /// Decodes the pictures of `tabIDs` off the main thread, before they are on screen.
     func prefetch(_ tabIDs: [UUID]) {
-        for tabID in tabIDs {
-            guard livePictures[tabID] == nil, decodedPictures.object(forKey: tabID as NSUUID) == nil,
-                decodeTasks[tabID] == nil, let data = encodedPictures[tabID]
+        for id in tabIDs.reversed() {
+            guard let picture = pictures[id], picture.image == nil, picture.jpeg != nil,
+                picture.task?.isCancelled != false
             else { continue }
-            decodeTasks[tabID] = Task { [weak self] in
-                let image = await Self.decode(data)
-                guard let self, !Task.isCancelled else { return }
-                decodeTasks[tabID] = nil
-                guard let image else { return }
-                keepDecoded(image, for: tabID)
-                revision &+= 1
-            }
+            wanted.removeAll { $0 == id }
+            wanted.append(id)
         }
+        Self.startWork()
     }
 
     // MARK: - Actions - Capturing
@@ -100,94 +143,199 @@ final class MobileTabPictures {
         let tabID = page.tabID
         let spaceID = page.spaceID
         let band = webView.obscuredContentInsets.top / bounds.width
-        let started = generation
+        let size = CGSize(width: width, height: (width * bounds.height / bounds.width).rounded(.up))
+        // WebKit's snapshot and the display-ready copy can overlap.
+        let reservation = Self.bitmapCost(size) * 2
+        guard captures[tabID] == nil, Self.makeRoom(for: reservation) else { return }
+        Self.work.reserved += reservation
+        let request = UUID()
+        captures[tabID] = (spaceID, request)
         pendingTabID = tabID
         Task { [weak self] in
             let raw = try? await webView.takeSnapshot(configuration: configuration)
             let image = await raw?.byPreparingForDisplay() ?? raw
-            guard let self else { return }
-            if let image, generation == started { keep(image, band: band, for: tabID, spaceID: spaceID) }
+            Self.work.reserved -= reservation
+            defer { Self.startWork() }
+            guard let self, captures[tabID]?.request == request else { return }
+            captures[tabID] = nil
             if pendingTabID == tabID { pendingTabID = nil }
+            if let image { keep(image, band: band, for: tabID, spaceID: spaceID) }
         }
     }
 
     // MARK: - Actions - Eviction
 
-    /// Drops every picture belonging to any Space in `spaceIDs`.
     func forget(spaces spaceIDs: Set<UUID>) {
         guard !spaceIDs.isEmpty else { return }
-        generation &+= 1
-        for (tabID, spaceID) in spaceByTab where spaceIDs.contains(spaceID) { forget(tab: tabID) }
-        revision &+= 1
+        for (id, capture) in captures where spaceIDs.contains(capture.space) { forget(tab: id) }
+        for (id, picture) in pictures where spaceIDs.contains(picture.spaceID) { forget(tab: id) }
     }
 
-    /// Drops a single tab's picture when the tab closes.
     func forget(tab tabID: UUID) {
-        decodeTasks.removeValue(forKey: tabID)?.cancel()
-        compressionTasks.removeValue(forKey: tabID)?.cancel()
-        livePictures[tabID] = nil
-        encodedPictures[tabID] = nil
-        decodedPictures.removeObject(forKey: tabID as NSUUID)
-        spaceByTab[tabID] = nil
-        bands[tabID] = nil
-        order.removeAll { $0 == tabID }
+        captures[tabID] = nil
+        if pendingTabID == tabID { pendingTabID = nil }
+        evict(tabID)
     }
 
-    /// Drops every cached picture on memory pressure.
+    /// Evicting an older picture must not invalidate a fresh capture.
+    private func evict(_ tabID: UUID) {
+        pictures.removeValue(forKey: tabID)?.task?.cancel()
+        order.removeAll { $0 == tabID }
+        wanted.removeAll { $0 == tabID }
+    }
+
+    /// A warning keeps only compressed pictures. A cancelled worker stays
+    /// charged until its renderer actually returns.
+    func dropDecoded() {
+        captures.removeAll()
+        pendingTabID = nil
+        wanted.removeAll()
+        for (id, picture) in pictures {
+            if picture.jpeg == nil {
+                forget(tab: id)
+            } else {
+                picture.task?.cancel()
+                picture.image = nil
+                picture.revision &+= 1
+            }
+        }
+    }
+
     func forgetAll() {
-        generation &+= 1
-        for task in decodeTasks.values { task.cancel() }
-        decodeTasks.removeAll()
-        for task in compressionTasks.values { task.cancel() }
-        compressionTasks.removeAll()
-        livePictures.removeAll()
-        encodedPictures.removeAll()
-        decodedPictures.removeAllObjects()
-        spaceByTab.removeAll()
-        bands.removeAll()
+        captures.removeAll()
+        pendingTabID = nil
+        for picture in pictures.values { picture.task?.cancel() }
+        pictures.removeAll()
         order.removeAll()
-        revision &+= 1
+        wanted.removeAll()
     }
 
     // MARK: - Actions - Keeping
 
     private func keep(_ image: UIImage, band: CGFloat, for tabID: UUID, spaceID: UUID) {
-        forget(tab: tabID)
-        spaceByTab[tabID] = spaceID
-        bands[tabID] = band
-        livePictures[tabID] = image
+        evict(tabID)
+        guard Self.makeRoom(for: Self.imageCost(image)) else { return }
+        let pixels = image.size.width * image.scale
+        let width = pixels >= Self.wideWidth ? pixels : min(pixels, Self.keptWidth)
+        let size = CGSize(width: width, height: (image.size.height * width / image.size.width).rounded())
+        pictures[tabID] = Picture(spaceID: spaceID, band: band, image: image, cardSize: size)
         order.append(tabID)
-        if order.count > Self.capacity { forget(tab: order[0]) }
-        for cooled in order.dropLast(Self.hotCapacity) { compress(cooled) }
-        revision &+= 1
+        if order.count > Self.capacity { evict(order[0]) }
     }
 
-    private func keepDecoded(_ image: UIImage, for tabID: UUID) {
-        let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
-        decodedPictures.setObject(image, forKey: tabID as NSUUID, cost: cost)
+    private static func imageCost(_ image: UIImage) -> Int {
+        image.cgImage.map { $0.bytesPerRow * $0.height }
+            ?? Int(image.size.width * image.scale * image.size.height * image.scale * 4)
     }
 
-    /// Keeps the tab's picture as a card needs it, now that newer ones are hot.
-    private func compress(_ tabID: UUID) {
-        guard let image = livePictures.removeValue(forKey: tabID) else { return }
-        keepDecoded(image, for: tabID)
-        compressionTasks.removeValue(forKey: tabID)?.cancel()
-        let started = generation
-        compressionTasks[tabID] = Task { [weak self] in
-            let data = await Self.encode(image)
-            guard let self, !Task.isCancelled, self.generation == started else { return }
-            self.compressionTasks[tabID] = nil
-            guard self.spaceByTab[tabID] != nil, self.livePictures[tabID] == nil else { return }
-            self.encodedPictures[tabID] = data
+    /// Allow for aligned rows when reserving a standard-range bitmap.
+    private static func bitmapCost(_ size: CGSize) -> Int {
+        ((Int(size.width) * 4 + 63) / 64) * 64 * Int(size.height)
+    }
+
+    /// The 24 MiB is shared by all scenes. Work owns its input until it
+    /// returns, even when the scene or picture has already disappeared.
+    private static func makeRoom(for bytes: Int, keeping kept: Picture? = nil) -> Bool {
+        let scenes = liveInstances.allObjects
+        var excess = work.reserved + bytes - costLimit
+        guard excess <= 0 else { return false }
+        for scene in scenes {
+            for picture in scene.pictures.values where picture.task == nil { excess += picture.cost }
+        }
+        if excess <= 0 { return true }
+        // Discard reproducible bitmaps before losing any tab's last picture.
+        for scene in scenes {
+            for id in scene.order {
+                guard let picture = scene.pictures[id], picture !== kept, picture.task == nil,
+                    picture.jpeg != nil, let image = picture.image
+                else { continue }
+                excess -= imageCost(image)
+                picture.image = nil
+                if excess <= 0 { return true }
+            }
+        }
+        for scene in scenes {
+            for id in scene.order {
+                guard let picture = scene.pictures[id], picture !== kept, picture.task == nil else { continue }
+                excess -= picture.cost
+                scene.evict(id)
+                if excess <= 0 { return true }
+            }
+        }
+        return false
+    }
+
+    // MARK: - Actions - Image work
+
+    private static func startWork() {
+        for scene in liveInstances.allObjects {
+            while true {
+                if let id = scene.wanted.last {
+                    guard scene.start(id) else { break }
+                    scene.wanted.removeAll { $0 == id }
+                } else if let id = scene.order.dropLast(hotCapacity).first(where: {
+                    guard let picture = scene.pictures[$0] else { return false }
+                    return picture.jpeg == nil && picture.task == nil
+                }) {
+                    guard scene.start(id) else { break }
+                } else {
+                    break
+                }
+            }
         }
     }
 
-    @concurrent private nonisolated static func encode(_ image: UIImage) async -> Data? {
+    private func start(_ id: UUID) -> Bool {
+        guard let picture = pictures[id] else { return true }
+        guard picture.task == nil else { return false }
+        // Compression holds the renderer and its JPEG output. A decode
+        // holds the JPEG and needs a single display bitmap.
+        let extra = Self.bitmapCost(picture.cardSize) * (picture.jpeg == nil ? 2 : 1)
+        let reservation = picture.cost + extra
+        guard reservation <= Self.costLimit else {
+            evict(id)
+            return true
+        }
+        guard
+            Self.work.canStart(cost: reservation, limit: Self.costLimit),
+            Self.makeRoom(for: extra, keeping: picture)
+        else { return false }
+        Self.work.reserved += reservation
+        Self.work.workers += 1
+        picture.task = Task { [weak self] in
+            let image: UIImage?
+            let jpeg: Data?
+            if let data = picture.jpeg {
+                image = await Self.decode(data)
+                jpeg = data
+            } else if let source = picture.image {
+                image = source
+                jpeg = await Self.encode(source, size: picture.cardSize)
+            } else {
+                image = nil
+                jpeg = nil
+            }
+            Self.work.reserved -= reservation
+            Self.work.workers -= 1
+            defer { Self.startWork() }
+            picture.task = nil
+            guard let self, pictures[id] === picture, !Task.isCancelled else { return }
+            guard let image, let jpeg else { return evict(id) }
+            picture.jpeg = jpeg
+            picture.image = image
+            if !Self.makeRoom(for: 0, keeping: picture) {
+                picture.image = nil
+                if !Self.makeRoom(for: 0, keeping: picture) { return evict(id) }
+            }
+            picture.revision &+= 1
+        }
+        return true
+    }
+
+    @concurrent private nonisolated static func encode(_ image: UIImage, size: CGSize) async -> Data? {
         guard !Task.isCancelled else { return nil }
-        let pixels = image.size.width * image.scale
-        let width = pixels >= wideWidth ? pixels : min(pixels, keptWidth)
-        let size = CGSize(width: width, height: (image.size.height * width / image.size.width).rounded())
         let format = UIGraphicsImageRendererFormat()
+        format.preferredRange = .standard
         format.scale = 1
         format.opaque = true
         return UIGraphicsImageRenderer(size: size, format: format)

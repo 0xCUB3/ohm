@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import Observation
 import WebKit
 
@@ -11,6 +12,7 @@ final class WebKitExtensionProfile {
 
     private static let manifestName = "extensions.json"
     private static let pageScheme = "webkit-extension"
+    private static let logger = Logger(subsystem: "app.ohm.browser", category: "WebKitExtensions")
     /// WebKit marks extensions as newly installed in controllers older than 5 seconds.
     private static let freshness = Duration.seconds(5)
     /// Window after startup during which an extension may open its first-run page.
@@ -24,6 +26,7 @@ final class WebKitExtensionProfile {
     private(set) var records: [WebKitExtensionRecord]
     private(set) var contexts: [String: WKWebExtensionContext] = [:]
     private(set) var revision = 0
+    private(set) var lastManifestError: String?
     @ObservationIgnored private(set) var tabs: [UUID: WebKitExtensionTab] = [:]
     @ObservationIgnored private var windows: [UUID: WebKitExtensionWindow] = [:]
     @ObservationIgnored private var activeTabs: [UUID: UUID] = [:]
@@ -41,13 +44,14 @@ final class WebKitExtensionProfile {
     // MARK: - Initializers
 
     init(
-        id: UUID, folder: URL, packages: WebKitExtensionPackages, store: WKWebsiteDataStore,
+        id: UUID, folder: URL, records: [WebKitExtensionRecord], packages: WebKitExtensionPackages,
+        store: WKWebsiteDataStore,
         delegate: any WKWebExtensionControllerDelegate, pools: @escaping @MainActor () -> [BrowserPlatformPagePool]
     ) {
         (self.id, self.folder, self.packages, self.store, self.delegate, self.pools) = (
             id, folder, packages, store, delegate, pools
         )
-        records = Self.loadRecords(from: folder)
+        self.records = records
     }
     private func makeController() -> WKWebExtensionController {
         let config: WKWebExtensionController.Configuration =
@@ -64,7 +68,9 @@ final class WebKitExtensionProfile {
         guard !isStarted else { return }
         isStarted = true
         _ = controller
-        for record in records where record.enabled && record.isNew != true { try? await run(record) }
+        for record in records where record.enabled && record.isNew != true {
+            do { try await run(record) } catch { recordManifestError(error, action: "start \(record.id)") }
+        }
         if records.contains(where: { $0.isNew == true }) { Task { await startNew() } }
         for tab in tabs.values {
             guard let webView = tab.page?.webView, let url = webView.url,
@@ -75,7 +81,9 @@ final class WebKitExtensionProfile {
     }
     private func startNew() async {
         try? await Task.sleep(for: Self.freshness + .seconds(1))
-        for record in records where record.isNew == true && record.enabled { try? await run(record) }
+        for record in records where record.isNew == true && record.enabled {
+            do { try await run(record) } catch { recordManifestError(error, action: "start \(record.id)") }
+        }
     }
     private func run(_ record: WebKitExtensionRecord, isAdded: Bool = false) async throws {
         let web = try await web(of: record)
@@ -128,13 +136,16 @@ final class WebKitExtensionProfile {
         do {
             try await run(record, isAdded: isAdded)
             try save()
+            lastManifestError = nil
         } catch {
-            guard let former else {
-                await remove(record.id)
-                throw error
+            stop(record.id)
+            if let former {
+                upsert(former)
+            } else {
+                records.removeAll { $0.id == record.id }
             }
-            update(record.id) { $0 = former }
-            try? await run(former)
+            recordManifestError(error, action: "install \(record.id)")
+            if let former { try? await run(former) }
             throw error
         }
     }
@@ -145,28 +156,44 @@ final class WebKitExtensionProfile {
         try? trial.unload(context)
         var record = record
         record.isNew = self.record(record.id).map(\.isNew) ?? true
+        let previousRecords = records
         upsert(record)
-        try save()
+        do {
+            try save()
+            lastManifestError = nil
+        } catch {
+            records = previousRecords
+            recordManifestError(error, action: "keep \(record.id)")
+            throw error
+        }
         if isStarted { await startNew() }
     }
     func setEnabled(_ enabled: Bool, _ extensionID: String) async {
         guard update(extensionID, { $0.enabled = enabled }), let record = record(extensionID) else { return }
-        if !enabled { stop(extensionID) } else if isStarted { try? await run(record) }
+        if !enabled {
+            stop(extensionID)
+        } else if isStarted {
+            do { try await run(record) } catch { recordManifestError(error, action: "enable \(extensionID)") }
+        }
     }
     /// Updates site access and restarts the extension if running so injected scripts stay scoped.
     func setAccess(_ access: ExtensionSiteAccess, _ extensionID: String) async {
         guard let record = record(extensionID), let web = try? await web(of: record) else { return }
-        update(extensionID) {
-            $0.asksForSites = !web.allRequestedMatchPatterns.isEmpty
-            $0.onlyOnSites = access.onlyOnSites
-            $0.sites = Set(
-                access.onlyOnSites
-                    ? access.sites.map(WebKitExtensionRecord.pattern(for:))
-                    : web.allRequestedMatchPatterns.map(\.string))
-        }
+        guard
+            update(
+                extensionID,
+                {
+                    $0.asksForSites = !web.allRequestedMatchPatterns.isEmpty
+                    $0.onlyOnSites = access.onlyOnSites
+                    $0.sites = Set(
+                        access.onlyOnSites
+                            ? access.sites.map(WebKitExtensionRecord.pattern(for:))
+                            : web.allRequestedMatchPatterns.map(\.string))
+                })
+        else { return }
         guard contexts[extensionID] != nil, let record = self.record(extensionID) else { return }
         stop(extensionID)
-        try? await run(record)
+        do { try await run(record) } catch { recordManifestError(error, action: "update access for \(extensionID)") }
     }
     func setPinned(_ pinned: Bool, _ extensionID: String) { update(extensionID) { $0.pinned = pinned } }
     func allow(permissions: Set<String> = [], sites: Set<String> = [], for extensionID: String) {
@@ -176,8 +203,16 @@ final class WebKitExtensionProfile {
         }
     }
     func remove(_ extensionID: String) async {
+        let previous = records
         records.removeAll { $0.id == extensionID }
-        try? save()
+        do {
+            try save()
+            lastManifestError = nil
+        } catch {
+            records = previous
+            recordManifestError(error, action: "remove \(extensionID)")
+            return
+        }
         stop(extensionID)
         try? FileManager.default.removeItem(at: legacyArchive(of: extensionID))
         let types = WKWebExtensionController.allExtensionDataTypes
@@ -201,9 +236,22 @@ final class WebKitExtensionProfile {
     @discardableResult
     private func update(_ extensionID: String, _ change: (inout WebKitExtensionRecord) -> Void) -> Bool {
         guard let index = records.firstIndex(where: { $0.id == extensionID }) else { return false }
+        let previous = records[index]
         change(&records[index])
-        try? save()
-        return true
+        do {
+            try save()
+            lastManifestError = nil
+            return true
+        } catch {
+            records[index] = previous
+            recordManifestError(error, action: "update \(extensionID)")
+            return false
+        }
+    }
+    private func recordManifestError(_ error: any Error, action: String) {
+        lastManifestError = error.localizedDescription
+        Self.logger.error(
+            "Extension profile failed to \(action, privacy: .public): \(error.localizedDescription, privacy: .public)")
     }
     private func save() throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -213,7 +261,7 @@ final class WebKitExtensionProfile {
         record.package.map(packages.file) ?? legacyArchive(of: record.id)
     }
     private func legacyArchive(of extensionID: String) -> URL { folder.appendingPathComponent("\(extensionID).zip") }
-    private static func loadRecords(from folder: URL) -> [WebKitExtensionRecord] {
+    static func loadRecords(from folder: URL) -> [WebKitExtensionRecord] {
         let data = try? Data(contentsOf: folder.appendingPathComponent(manifestName))
         return data.flatMap { try? JSONDecoder().decode([WebKitExtensionRecord].self, from: $0) } ?? []
     }

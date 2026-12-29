@@ -6,15 +6,18 @@ extension BrowserStore {
     /// Opens a page through the core, from this window, for `tabID` in
     /// `spaceID`, or for a transient request presenting as `transient` when
     /// `tabID` is nil. A page another page opened, `opener`, runs on its
-    /// opener's engine. Nil when a rule refuses it, such as a locked Space,
+    /// opener's engine, and one a tab with no page opened, `openerTab`, goes
+    /// back to that tab. Nil when a rule refuses it, such as a locked Space,
     /// one being deleted, or a tab that already has a page.
     func openPage(
-        in spaceID: UUID, for tabID: UUID?, presenting transient: TransientPresentation? = nil, opener: UUID? = nil
+        in spaceID: UUID, for tabID: UUID?, presenting transient: TransientPresentation? = nil, opener: UUID? = nil,
+        openerTab: UUID? = nil
     ) -> Engines.OpenedPage? {
         core.engines.open(
             OpenPage(
                 pageID: UUID(), workspaceID: window.workspaceID, spaceID: spaceID, tabID: tabID,
-                windowID: windowID, transient: tabID == nil ? transient : nil, openerPageID: opener))
+                windowID: windowID, transient: tabID == nil ? transient : nil, openerPageID: opener,
+                openerTabID: openerTab))
     }
 
     /// Gives `tabID` in `spaceID` the back and forward history its archive

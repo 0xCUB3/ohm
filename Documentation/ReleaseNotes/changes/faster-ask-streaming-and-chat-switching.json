@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "faster-ask-streaming-and-chat-switching",
+      "category": "improved",
+      "message": "Ask stays quick on the Mac while a reply comes in, and long chats open faster.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

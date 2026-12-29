@@ -57,16 +57,13 @@ struct OrbitSpacePickerView: View {
     @ViewBuilder
     private var triggerLabel: some View {
         let rawName = activeSpace?.settings.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let name = rawName.isEmpty ? String(localized: "Personal") : rawName
-        let shape = RoundedRectangle(cornerRadius: OrbitTokens.controlCornerRadius, style: .continuous)
+        let name = rawName.isEmpty ? String(localized: "Untitled Space") : rawName
 
         switch style {
         case .topbarPill:
             HStack(spacing: 5) {
-                if activeSpaceLocked {
-                    Image(systemName: "lock.fill")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(.secondary)
+                if let space = activeSpace {
+                    SpaceAccentIcon(space: space, isLocked: activeSpaceLocked, size: 16)
                 }
                 Text(verbatim: name)
                     .font(.system(size: 12.5, weight: .medium))
@@ -81,16 +78,14 @@ struct OrbitSpacePickerView: View {
             .frame(height: OrbitTokens.controlHeight)
             .frame(maxWidth: 160)
             .background {
-                if isHovered { shape.fill(.quaternary) }
+                if isHovered { Capsule().fill(Color.primary.opacity(0.07)) }
             }
-            .contentShape(shape)
+            .contentShape(Capsule())
 
         case .sidebarHeader:
             HStack(spacing: OrbitSidebarMetrics.iconSpacing) {
                 if let space = activeSpace {
-                    Image(systemName: OrbitSpacePickerMenu.symbol(for: space, isLocked: activeSpaceLocked))
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(.secondary)
+                    SpaceAccentIcon(space: space, isLocked: activeSpaceLocked, size: 18)
                         .frame(width: OrbitSidebarMetrics.iconSize, height: OrbitSidebarMetrics.iconSize)
                 }
                 Text(verbatim: name)
@@ -99,14 +94,13 @@ struct OrbitSpacePickerView: View {
                     .truncationMode(.tail)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .opacity(isHovered ? 1 : 0)
+                    .foregroundStyle(isHovered ? .secondary : .tertiary)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, OrbitSidebarMetrics.rowInset)
             .frame(height: OrbitSidebarMetrics.rowHeight)
             .background {
-                if isHovered { OrbitSidebarMetrics.rowShape.fill(.quaternary) }
+                if isHovered { OrbitSidebarMetrics.rowShape.fill(Color.primary.opacity(0.07)) }
             }
             .contentShape(OrbitSidebarMetrics.rowShape)
         }
@@ -124,17 +118,20 @@ struct OrbitSpacePickerMenu: View {
     @Environment(\.browserMacWindows) private var windows
 
     private var spaces: [SpaceModel] {
-        model.browser.spaceModels.filter { !model.browser.isDeleting($0.id) }
+        model.browser.availableSpaces
     }
 
     var activeSpace: SpaceModel? {
         displayedSpace ?? model.browser.shownSpace ?? spaces.first
     }
 
-    private var selectionBinding: Binding<UUID> {
+    private var selectionBinding: Binding<UUID?> {
         Binding(
-            get: { activeSpace?.id ?? UUID() },
-            set: { model.commandActions(windows: windows, layoutDirection: layoutDirection).selectSpace($0) }
+            get: { activeSpace?.id },
+            set: { chosen in
+                guard let chosen else { return }
+                model.commandActions(windows: windows, layoutDirection: layoutDirection).selectSpace(chosen)
+            }
         )
     }
 
@@ -148,7 +145,7 @@ struct OrbitSpacePickerMenu: View {
                         ? "\(space.settings.name) (\(String(localized: "Locked")))"
                         : space.settings.name
                     Label(title, systemImage: Self.symbol(for: space, isLocked: isLocked))
-                        .tag(space.id)
+                        .tag(Optional(space.id))
                 }
             }
             .pickerStyle(.inline)
@@ -160,6 +157,9 @@ struct OrbitSpacePickerMenu: View {
 
             if let space = activeSpace, !model.spaceAccess.isLocked(space) {
                 Button("Edit Space…", systemImage: "pencil") { model.spaceSheet = .edit(space.id) }
+                if model.spaceAccess.canLock(space) {
+                    Button("Lock Space", systemImage: "lock.fill") { model.spaceAccess.lock(space.id) }
+                }
             }
 
             Button("Manage Spaces…", systemImage: "gearshape") {

@@ -35,12 +35,20 @@ struct OrbitAskCodeBlockView: View {
 
     @Environment(\.orbitAskFound) private var found
     @AppStorage("ohm.ask.wrapsCode") private var wraps = false
+    @State private var isHovered = false
+    @State private var isCopied = false
 
     private var title: String {
-        let named = fence?.firstMatch(of: /(?:title|file|filename)\s*=\s*"?([^"\s]+)"?/).map { String($0.1) }
+        // Few name one, and this is asked each time the card changes.
+        let named =
+            fence?.contains("=") == true
+            ? fence?.firstMatch(of: /(?:title|file|filename)\s*=\s*"?([^"\s]+)"?/).map { String($0.1) } : nil
         // `swift:Sources/App.swift` names a file too.
         let path = fence?.split(separator: ":", maxSplits: 1).dropFirst().first.map(String.init)
         return named ?? path ?? fence?.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
+    }
+    private var headerTitle: String {
+        title.isEmpty ? String(localized: "Code") : title
     }
     private var language: OrbitCodeLanguage {
         let named = OrbitCodeLanguage.named(fence)
@@ -52,29 +60,37 @@ struct OrbitAskCodeBlockView: View {
     var body: some View {
         OrbitAskTextCard {
             HStack(spacing: 6) {
-                Text(verbatim: title)
+                Text(verbatim: headerTitle)
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 8)
-                Toggle("Wrap Lines", systemImage: "arrow.turn.down.left", isOn: $wraps)
-                    .toggleStyle(OrbitAskTextCardToggleStyle())
-                    .help(wraps ? "Don’t Wrap Lines" : "Wrap Lines")
-                OrbitCopyButton(text: code)
+                Group {
+                    Toggle("Wrap Lines", systemImage: "arrow.turn.down.left", isOn: $wraps)
+                        .toggleStyle(OrbitAskTextCardToggleStyle())
+                        .help(wraps ? "Don’t Wrap Lines" : "Wrap Lines")
+                    OrbitCopyButton(text: code) { isCopied = $0 }
+                }
+                .orbitAskShownOnHover(isHovered || isCopied)
             }
             .padding(.leading, 12)
             .padding(.trailing, 6)
             .padding(.vertical, 4)
         } content: {
-            OrbitAskText(
-                parts: OrbitCodeText.code(code, in: language, size: size),
-                shape: wraps ? .flow : .box(wraps: false, tallest: .infinity), found: found
-            )
-            .id(wraps)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
+            if wraps {
+                OrbitAskText(parts: OrbitCodeText.code(code, in: language, size: size), shape: .flow, found: found)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    OrbitAskText(parts: OrbitCodeText.code(code, in: language, size: size), shape: .hug, found: found)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                }
+            }
         }
+        .onHover { isHovered = $0 }
     }
 }
 
@@ -112,23 +128,25 @@ struct OrbitAskScrollingText: View {
     var hasMargins = false
 
     @Environment(\.accessibilityReduceTransparency) private var isOpaque
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var cut = OrbitAskText.Cut()
-    @State private var natural: CGFloat = 0
     /// The height the person gave it, and the one it had as they started to.
     @State private var height: CGFloat?
     @State private var dragStart: CGFloat?
 
-    private var canResize: Bool { height != nil || natural >= Self.tallest - 1 }
+    private var shownHeight: CGFloat { height ?? Self.tallest }
 
     // MARK: - Body
 
     var body: some View {
-        VStack(spacing: 0) {
+        OrbitAskFoldLayout(
+            foldedHeight: nil, threshold: Self.tallest - 1, isOpen: height != nil,
+            topPadding: 9, bottomPadding: 9
+        ) {
             OrbitAskText(
                 parts: parts, shape: .box(wraps: true, tallest: Self.tallest), height: height,
                 followsEnd: followsEnd, cut: $cut
             )
-            .onGeometryChange(for: CGFloat.self, of: \.size.height) { natural = $0 }
             .mask {
                 VStack(spacing: 0) {
                     edge(isCut: cut.above, .top)
@@ -137,10 +155,9 @@ struct OrbitAskScrollingText: View {
                 }
             }
             .padding(.horizontal, hasMargins ? 0 : 12)
-            .padding(.top, 9)
-            .padding(.bottom, canResize ? 0 : 9)
-            if canResize { handle }
+            handle
         }
+        .clipped()
     }
 
     // MARK: - Actions - Subviews
@@ -151,7 +168,7 @@ struct OrbitAskScrollingText: View {
             endPoint: edge == .top ? .bottom : .top
         )
         .frame(height: Self.fade)
-        .animation(.easeOut(duration: 0.15), value: isCut)
+        .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: isCut)
     }
 
     private var handle: some View {
@@ -166,7 +183,7 @@ struct OrbitAskScrollingText: View {
             .gesture(
                 DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .onChanged { drag in
-                        let start = dragStart ?? natural
+                        let start = dragStart ?? shownHeight
                         dragStart = start
                         resize(to: start + drag.translation.height)
                     }
@@ -175,9 +192,9 @@ struct OrbitAskScrollingText: View {
             .onTapGesture(count: 2) { height = nil }
             .accessibilityElement()
             .accessibilityLabel("Output Height")
-            .accessibilityValue(Text(verbatim: "\(Int(natural))"))
+            .accessibilityValue(Text(verbatim: "\(Int(shownHeight))"))
             .accessibilityAdjustableAction { direction in
-                resize(to: natural + (direction == .increment ? 80 : -80))
+                resize(to: shownHeight + (direction == .increment ? 80 : -80))
             }
     }
 
@@ -185,5 +202,41 @@ struct OrbitAskScrollingText: View {
 
     private func resize(to height: CGFloat) {
         self.height = min(max(height, Self.heights.lowerBound), Self.heights.upperBound)
+    }
+}
+
+/// Measures content once and shows its trailing control (a toggle button or resize handle) only at `threshold`.
+struct OrbitAskFoldLayout: Layout {
+    let foldedHeight: CGFloat?
+    let threshold: CGFloat
+    let isOpen: Bool
+    var spacing: CGFloat = 0
+    var topPadding: CGFloat = 0
+    var bottomPadding: CGFloat = 0
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content = subviews.first else { return .zero }
+        let contentProposal = ProposedViewSize(width: proposal.width, height: nil)
+        let natural = content.sizeThatFits(contentProposal)
+        let showsControl = subviews.count > 1 && (natural.height >= threshold || (foldedHeight == nil && isOpen))
+        let contentHeight = showsControl && !isOpen ? (foldedHeight ?? natural.height) : natural.height
+        let control = showsControl ? subviews[1].sizeThatFits(contentProposal) : .zero
+        return CGSize(
+            width: max(foldedHeight == nil ? (proposal.width ?? natural.width) : natural.width, control.width),
+            height: topPadding + contentHeight + (showsControl ? spacing + control.height : bottomPadding))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let content = subviews.first else { return }
+        let contentProposal = ProposedViewSize(width: bounds.width, height: nil)
+        let natural = content.sizeThatFits(contentProposal)
+        let showsControl = subviews.count > 1 && (natural.height >= threshold || (foldedHeight == nil && isOpen))
+        let clampHeight = showsControl && !isOpen ? foldedHeight : nil
+        content.place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY + topPadding), anchor: .topLeading,
+            proposal: ProposedViewSize(width: bounds.width, height: clampHeight))
+        guard subviews.count > 1 else { return }
+        let y = showsControl ? bounds.minY + topPadding + (clampHeight ?? natural.height) + spacing : bounds.maxY
+        subviews[1].place(at: CGPoint(x: bounds.minX, y: y), anchor: .topLeading, proposal: contentProposal)
     }
 }

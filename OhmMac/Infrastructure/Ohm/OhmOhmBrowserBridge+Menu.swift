@@ -18,6 +18,7 @@ extension OhmOhmBrowserBridge {
     }
 
     private struct ListedDownload: Encodable {
+        let id: UUID
         let file: String
         let path: String?
         let state: String
@@ -71,9 +72,13 @@ extension OhmOhmBrowserBridge {
 
     /// Waits for the page's translation, which macOS may first have to get a language for.
     private func finishTranslating(_ page: BrowserPage?) async throws {
-        guard let translation = page?.translation else { return }
-        let deadline = ContinuousClock.now + .seconds(300)
-        repeat { try await Task.sleep(for: .milliseconds(250)) } while translation.isWorking && .now < deadline
+        guard let page else { return }
+        let translation = page.translation
+        AgentToolDeadline.current?.pause()
+        defer { AgentToolDeadline.current?.resume() }
+        _ = await page.waitUntil(timeout: .seconds(1)) { translation.phase != .offered }
+        _ = await page.waitUntil(timeout: .seconds(300)) { !translation.isWorking }
+        try Task.checkCancellation()
         if let problem = translation.problem { throw BrowserBridgeError.scriptError(problem.message) }
         guard translation.phase == .translated else {
             throw BrowserBridgeError.scriptError(
@@ -153,7 +158,7 @@ extension OhmOhmBrowserBridge {
                 }
                 .sorted { $0.createdAt > $1.createdAt }.map {
                     ListedDownload(
-                        file: $0.filename, path: $0.destination, state: $0.phase.name,
+                        id: $0.id, file: $0.filename, path: $0.destination, state: $0.phase.name,
                         bytes: $0.telemetry.bytesReceived, startedAt: $0.createdAt, problem: $0.message)
                 })
         default: throw BrowserBridgeError.unsupportedAction("list \(list)")
@@ -188,14 +193,17 @@ extension OhmOhmBrowserBridge {
         else { return nil }
         let first =
             options.fromTop ? 1 : BrowserFetchService.pdfPages(fragment: page.live.documentURL?.fragment)?.lowerBound
-        let budget = options.maxChars ?? 14_000
+        let budget = max(options.maxChars ?? 14_000, 1)
+        let end = options.end(ofReading: budget)
         guard
             let read = BrowserFetchService.extractPDFPages(
                 data: data, pages: min(first ?? 1, document.pageCount)...document.pageCount,
-                maxChars: options.offset + budget)
+                maxChars: end ?? .max)
         else { return nil }
+        let rest = read.text.dropFirst(options.offset)
+        let shown = rest.prefix(budget)
         return AgentPageReadResult(
-            title: page.live.title, url: page.live.url ?? "", paragraphs: [String(read.text.dropFirst(options.offset))],
-            links: [], nextOffset: read.truncated ? options.offset + budget : nil)
+            title: page.live.title, url: page.live.url ?? "", paragraphs: [String(shown)], links: [],
+            nextOffset: read.truncated || shown.endIndex < rest.endIndex ? end : nil)
     }
 }

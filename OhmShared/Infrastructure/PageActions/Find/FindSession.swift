@@ -1,5 +1,16 @@
 import Observation
 
+/// The query the device's apps share, so a search begun in one goes on in another.
+@MainActor
+protocol BrowserSharedFindQuery: AnyObject {
+    /// The query another app or another page left since this one last looked.
+    var incoming: String? { get }
+
+    func share(_ query: String)
+    /// Takes what is there now as seen.
+    func markSeen()
+}
+
 @Observable
 @MainActor
 final class BrowserFindSession {
@@ -12,6 +23,9 @@ final class BrowserFindSession {
     /// Which match the last completed search selected, out of how many; nil
     /// when nothing was found or the engine cannot count.
     private(set) var matches: FindBarCount?
+    /// How many matches there are when the engine counted them without
+    /// knowing which one it selected.
+    private(set) var unnumberedTotal: Int?
     private(set) var query = ""
 
     /// Bumped every time the page is asked for find, presented or not.
@@ -30,10 +44,15 @@ final class BrowserFindSession {
     private(set) var focusesQueryField = true
 
     /// The last query searched for, which finding again reuses after the bar
-    /// has closed and cleared its own.
+    /// has closed, and which the bar opens with.
     @ObservationIgnored private var lastQuery = ""
 
     @ObservationIgnored private var generation = 0
+
+    /// Whether what is searched for here reaches the device's other apps.
+    /// Only a page known not to browse in private shares it.
+    @ObservationIgnored var sharesQuery = false
+    @ObservationIgnored private let shared: (any BrowserSharedFindQuery)?
 
     /// Whether there is a query to find again: the bar's own while it is open,
     /// or the last one searched for once it has closed.
@@ -42,12 +61,28 @@ final class BrowserFindSession {
     }
 
     private var queryToFindAgain: String {
-        isPresented ? query : lastQuery
+        isPresented ? query : rememberedQuery
     }
 
+    /// What was searched for last, here or in another app.
+    private var rememberedQuery: String { shared?.incoming ?? lastQuery }
+
+    // MARK: - Initializers
+
+    init(shared: (any BrowserSharedFindQuery)? = nil) {
+        self.shared = shared
+    }
+
+    // MARK: - Actions
+
+    /// Opens the bar with the last query, which waits there to be searched
+    /// for again or typed over.
     func present(hasLoadedPage: Bool) {
         guard hasLoadedPage else { return }
-        isPresented = true
+        if !isPresented {
+            query = rememberedQuery
+            isPresented = true
+        }
         focusesQueryField = true
         focusRequest &+= 1
     }
@@ -68,11 +103,17 @@ final class BrowserFindSession {
         find(query, direction: direction, using: executor)
     }
 
+    /// Makes `query` the one to find next, and finds it now if the bar is open.
+    func adopt(_ query: String, using executor: any BrowserFindExecuting) {
+        guard !query.isEmpty else { return }
+        if isPresented { find(query, using: executor) } else { remember(query) }
+    }
+
     /// Retires results from the previous document, including after a reload.
     func invalidateDocument() {
         generation &+= 1
         matchState = .idle
-        matches = nil
+        clearCount()
     }
 
     func dismiss(using executor: any BrowserFindExecuting) {
@@ -89,17 +130,17 @@ final class BrowserFindSession {
     ) {
         generation &+= 1
         self.query = query
-        if !query.isEmpty { lastQuery = query }
         let requestGeneration = generation
         guard !query.isEmpty else {
             matchState = .idle
-            matches = nil
+            clearCount()
             clear(using: executor)
             return
         }
 
+        remember(query)
         matchState = .searching
-        matches = nil
+        clearCount()
         executor.performFind(
             query,
             configuration: Self.configuration(for: direction)
@@ -107,7 +148,7 @@ final class BrowserFindSession {
             guard let self, generation == requestGeneration else { return }
             guard result.isAvailable else {
                 matchState = .unavailable
-                matches = nil
+                clearCount()
                 return
             }
             let completion = DescribeFindCompletion(
@@ -115,12 +156,27 @@ final class BrowserFindSession {
                 activeMatch: result.matches?.active ?? 0)
             guard let reading = try? OhmKernel.answer(completion) else {
                 matchState = .unavailable
-                matches = nil
+                clearCount()
                 return
             }
             matchState = reading.status
             matches = reading.count
+            unnumberedTotal = reading.count == nil && result.matchFound ? result.matches?.total : nil
         }
+    }
+
+    private func clearCount() {
+        matches = nil
+        unnumberedTotal = nil
+    }
+
+    private func remember(_ query: String) {
+        if sharesQuery, query != lastQuery || shared?.incoming != nil {
+            shared?.share(query)
+        } else {
+            shared?.markSeen()
+        }
+        lastQuery = query
     }
 
     private func clear(using executor: any BrowserFindExecuting) {

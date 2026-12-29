@@ -79,7 +79,7 @@ public enum OhmVaultError: Error, Equatable, Sendable, LocalizedError {
         case .deviceLocked: "Device is locked; 'while_unlocked' vault policy requires an unlocked session."
         case .userDeclined: "User declined the Ohm Vault confirmation request."
         case .ownerElsewhere:
-            "This sign-in needs Touch ID or the password at the Mac that runs this chat, and the user wrote from another device. Tell them to send one message in Ask on that Mac, which asks them there, or to sign in on that Mac themselves."
+            "This sign-in needs Touch ID or the password at the Mac that runs this chat, and the user wrote from another device. Tell them to send one message in Agents on that Mac, which asks them there, or to sign in on that Mac themselves."
         case .invalidPrivateKey: "Passkey private key is malformed or unsupported (expected P-256)."
         case .invalidTOTPConfiguration: "TOTP secret or parameters are invalid."
         case .fillFailed(let reason): "Could not inject credential into the page: \(reason)"
@@ -499,6 +499,18 @@ public enum VaultOriginMatcher {
 
     public static func isLoopbackHost(_ host: String) -> Bool {
         isNormalizedLoopbackHost(PublicSuffix.normalizedHost(host))
+    }
+
+    /// Whether two URLs belong to the same registrable site (loopback hosts match only when identical).
+    public static func isSameSite(_ first: URL, _ second: URL) -> Bool {
+        guard let a = first.host, let b = second.host else { return false }
+        let normA = PublicSuffix.normalizedHost(a)
+        let normB = PublicSuffix.normalizedHost(b)
+        if normA == normB { return true }
+        if isNormalizedLoopbackHost(normA) || isNormalizedLoopbackHost(normB) { return false }
+        let siteA = PublicSuffix.etldPlusOne(for: normA)
+        let siteB = PublicSuffix.etldPlusOne(for: normB)
+        return !siteA.isEmpty && siteA == siteB
     }
 
     private static func requireSecureTabHost(_ urlString: String) throws -> (URL, String) {

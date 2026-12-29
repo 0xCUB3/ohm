@@ -35,7 +35,9 @@ require_setting() {
 }
 
 require '^name: Ohm$' "the Ohm project name"
-require_setting Ohm OHM_MAC_BUNDLE_IDENTIFIER app.ohm.browser
+# A debug build has an identifier of its own, so that macOS never takes it for the installed app.
+[[ "$(target_settings Ohm OHM_MAC_BUNDLE_IDENTIFIER)" == $'app.ohm.browser\napp.ohm.browser.debug' ]] \
+  || { print -u2 "project.yml no longer names the Mac app app.ohm.browser, and app.ohm.browser.debug in Debug alone."; exit 1; }
 require_setting Ohm PRODUCT_BUNDLE_IDENTIFIER '$(OHM_MAC_BUNDLE_IDENTIFIER)'
 require_setting Ohm PRODUCT_MODULE_NAME Ohm
 require_setting OhmMobile OHM_MOBILE_BUNDLE_IDENTIFIER app.ohm.browser

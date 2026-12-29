@@ -1,3 +1,4 @@
+import SwiftUI
 import WebKit
 import XCTest
 
@@ -5,6 +6,185 @@ import XCTest
 
 @MainActor
 final class MobileBrowserRootModelTests: XCTestCase {
+    func testNotificationWaitsForItsHostAndUnlockThenOpensTheLocalThread() async throws {
+        var space = makeSpace(index: 51)
+        space.settings.accessPolicy = .deviceOwnerAuthentication
+        let fixture = makeFixture(spaces: [space], selectedSpaceID: space.id, startupBehavior: .lastActiveTab)
+        let model = fixture.model
+        let host = OhmIntelligenceHost { OhmIntelligence(local: { _, _ in nil }, hosting: { _, _ in nil }) }
+        let ask = host.activate().ask
+        ask.isSpaceLocked = { id in fixture.browser.spaceModel(id).map(model.spaceAccess.isLocked) ?? false }
+        let target = AgentNotificationDestination(hostDeviceID: UUID(), sessionID: UUID())
+        ask.notificationDestination = target
+        ask.threads = [
+            BrowserAskThread(
+                id: UUID(), title: "", hostDeviceID: UUID(),
+                remoteSessionID: target.sessionID, spaceID: space.id)
+        ]
+        model.prepareBrowser()
+        model.ohm = host
+        model.sceneDidChange(to: .active)
+        model.reconcileChat()
+        model.openRequestedChat()
+        XCTAssertEqual(ask.notificationDestination, target)
+        let local = UUID()
+        ask.threads.append(
+            BrowserAskThread(
+                id: local, title: "", hostDeviceID: target.hostDeviceID,
+                remoteSessionID: target.sessionID, spaceID: space.id))
+        model.openRequestedChat()
+        XCTAssertEqual(ask.notificationDestination, target)
+        let unlocked = await model.spaceAccess.unlock(try XCTUnwrap(fixture.browser.spaceModel(space.id)))
+        XCTAssertTrue(unlocked)
+        model.openRequestedChat()
+        XCTAssertEqual(model.shownChat?.id, local)
+        XCTAssertNil(ask.notificationDestination)
+        await host.shutdown()
+    }
+
+    func testLeavingALockedNotificationOrStartingANewChatCancelsTheTap() async {
+        var locked = makeSpace(index: 61)
+        locked.settings.accessPolicy = .deviceOwnerAuthentication
+        let home = makeSpace(index: 62)
+        let fixture = makeFixture(spaces: [home, locked], selectedSpaceID: home.id, startupBehavior: .lastActiveTab)
+        let model = fixture.model
+        let host = OhmIntelligenceHost { OhmIntelligence(local: { _, _ in nil }, hosting: { _, _ in nil }) }
+        let ask = host.activate().ask
+        ask.isSpaceLocked = { id in fixture.browser.spaceModel(id).map(model.spaceAccess.isLocked) ?? false }
+        model.ohm = host
+        model.prepareBrowser()
+        model.sceneDidChange(to: .active)
+        let target = AgentNotificationDestination(hostDeviceID: UUID(), sessionID: UUID())
+        ask.notificationDestination = target
+        model.goTo(.new)
+        XCTAssertNil(ask.notificationDestination)
+
+        ask.threads = [
+            BrowserAskThread(
+                id: UUID(), title: "", hostDeviceID: target.hostDeviceID,
+                remoteSessionID: target.sessionID, spaceID: locked.id)
+        ]
+        ask.notificationDestination = target
+        model.openRequestedChat()
+        model.followSelection()
+        XCTAssertEqual(fixture.browser.selectedSpaceID, locked.id)
+        XCTAssertEqual(ask.notificationDestination, target)
+        model.selectSpace(home.id)
+        model.followSelection()
+        XCTAssertNil(ask.notificationDestination)
+        model.openRequestedChat()
+        XCTAssertEqual(fixture.browser.selectedSpaceID, home.id)
+        await host.shutdown()
+    }
+
+    func testBackAndSettlingLeadToTheListAndSettlingFromHomeLeadsNowhere() async throws {
+        let space = makeSpace(index: 63)
+        let (fixture, host, chats) = makeAsking(in: space, chatCount: 3)
+        let model = fixture.model
+        let home = try XCTUnwrap(fixture.browser.shownTab?.id)
+
+        model.showAsk(.chat(chats[0]))
+        XCTAssertEqual(model.askPath, [.chat(chats[0])])
+        model.goTo(.list)
+        XCTAssertEqual(model.askPath, [])
+        XCTAssertNil(model.presentation.threadID)
+        XCTAssertEqual(host.activate().ask.threads.count, 3, "Going back starts no chat.")
+
+        model.showAsk(.chat(chats[0]))
+        model.perform(.settle, on: try XCTUnwrap(model.shownChat))
+        XCTAssertEqual(model.presentation.conversation?.place, .list)
+
+        model.showAsk(.chat(chats[1]))
+        model.leaveAsk()
+        XCTAssertEqual(fixture.browser.shownTab?.id, home)
+        let settled = try XCTUnwrap(host.activate().ask.thread(chats[1]))
+        model.perform(.settle, on: settled)
+        XCTAssertEqual(host.activate().ask.thread(chats[1])?.isSettled, true)
+        XCTAssertEqual(fixture.browser.shownTab?.id, home)
+        XCTAssertEqual(model.presentation.conversation?.place, .chat(chats[1]))
+
+        model.isWide = true
+        model.showAsk(.chat(chats[2]))
+        model.perform(.settle, on: try XCTUnwrap(model.shownChat))
+        XCTAssertEqual(model.presentation.conversation?.place, .new, "Beside the list nothing is left to go to.")
+        await host.shutdown()
+    }
+
+    func testAChatShowsOnlyInItsOwnSpace() async throws {
+        let home = makeSpace(index: 65)
+        let (fixture, host, chats) = makeAsking(in: home, others: [makeSpace(index: 66)], chatCount: 1)
+        let model = fixture.model
+        let elsewhere = UUID()
+        host.activate().ask.threads.append(
+            BrowserAskThread(id: elsewhere, title: "", spaceID: UUID(fixed: 662)))
+
+        model.showAsk(.chat(chats[0]))
+        model.goTo(.chat(elsewhere))
+        XCTAssertEqual(model.shownChat?.id, chats[0], "Another Space's chat must never open here.")
+
+        model.showAsk(.chat(elsewhere))
+        XCTAssertEqual(fixture.browser.shownSpace?.id, UUID(fixed: 662))
+        XCTAssertEqual(model.shownChat?.id, elsewhere)
+        model.selectSpace(home.id)
+        model.followSelection()
+        XCTAssertEqual(model.shownChat?.id, chats[0])
+        await host.shutdown()
+    }
+
+    func testAskAboutAPagePrefersItsChatAndLeavingGoesBackToThePage() async throws {
+        var space = makeSpace(index: 64)
+        let page = TabState.Seed(
+            id: UUID(fixed: 649), title: "Tides", url: URL(string: "https://tides.example/today"), placement: .current)
+        space.tabs.append(page)
+        let (fixture, host, chats) = makeAsking(in: space, chatCount: 2)
+        let model = fixture.model
+        let ask = host.activate().ask
+
+        model.showAsk(attaching: page.id)
+        XCTAssertEqual(model.presentation.conversation?.place, .new)
+        XCTAssertEqual(model.askPageContext?.tabID, page.id)
+        XCTAssertTrue(model.attachesPage)
+        model.leaveAsk()
+        XCTAssertEqual(fixture.browser.shownTab?.id, page.id)
+
+        ask.bindThread(chats[1], toTab: page.id)
+        model.showAsk(attaching: page.id)
+        XCTAssertEqual(model.shownChat?.id, chats[1])
+
+        model.showAsk(.chat(chats[0]))
+        XCTAssertNil(model.askPageContext, "A chat about no page takes none along.")
+
+        let window = MobileBrowserCommandContext(
+            model: model, transientBrowsing: BrowserTransientBrowsingCoordinator(),
+            layoutDirection: .leftToRight, toggleSidebar: {}, togglePrivateBrowsing: {}, openInPrivateBrowsing: nil)
+        let toggle = try XCTUnwrap(MobileBrowserCommand.all[.toggleAskPanel])
+        toggle.run(window)
+        XCTAssertEqual(fixture.browser.shownTab?.id, page.id)
+        toggle.run(window)
+        XCTAssertEqual(model.shownChat?.id, chats[0], "Ask comes back where it was.")
+        await host.shutdown()
+    }
+
+    func testMissingNotificationChatClearsTheRequestAndShowsANotice() async {
+        let previous = MobileAgentRuns.current
+        let answer = AgentAnswerIntent.answer
+        let stop = AgentStopIntent.stop
+        defer {
+            MobileAgentRuns.current = previous
+            AgentAnswerIntent.answer = answer
+            AgentStopIntent.stop = stop
+        }
+        let host = OhmIntelligenceHost { OhmIntelligence(local: { _, _ in nil }, hosting: { _, _ in nil }) }
+        let ask = host.activate().ask
+        let runs = MobileAgentRuns(ohm: host, isIsolated: true, usesCloud: { false }, requiresUnlocking: { _ in false })
+        let notices = BrowserNotices()
+        BrowserNoticeCenter.shared.register(notices, isFocused: { true })
+        await runs.open(.init(hostDeviceID: nil, sessionID: UUID()))
+        XCTAssertNil(ask.notificationDestination)
+        XCTAssertNotNil(notices.shown)
+        await host.shutdown()
+    }
+
     func testLockingHidesTheRetainedPageFromCommandsBeforeReconciliation() async throws {
         var space = makeSpace(index: 52)
         space.settings.accessPolicy = .deviceOwnerAuthentication
@@ -113,6 +293,81 @@ final class MobileBrowserRootModelTests: XCTestCase {
         access.lock(space.id)
         XCTAssertEqual(model.tabs(matching: host).map(\.id), [])
         XCTAssertEqual(model.tabSources([mine.id]).map(\.id), [])
+    }
+
+    func testAddressFieldCompletionAcceptsOnlyUnmodifiedRightArrowAtCollapsedEnd() {
+        let text = "exam"
+        let mid = text.index(text.startIndex, offsetBy: 2)
+        let end = TextSelection(insertionPoint: text.endIndex)
+        let accept: (KeyEquivalent, EventModifiers, TextSelection?, String, Bool, LayoutDirection) -> Bool =
+            OrbitMobileAddressView.shouldAcceptCompletion(
+                for:modifiers:selection:text:hasCompletion:layoutDirection:)
+
+        XCTAssertTrue(accept(.rightArrow, [], end, text, true, .leftToRight))
+        XCTAssertFalse(accept(.rightArrow, [], end, text, false, .leftToRight))
+        XCTAssertFalse(accept(.leftArrow, [], end, text, true, .leftToRight))
+        XCTAssertFalse(accept(.rightArrow, [], nil, text, true, .leftToRight))
+        XCTAssertFalse(
+            accept(.rightArrow, [], TextSelection(insertionPoint: text.startIndex), text, true, .leftToRight))
+        XCTAssertFalse(accept(.rightArrow, [], TextSelection(insertionPoint: mid), text, true, .leftToRight))
+        XCTAssertFalse(
+            accept(.rightArrow, [], TextSelection(range: text.startIndex..<text.endIndex), text, true, .leftToRight))
+        XCTAssertFalse(accept(.rightArrow, [], TextSelection(range: mid..<text.endIndex), text, true, .leftToRight))
+        XCTAssertFalse(accept(.rightArrow, .shift, end, text, true, .leftToRight))
+        XCTAssertFalse(accept(.rightArrow, .option, end, text, true, .leftToRight))
+        XCTAssertFalse(accept(.rightArrow, .command, end, text, true, .leftToRight))
+        XCTAssertFalse(accept(.rightArrow, .control, end, text, true, .leftToRight))
+        XCTAssertFalse(accept(.rightArrow, [], end, text, true, .rightToLeft))
+
+        let composed = "cafe\u{0301}"
+        let lastChar = composed.index(before: composed.endIndex)
+        XCTAssertTrue(
+            accept(.rightArrow, [], TextSelection(insertionPoint: composed.endIndex), composed, true, .leftToRight))
+        XCTAssertFalse(accept(.rightArrow, [], TextSelection(insertionPoint: lastChar), composed, true, .leftToRight))
+    }
+
+    func testCommandsGateContentBlockingOnSwitchAndSidebarOnWidth() throws {
+        let space = makeSpace(index: 58)
+        let fixture = makeFixture(spaces: [space], selectedSpaceID: space.id, startupBehavior: .lastActiveTab)
+        fixture.model.prepareBrowser()
+        let window = MobileBrowserCommandContext(
+            model: fixture.model, transientBrowsing: BrowserTransientBrowsingCoordinator(),
+            layoutDirection: .leftToRight, toggleSidebar: {}, togglePrivateBrowsing: {}, openInPrivateBrowsing: nil)
+
+        XCTAssertNotNil(window.page)
+        XCTAssertNil(window.blockingSwitch)
+        let blocking = try XCTUnwrap(MobileBrowserCommand.all[.toggleContentBlocking])
+        XCTAssertFalse(blocking.isAvailable(window))
+        XCTAssertFalse(blocking.isEnabled(window))
+
+        let sidebar = try XCTUnwrap(MobileBrowserCommand.all[.toggleSidebar])
+        fixture.model.isWide = false
+        XCTAssertFalse(sidebar.isAvailable(window))
+        XCTAssertFalse(sidebar.isEnabled(window))
+
+        fixture.model.isWide = true
+        XCTAssertTrue(sidebar.isAvailable(window))
+        XCTAssertTrue(sidebar.isEnabled(window))
+    }
+
+    /// A window on Space `space`'s first tab, with chats of its own that ended.
+    private func makeAsking(
+        in space: SpaceState.Seed, others: [SpaceState.Seed] = [], chatCount: Int
+    ) -> (MobileBrowserRootFixture, OhmIntelligenceHost, [UUID]) {
+        let fixture = makeFixture(spaces: [space] + others, selectedSpaceID: space.id, startupBehavior: .lastActiveTab)
+        let host = OhmIntelligenceHost { OhmIntelligence(local: { _, _ in nil }, hosting: { _, _ in nil }) }
+        let ask = host.activate().ask
+        ask.isSpaceLocked = { _ in false }
+        let chats = (0..<chatCount).map { _ in UUID() }
+        ask.threads = chats.map {
+            BrowserAskThread(
+                id: $0, title: "", turns: [.init(id: UUID(), prompt: "Hi", reply: "Hello", state: .done)],
+                spaceID: space.id)
+        }
+        fixture.model.ohm = host
+        fixture.model.prepareBrowser()
+        fixture.model.sceneDidChange(to: .active)
+        return (fixture, host, chats)
     }
 
     private func makeFixture(

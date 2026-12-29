@@ -25,6 +25,9 @@ extension AskSessionStore {
         return areUnlocked(chat.touchedSpaceIDs(spaceIDForTab: lookup).union([spaceID(of: chat)]))
     }
 
+    /// Whether a problem report may tell how `chat` went. One that touched a private or a locked Space may not.
+    func canReport(_ chat: BrowserAskThread) -> Bool { isVisible(chat) && !touchesPrivateSpace(chat) }
+
     func visibleThread(_ id: UUID) -> BrowserAskThread? {
         thread(id).flatMap { isVisible($0) ? $0 : nil }
     }
@@ -34,7 +37,7 @@ extension AskSessionStore {
 
     /// The chats of Space `spaceID` that anything was said in, most recent first.
     func chats(in spaceID: UUID) -> [BrowserAskThread] {
-        visibleThreads.filter { $0.hasTurns && self.spaceID(of: $0) == spaceID }
+        visibleThreads.filter { $0.isListedChat && $0.hasTurns && self.spaceID(of: $0) == spaceID }
             .sorted { $0.updatedAt > $1.updatedAt }
     }
 
@@ -53,7 +56,7 @@ extension AskSessionStore {
         if case .chat(let id) = shown[spaceID], let chat = visibleThread(id), self.spaceID(of: chat) == spaceID {
             return chat
         }
-        return visibleThreads.first { !$0.isSettled && self.spaceID(of: $0) == spaceID }
+        return visibleThreads.first { $0.isListedChat && !$0.isSettled && self.spaceID(of: $0) == spaceID }
     }
 
     /// Makes chat `id` the one its Space shows.
@@ -62,6 +65,8 @@ extension AskSessionStore {
         shown[spaceID] = .chat(id)
         hydrateInPlace(id)
         markRead(id)
+        // One that couldn't take its results when they came, as in a locked Space, takes them now.
+        if chat.owesWake { flushPendingWakes(in: id) }
     }
 
     func showNew(in spaceID: UUID?) {
@@ -73,12 +78,17 @@ extension AskSessionStore {
         if let tabID { chatsBesideTabs[tabID] = current(in: spaceID)?.id }
     }
 
-    /// Makes Space `spaceID` show the chat that was beside tab `tabID` last, or one about it, or else a new one.
+    /// The chat of Space `spaceID` that was beside tab `tabID` last, or one about it.
+    func chat(besideTab tabID: UUID, in spaceID: UUID) -> BrowserAskThread? {
+        let chats = visibleThreads.filter { self.spaceID(of: $0) == spaceID }
+        return chats.first { $0.id == chatsBesideTabs[tabID] }
+            ?? chats.first { $0.isListedChat && $0.boundTabID == tabID }
+    }
+
+    /// Makes Space `spaceID` show the chat beside tab `tabID`, or else a new one.
     func showChat(besideTab tabID: UUID?, in spaceID: UUID?) {
         guard let tabID, let spaceID else { return showNew(in: spaceID) }
-        let chats = visibleThreads.filter { self.spaceID(of: $0) == spaceID }
-        let chat = chats.first { $0.id == chatsBesideTabs[tabID] } ?? chats.first { $0.boundTabID == tabID }
-        if let chat { show(chat.id) } else { showNew(in: spaceID) }
+        if let chat = chat(besideTab: tabID, in: spaceID) { show(chat.id) } else { showNew(in: spaceID) }
     }
 
     /// Holds what Space `spaceID` shows still, whichever of its chats goes on meanwhile.

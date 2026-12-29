@@ -16,13 +16,28 @@ struct OrbitGeneralSettingsPane: View {
     // MARK: - Variables
 
     let searchCatalog: BrowserSearchCatalog
-    #if os(iOS)
+    #if os(macOS)
+        @Environment(BrowserSoftwareUpdateService.self) private var softwareUpdates: BrowserSoftwareUpdateService?
+    #else
         let core: OhmKernel
         @AppStorage(BrowserTabLayout.storageKey) private var tabLayout = BrowserTabLayout.standard
+        @AppStorage(OhmMobileAccentColor.storageKey) private var accentColor = OhmMobileAccentColor.ohm
         @State private var isDefaultBrowser = Self.checkMobileDefaultBrowser()
     #endif
+    @Bindable private var zoom = BrowserDefaultPageZoomStore.shared
     @State private var preferences = BrowserAppPreferenceStore.shared
     @State private var appearance = BrowserDeviceAppearanceStore.shared
+    private var zoomOptions: some View {
+        let levels = Set(DescribePageZoomStep.levels + [Double(zoom.defaultZoom)])
+        return ForEach(levels.sorted(), id: \.self) { level in
+            Text(level, format: .percent).tag(CGFloat(level))
+        }
+    }
+
+    private var aiFeatures: OhmAIFeatures { OhmAIFeatures.shared }
+    private var aiFeaturesBinding: Binding<Bool> {
+        Binding(get: { aiFeatures.isEnabled }, set: { aiFeatures.setEnabled($0) })
+    }
 
     // MARK: - Body
 
@@ -35,6 +50,8 @@ struct OrbitGeneralSettingsPane: View {
                         ForEach([StartupBehavior.lastActiveTab, .showStartPage], id: \.self) { Text($0.title).tag($0) }
                     }
                     Toggle(isOn: $preferences.confirmsQuit) { Text(SettingsItem.confirmsQuit.title) }
+                    OrbitSettingsPopUp("Default page zoom", selection: $zoom.defaultZoom) { zoomOptions }
+                        .orbitSettingsGroup()
                     OrbitSettingsPictures(
                         title: "Appearance", choices: BrowserAppearanceMode.all, selection: $appearance.mode
                     ) {
@@ -51,15 +68,23 @@ struct OrbitGeneralSettingsPane: View {
                         OhmIconPicker(selection: $appearance.iconBackground)
                     }
                     .orbitSettingsGroup()
-                    OrbitSettingsPictures(
-                        title: "Command bar opens with", choices: OrbitCommandBarMode.allCases,
-                        selection: $appearance.defaultCommandBarMode
-                    ) {
-                        $0.title
-                    } picture: {
-                        commandBar($0)
+                    if aiFeatures.isEnabled {
+                        OrbitSettingsPictures(
+                            title: "Command bar opens with", choices: OrbitCommandBarMode.allCases,
+                            selection: $appearance.defaultCommandBarMode
+                        ) {
+                            $0.title
+                        } picture: {
+                            commandBar($0)
+                        }
+                        .orbitSettingsGroup()
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Toggle("AI features", isOn: aiFeaturesBinding)
+                        OrbitSettingsCaption(Text("Agents and memory"), underCheckbox: true)
                     }
                     .orbitSettingsGroup()
+                    if let softwareUpdates { OrbitSoftwareUpdateRows(updates: softwareUpdates) }
                 }
             }
         #else
@@ -78,23 +103,32 @@ struct OrbitGeneralSettingsPane: View {
                         ForEach(BrowserAppearanceMode.all, id: \.self) { Text($0.title).tag($0) }
                     }
                     .pickerStyle(.segmented)
+                    // A menu keeps the tint it was made with, so each here is made again for a new accent.
+                    Picker("Default Page Zoom", selection: $zoom.defaultZoom) { zoomOptions }.id(accentColor)
                 }
                 Section {
                     OhmIconPicker(selection: $appearance.iconBackground)
                 } header: {
                     Text(SettingsItem.appIcon.title)
                 }
+                Section {
+                    OhmAccentColorPicker(selection: $accentColor)
+                } header: {
+                    Text("Accent Color")
+                }
                 Section("Tabs") {
                     if UIDevice.current.userInterfaceIdiom == .pad {
-                        Picker("Tab layout", selection: $tabLayout) {
+                        Picker("Tab Layout", selection: $tabLayout) {
                             ForEach([BrowserTabLayout.standard, .compact]) { Text(verbatim: $0.title).tag($0) }
                         }
+                        .id(accentColor)
                     }
                     Picker(selection: $preferences.startupBehavior) {
                         ForEach(StartupBehavior.all, id: \.self) { Text($0.title).tag($0) }
                     } label: {
                         Text(SettingsItem.startupBehavior.title)
                     }
+                    .id(accentColor)
                     Toggle(isOn: focusesNewTabs) { Text("When a link opens a new tab, make it active") }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
@@ -102,14 +136,27 @@ struct OrbitGeneralSettingsPane: View {
                 }
                 Section("Search") {
                     engine("Search Engine", searchCatalog.defaultProvider, choose: searchCatalog.setDefault)
+                        .id(accentColor)
                     engine(
-                        "Private window search engine", searchCatalog.privateDefaultProvider,
-                        choose: searchCatalog.setPrivateDefault)
+                        "Private Search Engine", searchCatalog.privateDefaultProvider,
+                        choose: searchCatalog.setPrivateDefault
+                    )
+                    .id(accentColor)
                     Toggle(
                         "Search Suggestions",
                         isOn: Binding(
                             get: { searchCatalog.suggestionsEnabled },
                             set: { searchCatalog.setSuggestionsEnabled($0) }))
+                    Toggle("Prefer visited sites over search", isOn: $preferences.palette.prefersSitesOverSearch)
+                    Toggle("Autocomplete visited addresses", isOn: $preferences.palette.completesInline)
+                }
+                Section {
+                    Toggle(isOn: aiFeaturesBinding) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("AI Features")
+                            Text("Agents and memory").font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
                 }
             }
             .formStyle(.grouped)
@@ -123,8 +170,8 @@ struct OrbitGeneralSettingsPane: View {
     static func migrateWorkingShelfPreference(in defaults: UserDefaults = .standard) -> Bool {
         if defaults.object(forKey: workingShelfKey) != nil { return defaults.bool(forKey: workingShelfKey) }
         guard let data = defaults.data(forKey: legacyRowLayoutKey),
-            let legacy = try? JSONDecoder().decode(LegacyRowLayoutPreference.self, from: data),
-            let legacyValue = legacy.workingShelfEnabled
+            let legacyValue = (try? JSONDecoder().decode(LegacyRowLayoutPreference.self, from: data))?
+                .workingShelfEnabled
         else { return true }
         defaults.set(legacyValue, forKey: workingShelfKey)
         return legacyValue
@@ -144,8 +191,7 @@ struct OrbitGeneralSettingsPane: View {
                 }
                 .padding(.leading, 6)
             }
-            .frame(width: 70, height: 48, alignment: .top)
-            .background(Color(nsColor: .textBackgroundColor))
+            .frame(width: 70, height: 48, alignment: .top).background(Color(nsColor: .textBackgroundColor))
             .environment(\.colorScheme, scheme)
         }
 
@@ -172,19 +218,14 @@ struct OrbitGeneralSettingsPane: View {
 
         @MainActor
         private static func checkMobileDefaultBrowser() -> Bool {
-            if #available(iOS 18.2, *) { return (try? UIApplication.shared.isDefault(.webBrowser)) ?? false }
-            return false
+            (try? UIApplication.shared.isDefault(.webBrowser)) ?? false
         }
 
         @MainActor
         private static func openMobileDefaultBrowserSettings() {
-            let urlString: String
-            if #available(iOS 18.2, *) {
-                urlString = UIApplication.openDefaultApplicationsSettingsURLString
-            } else {
-                urlString = UIApplication.openSettingsURLString
+            if let url = URL(string: UIApplication.openDefaultApplicationsSettingsURLString) {
+                UIApplication.shared.open(url)
             }
-            if let url = URL(string: urlString) { UIApplication.shared.open(url) }
         }
 
         private var focusesNewTabs: Binding<Bool> {
@@ -204,8 +245,7 @@ struct OrbitGeneralSettingsPane: View {
                     title,
                     selection: Binding(
                         get: { provider?.name ?? choices.first?.name ?? "" },
-                        set: { name in
-                            if let chosen = choices.first(where: { $0.name == name }) { try? choose(chosen) }
+                        set: { name in if let chosen = choices.first(where: { $0.name == name }) { try? choose(chosen) }
                         })
                 ) { ForEach(choices, id: \.name) { Text($0.title).tag($0.name) } }
             }
@@ -213,9 +253,97 @@ struct OrbitGeneralSettingsPane: View {
     #endif
 }
 
+// MARK: - Software Updates
+
+#if os(macOS)
+    /// Which Ohm runs, where its next update stands, and how it looks for one.
+    private struct OrbitSoftwareUpdateRows: View {
+        // MARK: - Variables
+
+        @Bindable var updates: BrowserSoftwareUpdateService
+        private let about = BrowserAboutBuildInformation.current
+
+        // MARK: - Body
+
+        var body: some View {
+            OrbitSettingsRow("Software Update") {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("Version \(about.version) (\(about.build))")
+                        if let commit = about.commit {
+                            Text(verbatim: String(commit.prefix(7))).monospaced().foregroundStyle(.secondary)
+                        }
+                    }
+                    .textSelection(.enabled)
+                    if updates.isEnabled {
+                        status
+                    } else {
+                        OrbitSettingsCaption(failure: updates.startErrorDescription)
+                            ?? OrbitSettingsCaption(Text("This copy of Ohm doesn’t update itself."))
+                    }
+                }
+                .frame(width: OrbitSettingsMetrics.captionWidth, alignment: .leading)
+            }
+            .orbitSettingsGroup()
+            if updates.isEnabled {
+                if updates.offeredChannels.count > 1 {
+                    OrbitSettingsPopUp("Update channel", selection: $updates.channel) {
+                        ForEach(updates.offeredChannels) { Text($0.title).tag($0) }
+                    }
+                    OrbitSettingsCaption(Text(updates.channel.guidance))
+                }
+                Toggle("Check for updates automatically", isOn: $updates.automaticallyChecksForUpdates)
+                Toggle("Download updates automatically", isOn: $updates.automaticallyDownloadsUpdates)
+                    .disabled(!updates.automaticallyChecksForUpdates)
+            }
+        }
+
+        @ViewBuilder
+        private var status: some View {
+            switch updates.status {
+            case .idle:
+                Button("Check for Updates…", action: updates.checkForUpdates)
+            case .checking:
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Checking for Updates").foregroundStyle(.secondary)
+                }
+            case .upToDate(let checkedAt):
+                OrbitSettingsCaption(
+                    Text("Up to date. Last checked \(checkedAt.formatted(date: .abbreviated, time: .shortened))."))
+                Button("Check for Updates…", action: updates.checkForUpdates)
+            case .available(let version, let notes):
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Update Available")
+                    OrbitSettingsCaption(Text("Version \(version)"))
+                    if let notes { OrbitSettingsCaption(Text(verbatim: notes)).lineLimit(3) }
+                }
+                Button("Install Update", action: updates.installAvailableUpdate).buttonStyle(.borderedProminent)
+            case .downloading(let version, let fraction):
+                ProgressView(value: fraction) { Text("Downloading Ohm \(version)") }
+                    .progressViewStyle(.linear)
+            case .readyToInstall(let version):
+                Text("Ohm \(version) is ready to install.")
+                Button("Restart to Update", action: updates.restartToInstall).buttonStyle(.borderedProminent)
+            case .failed(let message):
+                OrbitSettingsCaption(failure: message)
+                Button("Try Again", action: updates.checkForUpdates)
+            }
+        }
+    }
+#endif
+
 // MARK: - Spaces
 
 struct OrbitSpacesSettingsPane: View {
+    // MARK: - Types
+
+    /// A deletion the person has been asked to confirm.
+    private struct Deletion {
+        let space: SpaceModel
+        let includesSubSpaces: Bool
+    }
+
     // MARK: - Variables
 
     let browser: BrowserStore
@@ -224,9 +352,11 @@ struct OrbitSpacesSettingsPane: View {
     #if os(macOS)
         @State private var selectedSpaceID: UUID?
         @State private var renameError: String?
+    #else
+        @Environment(\.ohmAccent) private var ohmAccent
     #endif
     @State private var editedSpace: SpaceSheet.Subject?
-    @State private var deletingSpace: SpaceModel?
+    @State private var deletion: Deletion?
     @State private var errorMessage: String?
 
     // MARK: - Body
@@ -235,39 +365,49 @@ struct OrbitSpacesSettingsPane: View {
         content
             .sheet(item: $editedSpace) { SpaceSheet($0, browser: browser, access: spaceAccess) }
             .confirmationDialog(
-                "Delete “\(deletingSpace?.settings.name ?? "")”?", isPresented: .isPresent($deletingSpace),
-                titleVisibility: .visible
-            ) {
-                if let space = deletingSpace { Button("Delete Space", role: .destructive) { delete(space) } }
-                Button("Cancel", role: .cancel) { deletingSpace = nil }
+                deletion.map(title(of:)) ?? "", isPresented: .isPresent($deletion), titleVisibility: .visible,
+                presenting: deletion
+            ) { asked in
+                if handsGroupOver(asked) {
+                    ForEach(subSpaces(of: asked.space)) { heir in
+                        Button("Keep in \(heir.settings.name)", role: .destructive) {
+                            delete(asked.space, newPrimaryID: heir.id)
+                        }
+                    }
+                } else {
+                    Button(confirmation(of: asked), role: .destructive) {
+                        if asked.includesSubSpaces { deleteGroup(asked.space) } else { delete(asked.space) }
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
             } message: {
-                Text(
-                    deletingSpace?.settings.requiresAuthentication == true
-                        ? "Everything in it is deleted, with its chats, passwords and passkeys."
-                        : "Its tabs, history and website data are deleted. Your chats, passwords and passkeys are kept."
-                )
+                Text(verbatim: message(of: $0))
             }
     }
 
     #if os(macOS)
         private var selectedSpace: SpaceModel? {
-            browser.spaceModel(selectedSpaceID ?? browser.selectedSpaceID) ?? browser.spaceModels.first
+            let spaces = browser.availableSpaces
+            return spaces.first { $0.id == selectedSpaceID ?? browser.selectedSpaceID } ?? spaces.first
         }
 
         private var content: some View {
             OrbitSettingsListDetail {
-                List(
-                    selection: Binding(get: { selectedSpace?.id }, set: { selectedSpaceID = $0 ?? selectedSpaceID })
-                ) {
-                    ForEach(browser.spaceModels) { space in
+                List(selection: Binding(get: { selectedSpace?.id }, set: { selectedSpaceID = $0 ?? selectedSpaceID })) {
+                    ForEach(browser.availableSpaces) { space in
                         HStack {
-                            Label(space.settings.name, systemImage: space.settings.symbol)
+                            Label {
+                                Text(verbatim: space.settings.name)
+                            } icon: {
+                                SpaceAccentIcon(space: space)
+                            }
                             Spacer()
                             if spaceAccess.isLocked(space) {
                                 Image(systemName: "lock.fill").accessibilityLabel("Space Locked")
                             }
                         }
-                        .frame(height: 32).listRowSeparator(.hidden).listItemTint(.monochrome)
+                        .frame(height: 32).listRowSeparator(.hidden)
+                        .contextMenu { spaceActionMenuItems(for: space) }
                     }
                 }
             } detail: {
@@ -282,7 +422,12 @@ struct OrbitSpacesSettingsPane: View {
                                 OrbitSpaceNameField(name: space.settings.name) { rename(space, to: $0) }
                             }
                             OrbitSettingsCaption(failure: renameError)
-                            Button("Edit Space…") { editedSpace = .edit(space.id) }
+                            HStack {
+                                Button("Edit Space…") { editedSpace = .edit(space.id) }
+                                if spaceAccess.canLock(space) {
+                                    Button("Lock Space", systemImage: "lock.fill") { spaceAccess.lock(space.id) }
+                                }
+                            }
                             OrbitSpaceBrowsingRows(browser: browser, space: space)
                         }
                     }
@@ -291,8 +436,19 @@ struct OrbitSpacesSettingsPane: View {
             } footer: {
                 Button("New Space…", systemImage: "plus") { editedSpace = .new }
                     .orbitSettingsListButton().help("New Space")
-                Button("Delete Space", systemImage: "minus") { deletingSpace = selectedSpace }
-                    .orbitSettingsListButton().help("Delete Space").disabled(browser.spaceModels.count < 2)
+                if let space = selectedSpace {
+                    if subSpaces(of: space).isEmpty {
+                        Button("Delete Space", systemImage: "minus") { askToDelete(space) }
+                            .orbitSettingsListButton().help("Delete Space").disabled(!canDelete(space))
+                    } else {
+                        Menu {
+                            deletionMenuItems(for: space).labelStyle(.titleAndIcon)
+                        } label: {
+                            Label("Delete Space", systemImage: "minus").orbitSettingsListButton()
+                        }
+                        .menuStyle(.button).menuIndicator(.hidden).fixedSize().help("Delete Space")
+                    }
+                }
                 OrbitSettingsCaption(failure: errorMessage)
             }
         }
@@ -300,7 +456,7 @@ struct OrbitSpacesSettingsPane: View {
         private var content: some View {
             Form {
                 Section {
-                    ForEach(browser.spaceModels) { space in
+                    ForEach(browser.availableSpaces) { space in
                         let isLocked = spaceAccess.isLocked(space)
                         Group {
                             if browser.isPrivateBrowsing {
@@ -313,19 +469,22 @@ struct OrbitSpacesSettingsPane: View {
                                 }
                             }
                         }
-                        .contextMenu { spaceActionMenuItems(for: space, isLocked: isLocked) }
+                        .contextMenu { spaceActionMenuItems(for: space) }
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            if browser.spaceModels.count > 1 {
-                                Button("Delete", systemImage: "trash") { deletingSpace = space }.tint(.red)
+                            if canDelete(space) {
+                                Button("Delete", systemImage: "trash") { askToDelete(space) }
+                                    .tint(OhmStatusTone.danger.color)
                             }
                             if !isLocked {
                                 Button("Edit", systemImage: "pencil") { editedSpace = .edit(space.id) }
-                                    .tint(.accentColor)
+                                    .tint(ohmAccent)
                             }
                         }
                     }
                     Button("New Space…", systemImage: "plus") { editedSpace = .new }
-                    if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(.red) }
+                    if let errorMessage {
+                        Text(verbatim: errorMessage).font(.caption).foregroundStyle(OhmStatusTone.danger.color)
+                    }
                 } header: {
                     Text("Spaces")
                 } footer: {
@@ -337,9 +496,12 @@ struct OrbitSpacesSettingsPane: View {
 
         private func spaceRow(_ space: SpaceModel, isLocked: Bool) -> some View {
             HStack(spacing: 10) {
-                Image(systemName: space.settings.symbol).frame(width: 20).foregroundStyle(.secondary)
+                SpaceAccentIcon(space: space, size: 26)
                 Text(space.settings.name).fontWeight(.medium)
-                if isLocked { Image(systemName: "lock.fill").font(.caption).foregroundStyle(.secondary) }
+                if isLocked {
+                    Image(systemName: "lock.fill").font(.caption).foregroundStyle(.secondary)
+                        .accessibilityLabel("Space Locked")
+                }
                 if browser.selectedSpaceID == space.id {
                     Text("Active").font(.caption2).padding(.horizontal, 6).padding(.vertical, 1)
                         .background(.secondary.opacity(0.16), in: Capsule())
@@ -348,31 +510,141 @@ struct OrbitSpacesSettingsPane: View {
             }
             .contentShape(Rectangle())
         }
-
-        @ViewBuilder
-        private func spaceActionMenuItems(for space: SpaceModel, isLocked: Bool) -> some View {
-            Group {
-                if !isLocked { Button("Edit Space…", systemImage: "pencil") { editedSpace = .edit(space.id) } }
-                if browser.spaceModels.count > 1 {
-                    if !isLocked { Divider() }
-                    Button("Delete Space", systemImage: "trash", role: .destructive) { deletingSpace = space }
-                }
-            }
-            .labelStyle(.titleAndIcon)
-        }
     #endif
 
-    // MARK: - Actions - Spaces
+    // MARK: - Actions - Menus
 
-    private func delete(_ space: SpaceModel) {
-        deletingSpace = nil
+    @ViewBuilder
+    private func spaceActionMenuItems(for space: SpaceModel) -> some View {
+        Group {
+            if !spaceAccess.isLocked(space) {
+                Button("Edit Space…", systemImage: "pencil") { editedSpace = .edit(space.id) }
+            }
+            if spaceAccess.canLock(space) {
+                Button("Lock Space", systemImage: "lock.fill") { spaceAccess.lock(space.id) }
+            }
+            Divider()
+            deletionMenuItems(for: space)
+        }
+        .labelStyle(.titleAndIcon)
+    }
+
+    @ViewBuilder
+    private func deletionMenuItems(for space: SpaceModel) -> some View {
+        Button("Delete Space…", systemImage: "trash", role: .destructive) { askToDelete(space) }
+            .disabled(!canDelete(space))
+        if !subSpaces(of: space).isEmpty {
+            Button(
+                "Delete “\(space.settings.name)” and Its Sub-Spaces…", systemImage: "trash", role: .destructive
+            ) {
+                askToDelete(space, includingSubSpaces: true)
+            }
+            .disabled(!canDelete(space, includingSubSpaces: true))
+        }
+    }
+
+    // MARK: - Actions - Deleting
+
+    /// The Sub-Spaces that `space` leads and that stay.
+    private func subSpaces(of space: SpaceModel) -> [SpaceModel] {
+        browser.availableSpaces.filter { $0 !== space && browser.primary(of: $0) === space }
+    }
+
+    /// Whether a Space would be left once `space` is gone.
+    private func canDelete(_ space: SpaceModel, includingSubSpaces: Bool = false) -> Bool {
+        browser.availableSpaces.count > 1 + (includingSubSpaces ? subSpaces(of: space).count : 0)
+    }
+
+    /// Whether `deletion` leaves Sub-Spaces, one of which takes over what they share.
+    private func handsGroupOver(_ deletion: Deletion) -> Bool {
+        !deletion.includesSubSpaces && !subSpaces(of: deletion.space).isEmpty
+    }
+
+    /// Asks before deleting. A locked Space that leads Sub-Spaces is unlocked first, since what its group shares
+    /// passes on or goes with it.
+    private func askToDelete(_ space: SpaceModel, includingSubSpaces: Bool = false) {
+        errorMessage = nil
+        let asked = Deletion(space: space, includesSubSpaces: includingSubSpaces)
+        guard !subSpaces(of: space).isEmpty, spaceAccess.isLocked(space) else {
+            deletion = asked
+            return
+        }
         Task {
             do {
-                try await browser.deleteSpace(space.id, dataDeleter: dataDeleter)
-                errorMessage = nil
-            } catch {
-                errorMessage = error.localizedDescription
+                if try await spaceAccess.unlockUnlessCanceled(space) { deletion = asked }
+            } catch { errorMessage = error.localizedDescription }
+        }
+    }
+
+    private func title(of deletion: Deletion) -> String {
+        let name = deletion.space.settings.name
+        let title =
+            if deletion.includesSubSpaces {
+                try? SpaceQuestionLabel.deleteGroupTitle.localizedText(
+                    argument: name, count: subSpaces(of: deletion.space).count)
+            } else {
+                try? SpaceQuestionLabel.deleteSpaceTitle.localizedText(argument: name)
             }
+        return title ?? name
+    }
+
+    private func confirmation(of deletion: Deletion) -> String {
+        let label: SpaceQuestionLabel =
+            deletion.includesSubSpaces
+            ? .deleteGroupConfirm
+            : browser.primary(of: deletion.space) === deletion.space ? .deleteStandaloneConfirm : .deleteSubSpaceConfirm
+        return (try? label.localizedPlainText()) ?? String(localized: "Delete Space")
+    }
+
+    /// What goes, in the core's words, then what becomes of the chats, passwords and passkeys, which it leaves out.
+    private func message(of deletion: Deletion) -> String {
+        let space = deletion.space
+        let primary = browser.primary(of: space)
+        let handsOver = handsGroupOver(deletion)
+        let goes =
+            if deletion.includesSubSpaces {
+                try? SpaceQuestionLabel.deleteGroupMessage.localizedPlainText()
+            } else if handsOver {
+                try? SpaceQuestionLabel.deletePrimaryMessage.localizedText(argument: space.settings.name)
+            } else if primary !== space {
+                try? SpaceQuestionLabel.deleteSubSpaceMessage.localizedText(argument: primary.settings.name)
+            } else {
+                try? SpaceQuestionLabel.deleteStandaloneMessage.localizedPlainText()
+            }
+        // A protected Space takes its chats along, unless a Sub-Space takes over; see `BrowserStore.deleteSpace`.
+        let kept =
+            space.settings.requiresAuthentication && !handsOver
+            ? String(localized: "Chats are deleted too. Passwords and passkeys are kept.")
+            : String(localized: "Chats, passwords and passkeys are kept.")
+        return [goes, kept].compactMap(\.self).joined(separator: "\n\n")
+    }
+
+    private func delete(_ space: SpaceModel, newPrimaryID: UUID? = nil) {
+        Task {
+            do {
+                try await browser.deleteSpace(space.id, newPrimaryID: newPrimaryID, dataDeleter: dataDeleter)
+                errorMessage = nil
+            } catch { errorMessage = error.localizedDescription }
+        }
+    }
+
+    private func deleteGroup(_ space: SpaceModel) {
+        // The core deletes a locked group too, so a lock that closed while the person was asked is minded here.
+        guard !spaceAccess.isLocked(space) else {
+            errorMessage = String(localized: "Unlock this Space before deleting it.")
+            return
+        }
+        let leaving = Set(subSpaces(of: space).map(\.id) + [space.id])
+        Task {
+            do {
+                try browser.family.commit(
+                    BeginDeletingSpaceGroup(
+                        workspaceID: browser.family.workspaceID, windowID: browser.windowID, spaceID: space.id),
+                    from: browser)
+                await browser.resumePendingSpaceDeletions(dataDeleter: dataDeleter)
+                let remains = browser.spaceModels.contains { leaving.contains($0.id) }
+                errorMessage = remains ? browser.localSyncErrorDescription : nil
+            } catch { errorMessage = error.localizedDescription }
         }
     }
 
@@ -400,10 +672,9 @@ struct OrbitSpacesSettingsPane: View {
 extension SiteOrigin {
     init?(domainInput raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        let candidate = trimmed.contains("://") ? trimmed : "https://\(trimmed)"
-        guard let url = URL(string: candidate), url.webScheme != nil, let origin = SiteOrigin(url: url),
-            origin.host.contains(".") || origin.host == "localhost"
+        guard !trimmed.isEmpty,
+            let url = URL(string: trimmed.contains("://") ? trimmed : "https://\(trimmed)"), url.webScheme != nil,
+            let origin = SiteOrigin(url: url), origin.host.contains(".") || origin.host == "localhost"
         else { return nil }
         self = origin
     }

@@ -82,7 +82,7 @@ private struct DeviceLinkRequestView: View {
     private var access: String {
         request.scope >= .approve
             ? BrowserDeviceLinkAccess.linkingGrants
-            : String(localized: "It can see and send tabs and read Ask here, and they sync.")
+            : String(localized: "It can see and send tabs and read Agents here, and they sync.")
     }
 
     // MARK: - Body

@@ -1,14 +1,33 @@
 import Foundation
 import OhmCore
 
+private struct MacSyncCheck {
+    // gdp: law An unpaired Mac cannot sync: !paired implies !result
+    // gdp: law An earlier pairing cannot sync: generation != current implies !result
+    func permits(generation: Int, current: Int, paired: Bool, canceled: Bool) -> Bool {
+        return generation == current && paired && !canceled
+    }
+}
+
 /// Every paired Mac's chats in one list, beside this Mac's own on a Mac. A chat belongs to the Mac that runs it:
 /// this device keeps what that Mac last said, so it can be read while the Mac is offline, and passes on what the
 /// person does to it.
 extension AskSessionStore {
     // MARK: - Actions - Following
 
+    func isCurrent(_ mac: UUID, _ generation: Int) -> Bool {
+        MacSyncCheck().permits(
+            generation: generation, current: macGenerations[mac, default: 0],
+            paired: deviceLink.pairedMacs.contains { $0.id == mac }, canceled: Task.isCancelled)
+    }
+
     /// Follows whichever Macs are linked from now on, as a Mac does while Ask is in use.
     func followLinkedMacs() {
+        guard OhmAIFeatures.shared.isEnabled else {
+            followed?.task.cancel()
+            followed = nil
+            return
+        }
         let macs = withObservationTracking {
             deviceLink.pairedMacs.map(\.id)
         } onChange: { [weak self] in
@@ -27,12 +46,19 @@ extension AskSessionStore {
     }
 
     private func follow(_ mac: UUID) async {
+        let generation = macGenerations[mac, default: 0]
         var tries = 0
-        while !Task.isCancelled {
+        while isCurrent(mac, generation), OhmAIFeatures.shared.isEnabled {
             if let changes = await remote.chatChanges(on: mac) {
                 tries = 0
-                await syncChats(with: mac)
-                for await _ in changes { await syncChats(with: mac) }
+                guard isCurrent(mac, generation), OhmAIFeatures.shared.isEnabled else { break }
+                if await syncChats(with: mac) {
+                    for await _ in changes {
+                        guard isCurrent(mac, generation), OhmAIFeatures.shared.isEnabled else { break }
+                        // The Mac won't say again what it didn't get to answer.
+                        guard await syncChats(with: mac) else { break }
+                    }
+                }
             }
             try? await Task.sleep(for: Self.remoteRetryDelays[min(tries, Self.remoteRetryDelays.count - 1)])
             tries += 1
@@ -40,14 +66,29 @@ extension AskSessionStore {
     }
 
     /// Tells `mac` what the person did to its chats here, then takes the ones it has, newest first. One sync with a
-    /// Mac waits for the one before it, so a list read before a change was told never undoes it.
-    func syncChats(with mac: UUID) async {
+    /// Mac waits for the one before it, so a list read before a change was told never undoes it. False when the Mac
+    /// left something unanswered.
+    @discardableResult
+    func syncChats(with mac: UUID) async -> Bool {
+        let generation = macGenerations[mac, default: 0]
+        guard isCurrent(mac, generation) else { return true }
         let earlier = macSyncs[mac]
         let sync = Task {
-            await earlier?.value
-            await tellChanges(to: mac)
-            guard let list = try? await remote.chats(on: mac) else { return }
+            _ = await earlier?.value
+            guard isCurrent(mac, generation) else { return true }
+            await tellChanges(to: mac, generation: generation)
+            guard isCurrent(mac, generation) else { return true }
+            let list: BrowserAskHostedChats
+            do { list = try await remote.chats(on: mac) } catch { return !OhmRemoteAskBackend.isUnanswered(error) }
+            guard isCurrent(mac, generation) else { return true }
             let chats = list.chats
+            var isAnswered = true
+            if let allowsRemoteTakeover = list.allowsRemoteTakeover {
+                takeover.setHostAllowsRemoteTakeover(allowsRemoteTakeover, for: mac)
+            }
+            if let hostLoad = list.hostLoad, macModels[mac]?.hostLoad != hostLoad {
+                macModels[mac, default: .init()].hostLoad = hostLoad
+            }
             if macModels[mac]?.spaceIDs != list.spaceIDs || macModels[mac]?.entries != list.folders {
                 macModels[mac, default: .init()].spaceIDs = list.spaceIDs
                 macModels[mac]?.entries = list.folders
@@ -58,38 +99,98 @@ extension AskSessionStore {
                 guard let own = threads.first(where: { $0.isChat(chat.thread.id, on: mac) }),
                     own.remoteVersion != chat.thread.remoteVersion, !isFollowing(own)
                 else { continue }
-                guard let turns = try? await remote.turns(of: chat.thread.id, on: mac) else { break }
-                take(turns, version: chat.thread.remoteVersion, in: own.id)
+                do {
+                    let turns = try await remote.turns(of: chat.thread.id, on: mac)
+                    guard isCurrent(mac, generation) else { return true }
+                    take(turns, version: chat.thread.remoteVersion, in: own.id)
+                } catch {
+                    guard OhmRemoteAskBackend.isUnanswered(error) else { continue }
+                    isAnswered = false
+                    break
+                }
             }
+            guard isCurrent(mac, generation) else { return true }
             save()
             heardMacs.insert(mac)
+            syncDelegatedTasks(on: mac)
+            await confirmStops(on: mac)
+            return isAnswered
         }
         macSyncs[mac] = sync
-        await sync.value
+        let isAnswered = await sync.value
+        if macSyncs[mac] == sync { macSyncs[mac] = nil }
+        return isAnswered
     }
 
-    /// Reads chat `id` from its Mac now, for a person who opened one whose turns haven't come yet.
-    func loadTurns(of id: UUID) async {
-        guard let thread = threadMetadata(id), !thread.hasTurns, let mac = thread.hostDeviceID,
-            let session = thread.remoteSessionID, let turns = try? await remote.turns(of: session, on: mac)
-        else { return }
-        take(turns, version: nil, in: id)
+    /// Reads chat `id` from its Mac now, for a person who opened one whose turns haven't come yet or whose file here
+    /// can't be read.
+    @discardableResult
+    func loadTurns(of id: UUID) async -> AskTurnsLoad {
+        guard let mac = threadMetadata(id)?.hostDeviceID, let session = threadMetadata(id)?.remoteSessionID
+        else { return .loaded }
+        hydrateInPlace(id, evict: false, waitForPendingWrite: true)
+        guard let thread = threadMetadata(id), thread.isCold || !thread.hasTurns else { return .loaded }
+        let generation = macGenerations[mac, default: 0]
+        guard isCurrent(mac, generation) else { return .unavailable }
+        do {
+            let turns = try await remote.turns(of: session, on: mac)
+            guard isCurrent(mac, generation) else { return .unavailable }
+            take(turns, version: nil, in: id)
+            save()
+            return .loaded
+        } catch {
+            return canReach(mac) ? .failed : .unavailable
+        }
     }
 
-    /// Looks for chat `id`'s Mac, which had it at work, until it says how that went.
+    /// Looks for chat `id`'s Mac, which had it at work, until it says how that went. A chat that waits for the result
+    /// hears after a few tries that nobody can say, and the chat itself goes on being looked for.
     func rejoin(_ id: UUID) {
+        guard let mac = threadMetadata(id)?.hostDeviceID else { return }
+        let generation = macGenerations[mac, default: 0]
+        let delays = delegatedRetryDelays + Self.remoteRetryDelays
+        let first = delegatedTask(of: id) == nil ? delegatedRetryDelays.count : 0
         Task { [weak self] in
-            for attempt in 0... {
-                if attempt > 0 {
-                    try? await Task.sleep(for: Self.remoteRetryDelays[min(attempt, Self.remoteRetryDelays.count) - 1])
-                }
+            for attempt in first... {
+                if attempt > first { try? await Task.sleep(for: delays[min(attempt, delays.count) - 1]) }
                 guard let self, let thread = thread(id), thread.lifecycleState == .unreachable,
-                    let mac = thread.hostDeviceID, let session = thread.remoteSessionID
+                    thread.hostDeviceID == mac, isCurrent(mac, generation), let session = thread.remoteSessionID
                 else { return }
-                guard let turns = try? await remote.turns(of: session, on: mac) else { continue }
+                guard let turns = try? await remote.turns(of: session, on: mac) else {
+                    guard attempt == delegatedRetryDelays.count, first == 0 else { continue }
+                    let name = hosts.first { $0.id == mac }?.name ?? "its Mac"
+                    syncDelegatedTask(
+                        of: id,
+                        as: .failed(
+                            "Following this task on \(name) failed repeatedly, so it may still run there "
+                                + "(task_cancel stops it)."))
+                    continue
+                }
+                guard isCurrent(mac, generation) else { return }
                 take(turns, version: nil, in: id)
+                await syncChats(with: mac)
                 return
             }
+        }
+    }
+
+    // MARK: - Actions - Waiting
+
+    func canReach(_ mac: UUID) -> Bool {
+        deviceLink.pairedMacs.contains { $0.id == mac && $0.isReachable }
+    }
+
+    /// Has the Mac of chat `id` stop everything the chat waits for there, and takes how the chat stands then. The bar
+    /// stays until the Mac says so, since a Mac out of reach goes on waiting.
+    func stopPendingWorkOnMac(of id: UUID) {
+        guard let thread = threadMetadata(id), !thread.isRunning, let mac = thread.hostDeviceID,
+            let session = thread.remoteSessionID, isWaitingForBackgroundWork(for: id)
+        else { return }
+        let bridge = deviceLink.bridge
+        Task { [weak self] in
+            // Naming no turn, it stops what the idle chat waits for.
+            guard (try? await bridge.call(mac) { try await $0.stopChatSession(session) }) == true else { return }
+            await self?.syncChats(with: mac)
         }
     }
 
@@ -99,16 +200,20 @@ extension AskSessionStore {
     func tellMac(of id: UUID, _ change: (inout ChatChange) -> Void) {
         guard let thread = thread(id), let mac = thread.hostDeviceID, let session = thread.remoteSessionID
         else { return }
+        let generation = macGenerations[mac, default: 0]
+        guard isCurrent(mac, generation) else { return }
         var changes = macModels[mac]?.changes ?? [:]
         change(&changes[session, default: ChatChange()])
         macModels[mac, default: .init()].changes = changes
         saveMacModels()
-        Task { await syncChats(with: mac) }
+        Task {
+            if isCurrent(mac, generation) { await syncChats(with: mac) }
+        }
     }
 
-    private func tellChanges(to mac: UUID) async {
+    private func tellChanges(to mac: UUID, generation: Int) async {
         for (session, change) in macModels[mac]?.changes ?? [:] {
-            guard await remote.change(session, change, on: mac) else { return }
+            guard await remote.change(session, change, on: mac), isCurrent(mac, generation) else { return }
             let left = macModels[mac]?.changes?[session]?.left(after: change)
             macModels[mac]?.changes?[session] = left
         }
@@ -138,28 +243,61 @@ extension AskSessionStore {
         threads.first { $0.remoteSessionID == session } ?? thread(session)
     }
 
+    /// A remote ID only identifies a conversation together with the Mac that assigned it.
+    func chat(for target: AgentNotificationDestination, allowingParent: Bool = true) -> BrowserAskThread? {
+        func match(_ session: UUID) -> BrowserAskThread? {
+            if let host = target.hostDeviceID {
+                return threads.first { $0.isChat(session, on: host) && !$0.isArchived }
+            }
+            return threads.first { $0.hostDeviceID == nil && $0.id == session && !$0.isArchived }
+        }
+        if let exact = match(target.sessionID) { return exact }
+        return allowingParent ? target.parentSessionID.flatMap(match) : nil
+    }
+
+    func touchesPrivateSpace(_ chat: BrowserAskThread) -> Bool {
+        let spaces = chat.touchedSpaceIDs(spaceIDForTab: spaceIDForTab ?? { _ in nil })
+        return spaces.compactMap(\.self).contains { isPrivateSpace?($0) == true }
+    }
+
+    func lockedSpaces(of chat: BrowserAskThread) -> [UUID] {
+        let spaces = chat.touchedSpaceIDs(spaceIDForTab: spaceIDForTab ?? { _ in nil }).union([spaceID(of: chat)])
+        return spaces.compactMap(\.self).filter { isSpaceLocked?($0) == true }.sorted { $0.uuidString < $1.uuidString }
+    }
+
     /// Answers question `id` of Mac `mac` from outside the chat, which may not be here yet. False when the Mac
     /// couldn't be reached.
     func answer(_ id: UUID, isAllowed: Bool, on mac: UUID) async -> Bool {
-        guard await remote.answer(approvalID: id, allowed: isAllowed, always: false, hostDeviceID: mac) else {
+        let generation = macGenerations[mac, default: 0]
+        guard isCurrent(mac, generation),
+            await remote.answer(approvalID: id, allowed: isAllowed, always: false, hostDeviceID: mac)
+        else {
             return false
         }
+        guard isCurrent(mac, generation) else { return false }
         await syncChats(with: mac)
-        return true
+        return isCurrent(mac, generation)
     }
 
     /// Lets go of Mac `mac`'s chats, once it is no longer linked. The Mac keeps them.
     func forgetChats(of mac: UUID) {
+        macGenerations[mac, default: 0] += 1
+        macSyncs.removeValue(forKey: mac)?.cancel()
+        forgetRemoteProviders(for: mac)
+        heardMacs.remove(mac)
+        if shownMacID == mac { shownMacID = nil }
+        if activeTakeover?.hostDeviceID == mac { dismissRemoteTakeover() }
+        takeover.setHostAllowsRemoteTakeover(nil, for: mac)
+        routingHosts.remove(mac)
+        if notificationDestination?.hostDeviceID == mac { notificationDestination = nil }
         let goneThreads = threads.filter { $0.hostDeviceID == mac }
         guard !goneThreads.isEmpty else { return }
-        for thread in goneThreads {
-            for turn in thread.turns { running.removeValue(forKey: turn.id)?.cancel() }
-            markDeleted(thread.id)
-        }
+        for thread in goneThreads { forgetRemoteThread(thread) }
         let gone = goneThreads.flatMap(\.turns)
         mutateThreads { threads in
             threads.removeAll { $0.hostDeviceID == mac }
         }
+        syncDelegatedTasks(on: mac)
         forgetWorks(of: gone)
         save()
     }
@@ -170,8 +308,62 @@ extension AskSessionStore {
         return macs.count > 1 ? macs.first { $0.id == shownMacID } : nil
     }
 
-    /// The Mac a new chat in Space `spaceID` goes to: the one the list is narrowed to, or else the one last used, in
-    /// that Space if it can be, among those that can be reached and have the Space.
+    /// Latest sampled host load reported by paired Mac `hostID`, if available.
+    func hostLoad(for hostID: UUID?) -> DeviceHostLoad? {
+        hostID.flatMap { macModels[$0]?.snapshot?.hostLoad }
+    }
+
+    /// Selects the least-loaded eligible paired Mac for automatic offload.
+    /// Never offloads Private Spaces, Locked Spaces, or turns bound to an unshared local folder.
+    func offloadTarget(
+        forSpaceID spaceID: UUID?,
+        isPrivateSpace: Bool,
+        isLockedSpace: Bool,
+        hasLocalFolder: Bool,
+        providerID: String?
+    ) -> BrowserAskHost? {
+        let pairedByID = Dictionary(uniqueKeysWithValues: deviceLink.pairedMacs.map { ($0.id, $0) })
+        let candidates = hosts.compactMap { host -> DeviceHostLoad.OffloadCandidate? in
+            guard let id = host.id else { return nil }
+            let access = host.access ?? pairedByID[id]?.access
+            let hostProviders = providers(for: id)
+            let hasReadyProvider: Bool
+            if let providerID {
+                hasReadyProvider = hostProviders.contains { $0.id == providerID && $0.isReady }
+            } else {
+                hasReadyProvider = hostProviders.contains(where: \.isReady)
+            }
+            let supportsSpace =
+                spaceID.flatMap { targetSpace in
+                    macModels[id]?.spaceIDs.map { $0.isEmpty || $0.contains(targetSpace) }
+                } ?? true
+            return DeviceHostLoad.OffloadCandidate(
+                id: id,
+                hasAskAndTabsScope: access == .askAndTabs,
+                isReachable: host.isReachable,
+                load: host.load ?? hostLoad(for: id),
+                hasReadyProvider: hasReadyProvider,
+                supportsSpace: supportsSpace)
+        }
+        guard
+            let chosenID = DeviceHostLoad.selectOffloadTarget(
+                isPrivateSpace: isPrivateSpace,
+                isLockedSpace: isLockedSpace,
+                hasLocalFolder: hasLocalFolder,
+                candidates: candidates),
+            let chosen = hosts.first(where: { $0.id == chosenID })
+        else { return nil }
+        return BrowserAskHost(
+            id: chosen.id,
+            name: chosen.name,
+            symbol: chosen.symbol,
+            isReachable: chosen.isReachable,
+            access: chosen.access ?? pairedByID[chosenID]?.access,
+            load: chosen.load ?? hostLoad(for: chosenID))
+    }
+
+    /// The Mac a new chat in Space `spaceID` goes to: the one the list is narrowed to, or else the least-loaded
+    /// reachable Mac that has the Space, breaking ties by recent use in that Space.
     func macForNewChat(in spaceID: UUID?) -> BrowserLinkedDevice? {
         if let shownMac { return shownMac }
         let macs = deviceLink.pairedMacs
@@ -179,10 +371,28 @@ extension AskSessionStore {
         let able = online.filter { mac in spaceID.map { macModels[mac.id]?.spaceIDs?.contains($0) == true } ?? true }
         let suited = able.isEmpty ? online : able
         let recent = threads.filter { $0.remoteSessionID != nil }.sorted { $0.updatedAt > $1.updatedAt }
-        let used = (recent.filter { $0.spaceID == spaceID } + recent).lazy.compactMap { chat in
-            suited.first { $0.id == chat.hostDeviceID }
+        let recentIDs = (recent.filter { $0.spaceID == spaceID } + recent).compactMap(\.hostDeviceID)
+        let recentOrder = Dictionary(
+            recentIDs.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        if let best = suited.min(by: { lhs, rhs in
+            let leftLoad = hostLoad(for: lhs.id)
+            let rightLoad = hostLoad(for: rhs.id)
+            let leftTier = leftLoad.map { $0.isOverloaded ? 2 : 0 } ?? 1
+            let rightTier = rightLoad.map { $0.isOverloaded ? 2 : 0 } ?? 1
+            if leftTier != rightTier { return leftTier < rightTier }
+            if let leftScore = leftLoad?.routingScore, let rightScore = rightLoad?.routingScore,
+                leftScore != rightScore
+            {
+                return leftScore < rightScore
+            }
+            let leftRank = recentOrder[lhs.id] ?? Int.max
+            let rightRank = recentOrder[rhs.id] ?? Int.max
+            if leftRank != rightRank { return leftRank < rightRank }
+            return lhs.id.uuidString < rhs.id.uuidString
+        }) {
+            return best
         }
-        return used.first ?? suited.first ?? macs.first
+        return macs.first
     }
 
     // MARK: - Mutators
@@ -205,16 +415,25 @@ extension AskSessionStore {
         for gone in removed { markDeleted(gone.id) }
         let removedIDs = Set(removed.map(\.id))
         let hasListedChats = chats.contains(where: { !$0.isWithheld })
+        // The list is newer than what this device last heard, and one it leaves out isn't at work.
+        let idle = threads.filter { $0.hostDeviceID == mac && $0.remoteIsWorking && !$0.isRunning }.map(\.id)
         var dirty: [(id: UUID, content: Bool)] = []
-        if !removedIDs.isEmpty || hasListedChats {
+        if !removedIDs.isEmpty || hasListedChats || !idle.isEmpty {
             mutateThreads { threads in
-                var didMutate = !removedIDs.isEmpty
+                var didMutate = !removedIDs.isEmpty || !idle.isEmpty
+                for index in threads.indices where idle.contains(threads[index].id) {
+                    threads[index].remoteIsWorking = false
+                }
                 if !removedIDs.isEmpty { threads.removeAll { removedIDs.contains($0.id) } }
                 let known = Dictionary(
                     threads.indices.filter { threads[$0].hostDeviceID == mac }.compactMap { index in
                         threads[index].remoteSessionID.map { ($0, index) }
                     }, uniquingKeysWith: { first, _ in first })
-                for chat in chats where !chat.isWithheld {
+                for var chat in chats where !chat.isWithheld {
+                    // This device may keep the parent under an ID of its own.
+                    if let parent = chat.thread.parentThreadID.flatMap({ known[$0] }) {
+                        chat.thread.parentThreadID = threads[parent].id
+                    }
                     let change = changes[chat.thread.id]
                     guard change?.isDeleted != true else { continue }
                     if let index = known[chat.thread.id] {
@@ -227,6 +446,18 @@ extension AskSessionStore {
                         }
                     } else {
                         var thread = chat.thread
+                        // A subagent has one ID everywhere, so this one came by another way already: from the Mac that
+                        // runs it, from the one that passes it on, or because it runs here. A chat this device just
+                        // began on `mac` has the same ID there as well.
+                        if threads.contains(where: {
+                            $0.id == thread.id && (thread.isDelegatedChild || $0.hostDeviceID == mac)
+                        }) {
+                            continue
+                        }
+                        if threads.contains(where: { $0.id == thread.id }) {
+                            thread = BrowserAskThread(
+                                id: UUID(), title: thread.title, hostDeviceID: mac, remoteSessionID: thread.id)
+                        }
                         thread.remoteVersion = nil
                         thread.adopt(chat.thread, under: change)
                         threads.append(thread)
@@ -248,11 +479,12 @@ extension AskSessionStore {
     /// Brings chat `id`'s turns up to what its Mac says of them, and follows the one it still runs. Turns only this
     /// device has, such as one that never reached the Mac, stay.
     private func take(_ turns: [BrowserAskTurn], version: String?, in id: UUID) {
-        hydrateInPlace(id, evict: false)
+        hydrateInPlace(id, evict: false, waitForPendingWrite: true)
         guard let index = threadIndex(id), !isFollowing(threads[index]) else { return }
         let theirs = Set(turns.map(\.id))
-        let own = Dictionary(threads[index].turns.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let before = threads[index].turns
+        // Still cold, its file can't be read, and the one turn it has is only a summary.
+        let before = threads[index].isCold ? [] : threads[index].turns
+        let own = Dictionary(before.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         // The Mac names what its steps ran in its own way, and this device's copies go.
         defer { forgetWorks(of: before) }
         let updatedTurns =
@@ -264,17 +496,37 @@ extension AskSessionStore {
             } + turns.map { own[$0.id]?.updated(from: $0) ?? $0 }).sorted { $0.startedAt < $1.startedAt }
         mutateThreads { threads in
             threads[index].turns = updatedTurns
+            threads[index].coldSummary = nil
             threads[index].remoteVersion = version ?? threads[index].remoteVersion
         }
+        clearHydrationFailure(id)
         markDirty(id, content: true)
         let thread = threads[index]
         guard let turn = thread.runningTurn else { return }
+        // Without a lease of its own here, a yes to the turn's questions would reach the Mac as a no.
+        beginLease(id)
         start(
             BrowserAskTurnRequest(
                 threadID: id, turnID: turn.id, prompt: turn.prompt, steer: false, providerID: turn.providerID,
                 modelID: turn.modelID, effortID: thread.effortID, workspacePath: thread.workspacePath,
                 clearWorkspace: false, hostDeviceID: thread.hostDeviceID,
                 remoteSessionID: thread.remoteSessionID, page: nil, spaceID: thread.spaceID, isRunningThere: true))
+    }
+}
+
+extension AskConcurrencyBudget {
+    /// This device's load with `activeTurns` under way, against what its memory has room for now.
+    static func hostLoad(activeTurns: Int, pressure: DeviceMemoryPressure) -> DeviceHostLoad {
+        let memoryGB = Int(ProcessInfo.processInfo.physicalMemory / 1_073_741_824)
+        return .sample(
+            activeTurns: activeTurns,
+            maxConcurrentTurns: maxConcurrentLocalTurns(physicalMemoryGB: memoryGB, pressure: pressure),
+            memoryPressure: pressure)
+    }
+
+    static func maxConcurrentLocalTurns(physicalMemoryGB: Int, pressure: DeviceMemoryPressure) -> Int {
+        Self().turns(
+            physicalMemoryGB: physicalMemoryGB, isWarning: pressure == .warning, isCritical: pressure == .critical)
     }
 }
 
@@ -293,6 +545,16 @@ extension BrowserAskThread {
         workspacePath = chat.workspacePath
         takesUnlocking = chat.takesUnlocking
         hasPendingSecretPrompt = chat.hasPendingSecretPrompt
+        pendingQuestion = chat.pendingQuestion
+        parentThreadID = chat.parentThreadID ?? parentThreadID
+        delegatedFrom = chat.delegatedFrom ?? delegatedFrom
+        delegatedTaskID = chat.delegatedTaskID ?? delegatedTaskID
+        remoteIsWorking = isRunning || chat.remoteIsWorking
+        delegatedRole = chat.delegatedRole ?? delegatedRole
+        remoteIsWaitingForBackgroundWork = chat.remoteIsWaitingForBackgroundWork
+        remoteWaitingSince = chat.remoteWaitingSince
+        remoteHasChildPendingApproval = chat.remoteHasChildPendingApproval
+        remotePendingBackgroundTasks = chat.remotePendingBackgroundTasks
         boundTabID = chat.boundTabID ?? boundTabID
         spaceID = change?.spaceID ?? chat.spaceID ?? spaceID
         providerID = chat.providerID ?? providerID

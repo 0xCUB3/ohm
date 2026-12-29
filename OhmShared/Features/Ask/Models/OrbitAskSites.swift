@@ -9,10 +9,17 @@ import SwiftUI
 @MainActor
 @Observable
 final class OrbitAskSites {
+    // MARK: - Static Variables
+
+    private static let iconLimit = 256
+    private static let nameLimit = 512
+
     // MARK: - Variables
 
     /// The icon of each site looked for, by host, and nil for one Ohm has none of.
     private(set) var icons: [String: FaviconAssets.Image?] = [:]
+    /// Bumps only when a real site icon arrives or goes, so prose blocks only rebuild when a mark of theirs changes.
+    private(set) var iconRevision = 0
     @ObservationIgnored private weak var core: OhmKernel?
     @ObservationIgnored private let isLocked: (SpaceModel) -> Bool
     @ObservationIgnored private let folder: URL
@@ -29,6 +36,25 @@ final class OrbitAskSites {
         folder = OhmLocalArchive<Data>("Ask", "Sites").cachesURL
     }
 
+    // MARK: - Actions - Eviction
+
+    /// Drops cached site icons and resolved page titles under memory pressure.
+    func relieveMemoryPressure() {
+        search?.cancel()
+        search = nil
+        wanted.removeAll()
+        icons.removeAll()
+        iconRevision += 1
+        names.removeAll()
+    }
+
+    /// Forgets every icon once a new `host` would be one too many, and has prose that shows one drop its mark.
+    private func makeRoom(for host: String) {
+        guard icons[host] == nil, icons.count >= Self.iconLimit else { return }
+        if icons.values.contains(where: { $0 != nil }) { iconRevision += 1 }
+        icons.removeAll()
+    }
+
     // MARK: - Actions - Icons
 
     static func host(of url: URL) -> String? {
@@ -38,8 +64,20 @@ final class OrbitAskSites {
 
     /// Looks for the icon of `host` from now on.
     func want(_ host: String) {
-        guard icons[host].flatMap(\.self) == nil, wanted.insert(host).inserted else { return }
+        guard icons[host].flatMap(\.self) == nil else { return }
+        if let live = iconOfTab(for: host) {
+            makeRoom(for: host)
+            icons[host] = .some(live)
+            iconRevision += 1
+            return
+        }
+        guard wanted.insert(host).inserted else { return }
         look()
+    }
+
+    /// Whether Ohm currently has a real cached favicon for `host` (never a placeholder globe).
+    func hasIcon(for host: String) -> Bool {
+        icons[host].flatMap(\.self) != nil
     }
 
     private func look(after delay: Duration = .zero) {
@@ -65,9 +103,24 @@ final class OrbitAskSites {
                     icon = await BrowserSiteIconStore.shared.keptIcon(of: host).map(FaviconAssets.Image.init)
                 }
                 if icon != nil { wanted.remove(host) }
-                if icons[host] != .some(icon) { icons[host] = .some(icon) }
+                makeRoom(for: host)
+                let hadRealIcon = icons[host].flatMap(\.self) != nil
+                if icons[host] != .some(icon) {
+                    icons[host] = .some(icon)
+                    if icon != nil, !hadRealIcon { iconRevision += 1 }
+                }
             }
         }
+    }
+
+    /// The icon of `host` if an open tab in an unlocked Space already wears it.
+    private func iconOfTab(for host: String) -> FaviconAssets.Image? {
+        guard let core else { return nil }
+        for tab in spaces.flatMap(\.tabs.models) {
+            guard let tabHost = tab.url.flatMap(URL.init(string:)).flatMap(Self.host), tabHost == host else { continue }
+            if let icon = core.state.favicons.icon(of: tab.id) { return icon }
+        }
+        return nil
     }
 
     /// The icons of the sites looked for that a tab of an open Space wears.
@@ -90,6 +143,11 @@ final class OrbitAskSites {
 
     // MARK: - Actions - Pages
 
+    /// Prepares an address leaving Ask prose through Super Copy.
+    func linkToCopy(_ url: URL) -> BrowserCopiedLink? {
+        core?.linkToCopy(url)
+    }
+
     /// What the page at `url` was called when the person last saw it in Space `spaceID`.
     func title(of url: URL, in spaceID: UUID?) -> String? {
         guard let space = spaces.first(where: { $0.id == spaceID }) else { return nil }
@@ -105,6 +163,7 @@ final class OrbitAskSites {
         let key = "\(turnID) \(url.absoluteString)"
         if let known = names[key] { return known }
         let name = make()
+        if names.count >= Self.nameLimit { names.removeAll() }
         names[key] = name
         return name
     }
@@ -142,14 +201,15 @@ struct OrbitAskLinks: Equatable {
         one.turn.id == other.turn.id && one.turn.citedPage == other.turn.citedPage && one.spaceID == other.spaceID
     }
 
-    /// The site whose icon goes before a link to `url`: none for a place in the page the turn is about.
+    /// The site whose icon goes before a link to `url`: only when Ohm has a real favicon for that site, and never for
+    /// a place in the page the turn is about.
     @MainActor
     func site(of url: URL) -> String? {
         let page = turn.citedPage.flatMap { URL(string: $0.address) }
         if let page, PageReference(link: url, in: page)?.isPage(page) == true { return nil }
         guard let host = OrbitAskSites.host(of: url) else { return nil }
         sites.want(host)
-        return host
+        return sites.hasIcon(for: host) ? host : nil
     }
 
     /// What stands for an address nobody named: its page's title where Ohm knows it, else its site.

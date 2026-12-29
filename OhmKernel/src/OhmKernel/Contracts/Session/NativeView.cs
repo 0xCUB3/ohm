@@ -18,7 +18,7 @@ public sealed class NativeView {
 
     /// Ohm's Ask workbench: its threads, grouped by project and Mac, and the
     /// conversation of the one chosen. A Space keeps one.
-    public static readonly NativeView Ask = new(name: "ask", title: "Ask",
+    public static readonly NativeView Ask = new(name: "ask", title: "Agents",
         symbol: "bubble.left.and.text.bubble.right.fill", TabPlacement.Current, opensOnce: true);
 
     public static IReadOnlyList<NativeView> All { get; } = [Settings, GettingStarted, Ask];

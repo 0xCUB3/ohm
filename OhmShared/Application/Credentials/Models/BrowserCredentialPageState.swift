@@ -16,6 +16,26 @@ struct BrowserCredentialUsernameHint: Equatable, Sendable {
     let topLevelOrigin: CredentialOrigin
     let username: String
     let capturedAt: Date
+
+    /// Whether `other` shares the same host or parent domain as this hint's frame or page.
+    /// Used only as a save-candidate username fallback; autofill still requires exact origins.
+    func matchesSite(of other: CredentialOrigin) -> Bool {
+        let a = origin.host.lowercased()
+        let b = topLevelOrigin.host.lowercased()
+        let c = other.host.lowercased()
+        guard c == a || c == b else {
+            return Self.shareParent(a, c) || Self.shareParent(b, c)
+        }
+        return true
+    }
+
+    private static func shareParent(_ first: String, _ second: String) -> Bool {
+        let left = first.split(separator: ".")
+        let right = second.split(separator: ".")
+        return left.count >= 2 && right.count >= 2
+            && left.suffix(2) == right.suffix(2)
+            && !["co", "com", "org", "net", "gov", "ac", "edu"].contains(String(left[left.count - 2]))
+    }
 }
 
 /// Core-decided form message with its origin, fill target, and timestamp.
@@ -26,6 +46,7 @@ struct BrowserCredentialObservation<FillTarget> {
     let fillTarget: FillTarget?
     let decision: CredentialCaptureDecision
     let now: Date
+    var fallbackUsername: String? = nil
 }
 
 /// Short-lived credential state for one retained browser page, pinned to its immutable Space ID.
@@ -98,6 +119,7 @@ final class BrowserCredentialPageState<FillTarget> {
             fieldRectInTopViewport: message.fieldRectInTopViewport)
         let pending = message.event.weighsPendingCandidate ? heldCandidate : nil
         let hint = pendingUsernameHint
+        let fallbackHint = message.event == .submit ? sameSiteUsername(for: frameOrigin, now: now) : nil
         guard let decision = captureDecision(facts, usernameHint: hint, pendingCandidate: pending, now: now) else {
             if message.event.closesFillWhenRefused { dismissFillRequest() }
             return
@@ -106,7 +128,7 @@ final class BrowserCredentialPageState<FillTarget> {
         decision.action.take(
             BrowserCredentialObservation(
                 message: message, frameOrigin: frameOrigin, topLevelOrigin: topLevelOrigin, fillTarget: fillTarget,
-                decision: decision, now: now),
+                decision: decision, now: now, fallbackUsername: fallbackHint),
             on: self)
     }
 
@@ -197,7 +219,15 @@ final class BrowserCredentialPageState<FillTarget> {
         guard let hint = pendingUsernameHint, let current = url.flatMap(CredentialOrigin.init(url:)),
             current != hint.topLevelOrigin
         else { return }
-        clearUsernameHint()
+        if !hint.matchesSite(of: current) { clearUsernameHint() }
+    }
+
+    private func sameSiteUsername(for frameOrigin: CredentialOrigin, now: Date) -> String? {
+        guard let hint = pendingUsernameHint,
+            now.timeIntervalSince(hint.capturedAt) <= 5 * 60,
+            hint.matchesSite(of: frameOrigin)
+        else { return nil }
+        return hint.username
     }
     func reset() {
         dismissFillRequest()
@@ -320,9 +350,10 @@ extension BrowserCredentialPageState: CredentialCapturePerformer {
         guard !passwordsHandledElsewhere else { return }
         let (msg, dec) = (observation.message, observation.decision)
         let form = dec.form
-        guard let name = username(for: observation), let password = msg.value(at: form.keptPassword),
-            let kind = dec.passwordKind, form.newPasswords.allSatisfy({ msg.value(at: $0) == password })
+        guard let password = msg.value(at: form.keptPassword), let kind = dec.passwordKind,
+            form.newPasswords.allSatisfy({ msg.value(at: $0).map { $0 == password } ?? true })
         else { return }
+        let name = username(for: observation)?.nilIfEmpty ?? observation.fallbackUsername ?? ""
         dismissSaveCandidate()
         let current = dec.usernameSource == .currentPassword ? msg.value(at: form.currentPassword) : nil
         let candidate = BrowserCredentialSaveCandidate(

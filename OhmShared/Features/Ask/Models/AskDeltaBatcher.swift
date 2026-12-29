@@ -5,6 +5,10 @@ import Foundation
 /// before non-delta events, cancellation/stop, and stream completion.
 @MainActor
 internal final class AskDeltaBatcher {
+    // MARK: - Static Variables
+
+    private static let maxTextInterval: Duration = .milliseconds(16)
+
     // MARK: - Variables
 
     private var text = ""
@@ -12,7 +16,9 @@ internal final class AskDeltaBatcher {
     /// What each running command printed, by its step.
     private var output: [String: String] = [:]
     private var flushTask: Task<Void, Never>?
+    private var flushAt: ContinuousClock.Instant?
     private var lastFlush: ContinuousClock.Instant
+    private var hasFlushedText = false
     private let interval: Duration
     private let onFlush: @MainActor (String, String, [String: String]) -> Void
 
@@ -44,6 +50,7 @@ internal final class AskDeltaBatcher {
     func flushNow() {
         flushTask?.cancel()
         flushTask = nil
+        flushAt = nil
         guard !text.isEmpty || !reasoning.isEmpty || !output.isEmpty else { return }
         let flushedText = text
         let flushedReasoning = reasoning
@@ -51,6 +58,7 @@ internal final class AskDeltaBatcher {
         text = ""
         reasoning = ""
         output = [:]
+        if !flushedText.isEmpty { hasFlushedText = true }
         lastFlush = .now
         onFlush(flushedText, flushedReasoning, flushedOutput)
     }
@@ -58,18 +66,21 @@ internal final class AskDeltaBatcher {
     func cancel() {
         flushTask?.cancel()
         flushTask = nil
+        flushAt = nil
     }
 
     private func schedule() {
-        let elapsed = ContinuousClock.now - lastFlush
-        if elapsed >= interval {
+        let effectiveInterval = text.isEmpty ? interval : min(interval, Self.maxTextInterval)
+        let target = lastFlush + effectiveInterval
+        if (!hasFlushedText && !text.isEmpty) || ContinuousClock.now >= target {
             flushNow()
             return
         }
-        guard flushTask == nil else { return }
-        let delay = interval - elapsed
+        if let flushAt, flushAt <= target { return }
+        flushTask?.cancel()
+        flushAt = target
         flushTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: delay)
+            try? await Task.sleep(until: target, clock: .continuous)
             guard !Task.isCancelled else { return }
             self?.flushNow()
         }

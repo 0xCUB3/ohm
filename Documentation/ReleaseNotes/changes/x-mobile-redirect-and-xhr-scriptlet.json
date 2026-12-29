@@ -1,0 +1,14 @@
+{
+  "entries": [
+    {
+      "id": "x-safari-redirect-blocked",
+      "category": "fixed",
+      "message": "Pages that try to bounce out to Safari using x-safari-http or x-safari-https links no longer pop up an external app prompt on every load, including logged-out X pages."
+    },
+    {
+      "id": "xhr-scriptlet-premature-null-cache",
+      "category": "fixed",
+      "message": "Filter scriptlets that remove ads from XHR responses no longer return null for completed JSON or binary responses that were read before finishing."
+    }
+  ]
+}

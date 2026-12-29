@@ -8,6 +8,13 @@ extension BrowserStore {
         clearHistory(in: selectedSpaceID)
     }
 
+    /// Removes the history entry for `address` from the Space and every Space
+    /// of its group, matching how history records it without its fragment.
+    @discardableResult
+    func removeHistoryAddress(_ address: String, in spaceID: UUID) -> Bool {
+        sendRecords(RemoveHistoryAddress(workspaceID: family.workspaceID, spaceID: spaceID, address: address))
+    }
+
     /// Removes the addresses a Space's history holds that were visited within
     /// `range`, every one by default, and every keyphrase Tidy wrote for open
     /// tabs, which describe what the person browsed.

@@ -34,9 +34,35 @@ public enum ExternalMemoryPreferences {
     public static let foldersKey = "ohm.memory.externalFolders"
     public static let pinsKey = "ohm.memory.externalFolderPins"
     public static let didChangeNotification = Notification.Name("app.ohm.memory.externalFoldersDidChange")
-    public static var sharedDefaults: UserDefaults { UserDefaults(suiteName: "app.ohm.browser") ?? .standard }
+    private static let ephemeralIsolationID = "ephemeral-\(UUID().uuidString)"
+    public static var sharedDefaults: UserDefaults {
+        let isolatedFlag = getenv("OHM_ISOLATED_SESSION").map { String(cString: $0) }
+        let persistenceID = getenv("OHM_ISOLATED_PERSISTENCE_ID").map { String(cString: $0) }
+        return UserDefaults(
+            suiteName: defaultsSuiteName(isolatedSession: isolatedFlag, persistenceID: persistenceID)) ?? .standard
+    }
 
     // MARK: - Actions
+
+    static func defaultsSuiteName(for environment: [String: String]) -> String {
+        defaultsSuiteName(
+            isolatedSession: environment["OHM_ISOLATED_SESSION"],
+            persistenceID: environment["OHM_ISOLATED_PERSISTENCE_ID"])
+    }
+
+    static func defaultsSuiteName(isolatedSession: String?, persistenceID: String?) -> String {
+        let rawID = persistenceID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let isIsolated = isolatedSession == "1" || !rawID.isEmpty
+        guard isIsolated else { return "app.ohm.browser" }
+        let sanitized = String(
+            rawID.lowercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }.prefix(64))
+        let id = sanitized.isEmpty ? ephemeralIsolationID : sanitized
+        return "app.ohm.browser.isolated.\(id)"
+    }
+
+    static func defaults(for environment: [String: String]) -> UserDefaults {
+        UserDefaults(suiteName: defaultsSuiteName(for: environment)) ?? .standard
+    }
 
     public static func load(from defaults: UserDefaults = sharedDefaults) -> [String] {
         guard let raw = defaults.stringArray(forKey: foldersKey), !raw.isEmpty else { return [] }
@@ -92,12 +118,47 @@ public enum ExternalMemoryPreferences {
     }
 }
 
-/// Lazy, mtime-cached, strictly read-only `.md`/`.txt` index. Bounded, symlink-safe, root-pinned, and secret-scrubbed.
+/// Lazy, directory- and mtime-cached, strictly read-only `.md`/`.txt` index.
+/// Bounded, symlink-safe, root-pinned, and secret-scrubbed.
 actor ExternalMemoryIndex {
+    private struct DirectoryStamp: Sendable, Equatable {
+        let device: Int64
+        let inode: UInt64
+        let modifiedNanoseconds: Int64
+        let changedNanoseconds: Int64
+
+        /// Captures a real directory's identity and timestamps via `lstat`; returns `nil` for symlinks or non-dirs.
+        static func capture(at path: String) -> DirectoryStamp? {
+            var st = stat()
+            guard lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { return nil }
+            return DirectoryStamp(
+                device: Int64(st.st_dev), inode: UInt64(st.st_ino),
+                modifiedNanoseconds: Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec),
+                changedNanoseconds: Int64(st.st_ctimespec.tv_sec) * 1_000_000_000 + Int64(st.st_ctimespec.tv_nsec))
+        }
+    }
+
     private struct Entry: Sendable {
         let stamp: MemoryFileStamp
         let folderLabel, title, scrubbedBody: String
         let titleTokens, bodyTokens: Set<String>
+    }
+
+    private struct ScannedFile: Sendable {
+        let path: String
+        let id: String
+        var stamp: MemoryFileStamp
+        var entry: Entry
+    }
+
+    private struct FolderSnapshot: Sendable {
+        let verifiedPin: ExternalMemoryRootPin
+        let verifiedRoot: String
+        let label: String
+        let folderStamp: DirectoryStamp
+        let subdirectoryStamps: [(path: String, stamp: DirectoryStamp)]
+        var files: [ScannedFile]
+        let wasTruncated: Bool
     }
 
     // MARK: - Static Variables
@@ -115,6 +176,9 @@ actor ExternalMemoryIndex {
 
     private var cache: [String: Entry] = [:]
     private var sessionPins: [String: ExternalMemoryRootPin] = [:]
+    private var folderSnapshots: [String: FolderSnapshot] = [:]
+    private var pinsCache: (suiteKey: String, data: Data?, pins: [String: ExternalMemoryRootPin])?
+    private(set) var scanCount = 0
 
     // MARK: - Actions
 
@@ -123,81 +187,204 @@ actor ExternalMemoryIndex {
         pins: [String: ExternalMemoryRootPin]? = nil,
         defaultsSuite: String? = nil
     ) -> [MemoryRouteCandidate] {
-        guard !folders.isEmpty, limit > 0, let query else { return [] }
+        guard limit > 0, let query else { return [] }
         let terms = Self.tokens(in: query)
         guard !terms.isEmpty else { return [] }
+        var scored: [(candidate: MemoryRouteCandidate, score: Double)] = []
+        for file in files(in: folders, pins: pins, defaultsSuite: defaultsSuite) {
+            let entry = file.entry
+            let titleHits = terms.intersection(entry.titleTokens).count
+            let bodyHits = terms.intersection(entry.bodyTokens).count
+            guard titleHits > 0 || bodyHits > 0 else { continue }
+            let overlap = terms.intersection(entry.titleTokens.union(entry.bodyTokens)).count
+            let coverage = Double(overlap) / Double(terms.count)
+            let score = Double(titleHits) * 3.0 + Double(bodyHits) + coverage * 2.0
+            scored.append((Self.candidate(file, matching: terms, score: score), score))
+        }
+        return scored.sorted { ($0.score, $1.candidate.id) > ($1.score, $0.candidate.id) }
+            .prefix(limit).map(\.candidate)
+    }
 
+    /// Every note in `folders`, newest first.
+    func notes(in folders: [String], limit: Int) -> [MemoryRouteCandidate] {
+        files(in: folders).map { Self.candidate($0, matching: [], score: 0) }
+            .sorted { ($0.updatedAt, $1.id) > ($1.updatedAt, $0.id) }.prefix(limit).map(\.self)
+    }
+
+    func note(id: String, in folders: [String]) -> (title: String, path: String, body: String)? {
+        files(in: folders).first { $0.id == id }.map { ($0.entry.title, $0.path, $0.entry.scrubbedBody) }
+    }
+
+    private static func candidate(
+        _ file: ScannedFile, matching terms: Set<String>, score: Double
+    ) -> MemoryRouteCandidate {
+        let excerpt = excerpt(from: file.entry.scrubbedBody, matching: terms)
+        return MemoryRouteCandidate(
+            id: file.id, owner: .shared, file: file.path, title: file.entry.title,
+            scopeLabel: "Notes · \(file.entry.folderLabel)", kind: "note", excerpt: excerpt,
+            tokenCost: MemoryRouter.estimatedTokens(excerpt), pin: false,
+            updatedAt: Double(file.stamp.modifiedNanoseconds) / 1e9, hitCount: 0, stamp: file.stamp,
+            reason: .lexicalBM25, lexicalRank: -score, isExternal: true, verifiedOnDisk: true)
+    }
+
+    /// The readable notes of `folders` as they are on disk now, rescanning only what changed.
+    private func files(
+        in folders: [String], pins: [String: ExternalMemoryRootPin]? = nil, defaultsSuite: String? = nil
+    ) -> [ScannedFile] {
+        guard !folders.isEmpty else { return [] }
         let targetDefaults =
             defaultsSuite.flatMap { UserDefaults(suiteName: $0) }
             ?? (pins == nil ? ExternalMemoryPreferences.sharedDefaults : nil)
-        let persistedPins = pins ?? ExternalMemoryPreferences.loadPins(from: targetDefaults ?? .standard)
+        let persistedPins = loadPersistedPins(explicit: pins, defaults: targetDefaults, suiteName: defaultsSuite)
         let activeFolders = Set(folders)
         sessionPins = sessionPins.filter { activeFolders.contains($0.key) }
+        folderSnapshots = folderSnapshots.filter { activeFolders.contains($0.key) }
 
         var seen = Set<String>()
-        var scored: [(candidate: MemoryRouteCandidate, score: Double)] = []
-        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey]
+        var files: [ScannedFile] = []
         for folder in folders {
             guard seen.count < Self.maxFiles else { break }
-            guard
+            guard let currentDirStamp = DirectoryStamp.capture(at: folder),
                 let verifiedPin = verifyRootPin(
-                    for: folder, persistedPins: persistedPins, persistTo: targetDefaults)
-            else { continue }
-            let verifiedRoot = Self.canonicalPath(verifiedPin.path)
-            let root = URL(fileURLWithPath: verifiedPin.path, isDirectory: true)
-            let label = root.lastPathComponent.isEmpty ? "Notes" : root.lastPathComponent
-            guard
-                let it = FileManager.default.enumerator(
-                    at: root, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])
-            else { continue }
+                    for: folder, current: currentDirStamp, persistedPins: persistedPins, persistTo: targetDefaults)
+            else {
+                folderSnapshots.removeValue(forKey: folder)
+                continue
+            }
+            let remainingBudget = Self.maxFiles - seen.count
+            let snapshot: FolderSnapshot
+            if let existing = folderSnapshots[folder],
+                isSnapshotCurrent(existing, pin: verifiedPin, folderStamp: currentDirStamp, budget: remainingBudget)
+            {
+                snapshot = refreshSnapshotFiles(existing, seen: &seen)
+            } else {
+                snapshot = scanFolder(
+                    verifiedPin: verifiedPin, folderStamp: currentDirStamp, seen: &seen)
+            }
+            folderSnapshots[folder] = snapshot
+            files += snapshot.files
+        }
+        cache = cache.filter { seen.contains($0.key) }
+        return files
+    }
+
+    private func loadPersistedPins(
+        explicit: [String: ExternalMemoryRootPin]?, defaults: UserDefaults?, suiteName: String?
+    ) -> [String: ExternalMemoryRootPin] {
+        if let explicit { return explicit }
+        guard let defaults else { return [:] }
+        let suiteKey =
+            suiteName
+            ?? ExternalMemoryPreferences.defaultsSuiteName(
+                isolatedSession: getenv("OHM_ISOLATED_SESSION").map { String(cString: $0) },
+                persistenceID: getenv("OHM_ISOLATED_PERSISTENCE_ID").map { String(cString: $0) })
+        let rawData = defaults.data(forKey: ExternalMemoryPreferences.pinsKey)
+        if let cached = pinsCache, cached.suiteKey == suiteKey, cached.data == rawData {
+            return cached.pins
+        }
+        let decoded =
+            rawData.flatMap { try? JSONDecoder().decode([String: ExternalMemoryRootPin].self, from: $0) } ?? [:]
+        pinsCache = (suiteKey: suiteKey, data: rawData, pins: decoded)
+        return decoded
+    }
+
+    private func isSnapshotCurrent(
+        _ snapshot: FolderSnapshot, pin: ExternalMemoryRootPin, folderStamp: DirectoryStamp, budget: Int
+    ) -> Bool {
+        guard snapshot.verifiedPin == pin, snapshot.folderStamp == folderStamp else { return false }
+        if snapshot.wasTruncated && snapshot.files.count < budget { return false }
+        for (subPath, subStamp) in snapshot.subdirectoryStamps {
+            guard DirectoryStamp.capture(at: subPath) == subStamp else { return false }
+        }
+        return true
+    }
+
+    private func refreshSnapshotFiles(_ snapshot: FolderSnapshot, seen: inout Set<String>) -> FolderSnapshot {
+        var updated: [ScannedFile] = []
+        updated.reserveCapacity(snapshot.files.count)
+        for var file in snapshot.files {
+            guard seen.count < Self.maxFiles else { break }
+            guard let freshStamp = MemoryFileStamp.of(path: file.path) else { continue }
+            guard seen.insert(file.path).inserted else { continue }
+            if freshStamp != file.stamp {
+                guard
+                    let reloaded = loadEntry(
+                        url: URL(fileURLWithPath: file.path), verifiedRoot: snapshot.verifiedRoot,
+                        label: snapshot.label, stamp: freshStamp)
+                else { continue }
+                file.stamp = freshStamp
+                file.entry = reloaded
+            }
+            updated.append(file)
+        }
+        var next = snapshot
+        next.files = updated
+        return next
+    }
+
+    private func scanFolder(
+        verifiedPin: ExternalMemoryRootPin, folderStamp: DirectoryStamp, seen: inout Set<String>
+    ) -> FolderSnapshot {
+        scanCount += 1
+        let verifiedRoot = Self.canonicalPath(verifiedPin.path)
+        let root = URL(fileURLWithPath: verifiedPin.path, isDirectory: true)
+        let label = root.lastPathComponent.isEmpty ? "Notes" : root.lastPathComponent
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey]
+        let keySet = Set(keys)
+        var subdirectoryStamps: [(path: String, stamp: DirectoryStamp)] = []
+        var files: [ScannedFile] = []
+        var wasTruncated = false
+        if let it = FileManager.default.enumerator(
+            at: root, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])
+        {
             for case let url as URL in it {
-                guard seen.count < Self.maxFiles else { break }
-                let values = try? url.resourceValues(forKeys: Set(keys))
+                if seen.count >= Self.maxFiles {
+                    wasTruncated = true
+                    break
+                }
+                let values = try? url.resourceValues(forKeys: keySet)
                 if values?.isSymbolicLink == true {
                     it.skipDescendants()
+                    continue
+                }
+                if values?.isDirectory == true {
+                    if let subStamp = DirectoryStamp.capture(at: url.path) {
+                        subdirectoryStamps.append((path: url.path, stamp: subStamp))
+                    } else {
+                        it.skipDescendants()
+                    }
                     continue
                 }
                 guard values?.isRegularFile == true, Self.extensions.contains(url.pathExtension.lowercased()),
                     let stamp = MemoryFileStamp.of(path: url.path), seen.insert(url.path).inserted,
                     let entry = loadEntry(url: url, verifiedRoot: verifiedRoot, label: label, stamp: stamp)
                 else { continue }
-                let titleHits = terms.intersection(entry.titleTokens).count
-                let bodyHits = terms.intersection(entry.bodyTokens).count
-                guard titleHits > 0 || bodyHits > 0 else { continue }
-                let overlap = terms.intersection(entry.titleTokens.union(entry.bodyTokens)).count
-                let coverage = Double(overlap) / Double(terms.count)
-                let score = Double(titleHits) * 3.0 + Double(bodyHits) + coverage * 2.0
-                let excerpt = Self.excerpt(from: entry.scrubbedBody, matching: terms)
-                scored.append(
-                    (
-                        MemoryRouteCandidate(
-                            id: "ext-" + MemoryVault.sha256Hex(Data(url.path.utf8)).prefix(16), owner: .shared,
-                            file: url.path, title: entry.title, scopeLabel: "Notes · \(entry.folderLabel)",
-                            kind: "note", excerpt: excerpt, tokenCost: MemoryRouter.estimatedTokens(excerpt),
-                            pin: false, updatedAt: Double(stamp.modifiedNanoseconds) / 1e9, hitCount: 0,
-                            stamp: stamp, reason: .lexicalBM25, lexicalRank: -score, isExternal: true),
-                        score
-                    ))
+                let id = "ext-" + MemoryVault.sha256Hex(Data(url.path.utf8)).prefix(16)
+                files.append(ScannedFile(path: url.path, id: id, stamp: stamp, entry: entry))
             }
         }
-        cache = cache.filter { seen.contains($0.key) }
-        return scored.sorted { ($0.score, $1.candidate.id) > ($1.score, $0.candidate.id) }
-            .prefix(limit).map(\.candidate)
+        return FolderSnapshot(
+            verifiedPin: verifiedPin, verifiedRoot: verifiedRoot, label: label,
+            folderStamp: folderStamp, subdirectoryStamps: subdirectoryStamps, files: files, wasTruncated: wasTruncated)
     }
 
     private func verifyRootPin(
-        for folder: String, persistedPins: [String: ExternalMemoryRootPin], persistTo defaults: UserDefaults?
+        for folder: String, current: DirectoryStamp,
+        persistedPins: [String: ExternalMemoryRootPin], persistTo defaults: UserDefaults?
     ) -> ExternalMemoryRootPin? {
-        guard let current = ExternalMemoryRootPin.capture(at: folder) else { return nil }
+        let pin = ExternalMemoryRootPin(path: folder, device: current.device, inode: current.inode)
         if let expected = persistedPins[folder] {
-            return expected.device == current.device && expected.inode == current.inode ? current : nil
+            return expected.device == current.device && expected.inode == current.inode ? pin : nil
         }
         if let expected = sessionPins[folder] {
-            return expected.device == current.device && expected.inode == current.inode ? current : nil
+            return expected.device == current.device && expected.inode == current.inode ? pin : nil
         }
-        sessionPins[folder] = current
-        if let defaults { ExternalMemoryPreferences.persistPin(current, for: folder, to: defaults) }
-        return current
+        sessionPins[folder] = pin
+        if let defaults {
+            ExternalMemoryPreferences.persistPin(pin, for: folder, to: defaults)
+            pinsCache = nil
+        }
+        return pin
     }
 
     private func loadEntry(url: URL, verifiedRoot: String, label: String, stamp: MemoryFileStamp) -> Entry? {

@@ -46,6 +46,11 @@ enum OrbitCodeText {
 
     // MARK: - Actions
 
+    /// Drops cached attributed code, diffs, and terminal output under memory pressure.
+    static func relieveMemoryPressure() {
+        cache.removeAllObjects()
+    }
+
     /// `code` in its language's colors, with line numbers from `firstLine` on when it has them.
     static func code(_ code: String, in language: OrbitCodeLanguage, size: CGFloat, firstLine: Int? = nil)
         -> [NSAttributedString]
@@ -120,8 +125,23 @@ enum OrbitCodeText {
         let key = (look + text) as NSString
         if let hit = cache.object(forKey: key) { return hit.parts }
         let parts = make()
-        cache.setObject(Parts(parts), forKey: key, cost: key.length)
+        cache.setObject(Parts(parts), forKey: key, cost: key.length * 2 + estimatedCost(of: parts))
         return parts
+    }
+
+    private static func estimatedCost(of parts: [NSAttributedString]) -> Int {
+        var total = 0
+        for part in parts {
+            let length = part.length
+            var runs = 0
+            part.enumerateAttributes(
+                in: NSRange(location: 0, length: length), options: .longestEffectiveRangeNotRequired
+            ) { _, _, _ in
+                runs += 1
+            }
+            total += length * 2 + runs * 128 + 256
+        }
+        return max(1, total)
     }
 
     private static func style(size: CGFloat) -> NSMutableParagraphStyle {

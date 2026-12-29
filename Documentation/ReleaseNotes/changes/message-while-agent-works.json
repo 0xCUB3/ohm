@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "message-while-agent-works",
+      "category": "fixed",
+      "platforms": [
+        "mac"
+      ],
+      "message": "Agents can still open and read pages after you send another message while they work."
+    }
+  ]
+}

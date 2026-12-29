@@ -1,6 +1,9 @@
+import OhmAgentRuntime
 import OhmCore
+import OhmDeviceLink
 import OhmDeviceLinkHost
 import OhmMemory
+import OhmPageProbe
 import XCTest
 
 @testable import Ohm
@@ -225,6 +228,145 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(store.thread(first.id)?.turns, before.turns)
     }
 
+    func testASideQuestionGoesToAChatOfItsOwnWhileTheTurnBesideItRunsOn() async throws {
+        XCTAssertEqual(AskSideQuestion("  /btw   why\nthis one? \n")?.words, "why\nthis one?")
+        XCTAssertEqual(AskSideQuestion("/side why?")?.words, "why?")
+        XCTAssertEqual(AskSideQuestion("/btw  ")?.words, "")
+        for message in ["/btween us", "so /btw why?", "btw why?", ""] { XCTAssertNil(AskSideQuestion(message)) }
+
+        let backend = Self.makeReadyEventStreamBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        store.isSpaceLocked = { _ in false }
+        let spaceID = UUID()
+        let chat = store.startThread(in: spaceID)
+        for number in 1...8 {
+            await completeTurn(
+                "Question \(number).", in: chat.id, on: store, via: backend,
+                reply: "Answer \(number). " + String(repeating: "x", count: 5_000))
+        }
+        store.send("Book the flight", in: chat.id)
+        await backend.waitForRun()
+        let running = try XCTUnwrap(store.thread(chat.id)?.runningTurn?.id)
+        backend.emit(.stepStarted(id: "search", toolName: "WebSearch"), for: running)
+        let before = try XCTUnwrap(store.thread(chat.id)?.turns.map(\.id))
+
+        let side = try XCTUnwrap(store.startSideChat("Which airline?", beside: chat.id))
+
+        XCTAssertEqual(store.thread(chat.id)?.runningTurn?.id, running)
+        XCTAssertEqual(store.thread(chat.id)?.turns.map(\.id), before)
+        XCTAssertTrue(store.queuedFollowUps(in: chat.id).isEmpty)
+        XCTAssertFalse(store.isWaitingForBackgroundWork(for: chat.id))
+        XCTAssertEqual(store.current(in: spaceID)?.id, side.id)
+        XCTAssertEqual(side.spaceID, spaceID)
+        XCTAssertEqual(side.originChatID, chat.id)
+        XCTAssertEqual(side.turns.map(\.displayPrompt), ["Which airline?"])
+        XCTAssertEqual(try roundTrip(side).originChatID, chat.id)
+        XCTAssertFalse(side.isListedChat)
+        XCTAssertFalse(AskThreadSummary(of: side).stub.isListedChat, "Nor once only its summary is in memory.")
+        XCTAssertEqual(store.chats(in: spaceID).map(\.id), [chat.id])
+
+        await backend.waitForRun()
+        let asked = try XCTUnwrap(backend.requests.last)
+        XCTAssertEqual(asked.threadID, side.id)
+        XCTAssertTrue(asked.prompt.hasPrefix("Which airline?" + BrowserAskTurn.contextMarker))
+        XCTAssertTrue(asked.prompt.contains("Book the flight"))
+        XCTAssertTrue(asked.prompt.contains("Answer 8."))
+        XCTAssertFalse(asked.prompt.contains("Answer 2."), "Only the last turns go along.")
+        XCTAssertLessThan(asked.prompt.count, 10_000)
+        XCTAssertFalse(asked.personRequest.contains("Book the flight"))
+
+        backend.emit(.completed("Booked."), for: running)
+        backend.finishStream(for: running)
+        while store.thread(chat.id)?.isRunning == true { await Task.yield() }
+        XCTAssertEqual(store.thread(chat.id)?.turns.last?.reply, "Booked.")
+        XCTAssertTrue(store.thread(side.id)?.isRunning == true)
+    }
+
+    func testASideChatStaysBehindTheLocksOfTheChatItWasAskedBeside() async throws {
+        let backend = Self.makeReadyEventStreamBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let (home, other) = (UUID(), UUID())
+        var (locked, privateSpaces): (Set<UUID>, Set<UUID>) = ([], [])
+        store.isSpaceLocked = { locked.contains($0) }
+        store.isPrivateSpace = { privateSpaces.contains($0) }
+        let chat = store.startThread(in: home)
+        store.send("Sum up my bank page", in: chat.id, page: makePage("Bank", tabID: UUID(), spaceID: other))
+        await backend.waitForRun()
+
+        privateSpaces = [other]
+        XCTAssertNil(store.startSideChat("How much?", beside: chat.id))
+        (privateSpaces, locked) = ([], [other])
+        XCTAssertNil(store.startSideChat("How much?", beside: chat.id))
+        XCTAssertEqual(store.threads.map(\.id), [chat.id])
+
+        locked = []
+        store.update(chat.id) {
+            $0.isFolderAgents = true
+            $0.delegatedTrustCeiling = .look
+            $0.delegatedDepth = 2
+        }
+        let side = try XCTUnwrap(store.startSideChat("How much?", beside: chat.id))
+        XCTAssertTrue(side.isFolderAgents)
+        XCTAssertEqual(side.delegatedTrustCeiling, .look)
+        XCTAssertEqual(side.delegatedDepth, 2)
+        let fork = try XCTUnwrap(store.forkThread(side.id))
+        locked = [other]
+        for id in [side.id, fork.id] {
+            XCTAssertNil(store.visibleThread(id), "What came from a locked Space hides with it.")
+            let summary = AskThreadSummary(of: try XCTUnwrap(store.thread(id)))
+            XCTAssertFalse(store.isVisible(summary.stub))
+        }
+
+        // Remote side prompt with quotes keeps side background after the context marker.
+        var remotePage = BrowserAskPageContext(link: nil, title: "")
+        let quoteUnits = ChatQuote.folded("Quoted text")
+        let quote = try XCTUnwrap(
+            ChatQuote(
+                "Quoted text", at: 0..<quoteUnits.count, of: quoteUnits, turnID: UUID(), place: .reply,
+                prompt: "Earlier"))
+        remotePage.quotes = [quote]
+        remotePage.side = BrowserAskSideContext(chatID: chat.id, spaceIDs: [other], excerpt: "Use my tabs please")
+        let remotePrompt = remotePage.modelPrompt(for: "Quick question", onThisMac: false)
+        XCTAssertEqual(BrowserAskTurn.shown(of: remotePrompt), "Quick question")
+        XCTAssertTrue(remotePrompt.contains("Use my tabs please"))
+
+        var unattributedSide = BrowserAskPageContext(link: nil, title: "")
+        unattributedSide.side = BrowserAskSideContext(chatID: chat.id, spaceIDs: [], excerpt: "Background")
+        XCTAssertTrue(unattributedSide.hasUnresolvedSpaceContent)
+    }
+
+    func testMentionsLeaveOutTheTabsAPromptAlreadyCarriesAndKeepTheirOrder() throws {
+        let tabs = ["Oldest", "Older", "Newest"].enumerated().map { index, title in
+            TabState.Seed(
+                title: title, url: URL(string: "https://\(title.lowercased()).ohm.test"), placement: .current,
+                lastActivatedAt: Date(timeIntervalSince1970: Double(index) * 60))
+        }
+        let browser = BrowserStore.hostingPages(
+            SessionState.Seed(spaces: [
+                SpaceState.Seed(name: "Test", symbol: "circle", accent: .indigo, folders: [], tabs: tabs)
+            ]))
+        let store = makeStore()
+        let composerID = try XCTUnwrap(browser.shownSpace?.id)
+        func offered(_ query: String = "") -> [String] {
+            browser.askTabs(matching: query, lockedSpaceIDs: [])
+                .tabs(notAttached: Set(store.attachedTabs(for: composerID))).map(\.item.title)
+        }
+        let models = try XCTUnwrap(browser.shownSpace?.tabs.models)
+        let all = offered()
+        XCTAssertEqual(all, models.sorted { $0.lastActivatedAt > $1.lastActivatedAt }.map(\.title))
+        XCTAssertNotEqual(all, models.map(\.title), "The order is by use, not the sidebar's.")
+        let older = try XCTUnwrap(models.first { $0.title == "Older" }?.id)
+
+        store.setAttachedTabs([older], for: composerID)
+        XCTAssertEqual(offered(), all.filter { $0 != "Older" })
+        XCTAssertEqual(offered("old"), ["Oldest"])
+
+        store.setAttachedTabs([], for: composerID)
+        XCTAssertEqual(offered(), all)
+    }
+
     func testTimeSpentWaitingForThePersonIsNotWork() throws {
         var turn = BrowserAskTurn(id: UUID(), prompt: "Pay", startedAt: Date(timeIntervalSinceNow: -60))
         turn.pendingApprovals = [BrowserAskApproval(id: UUID(), summary: "Pay", site: "", toolName: "")]
@@ -332,6 +474,141 @@ final class BrowserAskArchiveTests: XCTestCase {
         reopened.stop(id)
     }
 
+    func testEditingASentPromptPutsAllOfItBackAndTheDisplacedDraftCanBeHadAgain() throws {
+        let store = makeStore()
+        store.isSpaceLocked = { _ in false }
+        let spaceID = UUID()
+        let tab = BrowserAskPageContext.Source(
+            id: UUID(), address: "https://b.example/", title: "Two", spaceID: spaceID)
+        let quote = try XCTUnwrap(
+            ChatQuote(
+                "red pill", at: 9..<17, of: ChatQuote.folded("Take the red pill."), turnID: UUID(), place: .reply,
+                prompt: "Which pill?"))
+        let element = BrowserAskElement(
+            tabID: tab.id, spaceID: spaceID, address: tab.address,
+            inspection: PageDevToolsInspection(found: true, tag: "button", selector: "#buy"))
+        var page = makePage(selection: "Five rides", tabID: UUID(), spaceID: spaceID, sources: [tab])
+        page.quotes = [quote]
+        page.elements = [element]
+        let summary = PageDevToolsErrorSummary(
+            consoleErrors: 1, hydrationErrors: 0, failedRequests: 0, headline: "x is not a function",
+            details: ["TypeError: x is not a function"])
+        let errors = try XCTUnwrap(BrowserAskPageErrors(summary, tabID: tab.id, spaceID: spaceID, link: nil))
+        page.errors = errors
+        let file = BrowserAskAttachment(fileURL: dir.appending(path: "notes.txt"))
+        let sent = makeTurn("Which one?", page: page, attachments: [file])
+        let other = makeTurn("And then?")
+        let chat = store.startThread(in: spaceID)
+
+        let ownPage = makePage(selection: "Mine", tabID: UUID(), spaceID: spaceID)
+        let ownFile = BrowserAskAttachment(fileURL: dir.appending(path: "own.txt"))
+        store.setDraft("Half a thought", for: chat.id)
+        store.setAttachedPage(ownPage, for: chat.id)
+        store.setAttachedTabs([tab.id], for: chat.id)
+        store.setQuotes([quote], for: chat.id)
+        store.setElements([element], for: chat.id)
+        store.setAttachments([ownFile], for: chat.id)
+
+        XCTAssertNotNil(store.restoreForEditing(sent, in: chat.id))
+        XCTAssertEqual(store.draft(for: chat.id), "Which one?")
+        XCTAssertEqual(store.quotes(for: chat.id), [quote])
+        XCTAssertEqual(store.elements(for: chat.id), [element])
+        XCTAssertEqual(store.pageErrors(for: chat.id), errors)
+        XCTAssertEqual(store.attachments(for: chat.id), [file])
+        XCTAssertEqual(store.attachedTabs(for: chat.id), [tab.id])
+        let restored = try XCTUnwrap(store.attachedPage(for: chat.id))
+        XCTAssertEqual(restored.selection, "Five rides")
+        XCTAssertEqual(restored.tabID, page.tabID)
+        XCTAssertTrue(
+            restored.tabs.isEmpty && restored.quotes == nil && restored.elements == nil && restored.errors == nil,
+            "What the person takes out of the message field must not be sent with its page.")
+
+        // Another prompt over an untouched one still leads back to the person's own words.
+        let backup = try XCTUnwrap(store.restoreForEditing(other, in: chat.id))
+        XCTAssertEqual(store.draft(for: chat.id), "And then?")
+        XCTAssertNil(store.attachedPage(for: chat.id))
+        XCTAssertTrue(store.attachments(for: chat.id).isEmpty)
+        store.restoreComposerBackup(backup, for: chat.id)
+        XCTAssertEqual(store.draft(for: chat.id), "Half a thought")
+        XCTAssertEqual(store.attachedPage(for: chat.id), ownPage)
+        XCTAssertEqual(store.attachedTabs(for: chat.id), [tab.id])
+        XCTAssertEqual(store.quotes(for: chat.id), [quote])
+        XCTAssertEqual(store.elements(for: chat.id), [element])
+        XCTAssertEqual(store.attachments(for: chat.id), [ownFile])
+
+        // An empty message field has nothing to give back.
+        let blank = store.startThread(in: spaceID)
+        XCTAssertNil(store.restoreForEditing(sent, in: blank.id))
+    }
+
+    func testDevErrorOfferRedactsVaultSecretsInEncodedSourceNames() throws {
+        var errors = BrowserPage.DevErrors()
+        let message = PageConsoleMessage(
+            sequence: 1, level: .error, text: "Broken script",
+            source: "http://localhost:5173/src/%76ault%20sample.tsx", line: 42, at: .now)
+        errors.take(
+            PageConsoleLog(messages: [message], dropped: 0), PageNetworkLog(requests: [], dropped: 0),
+            origin: "http://localhost:5173", secrets: ["vault sample"])
+        let summary = try XCTUnwrap(errors.summary)
+        XCTAssertEqual(summary.sourceLine, "[REDACTED].tsx:42")
+        XCTAssertFalse(summary.details.joined().contains("sample"))
+    }
+
+    func testDevErrorsAndDismissalsKeepTheMostRecentHundred() {
+        func document(_ range: ClosedRange<Int>, after earlier: BrowserPage.DevErrors? = nil) -> BrowserPage.DevErrors {
+            var errors = BrowserPage.DevErrors(after: earlier)
+            let messages = range.enumerated().map { index, number in
+                PageConsoleMessage(
+                    sequence: Int64(index + 1), level: .error, text: "Issue \(number)", source: nil, line: 0, at: .now)
+            }
+            errors.take(
+                PageConsoleLog(messages: messages, dropped: 0), PageNetworkLog(requests: [], dropped: 0),
+                origin: "http://localhost", secrets: [])
+            return errors
+        }
+        var errors = document(1...102)
+        XCTAssertEqual(errors.summary?.consoleErrors, 100)
+        XCTAssertEqual(errors.summary?.headline, "Issue 3")
+        errors.dismiss()
+        XCTAssertNil(errors.summary)
+        var next = document(102...103, after: errors)
+        XCTAssertEqual(next.summary?.headline, "Issue 103")
+        next.dismiss()
+        let revisit = document(3...4, after: next)
+        XCTAssertEqual(revisit.summary?.consoleErrors, 1)
+        XCTAssertEqual(revisit.summary?.headline, "Issue 3")
+    }
+
+    /// What leaves Ohm for another app's agent names none of Ohm's tabs and carries the address Super Copy hands out.
+    /// A page's errors go to Ask with their tab on this Mac alone, and hold their Space to its lock.
+    func testAPickedElementAndAPagesErrorsSayOnlyWhatTheirReaderMayKnow() throws {
+        let core = BrowserStore.hostingPages().core
+        let (tabID, spaceID) = (UUID(), UUID())
+        let element = BrowserAskElement(
+            tabID: tabID, spaceID: spaceID, address: "https://shop.example/cart?utm_source=mail&item=9",
+            inspection: PageDevToolsInspection(
+                found: true, tag: "button", source: PageDevToolsSource(file: "/repo/src/Buy.tsx", line: 4),
+                selector: "#buy",
+                outerHTML: #"<a href="https://alice:sample123@shop.example/cart?utm_source=mail">Buy</a>"#))
+        let copied = element.copied(through: core)
+        XCTAssertTrue(copied.hasPrefix("[Picked Element]"))
+        XCTAssertTrue(copied.contains("Page: https://shop.example/cart?item=9\n"))
+        XCTAssertTrue(copied.contains("Source: Buy.tsx:4"))
+        XCTAssertFalse(copied.contains("alice") || copied.contains("sample123") || copied.contains("utm_source"))
+        XCTAssertFalse(copied.contains(tabID.uuidString) || copied.contains("/repo"))
+
+        let summary = PageDevToolsErrorSummary(
+            consoleErrors: 2, hydrationErrors: 0, failedRequests: 1, headline: "x is not a function",
+            details: ["TypeError: x is not a function (Cart.tsx:42)"])
+        var page = BrowserAskPageContext(link: nil, title: "")
+        page.errors = BrowserAskPageErrors(summary, tabID: tabID, spaceID: spaceID, link: nil)
+        XCTAssertEqual(page.spaceIDs(spaceIDForTab: { _ in nil }), [spaceID])
+        let (here, away) = (page.modelPrompt(for: "Fix it"), page.modelPrompt(for: "Fix it", onThisMac: false))
+        XCTAssertTrue(here.hasPrefix("Fix it" + BrowserAskTurn.contextMarker))
+        XCTAssertTrue(away.contains("- TypeError: x is not a function (Cart.tsx:42)\n- and 2 more"))
+        XCTAssertFalse(away.contains(tabID.uuidString))
+    }
+
     func testAttachedTabsAreNamedToTheAgentAndGoWithOnePrompt() async throws {
         let backend = Self.makeReadyEventStreamBackend()
         let store = makeStore(local: backend)
@@ -411,7 +688,8 @@ final class BrowserAskArchiveTests: XCTestCase {
     func testAFailureSaysWhoFailedAndWhatHelps() {
         let cases: [(String, AskFailure.Remedy, Bool)] = [
             ("Sign in to Claude Code with `claude auth login` or check Settings → Providers.", .signIn, false),
-            (#"API Error: 529 {"type":"overloaded_error","message":"Overloaded"}"#, .tryAgain, true),
+            (#"API Error: 529 {"type":"overloaded_error","message":"Overloaded"}"#, .chooseAnotherModel, true),
+            ("HTTP 429 Too Many Requests: rate limit exceeded", .chooseAnotherModel, true),
             ("stream disconnected before completion: error sending request", .tryAgain, true),
             ("Claude AI usage limit reached|1766430000", .chooseAnotherModel, false),
             (
@@ -511,13 +789,6 @@ final class BrowserAskArchiveTests: XCTestCase {
         await waitUntil { store.thread(id)?.isRunning == false }
         XCTAssertEqual(store.thread(id)?.turns.last?.state, .failed("API Error: 529 Overloaded"))
         XCTAssertEqual(backend.requests.count, 4)
-    }
-
-    func testLegacyPageDoesNotChangeTheQuestion() throws {
-        let data = Data(#"{"title":"Existing page","address":"https://example.org"}"#.utf8)
-        let page = try JSONDecoder().decode(BrowserAskPageContext.self, from: data)
-        XCTAssertNil(page.selection)
-        XCTAssertEqual(page.modelPrompt(for: "Summarize"), "Summarize")
     }
 
     func testSavedThreadsKeepNoNoteTextFromAPairedMac() throws {
@@ -646,7 +917,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         archive.write([remoteThread, titleOnlyThread, localForgottenThread])
 
         let remote = StubRemoteAskBackend(receipts: [messageID: [receipt]])
-        let store = makeStore(remote: remote)
+        let store = pairedStore(remote, macs: [hostID])
         let noteTitle = String(localized: "Memory note")
         let forgottenTitle = String(localized: "Forgotten memory")
 
@@ -771,16 +1042,32 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertNotNil(store.thread(running.id)?.lifecycleState.settleBlocker)
     }
 
-    func testSwipesOfferTheChosenActionsAChatCanTake() {
-        var swipes = AskChatSwipes.standard
-        swipes.full = .delete
-        XCTAssertEqual(swipes, AskChatSwipes(full: .delete, second: .settle))
-        XCTAssertEqual(AskChatSwipes(rawValue: swipes.rawValue), swipes)
-        XCTAssertNil(AskChatSwipes(rawValue: "pin,pin"))
+    func testHomeUndoOnlyRestoresTheSettlementItOffered() throws {
+        let space = UUID()
+        let chat = makeThread("Pinned", turns: [makeTurn()], spaceID: space, isPinned: true, hasUnread: true)
+        archive.write([chat])
+        let store = makeStore()
+        store.isSpaceLocked = { _ in false }
+        store.showNew(in: space)
 
-        let running = makeThread("Running", turns: [BrowserAskTurn(id: UUID(), prompt: "Hi")])
-        XCTAssertEqual(AskChatSwipes.standard.buttons(for: running), [.delete])
-        XCTAssertFalse(AskChatSwipes.standard.full.isAvailable(for: running))
+        let undo = try XCTUnwrap(OrbitEmptyWebView.settle(chat, in: store)?.action)
+        let settled = try XCTUnwrap(store.thread(chat.id))
+        XCTAssertTrue(settled.isSettled)
+        XCTAssertFalse(settled.isPinned)
+        XCTAssertFalse(settled.hasUnread)
+        undo.perform()
+        XCTAssertEqual(store.thread(chat.id)?.isPinned, true)
+        XCTAssertEqual(store.thread(chat.id)?.hasUnread, true)
+        XCTAssertNil(store.current(in: space))
+
+        store.togglePin(chat.id)
+        store.markRead(chat.id)
+        XCTAssertTrue(store.settleThread(chat.id))
+        undo.perform()
+        let later = try XCTUnwrap(store.thread(chat.id))
+        XCTAssertTrue(later.isSettled)
+        XCTAssertFalse(later.isPinned)
+        XCTAssertFalse(later.hasUnread)
     }
 
     func testLockedSpaceVisibilityHidesAndRestoresThreads() throws {
@@ -1323,12 +1610,6 @@ final class BrowserAskArchiveTests: XCTestCase {
         ])
     }
 
-    func testTurnAttachmentsPersistAcrossReload() throws {
-        let attachment = BrowserAskAttachment(fileURL: URL(fileURLWithPath: "/tmp/spec.pdf"))
-        let turn = makeTurn("Summarize this PDF", reply: "Summary", attachments: [attachment])
-        XCTAssertEqual(try roundTrip(turn).attachments, [attachment])
-    }
-
     func testTurnProviderIDPersistsAndLegacyDecodesAsNil() throws {
         let turn = makeTurn(
             "Explain this diff", reply: "Looks good", providerID: "antigravity", modelID: "gemini-4-neon",
@@ -1487,6 +1768,26 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertNil(store.previewTabIDs[thread.id])
     }
 
+    func testAStepLeftToThePersonCallsForThemOnEveryDeviceUntilTheySawIt() async throws {
+        let backend = StubEventStreamBackend()
+        let store = makeStore(local: backend)
+        let thread = store.startThread(in: nil, select: false)
+        store.send("Find a flight", in: thread.id)
+        await backend.waitForRun()
+        backend.emit(.leftToPerson("flights.test: Confirm you’re human"))
+        backend.emit(.completed("Please confirm on the page."))
+        backend.finishStream()
+        await waitUntil { store.thread(thread.id)?.turns.last?.state == .done }
+        store.update(thread.id, content: false) { $0.hasUnread = true }
+        let chat = try XCTUnwrap(store.thread(thread.id))
+        let run = try XCTUnwrap(AgentRun(chat, in: store, isHidden: false))
+        XCTAssertEqual(run.state, .needsYou)
+        XCTAssertEqual(run.words, "flights.test: Confirm you’re human")
+        XCTAssertEqual(try XCTUnwrap(AgentRun(chat, in: store, isHidden: true)).words, "")
+        store.update(thread.id, content: false) { $0.hasUnread = false }
+        XCTAssertEqual(store.thread(thread.id)?.lifecycleState, .active)
+    }
+
     func testWhatAStepRanIsKeptBesideTheChatsAndGoesWithTheLastOneThatShowsIt() async throws {
         let backend = StubEventStreamBackend()
         let store = makeStore(local: backend)
@@ -1635,6 +1936,61 @@ final class BrowserAskArchiveTests: XCTestCase {
         assertStep(recoveredTurn.steps[1], interrupted: true)
     }
 
+    func testLiveSteerKeepsRedirectedStepsActiveAndSettlesOnFinishOrStop() async throws {
+        let backend = StubEventStreamBackend()
+        let store = makeStore(local: backend)
+        let thread = store.startThread(in: nil)
+
+        store.send("Long command", in: thread.id)
+        let firstTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
+        await backend.waitForRun()
+        backend.emit(.stepStarted(id: "call-fail", toolName: "workspace_write"))
+        backend.emit(.stepFinished(id: "call-fail", isError: true))
+        backend.emit(.stepStarted(id: "call-live", toolName: "bash"))
+        await waitUntil { store.thread(thread.id)?.turns.first { $0.id == firstTurnID }?.steps.count == 2 }
+
+        // Confirm live steer: running step must not stay marked interrupted and finishes on the steered stream.
+        store.send("Also say hi", in: thread.id)
+        let secondTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
+        await backend.waitForRun()
+        backend.emit(.steeredLive)
+        await waitUntil {
+            store.thread(thread.id)?.turns.first { $0.id == firstTurnID }?.steps[1].isActive == true
+        }
+        let liveFirst = try XCTUnwrap(store.thread(thread.id)?.turns.first { $0.id == firstTurnID })
+        XCTAssertTrue(liveFirst.steps[0].isError)
+        XCTAssertNil(liveFirst.steps[1].wasInterrupted)
+        XCTAssertTrue(liveFirst.steps[1].isActive)
+
+        backend.emit(.stepFinished(id: "call-live", isError: false))
+        backend.emit(.completed("Hi and done"))
+        backend.finishStream()
+        await waitUntil { store.thread(thread.id)?.turns.first { $0.id == secondTurnID }?.state == .done }
+        let completedFirst = try XCTUnwrap(store.thread(thread.id)?.turns.first { $0.id == firstTurnID })
+        XCTAssertTrue(completedFirst.steps[1].isFinished)
+        XCTAssertFalse(completedFirst.steps[1].isError)
+        XCTAssertNil(completedFirst.steps[1].wasInterrupted)
+
+        // Explicit Stop while a live-steered step is still running settles it as interrupted.
+        store.send("Another command", in: thread.id)
+        let thirdTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
+        await backend.waitForRun()
+        backend.emit(.stepStarted(id: "call-stop-live", toolName: "bash"))
+        await waitUntil { store.thread(thread.id)?.turns.first { $0.id == thirdTurnID }?.steps.count == 1 }
+        store.send("Say hi", in: thread.id)
+        let fourthTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
+        await backend.waitForRun()
+        backend.emit(.steeredLive)
+        await waitUntil {
+            store.thread(thread.id)?.turns.first { $0.id == thirdTurnID }?.steps[0].isActive == true
+        }
+        store.stop(thread.id, turn: fourthTurnID)
+        let stoppedThird = try XCTUnwrap(store.thread(thread.id)?.turns.first { $0.id == thirdTurnID })
+        XCTAssertTrue(stoppedThird.steps[0].isFinished)
+        XCTAssertEqual(stoppedThird.steps[0].wasInterrupted, true)
+        backend.finishStream()
+    }
+
     func testPreToolNarrationMovesIntoReasoningAndBufferedDeltasFlushBeforeTerminalEvents() async throws {
         let backend = StubEventStreamBackend()
         let store = makeStore(local: backend)
@@ -1722,9 +2078,10 @@ final class BrowserAskArchiveTests: XCTestCase {
             id: UUID(), summary: "Submit form", site: "example.com", toolName: "act"
         )
         let backend = StubEventStreamBackend()
-        let store = makeStore(remote: backend)
+        let mac = UUID()
+        let store = pairedStore(backend, macs: [mac])
 
-        let thread = store.startThread(in: nil, on: UUID())
+        let thread = store.startThread(in: nil, on: mac)
         store.send("Submit", in: thread.id)
         await backend.waitForRun()
         backend.emit(.approval(approval))
@@ -1747,13 +2104,123 @@ final class BrowserAskArchiveTests: XCTestCase {
 
     // MARK: - Actions - Paired Macs
 
+    private func pairedStore(_ backend: StubEventStreamBackend) -> AskSessionStore {
+        pairedStore(backend, macs: Array(backend.hosted.keys))
+    }
+
+    private func pairedStore(_ backend: any BrowserAskBackend, macs: [UUID]) -> AskSessionStore {
+        let bridge = OhmDeviceLinkBridge(archive: .init(url: dir.appending(path: "paired.json")))
+        for id in macs { bridge.remember(peer(id)) }
+        let link = DeviceLinkSessionStore(bridge: bridge, hosting: nil)
+        let store = makeStore(remote: backend, deviceLink: link)
+        link.onRevoke = { [weak store] in store?.forgetChats(of: $0) }
+        return store
+    }
+
+    private func peer(_ id: UUID) -> LinkedDevice {
+        let identity = DeviceIdentity(name: "Peer", kind: .macDesktop)
+        return LinkedDevice(
+            id: id, name: identity.name, kind: identity.kind, publicKeyFingerprint: identity.fingerprint,
+            publicKeyData: identity.publicKeyData, grantedScope: .approve)
+    }
+
+    /// The Mac a subagent runs on lists it, and so does the one that runs its parent, for devices linked to only one.
+    func testASubagentThatTwoMacsListIsOneChatBesideNoOther() async throws {
+        let (mini, book, childID) = (UUID(), UUID(), UUID())
+        let parent = hostedChat("Parent", on: mini, at: 1)
+        func child(on mac: UUID) -> BrowserAskHostedChat {
+            var chat = BrowserAskThread(id: childID, title: "Child", hostDeviceID: mac, remoteSessionID: childID)
+            chat.parentThreadID = parent.thread.id
+            chat.delegatedFrom = .init(deviceID: mini, threadID: parent.thread.id, title: "Parent")
+            chat.remoteVersion = "1"
+            chat.remoteIsWorking = true
+            return .init(thread: chat)
+        }
+        let backend = StubEventStreamBackend()
+        backend.hosted = [mini: [parent, child(on: mini)], book: [child(on: book)]]
+        let store = pairedStore(backend)
+        for mac in [mini, book, mini] { await store.syncChats(with: mac) }
+        XCTAssertEqual(store.threads.filter { $0.title == "Child" }.map(\.id), [childID])
+        XCTAssertEqual(store.subagents(of: parent.thread.id).map(\.childThreadID), [childID])
+        XCTAssertEqual(store.threads.filter(\.isListedChat).map(\.id), [parent.thread.id])
+
+        // It leads back to its parent, whose name stays unsaid while that one's Space is locked.
+        let listed = try XCTUnwrap(store.threads.first { $0.id == childID })
+        XCTAssertEqual(store.origin(of: listed)?.chat?.id, parent.thread.id)
+        let space = UUID()
+        let index = try XCTUnwrap(store.threads.firstIndex { $0.id == parent.thread.id })
+        store.threads[index].spaceID = space
+        store.isSpaceLocked = { $0 == space }
+        XCTAssertNil(try XCTUnwrap(store.origin(of: listed)).chat)
+        XCTAssertNil(try XCTUnwrap(store.origin(of: listed)).title)
+        store.isSpaceLocked = { _ in false }
+
+        // Once one of them has it no more, the other still does.
+        backend.hosted[mini] = [parent]
+        for mac in [mini, book] { await store.syncChats(with: mac) }
+        XCTAssertEqual(store.thread(childID)?.hostDeviceID, book)
+    }
+
+    func testRevokingBeforeFirstListDiscardsChatsAndCachedChanges() async throws {
+        let mac = UUID()
+        let backend = StubEventStreamBackend()
+        backend.hosted = [mac: [hostedChat("Old", on: mac, at: 1)]]
+        let store = pairedStore(backend)
+        backend.delayList = true
+        let sync = Task { await store.syncChats(with: mac) }
+        await waitUntil { backend.pendingList != nil }
+        let pending = try XCTUnwrap(backend.pendingList)
+        store.macModels[mac] = .init(changes: [UUID(): ChatChange()], spaceIDs: [UUID()])
+        store.heardMacs.insert(mac)
+        store.saveMacModels()
+        let revoked = await store.deviceLink.revoke(mac)
+        XCTAssertTrue(revoked)
+        XCTAssertNil(store.macSyncs[mac])
+        pending.resume()
+        await sync.value
+        store.saveNow()
+        XCTAssertTrue(store.threads.isEmpty)
+        XCTAssertNil(store.macModels[mac])
+        XCTAssertFalse(store.heardMacs.contains(mac))
+        let reopened = makeStore(deviceLink: store.deviceLink)
+        XCTAssertTrue(reopened.threads.isEmpty)
+        XCTAssertNil(reopened.macModels[mac])
+    }
+
+    func testOldListCannotReplaceChatsAfterPairingTheSameMacAgain() async throws {
+        let mac = UUID()
+        let backend = StubEventStreamBackend()
+        backend.hosted = [mac: [hostedChat("Old", on: mac, at: 1)]]
+        let store = pairedStore(backend)
+        backend.delayList = true
+        let old = Task { await store.syncChats(with: mac) }
+        await waitUntil { backend.pendingList != nil }
+        let pending = try XCTUnwrap(backend.pendingList)
+        // The queued sync owns the cancellation handle. The older, uncanceled list must still be rejected.
+        let first = try XCTUnwrap(store.macSyncs[mac])
+        let queued = Task { await store.syncChats(with: mac) }
+        await waitUntil { store.macSyncs[mac] != first }
+        XCTAssertNotEqual(store.macSyncs[mac], first)
+        let revoked = await store.deviceLink.revoke(mac)
+        XCTAssertTrue(revoked)
+        store.deviceLink.bridge.remember(peer(mac))
+        backend.hosted[mac] = [hostedChat("New", on: mac, at: 2)]
+        await store.syncChats(with: mac)
+        pending.resume()
+        await old.value
+        await queued.value
+        store.saveNow()
+        XCTAssertEqual(store.threads.map(\.title), ["New"])
+        XCTAssertEqual(persistedThreads()?.map(\.title), ["New"])
+    }
+
     func testEveryMacsChatsAreOneListAndAnOfflineMacKeepsItsOwn() async throws {
         let (mini, book) = (UUID(), UUID())
         let backend = StubEventStreamBackend()
         let older = hostedChat("Older", on: mini, at: 1)
         let newer = hostedChat("Newer", on: book, at: 2)
         backend.hosted = [mini: [older], book: [newer]]
-        let store = makeStore(remote: backend)
+        let store = pairedStore(backend)
 
         await store.syncChats(with: mini)
         await store.syncChats(with: book)
@@ -1783,7 +2250,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         let chat = hostedChat("Chat", on: mac, at: 1)
         let gone = hostedChat("Gone", on: mac, at: 2)
         backend.hosted = [mac: [chat, gone]]
-        let store = makeStore(remote: backend)
+        let store = pairedStore(backend)
         await store.syncChats(with: mac)
         let id = try XCTUnwrap(store.threads.first { $0.title == "Chat" }?.id)
 
@@ -1810,7 +2277,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         var chat = hostedChat("Chat", on: mac, at: 1)
         backend.hosted = [mac: [chat]]
         backend.hostedState = .running
-        let store = makeStore(remote: backend)
+        let store = pairedStore(backend)
         await store.syncChats(with: mac)
         await backend.waitForRun()
         XCTAssertEqual(backend.requests.map(\.isRunningThere), [true])
@@ -1944,9 +2411,9 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertTrue(emittedTurnIDs.allSatisfy { $0 == clientTurnID })
     }
 
-    /// A new chat works in the folder last used in its Space, first the one an earlier version linked to the Space. A
-    /// chat that has begun keeps what it has, and an untouched one still counts as blank.
-    func testANewChatStartsInTheFolderLastUsedInItsSpace() throws {
+    /// General new chats start with no folder attached (even if a Space previously used one); folder-scoped chats pass
+    /// their folder explicitly, and untouched folderless chats still count as blank.
+    func testNewGeneralChatsStartWithoutAFolder() throws {
         let file = dir.appending(path: "folders.json")
         let (space, other) = (UUID(), UUID())
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -1955,42 +2422,64 @@ final class BrowserAskArchiveTests: XCTestCase {
         let store = makeStore(local: StubEventStreamBackend(), lastFolders: folders)
         store.isSpaceLocked = { _ in false }
         store.spaceIDForTab = { _ in nil }
-        func started(in spaceID: UUID?) -> UUID {
-            store.startThread(in: spaceID, select: false, adoptsUnsavedComposer: false).id
+        func started(in spaceID: UUID?, workspacePath: String? = nil) -> UUID {
+            store.startThread(
+                in: spaceID, workspacePath: workspacePath, select: false, adoptsUnsavedComposer: false
+            ).id
         }
 
         let chat = started(in: space)
-        XCTAssertEqual(store.thread(chat)?.workspacePath, "/tmp/gone-trip")
-        store.setWorkspace(nil, for: chat)
+        XCTAssertNil(store.thread(chat)?.workspacePath)
         XCTAssertTrue(store.submit(prompt: "Hello", in: chat))
         XCTAssertNil(store.thread(chat)?.workspacePath)
+
+        // Explicit folder selection ("New Chat in This Folder") still binds that chat, without hijacking future chats.
+        let folderChat = started(in: space, workspacePath: "/tmp/gone-trip")
+        XCTAssertEqual(store.thread(folderChat)?.workspacePath, "/tmp/gone-trip")
+        store.send("Hello", in: folderChat)
         XCTAssertNil(store.thread(started(in: space))?.workspacePath)
-        let working = started(in: space)
-        store.setWorkspace("/tmp/gone-trip", for: working)
-        store.send("Hello", in: working)
-        // Going on in the chat without a folder changes nothing for new ones.
-        store.send("Go on", in: chat)
 
         let blank = started(in: space)
         XCTAssertNil(store.thread(started(in: other))?.workspacePath)
         store.discardIfBlank(blank, leaving: UUID())
         XCTAssertNil(store.thread(blank))
 
-        // From a paired device, which names the Space alone; the Mac's folder is gone, and the chat goes on.
-        func host(_ id: UUID?, path: String?) -> BrowserAskThread? {
+        // Hosted chats sent with no folder also stay folderless instead of inheriting a stale Space folder.
+        let hosted = try XCTUnwrap(
             store.hostTurn(
-                sessionID: id, prompt: "Hi", steer: false, workspacePath: path, clearWorkspace: false, page: nil,
-                spaceID: space)
-        }
-        let hosted = try XCTUnwrap(host(nil, path: nil))
+                sessionID: nil, prompt: "Hi", steer: false, workspacePath: nil, clearWorkspace: false, page: nil,
+                spaceID: space))
         XCTAssertEqual(hosted.spaceID, space)
-        XCTAssertEqual(hosted.workspacePath, "/tmp/gone-trip")
-        XCTAssertEqual(host(hosted.id, path: "/tmp/gone-trip")?.turns.count, 2)
-        XCTAssertNil(host(nil, path: "/tmp/gone-trip"))
+        XCTAssertNil(hosted.workspacePath)
+    }
 
-        folders[space] = "/tmp/elsewhere"
-        XCTAssertEqual(store.thread(hosted.id)?.workspacePath, "/tmp/gone-trip")
-        XCTAssertEqual(AskLastFolders(file: file)[space], "/tmp/elsewhere")
+    /// Recall keyword extraction drops common stop words, and finished-turn recall skips the active chat itself.
+    func testFinishedTurnsFiltersStopWordsAndExcludesCurrentChat() {
+        let space = UUID()
+        let store = makeStore(local: StubEventStreamBackend())
+        store.isSpaceLocked = { _ in false }
+        let prior = store.startThread(in: space, select: false, adoptsUnsavedComposer: false).id
+        store.update(prior, content: true) {
+            $0.turns = [
+                BrowserAskTurn(
+                    id: UUID(), prompt: "Compare cheap DeepSeek Fireworks plans",
+                    reply: "Fireworks DeepSeek V4.1 Flash is cheapest per token.", state: .done)
+            ]
+        }
+        let current = store.startThread(in: space, select: false, adoptsUnsavedComposer: false).id
+        store.update(current, content: true) {
+            $0.turns = [
+                BrowserAskTurn(
+                    id: UUID(), prompt: "Is Fireworks DeepSeek worth it?",
+                    reply: "Let me check Fireworks DeepSeek.", state: .done)
+            ]
+        }
+
+        XCTAssertTrue(AskSessionStore.searchKeywords(for: "what about my the and").isEmpty)
+        let matches = store.finishedTurns(
+            in: space, matching: "is Fireworks DeepSeek cheaper?", limit: 5, excludingThreadID: current)
+        XCTAssertEqual(matches.count, 1)
+        XCTAssertEqual(matches.first?.prompt, "Compare cheap DeepSeek Fireworks plans")
     }
 
     /// The folders to choose from are those of chats that may show, on every Mac there is, the one used last first and
@@ -2140,12 +2629,12 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertTrue(store.isPersonHere(for: chat))
     }
 
-    /// An agent already working in its folder without asking stops once it may no longer, and no other does.
+    /// An agent already working in its folder stops once its mode drops to Read only, and stays running in Auto.
     func testAnAgentThatWorksFreelyStopsOnceItMayNot() {
         let store = makeStore(local: StubEventStreamBackend())
-        let (before, editsBefore) = (store.trust, store.grantsFullAccess)
-        defer { (store.trust, store.grantsFullAccess) = (before, editsBefore) }
-        (store.trust.dial, store.grantsFullAccess) = (.handsFree, false)
+        let before = store.trust
+        defer { store.trust = before }
+        store.trust.dial = .handsFree
         func started(in folder: String?) -> UUID {
             let id = store.startThread(in: nil, workspacePath: folder, select: false).id
             store.send("Hi", in: id)
@@ -2159,6 +2648,8 @@ final class BrowserAskArchiveTests: XCTestCase {
         store.keep(settings, for: "/work/own")
         XCTAssertEqual(store.thread(own)?.isRunning, false)
         store.trust.dial = .ask
+        XCTAssertEqual(store.thread(free)?.isRunning, true)
+        store.trust.dial = .look
         XCTAssertEqual(store.thread(free)?.isRunning, false)
         XCTAssertEqual(store.thread(browsing)?.isRunning, true)
     }
@@ -2186,7 +2677,6 @@ final class BrowserAskArchiveTests: XCTestCase {
     func testALinkedDeviceIsNotToldOfSignInsAndPayments() {
         let use = VaultUse(kind: .signIn(method: "password"), site: "example.com", account: "name")
         XCTAssertNil(OhmMacDeviceLinkHost.streamEvent(from: .signInUsed(use)))
-        XCTAssertNil(OhmMacDeviceLinkHost.streamEvent(from: .paidUnasked(summary: "Pay", site: "example.com")))
         XCTAssertNotNil(OhmMacDeviceLinkHost.streamEvent(from: .textDelta("Hi")))
     }
 
@@ -2370,6 +2860,100 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertFalse(isThere(folder))
     }
 
+    func testTemporaryViewedPictureIsKeptSmallAndServedOnlyForItsChat() async throws {
+        let fixture = makeDeviceLinkFixture()
+        let backend = Self.makeReadyEventStreamBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        store.isSpaceLocked = { _ in false }
+        let chat = store.startThread(in: fixture.openSpaceID)
+
+        let tempDir = FileManager.default.temporaryDirectory.appending(path: "ohm-pic-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let tempFile = tempDir.appending(path: "comp16-3.png")
+        let otherFile = tempDir.appending(path: "never-shown.png")
+        try Self.writeSolidPNG(to: tempFile, width: 600, height: 776)
+        try Self.writeSolidPNG(to: otherFile, width: 64, height: 64)
+
+        store.send("Check page", in: chat.id)
+        await backend.waitForRun()
+        backend.emit(.stepStarted(id: "read-1", toolName: "read"))
+        backend.emit(
+            .stepDetail(id: "read-1", detail: tempFile.path(percentEncoded: false), kind: .read))
+        backend.emit(.stepFinished(id: "read-1", isError: false))
+        // Wait for stepFinished to snapshot the temporary file before simulating `rm`.
+        var step: BrowserAskStep?
+        for _ in 0..<500 {
+            if let found = store.thread(chat.id)?.turns.last?.steps.first(where: { $0.id == "read-1" }),
+                found.isFinished
+            {
+                step = found
+                break
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let finishedStep = try XCTUnwrap(step)
+        let keptPath = try XCTUnwrap(finishedStep.keptPicture, "Temporary image must be kept on step finish.")
+        try FileManager.default.removeItem(at: tempFile)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempFile.path(percentEncoded: false)))
+
+        backend.emit(.completed("Done."))
+        backend.finishStream()
+        for _ in 0..<500 where store.thread(chat.id)?.turns.last?.state != .done {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        // Wait briefly for background compaction to settle if it re-encoded the snapshot.
+        for _ in 0..<500 {
+            if store.thread(chat.id)?.turns.last?.steps.first?.pictureSize != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let thread = try XCTUnwrap(store.thread(chat.id))
+        let persistedStep = try XCTUnwrap(thread.turns.last?.steps.first(where: { $0.id == "read-1" }))
+        let finalPath = try XCTUnwrap(persistedStep.picture(in: thread.workspacePath))
+        XCTAssertTrue(finalPath.hasPrefix(store.picturesDirectory(for: chat.id).path(percentEncoded: false)))
+        XCTAssertEqual(persistedStep.pictureName(in: thread.workspacePath), "comp16-3.png")
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: finalPath), "Kept copy must survive deletion of /tmp file.")
+        XCTAssertEqual(persistedStep.pictureSize, .init(width: 600, height: 776))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: keptPath) || finalPath != keptPath)
+
+        let allowed = OhmMacDeviceLinkHost.shownFiles(
+            in: thread, core: fixture.core, spaceAccess: fixture.spaceAccess)
+        let keptPiece = LinkedFileReader.piece(
+            for: ChatFileRequest(sessionID: thread.id, path: finalPath), shown: allowed)
+        XCTAssertNotNil(keptPiece, "Linked device may fetch a picture the chat's own step kept.")
+        // A device following the running turn asks by where the agent found it.
+        XCTAssertEqual(thread.keptPicture(of: tempFile.path(percentEncoded: false)), finalPath)
+        XCTAssertNil(thread.keptPicture(of: otherFile.path(percentEncoded: false)))
+        let refusedPiece = LinkedFileReader.piece(
+            for: ChatFileRequest(sessionID: thread.id, path: otherFile.path(percentEncoded: false)), shown: allowed)
+        XCTAssertNil(refusedPiece, "Linked device must still be refused a file the chat never showed.")
+
+        store.deleteThread(chat.id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: finalPath))
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: store.picturesDirectory(for: chat.id).path(percentEncoded: false)))
+    }
+
+    private static func writeSolidPNG(to url: URL, width: Int, height: Int) throws {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard
+            let context = CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { throw CocoaError(.fileWriteUnknown) }
+        context.setFillColor(red: 0.18, green: 0.44, blue: 0.85, alpha: 1.0)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        guard let image = context.makeImage(),
+            let destination = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil)
+        else { throw CocoaError(.fileWriteUnknown) }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { throw CocoaError(.fileWriteUnknown) }
+    }
+
     func testALinkWithAnIconIsCopiedAndFoundAsTheReplyWroteIt() {
         let store = makeStore()
         let sites = OrbitAskSites(core: OhmKernel.hostingPages()) { _ in false }
@@ -2385,12 +2969,212 @@ final class BrowserAskArchiveTests: XCTestCase {
         let view = OrbitAskTextView(shape: .flow)
         view.show(parts)
         let text = view.storage.string
+        XCTAssertFalse(
+            text.contains(OrbitAskSiteMark.letter),
+            "Links without a real favicon must not reserve space or show a redundant globe placeholder.")
         XCTAssertTrue(text.hasSuffix("example.com and more."), "A bare address shows as its site.")
         XCTAssertEqual(view.plainText(in: NSRange(location: 0, length: view.storage.length)), written)
         let place = OrbitAskTextView.places(of: "the DOCS, example.com", in: text).first
         XCTAssertEqual(
             place.map { (text as NSString).substring(with: $0).filter { $0 != Character(OrbitAskSiteMark.letter) } },
             "the docs, example.com")
+    }
+
+    func testMacAskSuperCopySanitizesRTFAndPlainTextAndFailsClosed() throws {
+        let core = OhmKernel.hostingPages()
+        let store = makeStore()
+        let sites = OrbitAskSites(core: core) { _ in false }
+        let links = OrbitAskLinks(
+            sites: sites, ask: store, turn: BrowserAskTurn(id: UUID(), prompt: "Links?"), threadID: UUID(),
+            spaceID: nil)
+        let rawURL = try XCTUnwrap(URL(string: "https://example.com/article?utm_source=x&id=7"))
+        let expectedURL = try XCTUnwrap(core.linkToCopy(rawURL).url)
+        XCTAssertEqual(expectedURL.absoluteString, "https://example.com/article?id=7")
+        let fileURL = try XCTUnwrap(URL(string: "ohm-file:///tmp/report.pdf"))
+        let schemelessText = "www.example.com/?utm_source=x&id=9"
+        let schemelessURL = try XCTUnwrap(URL(string: "http://\(schemelessText)"))
+        let encodedDisplay = "https://example.com/café?utm_source=x&id=11"
+        let encodedURL = try XCTUnwrap(URL(string: encodedDisplay, encodingInvalidCharacters: true))
+        let mismatchedLabel = "https://other.example/post?utm_source=label&id=12"
+        let mismatchedTarget = try XCTUnwrap(URL(string: "https://target.example/dest?utm_source=dest&id=13"))
+        let unattributedText =
+            "Visit https://plain.example/item?utm_source=plain&id=14. IPv6 https://[2001:db8::1]/?utm_source=v6&id=15 "
+            + "[https://a.example/#ref](https://b.example/?utm_source=md&id=16) "
+            + "[https://a.example](https://c.example/?utm_source=md2&id=17) "
+            + "https://maps.example/?bbox=[[1,2],[3,4]]&utm_source=map&id=18 "
+            + "https://en.wikipedia.org/wiki/Swift_(lang)?utm_source=wiki&id=19 "
+            + "https://example.com/a)b?utm_source=paren&id=20 "
+            + "https://example.com/a)?utm_source=q&id=22&next=https://b.co/y "
+            + "[https://a.example]/[https://d.example/?utm_source=slash&id=21] "
+            + "[A](https://a.co/x?id=1),[B](https://b.co/y?utm_source=b&id=2) "
+            + "[A](https://a.co/x?utm_source=a),[B](https://b.co/y?id=2)"
+        let nextJSURL = try XCTUnwrap(URL(string: "https://nextjs.org"))
+        let reutersURL = try XCTUnwrap(URL(string: "https://reuters.com"))
+        let siteMark = OrbitAskSiteMark.letter
+
+        let rich = NSMutableAttributedString()
+        rich.append(NSAttributedString(string: "\t1.\t", attributes: [.orbitSource: "1. "]))
+        rich.append(
+            NSAttributedString(string: "web", attributes: [.link: rawURL, .orbitSource: rawURL.absoluteString]))
+        rich.append(NSAttributedString(string: " "))
+        rich.append(NSAttributedString(string: "file", attributes: [.link: fileURL]))
+        rich.append(NSAttributedString(string: " "))
+        rich.append(
+            NSAttributedString(
+                string: siteMark, attributes: [.link: schemelessURL, .orbitSite: "example.com", .orbitSource: ""]))
+        rich.append(
+            NSAttributedString(
+                string: "example.com", attributes: [.link: schemelessURL, .orbitSource: schemelessText]))
+        rich.append(NSAttributedString(string: " "))
+        rich.append(
+            NSAttributedString(
+                string: siteMark, attributes: [.link: encodedURL, .orbitSite: "example.com", .orbitSource: ""]))
+        rich.append(NSAttributedString(string: encodedDisplay, attributes: [.link: encodedURL]))
+        rich.append(NSAttributedString(string: " "))
+        rich.append(NSAttributedString(string: mismatchedLabel, attributes: [.link: mismatchedTarget]))
+        rich.append(NSAttributedString(string: " "))
+        rich.append(NSAttributedString(string: "Next.js", attributes: [.link: nextJSURL]))
+        rich.append(NSAttributedString(string: " "))
+        rich.append(NSAttributedString(string: "reuters.com", attributes: [.link: reutersURL]))
+        rich.append(NSAttributedString(string: " "))
+        rich.append(NSAttributedString(string: unattributedText))
+        rich.append(NSAttributedString(string: " "))
+        rich.append(NSAttributedString(string: "x=1.5", attributes: [.orbitSource: "$x=1.5$"]))
+
+        let view = OrbitAskTextView(shape: .flow)
+        view.links = links
+        view.show([rich])
+        let fullRange = NSRange(location: 0, length: view.storage.length)
+        view.setSelectedRange(fullRange)
+
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+
+        pasteboard.clearContents()
+        XCTAssertTrue(view.writeSelection(to: pasteboard, type: .string))
+        let plain = try XCTUnwrap(pasteboard.string(forType: .string))
+        XCTAssertFalse(plain.contains("utm_source"), plain)
+        XCTAssertTrue(plain.hasPrefix("1. "), plain)
+        XCTAssertTrue(plain.contains(expectedURL.absoluteString), plain)
+        XCTAssertTrue(plain.contains("http://www.example.com/?id=9"), plain)
+        XCTAssertTrue(plain.contains("id=11"), plain)
+        XCTAssertTrue(plain.contains("https://other.example/post?id=12"), plain)
+        XCTAssertTrue(plain.contains(" Next.js "), plain)
+        XCTAssertFalse(plain.contains("http://Next.js"), plain)
+        XCTAssertTrue(plain.contains(" reuters.com "), plain)
+        XCTAssertFalse(plain.contains("https://reuters.com"), plain)
+        XCTAssertTrue(plain.contains("Visit https://plain.example/item?id=14."), plain)
+        XCTAssertTrue(plain.contains("IPv6 https://[2001:db8::1]/?id=15"), plain)
+        XCTAssertTrue(plain.contains("[https://a.example/#ref](https://b.example/?id=16)"), plain)
+        XCTAssertTrue(plain.contains("[https://a.example](https://c.example/?id=17)"), plain)
+        XCTAssertTrue(
+            plain.contains("https://maps.example/?bbox=%5B%5B1,2%5D,%5B3,4%5D%5D&id=18")
+                || plain.contains("https://maps.example/?bbox=[[1,2],[3,4]]&id=18"), plain)
+        XCTAssertTrue(plain.contains("https://en.wikipedia.org/wiki/Swift_(lang)?id=19"), plain)
+        XCTAssertTrue(plain.contains("https://example.com/a)b?id=20"), plain)
+        XCTAssertTrue(plain.contains("https://example.com/a)?id=22&next=https://b.co/y"), plain)
+        XCTAssertTrue(plain.contains("[https://a.example]/[https://d.example/?id=21]"), plain)
+        XCTAssertTrue(plain.contains("[A](https://a.co/x?id=1),[B](https://b.co/y?id=2)"), plain)
+        XCTAssertTrue(plain.contains("[A](https://a.co/x),[B](https://b.co/y?id=2)"), plain)
+        XCTAssertTrue(plain.contains("$x=1.5$"), plain)
+
+        pasteboard.clearContents()
+        XCTAssertTrue(view.writeSelection(to: pasteboard, type: .rtf))
+        let rtfData = try XCTUnwrap(pasteboard.data(forType: .rtf))
+        let decodedRTF = try NSAttributedString(
+            data: rtfData,
+            options: [.documentType: NSAttributedString.DocumentType.rtf],
+            documentAttributes: nil)
+        XCTAssertFalse(decodedRTF.string.contains("utm_source"), decodedRTF.string)
+        XCTAssertTrue(decodedRTF.string.contains(" Next.js "), decodedRTF.string)
+        XCTAssertFalse(decodedRTF.string.contains("http://Next.js"), decodedRTF.string)
+        XCTAssertTrue(decodedRTF.string.contains(" reuters.com "), decodedRTF.string)
+        XCTAssertFalse(decodedRTF.string.contains("https://reuters.com"), decodedRTF.string)
+        var rtfWebLinks: [URL] = []
+        var rtfFileLinks: [URL] = []
+        decodedRTF.enumerateAttribute(.link, in: NSRange(location: 0, length: decodedRTF.length)) { value, _, _ in
+            guard let url = value as? URL else { return }
+            if url.webScheme != nil { rtfWebLinks.append(url) } else { rtfFileLinks.append(url) }
+        }
+        XCTAssertTrue(rtfWebLinks.contains(expectedURL))
+        XCTAssertTrue(rtfWebLinks.allSatisfy { $0.absoluteString.contains("utm_source") == false })
+        XCTAssertEqual(rtfFileLinks, [fileURL])
+
+        // Fail closed when `links` is unavailable: neither plain text nor RTF leaks tracking parameters or web links.
+        view.links = nil
+        pasteboard.clearContents()
+        XCTAssertTrue(view.writeSelection(to: pasteboard, type: .string))
+        let strippedPlain = try XCTUnwrap(pasteboard.string(forType: .string))
+        XCTAssertFalse(strippedPlain.contains("utm_source"), strippedPlain)
+        XCTAssertTrue(strippedPlain.contains(" Next.js "), strippedPlain)
+        XCTAssertFalse(strippedPlain.contains("http://Next.js"), strippedPlain)
+        XCTAssertTrue(strippedPlain.contains(" reuters.com "), strippedPlain)
+        XCTAssertFalse(strippedPlain.contains("https://reuters.com"), strippedPlain)
+        XCTAssertTrue(strippedPlain.contains("[a.example](b.example)"), strippedPlain)
+        XCTAssertTrue(strippedPlain.contains("[a.example](c.example)"), strippedPlain)
+        XCTAssertTrue(strippedPlain.contains("maps.example"), strippedPlain)
+        XCTAssertFalse(strippedPlain.contains("bbox="), strippedPlain)
+        XCTAssertTrue(strippedPlain.contains("en.wikipedia.org"), strippedPlain)
+        XCTAssertTrue(strippedPlain.contains("[a.example]/[d.example]"), strippedPlain)
+        XCTAssertTrue(strippedPlain.contains("[A](a.co),[B](b.co)"), strippedPlain)
+        XCTAssertTrue(strippedPlain.hasPrefix("1. "), strippedPlain)
+        XCTAssertTrue(strippedPlain.contains("$x=1.5$"), strippedPlain)
+
+        pasteboard.clearContents()
+        XCTAssertTrue(view.writeSelection(to: pasteboard, type: .rtf))
+        let strippedRTFData = try XCTUnwrap(pasteboard.data(forType: .rtf))
+        let strippedRTF = try NSAttributedString(
+            data: strippedRTFData,
+            options: [.documentType: NSAttributedString.DocumentType.rtf],
+            documentAttributes: nil)
+        XCTAssertFalse(strippedRTF.string.contains("utm_source"), strippedRTF.string)
+        var strippedWebLinks: [URL] = []
+        var strippedFileLinks: [URL] = []
+        strippedRTF.enumerateAttribute(.link, in: NSRange(location: 0, length: strippedRTF.length)) { value, _, _ in
+            guard let url = value as? URL else { return }
+            if url.webScheme != nil { strippedWebLinks.append(url) } else { strippedFileLinks.append(url) }
+        }
+        XCTAssertTrue(strippedWebLinks.isEmpty)
+        XCTAssertEqual(strippedFileLinks, [fileURL])
+
+        // Empty selection returns false without touching the pasteboard.
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        XCTAssertFalse(view.writeSelection(to: pasteboard, type: .string))
+        XCTAssertFalse(view.writeSelection(to: pasteboard, type: .rtf))
+    }
+
+    func testRemoteTakeoverOffBlocksOpeningAndMatchesHumanCheckOnDone() throws {
+        let hostID = UUID()
+        let sessionID = UUID()
+        let tabID = UUID()
+        let store = makeStore()
+        var thread = BrowserAskThread(
+            id: UUID(), title: "Sign in", hostDeviceID: hostID, remoteSessionID: sessionID)
+        let signIn = BrowserAskApproval(
+            id: UUID(), summary: "Sign in to login.microsoftonline.com", site: "login.microsoftonline.com",
+            toolName: "browser_wait_for_sign_in", tabID: tabID, signInNeed: .account, canTakeover: true)
+        let check = BrowserAskApproval(
+            id: UUID(), summary: "Verify you're human", site: "example.com",
+            toolName: "browser_click", tabID: tabID, signInNeed: .check, canTakeover: true)
+        thread.turns = [BrowserAskTurn(id: UUID(), prompt: "Sign in", pendingApprovals: [signIn, check])]
+
+        // When Remote Live Page is off on the host Mac, Ohm must never offer or open Live Page.
+        store.takeover.setHostAllowsRemoteTakeover(false, for: hostID)
+        XCTAssertFalse(store.takeover.allowsRemoteTakeover(on: hostID))
+        XCTAssertFalse(signIn.opensRemotePage(in: thread, allowsTakeover: false))
+        XCTAssertFalse(check.opensRemotePage(in: thread, allowsTakeover: false))
+        store.openRemoteTakeover(for: signIn, in: thread)
+        XCTAssertNil(store.activeTakeover)
+
+        // When Remote Live Page is enabled, Live Page opens and host Done resolves both sign-in and human-check.
+        store.takeover.setHostAllowsRemoteTakeover(true, for: hostID)
+        XCTAssertTrue(store.takeover.allowsRemoteTakeover(on: hostID))
+        XCTAssertTrue(signIn.opensRemotePage(in: thread, allowsTakeover: true))
+        XCTAssertTrue(check.opensRemotePage(in: thread, allowsTakeover: true))
+        store.openRemoteTakeover(for: signIn, in: thread)
+        XCTAssertEqual(store.activeTakeover?.hostDeviceID, hostID)
+        XCTAssertEqual(OhmTakeoverHost.signInApprovalID(in: [signIn], boundID: signIn.id, tabID: tabID), signIn.id)
+        XCTAssertEqual(OhmTakeoverHost.signInApprovalID(in: [check], boundID: check.id, tabID: tabID), check.id)
     }
 
     func testDeviceLinkHostReceiveSharedTabRejectsNonWebPrivateAndLocked() {
@@ -2627,7 +3411,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         store.wakeCoalesceDelay = .milliseconds(25)
         await store.refreshProviders()
         let thread = store.startThread(in: UUID())
-        XCTAssertEqual(store.delegatedWorkState(for: thread.id), .idle)
+        XCTAssertFalse(store.isWaitingForBackgroundWork(for: thread.id))
 
         func wake(
             source: AskWakeSource = .delegatedTask, _ summary: String, _ id: String,
@@ -2641,10 +3425,13 @@ final class BrowserAskArchiveTests: XCTestCase {
         // Background task keeps thread in waitingForBackground while idle, then wakes to working.
         store.registerBackgroundTask(
             AskPendingBackgroundTask(id: "job-1", source: .backgroundTask, title: "Build"), in: thread.id)
-        XCTAssertEqual(store.delegatedWorkState(for: thread.id), .waitingForBackground)
-        store.completeBackgroundTask(id: "job-1", in: thread.id, outcome: "done", summary: "Build passed")
+        XCTAssertTrue(store.isWaitingForBackgroundWork(for: thread.id))
+        store.cancelBackgroundTask(id: "job-1", in: thread.id)
+        XCTAssertFalse(store.isWaitingForBackgroundWork(for: thread.id))
+        XCTAssertNotNil(
+            wake(source: .backgroundTask, "Build passed", "job-1", prompt: "Build passed", mode: .immediate))
         await backend.waitForRun()
-        XCTAssertEqual(store.delegatedWorkState(for: thread.id), .working)
+        XCTAssertEqual(store.thread(thread.id)?.isRunning, true)
         let wakeTurn1 = try XCTUnwrap(store.thread(thread.id)?.turns.last)
         XCTAssertEqual(wakeTurn1.wakeNotification?.source, .backgroundTask)
         XCTAssertEqual(wakeTurn1.wakeNotification?.outcome, "done")
@@ -2733,6 +3520,38 @@ final class BrowserAskArchiveTests: XCTestCase {
 
         let otherWS = store.startThread(in: spaceID, workspacePath: dir.appending(path: "other").path)
         XCTAssertFalse(store.mergeBackThread(forked.id, into: otherWS.id, summary: "Should fail"))
+    }
+
+    func testAskFailureQualifiesRemoteHostAndAvoidsAccessibilityFalsePositive() {
+        let remoteScreen = AskFailure("Screen Recording permission missing")
+        let remoteSentence = remoteScreen.sentence(naming: "Codex", on: "Alexander’s Mac Mini")
+        XCTAssertEqual(remoteScreen.category, .screenRecordingAccess)
+        XCTAssertTrue(remoteSentence.contains("On Alexander’s Mac Mini"))
+
+        let webA11y = AskFailure("The page's accessibility tree was empty.")
+        XCTAssertEqual(webA11y.category, .other)
+        XCTAssertEqual(webA11y.sentence(naming: "Codex"), "The page's accessibility tree was empty.")
+
+        let macA11y = AskFailure("Ohm needs Accessibility access to control apps.")
+        XCTAssertEqual(macA11y.category, .accessibilityAccess)
+        XCTAssertTrue(macA11y.sentence(naming: "Codex", on: "Mac Mini").contains("On Mac Mini"))
+    }
+
+    func testFreshSessionScheduledWakeSurvivesDeletedCreatorThread() throws {
+        let spaceID = UUID()
+        let store = makeStore()
+        let creator = store.startThread(in: spaceID)
+        store.deleteThread(creator.id)
+
+        let freshTask = OhmScheduledTask(
+            title: "Daily digest", prompt: "Run digest", schedule: .fixedTime(hour: 17, minute: 0, weekdays: []),
+            boundThreadID: creator.id, ownerThreadID: creator.id, ownerSpaceID: spaceID, freshSession: true)
+        XCTAssertNoThrow(try store.checkScheduledWake(freshTask))
+
+        let boundTask = OhmScheduledTask(
+            title: "Same chat follow-up", prompt: "Continue", schedule: .fixedTime(hour: 17, minute: 0, weekdays: []),
+            boundThreadID: creator.id, ownerThreadID: creator.id, ownerSpaceID: spaceID, freshSession: false)
+        XCTAssertThrowsError(try store.checkScheduledWake(boundTask))
     }
 }
 
@@ -2823,6 +3642,8 @@ private final class StubEventStreamBackend: BrowserAskBackend {
 
     /// What each paired Mac lists, and none for one out of reach.
     var hosted: [UUID: [BrowserAskHostedChat]] = [:]
+    var delayList = false
+    var pendingList: CheckedContinuation<Void, Never>?
     var hostedFolders: [ChatFolder] = []
     var hostedState = BrowserAskTurnState.done
     var takesChanges = true
@@ -2830,6 +3651,10 @@ private final class StubEventStreamBackend: BrowserAskBackend {
 
     func chats(on mac: UUID) async throws -> BrowserAskHostedChats {
         guard let chats = hosted[mac] else { throw CancellationError() }
+        if delayList {
+            delayList = false
+            await withCheckedContinuation { pendingList = $0 }
+        }
         return .init(chats: chats, folders: hostedFolders)
     }
     func turns(of sessionID: UUID, on mac: UUID) async throws -> [BrowserAskTurn] {

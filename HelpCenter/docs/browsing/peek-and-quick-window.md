@@ -11,9 +11,9 @@ Peek and Quick Window are transient browsing surfaces. Both use a real Ohm Space
 
 ## Peek
 
-Peek opens a link above the source page. Close it to return immediately, or choose the primary action to promote it into a full tab. On Mac, **Command-W** closes an open Peek and **Command-Return** opens it as a tab.
+Peek opens a link above the source page. Close it to return immediately, or choose the primary action to promote it into a full tab. On Mac and iPad, **Command-W** closes an open Peek and **Command-Return** opens it as a tab. Back, Reload, and Find act on the Peek page while it is open.
 
-A link that leaves the site of a pinned or saved tab opens in Peek by itself. To open any other link in Peek, hold **Option** as you click it, or right-click it and choose **Open Link in Peek**. **Command-click** opens the link in a new tab.
+A link that leaves the site of a pinned or saved tab opens in Peek by itself. To open any other link in Peek, hold **Option** as you click it on Mac, or right-click it on Mac (secondary-click with a pointer or trackpad on iPad) and choose **Open Link in Peek**. **Command-click** opens the link in a new tab.
 
 Peek stays attached to its source tab when you open another tab or switch Spaces. Return to the source tab to continue in its Peek. If the source is one card in Split View, promotion and page commands follow that focused card.
 
@@ -21,7 +21,7 @@ Peek stays attached to its source tab when you open another tab or switch Spaces
 
 Drag a webpage link to pull out a live preview that follows your gesture and fades in as the page loads. Release to keep the preview open, then close it or promote it into a tab using Peek’s controls. Hold **Option** to drag the link itself.
 
-On iPhone and iPad, touch and hold a link to open it in Peek, which grows from the link. Its buttons close it or open it as a tab. Touch and hold an image for image actions such as saving it.
+On iPhone and iPad, touch and hold a link to open it in Peek, which grows from the link. Its controls close it, open it as a tab, open it in Split View (on iPad), or open the More menu to **Open in Background Tab**, **Open in Other Space**, **Copy Link**, or **Share…**. Touch and hold an image for image actions such as saving it.
 
 ## Quick Window
 

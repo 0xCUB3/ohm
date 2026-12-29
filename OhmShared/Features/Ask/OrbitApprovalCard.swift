@@ -24,6 +24,13 @@ extension View {
     }
 }
 
+extension BrowserAskApproval {
+    /// Whether its card shows or opens the page it is about, on the paired Mac that runs `thread`.
+    func opensRemotePage(in thread: BrowserAskThread, allowsTakeover: Bool = true) -> Bool {
+        thread.hostDeviceID != nil && allowsTakeover && (canTakeover || waitsForPerson) && kind == .action
+    }
+}
+
 /// Shared approval view for Orbit (Mac composer, popovers, iOS Ask & Agents sheet); click-first native controls only.
 struct OrbitApprovalCard: View {
     // MARK: - Static Variables
@@ -54,25 +61,44 @@ struct OrbitApprovalCard: View {
 
     private var isRemoteHost: Bool { thread.hostDeviceID != nil }
     private var isResolving: Bool { ask.answerDeliveries[approval.id] == .sending || isSubmittingCode }
+    private var isConfirming: Bool { ask.answerDeliveries[approval.id] == .confirming }
     private var opensSettings: Bool { approval.app?.opensSettings == true }
-    private var isRemoteCodePrompt: Bool { isRemoteHost && approval.asksToSignIn && approval.signInNeed == .code }
+    private var isHumanCheck: Bool { approval.isHumanCheck }
+    private var waitsForPerson: Bool { approval.waitsForPerson }
+    private var isRemoteCodePrompt: Bool {
+        isRemoteHost && canOpenRemotePage && approval.asksToSignIn && approval.signInNeed == .code
+    }
     private var canOpenRemotePage: Bool {
-        isRemoteHost && (approval.canTakeover || approval.asksToSignIn) && approval.kind == .action
+        approval.opensRemotePage(in: thread, allowsTakeover: ask.takeover.allowsRemoteTakeover(on: thread.hostDeviceID))
     }
     private var showsRemotePreview: Bool { canOpenRemotePage && !isRemoteCodePrompt && !approval.isPayment }
+    /// When Live Page is enabled for a waiting handoff, Open Page is the sole primary action on the card
+    /// and Done lives inside the opened Live Page window itself.
+    private var opensLivePageForDone: Bool { waitsForPerson && canOpenRemotePage && !isRemoteCodePrompt }
+    /// The page to show above the buttons, which opens it, so no button needs to.
+    private var preview: CGImage? { showsRemotePreview ? decodedPreview : nil }
     private var remotePreviewData: Data? {
         guard showsRemotePreview else { return nil }
-        return ask.takeover.surfaces(for: thread.id).first(where: { $0.previewJPEG != nil })?.previewJPEG
+        return ask.takeover.surfaces(
+            for: thread.id, hostDeviceID: thread.hostDeviceID, remoteSessionID: thread.remoteSessionID
+        ).compactMap { ask.takeover.previewData(for: $0.id, in: thread.id) ?? $0.previewJPEG }.first
     }
     private var errorMessage: String? {
         if let codeError { return codeError }
-        return ask.answerDeliveries[approval.id] == .failed
-            ? String(localized: "Could not deliver decision. Try again.") : nil
+        switch ask.answerDeliveries[approval.id] {
+        case .failed: return String(localized: "Could not deliver decision. Try again.")
+        case .authFailed(let message): return message
+        case .confirming, .sending, nil: return nil
+        }
     }
     private var displayedReason: String? {
+        if isRemoteHost && waitsForPerson && !canOpenRemotePage {
+            let host = ask.hostName(for: thread.hostDeviceID)
+            return String(localized: "Finish on \(host), then choose Done.")
+        }
         guard let raw = trimmedNonEmpty(approval.reason) else { return nil }
         return isRemoteHost && raw.contains("Click the page to open it")
-            ? String(localized: "Ask carries on automatically once you’re done.") : raw
+            ? String(localized: "Agents carry on automatically once you’re done.") : raw
     }
     private var folder: String? {
         trimmedNonEmpty(approval.candidatePath ?? thread.workspacePath).map {
@@ -84,6 +110,7 @@ struct OrbitApprovalCard: View {
         return count > 1 ? String(localized: "1 of \(count)") : nil
     }
     private var prompt: String {
+        if isHumanCheck { return String(localized: "Verify you’re human") }
         guard approval.kind == .workspaceWrite, let folder else { return approval.summary }
         return String(localized: "Allow access to \(folder)?")
     }
@@ -92,7 +119,11 @@ struct OrbitApprovalCard: View {
         case .workspaceWrite: return nil
         case .workspaceMissing: return folder
         case .action where approval.app != nil:
-            return opensSettings ? String(localized: "Ohm opens the right place and waits for you.") : nil
+            guard opensSettings else { return nil }
+            guard isRemoteHost else { return String(localized: "Ohm opens the right place and waits for you.") }
+            let hostName = ask.hostName(for: thread.hostDeviceID)
+            return String(
+                localized: "Opens System Settings on \(hostName). Allow Ohm there, then reopen Ohm if prompted.")
         case .action:
             let details = [place, approval.isUndoable ? String(localized: "Can be undone") : ""].filter { !$0.isEmpty }
             return details.isEmpty ? nil : details.joined(separator: " • ")
@@ -109,13 +140,16 @@ struct OrbitApprovalCard: View {
         case .workspaceMissing: return isRemoteHost ? String(localized: "Allow") : String(localized: "Choose Folder…")
         case .action where approval.app != nil:
             return opensSettings ? String(localized: "Continue") : String(localized: "Allow")
+        case .action where isHumanCheck:
+            return trimmedNonEmpty(approval.actionVerb) ?? String(localized: "Continue")
         case .action:
             return trimmedNonEmpty(approval.actionVerb)
                 ?? (approval.fieldDiffs.isEmpty ? String(localized: "Allow") : String(localized: "Confirm"))
         }
     }
     private var canTakeOver: Bool {
-        !approval.asksToSignIn && approval.kind == .action && approval.app == nil && thread.boundTabID != nil
+        !canOpenRemotePage && !waitsForPerson && approval.kind == .action && approval.app == nil
+            && thread.boundTabID != nil
     }
     private var needsPath: Bool { showsPathEntry || (isRemoteHost && approval.kind == .workspaceMissing) }
     private var path: String { trimmedNonEmpty(typedPath) ?? "" }
@@ -140,9 +174,9 @@ struct OrbitApprovalCard: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            if showsRemotePreview, let cgImage = decodedPreview {
+            if let preview {
                 Button(action: openRemotePage) {
-                    Image(decorative: cgImage, scale: 1).resizable().aspectRatio(contentMode: .fill)
+                    Image(decorative: preview, scale: 1).resizable().aspectRatio(contentMode: .fill)
                         .frame(maxWidth: .infinity, maxHeight: 150)
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .overlay {
@@ -150,8 +184,11 @@ struct OrbitApprovalCard: View {
                                 .strokeBorder(.separator, lineWidth: 0.5)
                         }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Open Live Page preview")
+                .buttonStyle(OrbitFavoriteTileButtonStyle(pressedScale: 0.985))
+                .disabled(isResolving)
+                .help("Open Page")
+                .accessibilityLabel("Open Page")
+                .accessibilityIdentifier("\(accessibilityPrefix)-open-page")
             }
             if isRemoteCodePrompt { remoteCodeEntry }
             if !fields.isEmpty {
@@ -228,29 +265,38 @@ struct OrbitApprovalCard: View {
                 Button("Never") { if canAnswer() { ask.neverAllow(approval.id) } }
             }
             Spacer(minLength: 0)
-            Button(approval.asksToSignIn ? "Not Now" : "Don’t Allow") { answer(false) }
+            Button(waitsForPerson ? "Not Now" : "Don’t Allow") { answer(false) }
                 .accessibilityIdentifier("\(accessibilityPrefix)-skip")
-            if canOpenRemotePage {
+            if opensLivePageForDone {
                 Button("Open Page", systemImage: "macwindow", action: openRemotePage)
+                    .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("\(accessibilityPrefix)-open-page")
-            } else if !isRemoteHost, approval.asksToSignIn, let tabID = approval.tabID, let onOpenLocalTab {
-                Button("Open Page", systemImage: "macwindow") { onOpenLocalTab(tabID) }
-                    .accessibilityIdentifier("\(accessibilityPrefix)-open-page")
-            }
-            #if os(iOS)
-                if canTakeOver {
-                    Button("Take Over", action: takeOver).accessibilityIdentifier("\(accessibilityPrefix)-take-over")
+            } else {
+                if canOpenRemotePage {
+                    if preview == nil {
+                        Button("Open Page", systemImage: "macwindow", action: openRemotePage)
+                            .accessibilityIdentifier("\(accessibilityPrefix)-open-page")
+                    }
+                } else if !isRemoteHost, waitsForPerson, let tabID = approval.tabID, let onOpenLocalTab {
+                    Button("Open Page", systemImage: "macwindow") { onOpenLocalTab(tabID) }
+                        .accessibilityIdentifier("\(accessibilityPrefix)-open-page")
                 }
-            #endif
-            if !isRemoteCodePrompt {
-                primaryButton.buttonStyle(.borderedProminent)
-                    .disabled(needsPath && !path.hasPrefix("/"))
-                    .accessibilityIdentifier("\(accessibilityPrefix)-allow")
+                #if os(iOS)
+                    if canTakeOver {
+                        Button("Take Over", action: takeOver)
+                            .accessibilityIdentifier("\(accessibilityPrefix)-take-over")
+                    }
+                #endif
+                if !isRemoteCodePrompt {
+                    primaryButton.buttonStyle(.borderedProminent)
+                        .disabled(needsPath && !path.hasPrefix("/"))
+                        .accessibilityIdentifier("\(accessibilityPrefix)-allow")
+                }
             }
         }
         .buttonStyle(.bordered)
         .controlSize(orbitPromptControlSize)
-        .disabled(isResolving)
+        .disabled(isResolving || isConfirming)
     }
 
     private var remoteCodeEntry: some View {

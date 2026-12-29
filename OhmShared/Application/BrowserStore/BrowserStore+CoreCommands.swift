@@ -116,6 +116,11 @@ extension BrowserStore {
             from: self) != nil
     }
 
+    /// The tab Close Tab closes in this window, shown or not, or nil when only the window is left to close.
+    var tabToClose: TabStateModel? {
+        (try? core.query(TabToClose(windowID: windowID)))?.tabID.flatMap { shownSpace?.shownTab($0) }
+    }
+
     /// Whether closing `id` leaves only its window to close: the core keeps
     /// the Start Page that is its Space's only tab.
     func closingLeavesOnlyTheWindow(_ id: UUID, in spaceID: UUID) -> Bool {

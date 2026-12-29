@@ -144,9 +144,11 @@ public sealed partial class BrowserContractsTests {
             .. space.ArchivedTabs.Select(archived => $"archived {archived.Tab.Id}").Order(StringComparer.Ordinal),
             .. space.History.Select(entry => $"visit {entry.Id}").Order(StringComparer.Ordinal)])));
 
-        /// Quits and opens again on what the device kept.
-        public void Relaunch() {
+        /// Quits and opens again on what the device kept, once `meanwhile` had
+        /// the folder of its filter lists.
+        public void Relaunch(Action<string>? meanwhile = null) {
             stored.Dispose();
+            meanwhile?.Invoke(Path.Combine(directory.Path, "ContentFilter", "lists"));
             var app = new OhmApp(new AppConfiguration(directory.Path, stored.App.Device.Platform), clock, new TestIds());
             var (workspace, _) = TestWorkspaces.OpenStored(app);
             stored = new(app, workspace, app.Workspace(workspace), app.StoredSync!);

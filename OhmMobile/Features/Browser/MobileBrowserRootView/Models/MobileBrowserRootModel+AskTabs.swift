@@ -13,22 +13,23 @@ extension MobileBrowserRootModel {
 
     /// The tabs the mention being written could mean, best first.
     var mentionedTabs: [TabStateModel] {
-        guard let mention else { return [] }
+        guard let mention, !browser.isPrivateBrowsing, let space = browser.shownSpace,
+            !spaceAccess.isLocked(space)
+        else { return [] }
         var taken = Set(attachedTabs.map(\.id))
-        if presentation.conversation?.attachesPage == true, let page = askPageContext?.tabID { taken.insert(page) }
-        return browser.askTabs(matching: mention.query, lockedSpaceIDs: spaceAccess.lockedSpaceIDs).compactMap {
-            guard case .switchToTab(let id) = $0.action, !taken.contains(id) else { return nil }
-            return attachableTab(id)
-        }
+        if attachesPage, let page = askPageContext?.tabID { taken.insert(page) }
+        return browser.askTabs(matching: mention.query, lockedSpaceIDs: spaceAccess.lockedSpaceIDs)
+            .tabs(notAttached: taken).compactMap { attachableTab($0.id) }
     }
 
     /// What is written goes by the chat, or by the Space while it has a new one.
     private var composerID: UUID? { shownChat?.id ?? browser.shownSpace?.id }
 
-    /// The tabs that go with the next prompt. Ones attached in another Space
-    /// stay out of it.
+    /// The tabs that go with the next prompt beside its page. Ones attached in
+    /// another Space stay out of it.
     var attachedTabs: [TabStateModel] {
-        askStore?.attachedTabs(for: composerID).compactMap(attachableTab) ?? []
+        let page = attachesPage ? askPageContext?.tabID : nil
+        return askStore?.attachedTabs(for: composerID).compactMap { $0 == page ? nil : attachableTab($0) } ?? []
     }
 
     // MARK: - Actions
@@ -66,7 +67,7 @@ extension MobileBrowserRootModel {
 
     /// Tab `id` when a prompt may name its page: a web page of the shown
     /// Space, and never a private or locked one's.
-    private func attachableTab(_ id: UUID) -> TabStateModel? {
+    func attachableTab(_ id: UUID) -> TabStateModel? {
         guard !browser.isPrivateBrowsing, let space = browser.shownSpace, !spaceAccess.isLocked(space),
             let tab = space.shownTab(id), tab.placement.isPersons, tab.nativeView == nil, !tab.isStartPage,
             tab.address?.webScheme != nil

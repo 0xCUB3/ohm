@@ -1,3 +1,4 @@
+import OhmCore
 import SwiftUI
 
 extension NSAttributedString.Key {
@@ -7,8 +8,84 @@ extension NSAttributedString.Key {
     static let orbitChip = NSAttributedString.Key("ohm.ask.chip")
     /// The host of the site whose icon is drawn there.
     static let orbitSite = NSAttributedString.Key("ohm.ask.site")
+    /// An `OrbitAskFileMark` carried by every character of an inline file reference.
+    static let orbitFile = NSAttributedString.Key("ohm.ask.file")
+    /// An `OrbitAskFileMark` whose real icon is drawn in this kerned placeholder.
+    static let orbitFileIcon = NSAttributedString.Key("ohm.ask.fileIcon")
     /// What a list marker, an equation or a picture is copied as.
     static let orbitSource = NSAttributedString.Key("ohm.ask.source")
+}
+
+/// Describes an inline file reference rendered in Ask prose with its real icon and quiet line suffix.
+final class OrbitAskFileMark: NSObject, @unchecked Sendable {
+    // MARK: - Variables
+
+    let link: ChatFileLink
+    let resolvedPath: String?
+    let isRemote: Bool
+    let displayName: String
+
+    var fileURL: URL? {
+        guard !isRemote, let resolvedPath else { return nil }
+        return URL(filePath: resolvedPath).standardizedFileURL
+    }
+
+    var tooltip: String {
+        let base = resolvedPath ?? link.path
+        let suffix = link.lineSuffix ?? ""
+        return base + suffix
+    }
+
+    var spokenLabel: String {
+        var parts = [String(localized: "File"), displayName]
+        if let range = link.lineRange {
+            if range.lowerBound == range.upperBound {
+                parts.append(String(localized: "line \(range.lowerBound)"))
+            } else {
+                parts.append(String(localized: "lines \(range.lowerBound) to \(range.upperBound)"))
+            }
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    // MARK: - Initializers
+
+    init(link: ChatFileLink, resolvedPath: String?, isRemote: Bool, displayName: String) {
+        self.link = link
+        self.resolvedPath = resolvedPath
+        self.isRemote = isRemote
+        self.displayName = displayName
+    }
+
+    // MARK: - Actions
+
+    static func iconText(
+        _ mark: OrbitAskFileMark, size: CGFloat, like look: [NSAttributedString.Key: Any]
+    ) -> NSAttributedString {
+        let font = look[.font] as? OrbitPlatformFont ?? .systemFont(ofSize: size)
+        return NSAttributedString(
+            string: OrbitAskSiteMark.letter,
+            attributes: look.merging([
+                .orbitFile: mark, .orbitFileIcon: mark, .orbitSource: "",
+                .kern: OrbitAskSiteMark.side(in: font) + (size * 0.25).rounded(),
+            ]) { $1 })
+    }
+
+    @MainActor
+    func draw(in box: CGRect) {
+        #if os(macOS)
+            let image = OrbitAskEditorStore.shared.icon(forFileAt: resolvedPath ?? link.filename, size: box.width)
+            image.draw(
+                in: box, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true,
+                hints: [.interpolation: NSImageInterpolation.high.rawValue])
+        #else
+            let symbol = OrbitAskFileRow.symbol(for: link)
+            let color: UIColor = link.opensInBrowserTab ? .tintColor : .secondaryLabel
+            if let image = UIImage(systemName: symbol)?.withTintColor(color, renderingMode: .alwaysOriginal) {
+                image.draw(in: box)
+            }
+        #endif
+    }
 }
 
 /// What lies behind and beside a line: a diff's color, a line's numbers, a quote's bar.
@@ -37,10 +114,6 @@ final class OrbitAskLineMark: NSObject {
 /// The icon is drawn there, so it neither makes the line taller nor moves a word when it comes later.
 enum OrbitAskSiteMark {
     static let letter = "\u{2060}"
-    #if os(macOS)
-        /// What stands for an icon, which the system would make again for each link.
-        @MainActor private static var globes: [CGFloat: NSImage] = [:]
-    #endif
 
     /// A little taller than a capital letter, and centered on it: smaller, nobody would know the icon.
     static func side(in font: OrbitPlatformFont) -> CGFloat { (font.capHeight * 1.35).rounded() }
@@ -55,21 +128,12 @@ enum OrbitAskSiteMark {
     }
 
     @MainActor
-    static func draw(_ icon: FaviconAssets.Image?, in box: CGRect, isDark: Bool) {
-        guard let icon, let image = OrbitFaviconCache.shared.image(for: icon, targetPoints: box.width) else {
-            #if os(macOS)
-                let look = NSImage.SymbolConfiguration(pointSize: box.height * 0.92, weight: .regular)
-                    .applying(.init(hierarchicalColor: .secondaryLabelColor))
-                let globe =
-                    globes[box.height]
-                    ?? NSImage(systemSymbolName: "globe", accessibilityDescription: nil)?.withSymbolConfiguration(look)
-                globes[box.height] = globe
-                globe?.draw(in: box, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-            #else
-                UIImage(systemName: "globe")?.withTintColor(.secondaryLabel).draw(in: box)
-            #endif
-            return
-        }
+    static func draw(
+        _ icon: FaviconAssets.Image?, in box: CGRect, isDark: Bool, onReady: @escaping @MainActor () -> Void
+    ) {
+        guard let icon,
+            let image = OrbitFaviconCache.shared.image(for: icon, targetPoints: box.width, onReady: onReady)
+        else { return }
         #if os(macOS)
             let context = NSGraphicsContext.current?.cgContext
         #else
@@ -117,6 +181,11 @@ enum OrbitAskStandIn {
 /// Lays out Ask's text, on the Mac and on iPhone and iPad, and draws what lies behind it. Only the lines on screen are
 /// drawn, so a long output costs what its visible part does.
 final class OrbitAskTextLayout: NSLayoutManager {
+    // MARK: - Static Variables
+
+    /// The alpha used for a newly revealed trailing chunk before it eases to full opacity.
+    private static let entryAlpha: CGFloat = 0.52
+
     // MARK: - Variables
 
     /// How wide a line's ground is, which a line that scrolls sideways is wider than.
@@ -125,9 +194,19 @@ final class OrbitAskTextLayout: NSLayoutManager {
     var found: [NSRange] = []
     var current: NSRange?
     /// The icons of the sites it links to, by host, and nil for one that has none. One not looked up yet isn't there.
-    var icons: [String: FaviconAssets.Image?] = [:] {
-        didSet { if icons != oldValue { changed() } }
+    @MainActor var icons: [String: FaviconAssets.Image?] = [:] {
+        didSet {
+            guard icons != oldValue else { return }
+            drawIcon = { [weak self] site, box in
+                guard let self, let icon = icons[site] ?? nil else { return }
+                OrbitAskSiteMark.draw(icon, in: box, isDark: isDark) { [weak self] in
+                    self?.changed()
+                }
+            }
+            changed()
+        }
     }
+    private var drawIcon: (@MainActor (String, CGRect) -> Void)?
     var isDark = false {
         didSet { if isDark != oldValue { changed() } }
     }
@@ -135,11 +214,8 @@ final class OrbitAskTextLayout: NSLayoutManager {
     var selected: NSRange? {
         didSet { if selected != oldValue { changed() } }
     }
-    /// The alpha used for a newly revealed trailing chunk before it settles to full opacity.
-    private static let entryAlpha: CGFloat = 0.52
-
-    /// The trailing chunk that just arrived, settled in a single step instead of redrawing at 120 Hz.
-    private var coming: (range: NSRange, start: CFTimeInterval)?
+    /// Ordered, non-overlapping newly revealed chunks easing to full opacity on the display clock.
+    private var coming: [(range: NSRange, start: CFTimeInterval)] = []
     var isInFront = true {
         didSet { if isInFront != oldValue, selected != nil { changed() } }
     }
@@ -175,13 +251,15 @@ final class OrbitAskTextLayout: NSLayoutManager {
             }
         }
         let characters = characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        let now = CACurrentMediaTime()
         storage.enumerateAttribute(.orbitChip, in: characters) { color, range, _ in
             guard let color = color as? OrbitPlatformColor else { return }
-            let isComing = self.coming.map { NSIntersectionRange($0.range, range).length > 0 } ?? false
+            let alpha = self.alpha(intersecting: range, at: now)
             self.fill(
-                range, with: isComing ? color.withAlphaComponent(color.cgColor.alpha * Self.entryAlpha) : color,
+                range, with: alpha < 1 ? color.withAlphaComponent(color.cgColor.alpha * alpha) : color,
                 at: origin,
-                in: storage)
+                in: storage,
+                trimsTrailingWhitespace: true)
         }
         for place in found where NSIntersectionRange(place, characters).length > 0 {
             let color = OrbitPlatformColor.systemYellow.withAlphaComponent(place == current ? 0.85 : 0.35)
@@ -206,27 +284,38 @@ final class OrbitAskTextLayout: NSLayoutManager {
         invalidateDisplay(forCharacterRange: NSRange(location: 0, length: storage.length))
     }
 
-    /// Marks `range` to draw softly once; any previous chunk promotes to full opacity immediately.
-    func comeIn(_ range: NSRange) {
-        guard range.length > 0 else { return }
-        if let previous = coming, let length = textStorage?.length, NSMaxRange(previous.range) <= length {
-            invalidateDisplay(forCharacterRange: previous.range)
-        }
-        coming = (range, CACurrentMediaTime())
+    private static func alpha(at time: CFTimeInterval, since start: CFTimeInterval) -> CGFloat {
+        let left = min(max(1 - (time - start) / OrbitAskPace.fade, 0), 1)
+        return entryAlpha + (1 - entryAlpha) * (1 - left * left * left)
     }
 
-    /// Promotes the trailing chunk to full opacity once its hold elapses, avoiding 120 Hz CPU redraws.
-    func fadeOn(to time: CFTimeInterval) -> Bool {
-        guard let entry = coming else { return false }
+    private func alpha(intersecting range: NSRange, at time: CFTimeInterval) -> CGFloat {
+        coming.first { NSIntersectionRange($0.range, range).length > 0 }
+            .map { Self.alpha(at: time, since: $0.start) } ?? 1
+    }
+
+    /// Marks `range` to ease smoothly from `entryAlpha` to full opacity on the display clock.
+    func comeIn(_ range: NSRange) {
+        guard range.length > 0 else { return }
         let length = textStorage?.length ?? 0
-        guard NSMaxRange(entry.range) <= length else {
-            coming = nil
-            return false
+        coming.removeAll { entry in
+            guard NSMaxRange(entry.range) > range.location else { return false }
+            if NSMaxRange(entry.range) <= length { invalidateDisplay(forCharacterRange: entry.range) }
+            return true
         }
-        guard time - entry.start >= OrbitAskPace.fade * 0.5 else { return true }
-        coming = nil
-        invalidateDisplay(forCharacterRange: entry.range)
-        return false
+        coming.append((range, CACurrentMediaTime()))
+    }
+
+    /// Advances fading chunks along the `0.14 s` ease-out ramp on the shared display clock.
+    func fadeOn(to time: CFTimeInterval) -> Bool {
+        guard !coming.isEmpty else { return false }
+        let length = textStorage?.length ?? 0
+        coming = coming.compactMap { entry in
+            guard NSMaxRange(entry.range) <= length else { return nil }
+            invalidateDisplay(forCharacterRange: entry.range)
+            return time - entry.start < OrbitAskPace.fade ? entry : nil
+        }
+        return !coming.isEmpty
     }
 
     override func drawGlyphs(forGlyphRange glyphs: NSRange, at origin: CGPoint) {
@@ -236,18 +325,26 @@ final class OrbitAskTextLayout: NSLayoutManager {
             let context = UIGraphicsGetCurrentContext()
         #endif
         guard let context else { return }
-        guard let entry = coming, let length = textStorage?.length, NSMaxRange(entry.range) <= length else {
+        guard !coming.isEmpty, let length = textStorage?.length else {
             return draw(glyphs, at: origin, in: context)
         }
-        let part = NSIntersectionRange(glyphRange(forCharacterRange: entry.range, actualCharacterRange: nil), glyphs)
-        guard part.length > 0 else { return draw(glyphs, at: origin, in: context) }
-        draw(NSRange(location: glyphs.location, length: part.location - glyphs.location), at: origin, in: context)
-        context.saveGState()
-        context.setAlpha(Self.entryAlpha)
-        draw(part, at: origin, in: context)
-        context.restoreGState()
-        draw(
-            NSRange(location: NSMaxRange(part), length: NSMaxRange(glyphs) - NSMaxRange(part)), at: origin, in: context)
+        let now = CACurrentMediaTime()
+        var cursor = glyphs.location
+        let end = NSMaxRange(glyphs)
+        for entry in coming where NSMaxRange(entry.range) <= length {
+            let part = NSIntersectionRange(
+                glyphRange(forCharacterRange: entry.range, actualCharacterRange: nil),
+                NSRange(location: cursor, length: end - cursor))
+            guard part.length > 0 else { continue }
+            draw(NSRange(location: cursor, length: part.location - cursor), at: origin, in: context)
+            context.saveGState()
+            context.setAlpha(Self.alpha(at: now, since: entry.start))
+            draw(part, at: origin, in: context)
+            context.restoreGState()
+            cursor = NSMaxRange(part)
+            if cursor >= end { return }
+        }
+        draw(NSRange(location: cursor, length: end - cursor), at: origin, in: context)
     }
 
     private func draw(_ glyphs: NSRange, at origin: CGPoint, in context: CGContext) {
@@ -255,7 +352,7 @@ final class OrbitAskTextLayout: NSLayoutManager {
         super.drawGlyphs(forGlyphRange: glyphs, at: origin)
         let characters = characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
         storage.enumerateAttribute(.orbitSite, in: characters) { site, range, _ in
-            guard let icon = (site as? String).flatMap({ self.icons[$0] }),
+            guard let site = site as? String, let drawIcon = self.drawIcon,
                 let font = storage.attribute(.font, at: range.location, effectiveRange: nil) as? OrbitPlatformFont
             else { return }
             let glyph = self.glyphIndexForCharacter(at: range.location)
@@ -265,9 +362,21 @@ final class OrbitAskTextLayout: NSLayoutManager {
             let box = CGRect(
                 x: origin.x + line.minX + place.x,
                 y: origin.y + line.minY + place.y - (font.capHeight + side) / 2, width: side, height: side)
-            let isDark = self.isDark
             // Text is only ever drawn there.
-            MainActor.assumeIsolated { OrbitAskSiteMark.draw(icon, in: box, isDark: isDark) }
+            MainActor.assumeIsolated { drawIcon(site, box) }
+        }
+        storage.enumerateAttribute(.orbitFileIcon, in: characters) { value, range, _ in
+            guard let mark = value as? OrbitAskFileMark,
+                let font = storage.attribute(.font, at: range.location, effectiveRange: nil) as? OrbitPlatformFont
+            else { return }
+            let glyph = self.glyphIndexForCharacter(at: range.location)
+            let line = self.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            let place = self.location(forGlyphAt: glyph)
+            let side = OrbitAskSiteMark.side(in: font)
+            let box = CGRect(
+                x: origin.x + line.minX + place.x,
+                y: origin.y + line.minY + place.y - (font.capHeight + side) / 2, width: side, height: side)
+            MainActor.assumeIsolated { mark.draw(in: box) }
         }
         storage.enumerateAttribute(.attachment, in: characters) { formula, range, _ in
             guard let shapes = (formula as? BrowserAskFormulaAttachment)?.shapes else { return }
@@ -287,20 +396,44 @@ final class OrbitAskTextLayout: NSLayoutManager {
     }
 
     /// Lays a ground with round corners behind the letters in `range`.
-    private func fill(_ range: NSRange, with color: OrbitPlatformColor, at origin: CGPoint, in text: NSTextStorage) {
+    private func fill(
+        _ range: NSRange, with color: OrbitPlatformColor, at origin: CGPoint, in text: NSTextStorage,
+        trimsTrailingWhitespace: Bool = false
+    ) {
         guard let container = textContainers.first else { return }
+        let fullGlyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        guard fullGlyphs.length > 0 else { return }
         let font = text.attribute(.font, at: range.location, effectiveRange: nil) as? OrbitPlatformFont
+        let isText = text.attribute(.attachment, at: range.location, effectiveRange: nil) == nil
+        let backing = text.string as NSString
         color.setFill()
-        enumerateEnclosingRects(
-            forGlyphRange: glyphRange(forCharacterRange: range, actualCharacterRange: nil),
-            withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: container
-        ) { rect, _ in
+        enumerateLineFragments(forGlyphRange: fullGlyphs) { _, usedRect, _, lineGlyphs, _ in
+            var visible = NSIntersectionRange(fullGlyphs, lineGlyphs)
+            if trimsTrailingWhitespace {
+                // Trim trailing wrap whitespace so wrapped inline code pills never bleed to the margin.
+                while visible.length > 0 {
+                    let charIndex = self.characterIndexForGlyph(at: NSMaxRange(visible) - 1)
+                    if charIndex < backing.length,
+                        let scalar = UnicodeScalar(backing.character(at: charIndex)),
+                        CharacterSet.whitespacesAndNewlines.contains(scalar)
+                    {
+                        visible.length -= 1
+                    } else {
+                        break
+                    }
+                }
+            }
+            guard visible.length > 0 else { return }
+            let clipped = self.boundingRect(forGlyphRange: visible, in: container).intersection(usedRect)
+            guard !clipped.isNull, clipped.width > 0.5 else { return }
             // The line is as tall as its spacing, and the ground only as its letters.
-            let isText = text.attribute(.attachment, at: range.location, effectiveRange: nil) == nil
             let tall = min(
-                rect.height, isText ? (font.map { $0.ascender - $0.descender } ?? rect.height) + 3 : rect.height)
+                clipped.height,
+                isText ? (font.map { $0.ascender - $0.descender } ?? clipped.height) + 3 : clipped.height)
             Self.fill(
-                CGRect(x: rect.minX + origin.x - 2, y: rect.minY + origin.y, width: rect.width + 4, height: tall),
+                CGRect(
+                    x: clipped.minX + origin.x - 2, y: clipped.minY + origin.y,
+                    width: clipped.width + 4, height: tall),
                 radius: 4)
         }
     }

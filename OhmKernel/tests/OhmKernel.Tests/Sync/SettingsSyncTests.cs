@@ -79,6 +79,25 @@ public sealed partial class BrowserContractsTests {
         Assert.DoesNotContain(FilterList.AdGuardBase, mac.App.Device.FilterChoices.Choices.Keys);
     }
 
+    /// A device that lost the rules of a list added as text takes them back
+    /// from what it synced, and removes the list nowhere.
+    [Fact]
+    public void ALostTextComesBackFromWhatSynced() {
+        var clock = new TestClock(Start);
+        using var mac = new SyncedDevice(SavedSession().Document, clock);
+        using var laptop = new SyncedDevice(SavedSession().Document, clock);
+        const string rules = "reddit.com##[pagetype=\"home\"] .main-container";
+        mac.Send(new AddFilterListText(Guid.NewGuid(), "Reddit", rules));
+        Settle(true, [], mac, laptop);
+        var list = Assert.Single(laptop.App.Filters.States().CustomLists).List;
+        Assert.Equal(rules, laptop.App.Filters.Text(list.Id));
+
+        laptop.Relaunch(lists => Directory.Delete(lists, recursive: true));
+        Settle(true, [], mac, laptop);
+        Assert.Equal(rules, laptop.App.Filters.Text(list.Id));
+        Assert.Equal(rules, mac.App.Filters.Text(list.Id));
+    }
+
     /// Two devices each set up before they first sync come to have what either
     /// added. What both hold is there once.
     [Theory]

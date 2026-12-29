@@ -7,6 +7,22 @@ import XCTest
 final class AgentNoticeTests: XCTestCase {
     private var told: Set<String> = []
 
+    func testCloudBellOnlyOpensTheCallItsHostRouted() throws {
+        var alert = run("Routed", .finished, at: 1)
+        alert.macID = UUID()
+        alert.routedCallIDs = [alert.callID]
+        var silent = run("Silent", .needsYou, at: 2)
+        silent.routedCallIDs = []
+        let legacy = run("Older Mac", .finished, at: 3)
+        let content = notice(for: [alert, silent, legacy])
+        XCTAssertEqual(AgentNotice.destination(of: content), alert.destination)
+        XCTAssertNil(AgentNotice.destination(of: notice(for: [alert, silent, legacy])))
+        let failure = UNMutableNotificationContent()
+        failure.userInfo[AgentNotificationDestination.key] = alert.destination.encoded
+        XCTAssertNil(AgentNotice.run(of: failure))
+        XCTAssertEqual(AgentNotice.destination(of: failure), alert.destination)
+    }
+
     func testRunsThatRangTogetherAreEachToldOnce() {
         let runs = [run("First", .finished, at: 1), run("Second", .needsYou, at: 2), run("Third", .running, at: 3)]
         XCTAssertEqual(notice(for: runs).title, "Second")
@@ -28,7 +44,7 @@ final class AgentNoticeTests: XCTestCase {
     }
 
     func testAChatThatTakesUnlockingOrIsWatchedGivesNothingAway() {
-        XCTAssertEqual(notice(for: [run("", .finished)]).title, String(localized: "Ask"))
+        XCTAssertEqual(notice(for: [run("", .finished)]).title, String(localized: "Agents"))
         var watched = run("Watched", .finished)
         watched.isWatched = true
         XCTAssertNil(AgentNotice.run(of: notice(for: [watched])))

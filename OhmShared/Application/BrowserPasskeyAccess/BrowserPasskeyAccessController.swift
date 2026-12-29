@@ -42,10 +42,6 @@ final class BrowserPasskeyAccessController {
         status.canRequestAccess && !isRequesting
     }
 
-    func refreshStatus() {
-        status = evaluatedStatus()
-    }
-
     func requestAccess() async {
         if let authorizationTask {
             status = evaluatedStatus(authorizationState: await authorizationTask.value)

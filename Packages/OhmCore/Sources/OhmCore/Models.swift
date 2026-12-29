@@ -15,7 +15,7 @@ public enum TrustDialMode: String, Codable, Sendable, Hashable, CaseIterable {
     public var title: String {
         switch self {
         case .look: return "Read only"
-        case .ask: return "Ask"
+        case .ask: return "Auto"
         case .handsFree: return "Full Access"
         }
     }
@@ -33,10 +33,10 @@ public enum TrustDialMode: String, Codable, Sendable, Hashable, CaseIterable {
         case .look: return "Reads pages and a chat’s folder, and answers. Never clicks, types or changes anything."
         case .ask:
             return
-                "Reads and browses freely. Asks before it changes files, runs commands, submits, signs in, sends, deletes, uploads, downloads, runs a script, buys, or opens a new site after a page you’re signed in to."
+                "Reads, navigates, and works in a chat’s folder directly. Asks before it submits, signs in, sends, deletes, uploads, downloads, runs a script, sends signed-in text to another site, or pays."
         case .handsFree:
             return
-                "Does everything on its own: edits files and runs commands in a chat’s folder, and signs in with saved passwords you let agents use. Asks before it pays, and before it sends text from a page you’re signed in to somewhere else, unless you turn that off."
+                "Does everything on its own, including saved passwords you let agents use. Always asks before it pays or sends text from a page you’re signed in to somewhere else."
         }
     }
 
@@ -78,6 +78,9 @@ public enum HarnessKind: String, Codable, Sendable, Hashable, CaseIterable {
 
     /// The kinds that run a CLI agent, in the order one is picked.
     public static let agents: [HarnessKind] = [.claudeCode, .codex, .acp, .pi]
+
+    /// The built-in kinds Ask can run locally, keeping CLI coding agents ahead of on-device models.
+    public static let builtInAskKinds: [HarnessKind] = agents + [.foundationModels]
 }
 
 /// Static descriptor for every built-in CLI provider Ohm supports (matching T3 Code's full provider lineup).
@@ -256,6 +259,19 @@ public struct HarnessProviderDescriptor: Sendable, Hashable, Identifiable {
             signInHint: "gemini",
             symbolName: "sparkles",
             accentHex: 0x3B82F6
+        ),
+        HarnessProviderDescriptor(
+            id: "apple-intelligence",
+            displayName: "Apple Intelligence",
+            subtitle: "On-device Apple Foundation Models",
+            harnessKind: .foundationModels,
+            binaryCandidates: [],
+            defaultArguments: [],
+            installHint: "Turn on Apple Intelligence in System Settings",
+            signInHint: nil,
+            symbolName: "apple.intelligence",
+            accentHex: 0xAF52DE,
+            supportsCustomArguments: false
         ),
     ]
 

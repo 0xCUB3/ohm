@@ -1,0 +1,46 @@
+{
+  "entries": [
+    {
+      "id": "shorter-prioritized-page-outlines",
+      "category": "improved",
+      "platforms": [
+        "mac",
+        "ios"
+      ],
+      "message": "Agents read long pages in a fraction of the time and tokens."
+    },
+    {
+      "id": "single-walk-editor-outlines",
+      "category": "internal",
+      "platforms": [
+        "mac"
+      ],
+      "message": "Pages with code editors are scanned once instead of twice when building an agent outline."
+    },
+    {
+      "id": "shared-batch-fetch-budget",
+      "category": "internal",
+      "platforms": [
+        "mac",
+        "ios"
+      ],
+      "message": "Fetching several web pages shares one 16,000-character budget fairly with the most relevant parts first, and Reddit links use the lighter old.reddit.com pages."
+    },
+    {
+      "id": "event-driven-agent-page-waits",
+      "category": "improved",
+      "platforms": [
+        "mac"
+      ],
+      "message": "Agents go on the moment a page is ready."
+    },
+    {
+      "id": "search-fallback-hidden-copy",
+      "category": "improved",
+      "platforms": [
+        "mac"
+      ],
+      "message": "When quick web search is refused, agents search with your own search engine."
+    }
+  ]
+}

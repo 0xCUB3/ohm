@@ -1,6 +1,7 @@
 import Foundation
 import OhmAgentRuntime
 import OhmCore
+import OhmDeviceLink
 
 /// Cross-provider, multi-Mac subagent delegation and thread orchestration backed by `AskSessionStore`.
 extension AskSessionStore {
@@ -21,9 +22,18 @@ extension AskSessionStore {
         let selection = parent.map(self.selection(of:)) ?? defaultSelection(for: parent?.hostDeviceID)
         let needle = search?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
 
-        let macs = hosts.map { host in
+        let macs = hosts.sorted { lhs, rhs in
+            let lHere = lhs.id == parent?.hostDeviceID
+            let rHere = rhs.id == parent?.hostDeviceID
+            if lHere != rHere { return lHere }
+            return lhs.isLocal && !rhs.isLocal
+        }.map { host in
             let hostPrefix = needle.isEmpty ? "" : "\(host.name) ".lowercased()
-            let list = providers(for: host.id).compactMap { provider -> AgentOrchestratorProviderInfo? in
+            let list = providers(for: host.id).sorted { lhs, rhs in
+                let lOwn = host.id == parent?.hostDeviceID && lhs.id == selection.providerID
+                let rOwn = host.id == parent?.hostDeviceID && rhs.id == selection.providerID
+                return lOwn && !rOwn
+            }.compactMap { provider -> AgentOrchestratorProviderInfo? in
                 let base = needle.isEmpty ? "" : "\(hostPrefix)\(provider.id) \(provider.title)".lowercased()
                 let models = provider.models.compactMap { model -> AgentOrchestratorModelInfo? in
                     if !needle.isEmpty, !"\(base) \(model.id.lowercased()) \(model.title.lowercased())".contains(needle)
@@ -42,12 +52,35 @@ extension AskSessionStore {
             }
             return AgentOrchestratorMacInfo(
                 deviceID: host.id?.uuidString, name: host.name, isLocal: host.isLocal,
-                isReachable: host.isReachable, providers: list)
+                isReachable: host.isReachable, providers: list, load: host.load)
         }
         return .init(
             currentProvider: selection.providerID, currentModel: selection.modelID, currentEffort: selection.effortID,
             trustDial: dial(of: parentThreadID).rawValue, delegationDepth: parent?.delegatedDepth ?? 0,
             maxDelegationDepth: AgentDelegationLimits.maxDepth, macs: macs)
+    }
+
+    /// The models a chat can give a subagent, its own provider's first, so that it knows the names the person uses for
+    /// them without an extra lookup.
+    func subagentModels(for threadID: UUID) -> String? {
+        guard let chat = threadMetadataSnapshot(threadID), chat.delegatedDepth == 0 else { return nil }
+        let own = selection(of: chat)
+        let ready = providers(for: chat.hostDeviceID).filter { $0.id == own.providerID || $0.isReady }
+        let models = (ready.first { $0.id == own.providerID }?.models ?? []).prefix(12).map { model in
+            let efforts = model.efforts.map(\.id).joined(separator: ", ")
+            return "- \(model.title) (`\(model.id)`)\(efforts.isEmpty ? "" : ", effort \(efforts)")"
+                + (model.id == own.modelID ? ", this chat's own" : "")
+        }
+        let others = ready.filter { $0.id != own.providerID && !$0.models.isEmpty }.map { provider in
+            "- provider `\(provider.id)`: "
+                + provider.models.prefix(8).map { "\($0.title) (`\($0.id)`)" }.joined(separator: ", ")
+        }
+        guard models.count > 1 || !others.isEmpty else { return nil }
+        return
+            "Models for `delegate_task` (omit `target.model` to inherit this chat's model, or pick one that fits the subtask):\n"
+            + models.joined(separator: "\n")
+            + (others.isEmpty
+                ? "" : "\nOn other providers, with `target.provider` too:\n" + others.joined(separator: "\n"))
     }
 
     // MARK: - Actions - Target Resolution
@@ -57,22 +90,56 @@ extension AskSessionStore {
         return trimmed
     }
 
-    private func resolveHost(named rawMac: String?) throws -> BrowserAskHost {
-        guard let trimmed = Self.nonEmpty(rawMac) else {
-            guard let localHost = hosts.first(where: \.isLocal) ?? hosts.first else {
-                throw AgentDelegationError.macNotFoundOrUnreachable("local")
-            }
-            return localHost
-        }
-        let targetUUID = UUID(uuidString: trimmed)
-        let lower = trimmed.lowercased()
+    /// The Mac an agent named, or the one the chat that calls runs on. None is ever picked for it.
+    private func resolveHost(named rawMac: String?, for caller: BrowserAskThread? = nil) throws -> BrowserAskHost {
+        let name = Self.nonEmpty(rawMac)
         let match = hosts.first { host in
-            if let targetUUID, host.id == targetUUID { return true }
-            if host.isLocal, lower == "local" || lower == "this mac" { return true }
-            return host.name.localizedCaseInsensitiveCompare(trimmed) == .orderedSame
+            guard let name else { return host.id == caller?.hostDeviceID }
+            if let id = host.id, id == UUID(uuidString: name) { return true }
+            if host.isLocal, ["local", "this mac"].contains(name.lowercased()) { return true }
+            return host.name.localizedCaseInsensitiveCompare(name) == .orderedSame
         }
-        guard let match, match.isReachable else { throw AgentDelegationError.macNotFoundOrUnreachable(trimmed) }
+        guard let match, match.isReachable else {
+            throw AgentDelegationError.macNotFoundOrUnreachable(name ?? "this Mac")
+        }
         return match
+    }
+
+    /// The folder work for `caller` goes to on `mac`, another Mac: the one the agent named, or else the one there that
+    /// is a checkout of the caller's own repository. Anything but exactly one is refused, and says why.
+    private func workspace(on mac: BrowserAskHost, for caller: BrowserAskThread, named path: String?) async throws
+        -> String?
+    {
+        guard let id = mac.id else { throw AgentDelegationError.invalidTarget("This chat runs on another Mac.") }
+        guard !touchesPrivateSpace(caller) else { throw AgentDelegationError.privateOrLocked }
+        let list: BrowserAskHostedChats
+        do { list = try await remote.chats(on: id) } catch {
+            throw AgentDelegationError.macNotFoundOrUnreachable(mac.name)
+        }
+        guard list.delegationVersion ?? 0 >= RemoteChatDelegation.version else {
+            throw AgentDelegationError.invalidTarget("Update Ohm on \(mac.name) before giving it tasks.")
+        }
+        if let path = Self.nonEmpty(path) { return path }
+        // A chat in no folder hands on work in no folder.
+        guard let own = caller.workspacePath else { return nil }
+        let advice =
+            "Nothing was started. Leave out the Mac to work here, or call thread(action: \"launch\") with its folder there."
+        guard let repository = await WorkspaceFolderFacts.facts(of: own).repository else {
+            throw AgentDelegationError.invalidTarget(
+                "This chat's folder has no Git origin to find it by on \(mac.name). \(advice)")
+        }
+        let matches = list.folders.filter {
+            $0.repository == repository && $0.settings.isRemoved != true
+                && !$0.path.contains("/.ohm/worktrees/")
+        }
+        guard DelegatedWorkspace().permits(matches: matches.count) else {
+            throw AgentDelegationError.invalidTarget(
+                matches.isEmpty
+                    ? "No folder chats use on \(mac.name) is a checkout of this chat's repository. \(advice)"
+                    : "Several folders on \(mac.name) are checkouts of this chat's repository: "
+                        + "\(matches.map(\.path).joined(separator: ", ")). \(advice)")
+        }
+        return matches[0].path
     }
 
     private func resolveSelection(
@@ -92,7 +159,7 @@ extension AskSessionStore {
             } else if !hostProviders.isEmpty {
                 throw AgentDelegationError.providerUnavailable(requested)
             }
-        } else if let parentProvider = fallbackParent?.providerID, host.id == fallbackParent?.hostDeviceID,
+        } else if let parentProvider = fallbackParent?.providerID,
             let match = hostProviders.first(where: { $0.id == parentProvider && $0.isReady })
         {
             chosenProvider = match
@@ -107,11 +174,14 @@ extension AskSessionStore {
                 $0.id == req || $0.title.localizedCaseInsensitiveCompare(req) == .orderedSame
             }
         }
-        let modelID =
-            matchedModel?.id ?? requestedModel ?? chosenProvider?.defaultModel?.id
-            ?? (chosenProvider?.id == fallbackParent?.providerID ? fallbackParent?.modelID : nil)
+        // A subagent whose model nobody named works as the chat that gave it its part does.
+        let own =
+            fallbackParent.map(selection(of:)).flatMap {
+                requestedModel == nil && $0.providerID == providerID ? $0 : nil
+            }
+        let modelID = matchedModel?.id ?? requestedModel ?? own?.modelID ?? chosenProvider?.defaultModel?.id
         let effortID =
-            Self.nonEmpty(target?.effort) ?? matchedModel?.defaultEffortID
+            Self.nonEmpty(target?.effort) ?? matchedModel?.defaultEffortID ?? own?.effortID
             ?? chosenProvider?.defaultModel?.defaultEffortID
         return (providerID, modelID, effortID)
     }
@@ -120,136 +190,172 @@ extension AskSessionStore {
 
     func delegateTask(
         _ request: AgentDelegateTaskRequest, from parentThreadID: UUID, turn parentTurnID: UUID
-    ) async throws -> AgentDelegatedTaskResult {
+    ) async throws -> AgentDelegatedTaskStatus {
         guard let parent = thread(parentThreadID), isVisible(parent) else {
             throw AgentDelegationError.privateOrLocked
         }
         if parent.delegatedDepth >= AgentDelegationLimits.maxDepth {
             throw AgentDelegationError.depthExceeded(maxDepth: AgentDelegationLimits.maxDepth)
         }
-        let host = try resolveHost(named: request.target?.mac)
+        if parent.delegatedTasks.filter(\.isOpen).count >= AgentDelegationLimits.maxActiveSubagents {
+            throw AgentDelegationError.tooManyActive(max: AgentDelegationLimits.maxActiveSubagents)
+        }
+        let host = try resolveHost(named: request.target?.mac, for: parent)
         let sel = try resolveSelection(target: request.target, on: host, fallbackParent: parent)
+        let isHere = host.id == parent.hostDeviceID
         let taskID = UUID()
         let title = Self.nonEmpty(request.title) ?? ChatTitle.local(for: request.task)
-        var workspacePath = host.id == parent.hostDeviceID ? parent.workspacePath : nil
+        if isHere, let named = Self.nonEmpty(request.target?.workspace), named != parent.workspacePath {
+            throw AgentDelegationError.invalidTarget("A task on this Mac works in this chat's own folder.")
+        }
+        var workspacePath =
+            isHere
+            ? parent.workspacePath : try await workspace(on: host, for: parent, named: request.target?.workspace)
         var worktree: (path: String, branch: String)?
-        if request.isolation == .worktree, host.isLocal, let repo = parent.workspacePath, !repo.isEmpty {
-            worktree = try await createAuthorizedWorktree(
-                repoPath: repo, taskID: taskID, title: title, for: parent.id,
-                parentWorkspace: parent.workspacePath, requireAuthorizedSource: true, runSetup: false)
-            workspacePath = worktree?.path
+        if request.isolation == .worktree {
+            guard let repo = workspacePath, !repo.isEmpty else {
+                throw AgentDelegationError.worktreeFailed("This chat has no folder to make one of.")
+            }
+            if isHere {
+                worktree = try await createAuthorizedWorktree(
+                    repoPath: repo, taskID: taskID, title: title, for: parent.id,
+                    parentWorkspace: parent.workspacePath, requireAuthorizedSource: true, runSetup: false)
+                workspacePath = worktree?.path
+            }
+        }
+        let origin =
+            isHere
+            ? nil
+            : RemoteChatOrigin(
+                deviceID: await deviceLink.bridge.identity().deviceID, threadID: parent.id, title: parent.title)
+        // Those waited for another Mac, and the chat may have been stopped or deleted meanwhile.
+        guard thread(parentThreadID)?.runningTurn?.id == parent.runningTurn?.id else {
+            if let worktree, let repo = parent.workspacePath {
+                await AgentWorktreeManager.removeWorktree(at: worktree.path, repoRoot: repo, branch: worktree.branch)
+            }
+            throw AgentDelegationError.unavailable
         }
 
-        // Strict privilege bound: child never exceeds parent's trust dial.
-        let parentDial = TrustDialMode.strictest(dial(of: parentThreadID), request.callerTrustDial)
-        let folderDial = workspacePath.flatMap { host.isLocal ? entry(of: AskFolder(path: $0)).settings.dial : nil }
+        // It may do what this chat may, no more and no less. One that may only look fails at its first `find`.
+        let effectiveDial = TrustDialMode.strictest(dial(of: parentThreadID), request.callerTrustDial)
+        let folderDial = workspacePath.flatMap { isHere ? entry(of: AskFolder(path: $0)).settings.dial : nil }
         var child = BrowserAskThread(
             id: UUID(), title: title, hostDeviceID: host.id, workspacePath: workspacePath,
             providerID: sel.providerID, modelID: sel.modelID, effortID: sel.effortID,
             spaceID: parent.spaceID, awaitsTitle: false)
+        // One ID on every device.
+        child.remoteSessionID = host.isLocal ? nil : child.id
         child.parentThreadID = parent.id
+        child.delegatedFrom = origin
         child.delegatedTaskID = taskID
         child.delegatedRole = request.role
         child.delegatedDepth = parent.delegatedDepth + 1
         child.delegatedWorktreePath = worktree?.path
-        child.delegatedBranch = worktree?.branch
-        child.delegatedTrustCeiling = folderDial.map { TrustDialMode.strictest(parentDial, $0) } ?? parentDial
+        child.delegatedBranch = worktree?.branch ?? (request.isolation == .worktree ? "origin/HEAD" : nil)
+        child.delegatedTrustCeiling = folderDial.map { TrustDialMode.strictest(effectiveDial, $0) } ?? effectiveDial
         child.isFolderAgents = true
 
         threads.insert(child, at: 0)
-        let macName = host.isLocal ? nil : host.name
-        orchestration.tasks[taskID] = DelegatedTaskRecord(
-            taskID: taskID, parentThreadID: parent.id, parentTurnID: parentTurnID, childThreadID: child.id,
-            title: title, providerID: sel.providerID, modelID: sel.modelID, macName: macName,
-            worktreePath: worktree?.path, parentGeneration: currentCancellationGeneration(for: parent.id))
-        orchestration.taskIDByChildThread[child.id] = taskID
+        var task = DelegatedTask(
+            id: taskID, childThreadID: child.id, parentTurnID: parentTurnID, title: title, providerID: sel.providerID,
+            modelID: sel.modelID, hostDeviceID: host.id, macName: host.isLocal ? nil : host.name,
+            worktreePath: worktree?.path)
+        if request.mode == .wait { task.delivery.awaitInline() }
+        update(parent.id, touch: false, content: false) { $0.delegatedTasks.append(task) }
         applyDelegatedSummary(
-            .init(
-                taskID: taskID, childThreadID: child.id, providerID: sel.providerID, title: title,
-                summary: request.role ?? String(localized: "Working…"), status: "running", macName: macName),
+            task.step(status: "running", summary: request.role ?? String(localized: "Working…")),
             to: parentTurnID, in: parent.id)
 
         // Fresh context: child receives ONLY `task` plus delegation guardrail (no parent history).
         let childPrompt =
             request.task + BrowserAskTurn.contextMarker
             + "(You are a delegated subagent at depth \(child.delegatedDepth)/\(AgentDelegationLimits.maxDepth). "
-            + "Do the work yourself unless explicitly asked to delegate.)"
-        send(childPrompt, in: child.id, clearsPendingAttachments: false)
+            + "Focus strictly on this assigned objective and return compact evidence with exact URLs or file paths. "
+            + "Do not ask the user questions directly, close any temporary browser tabs you open, and do the work "
+            + "yourself unless explicitly asked to delegate.)"
+        send(childPrompt, in: child.id, clearsPendingAttachments: false, startedBy: parent.id)
 
-        var (status, workState, summary): (String, String, String?) = ("running", "working", nil)
-        var next: String? = "Completion wakes this thread. Do not poll."
         if request.mode == .wait {
-            let clampedMs = min(
-                max(1_000, request.timeoutMs ?? AgentDelegationLimits.defaultWaitMilliseconds),
-                AgentDelegationLimits.maxWaitMilliseconds)
-            await waitForDelegatedTask(taskID, timeoutMs: clampedMs)
-            let current = try delegatedTaskStatus(taskID: taskID)
-            (status, workState, summary) = (current.status, current.workState, current.summary)
-            if workState != "working" { next = nil }
+            await waitForDelegatedTask(
+                taskID,
+                timeoutMs: min(
+                    max(1_000, request.timeoutMs ?? AgentDelegationLimits.defaultWaitMilliseconds),
+                    AgentDelegationLimits.maxWaitMilliseconds))
         }
-        return .init(
-            taskId: taskID.uuidString, childThreadId: child.id.uuidString, provider: sel.providerID,
-            model: sel.modelID, mac: macName, status: status, workState: workState,
-            summary: summary, worktreePath: worktree?.path, next: next)
+        // Only the turn that waited can read the answer. Without it, or without an answer yet, the result wakes the chat.
+        let isHeard = !Task.isCancelled && thread(parentThreadID)?.runningTurn?.id == parent.runningTurn?.id
+        var current = try delegatedTaskStatus(taskID: taskID, readBy: isHeard ? parent.id : nil)
+        if let (_, open) = delegatedTask(taskID), open.delivery.wake == .settledOnly, open.holdsCompletion {
+            changeTask(taskID, in: parent.id) { $0.delivery.wakeAlways() }
+            flushPendingWakes(in: parent.id)
+        }
+        if current.workState != DelegatedTaskProgress.resultAvailable.rawValue {
+            current.next =
+                "Completion wakes this thread with the child's full final summary. If the rest depends on it, end your "
+                + "turn now and never start the same work again. Do not poll task_status or call thread(action: \"read\") unless "
+                + "you need earlier turns."
+        }
+        return current
     }
 
-    func delegatedTaskStatus(taskID: UUID) throws -> AgentDelegatedTaskStatus {
-        guard let record = orchestration.tasks[taskID] else { throw AgentDelegationError.taskNotFound(taskID) }
-        guard let child = thread(record.childThreadID) else {
-            return .init(
-                taskId: taskID.uuidString, childThreadId: record.childThreadID.uuidString,
-                provider: record.providerID, model: record.modelID, mac: record.macName,
-                workState: "result_available", status: record.wasCancelled ? "cancelled" : "failed",
-                summary: "Child thread is no longer available.", worktreePath: record.worktreePath)
+    /// How a task stands. Reading its result as the chat that gave it, `readerID`, takes the place of the wake.
+    func delegatedTaskStatus(taskID: UUID, readBy readerID: UUID? = nil) throws -> AgentDelegatedTaskStatus {
+        guard let (parentID, task) = delegatedTask(taskID) else { throw AgentDelegationError.taskNotFound(taskID) }
+        let standing = threadMetadata(task.childThreadID).map(standing(of:))
+        if !task.isOpen, readerID == parentID, task.delivery.state == .pending {
+            changeTask(taskID, in: parentID) { $0.delivery.acknowledge(isFinished: true) }
         }
-        let (workState, status, summary) = Self.delegatedProjection(for: child, wasCancelled: record.wasCancelled)
+        let progress = task.isOpen ? delegatedTaskProgress(of: task.childThreadID) : .resultAvailable
         return .init(
-            taskId: taskID.uuidString, childThreadId: child.id.uuidString, provider: record.providerID,
-            model: record.modelID, mac: record.macName, workState: workState, status: status,
-            summary: summary, worktreePath: record.worktreePath)
+            taskId: taskID.uuidString, childThreadId: task.childThreadID.uuidString,
+            provider: task.providerID, model: task.modelID, mac: task.macName, workState: progress.rawValue,
+            status: task.result?.status ?? standing?.state.id ?? "failed",
+            summary: task.isOpen ? standing?.summary : fullSummary(of: task), worktreePath: task.worktreePath)
     }
 
+    /// Cancels a task for the agent that gave it, unless a chat below it may by now do more than the agent's own.
     func cancelDelegatedTask(taskID: UUID) throws -> AgentDelegatedTaskCancelResult {
-        guard let record = orchestration.tasks[taskID] else { throw AgentDelegationError.taskNotFound(taskID) }
-        var queue = [record.childThreadID]
-        var cursor = 0
+        guard let (parentID, task) = delegatedTask(taskID) else { throw AgentDelegationError.taskNotFound(taskID) }
+        try assertStoppable(task.childThreadID, by: parentID)
+        // The agent knows, so nothing wakes it for this.
+        changeTask(taskID, in: parentID) { $0.delivery.dispose() }
         var seen: Set<UUID> = []
-        var cancelledCount = 0
-        while cursor < queue.count {
-            let currentID = queue[cursor]
-            cursor += 1
-            guard seen.insert(currentID).inserted else { continue }
-            for descendant in threads where descendant.parentThreadID == currentID { queue.append(descendant.id) }
-            let mappedTaskID = orchestration.taskIDByChildThread[currentID]
-            if let mappedTaskID { orchestration.tasks[mappedTaskID]?.wasCancelled = true }
-            if let current = thread(currentID), current.isRunning {
-                stop(currentID)
-                cancelledCount += 1
-            } else if let mappedTaskID, orchestration.tasks[mappedTaskID]?.didNotifyTerminal == false {
-                notifyParentOfDelegatedChange(childThreadID: currentID, forceTerminalStatus: "cancelled")
-            }
-        }
+        let stopped = stopDelegatedTasks(from: task.childThreadID, seen: &seen)
         return .init(
-            taskId: taskID.uuidString, childThreadId: record.childThreadID.uuidString,
-            cancelledCount: max(cancelledCount, 1), status: "cancelled")
+            taskId: taskID.uuidString, childThreadId: task.childThreadID.uuidString, cancelledCount: stopped,
+            status: delegatedTask(taskID)?.task.result?.status ?? "cancelled")
     }
 
-    private func waitForDelegatedTask(_ taskID: UUID, timeoutMs: Int) async {
-        guard let initial = try? delegatedTaskStatus(taskID: taskID), initial.workState == "working" else { return }
-        let timeoutTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(timeoutMs))
-            guard let self, let waiters = self.orchestration.tasks[taskID]?.waiters, !waiters.isEmpty else { return }
-            self.orchestration.tasks[taskID]?.waiters.removeAll()
-            for waiter in waiters { waiter.resume() }
-        }
-        defer { timeoutTask.cancel() }
-        await withCheckedContinuation { continuation in
-            guard let current = try? delegatedTaskStatus(taskID: taskID), current.workState == "working" else {
-                continuation.resume()
-                return
+    private func assertStoppable(_ childID: UUID, by parentID: UUID) throws {
+        func reach(_ id: UUID) -> Int { TrustDialMode.allCases.firstIndex(of: dial(of: id)) ?? .max }
+        let ceiling = reach(parentID)
+        var (queue, seen) = ([childID], Set<UUID>())
+        while let id = queue.popLast() {
+            guard seen.insert(id).inserted, let chat = threadMetadata(id) else { continue }
+            guard DelegatedTrust().permits(child: reach(id), parent: ceiling) else {
+                throw AgentDelegationError.invalidTarget(
+                    "\"\(chat.title)\" may now do more on its own than this chat, so only the person can stop it.")
             }
-            orchestration.tasks[taskID]?.waiters.append(continuation)
+            queue += childThreads(of: id).map(\.id)
         }
+    }
+
+    /// Waits until a task is over or needs the person, for `timeoutMs` at most.
+    private func waitForDelegatedTask(_ taskID: UUID, timeoutMs: Int) async {
+        guard let (_, task) = delegatedTask(taskID), task.isOpen else { return }
+        _ = await Duration.milliseconds(timeoutMs).awaitAnswer { (finish: @escaping @MainActor (Bool?) -> Void) in
+            orchestration.waiters[taskID, default: []].append { finish(true) }
+        }
+    }
+
+    /// Makes the worktree a task from another device works in, off what the repository's origin has.
+    func createWorktree(for delegation: RemoteChatDelegation, in repoPath: String) async throws
+        -> (path: String, branch: String)
+    {
+        try await createAuthorizedWorktree(
+            repoPath: repoPath, taskID: delegation.delegatedTaskID, title: delegation.title,
+            for: delegation.parentThreadID, parentWorkspace: nil, requireAuthorizedSource: true, runSetup: false,
+            from: .origin)
     }
 
     // MARK: - Actions - Multi-Thread Orchestration
@@ -258,7 +364,8 @@ extension AskSessionStore {
     /// optionally runs the setup script, and removes the worktree on any failure or cancellation.
     private func createAuthorizedWorktree(
         repoPath: String, taskID: UUID, title: String, for threadID: UUID,
-        parentWorkspace: String?, requireAuthorizedSource: Bool, runSetup: Bool
+        parentWorkspace: String?, requireAuthorizedSource: Bool, runSetup: Bool,
+        from base: AgentWorktreeManager.Base = .head
     ) async throws -> (path: String, branch: String) {
         if requireAuthorizedSource, !Self.isAuthorizedWorktreeSource(repoPath, parentWorkspace: parentWorkspace) {
             throw AgentDelegationError.worktreeFailed("Source repository is not an authorized workspace.")
@@ -269,7 +376,8 @@ extension AskSessionStore {
                 throw AgentDelegationError.unavailable
             }
         }
-        let created = try await AgentWorktreeManager.createWorktree(repoPath: repoPath, taskID: taskID, title: title)
+        let created = try await AgentWorktreeManager.createWorktree(
+            repoPath: repoPath, taskID: taskID, title: title, from: base)
         do {
             try ensureActive()
             guard let authorizedPath = await OhmWorkspaceService().approveUserSelectedFolder(created.path) else {
@@ -318,62 +426,83 @@ extension AskSessionStore {
         return created
     }
 
-    func unregisterBackgroundTask(id taskID: String, in threadID: UUID) {
-        guard var tasks = pendingBackgroundTasksByThread[threadID] else { return }
-        let before = tasks.count
-        tasks.removeAll { $0.id == taskID }
-        pendingBackgroundTasksByThread[threadID] = tasks.isEmpty ? nil : tasks
-        orchestration.nonAwaitedTaskIDsByThread[threadID]?.remove(taskID)
-        if orchestration.nonAwaitedTaskIDsByThread[threadID]?.isEmpty == true {
-            orchestration.nonAwaitedTaskIDsByThread.removeValue(forKey: threadID)
-        }
-        if tasks.count != before { backgroundWorkRevision &+= 1 }
-    }
-
-    private static func canonicalWorkspacePath(_ path: String) -> String {
-        if let resolved = realpath(path, nil) {
-            defer { free(resolved) }
-            return String(cString: resolved)
-        }
-        return URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
-    }
-
-    private static func isWorkspaceInside(_ path: String, root: String) -> Bool {
-        path == root || path.hasPrefix(root.hasSuffix("/") ? root : root + "/")
-    }
-
     private static func isAuthorizedWorktreeSource(_ repoPath: String, parentWorkspace: String?) -> Bool {
         guard !repoPath.contains("\0"), isFolder(repoPath) else { return false }
-        let canonicalRepo = canonicalWorkspacePath(repoPath)
+        let canonicalRepo = AgentWorktreeManager.canonicalPath(repoPath)
         if let parent = nonEmpty(parentWorkspace),
-            isWorkspaceInside(canonicalRepo, root: canonicalWorkspacePath(parent))
+            AgentWorktreeManager.isInsideOrEqual(canonicalRepo, root: AgentWorktreeManager.canonicalPath(parent))
         {
             return true
         }
         return UserDefaultsWorkspaceApprovalStore().approvedPaths().contains {
-            canonicalWorkspacePath($0) == canonicalRepo
+            AgentWorktreeManager.canonicalPath($0) == canonicalRepo
         }
     }
 
     private static func workspacesMatch(_ boundPath: String?, _ taskPath: String) -> Bool {
         guard let boundPath = nonEmpty(boundPath) else { return false }
-        return isWorkspaceInside(canonicalWorkspacePath(taskPath), root: canonicalWorkspacePath(boundPath))
+        return AgentWorktreeManager.isInsideOrEqual(
+            AgentWorktreeManager.canonicalPath(taskPath), root: AgentWorktreeManager.canonicalPath(boundPath))
+    }
+
+    /// Check before starting a shell, then again before committing the wake after it returns.
+    func checkScheduledWake(_ task: OhmScheduledTask, checkBusy: Bool = true) throws {
+        if let space = task.ownerSpaceID, isSpaceLocked?(space) == true || isPrivateSpace?(space) == true {
+            throw CocoaError(.fileReadNoPermission)
+        }
+        if task.gateCommand != nil, permissions.dial == .look { throw CocoaError(.fileReadNoPermission) }
+        guard let id = task.boundThreadID else { return }
+        guard let target = visibleThread(id) else {
+            if task.freshSession, task.ownerSpaceID != nil { return }
+            throw CocoaError(.fileReadNoPermission)
+        }
+        guard !touchesPrivateSpace(target),
+            task.ownerSpaceID == nil || task.ownerSpaceID == target.spaceID,
+            task.workspacePath.map({ Self.workspacesMatch(target.workspacePath, $0) }) ?? true
+        else { throw CocoaError(.fileReadNoPermission) }
+        if checkBusy && task.skipIfBusy && target.runningTurn != nil { throw OhmScheduledTaskGate.Skip.busy }
     }
 
     func deliverScheduledTask(_ task: OhmScheduledTask) async -> Bool {
+        do { try checkScheduledWake(task) } catch { return false }
         let expectedWorkspace = Self.nonEmpty(task.workspacePath)
         let bound = task.boundThreadID.flatMap { thread($0) }
-        if task.boundThreadID != nil && bound == nil { return false }
-        if let bound {
-            guard isVisible(bound) else { return false }
-            if let ownerSpaceID = task.ownerSpaceID, bound.spaceID != ownerSpaceID { return false }
-            if let expectedWorkspace, !Self.workspacesMatch(bound.workspacePath, expectedWorkspace) { return false }
-        }
+        let hasTaskModel = task.providerID != nil || task.modelID != nil
         guard task.freshSession else {
             guard let target = bound else { return false }
+            if hasTaskModel {
+                let resolvedProvider =
+                    task.providerID ?? target.providerID ?? defaultSelection(for: target.hostDeviceID).providerID
+                update(target.id, touch: false, content: false) {
+                    $0.providerID = resolvedProvider
+                    $0.modelID = task.modelID
+                    $0.effortID = task.effortID
+                }
+            }
+            let isMoving: Bool
+            if let current = visibleThread(target.id), case .underway = moves[current.id] {
+                isMoving = true
+            } else {
+                isMoving = false
+            }
+            if hasTaskModel, let updated = visibleThread(target.id),
+                let host = host(of: updated), host.isReachable, !hasLockedAttachedPage(for: updated.id),
+                !isMoving,
+                blocker(in: updated) != nil
+                    || updated.providerID.map({ !mayRun($0, on: updated.hostDeviceID) }) == true
+            {
+                // Start the turn so the chat fails visibly with the normal message instead of falling back silently.
+                guard !updated.isRunning || task.sendMode == .auto else { return false }
+                send(
+                    task.prompt, in: updated.id, clearsPendingAttachments: false,
+                    wakeNotification: .init(
+                        source: .scheduledTask, outcome: "fired", summary: task.title, taskIDs: [task.id.uuidString]),
+                    allowsProviderFallback: false)
+                return true
+            }
             return deliverScheduledWake(
                 taskID: task.id.uuidString, title: task.title, prompt: task.prompt,
-                in: target.id, steerIfRunning: task.sendMode == .auto)
+                in: target.id, steerIfRunning: task.sendMode == .auto, allowsProviderFallback: !hasTaskModel)
         }
         guard let spaceID = task.ownerSpaceID ?? bound?.spaceID, isSpaceLocked?(spaceID) != true else { return false }
         let workspacePath = expectedWorkspace ?? bound?.workspacePath
@@ -381,35 +510,45 @@ extension AskSessionStore {
         let fresh = startThread(
             in: spaceID, on: bound?.hostDeviceID, workspacePath: workspacePath,
             select: false, adoptsUnsavedComposer: false)
-        if let bound {
+        if hasTaskModel || bound != nil {
+            let pid =
+                hasTaskModel
+                ? (task.providerID ?? bound?.providerID ?? defaultSelection(for: bound?.hostDeviceID).providerID)
+                : bound?.providerID
             update(fresh.id, touch: false, content: false) {
-                $0.providerID = bound.providerID
-                $0.modelID = bound.modelID
-                $0.effortID = bound.effortID
-                $0.delegatedTrustCeiling = bound.delegatedTrustCeiling
-                $0.isFolderAgents = bound.isFolderAgents
+                ($0.providerID, $0.modelID, $0.effortID) =
+                    hasTaskModel ? (pid, task.modelID, task.effortID) : (pid, bound?.modelID, bound?.effortID)
+                if let bound {
+                    $0.delegatedTrustCeiling = bound.delegatedTrustCeiling
+                    $0.isFolderAgents = bound.isFolderAgents
+                }
             }
         }
-        guard let target = thread(fresh.id), isVisible(target), sendBlocker(in: target) == nil else {
+        // One no agent can run fails as a chat, which says why on every device.
+        guard let target = thread(fresh.id), isVisible(target) else {
             deleteThread(fresh.id)
             return false
         }
         send(
             task.prompt, in: fresh.id, clearsPendingAttachments: false,
             wakeNotification: .init(
-                source: .scheduledTask, outcome: "fired", summary: task.title, taskIDs: [task.id.uuidString]))
+                source: .scheduledTask, outcome: "fired", summary: task.title, taskIDs: [task.id.uuidString]),
+            allowsProviderFallback: !hasTaskModel)
         return true
     }
 
     @discardableResult
     func deliverScheduledWake(
-        taskID: String, title: String, prompt: String, in threadID: UUID, steerIfRunning: Bool
+        taskID: String, title: String, prompt: String, in threadID: UUID, steerIfRunning: Bool,
+        allowsProviderFallback: Bool = true
     ) -> Bool {
         guard let target = visibleThread(threadID), sendBlocker(in: target) == nil else { return false }
         let notification = AskWakeNotification(
             source: .scheduledTask, outcome: "fired", summary: title, taskIDs: [taskID])
-        if steerIfRunning, target.isRunning {
-            send(prompt, in: threadID, clearsPendingAttachments: false, wakeNotification: notification)
+        if steerIfRunning || !target.isRunning {
+            send(
+                prompt, in: threadID, clearsPendingAttachments: false, wakeNotification: notification,
+                allowsProviderFallback: allowsProviderFallback)
             return true
         }
         return enqueueWake(notification, prompt: prompt, in: threadID, mode: .queue) != nil
@@ -438,7 +577,7 @@ extension AskSessionStore {
                 .init(
                     id: thread.id.uuidString, title: thread.title, mac: hostNames[thread.hostDeviceID],
                     folder: thread.workspacePath, provider: thread.providerID, model: thread.modelID,
-                    status: thread.lifecycleState.id, parentThreadId: thread.parentThreadID?.uuidString,
+                    status: effectiveLifecycleState(of: thread).id, parentThreadId: thread.parentThreadID?.uuidString,
                     updatedAt: formatter.string(from: thread.updatedAt)))
             if matched.count == request.limit { break }
         }
@@ -455,7 +594,7 @@ extension AskSessionStore {
         }
         return .init(
             id: target.id.uuidString, title: target.title, mac: hostName, folder: target.workspacePath,
-            provider: target.providerID, model: target.modelID, status: target.lifecycleState.id,
+            provider: target.providerID, model: target.modelID, status: effectiveLifecycleState(of: target).id,
             parentThreadId: target.parentThreadID?.uuidString, turns: turns)
     }
 
@@ -465,9 +604,17 @@ extension AskSessionStore {
         guard let caller = thread(parentThreadID), isVisible(caller) else {
             throw AgentDelegationError.privateOrLocked
         }
-        let host = try resolveHost(named: request.target?.mac)
+        let host = try resolveHost(named: request.target?.mac, for: caller)
         let sel = try resolveSelection(target: request.target, on: host, fallbackParent: nil)
-        var folder = Self.nonEmpty(request.folder) ?? (host.id == caller.hostDeviceID ? caller.workspacePath : nil)
+        var folder = Self.nonEmpty(request.folder)
+        if host.id == caller.hostDeviceID {
+            folder = folder ?? caller.workspacePath
+        } else if request.isolation == .worktree {
+            throw AgentDelegationError.invalidTarget(
+                "A chat on another Mac can't start in a new worktree. Use delegate_task, or leave out isolation.")
+        } else if folder == nil {
+            folder = try await workspace(on: host, for: caller, named: nil)
+        }
         if host.isLocal, let chosen = folder, !Self.isFolder(chosen) {
             throw AgentDelegationError.invalidTarget("Folder '\(chosen)' does not exist on this Mac.")
         }
@@ -488,7 +635,7 @@ extension AskSessionStore {
         created.delegatedTrustCeiling = TrustDialMode.strictest(dial(of: parentThreadID), request.callerTrustDial)
         created.isFolderAgents = true
         threads.insert(created, at: 0)
-        send(request.message, in: created.id, clearsPendingAttachments: false)
+        send(request.message, in: created.id, clearsPendingAttachments: false, startedBy: caller.id)
         return .init(
             threadId: created.id.uuidString, title: title, mac: host.isLocal ? nil : host.name,
             provider: sel.providerID, model: sel.modelID, folder: folder, worktreePath: worktreePath, status: "running")
@@ -504,7 +651,7 @@ extension AskSessionStore {
         let action: String
         switch request.mode {
         case .steer:
-            send(trimmed, in: target.id, clearsPendingAttachments: false)
+            send(trimmed, in: target.id, clearsPendingAttachments: false, startedBy: target.id)
             action = "steered"
         case .queue:
             _ = enqueue(trimmed, in: target.id)
@@ -514,7 +661,7 @@ extension AskSessionStore {
                 _ = enqueue(trimmed, in: target.id)
                 action = "queued"
             } else {
-                send(trimmed, in: target.id, clearsPendingAttachments: false)
+                send(trimmed, in: target.id, clearsPendingAttachments: false, startedBy: target.id)
                 action = "sent"
             }
         }
@@ -551,16 +698,18 @@ private final class StoreOrchestrationHost: AgentOrchestrationHost, AgentThreadL
     }
 
     func capabilities(search: String?) async throws -> AgentOrchestratorCapabilities {
-        try await withStore { [parentThreadID] in $0.orchestratorCapabilities(for: parentThreadID, search: search) }
+        return try await withStore { [parentThreadID] in
+            $0.orchestratorCapabilities(for: parentThreadID, search: search)
+        }
     }
 
-    func delegateTask(_ request: AgentDelegateTaskRequest) async throws -> AgentDelegatedTaskResult {
+    func delegateTask(_ request: AgentDelegateTaskRequest) async throws -> AgentDelegatedTaskStatus {
         guard let store else { throw AgentDelegationError.unavailable }
         return try await store.delegateTask(request, from: parentThreadID, turn: parentTurnID)
     }
 
     func taskStatus(taskID: UUID) async throws -> AgentDelegatedTaskStatus {
-        try await withStore { try $0.delegatedTaskStatus(taskID: taskID) }
+        try await withStore { [parentThreadID] in try $0.delegatedTaskStatus(taskID: taskID, readBy: parentThreadID) }
     }
 
     func taskCancel(taskID: UUID) async throws -> AgentDelegatedTaskCancelResult {
@@ -585,10 +734,20 @@ private final class StoreOrchestrationHost: AgentOrchestrationHost, AgentThreadL
     }
 
     func forkThread(sourceThreadID: UUID, title: String?) async throws -> String {
-        try await withStore { store in
-            guard store.visibleThread(sourceThreadID) != nil,
-                let forked = store.forkThread(sourceThreadID, title: title)
-            else { throw AgentDelegationError.threadNotFound(sourceThreadID) }
+        try await withStore { [parentThreadID] store in
+            guard let source = store.visibleThread(sourceThreadID) else {
+                throw AgentDelegationError.threadNotFound(sourceThreadID)
+            }
+            let currentDepth = max(source.delegatedDepth, store.thread(parentThreadID)?.delegatedDepth ?? 0)
+            if currentDepth >= AgentDelegationLimits.maxDepth {
+                throw AgentDelegationError.depthExceeded(maxDepth: AgentDelegationLimits.maxDepth)
+            }
+            guard let forked = store.forkThread(sourceThreadID, title: title) else {
+                throw AgentDelegationError.threadNotFound(sourceThreadID)
+            }
+            store.update(forked.id, touch: false, content: false) {
+                $0.delegatedDepth = currentDepth + 1
+            }
             return forked.id.uuidString
         }
     }
@@ -612,26 +771,6 @@ private final class StoreOrchestrationHost: AgentOrchestrationHost, AgentThreadL
     func handoffThreadToWorktree(branch: String) async throws -> (path: String, branch: String) {
         guard let store else { throw AgentDelegationError.unavailable }
         return try await store.handoffThreadToWorktree(parentThreadID, branch: branch)
-    }
-
-    func registerBackgroundTask(id: String, source: String, title: String) async {
-        await notifyStore { [parentThreadID] store in
-            guard store.visibleThread(parentThreadID) != nil else { return }
-            let wakeSource = AskWakeSource(rawValue: source) ?? .backgroundTask
-            store.registerBackgroundTask(.init(id: id, source: wakeSource, title: title), in: parentThreadID)
-        }
-    }
-
-    func completeBackgroundTask(id: String, outcome: String, summary: String, wakePrompt: String?) async {
-        await notifyStore { [parentThreadID] in
-            $0.completeBackgroundTask(
-                id: id, in: parentThreadID, outcome: outcome, summary: summary, wakePrompt: wakePrompt,
-                mode: .immediate)
-        }
-    }
-
-    func unregisterBackgroundTask(id: String) async {
-        await notifyStore { [parentThreadID] in $0.unregisterBackgroundTask(id: id, in: parentThreadID) }
     }
 
     func enqueueWake(

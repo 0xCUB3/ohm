@@ -241,7 +241,7 @@ struct OhmPageProbeTests {
     }
 
     @Test(
-        "ProbeScript detects scrollable containers and pointer-hover targets, and dispatches full hover + container scroll events"
+        "ProbeScript detects scrollable containers and pointer-hover targets, and bounds scroll fallback without synthetic scroll events"
     )
     func hoverAndScrollContainerProbeSupport() {
         let snapScript = ProbeScript.snapshotScript(generation: 1, interactiveOnly: true)
@@ -254,7 +254,8 @@ struct OhmPageProbeTests {
             ref: "e1", action: .scroll(deltaX: 0, deltaY: 100_000), prepareOnly: false)
         #expect(scrollScript.contains("applyScrollAction"))
         #expect(scrollScript.contains("t.scrollTop = t.scrollHeight"))
-        #expect(scrollScript.contains("new win.Event('scroll'"))
+        #expect(!scrollScript.contains("querySelectorAll('body *')"))
+        #expect(!scrollScript.contains("new win.Event('scroll'"))
 
         let hoverScript = ProbeScript.actOnRefScript(ref: "e2", action: .hover, prepareOnly: false)
         #expect(hoverScript.contains("applyHoverAction"))
@@ -2016,6 +2017,217 @@ struct OhmPageProbeTests {
             #expect(urls.contains(ProbeScript.redactedPlaceholder), "\(urls)")
             #expect(!urls.contains { $0.lowercased().contains("otpauth") }, "\(urls)")
             #expect(!urls.contains { $0.lowercased().hasPrefix("javascript:") }, "\(urls)")
+        }
+
+        @Test("A selector names the one visible match, whatever hidden elements it matches too")
+        func selectorIgnoresHiddenMatches() async throws {
+            let page = await LiveProbePage(
+                html: """
+                    <input name="description" style="display:none"><input id="rule" name="description">
+                    <input class="twin"><input class="twin"><input class="twin" hidden>
+                    <i class="gone" hidden></i><i class="gone" hidden></i>
+                    """)
+            _ = await page.run(
+                "(() => { const m = document.createElement('meta'); m.name = 'description'; document.head.append(m); })()"
+            )
+            _ = try #require(await page.capture(interactiveOnly: true))
+            func resolve(_ selector: String) async -> [String: Any]? {
+                await page.run(ProbeScript.refForSelectorScript(selector, role: nil, name: nil)) as? [String: Any]
+            }
+            let found = await resolve(#"[name="description"]"#)
+            #expect((found?["fingerprint"] as? String)?.contains("|rule|") == true, "\(String(describing: found))")
+            #expect((await resolve(".twin")?["error"] as? String)?.contains("Ambiguous match: 2 visible") == true)
+            #expect((await resolve(".gone")?["error"] as? String)?.contains("not visible") == true)
+        }
+
+        @Test("Typing into a wrapper reaches its one field, and never the field that had focus")
+        func typingResolvesWrappers() async throws {
+            let page = await LiveProbePage(
+                html: """
+                    <input id="other">
+                    <div role="textbox" tabindex="0" aria-label="Rule name"><input id="inner" value="old"></div>
+                    <label for="linked">Linked</label><input id="linked">
+                    <div role="textbox" tabindex="0" aria-label="Locked"><input id="locked" readonly></div>
+                    <div role="textbox" tabindex="0" aria-label="Two"><input><input></div>
+                    <div role="textbox" tabindex="0" aria-label="Wrapped"><input id="pw" type="password"></div>
+                    <h2 tabindex="0">Create rule</h2>
+                    <button>Save</button>
+                    """)
+            let snapshot = try #require(await page.capture(interactiveOnly: false))
+            let label = try #require(
+                ProbeScript.decodeRef(
+                    await page.run(ProbeScript.refForSelectorScript("label", role: nil, name: nil))))
+            func type(_ name: String, prepareOnly: Bool) async throws -> PageActionResult {
+                let ref = try #require(
+                    (snapshot.refs + [label]).first { $0.name == name && $0.tag != "input" }, "\(snapshot.tree)")
+                _ = await page.run("document.getElementById('other').focus()")
+                return ProbeScript.decodeActionResult(
+                    from: await page.run(
+                        ProbeScript.actOnRefScript(
+                            ref: ref.raw, action: .type(text: "new", clearFirst: true), prepareOnly: prepareOnly)))
+            }
+            func value(_ id: String) async -> String? {
+                await page.run("document.getElementById('\(id)').value") as? String
+            }
+            #expect(try await type("Rule name", prepareOnly: true).succeeded)
+            #expect(await page.run("document.activeElement.id") as? String == "inner")
+            #expect(try await type("Rule name", prepareOnly: false).succeeded)
+            #expect(await value("inner") == "new")
+            #expect(try await type("Linked", prepareOnly: false).succeeded)
+            #expect(await value("linked") == "new")
+            for prepareOnly in [true, false] {
+                #expect(try await type("Locked", prepareOnly: prepareOnly).error?.contains("read-only") == true)
+                #expect(
+                    try await type("Save", prepareOnly: prepareOnly).error == #"Element is not editable: button "Save""#
+                )
+                for name in ["Create rule", "Two"] {
+                    let error = try await type(name, prepareOnly: prepareOnly).error
+                    #expect(error?.hasPrefix("Element is not editable: ") == true, "\(name): \(error ?? "typed")")
+                }
+                #expect(try await type("Wrapped", prepareOnly: prepareOnly).error?.contains("[REDACTED]") == true)
+            }
+            #expect(await value("pw") == "")
+            #expect(await value("other") == "")
+        }
+
+        @Test(
+            "refForSelectorScript resolves CSS selectors and unique role/name matches while rejecting ambiguity"
+        )
+        func refForSelectorAndRoleName() async throws {
+            let page = await LiveProbePage(
+                html: """
+                    <button id="save-btn">Save Changes</button>
+                    <button class="dup">Delete Item</button>
+                    <button class="dup">Delete Item</button>
+                    <button id="hidden-btn" style="display:none">Hidden Action</button>
+                    <input id="email" type="email" aria-label="Email address">
+                    <input id="secret" type="password" value="hunter2" name="pw">
+                    <a id="docs-link" href="https://example.com/docs">Developer Documentation</a>
+                    <div role="tab" aria-label="Billing Overview">Billing</div>
+                    """)
+            let snap = try #require(await page.capture(interactiveOnly: true))
+            let saveRef = try #require(snap.refs.first { $0.name == "Save Changes" })
+
+            // Reuses existing __ohmProbeMap ref for CSS selector.
+            let bySelector =
+                await page.run(ProbeScript.refForSelectorScript("#save-btn", role: nil, name: nil))
+                as? [String: Any]
+            #expect(bySelector?["known"] as? String == saveRef.raw, "\(String(describing: bySelector))")
+
+            // Invalid CSS selector fails cleanly.
+            let invalid =
+                await page.run(ProbeScript.refForSelectorScript(":::invalid", role: nil, name: nil))
+                as? [String: Any]
+            #expect(
+                (invalid?["error"] as? String)?.contains("Invalid CSS selector") == true,
+                "\(String(describing: invalid))")
+
+            // Missing selector fails cleanly.
+            let missing =
+                await page.run(ProbeScript.refForSelectorScript("#nope", role: nil, name: nil))
+                as? [String: Any]
+            #expect((missing?["error"] as? String)?.contains("No element matches selector") == true)
+
+            // A selector that matches several elements names none of them.
+            let several =
+                await page.run(ProbeScript.refForSelectorScript(".dup", role: nil, name: nil))
+                as? [String: Any]
+            #expect(
+                (several?["error"] as? String)?.contains("Ambiguous match: 2") == true,
+                "\(String(describing: several))")
+
+            // Hidden element rejected cleanly.
+            let hidden =
+                await page.run(ProbeScript.refForSelectorScript("#hidden-btn", role: nil, name: nil))
+                as? [String: Any]
+            #expect((hidden?["error"] as? String)?.contains("not visible") == true)
+
+            // Exact case-insensitive role + name reuses known ref.
+            let exact =
+                await page.run(
+                    ProbeScript.refForSelectorScript(nil, role: "BUTTON", name: "save changes"))
+                as? [String: Any]
+            #expect(exact?["known"] as? String == saveRef.raw, "\(String(describing: exact))")
+
+            // Unambiguous single substring match succeeds.
+            let partial =
+                await page.run(
+                    ProbeScript.refForSelectorScript(nil, role: "link", name: "documentation"))
+                as? [String: Any]
+            let docsRef = try #require(snap.refs.first { $0.name == "Developer Documentation" })
+            #expect(partial?["known"] as? String == docsRef.raw, "\(String(describing: partial))")
+
+            // Found again for a stale ref, a name that only contains the wanted one is another element.
+            let resembling =
+                await page.run(
+                    ProbeScript.refForSelectorScript(nil, role: "link", name: "documentation", exactName: true))
+                as? [String: Any]
+            #expect((resembling?["error"] as? String)?.contains("No visible element") == true)
+
+            // A known element is described as it is now, not as the outline had it.
+            _ = await page.run("(() => { document.getElementById('save-btn').textContent = 'Delete Account'; })()")
+            let renamed = ProbeScript.decodeRef(
+                await page.run(ProbeScript.refForSelectorScript("#save-btn", role: nil, name: nil)))
+            #expect(renamed?.raw == saveRef.raw)
+            #expect(renamed?.name == "Delete Account")
+            #expect(ProbeScript.decodeRef(partial)?.href == "https://example.com/docs")
+
+            // Ambiguous >1 match fails cleanly without guessing.
+            let ambiguous =
+                await page.run(
+                    ProbeScript.refForSelectorScript(nil, role: "button", name: "Delete Item"))
+                as? [String: Any]
+            #expect(
+                (ambiguous?["error"] as? String)?.contains("Ambiguous") == true,
+                "\(String(describing: ambiguous))")
+
+            // Zero matches fails cleanly.
+            let zero =
+                await page.run(
+                    ProbeScript.refForSelectorScript(nil, role: "button", name: "Nonexistent"))
+                as? [String: Any]
+            #expect((zero?["error"] as? String)?.contains("No visible element") == true)
+
+            // Newly minted ref works when no prior snapshot exists in __ohmProbeMap.
+            _ = await page.run(
+                "(() => { globalThis.__ohmProbeMap = new Map(); globalThis.__ohmLatestGen = 9; })()")
+            let fresh =
+                await page.run(
+                    ProbeScript.refForSelectorScript(nil, role: "tab", name: "billing overview"))
+                as? [String: Any]
+            #expect(ProbeScript.decodeRef(fresh)?.role == "tab")
+            let freshSecret =
+                await page.run(ProbeScript.refForSelectorScript("#secret", role: nil, name: nil))
+                as? [String: Any]
+            let secretDecoded = try #require(ProbeScript.decodeRef(freshSecret))
+            #expect(secretDecoded.isSensitive)
+            #expect(secretDecoded.name != "hunter2")
+        }
+
+        @Test("Large table outlines stay within 16k chars, preserve post-table controls, and note omissions")
+        func largeOutlineBudgetPreservesControlsAndReportsOmissions() async throws {
+            let rows = (0..<1_500).map { i in
+                "<tr><td><input type=\"checkbox\" aria-label=\"Select \(i)\"></td>"
+                    + "<td><a href=\"/orders/\(i)\">ORD-\(i)</a></td>"
+                    + "<td>Customer \(i)</td><td>Pending</td><td>$99.00</td></tr>"
+            }.joined()
+            let html = """
+                <main><h1>Order Ledger</h1>
+                <form><input id="q" type="search" placeholder="Search orders"><button type="submit">Filter</button></form>
+                <table><thead><tr><th>Pick</th><th>Order</th><th>Customer</th><th>Status</th><th>Total</th></tr></thead>
+                <tbody>\(rows)</tbody></table>
+                <div class="pagination"><input id="page" type="number" value="1"><a href="?p=2">Next</a>
+                <button type="submit">Bulk Archive</button></div></main>
+                """
+            let page = await LiveProbePage(html: html)
+            let snap = try #require(await page.capture(interactiveOnly: false))
+            #expect(snap.tree.count <= ProbeScript.defaultMaxOutlineChars)
+            #expect(snap.truncated)
+            #expect(snap.tree.contains("Search orders"))
+            #expect(snap.tree.contains("Filter"))
+            #expect(snap.tree.contains("Bulk Archive"))
+            #expect(snap.tree.contains("# omitted "))
+            #expect(snap.tree.contains("browser_read"))
         }
     }
 

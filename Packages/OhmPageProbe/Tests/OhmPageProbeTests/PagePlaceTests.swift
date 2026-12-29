@@ -54,11 +54,19 @@ struct PagePlaceTests {
                 == "[25:01](\(base)#t=1501) and [here](\(base)#:~:text=a%20b)")
         #expect(linked("0:05–1:10") == "[0:05](\(base)#t=5)–[1:10](\(base)#t=70)")
         for text in [
-            "at 45:00", "`25:01`", "[at 25:01](https://a.test/)", "https://a.test/25:01", "9:30 PM", "12:34:56:78",
-            "1:99",
-            "```\n25:01\n```", "a16:9b", "2026-12-22T10:15",
+            "at 45:00", "`25:01`", "[at 25:01](https://a.test/)", "https://a.test/25:01", "9:30 PM", "**9:30** PM",
+            "12:34:56:78", "1:99", "```\n25:01\n```", "a16:9b", "2026-12-22T10:15",
         ] {
             #expect(linked(text) == text)
+        }
+        for clock in [
+            "Found them! 14:30:28 EST, December 25.",
+            "Here's all three at **14:30:50 EST**, just left of the pole.",
+            "Here's all three at **14:30:50** EST, just left of the pole.",
+            "At 14:30:50 UTC and 14:30:50-05:00 and 14:30:50Z.",
+            "At 14:30:50 PT or 14:30:50 ET.",
+        ] {
+            #expect(linked(clock, 86_400) == clock)
         }
         #expect(linked("25:01", nil) == "25:01")
         #expect(linked("[25:01](#t=1501)", nil) == "[25:01](\(base)#t=1501)")

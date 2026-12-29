@@ -1,3 +1,4 @@
+import OhmCore
 import SwiftUI
 
 /// The one view all of Ask's text is in: a reply's prose, code, what a command printed, a diff. It is selected as one
@@ -38,6 +39,8 @@ struct OrbitAskText {
     var height: CGFloat?
     /// Whether a box opens at its end and stays there while text is added, until the person scrolls up.
     var followsEnd = false
+    /// Whether the view clips to a finite proposed height (used by `OrbitAskFoldLayout`).
+    var clipsToHeight = false
     /// The words to mark, and which of their places is the current one.
     var found = OrbitAskFound()
     /// The icons of the sites it links to.
@@ -49,14 +52,23 @@ struct OrbitAskText {
     @MainActor
     func size(of view: OrbitAskTextView, in proposal: ProposedViewSize) -> CGSize? {
         view.tallest = height ?? shape.tallest
-        if shape == .hug { return view.size(in: max(proposal.width ?? .infinity, Self.narrowest)) }
-        guard let width = proposal.width, width > 0, width.isFinite else { return nil }
-        return view.size(in: width)
+        let measured: CGSize
+        if shape == .hug {
+            measured = view.size(in: max(proposal.width ?? .infinity, Self.narrowest))
+        } else {
+            guard let width = proposal.width, width > 0, width.isFinite else { return nil }
+            measured = view.size(in: width)
+        }
+        if clipsToHeight, let limit = proposal.height, limit.isFinite {
+            return CGSize(width: measured.width, height: min(measured.height, max(0, limit)))
+        }
+        return measured
     }
 
     @MainActor
     func update(_ view: OrbitAskTextView, in environment: EnvironmentValues) {
         view.openURL = { environment.openURL($0) }
+        view.fileLinkActions = environment.orbitAskFileLinkActions
         view.source = environment.orbitAskSource
         view.quoting = environment.orbitAskQuoting
         view.actions = environment.orbitAskTextActions
@@ -84,6 +96,18 @@ struct OrbitAskTextAction {
     let perform: @MainActor () -> Void
 }
 
+/// Actions invoked when clicking, Option-clicking, or right-clicking an inline file reference in Ask prose.
+@MainActor
+struct OrbitAskFileLinkActions {
+    let workspacePath: String?
+    let isRemote: Bool
+    /// Opens the file; `prefersQuickLook` is true for Option-click.
+    let open: (ChatFileLink, URL, Bool) -> Void
+    let openInTab: ((ChatFileLink, URL) -> Void)?
+    let quickLook: (ChatFileLink, URL) -> Void
+}
+
 extension EnvironmentValues {
     @Entry var orbitAskTextActions: [OrbitAskTextAction] = []
+    @Entry var orbitAskFileLinkActions: OrbitAskFileLinkActions?
 }

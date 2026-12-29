@@ -53,9 +53,13 @@ struct OrbitAskProse {
     private static let chip = OrbitPlatformColor.orbit(light: 0, dark: 0xFFFFFF, alpha: 0.08)
     private static let cache: NSCache<Key, NSAttributedString> = {
         let cache = NSCache<Key, NSAttributedString>()
-        // In letters, which is several long chats, plus a hard entry cap for many tiny table cells.
-        cache.totalCostLimit = 1_000_000
-        cache.countLimit = 4_000
+        // Estimated bytes, plus a hard entry cap for many tiny table cells.
+        cache.totalCostLimit = 2_000_000
+        #if os(macOS)
+            cache.countLimit = 4_000
+        #else
+            cache.countLimit = 2_000
+        #endif
         return cache
     }()
 
@@ -88,7 +92,7 @@ struct OrbitAskProse {
 
     /// All that says how a block is set. It names the turn, since a key that held one would keep every state of a reply
     /// that streamed.
-    private struct Look: Hashable {
+    fileprivate struct Look: Hashable {
         let metrics: OrbitAskTextMetrics
         let colorScheme: ColorScheme
         let isMuted: Bool
@@ -96,6 +100,15 @@ struct OrbitAskProse {
         let turnID: UUID?
         let page: BrowserAskReadPage?
         let spaceID: UUID?
+        let iconRevision: Int
+    }
+
+    /// One view's finished prose. The key holds no streaming turn or reply.
+    final class Prefix {
+        fileprivate var look: Look?
+        fileprivate var filesApart = false
+        fileprivate var blocks: [BrowserAskMathParser.Block] = []
+        fileprivate var sections: [Section] = []
     }
 
     private enum Item: Hashable {
@@ -137,6 +150,24 @@ struct OrbitAskProse {
 
     // MARK: - Actions
 
+    /// Drops cached attributed prose runs under memory pressure.
+    static func relieveMemoryPressure() {
+        cache.removeAllObjects()
+    }
+
+    private static func estimatedCost(of text: NSAttributedString) -> Int {
+        let length = text.length
+        var runs = 0
+        var attachments = 0
+        text.enumerateAttributes(
+            in: NSRange(location: 0, length: length), options: .longestEffectiveRangeNotRequired
+        ) { attributes, _, _ in
+            runs += 1
+            if attributes[.attachment] != nil { attachments += 1 }
+        }
+        return max(1, length * 2 + runs * 128 + attachments * 16_384 + 256)
+    }
+
     /// The texts Find in Chat looks through in `section`, in the order they are marked.
     func findable(in section: Section) -> [String] {
         switch section {
@@ -148,30 +179,109 @@ struct OrbitAskProse {
         }
     }
 
-    func sections(of blocks: [BrowserAskMathParser.Block], filesApart: Bool = false) -> [Section] {
+    func sections(
+        of blocks: [BrowserAskMathParser.Block], filesApart: Bool = false,
+        preceding: [BrowserAskMathParser.Block] = [], cache: Prefix? = nil
+    ) -> [Section] {
         var sections: [Section] = []
         var pending: [NSAttributedString] = []
+        if let cache, !preceding.isEmpty {
+            let key = look(isFirst: true)
+            if cache.look != key || cache.filesApart != filesApart || cache.blocks != preceding {
+                cache.look = key
+                cache.filesApart = filesApart
+                cache.blocks = preceding
+                cache.sections = self.sections(of: preceding, filesApart: filesApart)
+            }
+            sections = cache.sections
+            // Continue the same native text, including its inter-paragraph newline.
+            if case .text(let parts) = sections.last {
+                pending = parts
+                sections.removeLast()
+            }
+        }
         func flush() {
             if !pending.isEmpty {
                 sections.append(.text(pending))
                 pending.removeAll(keepingCapacity: true)
             }
         }
+        let localWorkspace: String? =
+            links.flatMap { links in
+                guard let thread = links.ask.threadMetadata(links.threadID), thread.hostDeviceID == nil else {
+                    return nil
+                }
+                return thread.workspacePath
+            }
+        func appendPictures(_ pictures: [BrowserAskMathParser.Picture]) {
+            guard !pictures.isEmpty else { return }
+            if case .block(.pictures(let existing))? = sections.last {
+                let seen = Set(existing.map(\.source))
+                sections[sections.count - 1] = .block(
+                    .pictures(existing + pictures.filter { !seen.contains($0.source) }))
+            } else {
+                sections.append(.block(.pictures(pictures)))
+            }
+        }
         for block in blocks {
-            if filesApart, case .paragraph(let body) = block, let file = OrbitAskMarkdown.standaloneFileLink(in: body) {
-                flush()
-                sections.append(.file(title: file.title, link: file.link))
+            if case .paragraph(let body) = block {
+                let linked = Self.linkedPictures(in: body, localWorkspace: localWorkspace)
+                if linked.isStandalone, !linked.pictures.isEmpty {
+                    flush()
+                    appendPictures(linked.pictures)
+                    continue
+                }
+                if filesApart, let file = OrbitAskMarkdown.standaloneFileLink(in: body) {
+                    flush()
+                    sections.append(.file(title: file.title, link: file.link))
+                    continue
+                }
+                pending.append(text(of: block, isFirst: pending.isEmpty))
+                if !linked.pictures.isEmpty {
+                    flush()
+                    appendPictures(linked.pictures)
+                }
                 continue
             }
             guard block.isText else {
                 flush()
-                sections.append(.block(block))
+                if case .pictures(let pictures) = block {
+                    appendPictures(pictures)
+                } else {
+                    sections.append(.block(block))
+                }
                 continue
             }
             pending.append(text(of: block, isFirst: pending.isEmpty))
         }
         flush()
         return sections
+    }
+
+    /// Extracts local or relative raster image links (`[label](path.png)`) from a Markdown paragraph.
+    private static func linkedPictures(
+        in body: String, localWorkspace: String?
+    ) -> (isStandalone: Bool, pictures: [BrowserAskMathParser.Picture]) {
+        guard body.contains("](") else { return (false, []) }
+        var seen = Set<String>()
+        var pictures: [BrowserAskMathParser.Picture] = []
+        var hasOtherText = false
+        let attributed = BrowserAskRichParagraph.inlineMarkdown(body)
+        for run in attributed.runs {
+            let chunk = String(attributed[run.range].characters)
+            guard let url = run.link, let fileLink = ChatFileLink(url: url), fileLink.isImage else {
+                if chunk.contains(where: { !$0.isWhitespace && !$0.isPunctuation }) {
+                    hasOtherText = true
+                }
+                continue
+            }
+            let source =
+                localWorkspace.flatMap { ChatFileLink.resolve(fileLink.path, in: $0) } ?? fileLink.path
+            guard seen.insert(source).inserted else { continue }
+            pictures.append(
+                BrowserAskMathParser.Picture(name: chunk.isEmpty ? fileLink.filename : chunk, source: source))
+        }
+        return (!hasOtherText && !pictures.isEmpty, pictures)
     }
 
     /// `words` as they were typed, without Markdown.
@@ -181,7 +291,7 @@ struct OrbitAskProse {
         let text = NSMutableAttributedString(attributedString: string(words, font(metrics.size)))
         text.addAttribute(
             .paragraphStyle, value: paragraph(isFirst: true), range: NSRange(location: 0, length: text.length))
-        Self.cache.setObject(text, forKey: key, cost: max(1, text.length))
+        Self.cache.setObject(text, forKey: key, cost: Self.estimatedCost(of: text))
         return text
     }
 
@@ -194,7 +304,7 @@ struct OrbitAskProse {
         let style = paragraph(isFirst: true)
         style.alignment = alignment
         text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
-        Self.cache.setObject(text, forKey: key, cost: max(1, text.length))
+        Self.cache.setObject(text, forKey: key, cost: Self.estimatedCost(of: text))
         return text
     }
 
@@ -203,7 +313,8 @@ struct OrbitAskProse {
             metrics: metrics, colorScheme: colorScheme, isMuted: isMuted, isFirst: isFirst,
             turnID: usesLinks ? links?.turn.id : nil,
             page: usesLinks ? links?.turn.citedPage : nil,
-            spaceID: usesLinks ? links?.spaceID : nil)
+            spaceID: usesLinks ? links?.spaceID : nil,
+            iconRevision: usesLinks ? (links?.sites.iconRevision ?? 0) : 0)
     }
 
     private func text(of block: BrowserAskMathParser.Block, isFirst: Bool) -> NSAttributedString {
@@ -241,7 +352,7 @@ struct OrbitAskProse {
         default: break
         }
         if !isFirst { text.insert(NSAttributedString(string: "\n"), at: 0) }
-        Self.cache.setObject(text, forKey: key, cost: text.length)
+        Self.cache.setObject(text, forKey: key, cost: Self.estimatedCost(of: text))
         return text
     }
 
@@ -330,7 +441,49 @@ struct OrbitAskProse {
                         text.append(NSAttributedString(string: piece, attributes: look))
                         continue
                     }
+                    if let fileLink = ChatFileLink(url: link) {
+                        let isRemote =
+                            links.flatMap { $0.ask.threadMetadata($0.threadID)?.hostDeviceID != nil } ?? false
+                        let workspace =
+                            isRemote
+                            ? nil
+                            : links.flatMap { $0.ask.threadMetadata($0.threadID)?.workspacePath }
+                        let resolved =
+                            workspace.flatMap { ChatFileLink.resolve(fileLink.path, in: $0) }
+                            ?? (fileLink.path.hasPrefix("/") ? fileLink.path : nil)
+                            ?? (fileLink.path.hasPrefix("~/")
+                                ? (fileLink.path as NSString).expandingTildeInPath : nil)
+                        let displayName = fileLink.displayTitle(for: piece)
+                        let mark = OrbitAskFileMark(
+                            link: fileLink, resolvedPath: resolved, isRemote: isRemote, displayName: displayName)
+                        let nameColor: OrbitPlatformColor =
+                            fileLink.opensInBrowserTab ? .orbitAccent : color
+                        var fileLook: [NSAttributedString.Key: Any] = [
+                            .font: self.font(size, weight: .medium),
+                            .foregroundColor: nameColor,
+                            .link: link,
+                            .orbitFile: mark,
+                        ]
+                        #if os(macOS)
+                            fileLook[.toolTip] = mark.tooltip
+                        #endif
+                        if intent.contains(.strikethrough) {
+                            fileLook[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+                        }
+                        if link != last {
+                            text.append(OrbitAskFileMark.iconText(mark, size: size, like: fileLook))
+                        }
+                        text.append(NSAttributedString(string: displayName, attributes: fileLook))
+                        if let suffix = fileLink.lineSuffix, !displayName.hasSuffix(suffix) {
+                            var suffixLook = fileLook
+                            suffixLook[.font] = self.font(size, weight: .regular)
+                            suffixLook[.foregroundColor] = OrbitPlatformColor.orbitSecondary
+                            text.append(NSAttributedString(string: suffix, attributes: suffixLook))
+                        }
+                        continue
+                    }
                     look[.link] = link
+                    look[.foregroundColor] = OrbitPlatformColor.orbitAccent
                     if link != last, !isCode, !isMuted, let site = links?.site(of: link), sites.insert(site).inserted {
                         text.append(OrbitAskSiteMark.text(site, size: size, like: look))
                     }
@@ -366,7 +519,7 @@ struct OrbitAskProse {
 
 extension BrowserAskMathParser.Block {
     /// Whether it is set with the text around it.
-    fileprivate var isText: Bool {
+    var isText: Bool {
         switch self {
         case .paragraph, .heading, .list: true
         case .code, .displayMath, .table, .divider, .pictures, .details: false

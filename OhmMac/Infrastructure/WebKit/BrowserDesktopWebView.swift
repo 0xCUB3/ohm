@@ -75,6 +75,7 @@ final class BrowserDesktopWebView: WKWebView {
     weak var linkDrag: BrowserLinkDragController?
     /// Told each time the view joins or leaves a window, while an agent holds its page.
     var onWindowChange: (() -> Void)?
+    private var lastPersonInput: BrowserPersonInput?
     private var wheelGestureStart: TimeInterval?
     private var latchedBackSwipeDirection: CGFloat?
     private var awaitingBackSwipeDirection = false
@@ -85,6 +86,11 @@ final class BrowserDesktopWebView: WKWebView {
     private var backSwipeWindowResignObserver: NSObjectProtocol?
     private var pendingExternalLinkDrag: (url: URL, label: String?)?
     private var pendingExternalLinkDragTime: TimeInterval = 0
+    private var backgroundMediaSuspendTask: Task<Void, Never>?
+    private var hasSuspendedBackgroundMedia = false
+
+    /// The person's click or key press the page may still be answering.
+    var personInput: BrowserPersonInput? { lastPersonInput.flatMap { $0.isRecent ? $0 : nil } }
 
     var isBackSwiping: Bool { wheelGestureStart != nil || backSwipeIndicator != nil }
 
@@ -97,9 +103,30 @@ final class BrowserDesktopWebView: WKWebView {
     // MARK: - Actions - Presentation and input
 
     override func mouseDown(with event: NSEvent) {
+        recordPersonInput(event)
         pendingExternalLinkDrag = nil
         linkDrag?.mouseDown(event)
         super.mouseDown(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        recordPersonInput(event)
+        super.mouseUp(with: event)
+    }
+
+    override func otherMouseUp(with event: NSEvent) {
+        recordPersonInput(event)
+        super.otherMouseUp(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        recordPersonInput(event)
+        super.keyDown(with: event)
+    }
+
+    private func recordPersonInput(_ event: NSEvent) {
+        guard let input = BrowserPersonInput(event) else { return }
+        lastPersonInput = input
     }
 
     override func viewWillMove(toSuperview newSuperview: NSView?) {
@@ -301,19 +328,22 @@ final class BrowserDesktopWebView: WKWebView {
 
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
-        let newTab = menuHost?.opensLinksInCurrentSpace == true ? menu.webKitOpenLinkInNewTabItem() : nil
-        menu.removeWebKitSelectionSearch()
+        let context = menuHost?.takeMenuContext()
+        menu.removeWebKitItems(.webKitSearchWeb)
+        Self.configureAddressItems(
+            in: menu, for: context, target: self, copy: #selector(copyLink(_:)),
+            share: { [weak menuHost] in menuHost?.shareMenuItem(for: $0) })
         guard let menuHost else { return }
-        let context = menuHost.takeMenuContext()
+        let newTab = configureNewWindowItems(in: menu, for: context, opensTabs: menuHost.opensLinksInCurrentSpace)
         BrowserPageContextMenu(
             actions: context.map {
-                menuHost.contextMenuActions(linkURL: $0.linkURL, selectionText: $0.selectionText)
+                menuHost.contextMenuActions(
+                    linkURL: $0.linkURL, selectionText: $0.selectionText, isEditable: $0.isEditable)
             } ?? menuHost.pageOnlyContextMenuActions(),
             host: menuHost, view: self
         ).insert(into: menu, leading: newTab)
-        Self.configureCopyLinkItem(in: menu, linkURL: context?.linkURL, target: self, action: #selector(copyLink(_:)))
         guard let context else { return }
-        if context.isEditable, let paste = menu.webKitPasteItem {
+        if context.isEditable, let paste = menu.webKitItem(.webKitPaste) {
             let item = NSMenuItem(
                 title: String(localized: "Paste and Match Style"), action: #selector(pasteAsPlainTextFromMenu(_:)),
                 keyEquivalent: "")
@@ -322,26 +352,78 @@ final class BrowserDesktopWebView: WKWebView {
             item.isEnabled = paste.isEnabled
             menu.insertItem(item, at: menu.index(of: paste) + 1)
         }
-        if let imageDownloadURL = context.imageDownloadURL, let item = menu.webKitDownloadImageItem {
-            item.target = self
-            item.action = #selector(downloadImage(_:))
-            item.representedObject = imageDownloadURL
+        if let imageDownloadURL = context.imageDownloadURL {
+            menu.rebindWebKitItem(
+                .webKitDownloadImage, to: imageDownloadURL, target: self, action: #selector(downloadImage(_:)))
         }
     }
 
-    /// Rebinds WebKit's Copy Link item to Super Copy when a link capture exists, or removes it (fail closed).
-    static func configureCopyLinkItem(in menu: NSMenu, linkURL: URL?, target: AnyObject, action: Selector) {
-        guard let linkURL else {
-            for index in menu.items.indices.reversed() where menu.items[index].identifier == .copyLink {
-                menu.removeItem(at: index)
+    /// Sends every WebKit item that hands out an address through Super Copy. One whose address the page's report
+    /// doesn't give is dropped, since WebKit would hand out the address as it is.
+    static func configureAddressItems(
+        in menu: NSMenu, for context: BrowserDesktopWebViewMenuContext?, target: AnyObject, copy: Selector,
+        share: (URL) -> NSMenuItem?
+    ) {
+        // WebKit offers these for a link or media, whose address its Share item hands out. Without them it shares text
+        // or an image. Media that hasn't loaded has its controls item alone.
+        let sharesAddress = [.webKitCopyLink, .webKitCopyMediaLink, .webKitShowHideMediaControls]
+            .contains { menu.webKitItem($0) != nil }
+        let sharedURL = context?.linkURL ?? context?.mediaLinkURL
+        if let item = menu.webKitItem(.webKitShareMenu), sharesAddress || sharedURL != nil {
+            if let cleaned = sharedURL.flatMap(share) {
+                cleaned.identifier = .webKitShareMenu
+                menu.insertItem(cleaned, at: menu.index(of: item))
             }
-            return
+            menu.removeItem(item)
         }
-        for item in menu.items where item.identifier == .copyLink {
+        menu.rebindWebKitItem(.webKitCopyLink, to: context?.linkURL, target: target, action: copy)
+        menu.rebindWebKitItem(.webKitCopyMediaLink, to: context?.mediaLinkURL, target: target, action: copy)
+        menu.removeWebKitItems(.webKitCopyLinkWithHighlight)
+        if let imageURL = context?.imageLinkURL,
+            let image = menu.webKitItem(.webKitCopyImage) ?? menu.webKitItem(.webKitDownloadImage)
+        {
+            let item = NSMenuItem(title: String(localized: "Copy Image Link"), action: copy, keyEquivalent: "")
+            item.image = NSImage(systemSymbolName: "link", accessibilityDescription: nil)
             item.target = target
-            item.action = action
-            item.representedObject = linkURL
+            item.representedObject = imageURL
+            menu.insertItem(item, at: menu.index(of: image) + 1)
         }
+    }
+
+    /// Names WebKit's new-window items for where Ohm opens them, and answers the link's.
+    ///
+    /// A tab's page opens them as tabs. A Peek or Mini Window would load them over its own page, so an image or media
+    /// with an address opens in a Mini Window there instead, and the rest go: Ohm has its own item for a link.
+    private func configureNewWindowItems(
+        in menu: NSMenu, for context: BrowserDesktopWebViewMenuContext?, opensTabs: Bool
+    ) -> NSMenuItem? {
+        let isAudio = context?.mediaType == .audio
+        guard opensTabs else {
+            let symbol = "macwindow.badge.plus"
+            menu.removeWebKitItems(.webKitOpenLinkInNewWindow, .webKitOpenFrameInNewWindow)
+            menu.renameWebKitItem(
+                .webKitOpenImageInNewWindow, String(localized: "Open Image in New Mini Window"), symbol: symbol)
+            menu.renameWebKitItem(
+                .webKitOpenMediaInNewWindow,
+                isAudio
+                    ? String(localized: "Open Audio in New Mini Window")
+                    : String(localized: "Open Video in New Mini Window"), symbol: symbol)
+            let action = #selector(openInQuickWindow(_:))
+            menu.rebindWebKitItem(
+                .webKitOpenImageInNewWindow, to: context?.imageLinkURL, target: self, action: action)
+            menu.rebindWebKitItem(
+                .webKitOpenMediaInNewWindow, to: context?.mediaLinkURL, target: self, action: action)
+            return nil
+        }
+        let symbol = "plus.square.on.square"
+        menu.renameWebKitItem(.webKitOpenImageInNewWindow, String(localized: "Open Image in New Tab"), symbol: symbol)
+        menu.renameWebKitItem(
+            .webKitOpenMediaInNewWindow,
+            isAudio ? String(localized: "Open Audio in New Tab") : String(localized: "Open Video in New Tab"),
+            symbol: symbol)
+        menu.renameWebKitItem(.webKitOpenFrameInNewWindow, String(localized: "Open Frame in New Tab"), symbol: symbol)
+        return menu.renameWebKitItem(
+            .webKitOpenLinkInNewWindow, String(localized: "Open Link in New Tab"), symbol: symbol)
     }
 
     override func didCloseMenu(_ menu: NSMenu, with event: NSEvent?) {
@@ -355,8 +437,12 @@ final class BrowserDesktopWebView: WKWebView {
         menuHost?.downloadImage(from: url)
     }
     @objc private func copyLink(_ sender: NSMenuItem) {
-        guard let url = sender.representedObject as? URL, let menuHost else { return }
-        BrowserPageLinkClipboard.copy(menuHost.downloadCenter.core.linkToCopy(url))
+        guard let url = sender.representedObject as? URL else { return }
+        menuHost?.copyLink(to: url)
+    }
+    @objc private func openInQuickWindow(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        menuHost?.openInQuickWindow(url)
     }
 
     // MARK: - Actions - Drag Sanitization
@@ -621,20 +707,69 @@ extension BrowserDesktopWebView: BrowserNativePageSurfaceLifecycle {
     }
 
     func didAttach(to host: BrowserWebHostView) {
-        if host.presentation == .presented { linkHover?.attach(to: host) }
+        if host.presentation == .presented {
+            linkHover?.attach(to: host)
+            resumeBackgroundMediaIfNeeded()
+        } else {
+            scheduleBackgroundMediaSuspensionIfEligible()
+        }
     }
 
     func willDetach(from host: BrowserWebHostView) {
         linkHover?.detach(from: host)
         cancelBackSwipe()
+        scheduleBackgroundMediaSuspensionIfEligible()
     }
 
     func presentationDidChange(in host: BrowserWebHostView) {
         if host.presentation == .presented {
             linkHover?.attach(to: host)
+            resumeBackgroundMediaIfNeeded()
         } else {
             linkHover?.detach(from: host)
             cancelBackSwipe()
+            scheduleBackgroundMediaSuspensionIfEligible()
+        }
+    }
+
+    private func resumeBackgroundMediaIfNeeded() {
+        backgroundMediaSuspendTask?.cancel()
+        backgroundMediaSuspendTask = nil
+        guard hasSuspendedBackgroundMedia else { return }
+        hasSuspendedBackgroundMedia = false
+        setAllMediaPlaybackSuspended(false)
+    }
+
+    /// Suspends silent or muted media decoding in off-screen tabs so hidden players and muted autoplay feeds
+    /// stop waking WebKit.GPU, while leaving unmuted background audio, PiP, capture, and staged agent pages active.
+    private func scheduleBackgroundMediaSuspensionIfEligible() {
+        backgroundMediaSuspendTask?.cancel()
+        backgroundMediaSuspendTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard let self, !Task.isCancelled else { return }
+            self.backgroundMediaSuspendTask = nil
+            let isPresented =
+                (self.superview as? BrowserWebHostView)?.presentation == .presented
+                && self.window != nil
+            guard !isPresented, self.onWindowChange == nil,
+                self.cameraCaptureState == .none, self.microphoneCaptureState == .none,
+                self.menuHost?.pictureInPicture?.protectsPageResidency != true
+            else { return }
+            self.requestMediaPlaybackState { [weak self] state in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let stillHidden =
+                        !((self.superview as? BrowserWebHostView)?.presentation == .presented && self.window != nil)
+                    guard stillHidden, self.onWindowChange == nil,
+                        self.cameraCaptureState == .none, self.microphoneCaptureState == .none,
+                        self.menuHost?.pictureInPicture?.protectsPageResidency != true
+                    else { return }
+                    if state != .playing {
+                        self.hasSuspendedBackgroundMedia = true
+                        self.setAllMediaPlaybackSuspended(true)
+                    }
+                }
+            }
         }
     }
 }

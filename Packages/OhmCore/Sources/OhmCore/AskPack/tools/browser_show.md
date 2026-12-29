@@ -1,1 +1,1 @@
-Scroll/jump the user's visible tab to `place` (`#t=1501`, `#:~:text=...`, `#id`), `ref`, or `to` (`top`/`bottom`). Link instead when only citing.
+With only `tabID`, bring a page you prepared in front as the person's own tab; say it is open for them only after that. Otherwise scroll to `place` (`#t=`, `#:~:text=`, `#id`), `ref`, or `to` (`top`/`bottom`), or pass `reason` to hand the live tab to the person for a human-only step.

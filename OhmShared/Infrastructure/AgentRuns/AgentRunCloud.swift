@@ -55,17 +55,28 @@ struct AgentRunCloud: Sendable {
     // MARK: - Actions - Runs
 
     /// Makes Mac `macID`'s runs the ones every device sees, then rings when there is something to tell.
-    func write(_ runs: [AgentRun], of macID: UUID, rings: Bool) async throws {
+    func write(_ runs: [AgentRun], of macID: UUID, rings: Set<String>) async throws {
         try await save(runs, named: macID.uuidString, in: .runs)
-        if rings { try await save([UUID()], named: macID.uuidString, in: .bells) }
+        let routed = Set(runs.flatMap { $0.routedCallIDs ?? [] })
+        for call in rings.intersection(routed).sorted() {
+            try await save([call, UUID().uuidString], named: macID.uuidString, in: .bells)
+        }
     }
 
     /// Every Mac's runs, as it last wrote them.
-    func runs() async throws -> [AgentRun] {
+    func runs() async throws -> [AgentRun] { try await reports().flatMap(\.runs) }
+
+    /// What each Mac last wrote. One that wrote nothing, or nothing this version can read, isn't among them, which is
+    /// not the same as one that says it has no runs.
+    func reports() async throws -> [AgentRunReport] {
         do {
             let changes = try await database.recordZoneChanges(inZoneWith: Zone.runs.id, since: nil)
-            return changes.modificationResultsByID.values.compactMap { try? $0.get().record }
-                .flatMap { Self.value([AgentRun].self, of: $0) ?? [] }
+            return changes.modificationResultsByID.values.compactMap { try? $0.get().record }.compactMap { record in
+                guard let macID = UUID(uuidString: record.recordID.recordName),
+                    let runs = Self.value([AgentRun].self, of: record)
+                else { return nil }
+                return AgentRunReport(macID: macID, runs: runs, writtenAt: record.modificationDate ?? .distantPast)
+            }
         } catch let error as CKError where [.zoneNotFound, .userDeletedZone].contains(error.code) {
             return []
         }

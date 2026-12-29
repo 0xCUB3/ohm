@@ -9,6 +9,36 @@ final class BrowserPagePool:
     BrowserPageOwner,
     BrowserDefaultPageZoomObserving
 {
+    // MARK: - Types
+
+    private struct Card {
+        let tab: BrowserPageTab
+        let page: BrowserPage
+        let restoration: BrowserTabStateCoordinator.Restoration?
+    }
+
+    /// A presented card whose page waits for its archived history. Only the
+    /// opening the pool still holds for a tab may open that tab's page.
+    @MainActor
+    private final class Opening {
+        let read: BrowserTabStateCoordinator.Read
+        var task: Task<Void, Never>?
+
+        init(read: BrowserTabStateCoordinator.Read) { self.read = read }
+
+        func cancel() {
+            task?.cancel()
+            read.cancel()
+        }
+    }
+
+    /// An accepted navigation queued for a cold tab while its archived history is being read.
+    private struct PendingNavigation {
+        let spaceID: UUID
+        let profileID: UUID
+        let run: (BrowserPage) -> Bool
+    }
+
     // MARK: - Static Variables
 
     private static let popupWindowWait: Duration = .seconds(30)
@@ -30,13 +60,13 @@ final class BrowserPagePool:
     /// Observable cards currently presented in column order, derived from the core.
     private(set) var presentedTabIDs: [UUID] = [] {
         didSet {
+            for tabID in openings.keys where !presentedTabIDs.contains(tabID) { cancelOpening(of: tabID) }
             if presentedTabIDs != oldValue { runtimeStore.updatePresentation(of: self) }
         }
     }
-    private(set) var residencyRevision: Int {
-        get { runtimeStore.revision }
-        set { runtimeStore.revision = newValue }
-    }
+    @ObservationIgnored private var openings: [UUID: Opening] = [:]
+    @ObservationIgnored private var pendingNavigations: [UUID: PendingNavigation] = [:]
+    var residencyRevision: Int { runtimeStore.revision }
     let runtimeStore: BrowserPageRuntimeStore
     @ObservationIgnored let browser: BrowserStore
     var windowID: UUID { browser.windowID }
@@ -46,10 +76,7 @@ final class BrowserPagePool:
     var publishesPageMetadataCentrally: Bool { runtimeStore.publishesPageMetadataCentrally }
     let downloadCenter: BrowserDownloadCenter
     let permissionCenter: BrowserSitePermissionCenter
-    private var tabRuntimes: [UUID: BrowserTabRuntime] {
-        get { runtimeStore.runtimes }
-        set { runtimeStore.runtimes = newValue }
-    }
+    private var tabRuntimes: [UUID: BrowserTabRuntime] { runtimeStore.runtimes }
     @ObservationIgnored let serverTrustOverrides: BrowserServerTrustOverrideStore
     @ObservationIgnored private let workspaceKind: WorkspaceKind
     @ObservationIgnored let usesEphemeralWebsiteDataStores: Bool
@@ -74,16 +101,13 @@ final class BrowserPagePool:
     // MARK: - Initializers
 
     init(
-        browser: BrowserStore,
-        runtimeStore: BrowserPageRuntimeStore? = nil,
-        serverTrustOverrides: BrowserServerTrustOverrideStore? = nil,
-        workspaceKind: WorkspaceKind = .persistent,
+        browser: BrowserStore, runtimeStore: BrowserPageRuntimeStore? = nil,
+        serverTrustOverrides: BrowserServerTrustOverrideStore? = nil, workspaceKind: WorkspaceKind = .persistent,
         usesEphemeralWebsiteDataStores: Bool = BrowserLaunchEnvironment.current.usesEphemeralProfileStorage,
         pageZoomPreferences: BrowserDefaultPageZoomStore = .shared,
         permissionCenter: BrowserSitePermissionCenter = BrowserSitePermissionCenter(),
         hostedNotificationCenter: (any BrowserHostedWebNotificationCentering)? = nil,
-        mediaSessionStore: BrowserMediaSessionStore? = nil,
-        downloadCenter: BrowserDownloadCenter? = nil,
+        mediaSessionStore: BrowserMediaSessionStore? = nil, downloadCenter: BrowserDownloadCenter? = nil,
         loadHTTPAuthenticationCredential: @escaping HTTPAuthenticationCredentialLoader = { _, _ in nil },
         saveHTTPAuthenticationCredential: @escaping HTTPAuthenticationCredentialSaver = { _, _ in },
         tabStateArchive: (any BrowserTabStateArchiving)? = nil,
@@ -164,8 +188,9 @@ final class BrowserPagePool:
     }
 
     func isMirroringPage(for tabID: UUID) -> Bool {
-        _ = host.residentTabIDs.contains(tabID)
-        guard presentedTabIDs.contains(tabID), let runtime = tabRuntimes[tabID] else { return false }
+        guard presentedTabIDs.contains(tabID), host.residentTabIDs.contains(tabID),
+            let runtime = tabRuntimes[tabID]
+        else { return false }
         return runtime.presentationWindowID != nil && runtime.presentationWindowID != windowID
     }
 
@@ -186,25 +211,19 @@ final class BrowserPagePool:
             source.runtimeStore.removePresentation(of: tab.id)
             return true
         }
-        guard let runtime = source.tabRuntimes[tab.id] else {
-            if let url = tab.url {
-                let history = source.host.tabState.history(for: assignment, expecting: url)
-                let state = source.host.archivedInteractionState(for: assignment, expecting: url)
-                host.tabState.prepareCopy(state, url: url, history: history, for: assignment)
-            }
-            source.host.discardArchivedTabState(matching: assignment)
-            source.runtimeStore.removePresentation(of: tab.id)
-            return true
+        if let runtime = source.tabRuntimes[tab.id] {
+            guard browser.adoptPage(runtime.page.corePage, in: space.id, as: tab.id) else { return false }
+            source.host.takeRuntime(for: tab.id)
+            runtime.presentationWindowID = nil
+            runtimeStore.install(runtime, for: tab.id, from: self)
+            for page in runtime.allPages { page.updateNavigationContext(tab: tab) }
+        } else if let url = tab.url {
+            let restoration = source.host.tabState.beginReading(for: assignment, expecting: url)?.restoration()
+            let state = source.host.tabState.consume(restoration, for: assignment, expecting: url)
+            host.tabState.prepareCopy(state, url: url, history: restoration?.envelope?.history, for: assignment)
         }
-        guard browser.adoptPage(runtime.page.corePage, in: space.id, as: tab.id) else { return false }
-        source.tabRuntimes.removeValue(forKey: tab.id)
         source.host.discardArchivedTabState(matching: assignment)
         source.runtimeStore.removePresentation(of: tab.id)
-        source.residencyRevision &+= 1
-        runtime.presentationWindowID = nil
-        runtimeStore.install(runtime, for: tab.id, from: self)
-        for page in runtime.allPages { page.updateNavigationContext(tab: tab) }
-        residencyRevision &+= 1
         return true
     }
 
@@ -275,7 +294,7 @@ final class BrowserPagePool:
 
     var retainedTabIDs: Set<UUID> {
         _ = residencyRevision
-        return Set(tabRuntimes.keys)
+        return host.residentTabIDs.members
     }
 
     func residentPage(matching assignment: BrowserTabRuntimeAssignment) -> BrowserPage? {
@@ -299,7 +318,6 @@ final class BrowserPagePool:
         return runtime.page
     }
 
-    var hasActivePage: Bool { activePage?.live.documentURL != nil }
     var peekPage: BrowserPage? { activeTabID.flatMap { host.peekPage(over: $0, where: isPeekOpen) } }
     var commandPage: BrowserPage? { peekPage ?? activePage }
 
@@ -309,7 +327,7 @@ final class BrowserPagePool:
 
     private func presentCards(
         tab: TabStateModel?, space: SpaceModel?, at time: Date
-    ) -> [(tab: BrowserPageTab, page: BrowserPage)] {
+    ) -> [Card] {
         let interval = Self.lifecycleSignposter.beginInterval("Select Browser Page")
         defer { Self.lifecycleSignposter.endInterval("Select Browser Page", interval) }
         guard let space else {
@@ -321,20 +339,132 @@ final class BrowserPagePool:
             return []
         }
         let members = presentedMembers(for: tab, in: space)
-        // Ask the departing engine for PiP while its view is still attached.
-        requestAutomaticPictureInPicture(forDeparturesBefore: members.map(\.id))
-        for member in members { nativeTabs.load(tab: member, space: space, at: time) }
-        let images = browser.core.state.favicons
-        let memberPages = members.filter { $0.nativeContent == nil }.compactMap { member in
-            let pageTab = BrowserPageTab(member, images: images)
-            return page(for: pageTab, space: space).map { (tab: pageTab, page: $0) }
+        let memberIDs = members.map(\.id)
+        let pageMembers = members.filter { $0.nativeContent == nil }
+        // Every read starts before any page opens, so a split's cards load together.
+        var immediateReads: [UUID: BrowserTabStateCoordinator.Read] = [:]
+        var awaitedTabIDs: Set<UUID> = []
+        for member in pageMembers {
+            let assignment = BrowserTabRuntimeAssignment(
+                tabID: member.id, spaceID: space.id, profileID: space.profileID)
+            guard host.page(matching: assignment) == nil else { continue }
+            let url = member.url.flatMap(URL.init(address:))
+            if openings[member.id]?.read.answers(assignment, expecting: url) == true {
+                awaitedTabIDs.insert(member.id)
+                continue
+            }
+            cancelOpening(of: member.id)
+            host.releaseMismatchedPage(of: member.id)
+            guard let read = beginReading(for: assignment, expecting: url) else { continue }
+            if read.isImmediate {
+                immediateReads[member.id] = read
+            } else {
+                awaitedTabIDs.insert(member.id)
+                open(after: read)
+            }
         }
-        activate(tab.id, presenting: members.map(\.id), checksDepartures: false)
+        // Ask the departing engine for PiP while its view is still attached.
+        requestAutomaticPictureInPicture(forDeparturesBefore: memberIDs)
+        for member in members { nativeTabs.load(tab: member, space: space, at: time) }
+        var memberPages: [Card] = []
+        if pageMembers.count > awaitedTabIDs.count {
+            let images = browser.core.state.favicons
+            memberPages.reserveCapacity(pageMembers.count)
+            for member in pageMembers where !awaitedTabIDs.contains(member.id) {
+                let pageTab = BrowserPageTab(member, images: images)
+                if let card = card(for: pageTab, space: space, read: immediateReads[member.id]) {
+                    memberPages.append(card)
+                }
+            }
+        }
+        activate(tab.id, presenting: memberIDs, checksDepartures: false)
         return memberPages
     }
 
-    private func startInitialNavigations(_ cards: [(tab: BrowserPageTab, page: BrowserPage)]) {
-        for card in cards { loadInitialURL(for: card.tab, into: card.page) }
+    // MARK: - Actions - Cold cards
+
+    /// A new tab has nothing to read, so its page opens in the same turn.
+    private func beginReading(
+        for assignment: BrowserTabRuntimeAssignment, expecting url: URL?
+    ) -> BrowserTabStateCoordinator.Read? {
+        guard !host.tabState.hasNothingKept(for: assignment) else { return nil }
+        return host.tabState.beginReading(for: assignment, expecting: url)
+    }
+
+    private func open(after read: BrowserTabStateCoordinator.Read) {
+        let opening = Opening(read: read)
+        openings[read.assignment.tabID] = opening
+        opening.task = Task { [weak self] in
+            await read.finished()
+            self?.finish(opening)
+        }
+    }
+
+    private func cancelOpening(of tabID: UUID) { openings.removeValue(forKey: tabID)?.cancel() }
+
+    /// Opens the card's page with the history its read found, when the window
+    /// still shows the card. A card that changed meanwhile is read again.
+    private func finish(_ opening: Opening) {
+        let read = opening.read
+        let tabID = read.assignment.tabID
+        guard openings[tabID] === opening else { return }
+        openings.removeValue(forKey: tabID)
+        guard let space = browser.shownSpace, space.id == read.assignment.spaceID, let shown = browser.shownTab,
+            let tab = presentedMembers(for: shown, in: space).first(where: { $0.id == tabID })
+        else { return }
+        let assignment = BrowserTabRuntimeAssignment(tabID: tabID, spaceID: space.id, profileID: space.profileID)
+        guard tab.nativeContent == nil, host.tabState.isCurrent(read),
+            read.answers(assignment, expecting: tab.url.flatMap(URL.init(address:)))
+        else {
+            select()
+            if openings[tabID] == nil, let page = host.page(matching: assignment) {
+                _ = consumePendingNavigation(for: tabID, spaceID: space.id, profileID: space.profileID, on: page)
+            }
+            return
+        }
+        let pageTab = BrowserPageTab(tab, images: browser.core.state.favicons)
+        guard let card = card(for: pageTab, space: space, read: read) else { return }
+        // Another window may have opened the page first; the focused one shows it.
+        runtimeStore.updatePresentation(of: self)
+        if activeTabID == tabID { card.page.awaitInputSincePresented() }
+        loadInitialURL(for: card)
+        _ = consumePendingNavigation(for: tabID, spaceID: space.id, profileID: space.profileID, on: card.page)
+    }
+
+    /// Navigates the focused card, once its page opens when it is still cold.
+    private func navigateActivePage(_ navigation: @escaping (BrowserPage) -> Bool) -> Bool {
+        if let activePage { return navigation(activePage) }
+        guard let activeTabID, let opening = openings[activeTabID] else { return false }
+        let assignment = opening.read.assignment
+        pendingNavigations[activeTabID] = PendingNavigation(
+            spaceID: assignment.spaceID, profileID: assignment.profileID, run: navigation)
+        return true
+    }
+
+    private func consumePendingNavigation(
+        for tabID: UUID, spaceID: UUID, profileID: UUID, on page: BrowserPage
+    ) -> Bool {
+        guard let pending = pendingNavigations.removeValue(forKey: tabID),
+            pending.spaceID == spaceID, pending.profileID == profileID
+        else { return false }
+        return pending.run(page)
+    }
+
+    /// Counts a page still waiting for its history, so entering its Space goes
+    /// on to show it rather than a Start Page.
+    func containsResidentPage(matching assignment: BrowserTabRuntimeAssignment) -> Bool {
+        openings[assignment.tabID]?.read.assignment == assignment
+            || host.residentTabIDs.contains(assignment.tabID) && host.page(matching: assignment) != nil
+    }
+
+    // MARK: - Actions - Opening pages
+
+    private func startInitialNavigations(_ cards: [Card]) {
+        for card in cards {
+            loadInitialURL(for: card)
+            _ = consumePendingNavigation(
+                for: card.tab.id, spaceID: card.page.spaceID, profileID: card.page.profileID, on: card.page)
+        }
     }
 
     private var pageSplitLinkHost: BrowserSplitLinkHost {
@@ -352,7 +482,7 @@ final class BrowserPagePool:
         guard let openedID = splitLinkHost.openLink(url, tabID, assignment) else { return nil }
         if let space = browser.spaceModel(matching: assignment), let tab = space.shownTab(openedID) {
             let pageTab = BrowserPageTab(tab, images: browser.core.state.favicons)
-            if let page = page(for: pageTab, space: space, opener: opener) { loadInitialURL(for: pageTab, into: page) }
+            if let card = card(for: pageTab, space: space, opener: opener) { loadInitialURL(for: card) }
         }
         return openedID
     }
@@ -361,19 +491,19 @@ final class BrowserPagePool:
 
     func agentPage(for tab: TabStateModel, in space: SpaceModel) -> BrowserPage? {
         let pageTab = BrowserPageTab(tab, images: browser.core.state.favicons)
-        guard let page = page(for: pageTab, space: space) else { return nil }
-        loadInitialURL(for: pageTab, into: page)
+        guard let card = card(for: pageTab, space: space) else { return nil }
+        loadInitialURL(for: card)
         reconcileCredentialAccess()
-        return page
+        return card.page
     }
 
     private func openModifiedLink(_ request: URLRequest, in spaceID: UUID, selecting: Bool, opener: UUID) {
         guard let url = request.url, let registration = openModifiedLink(url, spaceID, selecting),
-            let page = page(
+            let card = card(
                 for: BrowserPageTab(registration.tab, images: browser.core.state.favicons), space: registration.space,
                 opener: opener)
         else { return }
-        page.load(request)
+        card.page.load(request)
         if selecting { select() }
         reconcileCredentialAccess()
     }
@@ -405,10 +535,10 @@ final class BrowserPagePool:
 
     func reconcile(validTabIDs: Set<UUID>) {
         host.reconcile(validTabIDs: validTabIDs)
+        pendingNavigations = pendingNavigations.filter { validTabIDs.contains($0.key) }
         if let activeTabID, !validTabIDs.contains(activeTabID) { self.activeTabID = nil }
-        if presentedTabIDs.contains(where: { !validTabIDs.contains($0) }) {
-            presentedTabIDs = presentedTabIDs.filter { validTabIDs.contains($0) }
-        }
+        let filtered = presentedTabIDs.filter(validTabIDs.contains)
+        if filtered.count != presentedTabIDs.count { presentedTabIDs = filtered }
     }
 
     func archiveResidentTabStates() {
@@ -423,18 +553,24 @@ final class BrowserPagePool:
     }
 
     @discardableResult
-    func navigate(to input: String) -> Bool { activePage?.corePage.navigate(to: input) ?? false }
+    func navigate(to input: String) -> Bool { navigateActivePage { $0.corePage.navigate(to: input) } }
 
     @discardableResult
-    func load(_ url: URL) -> Bool { activePage?.corePage.load(url) ?? false }
+    func load(_ url: URL) -> Bool { navigateActivePage { $0.corePage.load(url) } }
 
     func visitedLinkStylingTabIDs(in space: SpaceModel) -> [UUID] {
         _ = residencyRevision
         var seen: Set<UUID> = []
-        return (presentedTabIDs + [activeTabID].compactMap { $0 }).filter { tabID in
-            guard seen.insert(tabID).inserted, let page = tabRuntimes[tabID]?.page else { return false }
-            return host.serves(page, tabID: tabID, spaceID: space.id, profileID: space.profileID)
+        var tabIDs: [UUID] = []
+        func appendIfServed(_ tabID: UUID) {
+            guard seen.insert(tabID).inserted, let page = tabRuntimes[tabID]?.page,
+                host.serves(page, tabID: tabID, spaceID: space.id, profileID: space.profileID)
+            else { return }
+            tabIDs.append(tabID)
         }
+        for tabID in presentedTabIDs { appendIfServed(tabID) }
+        if let activeTabID { appendIfServed(activeTabID) }
+        return tabIDs
     }
 
     func styleVisitedLinks(in space: SpaceModel) async {
@@ -474,9 +610,7 @@ final class BrowserPagePool:
             contentBlockingPolicy: browser.core.state.contentBlockingPolicy,
             balancedContentRuleLists: contentBlocking.balancedRuleLists ?? [], onUserActivity: onUserActivity,
             onDownloadOnlyNavigation: onDownloadOnlyNavigation, paletteFallbackInput: paletteFallbackInput
-        ) { [weak self] in
-            self?.makePage(space: space, presentation: presentation, opener: opener)
-        }
+        ) { [weak self] in self?.makePage(space: space, presentation: presentation, opener: opener) }
     }
 
     @discardableResult
@@ -489,7 +623,6 @@ final class BrowserPagePool:
                 })
         else { return false }
         retainResidentPage(page, for: tabID)
-        residencyRevision &+= 1
         activate(tabID)
         if let tab = space.shownTab(tabID) {
             page.updateNavigationContext(tab: BrowserPageTab(tab, images: browser.core.state.favicons))
@@ -589,6 +722,10 @@ final class BrowserPagePool:
     }
 
     func prepareRelock(of space: SpaceModel) {
+        pendingNavigations = pendingNavigations.filter { $0.value.spaceID != space.id }
+        if openings.values.contains(where: { $0.read.assignment.spaceID == space.id }) {
+            deactivatePagePresentation()
+        }
         for page in host.livePages where page.spaceID == space.id {
             page.focusRestoration.invalidate()
             page.pictureInPicture?.invalidate()
@@ -607,29 +744,30 @@ final class BrowserPagePool:
         page.markOpenedAsPopup()
         page.updateNavigationContext(tab: tab)
         retainResidentPage(page, for: tab.id)
-        residencyRevision &+= 1
         if shows { activate(tab.id) }
     }
 
-    private func page(for tab: BrowserPageTab, space: SpaceModel, opener: UUID? = nil) -> BrowserPage? {
+    private func card(
+        for tab: BrowserPageTab, space: SpaceModel, opener: UUID? = nil, read: BrowserTabStateCoordinator.Read? = nil
+    ) -> Card? {
         if let existingPage = tabRuntimes[tab.id]?.page {
             if host.serves(existingPage, tabID: tab.id, spaceID: space.id, profileID: space.profileID) {
                 existingPage.setCredentialAccessEnabled(space.settings.credentialPreferences.isEnabled)
                 existingPage.updateNavigationContext(tab: tab)
-                return existingPage
+                return Card(tab: tab, page: existingPage, restoration: nil)
             }
             host.releaseMismatchedPage(of: tab.id)
         }
-        if opener == nil {
-            host.restoreTabHistory(
-                for: BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID),
-                expecting: tab.url, in: browser)
-        }
+        let assignment = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
+        let restoration =
+            opener == nil
+            ? host.tabState.restoreHistory(
+                read ?? beginReading(for: assignment, expecting: tab.url),
+                for: assignment, expecting: tab.url, in: browser) : nil
         guard let page = makePage(space: space, tabID: tab.id, opener: opener) else { return nil }
         page.updateNavigationContext(tab: tab)
         retainResidentPage(page, for: tab.id)
-        residencyRevision &+= 1
-        return page
+        return Card(tab: tab, page: page, restoration: restoration)
     }
 
     private func makePage(
@@ -671,22 +809,24 @@ final class BrowserPagePool:
     }
 
     private func retainResidentPage(_ page: BrowserPage, for tabID: UUID) {
-        if let runtime = tabRuntimes[tabID] {
-            runtime.page = page
+        if tabRuntimes[tabID] != nil {
+            host.retain(page, for: tabID)
         } else {
             runtimeStore.install(BrowserTabRuntime(page: page), for: tabID, from: self)
         }
     }
 
-    private func loadInitialURL(for tab: BrowserPageTab, into page: BrowserPage) {
+    private func loadInitialURL(for card: Card) {
+        let (tab, page) = (card.tab, card.page)
         guard !page.isAwaitingPopupNavigation, page.pageEngine.currentURL == nil,
             page.navigationReporter?.pendingURL == nil, page.live.pendingURL == nil, let url = tab.url
         else { return }
         let interval = Self.lifecycleSignposter.beginInterval("Start Initial Navigation")
         defer { Self.lifecycleSignposter.endInterval("Start Initial Navigation", interval) }
-        if let state = host.archivedInteractionState(
+        if let state = host.tabState.consume(
+            card.restoration,
             for: BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: page.spaceID, profileID: page.profileID),
-            expecting: url
+            expecting: url, in: browser
         ), page.restoreInteractionState(state, expecting: url) {
             return
         }
@@ -711,8 +851,9 @@ final class BrowserPagePool:
         guard tabID != activeTabID || presentedTabIDs != self.presentedTabIDs else { return }
         DiagnosticLog.pages.notice(
             "Window \(windowID) presents \(presentedTabIDs.map(\.uuidString)), focusing \(tabID?.uuidString ?? "none")")
-        tabID.flatMap { tabRuntimes[$0]?.page }?.awaitInputSincePresented()
-        prepareFocusTransition(to: tabID.flatMap { tabRuntimes[$0]?.page }, destinationTabID: tabID)
+        let destination = tabID.flatMap { tabRuntimes[$0]?.page }
+        destination?.awaitInputSincePresented()
+        prepareFocusTransition(to: destination, destinationTabID: tabID)
         if checksDepartures { requestAutomaticPictureInPicture(forDeparturesBefore: presentedTabIDs) }
         for arrivingTabID in presentedTabIDs where !self.presentedTabIDs.contains(arrivingTabID) {
             if let page = tabRuntimes[arrivingTabID]?.page {
@@ -725,16 +866,16 @@ final class BrowserPagePool:
 
     private func requestAutomaticPictureInPicture(forDeparturesBefore arriving: [UUID]) {
         guard !presentedTabIDs.isEmpty else { return }
-        let departed = Set(presentedTabIDs).subtracting(arriving)
-        guard !departed.isEmpty else { return }
-        let departures = ([activeTabID].compactMap { $0 } + presentedTabIDs).filter { departed.contains($0) }
+        let arrivingSet = Set(arriving)
         var requested: Set<UUID> = []
-        for tabID in departures where requested.insert(tabID).inserted {
-            guard let page = tabRuntimes[tabID]?.page, let pictureInPicture = page.pictureInPicture else { continue }
+        func request(_ tabID: UUID) {
+            guard !arrivingSet.contains(tabID), requested.insert(tabID).inserted,
+                let page = tabRuntimes[tabID]?.page, let pictureInPicture = page.pictureInPicture
+            else { return }
             if page.isContentFullscreen, let shown = browser.shownSpace,
                 !host.serves(page, tabID: tabID, spaceID: shown.id, profileID: shown.profileID)
             {
-                continue
+                return
             }
             DiagnosticLog.pages.notice(
                 "Tab \(tabID) leaves window \(windowID); its video may float in Picture in Picture")
@@ -743,6 +884,8 @@ final class BrowserPagePool:
                 return allowsAutomaticPictureInPicture(page, tabID: tabID)
             }
         }
+        if let activeTabID, presentedTabIDs.contains(activeTabID) { request(activeTabID) }
+        for tabID in presentedTabIDs { request(tabID) }
     }
 
     func requestAutomaticPictureInPicture(
@@ -805,8 +948,18 @@ final class BrowserPagePool:
             return
         }
         guard let source, let destination else {
-            source?.focusRestoration.invalidate()
-            destination?.focusRestoration.invalidate()
+            // A cold card has no page yet, but focus still leaves and returns as it would with one.
+            if destinationTabID.flatMap({ openings[$0] }) != nil {
+                source?.focusRestoration.captureBeforeDeparture()
+            } else {
+                source?.focusRestoration.invalidate()
+            }
+            guard let destination else { return }
+            if activeTabID.flatMap({ openings[$0] }) == nil {
+                destination.focusRestoration.invalidate()
+            } else if !destination.focusRestoration.adoptCurrentFocus() {
+                destination.focusRestoration.requestRestoration()
+            }
             return
         }
         guard !destination.focusRestoration.adoptCurrentFocus() else { return }

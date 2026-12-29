@@ -45,7 +45,12 @@ extension BrowserMacShell {
             confirmPersonsQuit()
             return true
         }
+        guard application.browser.core.state.setupCompleted != false else { return false }
         guard !isQuitting else { return true }
+        if let flyout = openFlyout(for: shortcut, in: NSApp.keyWindow ?? event.window) {
+            if stage.viewSeesFirst { _ = (NSApp.keyWindow ?? flyout).performKeyEquivalent(with: event) }
+            return true
+        }
         // A focused Chromium page keeps the window-cycling key from AppKit,
         // so it cycles here for every page.
         if BrowserMacWindowCycling.cycle(for: event) { return true }
@@ -79,6 +84,14 @@ extension BrowserMacShell {
         return application.browser.core.engines.macExtensions?.performShortcut(for: event, page: page) == true
     }
 
+    /// The flyout owns the whole ⌘1–9 range, even when it has fewer rows. SwiftUI can leave the
+    /// presenting window key or move focus into the popover itself.
+    private func openFlyout(for shortcut: BrowserShortcut, in window: NSWindow?) -> NSWindow? {
+        guard shortcut.modifiers == .command, case .character("1"..."9") = shortcut.key, let window else { return nil }
+        if window.accessibilityRole() == .popover { return window }
+        return window.childWindows?.last { $0.isVisible && $0.accessibilityRole() == .popover }
+    }
+
     /// Whether `command` runs before the focused page sees `event`, a press of
     /// `shortcut`: its preference is Prefer Ohm, or it is Use Both and this
     /// presses again keys the page kept. Any other Use Both press is one the
@@ -102,8 +115,11 @@ extension BrowserMacShell {
     /// command otherwise, wherever its menu sits.
     func menuBarReceives(_ event: NSEvent, editMenu: NSMenu?) -> Bool {
         if pageKeptShortcut.pageLetGo(event) { return true }
-        guard let application, event.type == .keyDown, let shortcut = BrowserShortcut(event: event),
-            let command = application.shortcuts.command(for: shortcut, isEnabled: canPerform),
+        guard let application, event.type == .keyDown, let shortcut = BrowserShortcut(event: event) else {
+            return false
+        }
+        if openFlyout(for: shortcut, in: NSApp.keyWindow ?? event.window) != nil { return true }
+        guard let command = application.shortcuts.command(for: shortcut, isEnabled: canPerform),
             application.shortcuts.yieldsToTextEditing(command)
         else { return false }
         if (NSApp.keyWindow?.firstResponder as? NSView)?.inputContext != nil, let editMenu,
@@ -125,7 +141,9 @@ extension BrowserMacShell {
     /// commands say. A new window needs no window, and any other window that
     /// has a close button, such as Settings, can close itself.
     func canPerform(_ command: ShortcutCommand) -> Bool {
-        guard !isQuitting, NSApp.modalWindow == nil, NSApp.keyWindow?.attachedSheet == nil else { return false }
+        guard application?.browser.core.state.setupCompleted != false, !isQuitting,
+            NSApp.modalWindow == nil, NSApp.keyWindow?.attachedSheet == nil
+        else { return false }
         if let windowless = BrowserMacCommand.of(command)?.withoutWindow, let windows {
             return actions(for: command) != nil || windowless.isAvailable(windows)
         }
@@ -140,6 +158,11 @@ extension BrowserMacShell {
             if (NSApp.keyWindow?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true { return }
         }
         guard canPerform(command) else { return }
+        // Only the window knows what it showed before its Agents tab.
+        if command == .openAsk, let window = activeActions?.browser.windowID {
+            NotificationCenter.default.post(name: .orbitToggleAgents, object: window)
+            return
+        }
         if let actions = actions(for: command) {
             actions.perform(command)
             return
@@ -148,7 +171,7 @@ extension BrowserMacShell {
     }
 
     private static func isToggleCommand(_ command: ShortcutCommand) -> Bool {
-        command == .toggleCommandBar || command == .toggleAskPanel || command == .toggleReaderFocus
+        [.toggleCommandBar, .toggleAskPanel, .openAsk, .toggleReaderFocus].contains(command)
     }
 
     /// The actions `command` runs with now: the page in front's for a command
@@ -197,6 +220,15 @@ extension BrowserMacShell {
     func openSettings() {
         guard let context = windows?.contextBringingBrowserWindowForward() else { return }
         application?.openSettings(in: context.windowID)
+    }
+
+    /// Reports a problem with what the browser window the person is using shows, opening one only when none is open.
+    func reportProblem() {
+        guard let windows, let application, let context = windows.contextBringingBrowserWindowForward() else { return }
+        BrowserCommandActions(
+            browser: context.browser, pages: context.pages, chrome: context.chrome, windows: windows,
+            spaceAccess: application.spaceAccess, targetWindowID: context.windowID
+        ).reportProblem()
     }
 
     /// Opens the passwords of the Space the person is using.

@@ -5,7 +5,6 @@ enum ProductIdentity {
     static let bundleIdentifier = "app.ohm.browser"
     static let serviceNamespace = bundleIdentifier
     static let storageDirectoryName = name
-    /// Where this product's appcasts live, or nil while it publishes none, so
-    /// a build never asks Ohm's own update server for updates.
-    static let updateFeedBase: URL? = nil
+    /// Where this product's signed Sparkle appcasts live.
+    static let updateFeedBase: URL? = URL(string: "https://raw.githubusercontent.com/0xCUB3/ohm/updates/")
 }

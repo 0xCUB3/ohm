@@ -25,29 +25,62 @@ final class BrowserLinkContextCaptureTests: XCTestCase {
         }
     }
 
+    /// WebKit's own items hand out an address as it is, so none may stay without the page's report of what it is.
     @MainActor
-    func testMissingLinkCaptureRemovesWebKitCopyLinkItem() {
-        let menu = NSMenu(title: "Context")
-        let copyItem = NSMenuItem(title: "Copy Link", action: #selector(NSObject.description), keyEquivalent: "")
-        copyItem.identifier = .copyLink
-        let otherItem = NSMenuItem(title: "Reload", action: #selector(NSObject.description), keyEquivalent: "")
-        menu.addItem(copyItem)
-        menu.addItem(otherItem)
+    func testAddressItemsAreDroppedWithoutACapture() {
+        let menu = makeMenu(
+            .webKitCopyLink, .webKitCopyMediaLink, .webKitCopyLinkWithHighlight, .webKitShareMenu, .webKitCopyImage)
+        XCTAssertEqual(configure(menu, for: nil), [])
+        XCTAssertEqual(menu.items.map(\.identifier), [.webKitCopyImage])
 
-        let target = NSObject()
-        let action = #selector(NSObject.description)
-        BrowserDesktopWebView.configureCopyLinkItem(in: menu, linkURL: nil, target: target, action: action)
-        XCTAssertFalse(menu.items.contains { $0.identifier == .copyLink })
-        XCTAssertEqual(menu.items, [otherItem])
+        // Media that hasn't loaded has no Copy Link of its own, but WebKit still shares its address.
+        let unloaded = makeMenu(.webKitShowHideMediaControls, .webKitShareMenu)
+        XCTAssertEqual(configure(unloaded, for: nil), [])
+        XCTAssertEqual(unloaded.items.map(\.identifier), [.webKitShowHideMediaControls])
 
-        let secondCopyItem = NSMenuItem(title: "Copy Link", action: nil, keyEquivalent: "")
-        secondCopyItem.identifier = .copyLink
-        menu.insertItem(secondCopyItem, at: 0)
-        let capturedURL = URL(string: "https://example.com/?utm_source=test")!
-        BrowserDesktopWebView.configureCopyLinkItem(in: menu, linkURL: capturedURL, target: target, action: action)
-        XCTAssertEqual(secondCopyItem.target as? NSObject, target)
-        XCTAssertEqual(secondCopyItem.action, action)
-        XCTAssertEqual(secondCopyItem.representedObject as? URL, capturedURL)
+        // An address only the page can read is no address to hand out either.
+        let blob = makeMenu(.webKitCopyMediaLink, .webKitShareMenu)
+        XCTAssertEqual(configure(blob, for: makeContext(source: "blob:https://example.com/1", media: .video)), [])
+        XCTAssertEqual(blob.items, [])
+
+        // WebKit still shares a link the page's report refused, such as `mailto:`.
+        let refused = makeMenu(.webKitCopyLink, .webKitShareMenu)
+        XCTAssertEqual(configure(refused, for: makeContext()), [])
+        XCTAssertEqual(refused.items, [])
+    }
+
+    @MainActor
+    func testAddressItemsHandTheCapturedAddressToOhm() throws {
+        let link = "https://example.com/?utm_source=link"
+        let source = "https://example.com/media?utm_source=media"
+
+        let linkMenu = makeMenu(.webKitCopyLink, .webKitCopyLinkWithHighlight, .webKitShareMenu)
+        let webKitShare = try XCTUnwrap(linkMenu.webKitItem(.webKitShareMenu))
+        XCTAssertEqual(configure(linkMenu, for: makeContext(link: link)), [URL(string: link)])
+        XCTAssertEqual(linkMenu.items.map(\.identifier), [.webKitCopyLink, .webKitShareMenu])
+        XCTAssertFalse(linkMenu.items.contains(webKitShare))
+        assertCopies(linkMenu.webKitItem(.webKitCopyLink), link)
+
+        let mediaMenu = makeMenu(.webKitCopyMediaLink, .webKitShareMenu)
+        XCTAssertEqual(configure(mediaMenu, for: makeContext(source: source, media: .video)), [URL(string: source)])
+        assertCopies(mediaMenu.webKitItem(.webKitCopyMediaLink), source)
+
+        let imageMenu = makeMenu(.webKitCopyImage)
+        _ = configure(imageMenu, for: makeContext(source: source, media: .image))
+        XCTAssertEqual(imageMenu.items.count, 2)
+        assertCopies(imageMenu.items.last, source)
+    }
+
+    @MainActor
+    func testTextAndImageSharesStayWebKits() {
+        for context in [
+            makeContext(selection: "Some text"), makeContext(source: "https://example.com/a.png", media: .image), nil,
+        ] {
+            let menu = makeMenu(.webKitShareMenu)
+            let items = menu.items
+            XCTAssertEqual(configure(menu, for: context), [])
+            XCTAssertEqual(menu.items, items)
+        }
     }
 
     @MainActor
@@ -76,6 +109,47 @@ final class BrowserLinkContextCaptureTests: XCTestCase {
                 urls: [raw]
             )
         )
+    }
+
+    // MARK: - Actions - Menus
+
+    @MainActor
+    private func makeMenu(_ identifiers: NSUserInterfaceItemIdentifier...) -> NSMenu {
+        let menu = NSMenu()
+        for identifier in identifiers {
+            let item = NSMenuItem(title: identifier.rawValue, action: nil, keyEquivalent: "")
+            item.identifier = identifier
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    private func makeContext(
+        link: String? = nil, source: String? = nil, media: BrowserContextMenuMediaType? = nil, selection: String? = nil
+    ) -> BrowserDesktopWebViewMenuContext {
+        BrowserDesktopWebViewMenuContext(
+            linkURL: link.flatMap(URL.init(string:)), sourceURL: source.flatMap(URL.init(string:)), mediaType: media,
+            selectionText: selection, isEditable: false)
+    }
+
+    /// Configures `menu` as the web view does, and answers the addresses Ohm was asked to share.
+    @MainActor
+    private func configure(_ menu: NSMenu, for context: BrowserDesktopWebViewMenuContext?) -> [URL] {
+        var shared: [URL] = []
+        BrowserDesktopWebView.configureAddressItems(
+            in: menu, for: context, target: self, copy: #selector(NSObject.description),
+            share: {
+                shared.append($0)
+                return NSMenuItem()
+            })
+        return shared
+    }
+
+    @MainActor
+    private func assertCopies(_ item: NSMenuItem?, _ address: String, line: UInt = #line) {
+        XCTAssertTrue(item?.target === self, line: line)
+        XCTAssertEqual(item?.action, #selector(NSObject.description), line: line)
+        XCTAssertEqual(item?.representedObject as? URL, URL(string: address), line: line)
     }
 
     private func makeBody(

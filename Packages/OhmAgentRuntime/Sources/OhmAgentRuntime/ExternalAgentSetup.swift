@@ -12,47 +12,84 @@ public enum ExternalAgentClient: String, CaseIterable, Sendable, Codable, Identi
     case cursor
     case opencode
     case antigravity = "agy"
+    case pi
+    case windsurf
+    case zed
+
+    // MARK: - Types
+
+    struct Spec {
+        let name: String
+        let bins: [String]
+        let section: String
+        let userPath: String
+        let projectPath: String?
+        let markers: [String]
+    }
+
+    // MARK: - Variables
 
     public var id: String { rawValue }
+    public var displayName: String { spec.name }
+    public var supportedScopes: [ExternalAgentScope] { spec.projectPath == nil ? [.user] : [.user, .project] }
+    public var supportsInstall: Bool { true }
+    var executableNames: [String] { spec.bins }
+    var jsonSectionKey: String { spec.section }
 
-    public var displayName: String {
+    /// Single source of truth for each harness's display name, executables, JSON key, config paths, and detection markers.
+    var spec: Spec {
         switch self {
-        case .claude: "Claude Code"
-        case .codex: "Codex"
-        case .cursor: "Cursor"
-        case .opencode: "OpenCode"
-        case .antigravity: "Antigravity"
+        case .claude:
+            .init(
+                name: "Claude Code", bins: ["claude"], section: "mcpServers",
+                userPath: ".claude.json", projectPath: ".mcp.json", markers: [".claude"])
+        case .codex:
+            .init(
+                name: "Codex", bins: ["codex"], section: "mcpServers",
+                userPath: ".codex/config.toml", projectPath: nil, markers: [".codex"])
+        case .cursor:
+            .init(
+                name: "Cursor", bins: ["cursor-agent", "cursor"], section: "mcpServers",
+                userPath: ".cursor/mcp.json", projectPath: ".cursor/mcp.json",
+                markers: [".cursor", "/Applications/Cursor.app"])
+        case .opencode:
+            .init(
+                name: "OpenCode", bins: ["opencode"], section: "mcp",
+                userPath: ".config/opencode/opencode.json", projectPath: "opencode.json",
+                markers: [".config/opencode"])
+        case .antigravity:
+            .init(
+                name: "Antigravity", bins: ["agy", "antigravity"], section: "mcpServers",
+                userPath: ".gemini/config/mcp_config.json", projectPath: nil,
+                markers: [".gemini/config", ".gemini/antigravity", "/Applications/Antigravity.app"])
+        case .pi:
+            .init(
+                name: "Pi", bins: ["pi"], section: "mcpServers",
+                userPath: ".pi/agent/mcp.json", projectPath: ".pi/mcp.json", markers: [".pi/agent", ".pi"])
+        case .windsurf:
+            .init(
+                name: "Windsurf", bins: ["windsurf"], section: "mcpServers",
+                userPath: ".codeium/windsurf/mcp_config.json", projectPath: nil,
+                markers: [".codeium/windsurf", "/Applications/Windsurf.app"])
+        case .zed:
+            .init(
+                name: "Zed", bins: ["zed"], section: "context_servers",
+                userPath: ".config/zed/settings.json", projectPath: nil,
+                markers: [".config/zed", "/Applications/Zed.app"])
         }
     }
 
-    var executableNames: [String] {
-        switch self {
-        case .claude: ["claude"]
-        case .codex: ["codex"]
-        case .cursor: ["cursor-agent", "cursor"]
-        case .opencode: ["opencode"]
-        case .antigravity: ["agy", "antigravity"]
-        }
-    }
+    // MARK: - Initializers
 
-    /// Scopes Ohm can write; Antigravity is detected only.
-    public var supportedScopes: [ExternalAgentScope] {
-        switch self {
-        case .claude, .cursor, .opencode: [.user, .project]
-        case .codex: [.user]
-        case .antigravity: []
-        }
-    }
-
-    public var supportsInstall: Bool { !supportedScopes.isEmpty }
-
-    /// Accepts `claude`, `claude-code`, `cursor`, `agy`, ... (case-insensitive).
+    /// Accepts `claude`, `claude-code`, `cursor`, `agy`, `pi`, `windsurf`, `zed`, ... (case-insensitive).
     public init?(argument: String) {
         let lower = argument.lowercased()
-        let slug: (Self) -> String = { $0.displayName.lowercased().replacingOccurrences(of: " ", with: "-") }
         guard
             let match = Self(rawValue: lower)
-                ?? Self.allCases.first(where: { $0.executableNames.contains(lower) || lower == slug($0) })
+                ?? Self.allCases.first(where: {
+                    $0.executableNames.contains(lower)
+                        || lower == $0.displayName.lowercased().replacingOccurrences(of: " ", with: "-")
+                })
         else { return nil }
         self = match
     }
@@ -61,22 +98,34 @@ public enum ExternalAgentClient: String, CaseIterable, Sendable, Codable, Identi
 public enum ExternalAgentScope: String, CaseIterable, Sendable, Codable {
     /// The app's per-user config (`~/.claude.json`, `~/.codex/config.toml`, `~/.cursor/mcp.json`, ...).
     case user
-    /// The current project's config (`.mcp.json`, `.cursor/mcp.json`, `opencode.json`).
+    /// The current project's config (`.mcp.json`, `.cursor/mcp.json`, `opencode.json`, `.pi/mcp.json`).
     case project
+}
+
+/// Target for unified connect/disconnect operations.
+public enum ExternalAgentTarget: Sendable, Equatable {
+    case client(ExternalAgentClient)
+    case allDetected
+
+    public init?(argument: String) {
+        if argument.lowercased() == "all" {
+            self = .allDetected
+        } else if let client = ExternalAgentClient(argument: argument) {
+            self = .client(client)
+        } else {
+            return nil
+        }
+    }
 }
 
 public struct ExternalAgentClientStatus: Sendable, Equatable, Codable, Identifiable {
     public var id: ExternalAgentClient { client }
     public let client: ExternalAgentClient
     public let displayName: String
-    /// The app looks installed (its CLI or config directory exists).
     public let isDetected: Bool
     public let executablePath: String?
-    /// Where Ohm's entry lives (or would be written) for the user scope; nil for detect-only apps.
     public let configPath: String?
-    /// Ohm is registered in that config.
     public let isRegistered: Bool
-    /// The registered command and arguments, e.g. `/Users/me/.local/bin/ohm` + `["mcp"]`.
     public let registeredCommand: [String]?
 
     /// True when the registered entry runs `binaryPath mcp` exactly (no stale path, no `--socket`/`--nonce`).
@@ -94,36 +143,88 @@ public enum ExternalAgentInstallResult: String, Sendable, Codable, Equatable {
 public enum CLISymlinkStatus: Sendable, Equatable {
     case missing
     case linked
-    /// A symlink to another copy of Ohm, such as an older install; installing repoints it.
     case linkedElsewhere(String)
-    /// A symlink to something that isn't Ohm, left untouched.
     case foreign(String)
-    /// A regular file or directory that isn't ours, left untouched.
     case occupied
+}
+
+/// Detailed CLI symlink health distinguishing live links from dangling/broken ones.
+public enum CLISymlinkHealth: Sendable, Equatable, Codable {
+    case missing
+    case linked(target: String, isBroken: Bool)
+    case linkedElsewhere(target: String, isBroken: Bool)
+    case foreign(target: String, isBroken: Bool)
+    case occupied
+
+    public var isBroken: Bool {
+        switch self {
+        case .linked(_, let broken), .linkedElsewhere(_, let broken), .foreign(_, let broken): broken
+        case .missing, .occupied: false
+        }
+    }
+
+    public var status: CLISymlinkStatus {
+        switch self {
+        case .missing: .missing
+        case .linked: .linked
+        case .linkedElsewhere(let target, _): .linkedElsewhere(target)
+        case .foreign(let target, _): .foreign(target)
+        case .occupied: .occupied
+        }
+    }
 }
 
 /// Ohm's skill file in one coding agent's skills folder.
 public struct ManagedSkillTargetStatus: Sendable, Codable, Equatable, Identifiable {
     public enum State: String, Sendable, Codable, Equatable, CaseIterable {
-        /// Holds the current skill.
         case installed
-        /// Holds an older skill Ohm wrote; installing updates it.
         case stale
-        /// Ohm wrote it and the person changed it; never overwritten.
         case edited
-        /// Something Ohm didn't write is there: the person's own folder or file, or a symlink. Never touched.
         case foreign
-        /// Ohm wrote it and the person deleted it; never reinstalled.
         case removedByUser
         case notInstalled
         case agentNotDetected
+
+        public var isOutdated: Bool { self == .stale }
     }
 
-    /// The agent's `ExternalAgentClient` raw value.
     public let id: String
     public let agentName: String
     public let destinationPath: String
     public let state: State
+}
+
+/// Outcome of a unified `connect(target:)` or `disconnect(target:)` call.
+public struct ExternalAgentConnectResult: Sendable, Equatable, Codable {
+    public struct ClientOutcome: Sendable, Equatable, Codable, Identifiable {
+        public var id: ExternalAgentClient { client }
+        public let client: ExternalAgentClient
+        public let result: String
+        public let configPath: String?
+    }
+
+    public let binaryPath: String
+    public let cliLink: CLISymlinkHealth
+    public let clients: [ClientOutcome]
+    public let skills: [ManagedSkillTargetStatus]
+}
+
+/// Live health snapshot of Ohm's CLI symlink, PATH visibility, socket, MCP configs, and skills.
+public struct ExternalAgentDoctorReport: Sendable, Equatable, Codable {
+    public let cliLink: CLISymlinkHealth
+    public let cliOnPath: Bool
+    public let pathDirectories: [String]
+    public let socketPath: String
+    public let socketExists: Bool
+    public let socketReachable: Bool
+    public let expectedBinaryPath: String
+    public let clients: [ExternalAgentClientStatus]
+    public let skills: [ManagedSkillTargetStatus]
+
+    public var isHealthy: Bool {
+        if case .linked(_, false) = cliLink { return cliOnPath && socketReachable }
+        return false
+    }
 }
 
 public enum ExternalAgentSetupError: LocalizedError, Sendable, Equatable {
@@ -147,6 +248,35 @@ public enum ExternalAgentSetupError: LocalizedError, Sendable, Equatable {
 /// Detects AI apps and registers `<binary> mcp` with them idempotently. The entry never carries `--socket` or
 /// `--nonce`: the bridge finds Ohm's default socket and reads the `0600` key file itself.
 public struct ExternalAgentSetup: Sendable {
+    // MARK: - Types
+
+    private struct FileSnapshot {
+        let url: URL
+        let existed: Bool
+        let data: Data?
+        let permissions: Int?
+    }
+
+    private struct ManagedSkillTarget {
+        let id: String
+        let displayName: String
+        let client: ExternalAgentClient?
+        let root: [String]
+        var pathComponents: [String] { root + ["skills", "ohm", "SKILL.md"] }
+    }
+
+    /// What Ohm last wrote for each target, so it can tell its own copy from an edited, deleted or foreign one.
+    private struct SkillManifest: Codable, Equatable {
+        struct Entry: Codable, Equatable {
+            var path: String
+            var sha256: String
+        }
+        var version = 1
+        var skills: [String: Entry] = [:]
+    }
+
+    // MARK: - Static Variables
+
     public static let serverName = "ohm"
     public static let serverArguments = ["mcp"]
     public static let defaultCLILinkPath = "~/.local/bin/ohm"
@@ -160,9 +290,26 @@ public struct ExternalAgentSetup: Sendable {
         return encoder
     }()
 
+    /// Universal `~/.agents/skills/ohm/SKILL.md` (read by Zed, Windsurf, Codex, OpenCode, Pi) plus dedicated paths.
+    private static let skillTargets: [ManagedSkillTarget] = [
+        .init(id: "agents", displayName: "Shared Agents", client: nil, root: [".agents"]),
+        .init(id: "claude", displayName: "Claude Code", client: .claude, root: [".claude"]),
+        .init(id: "codex", displayName: "Codex", client: .codex, root: [".codex"]),
+        .init(id: "antigravity", displayName: "Antigravity", client: .antigravity, root: [".gemini", "config"]),
+        .init(id: "cursor", displayName: "Cursor", client: .cursor, root: [".cursor"]),
+        .init(id: "opencode", displayName: "OpenCode", client: .opencode, root: [".config", "opencode"]),
+        .init(id: "pi", displayName: "Pi", client: .pi, root: [".pi", "agent"]),
+    ]
+
+    static var agentSkillFile: String { AskPack.current[.agentSkill] + "\n" }
+
+    // MARK: - Variables
+
     public var homeDirectory: URL
     public var projectDirectory: URL
     public var searchPaths: [String]
+
+    // MARK: - Initializers
 
     /// Pass temp directories in tests; real configs are only touched with the defaults.
     public init(
@@ -187,61 +334,184 @@ public struct ExternalAgentSetup: Sendable {
         self.searchPaths = (envPaths + wellKnown).filter { seen.insert($0).inserted }
     }
 
-    // MARK: - Detection
+    // MARK: - Actions - Detection
 
     public func detectClients() -> [ExternalAgentClientStatus] { ExternalAgentClient.allCases.map { status(for: $0) } }
 
     public func status(for client: ExternalAgentClient, scope: ExternalAgentScope = .user) -> ExternalAgentClientStatus
     {
         let executable = client.executableNames.lazy.compactMap(findExecutable).first
-        let configURL = try? configURL(for: client, scope: scope)
-        let readURL = configURL ?? (client == .antigravity ? home(".gemini/antigravity/mcp_config.json") : nil)
-        let registered = readURL.flatMap { try? registeredCommand(for: client, at: $0) } ?? nil
+        let url = try? configURL(for: client, scope: scope)
+        let registered =
+            (url.flatMap { try? registeredCommand(for: client, at: $0) } ?? nil)
+            ?? (legacyURL(for: client, scope: scope).flatMap { try? registeredCommand(for: client, at: $0) } ?? nil)
         return ExternalAgentClientStatus(
             client: client, displayName: client.displayName,
             isDetected: executable != nil || markerExists(for: client),
-            executablePath: executable, configPath: configURL?.path,
+            executablePath: executable, configPath: url?.path,
             isRegistered: registered != nil, registeredCommand: registered)
     }
 
     public func configURL(for client: ExternalAgentClient, scope: ExternalAgentScope) throws -> URL {
-        guard client.supportedScopes.contains(scope) else { throw ExternalAgentSetupError.unsupported(client, scope) }
-        switch (client, scope) {
-        case (.claude, .user): return home(".claude.json")
-        case (.claude, .project): return projectDirectory.appendingPathComponent(".mcp.json")
-        case (.codex, _): return home(".codex/config.toml")
-        case (.cursor, .user): return home(".cursor/mcp.json")
-        case (.cursor, .project): return projectDirectory.appendingPathComponent(".cursor/mcp.json")
-        case (.opencode, .user): return home(".config/opencode/opencode.json")
-        case (.opencode, .project): return projectDirectory.appendingPathComponent("opencode.json")
-        case (.antigravity, _): throw ExternalAgentSetupError.unsupported(client, scope)
+        switch scope {
+        case .user: return home(client.spec.userPath)
+        case .project:
+            guard let projectPath = client.spec.projectPath else {
+                throw ExternalAgentSetupError.unsupported(client, scope)
+            }
+            return projectDirectory.appendingPathComponent(projectPath)
         }
     }
 
-    // MARK: - Install / Uninstall
+    private func legacyURL(for client: ExternalAgentClient, scope: ExternalAgentScope) -> URL? {
+        client == .antigravity && scope == .user ? home(".gemini/antigravity/mcp_config.json") : nil
+    }
+
+    private func resolvedTargetURLs(for client: ExternalAgentClient, scope: ExternalAgentScope) throws -> [URL] {
+        var urls = [try configURL(for: client, scope: scope).resolvingSymlinksInPath()]
+        if let legacy = legacyURL(for: client, scope: scope)?.resolvingSymlinksInPath(),
+            FileManager.default.fileExists(atPath: legacy.path)
+        {
+            urls.append(legacy)
+        }
+        return urls
+    }
+
+    // MARK: - Actions - Install / Uninstall
 
     /// Registers `<binaryPath> mcp` as the `ohm` server, replacing a stale entry and keeping everything else.
     @discardableResult
     public func install(client: ExternalAgentClient, scope: ExternalAgentScope = .user, binaryPath: String) throws
         -> ExternalAgentInstallResult
     {
-        let url = try configURL(for: client, scope: scope).resolvingSymlinksInPath()
-        let existing = try registeredCommand(for: client, at: url)
-        if existing == [binaryPath] + Self.serverArguments { return .alreadyInstalled }
-        try writeEntry(for: client, scope: scope, at: url, binaryPath: binaryPath)
-        return existing == nil ? .installed : .updated
+        let expected = [binaryPath] + Self.serverArguments
+        let urls = try resolvedTargetURLs(for: client, scope: scope)
+        let primaryExisting = try registeredCommand(for: client, at: urls[0])
+        var changed = false
+        for url in urls.dropFirst() where try registeredCommand(for: client, at: url) != expected {
+            try writeEntry(for: client, scope: scope, at: url, binaryPath: binaryPath)
+            changed = true
+        }
+        if primaryExisting == expected { return changed ? .updated : .alreadyInstalled }
+        try writeEntry(for: client, scope: scope, at: urls[0], binaryPath: binaryPath)
+        return primaryExisting == nil ? .installed : .updated
     }
 
     /// Removes the `ohm` entry; returns false when there was none.
     @discardableResult
     public func uninstall(client: ExternalAgentClient, scope: ExternalAgentScope = .user) throws -> Bool {
-        let url = try configURL(for: client, scope: scope).resolvingSymlinksInPath()
-        guard try registeredCommand(for: client, at: url) != nil else { return false }
-        try writeEntry(for: client, scope: scope, at: url, binaryPath: nil)
-        return true
+        var removed = false
+        for url in try resolvedTargetURLs(for: client, scope: scope)
+        where try registeredCommand(for: client, at: url) != nil {
+            try writeEntry(for: client, scope: scope, at: url, binaryPath: nil)
+            removed = true
+        }
+        return removed
     }
 
-    // MARK: - Copy-Ready Setup
+    // MARK: - Actions - Unified Connect / Disconnect / Doctor
+
+    /// Links the CLI (for user scope), writes MCP config(s), and installs `SKILL.md` in one rollback-safe operation.
+    @discardableResult
+    public func connect(
+        target: ExternalAgentTarget, scope: ExternalAgentScope = .user, bundledBinaryPath: String,
+        linkDestination: String = ExternalAgentSetup.defaultCLILinkPath, manifestURL: URL? = nil
+    ) throws -> ExternalAgentConnectResult {
+        let clients = try resolveClients(for: target, scope: scope, installing: true)
+        let linkPath = expand(linkDestination)
+        let previousLink = cliSymlinkHealth(at: linkPath, expectedTarget: bundledBinaryPath)
+        let resolvedBinary =
+            if scope == .user {
+                try installCLISymlink(from: bundledBinaryPath, to: linkPath) == .linked
+                    ? linkPath : expand(bundledBinaryPath)
+            } else {
+                expand(bundledBinaryPath)
+            }
+        let snapshots = snapshotConfigs(for: clients, scope: scope, manifestURL: manifestURL)
+        do {
+            let outcomes = try clients.map { client in
+                let result = try install(client: client, scope: scope, binaryPath: resolvedBinary)
+                return ExternalAgentConnectResult.ClientOutcome(
+                    client: client, result: result.rawValue, configPath: try? configURL(for: client, scope: scope).path)
+            }
+            let skills =
+                scope == .user && !clients.isEmpty
+                ? try Self.mutateSkills(
+                    targetIDs: skillTargetIDs(for: clients, includeShared: true),
+                    homeDirectory: homeDirectory, detectedAgents: Set(clients), manifestURL: manifestURL,
+                    install: true, allowReinstallRemoved: true)
+                : Self.skillsStatus(homeDirectory: homeDirectory, manifestURL: manifestURL)
+            return ExternalAgentConnectResult(
+                binaryPath: resolvedBinary, cliLink: cliSymlinkHealth(at: linkPath, expectedTarget: bundledBinaryPath),
+                clients: outcomes, skills: skills)
+        } catch {
+            restoreSnapshots(snapshots)
+            if scope == .user {
+                if previousLink == .missing {
+                    _ = try? removeCLISymlink(from: bundledBinaryPath, at: linkPath)
+                } else if case .linkedElsewhere(let oldTarget, _) = previousLink {
+                    _ = try? installCLISymlink(from: oldTarget, to: linkPath)
+                }
+            }
+            throw error
+        }
+    }
+
+    /// Removes Ohm MCP config(s), removes managed skill files (never `.edited` or `.foreign`), and unlinks the CLI
+    /// symlink when no clients remain registered.
+    @discardableResult
+    public func disconnect(
+        target: ExternalAgentTarget, scope: ExternalAgentScope = .user, bundledBinaryPath: String? = nil,
+        linkDestination: String = ExternalAgentSetup.defaultCLILinkPath, manifestURL: URL? = nil
+    ) throws -> ExternalAgentConnectResult {
+        let clients = try resolveClients(for: target, scope: scope, installing: false)
+        let outcomes = try clients.map { client in
+            let removed = try uninstall(client: client, scope: scope)
+            return ExternalAgentConnectResult.ClientOutcome(
+                client: client, result: removed ? "removed" : "notInstalled",
+                configPath: try? configURL(for: client, scope: scope).path)
+        }
+        let anyRemaining =
+            scope == .user && ExternalAgentClient.allCases.contains { status(for: $0, scope: .user).isRegistered }
+        let skills =
+            scope == .user
+            ? try Self.mutateSkills(
+                targetIDs: skillTargetIDs(for: clients, includeShared: !anyRemaining),
+                homeDirectory: homeDirectory, detectedAgents: nil, manifestURL: manifestURL,
+                install: false, allowReinstallRemoved: false)
+            : Self.skillsStatus(homeDirectory: homeDirectory, manifestURL: manifestURL)
+        let linkPath = expand(linkDestination)
+        let expected = bundledBinaryPath ?? linkPath
+        if scope == .user, !anyRemaining, let bundledBinaryPath {
+            _ = try removeCLISymlink(from: bundledBinaryPath, at: linkPath)
+        }
+        return ExternalAgentConnectResult(
+            binaryPath: expected, cliLink: cliSymlinkHealth(at: linkPath, expectedTarget: expected),
+            clients: outcomes, skills: skills)
+    }
+
+    /// Reports CLI symlink health, PATH visibility, socket liveness, MCP registrations, and skill drift.
+    public func doctor(
+        expectedBinaryPath: String, linkDestination: String = ExternalAgentSetup.defaultCLILinkPath,
+        socketURL: URL = OhmUnixMCPServer.defaultSocketURL,
+        environmentPath: String? = ProcessInfo.processInfo.environment["PATH"], manifestURL: URL? = nil
+    ) -> ExternalAgentDoctorReport {
+        let linkPath = expand(linkDestination)
+        let linkDir = URL(fileURLWithPath: linkPath).deletingLastPathComponent().standardizedFileURL.path
+        let pathDirs = (environmentPath ?? "").split(separator: ":").map {
+            URL(fileURLWithPath: expand(String($0))).standardizedFileURL.path
+        }
+        let socketPath = socketURL.standardizedFileURL.path
+        let probe = Self.probeUnixSocket(at: socketPath)
+        return ExternalAgentDoctorReport(
+            cliLink: cliSymlinkHealth(at: linkPath, expectedTarget: expectedBinaryPath),
+            cliOnPath: pathDirs.contains(linkDir), pathDirectories: pathDirs,
+            socketPath: socketPath, socketExists: probe.exists, socketReachable: probe.reachable,
+            expectedBinaryPath: expand(expectedBinaryPath), clients: detectClients(),
+            skills: Self.skillsStatus(homeDirectory: homeDirectory, manifestURL: manifestURL))
+    }
+
+    // MARK: - Actions - Copy-Ready Setup
 
     /// A command a person can paste to add Ohm, or nil when the app has no non-interactive way.
     public static func setupCommand(for client: ExternalAgentClient, binaryPath: String) -> String? {
@@ -255,7 +525,7 @@ public struct ExternalAgentSetup: Sendable {
                 Data(config.utf8).base64EncodedString().addingPercentEncoding(withAllowedCharacters: .alphanumerics)
                 ?? ""
             return "cursor://anysphere.cursor-deeplink/mcp/install?name=\(serverName)&config=\(encoded)"
-        case .opencode, .antigravity: return nil
+        default: return nil
         }
     }
 
@@ -268,34 +538,43 @@ public struct ExternalAgentSetup: Sendable {
     }
 
     public static func shellQuote(_ value: String) -> String {
-        if !value.isEmpty, value.unicodeScalars.allSatisfy(shellSafeChars.contains) { return value }
-        return "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        !value.isEmpty && value.unicodeScalars.allSatisfy(shellSafeChars.contains)
+            ? value : "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
-    // MARK: - CLI Symlink
+    // MARK: - Actions - CLI Symlink
 
     public func cliSymlinkStatus(
         at destinationPath: String = ExternalAgentSetup.defaultCLILinkPath, expectedTarget: String
-    ) -> CLISymlinkStatus {
+    ) -> CLISymlinkStatus { cliSymlinkHealth(at: destinationPath, expectedTarget: expectedTarget).status }
+
+    /// Distinguishes missing, occupied, live, and broken symlinks (Ohm vs foreign).
+    public func cliSymlinkHealth(
+        at destinationPath: String = ExternalAgentSetup.defaultCLILinkPath, expectedTarget: String
+    ) -> CLISymlinkHealth {
         let path = expand(destinationPath)
-        var st = stat()
-        guard lstat(path, &st) == 0 else { return .missing }
-        guard (st.st_mode & S_IFMT) == S_IFLNK else { return .occupied }
+        var linkStat = stat()
+        guard lstat(path, &linkStat) == 0 else { return .missing }
+        guard (linkStat.st_mode & S_IFMT) == S_IFLNK else { return .occupied }
         let target = (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) ?? ""
         let resolved = URL(fileURLWithPath: target, relativeTo: URL(fileURLWithPath: path).deletingLastPathComponent())
             .standardizedFileURL.path
-        if resolved == URL(fileURLWithPath: expand(expectedTarget)).standardizedFileURL.path { return .linked }
-        return Self.isBundledCLI(resolved) ? .linkedElsewhere(resolved) : .foreign(resolved)
+        var targetStat = stat()
+        let isBroken = stat(path, &targetStat) != 0
+        if resolved == URL(fileURLWithPath: expand(expectedTarget)).standardizedFileURL.path {
+            return .linked(target: resolved, isBroken: isBroken)
+        }
+        return Self.isBundledCLI(resolved)
+            ? .linkedElsewhere(target: resolved, isBroken: isBroken) : .foreign(target: resolved, isBroken: isBroken)
     }
 
-    /// Links `destinationPath` (default `~/.local/bin/ohm`) to the bundled CLI. Repoints a link to another copy of
-    /// Ohm in one step, and throws `pathOccupied` for a real file or a link to anything else.
+    /// Links `destinationPath` (default `~/.local/bin/ohm`) to the bundled CLI, healing stale Ohm links atomically.
     @discardableResult
     public func installCLISymlink(
         from bundledBinaryPath: String, to destinationPath: String = ExternalAgentSetup.defaultCLILinkPath
     ) throws -> CLISymlinkStatus {
         let (path, target) = (expand(destinationPath), expand(bundledBinaryPath))
-        switch cliSymlinkStatus(at: path, expectedTarget: bundledBinaryPath) {
+        switch cliSymlinkHealth(at: path, expectedTarget: bundledBinaryPath) {
         case .linked: return .linked
         case .occupied, .foreign: throw ExternalAgentSetupError.pathOccupied(path)
         case .linkedElsewhere:
@@ -315,8 +594,7 @@ public struct ExternalAgentSetup: Sendable {
         return cliSymlinkStatus(at: path, expectedTarget: bundledBinaryPath)
     }
 
-    /// Removes the link when it points at `bundledBinaryPath` or another copy of Ohm; returns false and leaves
-    /// anything else alone.
+    /// Removes the link when it points at `bundledBinaryPath` or another copy of Ohm.
     @discardableResult
     public func removeCLISymlink(
         from bundledBinaryPath: String, at destinationPath: String = ExternalAgentSetup.defaultCLILinkPath
@@ -332,12 +610,9 @@ public struct ExternalAgentSetup: Sendable {
         }
     }
 
-    /// Whether `path` is the `ohm` tool inside an Ohm app (`Ohm.app/Contents/Helpers/ohm`). A deleted app leaves only
-    /// its name to go by.
     private static func isBundledCLI(_ path: String) -> Bool {
         let target = URL(fileURLWithPath: path)
-        let components = target.pathComponents
-        guard components.count >= 4, target.lastPathComponent == "ohm" else { return false }
+        guard target.pathComponents.count >= 4, target.lastPathComponent == "ohm" else { return false }
         let contents = target.deletingLastPathComponent().deletingLastPathComponent()
         let app = contents.deletingLastPathComponent()
         guard contents.lastPathComponent == "Contents", app.pathExtension == "app" else { return false }
@@ -348,35 +623,79 @@ public struct ExternalAgentSetup: Sendable {
         return name.hasPrefix("Ohm") && !name.dropFirst(3).contains(where: \.isLetter)
     }
 
-    // MARK: - Managed Skill
+    // MARK: - Actions - Managed Skill
 
-    /// The Ohm skill as the `SKILL.md` a coding agent loads from its own skills folder.
-    static var agentSkillFile: String { AskPack.current[.agentSkill] + "\n" }
-
-    private struct ManagedSkillTarget {
-        let id: String
-        let displayName: String
-        let client: ExternalAgentClient?
-        let root: [String]
-        var pathComponents: [String] { root + ["skills", "ohm", "SKILL.md"] }
+    /// Where each target's copy of the Ohm skill stands. Writes nothing.
+    public static func skillsStatus(
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        detectedAgents: Set<ExternalAgentClient>? = nil, manifestURL: URL? = nil
+    ) -> [ManagedSkillTargetStatus] {
+        let setup = ExternalAgentSetup(homeDirectory: homeDirectory, searchPaths: [])
+        let manifest = (try? setup.readSkillManifest(at: manifestURL)) ?? SkillManifest()
+        let detected = detectedAgents ?? detectSkillAgents(homeDirectory: homeDirectory)
+        return setup.skillStatuses(
+            detected: detected, manifest: manifest, skillSHA256: sha256(Data(agentSkillFile.utf8)))
     }
 
-    /// Universal `~/.agents/skills/ohm/SKILL.md` plus per-agent skill paths for Claude Code, Codex, and Antigravity.
-    private static let skillTargets: [ManagedSkillTarget] = [
-        .init(id: "agents", displayName: "Shared Agents", client: nil, root: [".agents"]),
-        .init(id: "claude", displayName: "Claude Code", client: .claude, root: [".claude"]),
-        .init(id: "codex", displayName: "Codex", client: .codex, root: [".codex"]),
-        .init(id: "antigravity", displayName: "Antigravity", client: .antigravity, root: [".gemini", "antigravity"]),
-    ]
+    /// Writes the Ohm skill to `~/.agents/skills/ohm/SKILL.md` and each detected agent's skills folder.
+    @discardableResult
+    public static func installSkillsAuto(
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        detectedAgents: Set<ExternalAgentClient>? = nil, manifestURL: URL? = nil
+    ) throws -> [ManagedSkillTargetStatus] {
+        try mutateSkills(
+            targetIDs: nil, homeDirectory: homeDirectory, detectedAgents: detectedAgents,
+            manifestURL: manifestURL, install: true, allowReinstallRemoved: false)
+    }
 
-    /// What Ohm last wrote for each target, so it can tell its own copy from an edited, deleted or foreign one.
-    private struct SkillManifest: Codable, Equatable {
-        struct Entry: Codable, Equatable {
-            var path: String
-            var sha256: String
+    /// Removes Ohm-owned skill files (`.installed` or `.stale` recorded in the manifest).
+    @discardableResult
+    public static func uninstallSkills(
+        targetIDs: Set<String>? = nil,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser, manifestURL: URL? = nil
+    ) throws -> [ManagedSkillTargetStatus] {
+        try mutateSkills(
+            targetIDs: targetIDs, homeDirectory: homeDirectory, detectedAgents: nil,
+            manifestURL: manifestURL, install: false, allowReinstallRemoved: false)
+    }
+
+    private static func mutateSkills(
+        targetIDs: Set<String>?, homeDirectory: URL, detectedAgents: Set<ExternalAgentClient>?,
+        manifestURL: URL?, install: Bool, allowReinstallRemoved: Bool
+    ) throws -> [ManagedSkillTargetStatus] {
+        let setup = ExternalAgentSetup(homeDirectory: homeDirectory, searchPaths: [])
+        let saved = try setup.readSkillManifest(at: manifestURL)
+        var manifest = saved
+        let skill = Data(agentSkillFile.utf8)
+        let hash = sha256(skill)
+        let detected = detectedAgents ?? detectSkillAgents(homeDirectory: homeDirectory)
+        var failure: Error?
+        var allowed: Set<ManagedSkillTargetStatus.State> = [.notInstalled, .stale, .installed]
+        if allowReinstallRemoved { allowed.insert(.removedByUser) }
+        for target in skillTargets where targetIDs?.contains(target.id) ?? true {
+            let destination = target.pathComponents.reduce(setup.homeDirectory) { $0.appendingPathComponent($1) }
+            let entry = manifest.skills[target.id].flatMap { $0.path == destination.path ? $0 : nil }
+            if install && !(target.client.map(detected.contains) ?? true) { continue }
+            if !install && entry == nil { continue }
+            let state = setup.skillState(
+                components: target.pathComponents, writtenSHA256: entry?.sha256, skillSHA256: hash)
+            do {
+                if install, allowed.contains(state) {
+                    if state != .installed { try setup.writeAtomically(skill, to: destination, scope: .project) }
+                    manifest.skills[target.id] = .init(path: destination.path, sha256: hash)
+                } else if !install, state == .installed || state == .stale {
+                    try FileManager.default.removeItem(at: destination)
+                    rmdir(destination.deletingLastPathComponent().path)
+                    manifest.skills.removeValue(forKey: target.id)
+                }
+            } catch { failure = failure ?? error }
         }
-        var version = 1
-        var skills: [String: Entry] = [:]
+        if manifest != saved {
+            try setup.writeAtomically(
+                manifestEncoder.encode(manifest), to: setup.skillManifestURL(manifestURL), scope: .user)
+        }
+        if let failure { throw failure }
+        return setup.skillStatuses(detected: detected, manifest: manifest, skillSHA256: hash)
     }
 
     private func skillStatuses(detected: Set<ExternalAgentClient>, manifest: SkillManifest, skillSHA256: String)
@@ -394,65 +713,33 @@ public struct ExternalAgentSetup: Sendable {
         }
     }
 
-    /// Where each target's copy of the Ohm skill stands. Writes nothing.
-    public static func skillsStatus(
-        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
-        detectedAgents: Set<ExternalAgentClient>? = nil, manifestURL: URL? = nil
-    ) -> [ManagedSkillTargetStatus] {
-        let setup = ExternalAgentSetup(homeDirectory: homeDirectory, searchPaths: [])
-        let manifest = (try? setup.readSkillManifest(at: manifestURL)) ?? SkillManifest()
-        let detected = detectedAgents ?? detectSkillAgents(homeDirectory: homeDirectory)
-        return setup.skillStatuses(
-            detected: detected, manifest: manifest, skillSHA256: sha256(Data(agentSkillFile.utf8)))
-    }
-
-    /// Writes the Ohm skill to `~/.agents/skills/ohm/SKILL.md` and each detected agent's skills folder.
-    /// Everything else is left untouched: edited and deleted copies, user-owned `ohm` folders, and symlinks.
-    @discardableResult
-    public static func installSkillsAuto(
-        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
-        detectedAgents: Set<ExternalAgentClient>? = nil, manifestURL: URL? = nil
-    ) throws -> [ManagedSkillTargetStatus] {
-        let setup = ExternalAgentSetup(homeDirectory: homeDirectory, searchPaths: [])
-        let saved = try setup.readSkillManifest(at: manifestURL)
-        var manifest = saved
-        let detected = detectedAgents ?? detectSkillAgents(homeDirectory: homeDirectory)
-        let skill = Data(agentSkillFile.utf8)
-        let hash = sha256(skill)
-        var failure: Error?
-        for status in setup.skillStatuses(detected: detected, manifest: manifest, skillSHA256: hash) {
-            guard [.notInstalled, .stale, .installed].contains(status.state) else { continue }
-            do {
-                if status.state != .installed {
-                    try setup.writeAtomically(skill, to: URL(fileURLWithPath: status.destinationPath), scope: .project)
-                }
-                manifest.skills[status.id] = .init(path: status.destinationPath, sha256: hash)
-            } catch { failure = failure ?? error }
-        }
-        if manifest != saved {
-            try setup.writeAtomically(
-                manifestEncoder.encode(manifest), to: setup.skillManifestURL(manifestURL), scope: .user)
-        }
-        if let failure { throw failure }
-        return setup.skillStatuses(detected: detected, manifest: manifest, skillSHA256: hash)
+    private func skillTargetIDs(for clients: [ExternalAgentClient], includeShared: Bool) -> Set<String> {
+        let clientSet = Set(clients)
+        var ids = includeShared ? Set(["agents"]) : Set<String>()
+        for target in Self.skillTargets where target.client.map(clientSet.contains) == true { ids.insert(target.id) }
+        return ids
     }
 
     private static func detectSkillAgents(homeDirectory: URL) -> Set<ExternalAgentClient> {
         let found = Set(
-            HarnessDiscovery.scan(homeDirectory: homeDirectory, checkAuth: false).harnesses.map(\.providerID))
+            HarnessDiscovery.scan(homeDirectory: homeDirectory, checkAuth: false).harnesses.compactMap {
+                ExternalAgentClient(argument: $0.providerID)
+            })
         let setup = ExternalAgentSetup(homeDirectory: homeDirectory, searchPaths: [])
-        let clients: [ExternalAgentClient] = [.claude, .codex, .antigravity]
-        return Set(clients.filter { found.contains($0.rawValue) || setup.markerExists(for: $0) })
+        return Set(ExternalAgentClient.allCases.filter { found.contains($0) || setup.markerExists(for: $0) })
     }
 
     private static func sha256(_ data: Data) -> String {
-        var bytes: [UInt8] = []
-        bytes.reserveCapacity(SHA256.byteCount * 2)
-        for byte in SHA256.hash(data: data) {
-            bytes.append(hexDigits[Int(byte >> 4)])
-            bytes.append(hexDigits[Int(byte & 0x0F)])
+        let digest = SHA256.hash(data: data)
+        return String(unsafeUninitializedCapacity: SHA256.byteCount * 2) { out in
+            var i = 0
+            for byte in digest {
+                out[i] = hexDigits[Int(byte >> 4)]
+                out[i + 1] = hexDigits[Int(byte & 0x0F)]
+                i += 2
+            }
+            return i
         }
-        return String(decoding: bytes, as: UTF8.self)
     }
 
     private func skillManifestURL(_ override: URL?) -> URL {
@@ -477,11 +764,8 @@ public struct ExternalAgentSetup: Sendable {
             var st = stat()
             guard lstat(url.path, &st) == 0 else {
                 guard errno == ENOENT else { return .foreign }
-                if writtenSHA256 != nil { return .removedByUser }
-                // An `ohm` folder without our file is the person's own.
-                return isFile ? .foreign : .notInstalled
+                return writtenSHA256 != nil ? .removedByUser : (isFile ? .foreign : .notInstalled)
             }
-            // A symlink anywhere on the way leads into a folder the person manages elsewhere.
             guard st.st_mode & S_IFMT == (isFile ? S_IFREG : S_IFDIR) else { return .foreign }
         }
         guard let data = try? Data(contentsOf: url) else { return .foreign }
@@ -491,7 +775,65 @@ public struct ExternalAgentSetup: Sendable {
         return found == writtenSHA256 ? .stale : .edited
     }
 
-    // MARK: - Helpers
+    // MARK: - Actions - Private Helpers
+
+    private func resolveClients(for target: ExternalAgentTarget, scope: ExternalAgentScope, installing: Bool) throws
+        -> [ExternalAgentClient]
+    {
+        switch target {
+        case .client(let client):
+            guard client.supportedScopes.contains(scope) else {
+                throw ExternalAgentSetupError.unsupported(client, scope)
+            }
+            return [client]
+        case .allDetected:
+            return detectClients()
+                .filter { $0.client.supportedScopes.contains(scope) && (installing ? $0.isDetected : $0.isRegistered) }
+                .map(\.client)
+        }
+    }
+
+    private func snapshotConfigs(for clients: [ExternalAgentClient], scope: ExternalAgentScope, manifestURL: URL?)
+        -> [FileSnapshot]
+    {
+        var urls: [URL] = []
+        for client in clients {
+            if let url = try? configURL(for: client, scope: scope).resolvingSymlinksInPath() { urls.append(url) }
+            if let legacy = legacyURL(for: client, scope: scope)?.resolvingSymlinksInPath() { urls.append(legacy) }
+        }
+        if scope == .user { urls.append(skillManifestURL(manifestURL)) }
+        let fm = FileManager.default
+        return urls.map { url in
+            let existed = fm.fileExists(atPath: url.path)
+            let data = existed ? (try? Data(contentsOf: url)) : nil
+            let permissions =
+                existed ? (try? fm.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber)?.intValue : nil
+            return FileSnapshot(url: url, existed: existed, data: data, permissions: permissions)
+        }
+    }
+
+    private func restoreSnapshots(_ snapshots: [FileSnapshot]) {
+        let fm = FileManager.default
+        for snapshot in snapshots {
+            if snapshot.existed, let data = snapshot.data {
+                try? data.write(to: snapshot.url, options: .atomic)
+                if let permissions = snapshot.permissions {
+                    try? fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: snapshot.url.path)
+                }
+            } else if !snapshot.existed {
+                try? fm.removeItem(at: snapshot.url)
+            }
+        }
+    }
+
+    private static func probeUnixSocket(at path: String) -> (exists: Bool, reachable: Bool) {
+        var st = stat()
+        guard lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFSOCK else { return (false, false) }
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return (true, false) }
+        defer { close(fd) }
+        return (true, UnixSocket.connect(fd, to: path))
+    }
 
     private func home(_ relative: String) -> URL { homeDirectory.appendingPathComponent(relative) }
 
@@ -505,27 +847,19 @@ public struct ExternalAgentSetup: Sendable {
     }
 
     private func markerExists(for client: ExternalAgentClient) -> Bool {
-        let markers: [String] =
-            switch client {
-            case .claude: [home(".claude").path]
-            case .codex: [home(".codex").path]
-            case .cursor: [home(".cursor").path, "/Applications/Cursor.app"]
-            case .opencode: [home(".config/opencode").path]
-            case .antigravity: [home(".gemini/antigravity").path, "/Applications/Antigravity.app"]
-            }
-        return markers.contains { FileManager.default.fileExists(atPath: $0) }
+        let fm = FileManager.default
+        return client.spec.markers.contains { marker in
+            fm.fileExists(atPath: marker.hasPrefix("/") ? marker : home(marker).path)
+        }
     }
 
     private func writeEntry(
         for client: ExternalAgentClient, scope: ExternalAgentScope, at url: URL, binaryPath: String?
     ) throws {
-        if client == .codex {
-            try writeCodexEntry(at: url, binaryPath: binaryPath)
-            return
-        }
+        if client == .codex { return try writeCodexEntry(at: url, binaryPath: binaryPath) }
         try updateJSONConfig(at: url, scope: scope) { root in
-            let entry = binaryPath.map { Self.jsonEntry(for: client, binaryPath: $0) }
-            Self.setJSONEntry(&root, client: client, value: entry)
+            Self.setJSONEntry(
+                &root, client: client, value: binaryPath.map { Self.jsonEntry(for: client, binaryPath: $0) })
         }
     }
 
@@ -536,15 +870,23 @@ public struct ExternalAgentSetup: Sendable {
             let allLines = Self.lines(try readText(url))
             guard let block = Self.codexBlockRange(in: allLines) else { return nil }
             let body = allLines[block]
-            let command = body.lazy.compactMap { Self.tomlValue(of: "command", in: $0).flatMap(Self.tomlString) }.first
+            let command = body.lazy.compactMap { line -> String? in
+                guard let raw = Self.tomlValue(of: "command", in: line) else { return nil }
+                var sub = Substring(raw)
+                return Self.tomlStringPrefix(&sub)
+            }.first
             let args =
                 body.lazy.compactMap { Self.tomlValue(of: "args", in: $0).flatMap(Self.tomlStringArray) }.first ?? []
             return command.map { [$0] + args } ?? []
         }
         let root = try readJSONObject(url)
-        let section = client == .opencode ? "mcp" : "mcpServers"
-        guard let entry = (root[section] as? [String: Any])?[Self.serverName] as? [String: Any] else { return nil }
+        guard let entry = (root[client.jsonSectionKey] as? [String: Any])?[Self.serverName] as? [String: Any] else {
+            return nil
+        }
         if client == .opencode { return (entry["command"] as? [String]) ?? [] }
+        if client == .zed, let nested = entry["command"] as? [String: Any] {
+            return [(nested["path"] as? String) ?? ""] + ((nested["args"] as? [String]) ?? [])
+        }
         return [(entry["command"] as? String) ?? ""] + ((entry["args"] as? [String]) ?? [])
     }
 
@@ -557,7 +899,7 @@ public struct ExternalAgentSetup: Sendable {
     }
 
     private static func setJSONEntry(_ root: inout [String: Any], client: ExternalAgentClient, value: [String: Any]?) {
-        let key = client == .opencode ? "mcp" : "mcpServers"
+        let key = client.jsonSectionKey
         var servers = (root[key] as? [String: Any]) ?? [:]
         servers[serverName] = value
         root[key] = servers
@@ -601,7 +943,7 @@ public struct ExternalAgentSetup: Sendable {
         } catch { throw ExternalAgentSetupError.writeFailed(path: url.path, reason: error.localizedDescription) }
     }
 
-    // MARK: Codex TOML
+    // MARK: - Actions - Codex TOML
 
     private static func codexBlock(binaryPath: String) -> String {
         let args = serverArguments.map(tomlQuote).joined(separator: ", ")
@@ -640,8 +982,7 @@ public struct ExternalAgentSetup: Sendable {
             return nil
         }
         return trimmed[trimmed.index(after: trimmed.startIndex)..<close]
-            .replacingOccurrences(of: "\"", with: "")
-            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "\"", with: "").replacingOccurrences(of: " ", with: "")
     }
 
     /// Lines of `[mcp_servers.ohm]` plus its `[mcp_servers.ohm.*]` subtables and trailing blank lines.
@@ -654,7 +995,6 @@ public struct ExternalAgentSetup: Sendable {
             if let table = tableName(lines[end]), !table.hasPrefix(name + ".") { break }
             end += 1
         }
-        // Blank lines and comments just above the next table belong to it.
         while end > start + 1 {
             let trimmed = trim(lines[end - 1])
             guard trimmed.isEmpty || trimmed.hasPrefix("#") else { break }
@@ -692,12 +1032,6 @@ public struct ExternalAgentSetup: Sendable {
 
     private static func tomlQuote(_ value: String) -> String {
         "\"" + value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
-    }
-
-    /// A basic `"..."` or literal `'...'` TOML string at the start of `raw`.
-    private static func tomlString(_ raw: String) -> String? {
-        var scalars = Substring(raw)
-        return tomlStringPrefix(&scalars)
     }
 
     private static func tomlStringPrefix(_ text: inout Substring) -> String? {

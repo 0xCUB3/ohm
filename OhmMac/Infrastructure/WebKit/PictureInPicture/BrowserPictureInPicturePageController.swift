@@ -1,9 +1,7 @@
 import WebKit
 
 @MainActor
-final class BrowserPictureInPicturePageController: BrowserPagePictureInPictureController,
-    BrowserAutomaticPictureInPictureClient
-{
+final class BrowserPictureInPicturePageController: BrowserPagePictureInPictureController {
     // MARK: - Types
 
     private struct FrameCandidate {
@@ -134,6 +132,15 @@ final class BrowserPictureInPicturePageController: BrowserPagePictureInPictureCo
 
     // MARK: - Actions - Picture in Picture
 
+    func enterPictureInPicture() {
+        coordinator.requestManualEntry(from: self)
+    }
+
+    func exitPictureInPicture() {
+        guard isPictureInPictureActive else { return }
+        webView?.closeAllMediaPresentations(completionHandler: {})
+    }
+
     func requestAutomaticEntry(
         for trigger: BrowserAutomaticPictureInPictureCoordinator.Trigger,
         authorize: @escaping @MainActor () -> Bool
@@ -221,7 +228,7 @@ final class BrowserPictureInPicturePageController: BrowserPagePictureInPictureCo
             // A success already on its way back can arrive before the
             // cancellation acknowledgement. Keep waiting for that reply.
             guard !request.isCancelled else { return }
-            automaticPresentationRequestID = request.id
+            if coordinator.pendingClient === self { automaticPresentationRequestID = request.id }
             activeDocuments.insert(documentID)
         }
         finish(succeeded: succeeded)

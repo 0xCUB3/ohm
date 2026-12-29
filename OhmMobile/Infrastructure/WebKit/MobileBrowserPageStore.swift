@@ -88,8 +88,18 @@ final class MobileBrowserPageStore: BrowserPageOwner, BrowserDefaultPageZoomObse
             })
     }
 
-    func select(at time: Date = .now) {
-        if !prepareSelectedPage(at: time) { deactivatePagePresentation() }
+    func select(at time: Date = .now) { select(openedFrom: nil, at: time) }
+
+    /// Opens `url` in a new tab, which goes back to the Ask tab on screen past its first page.
+    func openFromAsk(_ url: URL) -> Bool {
+        let askTab = browser.shownCards.first { $0.nativeView == .ask }
+        guard browser.openNewTab(url: url) != nil else { return false }
+        select(openedFrom: askTab?.id, at: .now)
+        return true
+    }
+
+    private func select(openedFrom openerTab: UUID?, at time: Date) {
+        if !prepareSelectedPage(at: time, openerTab: openerTab) { deactivatePagePresentation() }
         reconcileCredentialAccess()
     }
 
@@ -116,7 +126,7 @@ final class MobileBrowserPageStore: BrowserPageOwner, BrowserDefaultPageZoomObse
         if selecting { select() }
     }
 
-    private func prepareSelectedPage(at time: Date, loadsInitialURL: Bool = true) -> Bool {
+    private func prepareSelectedPage(at time: Date, loadsInitialURL: Bool = true, openerTab: UUID? = nil) -> Bool {
         guard let space = browser.shownSpace, let tab = browser.shownTab else { return false }
         let presented = presentedMemberIDs(for: tab, in: space)
         if tab.nativeContent != nil {
@@ -125,7 +135,8 @@ final class MobileBrowserPageStore: BrowserPageOwner, BrowserDefaultPageZoomObse
             presentedTabIDs = presented
             return true
         }
-        guard let page = ensureResidentPage(for: tab, in: space, loadsInitialURL: loadsInitialURL) else { return false }
+        guard let page = ensureResidentPage(for: tab, in: space, loadsInitialURL: loadsInitialURL, openerTab: openerTab)
+        else { return false }
         activate(page, presenting: presented)
         return true
     }
@@ -146,17 +157,21 @@ final class MobileBrowserPageStore: BrowserPageOwner, BrowserDefaultPageZoomObse
     }
 
     private func ensureResidentPage(
-        for tab: TabStateModel, in space: SpaceModel, loadsInitialURL: Bool
+        for tab: TabStateModel, in space: SpaceModel, loadsInitialURL: Bool, openerTab: UUID? = nil
     ) -> MobileBrowserPage? {
-        let pageTab = BrowserPageTab(tab, images: browser.core.state.favicons)
         let assignment = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
         if let existing = host.page(matching: assignment) {
             existing.setCredentialAccessEnabled(space.settings.credentialPreferences.isEnabled)
-            existing.updateNavigationContext(tab: pageTab)
+            existing.updateNavigationContext(tab: BrowserPageTab(tab, images: browser.core.state.favicons))
             return existing
         }
         host.releaseMismatchedPage(of: tab.id)
-        guard let page = makeResidentPage(for: pageTab, in: space, loadsInitialURL: loadsInitialURL) else { return nil }
+        let read = host.tabState.beginReading(for: assignment, expecting: tab.url.flatMap(URL.init(address:)))
+        let pageTab = BrowserPageTab(tab, images: browser.core.state.favicons)
+        guard
+            let page = makeResidentPage(
+                for: pageTab, in: space, loadsInitialURL: loadsInitialURL, openerTab: openerTab, read: read)
+        else { return nil }
         host.retain(page, for: tab.id)
         return page
     }
@@ -253,8 +268,14 @@ final class MobileBrowserPageStore: BrowserPageOwner, BrowserDefaultPageZoomObse
     func resetZoom() { adjustZoom { $0.resetZoom() } }
 
     private func adjustZoom(_ apply: (MobileBrowserPage) -> Bool) {
-        guard let activePage, apply(activePage) else { return }
-        notices.show(.pageZoom(pageZoomLabel))
+        guard let page = activePage else { return }
+        _ = apply(page)
+        let url = page.live.documentURL
+        notices.show(
+            .pageZoom(page.pageZoom, defaultZoom: pageZoomPreferences.defaultZoom) { [weak self, weak page] in
+                guard let self, let page, activePage === page, page.live.documentURL == url else { return }
+                resetZoom()
+            })
     }
 
     @discardableResult
@@ -284,15 +305,19 @@ final class MobileBrowserPageStore: BrowserPageOwner, BrowserDefaultPageZoomObse
     }
 
     private func makeResidentPage(
-        for tab: BrowserPageTab, in space: SpaceModel, loadsInitialURL: Bool = true, opener: UUID? = nil
+        for tab: BrowserPageTab, in space: SpaceModel, loadsInitialURL: Bool = true, opener: UUID? = nil,
+        openerTab: UUID? = nil, read: BrowserTabStateCoordinator.Read? = nil
     ) -> MobileBrowserPage? {
         let assignment = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
-        if opener == nil { host.restoreTabHistory(for: assignment, expecting: tab.url, in: browser) }
-        guard let opening = browser.openPage(in: space.id, for: tab.id, opener: opener) else { return nil }
-        // Read archived state only after the core opens the page so a refusal preserves it.
+        let restoration = host.tabState.restoreHistory(read, for: assignment, expecting: tab.url, in: browser)
+        guard let opening = browser.openPage(in: space.id, for: tab.id, opener: opener, openerTab: openerTab) else {
+            return nil
+        }
+        // Consume the copy only after the core accepts the open.
         let loadsInitialURL = loadsInitialURL && opening.page.live.pendingURL == nil
         let archivedState =
-            loadsInitialURL ? tab.url.flatMap { host.archivedInteractionState(for: assignment, expecting: $0) } : nil
+            loadsInitialURL
+            ? tab.url.flatMap { host.tabState.consume(restoration, for: assignment, expecting: $0, in: browser) } : nil
         let page = hostedPage(opening, for: tab, in: space, mediaSessionStore: mediaSessionStore)
         if loadsInitialURL, let url = tab.url,
             archivedState.map({ !page.restoreInteractionState($0, expecting: url) }) ?? true

@@ -3,26 +3,18 @@ import SwiftUI
 /// What Ohm blocked in a Space over the last 30 days, as Safari's Privacy
 /// Report lists it. The core keeps the counts.
 struct OrbitMobilePrivacyReport: View {
-    // MARK: - Types
-
-    private enum Shown: Hashable {
-        case websites
-        case trackers
-    }
-
     // MARK: - Variables
 
     let browser: BrowserStore
     let space: SpaceModel
 
-    @State private var report: PrivacyReport?
-    @State private var list = Shown.websites
+    @State private var list = OrbitPrivacyReportSection.websites
 
     // MARK: - Body
 
     var body: some View {
-        List {
-            if let report {
+        OrbitPrivacyReportContent(browser: browser, space: space) { report in
+            List {
                 Section {
                     LabeledContent("Trackers blocked") { Text(report.trackers.count, format: .number) }
                     LabeledContent("Websites that contacted trackers") {
@@ -31,7 +23,7 @@ struct OrbitMobilePrivacyReport: View {
                     if let most = report.trackers.first {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Most contacted tracker")
-                            Text("\(most.domain) was blocked on \(most.related.count) websites")
+                            Text("\(most.domain) was blocked on ^[\(most.related.count) website](inflect: true)")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
@@ -47,10 +39,6 @@ struct OrbitMobilePrivacyReport: View {
         }
         .navigationTitle("Privacy Report")
         .navigationBarTitleDisplayMode(.inline)
-        .task {
-            report = try? browser.core.query(
-                GetPrivacyReport(workspaceID: browser.family.workspaceID, spaceID: space.id))
-        }
     }
 
     // MARK: - Actions - Sections
@@ -60,8 +48,8 @@ struct OrbitMobilePrivacyReport: View {
     private func entries(_ entries: [PrivacyReportEntry]) -> some View {
         Section {
             Picker("Show", selection: $list) {
-                Text("Websites").tag(Shown.websites)
-                Text("Trackers").tag(Shown.trackers)
+                Text("Websites").tag(OrbitPrivacyReportSection.websites)
+                Text("Trackers").tag(OrbitPrivacyReportSection.trackers)
             }
             .pickerStyle(.segmented)
             .labelsHidden()

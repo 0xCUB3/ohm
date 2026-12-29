@@ -14,7 +14,7 @@ struct OrbitWebContentSurface: View {
     let onAskAboutSelection: ((BrowserAskPageContext) -> Void)?
     let onOpenCommandPalette: () -> Void
     let onOpenSettings: (BrowserSettingsDestination?) -> Void
-    var onDockAskToSidebar: ((UUID) -> Void)? = nil
+    var onDockAskToSidebar: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var activeSplitDropEdge: HorizontalEdge?
@@ -156,6 +156,21 @@ private struct OrbitSplitPanesView: View {
         let panel: OrbitResizePhysics.PanelEvaluation
     }
 
+    /// A pane being dragged by its handle, and the pane it would land on.
+    private struct PaneDrag: Equatable {
+        let index: Int
+        let offset: CGFloat
+        let target: Int
+    }
+
+    // MARK: - Static Variables
+
+    /// What the page's card beside a vertical sidebar has, so a pane's ring follows its corners.
+    fileprivate static let paneCornerRadius: CGFloat = 10
+    private static let coordinateSpace = "orbit-split-panes"
+    /// Where the pointer brings out a pane's handle.
+    private static let handleArea = CGSize(width: 180, height: 28)
+
     // MARK: - Variables
 
     let cards: [TabStateModel]
@@ -165,10 +180,14 @@ private struct OrbitSplitPanesView: View {
     let onAskAboutSelection: ((BrowserAskPageContext) -> Void)?
     let onOpenCommandPalette: () -> Void
     let onOpenSettings: (BrowserSettingsDestination?) -> Void
-    let onDockAskToSidebar: ((UUID) -> Void)?
+    let onDockAskToSidebar: (() -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var liveSplitFractions: [CGFloat]?
+    @GestureState private var paneDrag: PaneDrag?
+
+    @Environment(\.colorScheme) private var colorScheme
+    private var assignment: BrowserSpaceRuntimeAssignment { BrowserSpaceRuntimeAssignment(space: space) }
 
     // MARK: - Body
 
@@ -201,12 +220,61 @@ private struct OrbitSplitPanesView: View {
                         index: index, count: count, widths: widths, gap: gap,
                         savedFractions: savedFractions, usableWidth: usableWidth, height: proxy.size.height)
                 }
+                if let paneDrag, paneDrag.target != paneDrag.index, widths.indices.contains(paneDrag.target) {
+                    dropTarget
+                        .frame(width: widths[paneDrag.target], height: proxy.size.height)
+                        .position(
+                            x: paneCenter(paneDrag.target, widths: widths, gap: gap), y: proxy.size.height / 2)
+                }
+                if !isOverlayActive {
+                    ForEach(cards.indices, id: \.self) { index in
+                        paneHandle(index: index, widths: widths, gap: gap, isFocused: cards[index].id == focusedTabID)
+                    }
+                }
             }
+            .coordinateSpace(.named(Self.coordinateSpace))
+            .animation(reduceMotion ? nil : OrbitTokens.hoverFade, value: paneDrag?.target)
         }
         .onChange(of: cardIDs) { liveSplitFractions = nil }
     }
 
     // MARK: - Actions - Subviews
+
+    private var dropTarget: some View {
+        let shape = RoundedRectangle(cornerRadius: Self.paneCornerRadius, style: .continuous)
+        return shape.fill(Color.accentColor.opacity(0.14)).allowsHitTesting(false).transition(.opacity)
+    }
+
+    private func paneHandle(index: Int, widths: [CGFloat], gap: CGFloat, isFocused: Bool) -> some View {
+        OrbitSplitPaneHandle(
+            dragOffset: paneDrag?.index == index ? paneDrag?.offset : nil, isFocused: isFocused,
+            area: Self.handleArea, menu: { paneMenu(for: cards[index]) }
+        )
+        .gesture(
+            DragGesture(minimumDistance: 4, coordinateSpace: .named(Self.coordinateSpace))
+                .updating($paneDrag) { value, state, _ in
+                    state = PaneDrag(
+                        index: index, offset: value.translation.width,
+                        target: paneIndex(at: value.location.x, widths: widths, gap: gap))
+                }
+                .onEnded { value in
+                    movePane(index, to: paneIndex(at: value.location.x, widths: widths, gap: gap))
+                }
+        )
+        .position(x: paneCenter(index, widths: widths, gap: gap), y: Self.handleArea.height / 2)
+    }
+
+    @ViewBuilder
+    private func paneMenu(for tab: TabStateModel) -> some View {
+        Group {
+            OrbitSplitMenuItems(tab: tab, space: space, model: model, memberCount: cards.count)
+            Divider()
+            Button("Close Split Pane", systemImage: "xmark", role: .destructive) {
+                OrbitTabActions.close(tab: tab, in: space, model: model)
+            }
+        }
+        .labelStyle(.titleAndIcon)
+    }
 
     private func dividerSeam(
         index: Int, count: Int, widths: [CGFloat], gap: CGFloat, savedFractions: [CGFloat],
@@ -250,6 +318,28 @@ private struct OrbitSplitPanesView: View {
             }
         )
         .position(x: xOffset, y: height / 2)
+    }
+
+    // MARK: - Actions - Moving Panes
+
+    private func movePane(_ index: Int, to target: Int) {
+        guard target != index, cards.indices.contains(index), cards.indices.contains(target),
+            model.browser.moveSplitMember(cards[index].id, by: target - index, matching: assignment)
+        else { return }
+        OrbitHaptics.alignment()
+    }
+
+    private func paneCenter(_ index: Int, widths: [CGFloat], gap: CGFloat) -> CGFloat {
+        widths[..<index].reduce(0) { $0 + $1 + gap } + widths[index] / 2
+    }
+
+    private func paneIndex(at x: CGFloat, widths: [CGFloat], gap: CGFloat) -> Int {
+        var edge: CGFloat = 0
+        for (index, width) in widths.enumerated() {
+            edge += width + gap
+            if x < edge { return index }
+        }
+        return max(0, widths.count - 1)
     }
 
     // MARK: - Actions - Layout
@@ -313,6 +403,90 @@ private struct OrbitSplitPanesView: View {
     }
 }
 
+// MARK: - Split Pane Handle
+
+/// The capsule at the top of a split pane, there only while the pointer is near it. A click opens the pane's menu and
+/// a drag moves the pane. The pane itself offers the same actions to VoiceOver.
+private struct OrbitSplitPaneHandle<MenuContent: View>: View {
+    // MARK: - Variables
+
+    /// How far a drag has taken the capsule, or nil when none is under way.
+    let dragOffset: CGFloat?
+    let isFocused: Bool
+    let area: CGSize
+    @ViewBuilder let menu: () -> MenuContent
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isNear = false
+    @State private var isHovered = false
+    @State private var isMenuOpen = false
+
+    private var isRevealed: Bool { isNear || dragOffset != nil || isMenuOpen }
+    private var isActive: Bool { isHovered || dragOffset != nil || isMenuOpen }
+    private var handleOpacity: Double { isRevealed ? 1 : (isFocused ? 0.45 : 0) }
+
+    // MARK: - Body
+
+    var body: some View {
+        Capsule()
+            // Both show on a light and a dark page, whatever the window's own appearance.
+            .fill(isActive ? Color.accentColor : Color(nsColor: .systemGray))
+            .frame(width: isActive ? 34 : 28, height: 5)
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .contentShape(Rectangle())
+            .onHover { isHovered = $0 }
+            .onTapGesture { openMenu() }
+            .pointerStyle(dragOffset == nil ? .grabIdle : .grabActive)
+            .offset(x: dragOffset ?? 0)
+            .opacity(handleOpacity)
+            .allowsHitTesting(isRevealed || isFocused)
+            .animation(reduceMotion ? nil : OrbitTokens.hoverFade, value: handleOpacity)
+            .animation(reduceMotion ? nil : OrbitTokens.microSpring, value: isActive)
+            .frame(width: area.width, height: area.height, alignment: .top)
+            // Stays put while the capsule is dragged, or it would never hear the pointer leave.
+            .background { OrbitPassiveHoverArea(isHovered: $isNear) }
+            .accessibilityHidden(true)
+    }
+
+    // MARK: - Actions
+
+    private func openMenu() {
+        isMenuOpen = true
+        // The menu tracks the mouse until it closes, so the tap finishes first.
+        Task {
+            NSHostingMenu(rootView: menu()).popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+            isMenuOpen = false
+        }
+    }
+}
+
+/// Follows the pointer over the page without taking its clicks or scrolls.
+private struct OrbitPassiveHoverArea: NSViewRepresentable {
+    @Binding var isHovered: Bool
+
+    func makeNSView(context: Context) -> AreaView { AreaView() }
+    func updateNSView(_ view: AreaView, context: Context) { view.isHovered = $isHovered }
+
+    final class AreaView: NSView {
+        var isHovered: Binding<Bool>?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            for area in trackingAreas where area.owner === self { removeTrackingArea(area) }
+            addTrackingArea(
+                NSTrackingArea(
+                    rect: .zero,
+                    options: [.activeInKeyWindow, .mouseEnteredAndExited, .inVisibleRect, .enabledDuringMouseDrag],
+                    owner: self))
+        }
+
+        override func mouseEntered(with event: NSEvent) { isHovered?.wrappedValue = true }
+        override func mouseExited(with event: NSEvent) { isHovered?.wrappedValue = false }
+    }
+}
+
 // MARK: - Individual Rounded Page Card
 
 /// Equatable snapshot wrapper so split drags resize pane frames without re-evaluating pane content at 120Hz.
@@ -331,10 +505,11 @@ private struct OrbitPaneCardContent: View, Equatable {
     let isSplit: Bool
     let isSpaceLocked: Bool
     let isOverlayActive: Bool
+    let isAIEnabled: Bool
     let onAskAboutSelection: ((BrowserAskPageContext) -> Void)?
     let onOpenCommandPalette: () -> Void
     let onOpenSettings: (BrowserSettingsDestination?) -> Void
-    let onDockAskToSidebar: ((UUID) -> Void)?
+    let onDockAskToSidebar: (() -> Void)?
 
     // MARK: - Initializers
 
@@ -342,12 +517,13 @@ private struct OrbitPaneCardContent: View, Equatable {
         tab: TabStateModel, space: SpaceModel, model: BrowserRootModel, isFirstCard: Bool, isFocused: Bool,
         isSplit: Bool, isSpaceLocked: Bool, isOverlayActive: Bool,
         onAskAboutSelection: ((BrowserAskPageContext) -> Void)?, onOpenCommandPalette: @escaping () -> Void,
-        onOpenSettings: @escaping (BrowserSettingsDestination?) -> Void, onDockAskToSidebar: ((UUID) -> Void)?
+        onOpenSettings: @escaping (BrowserSettingsDestination?) -> Void, onDockAskToSidebar: (() -> Void)?
     ) {
         (self.tab, self.tabID, self.nativeView, self.surface) = (tab, tab.id, tab.nativeView, tab.surface)
         (self.space, self.spaceID, self.model) = (space, space.id, model)
         (self.isFirstCard, self.isFocused, self.isSplit) = (isFirstCard, isFocused, isSplit)
         (self.isSpaceLocked, self.isOverlayActive) = (isSpaceLocked, isOverlayActive)
+        self.isAIEnabled = OhmAIFeatures.shared.isEnabled
         (self.onAskAboutSelection, self.onOpenCommandPalette) = (onAskAboutSelection, onOpenCommandPalette)
         (self.onOpenSettings, self.onDockAskToSidebar) = (onOpenSettings, onDockAskToSidebar)
     }
@@ -359,6 +535,7 @@ private struct OrbitPaneCardContent: View, Equatable {
             && lhs.surface == rhs.surface && lhs.isFirstCard == rhs.isFirstCard && lhs.isFocused == rhs.isFocused
             && lhs.isSplit == rhs.isSplit && lhs.isSpaceLocked == rhs.isSpaceLocked
             && lhs.isOverlayActive == rhs.isOverlayActive
+            && lhs.isAIEnabled == rhs.isAIEnabled
             && (lhs.onAskAboutSelection != nil) == (rhs.onAskAboutSelection != nil)
             && (lhs.onDockAskToSidebar != nil) == (rhs.onDockAskToSidebar != nil)
     }
@@ -373,8 +550,8 @@ private struct OrbitPaneCardContent: View, Equatable {
             isFocused: isFocused, isSplit: isSplit, isOverlayActive: isOverlayActive
         ) {
             ZStack {
-                if tab.nativeView == .ask {
-                    OrbitAskTabView(onOpenSettings: onOpenSettings, onDockToSidebar: onDockAskToSidebar)
+                if tab.nativeView == .ask, isAIEnabled {
+                    OrbitAskTabView(onOpenSettings: onOpenSettings, onMove: onDockAskToSidebar)
                         .transformEnvironment(\.askHoldsWindowControls) { if !isFirstCard { $0 = false } }
                 } else if let page = residentPage {
                     OrbitLiveWebPane(
@@ -395,6 +572,9 @@ private struct OrbitPaneCardContent: View, Equatable {
                         .id(ObjectIdentifier(page))
                     }
                     .overlay { OhmAgentPointerView(mark: OhmPageMarks.shared.marks[tab.id]) }
+                } else if tab.surface.showsPage, !tab.isStartPage {
+                    BrowserStartPageCard.ground
+                        .accessibilityIdentifier("orbit-loading-page-canvas")
                 } else {
                     OrbitEmptyWebView(onOpenCommandPalette: onOpenCommandPalette)
                 }
@@ -418,13 +598,17 @@ private struct OrbitSplitPaneCard<Content: View>: View {
     let isOverlayActive: Bool
     @ViewBuilder let content: Content
 
+    @Environment(\.colorScheme) private var colorScheme
     private var assignment: BrowserSpaceRuntimeAssignment { BrowserSpaceRuntimeAssignment(space: space) }
     private var acceptsFocusClick: Bool { isSplit && !isFocused && !isOverlayActive }
 
     // MARK: - Body
 
     var body: some View {
+        let shape = RoundedRectangle(
+            cornerRadius: isSplit ? OrbitSplitPanesView.paneCornerRadius : 0, style: .continuous)
         content
+            .clipShape(shape)
             .simultaneousGesture(
                 TapGesture().onEnded { if acceptsFocusClick && usesSwiftUIFocusTap { model.focusSplitCard(tab.id) } }
             )
@@ -434,7 +618,14 @@ private struct OrbitSplitPaneCard<Content: View>: View {
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
-            .overlay { if isSplit && isFocused { Rectangle().strokeBorder(.tint).allowsHitTesting(false) } }
+            .overlay {
+                if isSplit && isFocused {
+                    shape.strokeBorder(
+                        Color.accentColor.opacity(colorScheme == .dark ? 0.65 : 0.45), lineWidth: 1.5
+                    )
+                    .allowsHitTesting(false)
+                }
+            }
             .accessibilityActions {
                 if isSplit {
                     if model.browser.canMoveSplitMember(tab.id, by: -1, matching: assignment) {

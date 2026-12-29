@@ -68,10 +68,10 @@ struct OrbitSplitDropPreviewOverlay: View {
                     shape
                         .strokeBorder(Color.accentColor.opacity(0.42), lineWidth: 1.5)
                     VStack(spacing: 6) {
-                        Image(systemName: "rectangle.split.2x1")
+                        Image(systemName: currentPaneCount > 1 ? "rectangle.split.3x1" : "rectangle.split.2x1")
                             .font(.system(size: 18, weight: .medium))
                             .foregroundStyle(.primary)
-                        Text("Open in Split")
+                        Text(currentPaneCount > 1 ? "Add Split Pane" : "Open in Split")
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(.primary)
                     }

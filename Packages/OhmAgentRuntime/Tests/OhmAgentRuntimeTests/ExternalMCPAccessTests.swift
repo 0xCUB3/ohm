@@ -283,7 +283,8 @@ struct SmartStdioBridgeTests {
             (try await bridge.request(4, "tools/list")["result"] as? [String: Any])?["tools"] as? [[String: Any]])
         let names = Set(tools.compactMap { $0["name"] as? String })
         #expect(names == AgentToolCatalog.mcpToolNames)
-        #expect(Set(["browser_evaluate", "browser_console", "browser_network"]).isSubset(of: names))
+        #expect(names.contains("browser_repl") && !names.contains("tool_search") && !names.contains("tool_call"))
+        #expect(!names.contains("browser_evaluate") && !names.contains("browser_console"))
 
         let resources = try #require(
             (try await bridge.request(5, "resources/list")["result"] as? [String: Any])?["resources"]
@@ -302,14 +303,14 @@ struct SmartStdioBridgeTests {
         #expect(await bridge.finish() == 0)
     }
 
-    @Test("Default-socket bridge serves the compact external catalog while Ohm is closed")
+    @Test("Default-socket bridge serves the unified external catalog while Ohm is closed")
     func defaultSocketOfflineCompactToolsList() async throws {
         let missing = "/tmp/ohm-absent-default-\(UUID().uuidString.prefix(8)).sock"
         let bridge = StdioHarness(options: .init(socketPath: missing, socketIsExplicit: false))
         let tools = try #require(
             (try await bridge.request(1, "tools/list")["result"] as? [String: Any])?["tools"] as? [[String: Any]])
         let names = Set(tools.compactMap { $0["name"] as? String })
-        #expect(names == AgentToolCatalog.coreToolNames.intersection(AgentToolCatalog.mcpToolNames))
+        #expect(names == AgentToolCatalog.mcpToolNames)
         #expect(!names.contains("delegate_task") && !names.contains("browser_console"))
         #expect(await bridge.finish() == 0)
     }
@@ -398,16 +399,17 @@ struct ExternalClientAccessTests {
     func liveClientKeyFile() {
         let plain = OhmSocketClient(environment: [:])
         #expect(plain.keyFileURL == OhmUnixMCPServer.defaultKeyURL)
-        #expect(OhmSocketClient(environment: ["OHM_MCP_NONCE": "k"]).keyFileURL == nil)
+        // A nonce belongs to the socket it came with, never to Ohm's own.
+        #expect(OhmSocketClient(environment: ["OHM_MCP_NONCE": "k"]).keyFileURL == OhmUnixMCPServer.defaultKeyURL)
+        let paired = ["OHM_MCP_NONCE": "k", "OHM_MCP_SOCKET": "/tmp/x.sock"]
+        #expect(OhmSocketClient(environment: paired).keyFileURL == nil)
         let targeted = OhmSocketClient(target: OhmLiveTarget(socketPath: "/tmp/x.sock"), environment: [:])
         #expect(targeted.keyFileURL == URL(fileURLWithPath: "/tmp/mcp.key"))
         #expect(OhmSocketClient(target: OhmLiveTarget(nonce: "abc"), environment: [:]).resolvedNonce() == "abc")
         let options = OhmMCPStdioBridge.Options(client: plain)
-        #expect(
-            !options.socketIsExplicit && options.launchApp != nil && options.nonce == nil
-                && options.useCompactToolCatalog)
+        #expect(!options.socketIsExplicit && options.launchApp != nil && options.nonce == nil)
         let targetedOptions = OhmMCPStdioBridge.Options(client: targeted)
-        #expect(targetedOptions.launchApp == nil && !targetedOptions.useCompactToolCatalog)
+        #expect(targetedOptions.launchApp == nil)
     }
 
     @Test(
@@ -586,7 +588,10 @@ struct NewMCPToolTests {
         _ dispatcher: AgentToolDispatcher, _ name: String, _ args: [String: Any],
         _ context: AgentPolicyContext = AgentPolicyContext()
     ) async -> AgentToolResult {
-        await dispatcher.dispatch(AgentToolCall(name: name, argumentsJSON: OhmJSON.string(args)), context: context)
+        let call = AgentToolCall(name: name, argumentsJSON: OhmJSON.string(args))
+        return AgentToolCatalog.replOnlyToolNames.contains(name)
+            ? await dispatcher.dispatchFromREPL(call, context: context)
+            : await dispatcher.dispatch(call, context: context)
     }
 
     @Test("browser_screenshot becomes a native MCP image block (JPEG by default, PNG on request)")
@@ -758,6 +763,92 @@ struct NewMCPToolTests {
             await !call(dispatcher, "browser_open", ["url": "https://example.com/", "returnSnapshot": false]).isError)
     }
 
+    @Test("Dogfooding guards: strict schemas, compact network, vault key check, JS parity, and CLI flags")
+    func dogfoodingSeamGuards() async throws {
+        // EphemeralSecretVault rejects path traversal and separators when called directly.
+        let vault = EphemeralSecretVault()
+        await #expect(throws: AgentDispatchError.self) { _ = try await vault.writeFiles(values: ["../evil": "x"]) }
+        await #expect(throws: AgentDispatchError.self) { _ = try await vault.writeFiles(values: ["a/b": "x"]) }
+        await #expect(throws: AgentDispatchError.self) { _ = try await vault.writeFiles(values: ["": "x"]) }
+
+        // browser_copy is a REPL helper, not a top-level tool.
+        #expect(AgentToolCatalog.replOnlyToolNames.contains("browser_copy"))
+        #expect(!AgentToolCatalog.askMCPToolNames.contains("browser_copy"))
+
+        // browser_snapshot rejects typo {"tab": ...} immediately and fast-fails on empty Start Page.
+        let browser = DevToolsBridge()
+        let dispatcher = AgentToolDispatcher(bridge: browser)
+        let typo = await call(dispatcher, "browser_snapshot", ["tab": UUID().uuidString])
+        #expect(typo.isError && typo.contentJSON.contains("Did you mean 'tabID'?"))
+        #expect(
+            AgentToolDispatcher.isEmptyStartPage("") && AgentToolDispatcher.isEmptyStartPage("about:blank")
+                && AgentToolDispatcher.isEmptyStartPage("ohm://start")
+                && !AgentToolDispatcher.isEmptyStartPage("https://example.com"))
+        #expect(
+            AgentToolDispatcher.isExplicitRememberRequest("Please remember I prefer dark mode")
+                && !AgentToolDispatcher.isExplicitRememberRequest("Summarize this page"))
+        await dispatcher.setOtherAgentTabCheck { _ in true }
+        let otherAgentTab = await call(dispatcher, "browser_snapshot", ["tabID": UUID().uuidString])
+        #expect(otherAgentTab.isError && otherAgentTab.contentJSON.contains("belongs to another agent session"))
+
+        // Unthreaded schedule_task permits inspection/pause/resume/delete when enabled, while create stays fail-closed.
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-w33-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let schedStore = OhmScheduledTaskStore(storeURL: tempDir.appendingPathComponent("schedules.json"))
+        let seededTask = try schedStore.create(
+            title: "Ping", prompt: "hi", schedule: .interval(everySeconds: 120))
+        let cliDispatcher = AgentToolDispatcher(artifactsDirectory: tempDir, scheduledTaskStore: schedStore)
+        await cliDispatcher.setAllowsUnthreadedScheduleAccess(true)
+        let listed = await call(cliDispatcher, "schedule_task", ["action": "list"])
+        #expect(!listed.isError && listed.contentJSON.contains(seededTask.id.uuidString))
+        #expect(
+            await call(
+                cliDispatcher, "schedule_task",
+                [
+                    "action": "create", "title": "NoThread", "prompt": "x",
+                    "scheduleType": "interval", "everySeconds": 60,
+                ]
+            ).isError)
+
+        // OhmJSREPL makePage exposes eval/text parity and compacts TypeError without dumping the script body.
+        let repl = OhmJSREPL(dispatcher: dispatcher, artifactsDirectory: tempDir)
+        let parity = try await repl.evaluate(
+            "({ hasEval: typeof page.eval === 'function', hasText: typeof page.text === 'function' })")
+        #expect(parity.valueJSON.contains("\"hasEval\":true") && parity.valueJSON.contains("\"hasText\":true"))
+        let bigComment = String(repeating: "a", count: 1_900)
+        do {
+            _ = try await repl.evaluate("/* \(bigComment) */\nconst x = null; x.boom();")
+            Issue.record("Expected TypeError from null dereference")
+        } catch {
+            #expect("\(error)".contains("TypeError") && "\(error)".count < 400 && !"\(error)".contains(bigComment))
+        }
+
+        // browser_network defaults to 20 entries and compact projection unless verbose: true.
+        let many = (0..<25).map {
+            AgentNetworkEntry(
+                method: "GET", url: "https://example.com/\($0)", status: 200, resourceType: "fetch",
+                mimeType: "application/json", durationMs: 12, transferSize: 512, timestampMs: Double($0))
+        }
+        await browser.setTelemetry(console: [], network: many)
+        let compact = OhmJSON.parseObject(await call(dispatcher, "browser_network", [:]).contentJSON)
+        let compactEntries = try #require(compact?["entries"] as? [[String: Any]])
+        #expect(compactEntries.count == 20 && compactEntries[0]["type"] as? String == "fetch")
+        #expect(compactEntries[0]["timestampMs"] == nil && compactEntries[0]["transferSize"] == nil)
+        let verbose = OhmJSON.parseObject(await call(dispatcher, "browser_network", ["verbose": true]).contentJSON)
+        let verboseEntries = try #require(verbose?["entries"] as? [[String: Any]])
+        #expect(verboseEntries[0]["timestampMs"] != nil && verboseEntries[0]["resourceType"] as? String == "fetch")
+
+        // Unknown CLI exec flags fail before creating a session record.
+        #expect(throws: AgentSessionRegistryError.self) { try OhmCLIArgParser.parseExec(["--bogus", "hi"]) }
+        #expect(
+            OhmCLIArgParser.knownSubcommands.isSuperset(of: ["close", "eval", "read", "navigate", "ask", "thread"]))
+        #expect(
+            try OhmCLIArgParser.parseSkills(["install", "--target", "claude", "--force"])
+                == .install(target: "claude", force: true))
+        #expect(try OhmCLIArgParser.parseSkills(["uninstall", "--target", "codex"]) == .uninstall(target: "codex"))
+    }
+
     @Test("resources/read serves tabs, spaces and tab text, and never a Private Space tab")
     func resourcesRead() async throws {
         try await withRawServer(tag: "res") { fd, browser in
@@ -805,7 +896,7 @@ struct NewMCPToolTests {
     }
 
     @Test(
-        "Compact external MCP catalog serves core tools, omits false annotations on read-only tools, and supports tool_search + tool_call"
+        "External MCP catalog serves the single list directly, keeps annotations accurate, and refuses hidden/search tools"
     )
     func compactExternalMCPCatalogAndAnnotations() async throws {
         try await withTempDir("ext-compact") { dir in
@@ -813,7 +904,7 @@ struct NewMCPToolTests {
             let browser = DevToolsBridge()
             let server = OhmUnixMCPServer(
                 socketURL: socketURL, dispatcher: AgentToolDispatcher(bridge: browser),
-                requireNonceHandshake: false, allowWorkspaceTools: false, useCompactToolCatalog: true)
+                requireNonceHandshake: false, allowWorkspaceTools: false)
             try await server.start()
             defer { Task { await server.stop() } }
             let fd = try connectRaw(socketURL.path)
@@ -822,8 +913,10 @@ struct NewMCPToolTests {
             let listReply = try await rawRPC(fd, ["jsonrpc": "2.0", "id": 1, "method": "tools/list"])
             let tools = try #require((listReply["result"] as? [String: Any])?["tools"] as? [[String: Any]])
             let names = Set(tools.compactMap { $0["name"] as? String })
-            #expect(names == AgentToolCatalog.coreToolNames.intersection(AgentToolCatalog.mcpToolNames))
+            #expect(names == AgentToolCatalog.mcpToolNames)
             #expect(!names.contains("delegate_task") && !names.contains("browser_console"))
+            #expect(!names.contains("tool_search") && !names.contains("tool_call"))
+            #expect(names.contains("device") && names.contains("memory") && names.contains("activity"))
             let openTool = try #require(tools.first { $0["name"] as? String == "browser_open" })
             let openAnnotations = try #require(openTool["annotations"] as? [String: Any])
             #expect(openAnnotations["readOnlyHint"] == nil)
@@ -834,50 +927,23 @@ struct NewMCPToolTests {
             #expect(tabsAnnotations["readOnlyHint"] as? Bool == true)
             #expect(tabsAnnotations["destructiveHint"] == nil && tabsAnnotations["openWorldHint"] == nil)
 
-            let searchReply = try await rawRPC(
-                fd,
-                [
-                    "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                    "params": ["name": "tool_search", "arguments": ["query": "device_act"]],
-                ])
-            let searchJSON = try #require(OhmJSON.parseObject(toolText(searchReply)))
-            let matches = try #require(searchJSON["matches"] as? [[String: Any]])
-            let deviceAct = try #require(matches.first { $0["name"] as? String == "device_act" })
-            #expect(deviceAct["summary"] as? String == AskPack.current.description(ofTool: "device_act"))
-            #expect(searchJSON["visualGuide"] == nil)
+            for refused in ["tool_search", "tool_call", "browser_console", "workspace_read", "device_act"] {
+                let reply = try await rawRPC(
+                    fd,
+                    [
+                        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                        "params": ["name": refused, "arguments": [String: Any]()],
+                    ])
+                #expect((reply["error"] as? [String: Any])?["code"] as? Int == -32601, "\(refused)")
+            }
 
-            let visualReply = try await rawRPC(
-                fd,
-                [
-                    "jsonrpc": "2.0", "id": 4, "method": "tools/call",
-                    "params": ["name": "tool_search", "arguments": ["query": "ohm-visual"]],
-                ])
-            let visualJSON = try #require(OhmJSON.parseObject(toolText(visualReply)))
-            #expect((visualJSON["matches"] as? [[String: Any]])?.isEmpty == true)
-            #expect(visualJSON["available"] == nil)
-            let visualGuide = try #require(visualJSON["visualGuide"] as? String)
-            #expect(visualGuide == AskPack.current[.visualsGuide])
-            #expect(visualGuide.contains("text/ohm") && visualGuide.contains("text/glsl"))
-
-            let glslReply = try await rawRPC(
-                fd,
-                [
-                    "jsonrpc": "2.0", "id": 5, "method": "tools/call",
-                    "params": ["name": "tool_search", "arguments": ["query": "glsl shader"]],
-                ])
-            let glslJSON = try #require(OhmJSON.parseObject(toolText(glslReply)))
-            #expect(glslJSON["visualGuide"] as? String == AskPack.current[.visualsGuide])
-
-            let callReply = try await rawRPC(
+            let replReply = try await rawRPC(
                 fd,
                 [
                     "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-                    "params": [
-                        "name": "tool_call",
-                        "arguments": ["name": "browser_console", "arguments": ["level": "error"]],
-                    ],
+                    "params": ["name": "browser_repl", "arguments": ["code": "await console({level:'error'})"]],
                 ])
-            #expect(!isToolError(callReply) && toolText(callReply).contains("Failed to load /api/user"))
+            #expect(replReply["error"] == nil)
         }
     }
 
@@ -965,9 +1031,10 @@ struct ExternalAgentSetupTests {
             #expect(throws: ExternalAgentSetupError.unsupported(.codex, .project)) {
                 try setup.install(client: .codex, scope: .project, binaryPath: binary)
             }
-            #expect(throws: ExternalAgentSetupError.self) {
-                try setup.install(client: .antigravity, binaryPath: binary)
+            #expect(throws: ExternalAgentSetupError.unsupported(.antigravity, .project)) {
+                try setup.install(client: .antigravity, scope: .project, binaryPath: binary)
             }
+            #expect(try setup.install(client: .antigravity, scope: .user, binaryPath: binary) == .installed)
         }
     }
 
@@ -1058,7 +1125,9 @@ struct ExternalAgentSetupTests {
                 byClient[.codex]?.isDetected == true
                     && byClient[.codex]?.executablePath?.hasSuffix("/bin/codex") == true)
             #expect(byClient[.opencode]?.isDetected == true && byClient[.opencode]?.executablePath == nil)
-            #expect(byClient[.claude]?.isDetected == false && byClient[.antigravity]?.configPath == nil)
+            #expect(
+                byClient[.claude]?.isDetected == false
+                    && byClient[.antigravity]?.configPath?.hasSuffix("/.gemini/config/mcp_config.json") == true)
             #expect(
                 ExternalAgentClient(argument: "claude-code") == .claude
                     && ExternalAgentClient(argument: "cursor-agent") == .cursor
@@ -1111,5 +1180,77 @@ struct AgentShellAdmissionTests {
         #expect(client(agent.processIdentifier) != .allow && client(agentsShell) != .allow)
         #expect(client(terminal.processIdentifier) == .allow && client(personsShell) == .allow)
         #expect(client(getpid()) == .allow)
+    }
+
+    @Test("Cached tools/list matches full, compact, and excluded tool catalogs")
+    func cachedToolsListParity() {
+        for includeWorkspace in [false, true] {
+            let full = OhmMCPProtocol.toolsListResult(includeWorkspaceTools: includeWorkspace)
+            let fullAgain = OhmMCPProtocol.toolsListResult(includeWorkspaceTools: includeWorkspace)
+            let fullTools = (full["tools"] as? [[String: Any]]) ?? []
+            let fullAgainTools = (fullAgain["tools"] as? [[String: Any]]) ?? []
+            #expect(OhmJSON.string(fullTools) == OhmJSON.string(fullAgainTools))
+
+            let excluded = Set(fullTools.prefix(2).compactMap { $0["name"] as? String })
+            let filtered = OhmMCPProtocol.toolsListResult(
+                includeWorkspaceTools: includeWorkspace, excludedTools: excluded)
+            let filteredNames = Set(
+                ((filtered["tools"] as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String })
+            #expect(filteredNames.isDisjoint(with: excluded))
+            #expect(filteredNames.count == fullTools.count - excluded.count)
+        }
+    }
+
+    @Test("32 simultaneous clients connect and authenticate through async auth without ECONNREFUSED")
+    func thirtyTwoClientBurstConnect() async throws {
+        let dir = URL(fileURLWithPath: "/tmp/ohm-burst-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sock = dir.appendingPathComponent("burst.sock")
+        let nonce = OhmUnixMCPServer.generate256BitNonce()
+        let server = OhmUnixMCPServer(
+            socketURL: sock,
+            sessionNonce: nonce,
+            requireNonceHandshake: true,
+            dispatcherFactory: { _ in AgentToolDispatcher(bridge: MockBrowserBridge()) },
+            clientAuthorizationHandler: { _ in
+                try? await Task.sleep(for: .milliseconds(10))
+                return .allow
+            })
+        try await server.start()
+        defer { Task { await server.stop() } }
+
+        let succeeded = await withTaskGroup(of: Bool.self, returning: Int.self) { group in
+            for idx in 0..<32 {
+                group.addTask {
+                    guard let fd = OhmMCPStdioBridge.connectUnixSocket(path: sock.path) else { return false }
+                    defer { close(fd) }
+                    func send(_ obj: [String: Any]) -> Bool {
+                        guard var data = try? JSONSerialization.data(withJSONObject: obj) else { return false }
+                        data.append(0x0A)
+                        return OhmMCPStdioBridge.writeAll(fd: fd, data: data)
+                    }
+                    guard
+                        send([
+                            "jsonrpc": "2.0", "id": 1, "method": "ohm_auth",
+                            "params": ["nonce": nonce, "clientName": "burst-\(idx)"],
+                        ]),
+                        send(["jsonrpc": "2.0", "id": 2, "method": "tools/list"])
+                    else { return false }
+                    guard let auth = await readLineOffPool(fd).flatMap(OhmJSON.parseObject),
+                        (auth["result"] as? [String: Any])?["authenticated"] as? Bool == true,
+                        let list = await readLineOffPool(fd).flatMap(OhmJSON.parseObject),
+                        let tools = (list["result"] as? [String: Any])?["tools"] as? [[String: Any]],
+                        !tools.isEmpty
+                    else { return false }
+                    return true
+                }
+            }
+            var count = 0
+            for await ok in group where ok { count += 1 }
+            return count
+        }
+        #expect(succeeded == 32)
     }
 }

@@ -33,7 +33,8 @@ struct OrbitAskVisualControls: ViewModifier {
                     if wasHovered || voiceOver {
                         bar
                             .opacity(isHovered || voiceOver ? 1 : 0)
-                            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isHovered)
+                            .animation(
+                                OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: isHovered)
                     }
                 }
                 .contentShape(Rectangle())

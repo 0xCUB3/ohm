@@ -1,6 +1,8 @@
 import Foundation
+import LocalAuthentication
 import Observation
 import OhmCore
+import Security
 
 /// Brings the passwords, verification codes and passkeys another app hands over into the library.
 /// Every incoming item ends with one outcome, nothing saved is replaced, and an import that
@@ -99,20 +101,42 @@ final class VaultImport {
             prepare(try await OhmVaultCXFImporter.importFromSystem(token: token), browser: browser)
             await settled()
         } catch {
-            state = .failed(error.localizedDescription, canRetry: false)
+            state = .failed(Self.message(for: error, fallback: error.localizedDescription), canRetry: false)
+        }
+    }
+
+    /// Reads the passwords in a CSV file the person chose, once a running import is done.
+    func importCSV(from file: URL, browser: BrowserStore) {
+        perform {
+            self.run = nil
+            self.state = .reading
+            let batch = try await Task.detached(priority: .userInitiated) { try Self.batch(from: file) }.value
+            try await self.compare(batch, browser: browser)
         }
     }
 
     /// Compares `batch` with what is saved, once a running import is done, and waits for the
     /// person. Saves nothing.
     func prepare(_ batch: CXFImportBatch, browser: BrowserStore) {
-        perform {
-            guard let spaceID = browser.credentialHome else { throw CredentialVaultError.missingSpace }
-            self.run = Run(
-                batch: batch, spaceID: spaceID, browser: browser,
-                report: CXFImportReport(exporterDisplayName: batch.exporterDisplayName, total: batch.items.count))
-            try await self.preview()
-        }
+        perform { try await self.compare(batch, browser: browser) }
+    }
+
+    private func compare(_ batch: CXFImportBatch, browser: BrowserStore) async throws {
+        guard let spaceID = browser.credentialHome else { throw CredentialVaultError.missingSpace }
+        run = Run(
+            batch: batch, spaceID: spaceID, browser: browser,
+            report: CXFImportReport(exporterDisplayName: batch.exporterDisplayName, total: batch.items.count))
+        try await preview()
+    }
+
+    /// Reads no more of `file` than one byte past the most an import takes, whatever size it claims to be.
+    private nonisolated static func batch(from file: URL) throws -> CXFImportBatch {
+        let isScoped = file.startAccessingSecurityScopedResource()
+        defer { if isScoped { file.stopAccessingSecurityScopedResource() } }
+        guard let handle = try? FileHandle(forReadingFrom: file),
+            let data = try? handle.read(upToCount: VaultCSVImporter.maximumBytes + 1) ?? Data()
+        else { throw VaultCSVImporter.Failure.unreadable }
+        return try VaultCSVImporter.decode(data, named: file.lastPathComponent)
     }
 
     // MARK: - Actions - Importing
@@ -323,18 +347,73 @@ final class VaultImport {
     }
 
     /// What went wrong, in words for the person. Nothing a login holds appears in it.
-    private static func message(for error: any Error) -> String {
+    private static func message(for error: any Error, fallback: String? = nil) -> String {
+        let defaultMessage =
+            fallback ?? String(localized: "Ohm couldn’t save to the Keychain. What was imported so far is kept.")
         switch error {
+        case let failure as VaultCSVImporter.Failure:
+            return failure.localizedDescription
         case OhmVaultError.lockedSpaceBlocked:
-            String(localized: "This Space is locked. Unlock it, then try again.")
+            return String(localized: "This Space is locked. Unlock it, then try again.")
         case OhmVaultError.privateSpaceBlocked, CredentialVaultError.unavailableInPrivateBrowsing:
-            String(localized: "A private window can’t keep passwords.")
+            return String(localized: "A private window can’t keep passwords.")
         case CredentialVaultError.credentialManagerDisabled:
-            String(localized: "Passwords are turned off in this Space.")
+            return String(localized: "Passwords are turned off in this Space.")
         case CredentialVaultError.missingSpace:
-            String(localized: "The Space this import was for is gone.")
+            return String(localized: "The Space this import was for is gone.")
+        case SecurityCredentialKeychainError.status(let status):
+            return keychainMessage(for: status, fallback: defaultMessage)
+        case let error as NSError where error.domain == LAErrorDomain:
+            return authenticationMessage(for: LAError.Code(rawValue: error.code), fallback: defaultMessage)
         default:
-            String(localized: "Ohm couldn’t save to the Keychain. What was imported so far is kept.")
+            return defaultMessage
+        }
+    }
+
+    private static func keychainMessage(for status: OSStatus, fallback: String) -> String {
+        switch status {
+        case errSecInteractionNotAllowed:
+            #if os(macOS)
+                String(
+                    localized:
+                        "The Keychain is locked. Unlock this Mac, then try again. What was imported so far is kept.")
+            #else
+                String(
+                    localized:
+                        "The Keychain is locked. Unlock this device, then try again. What was imported so far is kept.")
+            #endif
+        case errSecAuthFailed:
+            String(localized: "The Keychain rejected authorization. What was imported so far is kept.")
+        case errSecMissingEntitlement:
+            String(localized: "This copy of Ohm doesn’t have Keychain permission.")
+        default:
+            fallback
+        }
+    }
+
+    private static func authenticationMessage(for code: LAError.Code?, fallback: String) -> String {
+        switch code {
+        case .passcodeNotSet:
+            #if os(macOS)
+                String(
+                    localized: "Set a login password in System Settings > Touch ID & Password to import passwords."
+                )
+            #else
+                String(localized: "Set a passcode in Settings > Face ID & Passcode to import passwords.")
+            #endif
+        case .biometryLockout:
+            #if os(macOS)
+                String(
+                    localized:
+                        "Touch ID is locked after too many failed attempts. Unlock with your password, then try again.")
+            #else
+                String(
+                    localized:
+                        "Biometrics are locked after too many failed attempts. Unlock with your passcode, then try again."
+                )
+            #endif
+        default:
+            fallback
         }
     }
 }

@@ -136,6 +136,7 @@ public actor SecureChannel {
     public nonisolated let peer: AuthenticatedPeer
     public nonisolated let asksToLink: Bool
     public nonisolated let usesSecret: Bool
+    public nonisolated var remoteHost: String? { pipe.remoteHost }
     let transcriptHash: Data
     var confirmedLink = false
 

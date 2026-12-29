@@ -63,7 +63,7 @@ private final class OrbitAskFolderTree {
 
     // MARK: - Static Variables
 
-    private static let favorites = [
+    private static let favoriteSymbols = [
         "Desktop": "menubar.dock.rectangle", "Documents": "doc", "Downloads": "arrow.down.circle",
     ]
 
@@ -81,7 +81,7 @@ private final class OrbitAskFolderTree {
     var current: Folder? { path.last }
     var home: FolderListing? { phase(of: nil).listing }
     var listing: FolderListing? { phase(of: current).listing }
-    var favorites: [Folder] { home?.folders.filter { Self.favorites[$0.name] != nil } ?? [] }
+    var favorites: [Folder] { home?.folders.filter { Self.favoriteSymbols[$0.name] != nil } ?? [] }
     private var unreachable: String { String(localized: "\(mac.name) can’t be reached.") }
 
     // MARK: - Initializers
@@ -97,11 +97,15 @@ private final class OrbitAskFolderTree {
     func symbol(of folder: Folder) -> String {
         if folder.path == home?.path { return "house" }
         if home?.disks.contains(folder) == true { return "externaldrive" }
-        return favorites.contains(folder) ? Self.favorites[folder.name] ?? "folder" : "folder"
+        return Self.favoriteSymbols[folder.name].flatMap { home?.folders.contains(folder) == true ? $0 : nil }
+            ?? "folder"
     }
     func ancestors(of path: String) -> [Folder] {
         guard let home else { return [] }
-        let root = ([home.path] + home.disks.map(\.path)).first { path == $0 || path.hasPrefix($0 + "/") } ?? path
+        let under: (String) -> Bool = {
+            path == $0 || (path.hasPrefix($0) && path.utf8.dropFirst($0.utf8.count).first == 0x2F)
+        }
+        let root = under(home.path) ? home.path : home.disks.first { under($0.path) }?.path ?? path
         var ancestors = [Folder(path: path)]
         while let first = ancestors.first, first.path.count > root.count {
             ancestors.insert(Folder(path: (first.path as NSString).deletingLastPathComponent), at: 0)
@@ -202,6 +206,10 @@ private struct OrbitAskFolderContents<Contents: View>: View {
     // MARK: - Panel
 
     private struct OrbitAskFolderPanel: View {
+        // MARK: - Static Variables
+
+        private static let folderIcon = NSWorkspace.shared.icon(for: .folder)
+
         // MARK: - Variables
 
         @Bindable var tree: OrbitAskFolderTree
@@ -317,7 +325,9 @@ private struct OrbitAskFolderContents<Contents: View>: View {
                 }
                 .onKeyPress(keys: [.upArrow, .leftArrow, .delete, "\u{7F}"], phases: .down) { press in
                     guard press.key != .upArrow || press.modifiers.contains(.command) else { return .ignored }
-                    goUp()
+                    if let path = tree.listing?.path, let parent = tree.ancestors(of: path).dropLast().last {
+                        tree.go(to: parent)
+                    }
                     return .handled
                 }
         }
@@ -328,14 +338,10 @@ private struct OrbitAskFolderContents<Contents: View>: View {
             Label {
                 Text(verbatim: folder.name)
             } icon: {
-                Image(nsImage: NSWorkspace.shared.icon(for: .folder)).resizable().frame(width: 16, height: 16)
+                Image(nsImage: Self.folderIcon).resizable().frame(width: 16, height: 16)
             }
         }
         private func open(_ path: String) { tree.go(to: FolderListing.Folder(path: path)) }
-        private func goUp() {
-            guard let path = tree.listing?.path, let parent = tree.ancestors(of: path).dropLast().last else { return }
-            tree.go(to: parent)
-        }
     }
 #else
     // MARK: - Panel
@@ -370,8 +376,9 @@ private struct OrbitAskFolderContents<Contents: View>: View {
             OrbitAskFolderContents(tree: tree, folder: folder, query: query) { found in
                 List {
                     if folder == nil, query.isEmpty {
-                        section("Favorites", tree.favorites)
-                        section("Folders", found.filter { !tree.favorites.contains($0) })
+                        let favorites = tree.favorites
+                        section("Favorites", favorites)
+                        section("Folders", found.filter { !favorites.contains($0) })
                         section("Other Disks", listing?.disks ?? [])
                     } else {
                         ForEach(found, content: row)

@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "package-release-identifier",
+      "category": "internal",
+      "message": "Packaging reads a product build setting's default value when a debug override also sets it.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

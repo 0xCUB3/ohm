@@ -1,1 +1,1 @@
-Open new tabs the user keeps (`url` or `urls`), optionally returning snapshot/read. Default `background: true`; pass `false` only when user explicitly asks to view/open it (or `browser_focus` the main one). Use `browser_copy` or `browser_fetch` for temporary lookups.
+Open new tabs (`url` or `urls`) with the person's signed-in sessions; optional snapshot/read. `background: false` brings a page for the person to the front (default stays in background).

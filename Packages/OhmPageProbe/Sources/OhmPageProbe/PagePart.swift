@@ -35,20 +35,49 @@ public struct PagePart: Decodable, Equatable, Sendable {
 
     /// Waits up to `seconds` for the page's pictures and fonts, and answers where the part `ref` or `selector` names is. It scrolls nothing and changes nothing.
     public static func script(ref: String?, selector: String?, seconds: Double = 4) -> String {
+        script(
+            finding: """
+                const REF = \(ProbeScript.encodeJSONString(ref ?? ""));
+                const SELECTOR = \(ProbeScript.encodeJSONString(selector ?? ""));
+                const entry = REF ? resolveProbeEntry(globalThis.__ohmProbeMap, REF) : null;
+                let el = entry?.el ?? null;
+                if (SELECTOR) try { el = document.querySelector(SELECTOR); } catch { el = null; }
+                if ((REF || SELECTOR) && !el?.isConnected) return JSON.stringify({ missing: true });
+                """, seconds: seconds)
+    }
+
+    /// Answers at once where the page's main video is, as it plays on meanwhile. There is none to show when the main
+    /// media is sound alone or its video is hidden.
+    public static let mainVideoScript = script(
+        finding: """
+            \(PageMediaScript.mainMediaJSHelper)
+            const el = mainMedia(pageMedia());
+            if (el?.tagName !== 'VIDEO' || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return JSON.stringify({ missing: true });
+            const entry = { frameChain: [] };
+            for (let view = el.ownerDocument.defaultView; view?.frameElement; view = view.parent) entry.frameChain.push(view.frameElement);
+            """, seconds: 0)
+
+    /// `finding` sets `el` to the element to show, or null for all in view, and `entry` to the frames it lies in.
+    private static func script(finding: String, seconds: Double) -> String {
         """
             (async () => {
-            const REF = \(ProbeScript.encodeJSONString(ref ?? ""));
-            const SELECTOR = \(ProbeScript.encodeJSONString(selector ?? ""));
             \(ProbeScript.resolveProbeEntryJSHelper)
-            const entry = REF ? resolveProbeEntry(globalThis.__ohmProbeMap, REF) : null;
-            let el = entry?.el ?? null;
-            if (SELECTOR) try { el = document.querySelector(SELECTOR); } catch { el = null; }
-            if ((REF || SELECTOR) && !el?.isConnected) return JSON.stringify({ missing: true });
+            \(finding)
             const place = () => {
             if (!el) return { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
             const rect = el.getBoundingClientRect();
-            const at = viewportOffsetForFrameChain(entry?.frameChain);
-            return { left: rect.left + at.x, top: rect.top + at.y, right: rect.right + at.x, bottom: rect.bottom + at.y };
+            const chain = entry?.frameChain ?? [];
+            const at = viewportOffsetForFrameChain(chain);
+            let box = { left: rect.left + at.x, top: rect.top + at.y, right: rect.right + at.x, bottom: rect.bottom + at.y };
+            for (let i = 0; i < chain.length; i++) {
+            const f = chain[i].getBoundingClientRect();
+            const fa = viewportOffsetForFrameChain(chain.slice(i + 1));
+            box = {
+            left: Math.max(box.left, f.left + fa.x), top: Math.max(box.top, f.top + fa.y),
+            right: Math.min(box.right, f.right + fa.x), bottom: Math.min(box.bottom, f.bottom + fa.y),
+            };
+            }
+            return box;
             };
             const area = place();
             const shows = (rect) => rect.width > 1 && rect.height > 1 && rect.right > area.left && rect.left < area.right
@@ -66,7 +95,8 @@ public struct PagePart: Decodable, Equatable, Sendable {
             had = has;
             }
             };
-            await Promise.race([wait(\(Int(seconds * 1000))), settle()]);
+            const SECONDS = \(seconds);
+            if (SECONDS > 0) await Promise.race([wait(SECONDS * 1000), settle()]);
             const root = el ?? document.body ?? document.documentElement;
             const texts = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
             let words = '';

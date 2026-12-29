@@ -1,5 +1,7 @@
 import AppKit
 import OhmCore
+import OhmPageProbe
+import UserNotifications
 
 /// Ohm's Mac application shell, which either engine's product runs: the
 /// launch, or recovery when the session cannot open; the windows the core
@@ -25,6 +27,8 @@ final class BrowserMacShell {
 
     private struct PendingOpen {
         let urls: [URL]
+        let handoff: PageReference?
+        let isHandoff: Bool
     }
 
     private struct PendingSignIn {
@@ -49,6 +53,7 @@ final class BrowserMacShell {
 
     /// The application, once the launch built it.
     var application: BrowserMacApplication? { running?.application }
+    var pairedMacs: [BrowserLinkedDevice] { application?.ohm.intelligence?.deviceLink.pairedMacs ?? [] }
     /// The windows, once the launch built the application.
     var windows: BrowserMacWindows? { running?.windows }
     /// What lets command line agents in, once the launch built the application.
@@ -60,6 +65,7 @@ final class BrowserMacShell {
 
     init(engineHost: any BrowserMacEngineHost) {
         self.engineHost = engineHost
+        UNUserNotificationCenter.current().delegate = BrowserHostedWebNotificationSystemResponder.shared
     }
 
     // MARK: - Actions - Launch
@@ -98,13 +104,20 @@ final class BrowserMacShell {
         recovery = nil
         guard application.presentsInstalledApplicationUI else { return }
         BrowserMacAppearance.shared.start()
-        askNotifier = OhmAskNotifier(application: application, windows: windows)
         BrowserMacDockTile.shared.start(following: application.browser.core)
         let background = application.launchesInBackground
         windows.openLaunchWindows(activation: background ? .background : .key)
+        askNotifier = OhmAskNotifier(application: application, windows: windows) { [weak windows] in
+            guard let windows else { return nil }
+            let request = BrowserMacWindowRequest.normal(sourceWindowID: nil)
+            windows.open(request, activation: .key)
+            return windows.isBrowserWindowOpen(request.id) ? request.id : nil
+        }
         menuBar.install()
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if OrbitShellKeyMonitor.claims(event) { return event }
             let window = NSApp.keyWindow
+            if (window?.firstResponder as? TakeoverNSView)?.sendsKeysToRemote == true { return event }
             let stage: BrowserMacKeyStage =
                 BrowserWebHostView.isPageContent(window?.firstResponder) ? .beforePage : .beforeOhmView
             let handled = self?.handleShortcut(event, at: stage) == true
@@ -118,12 +131,16 @@ final class BrowserMacShell {
             return handled ? nil : event
         }
         mouseButtons.start()
-        running?.commandLine.start()
+        if OhmAIFeatures.shared.isEnabled {
+            running?.commandLine.start()
+        }
         application.ohm.resumeHostingIfChosen()
         application.filterLists.start()
-        // Sync waits past the first frame, which it would otherwise contend with.
+        // Sync waits past the first frame except during onboarding, where CloudKit should race ahead.
         Task {
-            try? await Task.sleep(for: BrowserCloudSyncController.launchDelay)
+            if application.browser.core.state.setupCompleted != false {
+                try? await Task.sleep(for: BrowserCloudSyncController.launchDelay)
+            }
             await application.sync.start()
         }
         // Another device may have changed something while this Mac slept or the person was elsewhere.
@@ -133,6 +150,14 @@ final class BrowserMacShell {
         ] {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak application] _ in
                 MainActor.assumeIsolated { application?.sync.refresh() }
+            }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+        ) { [weak application] _ in
+            MainActor.assumeIsolated {
+                application?.intelligence?.ask.saveNow()
+                OhmLocalArchiveQueue.flushAllPendingWrites()
             }
         }
         if !background { NSApp.activate(ignoringOtherApps: true) }
@@ -148,7 +173,9 @@ final class BrowserMacShell {
         pendingCredentialExchangeTokens = []
         if let running, !opens.isEmpty {
             Task { @MainActor in
-                for open in opens { await running.externalOpening.open(open.urls) }
+                for open in opens {
+                    await running.externalOpening.open(open.urls, handoff: open.handoff, isHandoff: open.isHandoff)
+                }
             }
         }
         for signIn in signIns {
@@ -171,7 +198,6 @@ final class BrowserMacShell {
             // No agent reaches a Ohm that is going.
             if allowed {
                 running.commandLine.stop()
-                OhmMacComputerScreen.describeBriefly()
                 running.application.stopOhm()
             }
             finish(allowed)
@@ -215,16 +241,18 @@ final class BrowserMacShell {
         return running.dockMenu.menu()
     }
 
-    func openExternal(_ urls: [URL]) -> Bool {
+    func openExternal(_ urls: [URL], handoff: PageReference? = nil, isHandoff: Bool = false) -> Bool {
         let accepted = urls.filter {
             $0.isFileURL ? ExternalLocalDocument.accepts($0) : ExternalWebLink.accepts($0)
         }
         guard !accepted.isEmpty else { return true }
         guard let running else {
-            pendingOpens.append(PendingOpen(urls: accepted))
+            pendingOpens.append(PendingOpen(urls: accepted, handoff: handoff, isHandoff: isHandoff))
             return true
         }
-        Task { @MainActor in await running.externalOpening.open(accepted) }
+        Task { @MainActor in
+            await running.externalOpening.open(accepted, handoff: handoff, isHandoff: isHandoff)
+        }
         return true
     }
 
@@ -233,10 +261,13 @@ final class BrowserMacShell {
             handleCredentialExchange(token: token)
             return true
         }
-        guard activity.activityType == NSUserActivityTypeBrowsingWeb, let url = activity.webpageURL else {
+        guard activity.activityType == NSUserActivityTypeBrowsingWeb, let url = activity.webpageURL,
+            ExternalWebLink.accepts(url)
+        else {
             return false
         }
-        return openExternal([url])
+        let reference = PageReference(handoff: url)
+        return openExternal([reference?.page ?? url], handoff: reference, isHandoff: true)
     }
 
     private func handleCredentialExchange(token: UUID) {

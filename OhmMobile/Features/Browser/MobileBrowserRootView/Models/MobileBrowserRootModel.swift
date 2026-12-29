@@ -41,8 +41,8 @@ final class MobileBrowserRootModel {
     @ObservationIgnored weak var barField: UIView?
     var barScheme: ColorScheme?
     var tabStripHeight: CGFloat = 0
-    @ObservationIgnored weak var ohm: OhmIntelligenceHost?
-    @ObservationIgnored private var isSceneActive = false
+    weak var ohm: OhmIntelligenceHost?
+    private(set) var isSceneActive = false
 
     // MARK: - Initializers
 
@@ -71,15 +71,20 @@ extension MobileBrowserRootModel {
     }
 
     func followSelection() {
+        let spaceID = browser.shownSpace?.id ?? browser.selectedSpaceID
+        if let left = presentation.place.spaceID, left != spaceID, !browser.isPrivateBrowsing {
+            askStore?.clearRequestedChatIfLeaving(to: spaceID)
+        }
         apply(
             .moved(
                 to: .init(
-                    spaceID: browser.shownSpace?.id ?? browser.selectedSpaceID, tabID: browser.shownTab?.id,
-                    isLocked: selectedSpaceIsLocked, canAsk: !browser.isPrivateBrowsing)))
+                    spaceID: spaceID, tabID: browser.shownTab?.id, isLocked: selectedSpaceIsLocked,
+                    canAsk: !browser.isPrivateBrowsing && OhmAIFeatures.shared.isEnabled)))
     }
 
-    private var askDraftKey: UUID? {
-        browser.isPrivateBrowsing ? nil : (presentation.threadID ?? browser.shownSpace?.id)
+    var askDraftKey: UUID? {
+        (!browser.isPrivateBrowsing && OhmAIFeatures.shared.isEnabled)
+            ? (presentation.threadID ?? browser.shownSpace?.id) : nil
     }
 
     private func apply(_ event: BrowserPresentation.Event) {
@@ -87,13 +92,14 @@ extension MobileBrowserRootModel {
         var next = presentation
         let effects = next.apply(event)
         if next != presentation { presentation = next }
-        if !browser.isPrivateBrowsing {
+        if !browser.isPrivateBrowsing, OhmAIFeatures.shared.isEnabled {
             switch event {
             case .typedPrompt(let text): askStore?.setDraft(text, for: askDraftKey)
             case .accepted(_, let threadID):
+                if let previousKey, previousKey != threadID { askStore?.setDraft("", for: previousKey) }
                 askStore?.setDraft("", for: threadID)
                 if let spaceID = browser.shownSpace?.id { askStore?.setDraft("", for: spaceID) }
-            case .ask, .openThread: restoreDraft()
+            case .ask, .goTo: restoreDraft()
             default: if askDraftKey != previousKey { restoreDraft() }
             }
         }
@@ -252,7 +258,7 @@ extension MobileBrowserRootModel {
         return pages.residentPage(matching: .init(tabID: tabID, spaceID: space.id, profileID: space.profileID))
     }
 
-    private func picturePage() {
+    func picturePage() {
         guard let page = selectedPage, presentation.surface != .overview || tabPictures[page.tabID] == nil else {
             return
         }

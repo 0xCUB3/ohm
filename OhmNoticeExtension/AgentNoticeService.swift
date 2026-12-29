@@ -1,3 +1,5 @@
+import Foundation
+import Security
 import UserNotifications
 
 /// Words an agent's notification before it shows, while Ohm is closed. iCloud's push says only that something rang:
@@ -7,6 +9,24 @@ final class AgentNoticeService: UNNotificationServiceExtension {
 
     /// The calls told already, so that of two that rang at once each shows once.
     private static let toldKey = "toldCalls"
+    private static let sharedPreferenceService = "app.ohm.browser.preferences"
+    private static let aiEnabledKey = "ohm.ai.enabled"
+    private static let selectionLock = NSLock()
+    private static var aiEnabled: Bool {
+        let query: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: sharedPreferenceService,
+            kSecAttrAccount: aiEnabledKey,
+            kSecReturnData: true,
+            kSecMatchLimit: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecItemNotFound { return true }
+        guard status == errSecSuccess, let data = item as? Data, let value = String(data: data, encoding: .utf8)
+        else { return false }
+        return value != "0"
+    }
 
     // MARK: - Variables
 
@@ -18,20 +38,27 @@ final class AgentNoticeService: UNNotificationServiceExtension {
     override func didReceive(
         _ request: UNNotificationRequest, withContentHandler show: @escaping (UNNotificationContent) -> Void
     ) {
+        guard Self.aiEnabled else { return show(UNMutableNotificationContent()) }
         let content = (request.content.mutableCopy() as? UNMutableNotificationContent) ?? UNMutableNotificationContent()
         nonisolated(unsafe) let shown = (content: content, show: show)
-        giveUp = { shown.show(shown.content) }
+        giveUp = { shown.show(Self.aiEnabled ? shown.content : UNMutableNotificationContent()) }
         work = Task {
             let delivered = await AgentNotice.delivered()
-            if let runs = try? await AgentRunCloud()?.runs(), !Task.isCancelled {
-                let told = Set(UserDefaults.standard.stringArray(forKey: Self.toldKey) ?? [])
-                    .union(delivered.values.compactMap { $0?.split(separator: "#").first.map(String.init) })
-                UserDefaults.standard.set(
-                    Array(AgentNotice.word(shown.content, for: runs, told: told)), forKey: Self.toldKey)
-                await AgentNotice.clear(delivered, except: runs)
+            if !Task.isCancelled, Self.aiEnabled, let runs = try? await AgentRunCloud()?.runs(),
+                !Task.isCancelled, Self.aiEnabled
+            {
+                let settings = AgentActivitySettings.loadShared()
+                // Two pushes can arrive together. Claim a routed call once across extension instances.
+                Self.selectionLock.withLock {
+                    let told = Set(UserDefaults.standard.stringArray(forKey: Self.toldKey) ?? [])
+                        .union(delivered.values.compactMap { $0?.split(separator: "#").first.map(String.init) })
+                    let updated = AgentNotice.word(shown.content, for: runs, told: told, settings: settings)
+                    UserDefaults.standard.set(Array(updated), forKey: Self.toldKey)
+                }
+                await AgentNotice.clear(delivered, except: runs, settings: settings)
             }
             guard !Task.isCancelled else { return }
-            shown.show(shown.content)
+            shown.show(Self.aiEnabled ? shown.content : UNMutableNotificationContent())
         }
     }
 

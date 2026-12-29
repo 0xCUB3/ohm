@@ -150,6 +150,11 @@ final class BrowserDownloadCenter: NSObject {
         send(ResumeDownload(downloadID: itemID))
     }
 
+    func restart(_ itemID: UUID) {
+        guard item(itemID)?.phase.canRetry == true else { return }
+        send(RestartDownload(downloadID: itemID))
+    }
+
     /// Clears a record whose download ended. One an engine ran also leaves the
     /// engine's own list.
     func clear(_ itemID: UUID) {

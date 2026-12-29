@@ -5,7 +5,6 @@ import SwiftUI
 enum BrowserCommandPaletteMode: Equatable, Sendable {
     case newTab
     case commandBar
-    case history
     case editLocation(String)
     case ask(attachingPage: Bool)
 }
@@ -42,9 +41,14 @@ final class BrowserChromeState {
     private(set) var paletteRevision = 0
     private(set) var askModeSwitchRequest: BrowserCommandPaletteAskSwitchRequest?
     var isDownloadsPresented = false
-    /// The download shown in Quick Look, which goes when its Space locks or another shows.
-    var downloadPreviewURL: URL?
+    var isHistoryPresented = false
+    /// The report the window's sheet shows.
+    var problemReport: ProblemReportDraft?
+    /// Opens a download in the window's Quick Look panel, or nil to close it.
+    @ObservationIgnored var previewDownload: ((URL?) -> Void)?
     var isAskDrawerPresented = false
+    /// Whether the window's Agents tab lists its chats beside the one it shows, or nil where it has no room to.
+    var showsChatList: Bool?
     /// What the window's sidebar is to do next, which it takes once it can.
     var askDrawerRequest: BrowserAskDrawerRequest?
 
@@ -59,14 +63,25 @@ final class BrowserChromeState {
         columnVisibilityStorage = sidebarIsPresented ? .all : .detailOnly
     }
 
+    func dismissDownloadPreview() { previewDownload?(nil) }
+
     func toggleSidebar() { sidebarToggles &+= 1 }
+
+    /// Whether the sidebar a window laid out as `layout` has now is open, or nil where it has none. Vertical tabs lie in
+    /// the window's own, and the other layouts have only the Agents tab's.
+    func showsSidebar(in layout: BrowserTabLayout, onAgents: Bool) -> Bool? {
+        layout.showsSidebar ? columnVisibility != .detailOnly : onAgents ? showsChatList : nil
+    }
 
     func openLocation(_ address: String = "") {
         open(.editLocation(address))
     }
 
     func showHistory() {
-        open(.history)
+        if isCommandPalettePresented {
+            dismissCommandPalette()
+        }
+        isHistoryPresented = true
     }
 
     func presentCommandPalette() {
@@ -119,8 +134,8 @@ final class BrowserChromeState {
         showNotice(.urlCopied)
     }
 
-    func showPageZoomFeedback(_ label: String) {
-        showNotice(.pageZoom(label))
+    func showPageZoomFeedback(_ zoom: CGFloat, defaultZoom: CGFloat, reset: @escaping @MainActor () -> Void) {
+        showNotice(.pageZoom(zoom, defaultZoom: defaultZoom, reset: reset))
     }
 }
 

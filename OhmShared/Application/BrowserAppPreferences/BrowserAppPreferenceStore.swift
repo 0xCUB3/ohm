@@ -37,6 +37,21 @@ final class BrowserAppPreferenceStore {
         set { set { $0.checksSpelling = newValue } }
     }
 
+    var automaticallyEntersPictureInPicture: Bool {
+        get { preferences.automaticallyEntersPictureInPicture }
+        set { set { $0.automaticallyEntersPictureInPicture = newValue } }
+    }
+
+    var floatsVideoOnAppSwitch: Bool {
+        get { preferences.floatsVideoOnAppSwitch }
+        set { set { $0.floatsVideoOnAppSwitch = newValue } }
+    }
+
+    var floatsVideoOnDesktopSwitch: Bool {
+        get { preferences.floatsVideoOnDesktopSwitch }
+        set { set { $0.floatsVideoOnDesktopSwitch = newValue } }
+    }
+
     /// Whether automatic Picture in Picture also floats a video playing
     /// without sound.
     var floatsMutedVideo: Bool {
@@ -48,6 +63,12 @@ final class BrowserAppPreferenceStore {
     var closesWindowWithLastTab: Bool {
         get { preferences.closesWindowWithLastTab }
         set { set { $0.closesWindowWithLastTab = newValue } }
+    }
+
+    /// Whether a link another app opens gets a Mini Window rather than a tab.
+    var opensExternalLinksInMiniWindow: Bool {
+        get { preferences.opensExternalLinksInMiniWindow }
+        set { set { $0.opensExternalLinksInMiniWindow = newValue } }
     }
 
     var redocksVideoOnFocus: Bool {

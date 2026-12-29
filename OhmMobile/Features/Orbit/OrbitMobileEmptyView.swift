@@ -5,6 +5,8 @@ struct OrbitMobileEmptyView: View {
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
+    /// How much of the bottom the floating bar and the system cover.
+    var bottomOverlayInset: CGFloat = 0
     let onTap: () -> Void
 
     private var browser: BrowserStore { model.browser }
@@ -12,7 +14,7 @@ struct OrbitMobileEmptyView: View {
     // MARK: - Body
 
     var body: some View {
-        Color(uiColor: .systemGroupedBackground)
+        BrowserStartPageCard.ground
             .onTapGesture(perform: onTap)
             .overlay {
                 if browser.isPrivateBrowsing {
@@ -20,14 +22,16 @@ struct OrbitMobileEmptyView: View {
                 } else if let space = browser.shownSpace, !model.selectedSpaceIsLocked {
                     BrowserStartPage(
                         space: space, access: model.spaceAccess,
-                        reopen: { browser.restoreArchivedTab($0) }, openAsk: model.openAskTab,
-                        openChat: {
-                            model.openChat($0)
-                            model.openAskTab()
-                        },
-                        open: { model.open($0.absoluteString, inNewTab: false) }
+                        reopen: { browser.restoreArchivedTab($0) }, openAsk: model.askOhm,
+                        openChat: { model.showAsk(.chat($0.id)) },
+                        onPerformChatAction: { model.perform($0, on: $1) },
+                        onShowAllChats: { model.showAsk(.list) },
+                        open: { model.open($0.absoluteString, inNewTab: false) },
+                        tapBackground: onTap,
+                        bottomOverlayInset: bottomOverlayInset,
+                        showsPin: OrbitMobileTokens.isVisibleMobileTab
                     ) {
-                        favoritesGrid(space.shownPins)
+                        favoritesGrid(space.shownPins.filter(OrbitMobileTokens.isVisibleMobileTab))
                     }
                     .id(space.id)
                 }
@@ -42,7 +46,7 @@ struct OrbitMobileEmptyView: View {
                 OrbitStartFavoriteTileView(
                     title: tab.displayTitle,
                     cornerRadius: OrbitMobileTokens.ipadFavoriteTileRadius,
-                    fill: Color(uiColor: .secondarySystemGroupedBackground),
+                    fill: BrowserStartPageCard.surface,
                     borderColor: Color(uiColor: .separator).opacity(0.45),
                     titleColor: .secondary,
                     action: { model.selectTab(tab.id) }

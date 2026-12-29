@@ -26,7 +26,7 @@ public sealed class PaletteSource {
     public static readonly PaletteSource Spaces = new(name: "spaces", title: "Spaces", detail: null, section: PaletteSection.Spaces,
         isSection: true, isEnabledByDefault: true, restingSection: null, finders: [new SpaceFinder()]);
     public static readonly PaletteSource ArchivedTabs = new(name: "archivedTabs", title: "Archived Tabs", detail: null,
-        section: PaletteSection.Archived, isSection: true, isEnabledByDefault: false, restingSection: null, finders: [new ArchiveFinder()]);
+        section: PaletteSection.Archived, isSection: true, isEnabledByDefault: true, restingSection: null, finders: [new ArchiveFinder()]);
     public static readonly PaletteSource Suggestions = new(name: "suggestions", title: "Search Suggestions", detail: null,
         section: PaletteSection.SearchSuggestions, isSection: true, isEnabledByDefault: true, restingSection: null, finders: []);
     public static readonly PaletteSource SettingsPages = new(name: "settingsPages", title: "Settings Pages", detail: "Finds Settings pages by name.",

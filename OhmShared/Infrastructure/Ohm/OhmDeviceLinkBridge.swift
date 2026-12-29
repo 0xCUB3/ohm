@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import OSLog
 import OhmCore
 import OhmDeviceLink
@@ -16,6 +17,42 @@ import Security
 final class OhmDeviceLinkBridge {
     // MARK: - Types
 
+    struct MagicDNSEndpoint: Equatable, Sendable {
+        let host: String
+        let port: UInt16
+    }
+
+    private struct ExpectedExistingPairing {
+        let epoch: UInt64
+        let revocationGeneration: UInt64
+        let fingerprint: String
+        let route: OhmCore.LinkRoute?
+    }
+
+    @MainActor
+    private final class ScreenSharePin {
+        let session: LinkSession
+        let requestID: UUID
+        var grantID: UUID?
+        var takeoverID: UUID?
+        var subscriber: UUID?
+        var reader: Task<Void, Never>?
+        var mediaClient: MediaQUICClient?
+        var client: DeviceLinkClient { DeviceLinkClient(session: session) }
+
+        init(session: LinkSession, requestID: UUID) {
+            self.session = session
+            self.requestID = requestID
+        }
+
+        func detach() async {
+            mediaClient?.close()
+            mediaClient = nil
+            reader?.cancel()
+            if let subscriber { await session.removeSubscriber(id: subscriber) }
+        }
+    }
+
     private struct Link {
         let session: LinkSession
         let route: LinkRouteKind
@@ -26,6 +63,7 @@ final class OhmDeviceLinkBridge {
         case addressWithoutInvite
         case spentInvite
         case unknownDevice
+        case ownDevice
         case staysOnItsMac
         /// The Mac couldn't be reached, or stopped answering.
         case outOfReach(String)
@@ -40,6 +78,7 @@ final class OhmDeviceLinkBridge {
             case .spentInvite:
                 String(localized: "That invite link was already used or replaced. Copy a new one on the Mac.")
             case .unknownDevice: String(localized: "That device is no longer linked.")
+            case .ownDevice: String(localized: "This is the same device. Open this invite on another device.")
             case .staysOnItsMac: String(localized: "Accounts, keys and paths stay on the Mac they belong to.")
             case .outOfReach(let mac):
                 String(
@@ -79,9 +118,37 @@ final class OhmDeviceLinkBridge {
     private static let lastSeenPersistInterval: TimeInterval = 15 * 60
     /// A Mac at full load takes a while to answer, and is there all the same.
     private static let presenceTimeout: Duration = .seconds(10)
+    private static let tailscaleWarmThrottle: Duration = .seconds(5)
+    private static let tailscaleWarmDuration: Duration = .seconds(3)
+    nonisolated private static let tailscaleWarmQueue = DispatchQueue(
+        label: "app.ohm.devicelink.tailscale-warm", qos: .utility)
     nonisolated private static let logger = Logger(subsystem: "app.ohm.browser", category: "DeviceLink")
 
     // MARK: - Variables
+
+    weak var ask: AskSessionStore?
+    weak var localMemory: OhmLocalMemoryBackend?
+    weak var localMemoryStore: MemorySessionStore?
+    var localPresence: (() -> (awake: Bool, unlocked: Bool, foreground: Bool, idle: TimeInterval))?
+    var receiveNotification: ((AgentRun) async -> Bool)?
+    var dismissNotification: ((AgentRun) async -> Void)?
+    var notificationPeers: (() -> [AgentNotificationRouter.Device])?
+    var notifyPeer: ((AgentRun, UUID) async -> Bool)?
+    var dismissPeers: ((AgentRun) async -> Void)?
+    private var presenceSequence: UInt64 = 0
+    private var reporting: [UUID: LinkSession] = [:]
+    var screenSharingChanged: ((UUID, Bool) -> Void)?
+    var screenControlChanged: ((UUID, Bool) -> Void)?
+    private var screenShares: [UUID: ScreenSharePin] = [:]
+    private var takeoverMediaClients: [UUID: MediaQUICClient] = [:]
+    private var legacyViews: [UUID: UUID] = [:]
+    private struct SentPresence: Equatable {
+        let awake: Bool
+        let unlocked: Bool
+        let foreground: Bool
+        let viewed: Set<UUID>
+    }
+    private var sentPresence: [UUID: SentPresence] = [:]
 
     /// Called after the paired devices change.
     var onChange: (() -> Void)?
@@ -89,8 +156,10 @@ final class OhmDeviceLinkBridge {
     var onLink: (() -> Void)?
     /// Where other devices can reach this one, on a Mac that takes connections.
     var ownRoutes: (() async -> [OhmCore.LinkRoute])?
+    /// The tabs a prompt names as a linked Mac may use them, on a Mac that can serve them.
+    var attachedTabs: ((BrowserAskPageContext) async -> [RemoteChatAttachedTab])?
 
-    private let archive = OhmDeviceLinkBridge.archive
+    private let archive: OhmLocalArchive<[LinkedDevice]>
     private var devicesStamp: PairedArchiveStamp?
     private lazy var devices: [LinkedDevice] = {
         devicesStamp = PairedArchiveStamp.read(path: archive.url.path)
@@ -107,21 +176,40 @@ final class OhmDeviceLinkBridge {
     private var doubted: Set<UUID> = []
     private var dials: [UUID: (id: UUID, task: Task<Link, Error>)] = [:]
     private var dialGenerations: [UUID: UInt64] = [:]
+    private var revocationGenerations: [UUID: UInt64] = [:]
+    private var tailscaleWarmTimes: [String: ContinuousClock.Instant] = [:]
+    private var tailscaleWarmConnections: [UUID: (connection: NWConnection, cancelTask: Task<Void, Never>)] = [:]
     private var closeEpoch: UInt64 = 0
-    private var lanTransport: LANLinkTransport?
+    private var lanTransport: (any LinkTransport)?
     private lazy var directTransport = DirectURLLinkTransport()
     private var candidates: [String: LinkCandidate] = [:]
     private var cachedIdentity: DeviceIdentity?
     private var identityTask: (id: UUID, task: Task<DeviceIdentity, Never>)?
     private(set) var syncEngine: PeerSyncEngine?
 
+    // MARK: - Initializers
+
+    init(
+        archive: OhmLocalArchive<[LinkedDevice]> = OhmDeviceLinkBridge.archive,
+        lanTransport: (any LinkTransport)? = nil
+    ) {
+        self.archive = archive
+        self.lanTransport = lanTransport
+    }
+
     var pairedDevices: [BrowserLinkedDevice] {
         reloadDevices()
-        return devices.map { device in
-            BrowserLinkedDevice(
+        let selfID = cachedIdentity?.deviceID
+        let selfFingerprint = cachedIdentity?.fingerprint
+        return devices.compactMap { device in
+            if let selfID, device.id == selfID { return nil }
+            if let selfFingerprint, device.publicKeyFingerprint == selfFingerprint { return nil }
+            return BrowserLinkedDevice(
                 id: device.id, name: device.name, symbol: device.kind.symbolName, isMac: device.kind.isMac,
                 access: device.grantedScope >= .approve ? .askAndTabs : .tabsOnly,
-                allowsRemoteTakeover: device.allowsRemoteTakeover, pairedAt: device.pairedAt,
+                allowsRemoteTakeover: device.allowsRemoteTakeover, allowsScreenSharing: device.allowsScreenSharing,
+                allowsScreenControl: device.allowsScreenControl,
+                pairedAt: device.pairedAt,
                 lastSeenAt: device.lastSeenAt, isReachable: !unreachable.contains(device.id),
                 isConnected: reachable.contains(device.id))
         }
@@ -147,38 +235,54 @@ final class OhmDeviceLinkBridge {
     }
 
     /// Synchronously removes device `id` from paired state and disk, cancelling
-    /// pending dials and returning the detached link-close task, if any.
-    func detach(_ id: UUID) -> Task<Void, Never>? {
-        dialGenerations[id, default: 0] &+= 1
-        reachable.remove(id)
-        unreachable.remove(id)
+    /// pending dials and returning whether removal persisted along with the detached
+    /// link-close task. Leaves in-memory state intact if disk persistence fails.
+    @discardableResult
+    func detach(_ id: UUID) -> (persisted: Bool, closing: Task<Void, Never>?) {
         if FileManager.default.fileExists(atPath: archive.url.path) {
-            if !mutatePairedDevices(
-                action: "remove",
-                {
-                    $0.removeAll { $0.id == id }
-                    return true
-                })
-            {
-                // Still evict the device in memory and tear down its link immediately.
-                devices.removeAll { $0.id == id }
+            guard
+                mutatePairedDevices(
+                    action: "remove",
+                    {
+                        $0.removeAll { $0.id == id }
+                        return true
+                    })
+            else {
+                return (persisted: false, closing: nil)
             }
         } else {
             devices.removeAll { $0.id == id }
             lastError = nil
         }
+        reporting[id] = nil
+        legacyViews[id] = nil
+        sentPresence[id] = nil
+        if screenShares[id]?.reader == nil { screenShares[id] = nil }
+        revocationGenerations[id, default: 0] &+= 1
+        dialGenerations[id, default: 0] &+= 1
+        reachable.remove(id)
+        unreachable.remove(id)
         onChange?()
         dials.removeValue(forKey: id)?.task.cancel()
-        guard let link = links.removeValue(forKey: id) else { return nil }
-        return Task { await link.session.close() }
+        guard let link = links.removeValue(forKey: id) else { return (persisted: true, closing: nil) }
+        return (persisted: true, closing: Task { await link.session.close() })
     }
 
     @discardableResult
     func setAccess(_ access: BrowserDeviceLinkAccess, for id: UUID) -> Bool {
-        updateDevice(id, action: "update access for") { device in
+        let saved = updateDevice(id, action: "update access for") { device in
             device.grantedScope = Self.scope(for: access)
-            if access == .tabsOnly { device.allowsRemoteTakeover = false }
+            if access == .tabsOnly {
+                device.allowsRemoteTakeover = false
+                device.allowsScreenSharing = false
+                device.allowsScreenControl = false
+            }
         }
+        if saved && access == .tabsOnly {
+            screenSharingChanged?(id, false)
+            screenControlChanged?(id, false)
+        }
+        return saved
     }
 
     @discardableResult
@@ -186,6 +290,31 @@ final class OhmDeviceLinkBridge {
         updateDevice(id, action: "update remote Live Page permission for") { device in
             device.allowsRemoteTakeover = allowed && device.grantedScope >= .approve
         }
+    }
+
+    @discardableResult
+    func setAllowsScreenSharing(_ allowed: Bool, for peerID: UUID) -> Bool {
+        let saved = updateDevice(peerID, action: "update screen sharing permission for") { device in
+            device.allowsScreenSharing = allowed && device.grantedScope >= .approve
+            if !device.allowsScreenSharing { device.allowsScreenControl = false }
+        }
+        if saved {
+            let current = devices.first { $0.id == peerID }
+            screenSharingChanged?(peerID, current?.allowsScreenSharing == true)
+            if current?.allowsScreenControl != true { screenControlChanged?(peerID, false) }
+        }
+        return saved
+    }
+
+    @discardableResult
+    func setAllowsScreenControl(_ allowed: Bool, for peerID: UUID) -> Bool {
+        let saved = updateDevice(peerID, action: "update remote control permission for") { device in
+            device.allowsScreenControl = allowed && device.grantedScope >= .approve && device.allowsScreenSharing
+        }
+        if saved {
+            screenControlChanged?(peerID, devices.first { $0.id == peerID }?.allowsScreenControl == true)
+        }
+        return saved
     }
 
     static func scope(for access: BrowserDeviceLinkAccess) -> DeviceLinkScope {
@@ -214,6 +343,102 @@ final class OhmDeviceLinkBridge {
         reloadDevices()
         guard let device = devices.first(where: { $0.id == id }) else { return nil }
         return try? await connect(device)
+    }
+
+    // MARK: - Actions - Tailscale On Demand
+
+    /// Unique MagicDNS `*.ts.net` endpoints from paired Macs' `tailscaleTCP` routes, lowercased with trailing dots trimmed.
+    static func magicDNSHosts(of devices: [LinkedDevice]) -> [MagicDNSEndpoint] {
+        var seen = Set<String>()
+        var endpoints: [MagicDNSEndpoint] = []
+        for device in devices where device.kind.isMac {
+            for route in device.routes where route.kind == .tailscaleTCP {
+                var host = route.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                while host.hasSuffix(".") { host.removeLast() }
+                guard host.hasSuffix(".ts.net"),
+                    host.count > ".ts.net".count,
+                    !host.hasPrefix("."),
+                    !host.contains(".."),
+                    !host.contains("/"),
+                    !host.contains(":"),
+                    !host.contains(where: \.isWhitespace),
+                    seen.insert(host).inserted
+                else { continue }
+                let port =
+                    route.port.flatMap { (1...Int(UInt16.max)).contains($0) ? UInt16($0) : nil }
+                    ?? LANLinkTransport.defaultPort
+                endpoints.append(MagicDNSEndpoint(host: host, port: port))
+            }
+        }
+        return endpoints
+    }
+
+    /// Starts one short-lived `NWConnection` per MagicDNS tailnet (`*.ts.net`) from paired Macs so iOS VPN On Demand
+    /// sees a matching connection even when Bonjour answers first on the local network.
+    func warmTailscaleOnDemand(now: ContinuousClock.Instant = .now) {
+        guard !BrowserLaunchEnvironment.current.requiresIsolation else { return }
+        reloadDevices()
+        let selfID = cachedIdentity?.deviceID
+        let selfFingerprint = cachedIdentity?.fingerprint
+        let macs = devices.filter { device in
+            guard device.kind.isMac else { return false }
+            if let selfID, device.id == selfID { return false }
+            if let selfFingerprint, device.publicKeyFingerprint == selfFingerprint { return false }
+            return true
+        }
+        var warmedTailnets = Set<String>()
+        for target in Self.magicDNSHosts(of: macs) {
+            let tailnetKey = Self.tailnetKey(for: target.host)
+            guard warmedTailnets.insert(tailnetKey).inserted else { continue }
+            if let last = tailscaleWarmTimes[tailnetKey], now - last < Self.tailscaleWarmThrottle { continue }
+            tailscaleWarmTimes[tailnetKey] = now
+            guard let port = NWEndpoint.Port(rawValue: target.port) else { continue }
+            let probeID = UUID()
+            let connection = NWConnection(
+                to: .hostPort(host: .name(target.host, nil), port: port), using: .tcp)
+            let cancelTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: Self.tailscaleWarmDuration)
+                self?.finishTailscaleWarmProbe(probeID)
+            }
+            tailscaleWarmConnections[probeID] = (connection, cancelTask)
+            connection.stateUpdateHandler = { [weak self] state in
+                switch state {
+                case .ready, .failed, .cancelled:
+                    Task { @MainActor [weak self] in self?.finishTailscaleWarmProbe(probeID) }
+                default:
+                    break
+                }
+            }
+            connection.start(queue: Self.tailscaleWarmQueue)
+        }
+    }
+
+    /// Clears the short per-tailnet warm throttle so the next foreground return triggers On Demand immediately.
+    func resetTailscaleWarmThrottle() {
+        tailscaleWarmTimes.removeAll()
+    }
+
+    static func tailnetKey(for host: String) -> String {
+        let labels = host.split(separator: ".")
+        guard labels.count >= 4 else { return host }
+        return labels.suffix(3).joined(separator: ".")
+    }
+
+    private func finishTailscaleWarmProbe(_ id: UUID) {
+        guard let entry = tailscaleWarmConnections.removeValue(forKey: id) else { return }
+        entry.cancelTask.cancel()
+        entry.connection.stateUpdateHandler = nil
+        entry.connection.cancel()
+    }
+
+    private func cancelTailscaleWarmProbes() {
+        let warmProbes = tailscaleWarmConnections
+        tailscaleWarmConnections.removeAll()
+        for entry in warmProbes.values {
+            entry.cancelTask.cancel()
+            entry.connection.stateUpdateHandler = nil
+            entry.connection.cancel()
+        }
     }
 
     // MARK: - Actions - Answers
@@ -249,6 +474,10 @@ final class OhmDeviceLinkBridge {
         switch UniversalLinkInputParser.parse(input) {
         case .invite(let invite)?:
             guard !invite.isExpired() else { throw DeviceLinkError.pairingExpired }
+            let local = await identity()
+            guard invite.hostID != local.deviceID && invite.fingerprint != local.fingerprint else {
+                throw Failure.ownDevice
+            }
             let device = LinkedDevice(
                 id: invite.hostID, name: invite.hostName, kind: invite.hostKind,
                 publicKeyFingerprint: invite.fingerprint,
@@ -404,10 +633,14 @@ final class OhmDeviceLinkBridge {
 
     /// Reconnects an already-paired Mac at an own-network route (such as a Tailscale hostname or IP)
     /// without needing a fresh pairing invite. Strictly pins against existing paired fingerprints so an
-    /// unpaired device is never accepted without an invite secret.
+    /// unpaired device is never accepted without an invite secret, and re-checks both the per-device
+    /// revocation generation and current paired record before committing `keep()`.
     private func reconnectPairedMac(via route: OhmCore.LinkRoute) async throws -> BrowserLinkedDevice {
+        guard reloadDevices() else { throw Failure.addressWithoutInvite }
         let knownMacs = devices.filter { $0.kind.isMac && !$0.publicKeyFingerprint.isEmpty }
         guard route.staysInOwnNetworks, !knownMacs.isEmpty else { throw Failure.addressWithoutInvite }
+        let startRevocationGenerations = Dictionary(
+            uniqueKeysWithValues: knownMacs.map { ($0.id, revocationGenerations[$0.id, default: 0]) })
         let epoch = closeEpoch
         let probe = LinkedDevice(
             name: route.endpoint, kind: .macDesktop, publicKeyFingerprint: "", grantedScope: .approve, routes: [route])
@@ -419,21 +652,41 @@ final class OhmDeviceLinkBridge {
             throw Failure.addressWithoutInvite
         }
         let peer = await established.channel.peer
-        guard closeEpoch == epoch,
-            let existing = knownMacs.first(where: {
+        guard let startRevocationGeneration = startRevocationGenerations[peer.deviceID],
+            let pinnedMatch = knownMacs.first(where: {
                 $0.id == peer.deviceID && $0.publicKeyFingerprint == peer.fingerprint
-            })
+            }),
+            let current = currentPairedForReconnect(
+                id: peer.deviceID, fingerprint: peer.fingerprint,
+                expected: ExpectedExistingPairing(
+                    epoch: epoch, revocationGeneration: startRevocationGeneration,
+                    fingerprint: pinnedMatch.publicKeyFingerprint, route: route))
         else {
             await established.channel.close()
             throw Failure.addressWithoutInvite
         }
         let updated = LinkedDevice(
-            id: existing.id, name: existing.name, kind: existing.kind,
-            publicKeyFingerprint: existing.publicKeyFingerprint, publicKeyData: existing.publicKeyData,
-            grantedScope: existing.grantedScope, allowsRemoteTakeover: existing.allowsRemoteTakeover,
-            routes: existing.routes.contains(route) ? existing.routes : existing.routes + [route],
-            pairedAt: existing.pairedAt, lastSeenAt: Date())
-        return try await keep(updated, over: await open(established))
+            id: current.id, name: current.name, kind: current.kind,
+            publicKeyFingerprint: current.publicKeyFingerprint, publicKeyData: current.publicKeyData,
+            grantedScope: current.grantedScope, allowsRemoteTakeover: current.allowsRemoteTakeover,
+            allowsScreenSharing: current.allowsScreenSharing, allowsScreenControl: current.allowsScreenControl,
+            routes: current.routes.contains(route) ? current.routes : current.routes + [route],
+            pairedAt: current.pairedAt, lastSeenAt: Date())
+        let expected = ExpectedExistingPairing(
+            epoch: epoch, revocationGeneration: startRevocationGeneration,
+            fingerprint: current.publicKeyFingerprint, route: route)
+        return try await keep(updated, over: await open(established), expectedExisting: expected)
+    }
+
+    private func currentPairedForReconnect(
+        id: UUID, fingerprint: String, expected: ExpectedExistingPairing
+    ) -> LinkedDevice? {
+        guard closeEpoch == expected.epoch,
+            revocationGenerations[id, default: 0] == expected.revocationGeneration,
+            fingerprint == expected.fingerprint,
+            reloadDevices()
+        else { return nil }
+        return devices.first { $0.id == id && $0.publicKeyFingerprint == expected.fingerprint && $0.kind.isMac }
     }
 
     private func ensureEpoch(_ epoch: UInt64, closing session: LinkSession) async throws {
@@ -451,13 +704,39 @@ final class OhmDeviceLinkBridge {
     }
 
     /// Keeps the device `link` reached, with what `device` says of its access and routes.
-    private func keep(_ device: LinkedDevice, over link: Link) async throws -> BrowserLinkedDevice {
-        let epoch = closeEpoch
+    private func keep(
+        _ device: LinkedDevice, over link: Link, expectedExisting: ExpectedExistingPairing? = nil
+    ) async throws -> BrowserLinkedDevice {
+        let epoch = expectedExisting?.epoch ?? closeEpoch
         let peer = await link.session.channel.peer
+        let local = await identity()
+        guard peer.deviceID != local.deviceID && peer.fingerprint != local.fingerprint else {
+            await link.session.close()
+            throw Failure.ownDevice
+        }
         try await ensureEpoch(epoch, closing: link.session)
-        let paired = LinkedDevice(
-            id: peer.deviceID, name: peer.displayName, kind: peer.kind, publicKeyFingerprint: peer.fingerprint,
-            publicKeyData: peer.publicKeyData, grantedScope: device.grantedScope, routes: device.routes)
+        let paired: LinkedDevice
+        if let expectedExisting {
+            guard
+                let current = currentPairedForReconnect(
+                    id: peer.deviceID, fingerprint: peer.fingerprint, expected: expectedExisting)
+            else {
+                await link.session.close()
+                throw Failure.unknownDevice
+            }
+            var mergedRoutes = current.routes
+            if let route = expectedExisting.route, !mergedRoutes.contains(route) { mergedRoutes.append(route) }
+            paired = LinkedDevice(
+                id: current.id, name: current.name, kind: current.kind,
+                publicKeyFingerprint: current.publicKeyFingerprint, publicKeyData: current.publicKeyData,
+                grantedScope: current.grantedScope, allowsRemoteTakeover: current.allowsRemoteTakeover,
+                allowsScreenSharing: current.allowsScreenSharing, allowsScreenControl: current.allowsScreenControl,
+                routes: mergedRoutes, pairedAt: current.pairedAt, lastSeenAt: Date())
+        } else {
+            paired = LinkedDevice(
+                id: peer.deviceID, name: peer.displayName, kind: peer.kind, publicKeyFingerprint: peer.fingerprint,
+                publicKeyData: peer.publicKeyData, grantedScope: device.grantedScope, routes: device.routes)
+        }
         // Install the freshly paired link before `remember(paired)` notifies
         // observers so sync subscribers reuse this live session instead of starting a competing
         // dial that displaces it on the host.
@@ -466,13 +745,38 @@ final class OhmDeviceLinkBridge {
         let displaced = links.updateValue(link, forKey: paired.id)
         reachable.insert(paired.id)
         unreachable.remove(paired.id)
-        remember(paired)
-        if let lastError {
-            _ = attachIfCurrent(paired.id, link)
-            reachable.remove(paired.id)
-            await link.session.close()
-            await displaced?.session.close()
-            throw lastError
+        if let expectedExisting {
+            var committed = false
+            let saved = mutatePairedDevices(action: "save", requireFile: true) { current in
+                guard
+                    let index = current.firstIndex(where: {
+                        $0.id == paired.id && $0.publicKeyFingerprint == expectedExisting.fingerprint && $0.kind.isMac
+                    })
+                else { return false }
+                var merged = current[index]
+                if let route = expectedExisting.route, !merged.routes.contains(route) { merged.routes.append(route) }
+                merged.lastSeenAt = Date()
+                current[index] = merged
+                committed = true
+                return true
+            }
+            guard saved && committed else {
+                _ = attachIfCurrent(paired.id, link)
+                reachable.remove(paired.id)
+                await link.session.close()
+                await displaced?.session.close()
+                throw lastError ?? Failure.unknownDevice
+            }
+            onChange?()
+        } else {
+            remember(paired)
+            if let lastError {
+                _ = attachIfCurrent(paired.id, link)
+                reachable.remove(paired.id)
+                await link.session.close()
+                await displaced?.session.close()
+                throw lastError
+            }
         }
         await displaced?.session.close()
         if paired.kind.isMac { exchangeRoutes(with: paired.id, over: link.session) }
@@ -510,12 +814,157 @@ final class OhmDeviceLinkBridge {
 
     /// Whether `error` is the other Mac saying no, rather than not answering.
     static func wasRefused(_ error: Error) -> Bool {
-        if case .handshakeFailed? = error as? DeviceLinkError { return true }
-        return false
+        switch error as? DeviceLinkError {
+        case .handshakeFailed, .requestFailed: true
+        default: false
+        }
     }
 
     func requestAskAccess(on id: UUID) async throws -> RemoteAccessUpgradeResponse {
         try await call(id, retryOnTransportError: true) { try await $0.requestAskAccess() }
+    }
+
+    // MARK: - Actions - Screen Sharing
+
+    func screenShareStatus(on peerID: UUID) async throws -> ScreenShareStatusResponse {
+        let session = try await link(with: peerID)
+        return try await DeviceLinkClient(session: session).screenShareStatus()
+    }
+
+    func requestScreenShare(on peerID: UUID, mode: ScreenShareMode) async throws -> ScreenShareRequestResponse {
+        let request = ScreenShareRequest(mode: mode)
+        if let previous = screenShares[peerID] {
+            await cancelScreenShare(on: peerID, requestID: previous.requestID, grantID: previous.grantID)
+        }
+        let session = try await link(with: peerID)
+        try Task.checkCancellation()
+        guard screenShares[peerID] == nil else { throw ScreenShareAvailability.busy }
+        let pin = ScreenSharePin(session: session, requestID: request.requestID)
+        screenShares[peerID] = pin
+        do {
+            let response = try await pin.client.requestScreenShare(request)
+            guard screenShares[peerID] === pin, response.requestID == pin.requestID else { throw CancellationError() }
+            try Task.checkCancellation()
+            pin.grantID = response.grantID
+            if response.grantID == nil { screenShares[peerID] = nil }
+            return response
+        } catch {
+            if screenShares[peerID] === pin { screenShares[peerID] = nil }
+            Task { try? await pin.client.cancelScreenShare(.init(requestID: pin.requestID, grantID: nil)) }
+            throw error
+        }
+    }
+
+    func screenShareSources(on peerID: UUID, grantID: UUID) async throws -> ScreenShareSourcesResponse {
+        let pin = try screenSharePin(peerID, grantID: grantID)
+        let result = try await pin.client.screenShareSources(grantID: grantID)
+        guard screenShares[peerID] === pin else { throw CancellationError() }
+        return result
+    }
+
+    func openScreenShare(
+        on peerID: UUID, request: ScreenShareOpenRequest,
+        onMediaFrame: (@Sendable (MediaFrame) -> Void)? = nil,
+        onFrame: @escaping @MainActor (TakeoverFrameEvent) -> Void,
+        onEnded: @escaping @MainActor (TakeoverEndedEvent) -> Void
+    ) async throws -> ScreenShareOpenResponse {
+        let pin = try screenSharePin(peerID, grantID: request.grantID)
+        guard pin.subscriber == nil else { throw ScreenShareAvailability.busy }
+        let subscriber = UUID()
+        pin.subscriber = subscriber
+        // Subscribe before open, since an idle desktop may produce just one frame.
+        let stream = await pin.session.subscribeEvents(
+            capability: ScreenShareWire.capabilityID, sessionID: nil, subscriberID: subscriber)
+        do {
+            let response = try await pin.client.openScreenShare(request)
+            guard screenShares[peerID] === pin else { throw CancellationError() }
+            try Task.checkCancellation()
+            let id = response.takeoverID
+            pin.takeoverID = id
+            if let offer = response.media, let host = pin.session.remoteHost, let onMediaFrame {
+                pin.mediaClient?.close()
+                pin.mediaClient = MediaQUICClient(host: host, offer: offer, onFrame: onMediaFrame)
+            }
+            pin.reader = Task { [weak self, weak pin] in
+                var end = TakeoverEndedEvent(takeoverID: id, reason: .disconnected)
+                events: for await event in stream {
+                    guard !Task.isCancelled, let pin, self?.screenShares[peerID] === pin else { break }
+                    guard event.sessionID == id, let decoded = ScreenShareWire.decode(event) else { continue }
+                    switch decoded {
+                    case .frame(let frame): onFrame(frame)
+                    case .ended(let ended):
+                        end = ended
+                        break events
+                    case .preview:
+                        break
+                    }
+                }
+                guard let pin, self?.screenShares[peerID] === pin else { return }
+                pin.mediaClient?.close()
+                pin.mediaClient = nil
+                self?.screenShares[peerID] = nil
+                onEnded(end)
+                await pin.session.removeSubscriber(id: subscriber)
+            }
+            return response
+        } catch {
+            pin.mediaClient?.close()
+            pin.mediaClient = nil
+            pin.subscriber = nil
+            await pin.session.removeSubscriber(id: subscriber)
+            if error is CancellationError || !(error is ScreenShareAvailability) {
+                Task { await self.cancelScreenShare(on: peerID, requestID: pin.requestID, grantID: request.grantID) }
+            }
+            throw error
+        }
+    }
+
+    func switchScreenShare(
+        on peerID: UUID, request: ScreenShareSwitchRequest,
+        onMediaFrame: (@Sendable (MediaFrame) -> Void)? = nil
+    ) async throws -> ScreenShareOpenResponse {
+        let pin = try screenSharePin(peerID, grantID: request.grantID, takeoverID: request.takeoverID)
+        let response = try await pin.client.switchScreenShare(request)
+        guard screenShares[peerID] === pin, response.takeoverID == pin.takeoverID else { throw CancellationError() }
+        if request.relinquishControl != true {
+            pin.mediaClient?.close()
+            pin.mediaClient = nil
+            if let offer = response.media, let host = pin.session.remoteHost, let onMediaFrame {
+                pin.mediaClient = MediaQUICClient(host: host, offer: offer, onFrame: onMediaFrame)
+            }
+        }
+        return response
+    }
+
+    func updateScreenShare(on peerID: UUID, request: TakeoverUpdateRequest) async throws -> TakeoverUpdateResponse {
+        let pin = try screenSharePin(peerID, takeoverID: request.takeoverID)
+        return try await pin.client.updateScreenShare(request)
+    }
+
+    func stopScreenShare(on peerID: UUID, takeoverID: UUID) async {
+        guard let pin = screenShares[peerID], pin.takeoverID == takeoverID else { return }
+        screenShares[peerID] = nil
+        await pin.detach()
+        await Task { try? await pin.client.stopScreenShare(takeoverID: takeoverID) }.value
+    }
+
+    func cancelScreenShare(on peerID: UUID, requestID: UUID?, grantID: UUID?) async {
+        guard let pin = screenShares[peerID], requestID == nil || requestID == pin.requestID,
+            grantID == nil || grantID == pin.grantID
+        else { return }
+        screenShares[peerID] = nil
+        await pin.detach()
+        await Task {
+            try? await pin.client.cancelScreenShare(.init(requestID: pin.requestID, grantID: pin.grantID))
+        }.value
+    }
+
+    private func screenSharePin(_ peerID: UUID, grantID: UUID? = nil, takeoverID: UUID? = nil) throws -> ScreenSharePin
+    {
+        guard let pin = screenShares[peerID], links[peerID]?.session === pin.session,
+            grantID == nil || pin.grantID == grantID, takeoverID == nil || pin.takeoverID == takeoverID
+        else { throw ScreenShareAvailability.unauthorized }
+        return pin
     }
 
     // MARK: - Actions - Live Page Takeover
@@ -526,6 +975,25 @@ final class OhmDeviceLinkBridge {
         }
     }
 
+    func watchPreviews(_ request: PreviewWatchRequest, on id: UUID) async throws -> Bool {
+        try await call(id) { try await $0.watchPreviews(request) }
+    }
+
+    func subscribePreviewEvents(on id: UUID) async throws -> AsyncStream<PreviewImageEvent> {
+        let link = try await connect(try requireDevice(id))
+        let rawEvents = await link.session.subscribeEvents(capability: TakeoverWire.capabilityID, sessionID: nil)
+        return AsyncStream<PreviewImageEvent>(bufferingPolicy: .bufferingNewest(16)) { continuation in
+            let task = Task {
+                for await wire in rawEvents {
+                    guard case .preview(let preview) = TakeoverWire.decode(wire) else { continue }
+                    continuation.yield(preview)
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
     func closeRemoteSurface(chatID: UUID, surfaceID: UUID, on id: UUID) async throws -> Bool {
         try await call(id) { try await $0.closeRemoteSurface(chatID: chatID, surfaceID: surfaceID) }
     }
@@ -533,23 +1001,32 @@ final class OhmDeviceLinkBridge {
     /// Opens a remote Live Page takeover session on `id` and subscribes to its unicast event stream
     /// on the exact same `LinkSession` before issuing `open`, so the first frame is never missed.
     func openTakeover(
-        _ request: TakeoverOpenRequest, on id: UUID
+        _ request: TakeoverOpenRequest, on id: UUID,
+        onMediaFrame: (@Sendable (MediaFrame) -> Void)? = nil
     ) async throws -> (response: TakeoverOpenResponse, events: AsyncStream<TakeoverStreamEvent>) {
         let link = try await connect(try requireDevice(id))
         let rawEvents = await link.session.subscribeEvents(capability: TakeoverWire.capabilityID, sessionID: nil)
         let response = try await DeviceLinkClient(session: link.session).openTakeover(request)
         seen(id)
         let takeoverID = response.takeoverID
-        let filtered = AsyncStream<TakeoverStreamEvent>(bufferingPolicy: .bufferingNewest(8)) { continuation in
+        takeoverMediaClients.removeValue(forKey: id)?.close()
+        if let offer = response.media, let host = link.session.remoteHost, let onMediaFrame {
+            takeoverMediaClients[id] = MediaQUICClient(host: host, offer: offer, onFrame: onMediaFrame)
+        }
+        let filtered = AsyncStream<TakeoverStreamEvent>(bufferingPolicy: .bufferingNewest(2)) { continuation in
             let task = Task {
                 for await wire in rawEvents {
                     guard wire.sessionID == takeoverID, let event = TakeoverWire.decode(wire) else { continue }
+                    if case .preview = event { continue }
                     continuation.yield(event)
                     if case .ended = event { break }
                 }
                 continuation.finish()
             }
-            continuation.onTermination = { _ in task.cancel() }
+            continuation.onTermination = { [weak self] _ in
+                task.cancel()
+                Task { @MainActor in self?.takeoverMediaClients.removeValue(forKey: id)?.close() }
+            }
         }
         return (response, filtered)
     }
@@ -565,6 +1042,7 @@ final class OhmDeviceLinkBridge {
     }
 
     func stopTakeover(_ request: TakeoverStopRequest, on id: UUID) async throws {
+        takeoverMediaClients.removeValue(forKey: id)?.close()
         try await call(id) { try await $0.stopTakeover(request) }
     }
 
@@ -605,11 +1083,76 @@ final class OhmDeviceLinkBridge {
         return await DeviceLinkClient(session: link.session).subscribeAgentFrames(sessionID: sessionID)
     }
 
+    // MARK: - Actions - Notification routing
+
+    func negotiateNotifications(with id: UUID, version: Int?) {
+        guard let ask, OhmAIFeatures.shared.isEnabled, let session = links[id]?.session else { return }
+        let changed = ask.routingHosts.contains(id) != (version != nil)
+        if version != nil { ask.routingHosts.insert(id) } else { ask.routingHosts.remove(id) }
+        if changed || reporting[id] !== session {
+            reporting[id] = session
+            legacyViews[id] = nil
+            sentPresence[id] = nil
+            publishPresence(to: id)
+        }
+    }
+
+    func publishPresence(to host: UUID? = nil, leaving: Bool = false, force: Bool = false) {
+        guard leaving || OhmAIFeatures.shared.isEnabled, let ask else { return }
+        for (id, session) in reporting where host == nil || host == id {
+            guard links[id]?.session === session else { continue }
+            let viewed: Set<UUID> = leaving ? [] : ask.viewedSessions(on: id)
+            let client = DeviceLinkClient(session: session)
+            guard ask.routingHosts.contains(id) else {
+                let first = viewed.min { $0.uuidString < $1.uuidString }
+                guard legacyViews[id] != first else { continue }
+                legacyViews[id] = first
+                Task { try? await client.viewChat(first) }
+                continue
+            }
+            guard let state = localPresence?() else { continue }
+            let next = SentPresence(
+                awake: !leaving && state.awake, unlocked: !leaving && state.unlocked,
+                foreground: !leaving && state.foreground, viewed: state.foreground ? viewed : [])
+            guard force || sentPresence[id] != next else { continue }
+            sentPresence[id] = next
+            presenceSequence &+= 1
+            let report = DevicePresenceReport(
+                awake: next.awake, unlocked: next.unlocked, foreground: next.foreground,
+                idleAge: state.idle.isFinite ? max(0, state.idle) : 86400,
+                viewedSessions: next.viewed, sequence: presenceSequence)
+            Task { try? await client.reportPresence(report) }
+        }
+    }
+
+    private func receive(_ event: LinkStreamEvent, from host: UUID, over session: LinkSession) async {
+        guard let kind = AgentNotificationEvent(rawValue: event.kind),
+            links[host]?.session === session, OhmAIFeatures.shared.isEnabled,
+            let run = try? JSONDecoder().decode(AgentRun.self, from: event.payload),
+            run.macID == host, run.id == event.sessionID
+        else { return }
+        switch kind {
+        case .dismiss: await dismissNotification?(run)
+        case .notify:
+            guard ask?.routingHosts.contains(host) == true, run.calls, !run.isWatched else { return }
+            let accepted = await receiveNotification?(run) ?? false
+            try? await DeviceLinkClient(session: session).acknowledge(
+                .init(eventID: event.eventID, accepted: accepted))
+        }
+    }
+
     /// Yields when paired Mac `id` has other chats to list, until it goes away. A Mac that slept or left the network
     /// says nothing, so it is asked now and then whether it is still there.
     func subscribeChatsChanged(on id: UUID) async -> AsyncStream<Void>? {
         guard let link = await connectedLink(for: id) else { return nil }
         let changes = await DeviceLinkClient(session: link.session).subscribeChatsChanged()
+        let events = await link.session.subscribeEvents(capability: AgentNotificationEvent.capability)
+        let notifications = Task { [weak self] in
+            for await event in events {
+                await self?.receive(event, from: id, over: link.session)
+            }
+            if self?.reporting[id] === link.session { self?.reporting[id] = nil }
+        }
         return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let watch = Task { @MainActor [weak self] in
                 while !Task.isCancelled {
@@ -620,6 +1163,7 @@ final class OhmDeviceLinkBridge {
                             return
                         }
                         self.seen(id)
+                        self.publishPresence(to: id, force: true)
                     }
                     do { try await Task.sleep(for: Self.presenceInterval) } catch { return }
                 }
@@ -631,12 +1175,16 @@ final class OhmDeviceLinkBridge {
             }
             continuation.onTermination = { _ in
                 watch.cancel()
+                notifications.cancel()
                 relay.cancel()
             }
         }
     }
 
-    isolated deinit { sleepObserverTeardown?() }
+    isolated deinit {
+        sleepObserverTeardown?()
+        cancelTailscaleWarmProbes()
+    }
 
     func setScreenAsleep(_ asleep: Bool) {
         isScreenAsleep = asleep
@@ -654,11 +1202,16 @@ final class OhmDeviceLinkBridge {
 
     /// Closes every link, as the app quits.
     func closeAll() async {
+        reporting.removeAll()
+        legacyViews.removeAll()
+        sentPresence.removeAll()
+        screenShares = screenShares.filter { $0.value.reader != nil }
         closeEpoch &+= 1
         let pending = dials
         let open = links
         dials.removeAll()
         links.removeAll()
+        cancelTailscaleWarmProbes()
         reachable.removeAll()
         for dial in pending.values { dial.task.cancel() }
         for link in open.values { await link.session.close() }
@@ -814,6 +1367,7 @@ final class OhmDeviceLinkBridge {
 
     private func pruneClosedLink(for id: UUID) async {
         guard let link = links[id], !(await link.session.isOpen), links[id]?.session === link.session else { return }
+        if screenShares[id]?.session === link.session, screenShares[id]?.reader == nil { screenShares[id] = nil }
         if !(await link.session.isPeerRevoked) { links.removeValue(forKey: id) }
         if reachable.remove(id) != nil { onChange?() }
     }
@@ -958,4 +1512,105 @@ final class OhmDeviceLinkBridge {
         if identityTask?.id == entry.id { identityTask = nil }
         return loaded
     }
+}
+
+// MARK: - Memory
+
+extension OhmDeviceLinkBridge {
+    func memoryChanges(on id: UUID) async -> AsyncStream<Void>? {
+        guard let link = await connectedLink(for: id) else { return nil }
+        return await DeviceLinkClient(session: link.session).subscribeMemoryChanged()
+    }
+
+    /// Only the hosting Mac supplies this allowlist. Nothing on the wire grants access.
+    func serveMemory(_ request: MemoryLinkRequest, spaces: [UUID: String]) async throws -> Data {
+        guard let memory = localMemory else { throw CancellationError() }
+        let selected = request.spaceID.flatMap { spaces[$0] == nil ? nil : $0 }
+        let access = BrowserMemoryAccess(
+            spaceID: selected, isPrivate: false, reviewedSpaceIDs: Set(spaces.keys), isRemote: true)
+        if !request.action.isRead, selected != request.spaceID { throw CancellationError() }
+        switch request.action {
+        case .summary:
+            var summary = try await memory.summary(for: access)
+            summary.vaultURL = nil
+            summary.spaces = spaces
+            return try DeviceLinkCodec.encode(summary)
+        case .blocks(let query, let shared):
+            let scope = shared.map { $0 ? BrowserMemoryScope.shared : .space }
+            let rows = try await memory.blocks(matching: query, scope: scope, for: access)
+            return try DeviceLinkCodec.encode(rows)
+        case .remember(let text, let shared):
+            try await memory.remember(text, scope: shared ? .shared : .space, for: access)
+        case .forget(let id):
+            let change = try await memory.forget(id, for: access)
+            ask?.concealMemory(id)
+            return try DeviceLinkCodec.encode(change)
+        case .undo(let transaction):
+            try await memory.undo(transaction, for: access)
+        case .approve(let id, let digest):
+            try await memory.approve(id, expectedDigest: digest, for: access)
+        case .reject(let id, let digest):
+            try await memory.reject(id, expectedDigest: digest, for: access)
+        case .setProactive(let enabled):
+            try await memory.setProactive(enabled, for: access)
+        }
+        return try DeviceLinkCodec.encode(true)
+    }
+}
+
+/// One Settings selection owns one backend. Switching Macs can't redirect an
+/// in-flight mutation or let a stale reply replace another Mac's notes.
+@MainActor
+final class OhmLinkedMemoryBackend: BrowserMemoryBackend {
+    private let bridge: OhmDeviceLinkBridge
+    let host: UUID
+
+    init(bridge: OhmDeviceLinkBridge, host: UUID) {
+        self.bridge = bridge
+        self.host = host
+    }
+
+    private func send<T: Decodable & Sendable>(_ action: MemoryLinkRequest.Action, for access: BrowserMemoryAccess)
+        async throws -> T
+    {
+        guard !access.isPrivate else { throw CancellationError() }
+        let request = MemoryLinkRequest(spaceID: access.spaceID, action: action)
+        return try await bridge.call(host, retryOnTransportError: action.isRead) { try await $0.memory(request) }
+    }
+
+    func summary(for access: BrowserMemoryAccess) async throws -> BrowserMemorySummary {
+        try await send(.summary, for: access)
+    }
+
+    func blocks(matching query: String, scope: BrowserMemoryScope?, for access: BrowserMemoryAccess) async throws
+        -> [BrowserMemoryBlockRow]
+    {
+        try await send(.blocks(query: query, shared: scope.map { $0 == .shared }), for: access)
+    }
+
+    func remember(_ text: String, scope: BrowserMemoryScope, for access: BrowserMemoryAccess) async throws {
+        let _: Bool = try await send(.remember(text: text, shared: scope == .shared), for: access)
+    }
+
+    func forget(_ blockID: String, for access: BrowserMemoryAccess) async throws -> String? {
+        try await send(.forget(id: blockID), for: access)
+    }
+
+    func undo(_ transactionID: String, for access: BrowserMemoryAccess) async throws {
+        let _: Bool = try await send(.undo(transaction: transactionID), for: access)
+    }
+
+    func approve(_ blockID: String, expectedDigest: String, for access: BrowserMemoryAccess) async throws {
+        let _: Bool = try await send(.approve(id: blockID, digest: expectedDigest), for: access)
+    }
+
+    func reject(_ blockID: String, expectedDigest: String, for access: BrowserMemoryAccess) async throws {
+        let _: Bool = try await send(.reject(id: blockID, digest: expectedDigest), for: access)
+    }
+
+    func setProactive(_ enabled: Bool, for access: BrowserMemoryAccess) async throws {
+        let _: Bool = try await send(.setProactive(enabled), for: access)
+    }
+
+    func relieveMemoryPressure() async {}
 }

@@ -14,7 +14,8 @@ struct MobileBrowserCommand {
         // Tabs
         .newTab: .init(menuTitle: { _ in "New Tab" }, run: { $0.model.openNewTabAndSearch() }),
         .closeTabOrWindow: .init(
-            menuTitle: { _ in "Close Tab" }, isEnabled: { $0.canCloseTab }, run: { $0.closeTab() }),
+            menuTitle: { $0?.showsPeek == true ? "Close Peek" : "Close Tab" },
+            isEnabled: { $0.canCloseTab }, run: { $0.closeTab() }),
         .toggleSelectedTabPinned: .init(
             menuTitle: { $0?.browser.shownTab?.placement == .pinned ? "Unpin Tab" : "Pin Tab" },
             isEnabled: { $0.browser.shownTab != nil }, run: { $0.togglePin() }),
@@ -38,7 +39,9 @@ struct MobileBrowserCommand {
         .mostRecentTabBackward: .init(
             isEnabled: { $0.canJumpToRecentTab }, run: { $0.change { $0.showLeastRecentTab() } }),
         .splitWithNextTab: .init(
-            isEnabled: { $0.browser.allows(.splitWithNextTab) }, run: { $0.splitWithNextTab() }),
+            isEnabled: { $0.browser.allows(.splitWithNextTab) },
+            defaultShortcut: KeyboardShortcut("s", modifiers: [.option, .command]),
+            run: { $0.splitWithNextTab() }),
         .focusNextSplitCard: .init(isEnabled: isInSplit, run: { $0.focusSplitCard(offset: 1) }),
         .focusPreviousSplitCard: .init(isEnabled: isInSplit, run: { $0.focusSplitCard(offset: -1) }),
         .removeTabFromSplit: .init(isEnabled: isInSplit, run: { $0.removeTabFromSplit() }),
@@ -61,24 +64,27 @@ struct MobileBrowserCommand {
         .reloadFromOrigin: .init(isEnabled: hasPage, run: { $0.page?.performReload(.fromOrigin) }),
         .toggleReaderMode: .init(
             menuTitle: { $0?.page?.readerModeState.actionTitle ?? "Show Reader" },
-            isEnabled: { $0.page?.readerModeState.canToggle == true }, run: { $0.page?.toggleReaderMode() }),
+            isEnabled: { $0.page?.readerModeState.canToggle == true },
+            defaultShortcut: KeyboardShortcut("r", modifiers: [.option, .command]),
+            run: { $0.page?.toggleReaderMode() }),
         .toggleContentBlocking: .init(
             menuTitle: { context in
                 context.map { $0.blockingSwitch?.title ?? "Turn Off Blocking on This Site" } ?? "Content Blocking"
-            }, isEnabled: hasPage, run: { $0.toggleContentBlocking() }),
+            }, isAvailable: canToggleContentBlocking, isEnabled: canToggleContentBlocking,
+            run: { $0.toggleContentBlocking() }),
         .blockElement: .init(
             isEnabled: hasPage, run: { context in Task { await context.page?.pickElementToBlock() } }),
         .showBlockedElements: .init(
             isEnabled: { $0.blockedElements?.exist == true }, run: { $0.showBlockedElements() }),
-        .findInPage: .init(isEnabled: hasPage, run: { $0.model.findOnPage() }),
+        .findInPage: .init(isEnabled: hasPage, run: { $0.findOnPage() }),
         .findNext: .init(isEnabled: canFindAgain, run: { $0.page?.find.findAgain(.forward) }),
         .findPrevious: .init(isEnabled: canFindAgain, run: { $0.page?.find.findAgain(.backward) }),
-        .zoomIn: .init(isEnabled: hasPage, run: { $0.model.pages.zoomIn() }),
-        .zoomOut: .init(isEnabled: hasPage, run: { $0.model.pages.zoomOut() }),
-        .actualSize: .init(isEnabled: hasPage, run: { $0.model.pages.resetZoom() }),
-        .copyPageLink: .init(isEnabled: hasPage, run: { $0.model.pages.copyPageLink() }),
-        .copyPageLinkAsMarkdown: .init(isEnabled: hasPage, run: { $0.model.pages.copyPageLinkAsMarkdown() }),
-        .copyPageTitle: .init(isEnabled: hasPage, run: { $0.model.pages.copyPageTitle() }),
+        .zoomIn: .init(isEnabled: hasTabPage, run: { $0.model.pages.zoomIn() }),
+        .zoomOut: .init(isEnabled: hasTabPage, run: { $0.model.pages.zoomOut() }),
+        .actualSize: .init(isEnabled: hasTabPage, run: { $0.model.pages.resetZoom() }),
+        .copyPageLink: .init(isEnabled: hasTabPage, run: { $0.model.pages.copyPageLink() }),
+        .copyPageLinkAsMarkdown: .init(isEnabled: hasTabPage, run: { $0.model.pages.copyPageLinkAsMarkdown() }),
+        .copyPageTitle: .init(isEnabled: hasTabPage, run: { $0.model.pages.copyPageTitle() }),
         .openPageInPrivateWindow: .init(
             menuTitle: { _ in "Open in Private Browsing" }, isAvailable: { !$0.isPrivate }, isEnabled: hasPage,
             run: { $0.openPageInPrivateBrowsing() }),
@@ -91,7 +97,7 @@ struct MobileBrowserCommand {
         // The window
         .toggleSidebar: .init(
             menuTitle: { $0?.model.showsSidebar == true ? "Hide Sidebar" : "Show Sidebar" },
-            run: { $0.toggleSidebar() }),
+            isAvailable: isWide, isEnabled: isWide, run: { $0.toggleSidebar() }),
         .collapseAllFolders: .init(
             isEnabled: { $0.browser.canCollapseShownSpaceFolders(accessController: $0.model.spaceAccess) },
             run: { $0.collapseAllFolders() }),
@@ -101,20 +107,26 @@ struct MobileBrowserCommand {
         // Ask sends what it reads to a paired Mac, so private browsing never
         // offers it.
         .toggleAskPanel: .init(
-            isAvailable: { !$0.isPrivate },
-            run: { $0.model.send($0.model.presentation.isAsking ? .close : .ask(attachingPage: false)) }),
-        .openAsk: .init(isAvailable: { !$0.isPrivate }, run: { $0.model.openAskTab() }),
+            isAvailable: { !$0.isPrivate && OhmAIFeatures.shared.isEnabled },
+            run: { if $0.model.shownAskTab != nil { $0.model.leaveAsk() } else { $0.model.showAsk(focus: true) } }),
+        .openAsk: .init(
+            isAvailable: { !$0.isPrivate && OhmAIFeatures.shared.isEnabled },
+            run: { $0.model.showAsk(focus: true) }),
         .askAboutPage: .init(
-            isAvailable: { !$0.isPrivate }, isEnabled: hasPage, run: { $0.model.send(.ask(attachingPage: true)) }),
+            isAvailable: { !$0.isPrivate && OhmAIFeatures.shared.isEnabled }, isEnabled: hasTabPage,
+            run: { $0.model.showAsk(attaching: $0.browser.shownTab?.id, focus: true) }),
     ]
 
     private static let hasPage = { @MainActor (context: Context) in context.page != nil }
+    private static let hasTabPage = { @MainActor (context: Context) in !context.showsPeek && context.page != nil }
+    private static let canToggleContentBlocking = { @MainActor (context: Context) in context.blockingSwitch != nil }
     private static let showsSite = { @MainActor (context: Context) in
         context.page?.live.displayURL?.host()?.isEmpty == false
     }
     private static let canFindAgain = { @MainActor (context: Context) in context.page?.find.canFindAgain == true }
     private static let isInSplit = { @MainActor (context: Context) in context.browser.allows(.separateSplitTabs) }
     private static let hasOtherSpaces = { @MainActor (context: Context) in context.browser.spaceModels.count > 1 }
+    private static let isWide = { @MainActor (context: Context) in context.model.isWide }
 
     // MARK: - Variables
 
@@ -125,6 +137,8 @@ struct MobileBrowserCommand {
     let isAvailable: @MainActor (Context) -> Bool
     /// Whether it can run in a window it is available in.
     let isEnabled: @MainActor (Context) -> Bool
+    /// Fallback shortcut when the core catalog defines no default for this command.
+    let defaultShortcut: KeyboardShortcut?
     let run: @MainActor (Context) -> Void
 
     // MARK: - Initializers
@@ -133,11 +147,13 @@ struct MobileBrowserCommand {
         menuTitle: @escaping @MainActor (Context?) -> LocalizedStringResource? = { _ in nil },
         isAvailable: @escaping @MainActor (Context) -> Bool = { _ in true },
         isEnabled: @escaping @MainActor (Context) -> Bool = { _ in true },
+        defaultShortcut: KeyboardShortcut? = nil,
         run: @escaping @MainActor (Context) -> Void
     ) {
         self.menuTitle = menuTitle
         self.isAvailable = isAvailable
         self.isEnabled = isEnabled
+        self.defaultShortcut = defaultShortcut
         self.run = run
     }
 }

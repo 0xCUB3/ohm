@@ -1,9 +1,21 @@
 import Foundation
 import ImageIO
+import LocalAuthentication
 import Observation
 import OhmCore
+import OhmDeviceLink
+import UniformTypeIdentifiers
+
+#if os(macOS)
+    import OhmAgentRuntime
+#endif
 
 // MARK: - Types
+
+/// Allows a local Ask backend to report on-demand availability without eagerly touching system models.
+protocol LocalAskAvailabilityChecking: AnyObject {
+    @MainActor var isAvailableLocally: Bool { get }
+}
 
 /// What a paired Mac last offered, the model last chosen there, and what it still has to hear.
 struct AskMacModels: Codable, Sendable {
@@ -15,22 +27,82 @@ struct AskMacModels: Codable, Sendable {
     var spaceIDs: [UUID]?
     var folders: [String: Date]?
     var entries: [ChatFolder]?
+    var hostLoad: DeviceHostLoad?
 }
 
-enum AskAnswerDelivery {
+enum AskAnswerDelivery: Equatable {
+    /// The owner of this device is being asked who they are, before a yes that signs in on a paired Mac.
+    case confirming
     case sending
     case failed
+    case authFailed(String)
+}
+
+/// Where a chat was last shown on Mac so notifications reopen it in the same place.
+enum AskSurfacePlacement: Equatable {
+    case tab
+    case sidebar
+}
+
+/// How reading a chat's turns from its Mac went.
+enum AskTurnsLoad {
+    /// They are here, or came now.
+    case loaded
+    /// The Mac was asked and gave none.
+    case failed
+    /// The Mac can't be reached.
+    case unavailable
 }
 
 /// What a chat's next prompt carries, the same in every field that shows the chat. Never saved.
-struct AskComposer {
+struct AskComposer: Equatable {
     var draft = ""
     var page: BrowserAskPageContext?
     var tabs: [UUID] = []
     var quotes: [ChatQuote] = []
+    var elements: [BrowserAskElement] = []
+    var errors: BrowserAskPageErrors?
     var files: [BrowserAskAttachment] = []
     var omitsPage = false
     var takenOut = BrowserAskTakenOut()
+
+    /// Whether it holds nothing the person wrote or added.
+    var isEmpty: Bool {
+        draft.allSatisfy(\.isWhitespace) && page == nil && tabs.isEmpty && quotes.isEmpty && elements.isEmpty
+            && errors == nil && files.isEmpty
+    }
+
+    /// Whether the person wrote and added nothing. A whole page goes along by itself.
+    var isUntouched: Bool {
+        guard draft.isEmpty else { return false }
+        var rest = self
+        if rest.page?.selection == nil { rest.page = nil }
+        return rest.isEmpty
+    }
+}
+
+/// The model a message field named last for one choice of agent and model, for the next time it shows before the agents
+/// are found.
+struct AskModelLabel: Codable, Equatable {
+    let providerID: String?
+    let symbol: String
+    let title: String
+}
+
+/// Where the person reads in a chat that they scrolled up in.
+struct AskReadingPlace: Equatable {
+    let turnID: UUID
+    /// The turn's place among all of the chat's.
+    let index: Int
+    /// How far into the turn the top of the view is, as a part of its height, which the width of the chat changes.
+    let depth: CGFloat
+}
+
+/// What a chat's message field held before a sent prompt took its place there.
+struct BrowserAskComposerBackup: Equatable {
+    fileprivate let composer: AskComposer
+
+    var draft: String { composer.draft }
 }
 
 struct AskOffer {
@@ -61,7 +133,6 @@ struct AskShellThreadSummary: Identifiable, Equatable, Sendable {
     let hasUnread: Bool
     let hasTurns: Bool
     let hasPendingSecretPrompt: Bool
-    let pendingApprovalID: UUID?
     let isReconnecting: Bool
     let leaseHeldByUser: Bool
     let lifecycleState: BrowserAskLifecycleState
@@ -69,6 +140,10 @@ struct AskShellThreadSummary: Identifiable, Equatable, Sendable {
     let updatedAt: Date
     let lastTurnState: BrowserAskTurnState?
     let hasPendingBackgroundWork: Bool
+    let waitingSince: Date?
+    let hasChildPendingApproval: Bool
+    let activeSubagentCount: Int
+    let totalSubagentCount: Int
     let touchedSpaceIDs: Set<UUID?>
 }
 
@@ -80,35 +155,63 @@ struct AskShellThreadSummary: Identifiable, Equatable, Sendable {
 final class AskSessionStore {
     // MARK: - Static Variables
 
-    static let fullAccessKey = "ohm.ask.fullAccess"
-    private static let maxHydratedThreads = 8
-    private static let deltaBatchInterval: Duration = .milliseconds(100)
+    #if os(macOS)
+        private static let maxHydratedThreads = 8
+    #else
+        private static let maxHydratedThreads = 3
+    #endif
+    private static let deltaBatchInterval: Duration = .milliseconds(16)
     private static let agentTabLife: Duration = .seconds(15 * 60)
     private static let stepsSaveDelay: Duration = .seconds(1)
     private static let prewarmDebounce: Duration = .milliseconds(150)
     private static let remoteProgressInterval: Duration = .seconds(1)
     private static let remoteProgressLimit = 12
     private static let newDraftKey = "new"
+    private static let modelLabelsKey = "ohm.ask.modelLabels"
+    private static let modelEffortsKey = "ohm.ask.modelEfforts"
+    static let autoOffloadDefaultsKey = "ohm.ask.autoOffloadWhenBusy"
     static let remoteRetryDelays: [Duration] = [.seconds(5), .seconds(15), .seconds(30), .seconds(60)]
     static let reconnectDelays: [Duration] = [.seconds(1), .seconds(4), .seconds(10)]
     private static let listedHostName = hostName()
 
     // MARK: - Variables
 
+    /// Lets what runs outside of a turn know that the app quits, before its processes end.
+    @ObservationIgnored var onQuit: (() -> Void)?
     @ObservationIgnored var sendChat: ((ChatMoveRequest) async -> ChatMoveAnswer)?
     var moves: [UUID: Move] = [:]
     @ObservationIgnored var onTurnEvent: ((UUID, UUID, BrowserAskEvent) -> Void)?
+    @ObservationIgnored var isPrivateSpace: ((UUID) -> Bool)?
     @ObservationIgnored var isSpaceLocked: ((UUID) -> Bool)?
+    @ObservationIgnored var localHostLoadProvider: (() -> DeviceHostLoad)?
+    /// How short of memory this Mac is now.
+    @ObservationIgnored var memoryPressure: () -> DeviceMemoryPressure = { .normal }
+    /// The limits other devices sent along with the chats they asked for here.
+    @ObservationIgnored var askedCompactLimits: [UUID: AskCompactionLimit] = [:]
     @ObservationIgnored var spaceIDForTab: ((UUID) -> UUID?)?
     @ObservationIgnored var homeSpaceID: ((UUID?) -> UUID?)?
     @ObservationIgnored var followed: (macs: [UUID], task: Task<Void, Never>)?
     @ObservationIgnored var openLink: ((URL, BrowserAskReadPage?) -> Bool)?
+    @ObservationIgnored weak var memoryLearner: OhmLocalMemoryBackend?
     @ObservationIgnored var onThreadOver: ((UUID) -> Void)?
 
     @ObservationIgnored private var _threads: [BrowserAskThread] = []
     /// Incremented only when the ordered list of `AskShellThreadSummary` values changes; never on streaming text deltas.
     private var shellStatusVersion: UInt64 = 0
     @ObservationIgnored private var lastShellStatusSnapshot: [AskShellThreadSummary] = []
+    /// O(1) lookup caches maintained whenever `_threads` order, membership, parent links, or archive flags change.
+    @ObservationIgnored private var threadIndexByID: [UUID: Int] = [:]
+    @ObservationIgnored private var childrenByParentID: [UUID: [Int]] = [:]
+    @ObservationIgnored private var indexesDirty = true
+    /// Per-thread streaming content signal so text/reasoning/output deltas only invalidate the transcript showing it.
+    @ObservationIgnored private var contentSignals: [UUID: ThreadContentSignal] = [:]
+    @ObservationIgnored var threadsNewsPause: Duration = .seconds(1)
+    @ObservationIgnored private var threadsNews: Task<Void, Never>?
+
+    @Observable
+    final class ThreadContentSignal {
+        var revision: UInt64 = 0
+    }
 
     /// Every thread, most recently used first. Cold threads hold a lightweight summary stub until opened.
     var threads: [BrowserAskThread] {
@@ -126,13 +229,70 @@ final class AskSessionStore {
         withMutation(keyPath: \.threads) {
             body(&_threads)
         }
+        indexesDirty = true
         syncShellStatusIfChanged()
+    }
+
+    private func ensureThreadIndexes() {
+        guard indexesDirty else { return }
+        var byID: [UUID: Int] = [:]
+        byID.reserveCapacity(_threads.count)
+        var byParent: [UUID: [Int]] = [:]
+        for index in _threads.indices {
+            let thread = _threads[index]
+            byID[thread.id] = index
+            if let parentID = thread.parentThreadID, !thread.isArchived {
+                byParent[parentID, default: []].append(index)
+            }
+        }
+        threadIndexByID = byID
+        childrenByParentID = byParent
+        indexesDirty = false
+    }
+
+    /// Subscribes the caller to streaming content deltas for `id` only, leaving all other threads and sidebars quiet.
+    func observeContent(of id: UUID) {
+        let signal: ThreadContentSignal
+        if let existing = contentSignals[id] {
+            signal = existing
+        } else {
+            let created = ThreadContentSignal()
+            contentSignals[id] = created
+            signal = created
+        }
+        _ = signal.revision
+    }
+
+    /// Tells whoever lists the chats of what is being written in them, once in a while and not with every word.
+    private func tellThreadsSoon() {
+        guard threadsNews == nil else { return }
+        threadsNews = Task { [weak self, threadsNewsPause] in
+            try? await Task.sleep(for: threadsNewsPause)
+            guard let self else { return }
+            threadsNews = nil
+            withMutation(keyPath: \.threads) {}
+        }
+    }
+
+    private func signalContentChanged(for id: UUID) {
+        contentSignals[id]?.revision &+= 1
     }
     private(set) var previewTabIDs: [UUID: [UUID]] = [:]
     var shown: [UUID: Shown] = [:]
     @ObservationIgnored var chatsBesideTabs: [UUID: UUID] = [:]
+    /// Where the person left each chat they aren't at the end of, for the sidebar and the Ask tab alike.
+    @ObservationIgnored var readingPlaces: [UUID: AskReadingPlace] = [:]
+    @ObservationIgnored private var modelLabels: [String: AskModelLabel] =
+        UserDefaults.standard.data(forKey: modelLabelsKey)
+        .flatMap { try? JSONDecoder().decode([String: AskModelLabel].self, from: $0) } ?? [:]
+    /// The effort each model was last given, by its Mac, provider and ID.
+    var modelEfforts = UserDefaults.standard.dictionary(forKey: modelEffortsKey) as? [String: String] ?? [:] {
+        didSet { UserDefaults.standard.set(modelEfforts, forKey: Self.modelEffortsKey) }
+    }
     var composers: [UUID?: AskComposer] = [:]
     private var offers: [UUID: AskOffer] = [:]
+    /// The message field a sent prompt was last put back in, as it was left then, and what the prompt took the place of.
+    @ObservationIgnored private var lastEdit: (id: UUID, composer: AskComposer, displaced: BrowserAskComposerBackup?)?
     private(set) var providers: [BrowserAskProvider] = []
     var macModels: [UUID: AskMacModels] = [:]
     private var remoteRefreshes: [UUID: (task: Task<Void, Never>, isForced: Bool)] = [:]
@@ -149,13 +309,6 @@ final class AskSessionStore {
     @ObservationIgnored var answerSecretPrompt:
         ((_ requestID: UUID, _ values: [String: String], _ approved: Bool) -> Void)?
 
-    var grantsFullAccess = UserDefaults.standard.bool(forKey: AskSessionStore.fullAccessKey) {
-        didSet {
-            UserDefaults.standard.set(grantsFullAccess, forKey: Self.fullAccessKey)
-            stopFreeAgents()
-        }
-    }
-
     var trust = OhmAskTrust.saved {
         didSet {
             trust.save()
@@ -166,10 +319,9 @@ final class AskSessionStore {
     }
 
     var permissions: AskPermissions {
-        get { AskPermissions(dial: trust.dial, editsFiles: grantsFullAccess) }
+        get { AskPermissions(dial: trust.dial, editsFiles: trust.dial != .look) }
         set {
             if trust.dial != newValue.dial { trust.dial = newValue.dial }
-            if grantsFullAccess != newValue.editsFiles { grantsFullAccess = newValue.editsFiles }
         }
     }
 
@@ -180,27 +332,49 @@ final class AskSessionStore {
         didSet { UserDefaults.standard.set(shownFolder, forKey: "ohm.ask.shownFolder") }
     }
     @ObservationIgnored var trustDialChanged: ((_ isHere: Bool) -> Void)?
-    var runsLocally: Bool { local != nil }
+    var runsLocally: Bool {
+        if let checking = local as? any LocalAskAvailabilityChecking {
+            return checking.isAvailableLocally
+        }
+        return local != nil
+    }
     var localHostDisplayName: String { Self.hostName() }
+    #if os(macOS)
+        var scheduledTaskStore: OhmScheduledTaskStore? { local?.liveScheduledTaskStore }
+        /// Takes up what a quit left undone. The turns it cut short are noted first, so the wakes of the jobs and
+        /// watches restored next wait for them.
+        func resumeBackgroundWork() {
+            resumeInterruptedTurns()
+            local?.resumeBackgroundWork()
+        }
+    #endif
     var hostAccessGrantCommand: String {
         let escaped = localHostDisplayName.replacingOccurrences(of: "'", with: "'\\''")
         return "ohm devices access '\(escaped)' ask"
     }
 
+    @ObservationIgnored var localHostIdentity: (name: String, symbol: String)?
+
     var hosts: [BrowserAskHost] {
         #if os(macOS)
-            let localName = Self.listedHostName
-            let localSymbol = localName.localizedCaseInsensitiveContains("book") ? "laptopcomputer" : "desktopcomputer"
+            let defaultName = Self.listedHostName
+            let defaultSymbol =
+                defaultName.localizedCaseInsensitiveContains("book") ? "laptopcomputer" : "desktopcomputer"
         #else
-            let localName = String(localized: "This Mac")
-            let localSymbol = "desktopcomputer"
+            let defaultName = String(localized: "This Device")
+            let defaultSymbol = "iphone"
         #endif
+        let localName = localHostIdentity?.name ?? defaultName
+        let localSymbol = localHostIdentity?.symbol ?? defaultSymbol
         let localHosts =
             runsLocally
             ? [BrowserAskHost(id: nil, name: localName, symbol: localSymbol, isReachable: true)] : []
         return localHosts
             + deviceLink.pairedMacs.map {
-                BrowserAskHost(id: $0.id, name: $0.name, symbol: $0.symbol, isReachable: $0.isReachable)
+                BrowserAskHost(
+                    id: $0.id, name: $0.name, symbol: $0.symbol, isReachable: $0.isReachable,
+                    access: $0.access,
+                    load: macModels[$0.id]?.hostLoad ?? macModels[$0.id]?.snapshot?.hostLoad)
             }
     }
 
@@ -211,6 +385,11 @@ final class AskSessionStore {
     @ObservationIgnored private let indexArchive: OhmLocalArchive<AskThreadIndex>
     @ObservationIgnored private let threadsDirectory: URL
     @ObservationIgnored private let draftsArchive: OhmLocalArchive<[String: String]>
+    @ObservationIgnored private let draftAttachmentsArchive: OhmLocalArchive<[String: [BrowserAskAttachment]]>
+    @ObservationIgnored private var persistedDrafts: [String: String] = [:]
+    @ObservationIgnored private var persistedDraftAttachments: [String: [BrowserAskAttachment]] = [:]
+    @ObservationIgnored private var draftsDirty = false
+    @ObservationIgnored private var draftAttachmentsDirty = false
     @ObservationIgnored private let works: AskStepWorkArchive
     @ObservationIgnored let files: AskFileCache
     @ObservationIgnored var sites: OrbitAskSites?
@@ -227,7 +406,9 @@ final class AskSessionStore {
     @ObservationIgnored private var titleTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var stepsSave: Task<Void, Never>?
     @ObservationIgnored private let reconnectDelays: [Duration]
+    @ObservationIgnored private let authenticator: any BrowserDeviceAuthenticating
     @ObservationIgnored var running: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var offloadedSessions: [UUID: UUID] = [:]
     @ObservationIgnored var orchestration = OrchestrationState()
     @ObservationIgnored private var _backgroundWorkRevision: Int = 0
     var backgroundWorkRevision: Int {
@@ -244,18 +425,29 @@ final class AskSessionStore {
     }
     @ObservationIgnored var pendingBackgroundTasksByThread: [UUID: [AskPendingBackgroundTask]] = [:]
     @ObservationIgnored var wakeCoalesceDelay: Duration = .milliseconds(80)
-    @ObservationIgnored var macSyncs: [UUID: Task<Void, Never>] = [:]
-    @ObservationIgnored private var providerSettingsSyncGeneration = 0
+    /// How long a task on another Mac is looked for again before the chat that waits for it hears that it can't be.
+    @ObservationIgnored var delegatedRetryDelays: [Duration] = [.seconds(2), .seconds(4), .seconds(5)]
+    @ObservationIgnored var macGenerations: [UUID: Int] = [:]
+    @ObservationIgnored var macSyncs: [UUID: Task<Bool, Never>] = [:]
     @ObservationIgnored private var providerRefreshGeneration = 0
     @ObservationIgnored private var providerRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var activeDeltaBatchers: [UUID: AskDeltaBatcher] = [:]
     @ObservationIgnored private var clearedWorkspaces: Set<UUID> = []
     @ObservationIgnored private var leaseGates: [UUID: OhmHandLeaseGate] = [:]
-    @ObservationIgnored private var viewedThreadBySurface: [UUID: UUID] = [:]
-    @ObservationIgnored private var viewedThreadByDevice: [UUID: UUID] = [:]
+    @ObservationIgnored private var lastPlacementByThreadID: [UUID: AskSurfacePlacement] = [:]
+    @ObservationIgnored private var lastSurfacePlacement: AskSurfacePlacement?
+    private var viewedThreadBySurface: [UUID: UUID] = [:]
+    private var viewedThreadsByDevice: [UUID: (sessions: Set<UUID>, expires: Date)] = [:]
     var isPersonHere = true {
-        didSet { if isPersonHere { for id in Set(viewedThreadBySurface.values) { markRead(id) } } }
+        didSet {
+            guard oldValue != isPersonHere else { return }
+            if isPersonHere { for id in Set(viewedThreadBySurface.values) { markRead(id) } }
+            deviceLink.bridge.publishPresence()
+        }
     }
+    var notificationDestination: AgentNotificationDestination?
+    var notificationWindowID: UUID?
+    var routingHosts: Set<UUID> = []
     var heardMacs: Set<UUID> = []
     var requestedChatID: UUID?
     @ObservationIgnored private var reservedDraft: (threadID: UUID, spaceID: UUID?)?
@@ -285,13 +477,31 @@ final class AskSessionStore {
     @ObservationIgnored private var coldReadCache: [UUID: [BrowserAskTurn]] = [:]
     @ObservationIgnored private var cancellationGeneration: [UUID: UInt64] = [:]
 
+    /// The turns of this Mac a restart can go on with. Nil on a device that runs no agents.
+    @ObservationIgnored let restartLedger: AskRestartLedger?
+    /// The chats whose turn waits to go on after a restart, in order.
+    @ObservationIgnored var pendingRestarts: [UUID] = []
+    /// Whether Ask was put away for a quit, when no wake may start a turn any more.
+    @ObservationIgnored var isSuspended = false
+    /// The turns that went on by themselves after a restart, of which only a few run at once.
+    @ObservationIgnored var restartedTurns: Set<UUID> = []
+    @ObservationIgnored var restartedAt = Date.distantPast
+    /// Waits for the windows, Spaces and agents to be there. Nil once they are.
+    @ObservationIgnored var restartSettling: Task<Void, Never>?
+    @ObservationIgnored var restartSettleDelay: Duration = .milliseconds(200)
+    @ObservationIgnored var allowsRestartResume: () -> Bool = {
+        OhmAIFeatures.shared.isEnabled && !BrowserLaunchEnvironment.current.requiresIsolation
+            && UserDefaults.standard.object(forKey: AskRestartLedger.autoResumeDefaultsKey) as? Bool ?? true
+    }
+
     // MARK: - Initializers
 
     init(
         local: (any BrowserAskBackend)?, remote: any BrowserAskBackend, deviceLink: DeviceLinkSessionStore,
         archive: OhmLocalArchive<[BrowserAskThread]> = OhmLocalArchive("Ask", "threads.json"),
         lastFolders: AskLastFolders = .shared,
-        reconnectDelays: [Duration] = AskSessionStore.reconnectDelays
+        reconnectDelays: [Duration] = AskSessionStore.reconnectDelays,
+        authenticator: any BrowserDeviceAuthenticating = SystemBrowserDeviceAuthenticator()
     ) {
         self.local = local
         self.remote = remote
@@ -300,6 +510,7 @@ final class AskSessionStore {
         self.archive = archive
         self.lastFolders = lastFolders
         self.reconnectDelays = reconnectDelays
+        self.authenticator = authenticator
         let folder = archive.url.deletingLastPathComponent()
         let isStandard = archive.url.lastPathComponent == "threads.json"
         let stem = archive.url.deletingPathExtension().lastPathComponent
@@ -307,10 +518,13 @@ final class AskSessionStore {
         threadsDirectory = folder.appending(
             path: isStandard ? "threads" : "\(stem).threads", directoryHint: .isDirectory)
         draftsArchive = OhmLocalArchive(url: folder.appending(path: "drafts.json"))
+        draftAttachmentsArchive = OhmLocalArchive(url: folder.appending(path: "draft-attachments.json"))
         macArchive = OhmLocalArchive(url: folder.appending(path: "mac-models.json"))
         works = AskStepWorkArchive(folder: folder.appending(path: "Work"))
         files = AskFileCache(folder: OhmLocalArchive<Data>(url: folder.appending(path: "Files")).cachesURL)
         folderArchive = OhmLocalArchive(url: folder.appending(path: "folders.json"))
+        let ledgerName = isStandard ? "restart-recovery.json" : "\(stem).restart-recovery.json"
+        restartLedger = local.map { _ in AskRestartLedger(storeURL: folder.appending(path: ledgerName)) }
         _ = OrbitGeneralSettingsPane.migrateWorkingShelfPreference()
 
         macModels = macArchive.read() ?? [:]
@@ -318,11 +532,22 @@ final class AskSessionStore {
             $0[$1.key] = ChatFolder(path: $1.key, settings: $1.value)
         }
         for (rawKey, text) in draftsArchive.read() ?? [:]
-        where !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        where Self.hasDraftText(text) {
             let key: UUID? = rawKey == Self.newDraftKey ? nil : UUID(uuidString: rawKey)
             guard rawKey == Self.newDraftKey || key != nil else { continue }
             composers[key] = AskComposer(draft: text)
+            persistedDrafts[rawKey] = text
         }
+        for (rawKey, savedAttachments) in draftAttachmentsArchive.read() ?? [:] {
+            let key: UUID? = rawKey == Self.newDraftKey ? nil : UUID(uuidString: rawKey)
+            guard rawKey == Self.newDraftKey || key != nil else { continue }
+            let existing = savedAttachments.filter { FileManager.default.fileExists(atPath: $0.path) }
+            if existing.count != savedAttachments.count { draftAttachmentsDirty = true }
+            guard !existing.isEmpty else { continue }
+            composers[key, default: .init()].files = existing
+            persistedDraftAttachments[rawKey] = existing
+        }
+        flushDrafts()
 
         Self.archiveQueue.sync {}
         if let index = indexArchive.read() {
@@ -341,6 +566,7 @@ final class AskSessionStore {
     }
 
     private func loadFromIndex(_ index: AskThreadIndex) {
+        let pausedQueues = Set(index.threads.filter(\.thread.isQueuePaused).map(\.thread.id))
         _threads = index.threads.map { summary in
             var stub = summary.stub
             stub.isQueuePaused = !stub.queue.isEmpty
@@ -350,6 +576,7 @@ final class AskSessionStore {
 
         let beforeCount = _threads.count
         _threads.removeAll { isBlank($0) }
+        indexesDirty = true
         if _threads.count != beforeCount {
             let remaining = Set(_threads.map(\.id))
             deletedThreadIDs.formUnion(persistedThreadIDs.subtracting(remaining))
@@ -357,18 +584,28 @@ final class AskSessionStore {
             markIndexDirty()
         }
 
-        for idx in _threads.indices where _threads[idx].hostDeviceID == nil && _threads[idx].hasPendingSecretPrompt {
-            _threads[idx].hasPendingSecretPrompt = false
-            markDirty(_threads[idx].id, content: false)
-        }
         // Only hydrate threads whose last turn was still running at quit so cold threads never hit disk on launch.
-        for idx in _threads.indices where _threads[idx].activeColdSummary?.lastTurnState?.isRunning == true {
+        // One the restart ledger lists may be running in its own file though the index was saved before that.
+        for idx in _threads.indices
+        where _threads[idx].activeColdSummary?.lastTurnState?.isRunning == true
+            || restartLedger?.entries[_threads[idx].id] != nil
+        {
             let id = _threads[idx].id
             hydrateInPlace(id, evict: false)
             guard let refreshed = threadIndex(id), !_threads[refreshed].isCold else { continue }
-            if settleLoadedThread(&_threads[refreshed]) {
+            if settleLoadedThread(&_threads[refreshed], hadPausedQueue: pausedQueues.contains(id)) {
                 markDirty(id, content: true)
             }
+        }
+        restartLedger?.reconcile { id in
+            guard let index = threadIndex(id), !_threads[index].isCold, _threads[index].hostDeviceID == nil,
+                let last = _threads[index].turns.last, last.state == .stopped, last.endedByQuit
+            else { return nil }
+            return last.id
+        }
+        for idx in _threads.indices where _threads[idx].hostDeviceID == nil && _threads[idx].hasPendingSecretPrompt {
+            _threads[idx].hasPendingSecretPrompt = false
+            markDirty(_threads[idx].id, content: false)
         }
         syncShellStatusIfChanged()
         if indexDirty || !dirtyThreadIDs.isEmpty || !deletedThreadIDs.isEmpty { save() }
@@ -389,6 +626,7 @@ final class AskSessionStore {
         migrated.sort { $0.updatedAt > $1.updatedAt }
         migrated.removeAll(where: isBlank)
         _threads = migrated
+        indexesDirty = true
         syncShellStatusIfChanged()
 
         let snapshots = migrated.map { (id: $0.id, url: threadArchive(for: $0.id).url, thread: $0.archived) }
@@ -443,8 +681,11 @@ final class AskSessionStore {
 
     /// Scrubs legacy remote/forgotten memory receipts and settles turns interrupted by a previous quit.
     @discardableResult
-    private func settleLoadedThread(_ thread: inout BrowserAskThread) -> Bool {
+    private func settleLoadedThread(_ thread: inout BrowserAskThread, hadPausedQueue: Bool = false) -> Bool {
         var changed = false
+        if thread.hostDeviceID == nil, let last = thread.runningTurn, last.host?.isOffloaded != true {
+            restartLedger?.interrupt(last, in: thread, byCrash: true, hadPausedQueue: hadPausedQueue)
+        }
         if thread.hostDeviceID == nil, thread.hasPendingSecretPrompt {
             thread.hasPendingSecretPrompt = false
             changed = true
@@ -484,10 +725,12 @@ final class AskSessionStore {
         where thread.isRunning && workingFreely.contains(thread.id) && !permissions(of: thread.id).worksFreely {
             stop(thread.id)
         }
+        cancelRestarts()
     }
 
     private func permissions(of id: UUID) -> AskPermissions {
-        AskPermissions(dial: dial(of: id), editsFiles: grantsFullAccess)
+        let mode = dial(of: id)
+        return AskPermissions(dial: mode, editsFiles: mode != .look)
     }
 
     private static func hostName() -> String {
@@ -516,18 +759,15 @@ final class AskSessionStore {
             var scannedGeneration = 0
             while scannedGeneration != self.providerRefreshGeneration {
                 scannedGeneration = self.providerRefreshGeneration
-                let refreshed = await local.providers()
+                let catalog = await local.providerCatalog()
                 guard scannedGeneration == self.providerRefreshGeneration else { continue }
-                self.providers = refreshed
+                self.providers = catalog.providers
                 self.hasFoundProviders = true
-                if self.defaultProviderID == nil
-                    || !self.providers.contains(where: { $0.id == self.defaultProviderID })
-                {
-                    let chosen = self.providers.first(where: \.isReady) ?? self.providers.first
-                    (self.defaultProviderID, self.defaultModelID, self.defaultEffortID) = (
-                        chosen?.id, chosen?.defaultModel?.id, chosen?.defaultModel?.defaultEffortID
-                    )
-                }
+                let preferredID =
+                    catalog.defaultProviderID
+                    ?? (self.localSnapshot == nil ? self.defaultProviderID : self.localSnapshot?.defaultProviderID)
+                (self.defaultProviderID, self.defaultModelID, self.defaultEffortID) = self.resolveSelection(
+                    in: catalog.providers, preferredID: preferredID, on: nil)
             }
         }
         providerRefreshTask = task
@@ -563,11 +803,7 @@ final class AskSessionStore {
         _ patch: RemoteProviderSettingsPatch, scope: ProviderSettingsScope
     ) async -> ProviderSettingsApplyOutcome {
         let affectsLocal = scope == .thisMac || scope == .allMacs
-        var syncGen: Int?
-        if affectsLocal {
-            providerSettingsSyncGeneration += 1
-            syncGen = providerSettingsSyncGeneration
-        }
+        let generations = macGenerations
         let outcome = await ProviderSettingsCoordinator.apply(
             patch, scope: scope, linkedMacs: deviceLink.pairedMacs.map { (id: $0.id, name: $0.name) },
             applyLocal: { patch in
@@ -576,44 +812,37 @@ final class AskSessionStore {
                 else { return nil }
                 self.permissions = patch.permissions(from: self.permissions)
                 self.localSnapshot = snapshot
+                self.rememberEffort(setBy: patch, in: snapshot, on: nil)
                 return snapshot
             },
             applyRemote: { [weak self] macID, patch in
-                guard let self else { throw OhmDeviceLinkBridge.Failure.unknownDevice }
+                let generation = generations[macID, default: 0]
+                guard let self, self.isCurrent(macID, generation) else {
+                    throw OhmDeviceLinkBridge.Failure.unknownDevice
+                }
                 do {
                     let snapshot = try await self.deviceLink.bridge.updateProviderSettings(on: macID, patch: patch)
+                    guard self.isCurrent(macID, generation) else { throw OhmDeviceLinkBridge.Failure.unknownDevice }
                     self.cacheRemoteProviders(from: snapshot, for: macID)
+                    self.rememberEffort(setBy: patch, in: snapshot, on: macID)
                     return snapshot
                 } catch let error where OhmDeviceLinkBridge.wasRefused(error) {
                     throw ProviderSettingsCoordinator.Refused()
                 }
             })
-        if affectsLocal, syncGen == providerSettingsSyncGeneration {
-            await refreshProviders()
-            if syncGen == providerSettingsSyncGeneration, let snapshot = outcome.primarySnapshot {
-                syncDefaults(from: snapshot)
-            }
-        }
+        if affectsLocal { await refreshProviders() }
         return outcome
     }
 
     private func resolveSelection(
-        in list: [BrowserAskProvider], snapshot: RemoteProviderSettingsSnapshot, preferredID: String?
+        in list: [BrowserAskProvider], preferredID: String?, on hostID: UUID?
     ) -> (providerID: String?, modelID: String?, effortID: String?) {
         let chosen =
             preferredID.flatMap { id in list.first { $0.id == id } }
             ?? list.first(where: \.isReady) ?? list.first
-        let status = chosen.flatMap { p in snapshot.providers.first { $0.id == p.id } }
-        let model = chosen?.models.first { $0.id == status?.defaultModelID } ?? chosen?.defaultModel
-        return (chosen?.id, model?.id, status?.defaultEffortID ?? model?.defaultEffortID)
-    }
-
-    private func syncDefaults(from snapshot: RemoteProviderSettingsSnapshot) {
-        guard let targetID = snapshot.defaultProviderID ?? defaultProviderID,
-            providers.contains(where: { $0.id == targetID })
-        else { return }
-        (defaultProviderID, defaultModelID, defaultEffortID) = resolveSelection(
-            in: providers, snapshot: snapshot, preferredID: targetID)
+        guard let chosen else { return (nil, nil, nil) }
+        guard let model = chosen.defaultModel else { return (chosen.id, nil, nil) }
+        return (chosen.id, model.id, effort(for: model, of: chosen.id, on: hostID))
     }
 
     func provider(_ id: String?) -> BrowserAskProvider? {
@@ -631,11 +860,12 @@ final class AskSessionStore {
     }
 
     func defaultSelection(for hostDeviceID: UUID?) -> (providerID: String?, modelID: String?, effortID: String?) {
-        guard let hostDeviceID else { return (defaultProviderID, defaultModelID, defaultEffortID) }
-        if let mac = macModels[hostDeviceID] { return (mac.providerID, mac.modelID, mac.effortID) }
-        let list = providers(for: hostDeviceID)
-        let chosen = list.first(where: \.isReady) ?? list.first
-        return (chosen?.id, chosen?.defaultModel?.id, chosen?.defaultModel?.defaultEffortID)
+        let mac = hostDeviceID.map { macModels[$0] ?? AskMacModels() }
+        let (providerID, modelID, effortID) =
+            mac.map { ($0.providerID, $0.modelID, $0.effortID) } ?? (defaultProviderID, defaultModelID, defaultEffortID)
+        return (
+            providerID, modelID, effort(forModelID: modelID, of: providerID, on: hostDeviceID, setting: effortID)
+        )
     }
 
     func defaultSelection(for folder: AskFolder) -> (providerID: String?, modelID: String?, effortID: String?) {
@@ -643,41 +873,92 @@ final class AskSessionStore {
         guard let id = settings.providerID, mayRun(id, on: folder.hostID) else {
             return defaultSelection(for: folder.hostID)
         }
-        return (id, settings.modelID, settings.effortID)
+        return (
+            id, settings.modelID,
+            settings.effortID ?? effort(forModelID: settings.modelID, of: id, on: folder.hostID)
+        )
+    }
+
+    /// The label a message field showed last for `thread`'s choice of model, or for `folder`'s in a new chat.
+    func modelLabel(of thread: BrowserAskThread?, in folder: AskFolder) -> AskModelLabel? {
+        modelLabels[modelLabelKey(of: thread, in: folder)]
+    }
+
+    func rememberModelLabel(_ label: AskModelLabel, of thread: BrowserAskThread?, in folder: AskFolder) {
+        let key = modelLabelKey(of: thread, in: folder)
+        guard modelLabels[key] != label else { return }
+        modelLabels[key] = label
+        UserDefaults.standard.set(try? JSONEncoder().encode(modelLabels), forKey: Self.modelLabelsKey)
+    }
+
+    /// What was chosen, before the agents say what that comes to.
+    private func modelLabelKey(of thread: BrowserAskThread?, in folder: AskFolder) -> String {
+        let settings = thread == nil ? entry(of: folder).settings : nil
+        let (providerID, modelID) = (
+            thread?.providerID ?? settings?.providerID, thread?.modelID ?? settings?.modelID
+        )
+        return [folder.hostID?.uuidString, providerID, modelID].map { $0 ?? "" }.joined(separator: "|")
+    }
+
+    static func isOnDeviceOnlyProvider(_ providerID: String?) -> Bool {
+        providerID == "apple-intelligence"
     }
 
     func selection(of thread: BrowserAskThread) -> (providerID: String?, modelID: String?, effortID: String?) {
+        resolvedSelection(of: thread, allowsProviderFallback: true)
+    }
+
+    func resolvedSelection(
+        of thread: BrowserAskThread, allowsProviderFallback: Bool
+    ) -> (providerID: String?, modelID: String?, effortID: String?) {
         let defaults = defaultSelection(for: thread.hostDeviceID)
         guard let id = thread.providerID else {
             return (defaults.providerID, thread.modelID ?? defaults.modelID, thread.effortID ?? defaults.effortID)
         }
-        guard mayRun(id, on: thread.hostDeviceID) else { return defaults }
-        return (id, thread.modelID ?? defaults.modelID, thread.effortID ?? defaults.effortID)
+        // Never silently route an on-device conversation to a cloud or CLI provider.
+        if Self.isOnDeviceOnlyProvider(id) {
+            return (id, thread.modelID, thread.effortID)
+        }
+        if allowsProviderFallback, !mayRun(id, on: thread.hostDeviceID) { return defaults }
+        let modelID =
+            thread.modelID
+            ?? (id == defaults.providerID
+                ? defaults.modelID : provider(id, for: thread.hostDeviceID)?.defaultModel?.id)
+        return (
+            id, modelID,
+            thread.effortID ?? effort(forModelID: modelID, of: id, on: thread.hostDeviceID)
+                ?? (id == defaults.providerID ? defaults.effortID : nil)
+        )
     }
 
-    private func mayRun(_ id: String, on hostDeviceID: UUID?) -> Bool {
+    func mayRun(_ id: String, on hostDeviceID: UUID?) -> Bool {
         let isChecking = hostDeviceID.map { macModels[$0]?.snapshot?.isRefreshing == true } ?? false
         return isChecking || providers(for: hostDeviceID).isEmpty || provider(id, for: hostDeviceID) != nil
     }
 
     func refreshRemoteProviders(for hostID: UUID, forceRefresh: Bool = false) async {
+        let generation = macGenerations[hostID, default: 0]
+        guard isCurrent(hostID, generation) else { return }
         while let running = remoteRefreshes[hostID] {
             await running.task.value
-            if running.isForced || !forceRefresh { return }
+            guard isCurrent(hostID, generation), !running.isForced, forceRefresh else { return }
         }
-        let task = Task { await loadRemoteProviders(for: hostID, forceRefresh: forceRefresh) }
+        let task = Task { await loadRemoteProviders(for: hostID, generation: generation, forceRefresh: forceRefresh) }
         remoteRefreshes[hostID] = (task, forceRefresh)
         await task.value
     }
 
-    private func loadRemoteProviders(for hostID: UUID, forceRefresh: Bool) async {
-        defer { remoteRefreshes[hostID] = nil }
+    private func loadRemoteProviders(for hostID: UUID, generation: Int, forceRefresh: Bool) async {
+        defer {
+            if macGenerations[hostID, default: 0] == generation { remoteRefreshes[hostID] = nil }
+        }
         for attempt in 0..<Self.remoteProgressLimit {
             if attempt > 0 { try? await Task.sleep(for: Self.remoteProgressInterval) }
-            guard
-                let snapshot = try? await deviceLink.bridge.providerSettings(
-                    on: hostID, forceRefresh: forceRefresh && attempt == 0)
-            else {
+            guard isCurrent(hostID, generation) else { return }
+            let snapshot = try? await deviceLink.bridge.providerSettings(
+                on: hostID, forceRefresh: forceRefresh && attempt == 0)
+            guard isCurrent(hostID, generation) else { return }
+            guard let snapshot else {
                 silentRemoteHosts.insert(hostID)
                 return
             }
@@ -688,9 +969,11 @@ final class AskSessionStore {
     }
 
     func keepRemoteProvidersFresh(for hostID: UUID) async {
+        let generation = macGenerations[hostID, default: 0]
         for attempt in 0... {
+            guard isCurrent(hostID, generation) else { return }
             await refreshRemoteProviders(for: hostID)
-            guard silentRemoteHosts.contains(hostID), deviceLink.pairedMacs.contains(where: { $0.id == hostID })
+            guard silentRemoteHosts.contains(hostID), isCurrent(hostID, generation)
             else { return }
             let delay = Self.remoteRetryDelays[min(attempt, Self.remoteRetryDelays.count - 1)]
             do { try await Task.sleep(for: delay) } catch { return }
@@ -715,30 +998,60 @@ final class AskSessionStore {
         guard !requestingAccessHostIDs.contains(hostID) else {
             return (false, String(localized: "Already waiting for approval on the host Mac."))
         }
+        let generation = macGenerations[hostID, default: 0]
+        guard isCurrent(hostID, generation) else { return (false, nil) }
         requestingAccessHostIDs.insert(hostID)
-        defer { requestingAccessHostIDs.remove(hostID) }
+        defer {
+            if macGenerations[hostID, default: 0] == generation { requestingAccessHostIDs.remove(hostID) }
+        }
         do {
             let response = try await deviceLink.bridge.requestAskAccess(on: hostID)
+            guard isCurrent(hostID, generation) else { return (false, nil) }
             return (response.approved, response.message)
         } catch {
+            guard isCurrent(hostID, generation) else { return (false, nil) }
             return (false, error.localizedDescription)
         }
+    }
+
+    func forgetRemoteThread(_ thread: BrowserAskThread) {
+        for turn in thread.turns {
+            cancelStreamingTurn(turn.id, in: thread.id, flush: false)
+            for approval in turn.pendingApprovals { answerDeliveries[approval.id] = nil }
+            concealed[turn.id] = nil
+        }
+        previewTabIDs[thread.id] = nil
+        forgetThreadState(thread.id)
+        remote.forget(threadID: thread.id)
+        markDeleted(thread.id)
+    }
+
+    func forgetRemoteProviders(for mac: UUID) {
+        remoteRefreshes.removeValue(forKey: mac)?.task.cancel()
+        silentRemoteHosts.remove(mac)
+        requestingAccessHostIDs.remove(mac)
+        macModels[mac] = nil
+        saveMacModels()
     }
 
     private func cacheRemoteProviders(from answer: RemoteProviderSettingsSnapshot, for hostID: UUID) {
         var mac = macModels[hostID] ?? AskMacModels()
         let snapshot = answer.filled(from: mac.snapshot)
         mac.snapshot = snapshot
+        mac.hostLoad = snapshot.hostLoad ?? mac.hostLoad
         let mapped = Self.browserProviders(from: snapshot)
         if !mapped.contains(where: { $0.id == mac.providerID }) {
             (mac.providerID, mac.modelID, mac.effortID) = resolveSelection(
-                in: mapped, snapshot: snapshot, preferredID: snapshot.defaultProviderID)
+                in: mapped, preferredID: snapshot.defaultProviderID, on: hostID)
         }
         macModels[hostID] = mac
         saveMacModels()
         guard snapshot.isRefreshing != true else { return }
         var changed = false
-        for index in _threads.indices where _threads[index].hostDeviceID == hostID && !_threads[index].isRunning {
+        for index in _threads.indices
+        where _threads[index].hostDeviceID == hostID && !_threads[index].isRunning
+            && !Self.isOnDeviceOnlyProvider(_threads[index].providerID)
+        {
             if !mapped.contains(where: { $0.id == _threads[index].providerID }) {
                 withMutation(keyPath: \.threads) {
                     _threads[index].providerID = mac.providerID
@@ -788,6 +1101,7 @@ final class AskSessionStore {
             return isRefreshingProviders || !hasFoundProviders ? .checking : .noAgentsInstalled
         }
         if let provider = provider(providerID) { return provider.readiness }
+        if Self.isOnDeviceOnlyProvider(providerID) { return .noAgentsInstalled }
         return providers.contains(where: \.isReady) ? .ready : .signInRequired
     }
 
@@ -805,11 +1119,17 @@ final class AskSessionStore {
 
     func sendBlocker(in thread: BrowserAskThread?) -> String? {
         if let id = thread?.id, case .underway(let mac) = moves[id] { return String(localized: "Moving to \(mac)…") }
+        if let thread, host(of: thread)?.isLocal == true, Self.isOnDeviceOnlyProvider(thread.providerID),
+            hasFoundProviders, provider(thread.providerID) == nil
+        {
+            return String(
+                localized: "On-device Apple Intelligence isn’t available right now. Choose another agent to continue.")
+        }
         if let blocker = blocker(in: thread) { return blocker.guidance ?? blocker.title }
         if hasLockedAttachedPage(for: thread?.id) || thread.map(isVisible) == false {
             return String(localized: "Unlock the Space this chat uses to go on.")
         }
-        guard let host = host(of: thread) else { return String(localized: "Pair a Mac to use Ask on this device.") }
+        guard let host = host(of: thread) else { return String(localized: "Pair a Mac to use Agents on this device.") }
         return host.isReachable ? nil : String(localized: "\(host.name) is offline.")
     }
 
@@ -819,6 +1139,7 @@ final class AskSessionStore {
     /// Does not mutate observed `threads`, keeping SwiftUI view reads free of update loops.
     func thread(_ id: UUID) -> BrowserAskThread? {
         access(keyPath: \.threads)
+        observeContent(of: id)
         guard let index = threadIndex(id) else { return nil }
         let current = _threads[index]
         guard current.isCold else {
@@ -888,6 +1209,7 @@ final class AskSessionStore {
         withMutation(keyPath: \.threads) {
             _threads.insert(forked, at: 0)
         }
+        indexesDirty = true
         syncShellStatusIfChanged()
         markDirty(forked.id, content: true)
         touchHydrated(forked.id)
@@ -937,6 +1259,7 @@ final class AskSessionStore {
             }
             syncShellStatusIfChanged()
         }
+        restartLedger?.note(threadID, hasPrompt: threadMetadata(threadID)?.hasPendingPrompt == true)
     }
 
     func respondToSecretPrompt(_ requestID: UUID, for threadID: UUID, values: [String: String], approved: Bool) {
@@ -944,6 +1267,47 @@ final class AskSessionStore {
             pendingSecretPrompts.removeValue(forKey: threadID)
         }
         answerSecretPrompt?(requestID, values, approved)
+    }
+
+    /// Shows what an agent asks in chat `threadID`, or takes its card away.
+    func setPendingQuestion(_ request: UserQuestionRequest?, for threadID: UUID) {
+        if let index = threadIndex(threadID), _threads[index].pendingQuestion != request {
+            withMutation(keyPath: \.threads) {
+                _threads[index].pendingQuestion = request
+                if let turn = _threads[index].turns.indices.last, _threads[index].turns[turn].state.isRunning {
+                    _threads[index].turns[turn].wait(request != nil)
+                }
+            }
+            syncShellStatusIfChanged()
+            syncDelegatedTask(of: threadID)
+        }
+        restartLedger?.note(threadID, hasPrompt: threadMetadata(threadID)?.hasPendingPrompt == true)
+    }
+
+    /// Gives the agent the person's answers, or says they dismissed the card. The card of a chat on another Mac stays
+    /// until that Mac has them.
+    func respondToQuestion(
+        _ requestID: UUID, for threadID: UUID, answers: [UserQuestionAnswer], submitted: Bool
+    ) {
+        guard let thread = threadMetadata(threadID), thread.pendingQuestion?.id == requestID,
+            answerDeliveries[requestID] != .sending
+        else { return }
+        let response = submitted ? UserQuestionResponse(submitted: true, answers: answers) : .cancelled
+        let turn = thread.runningTurn?.host
+        guard let host = turn?.isOffloaded == true ? turn?.deviceID : thread.hostDeviceID else {
+            setPendingQuestion(nil, for: threadID)
+            Task { _ = await backend(for: nil).answerQuestion(requestID, with: response, hostDeviceID: nil) }
+            return
+        }
+        let generation = macGenerations[host, default: 0]
+        answerDeliveries[requestID] = .sending
+        Task {
+            let isDelivered = await remote.answerQuestion(requestID, with: response, hostDeviceID: host)
+            answerDeliveries[requestID] = isDelivered || !isCurrent(host, generation) ? nil : .failed
+            if isDelivered, threadMetadata(threadID)?.pendingQuestion?.id == requestID {
+                setPendingQuestion(nil, for: threadID)
+            }
+        }
     }
 
     @discardableResult
@@ -970,11 +1334,12 @@ final class AskSessionStore {
             thread.omitsPage = composer.omitsPage
             thread.takenOut = composer.takenOut
             composers[threadID] = composer
-            saveDrafts()
+            persistDrafts(for: [spaceID, threadID])
         }
         withMutation(keyPath: \.threads) {
             _threads.insert(thread, at: 0)
         }
+        indexesDirty = true
         syncShellStatusIfChanged()
         markDirty(threadID, content: true)
         touchHydrated(threadID)
@@ -1041,7 +1406,7 @@ final class AskSessionStore {
     func setDraft(_ draft: String, for id: UUID?) {
         guard composers[id]?.draft ?? "" != draft else { return }
         composers[id, default: .init()].draft = draft
-        saveDrafts()
+        persistDraft(for: id)
     }
 
     func offer(for id: UUID?) -> AskOffer {
@@ -1073,6 +1438,89 @@ final class AskSessionStore {
 
     func quotes(for id: UUID?) -> [ChatQuote] { composers[id]?.quotes ?? [] }
     func setQuotes(_ quotes: [ChatQuote], for id: UUID?) { composers[id, default: .init()].quotes = quotes }
+
+    func elements(for id: UUID?) -> [BrowserAskElement] { composers[id]?.elements ?? [] }
+    func setElements(_ elements: [BrowserAskElement], for id: UUID?) {
+        composers[id, default: .init()].elements = elements
+    }
+
+    func pageErrors(for id: UUID?) -> BrowserAskPageErrors? { composers[id]?.errors }
+    func setPageErrors(_ errors: BrowserAskPageErrors?, for id: UUID?) {
+        composers[id, default: .init()].errors = errors
+    }
+
+    func detachElement(_ elementID: BrowserAskElement.ID, for id: UUID?) {
+        setElements(elements(for: id).filter { $0.id != elementID }, for: id)
+    }
+
+    /// Adds an element picked for composer `id`, a chat or the Space of a new one, in place of the same one picked
+    /// before. Its sources are checked against the folder the chat works in.
+    func attach(_ element: BrowserAskElement, for id: UUID?) {
+        let element = element.located(in: localFolder(of: id))
+        let others = elements(for: id).filter {
+            $0.tabID != element.tabID || $0.address != element.address
+                || $0.inspection.selector != element.inspection.selector
+        }
+        setElements(others + [element], for: id)
+    }
+
+    /// Puts `turn`'s prompt back in its chat's message field with all that went along, and answers what the person had
+    /// there, if anything. A prompt put back before and left as it was isn't theirs, so what it displaced is answered.
+    @discardableResult
+    func restoreForEditing(_ turn: BrowserAskTurn, in threadID: UUID) -> BrowserAskComposerBackup? {
+        let previous = composers[threadID] ?? .init()
+        let displaced: BrowserAskComposerBackup? =
+            if let lastEdit, lastEdit.id == threadID, lastEdit.composer == previous {
+                lastEdit.displaced
+            } else {
+                previous.isEmpty ? nil : BrowserAskComposerBackup(composer: previous)
+            }
+        var composer = previous
+        composer.draft = turn.displayPrompt
+        composer.page = turn.attachedPage.flatMap(pageAlone)
+        composer.tabs = turn.attachedPage?.tabs.map(\.id) ?? []
+        composer.quotes = turn.quotes
+        composer.elements = turn.elements
+        composer.errors = turn.attachedPage?.errors
+        composer.files = turn.attachments
+        #if os(iOS)
+            // Nor has it one for a page's errors.
+            composer.errors = nil
+            // The field there has no page chip of its own, so a whole open tab moves into tabs; preserve any
+            // selection, excerpt, or address that cannot be represented by a tab ID.
+            if let page = composer.page, page.selection == nil, page.excerpts.isEmpty, let tabID = page.tabID {
+                if !composer.tabs.contains(tabID) { composer.tabs.insert(tabID, at: 0) }
+                composer.page = nil
+            }
+        #endif
+        composers[threadID] = composer
+        lastEdit = (threadID, composer, displaced)
+        persistDraft(for: threadID)
+        return displaced
+    }
+
+    func restoreComposerBackup(_ backup: BrowserAskComposerBackup, for threadID: UUID) {
+        composers[threadID] = backup.composer
+        persistDraft(for: threadID)
+    }
+
+    /// `page` without the tabs, quotes and elements that go with a prompt by themselves, which would otherwise be sent
+    /// even after the person removes them. Nil when nothing else is left or the page can't be shown.
+    private func pageAlone(_ page: BrowserAskPageContext) -> BrowserAskPageContext? {
+        var rest = page
+        rest.sources = page.excerpts.isEmpty ? nil : page.excerpts
+        rest.quotes = nil
+        rest.elements = nil
+        rest.errors = nil
+        guard rest.address != nil || rest.selection != nil || rest.sources != nil else { return nil }
+        return hasAuthorizedPage(rest) ? rest : nil
+    }
+
+    /// The folder on this Mac that composer `id`, a chat or the Space of a new one, works in.
+    func localFolder(of id: UUID?) -> String? {
+        guard let thread = id.flatMap(threadMetadata) else { return startingFolder(in: id) }
+        return thread.hostDeviceID == nil ? thread.workspacePath : nil
+    }
 
     func omitsPage(for id: UUID?) -> Bool {
         id.flatMap(threadMetadata)?.omitsPage ?? composers[id]?.omitsPage ?? false
@@ -1128,7 +1576,9 @@ final class AskSessionStore {
 
     func attachments(for id: UUID?) -> [BrowserAskAttachment] { composers[id]?.files ?? [] }
     func setAttachments(_ attachments: [BrowserAskAttachment], for id: UUID?) {
+        guard composers[id]?.files ?? [] != attachments else { return }
         composers[id, default: .init()].files = attachments
+        persistDraft(for: id)
     }
 
     struct TriageBuckets: Sendable {
@@ -1171,18 +1621,19 @@ final class AskSessionStore {
         let shownFolder = trimmed.isEmpty ? shownFolder.flatMap { own.contains($0) ? $0 : nil } : nil
         var buckets = TriageBuckets()
         for thread in visible {
-            if trimmed.isEmpty, thread.isDelegatedChild { continue }
+            if !thread.isListedChat { continue }
+            let state = effectiveLifecycleState(of: thread)
             if trimmed.isEmpty, self.spaceID(of: thread) != spaceID {
-                if thread.hasUnread || [.needsInput, .working].contains(thread.lifecycleState) {
+                if thread.hasUnread || [.needsInput, .working, .waiting].contains(state) {
                     buckets.elsewhere.append(thread)
                 }
             } else if let shownFolder, folderKey(of: thread) != shownFolder {
                 continue
-            } else if thread.isSettled {
+            } else if state == .settled {
                 buckets.settled.append(thread)
             } else if thread.isPinned {
                 buckets.pinned.append(thread)
-            } else if workingShelfEnabled && thread.isWorkingForShelf {
+            } else if workingShelfEnabled && [.working, .waiting, .unreachable].contains(state) {
                 buckets.working.append(thread)
             } else {
                 buckets.active.append(thread)
@@ -1194,7 +1645,7 @@ final class AskSessionStore {
 
     @discardableResult
     func settleThread(_ id: UUID) -> Bool {
-        guard let index = threadIndex(id), _threads[index].canSettle else { return false }
+        guard let index = threadIndex(id), canSettle(_threads[index]) else { return false }
         guard !isBlank(_threads[index]) else {
             deleteThread(id)
             return true
@@ -1209,9 +1660,10 @@ final class AskSessionStore {
         let now = Date()
         for index in _threads.indices {
             let thread = _threads[index]
-            guard !thread.isArchived, !thread.isPinned, thread.canSettle,
+            let state = effectiveLifecycleState(of: thread)
+            guard !thread.isArchived, !thread.isPinned, canSettle(thread),
                 spaceID == nil || self.spaceID(of: thread) == spaceID,
-                thread.lifecycleState == .unreadDone || thread.lifecycleState == .failed
+                state == .unreadDone || state == .failed
             else { continue }
             settle(at: index, now: now)
             changed = true
@@ -1221,6 +1673,8 @@ final class AskSessionStore {
 
     private func settle(at index: Int, now: Date) {
         let id = _threads[index].id
+        memoryLearner?.flushLearning(in: id)
+        restartLedger?.remove(id)
         withMutation(keyPath: \.threads) {
             _threads[index].settledAt = now
             _threads[index].hasUnread = false
@@ -1236,48 +1690,64 @@ final class AskSessionStore {
         tellMac(of: id) { $0.isSettled = true }
     }
 
-    func setViewedThread(_ threadID: UUID?, forSurface surfaceID: UUID) {
-        let left = viewedThreadBySurface.removeValue(forKey: surfaceID).flatMap(threadMetadata)
+    func setViewedThread(
+        _ threadID: UUID?, forSurface surfaceID: UUID, in placement: AskSurfacePlacement? = nil
+    ) {
+        if let threadID, let placement {
+            lastPlacementByThreadID[threadID] = placement
+            lastSurfacePlacement = placement
+        }
+        guard viewedThreadBySurface[surfaceID] != threadID else { return }
+        viewedThreadBySurface[surfaceID] = threadID
         if let threadID {
-            viewedThreadBySurface[surfaceID] = threadID
             hydrateInPlace(threadID)
             if isPersonHere { markRead(threadID) }
         }
-        let shown = threadID.flatMap(threadMetadata)
-        for mac in Set([left?.hostDeviceID, shown?.hostDeviceID].compactMap(\.self)) {
-            let sessionID = shown?.hostDeviceID == mac ? shown?.remoteSessionID : nil
-            Task { [remote] in await remote.view(sessionID, on: mac) }
-        }
+        deviceLink.bridge.publishPresence()
         evictColdThreadsIfNeeded()
     }
 
-    func setViewedThread(_ threadID: UUID?, onDevice deviceID: UUID) {
-        viewedThreadByDevice[deviceID] = threadID
-        if let threadID {
-            hydrateInPlace(threadID)
-            markRead(threadID)
+    /// Where `threadID` was last viewed on this Mac, or the surface last used for Ask when it came from another device.
+    func preferredPlacement(for threadID: UUID) -> AskSurfacePlacement? {
+        lastPlacementByThreadID[threadID] ?? lastSurfacePlacement
+    }
+
+    func viewedSessions(on host: UUID?) -> Set<UUID> {
+        guard isPersonHere else { return [] }
+        return Set(
+            viewedThreadBySurface.values.compactMap { id in
+                guard let thread = threadMetadata(id), thread.hostDeviceID == host, isVisible(thread) else {
+                    return nil
+                }
+                return host == nil ? thread.id : thread.remoteSessionID
+            })
+    }
+
+    func setViewedThreads(_ ids: Set<UUID>, onDevice deviceID: UUID, until expiry: Date = .distantFuture) {
+        let prior = viewedThreadsByDevice[deviceID]
+        let previous = prior.flatMap { $0.expires > .now ? $0.sessions : nil } ?? []
+        guard prior != nil || !ids.isEmpty else { return }
+        viewedThreadsByDevice[deviceID] = ids.isEmpty ? nil : (ids, expiry)
+        guard previous != ids else { return }
+        for id in ids.subtracting(previous) {
+            hydrateInPlace(id)
+            markRead(id)
         }
         evictColdThreadsIfNeeded()
     }
 
     func isViewedOnScreen(_ id: UUID) -> Bool {
-        viewedThreadByDevice.values.contains(id) || isPersonHere && viewedThreadBySurface.values.contains(id)
+        viewedThreadsByDevice.values.contains { $0.expires > .now && $0.sessions.contains(id) }
+            || isPersonHere && viewedThreadBySurface.values.contains(id)
     }
 
     // MARK: - Actions - Shell Summaries
 
-    private func hasPendingBackgroundWork(for threadID: UUID) -> Bool {
-        let hasActiveChild = orchestration.tasks.values.contains {
-            $0.parentThreadID == threadID && !$0.didNotifyTerminal && !$0.wasCancelled
-        }
-        if hasActiveChild { return true }
-        let nonAwaited = orchestration.nonAwaitedTaskIDsByThread[threadID] ?? []
-        return (pendingBackgroundTasksByThread[threadID] ?? []).contains { !nonAwaited.contains($0.id) }
-    }
-
     private func makeShellSummary(of thread: BrowserAskThread) -> AskShellThreadSummary {
         let lastTurn = thread.turns.last
         let lookup = spaceIDForTab ?? { _ in nil }
+        let subagents = subagentSummary(for: thread.id)
+        let state = effectiveLifecycleState(of: thread, subagents: subagents)
         return AskShellThreadSummary(
             id: thread.id,
             title: thread.title,
@@ -1288,20 +1758,23 @@ final class AskSessionStore {
             spaceID: thread.spaceID,
             boundTabID: thread.boundTabID,
             isRunning: thread.isRunning,
-            isSettled: thread.isSettled,
+            isSettled: state == .settled,
             isArchived: thread.isArchived,
             isPinned: thread.isPinned,
             hasUnread: thread.hasUnread,
             hasTurns: thread.hasTurns,
             hasPendingSecretPrompt: thread.hasPendingSecretPrompt,
-            pendingApprovalID: thread.pendingApproval?.id,
             isReconnecting: thread.runningTurn?.isReconnecting == true,
             leaseHeldByUser: thread.leaseHeldByUser,
-            lifecycleState: thread.lifecycleState,
-            canSettle: thread.canSettle,
+            lifecycleState: state,
+            canSettle: !thread.isSettled && state.settleBlocker == nil,
             updatedAt: thread.updatedAt,
             lastTurnState: thread.activeColdSummary?.lastTurnState ?? lastTurn?.state,
-            hasPendingBackgroundWork: hasPendingBackgroundWork(for: thread.id),
+            hasPendingBackgroundWork: subagents.isWaitingForBackground,
+            waitingSince: subagents.waitingSince,
+            hasChildPendingApproval: subagents.hasChildPendingApproval,
+            activeSubagentCount: subagents.activeCount,
+            totalSubagentCount: subagents.totalCount,
             touchedSpaceIDs: thread.touchedSpaceIDs(spaceIDForTab: lookup))
     }
 
@@ -1315,11 +1788,13 @@ final class AskSessionStore {
     private func filteredShellStatusThreads(in spaceID: UUID?) -> [BrowserAskThread] {
         _threads
             .filter {
-                $0.surfacesInShellStatus && isVisible($0) && (spaceID == nil || self.spaceID(of: $0) == spaceID)
+                !$0.isArchived && $0.isListedChat
+                    && effectiveLifecycleState(of: $0).surfacesInShellStatus
+                    && isVisible($0) && (spaceID == nil || self.spaceID(of: $0) == spaceID)
             }
             .sorted { lhs, rhs in
-                let lr = lhs.lifecycleState.shellStatusRank
-                let rr = rhs.lifecycleState.shellStatusRank
+                let lr = effectiveLifecycleState(of: lhs).shellStatusRank
+                let rr = effectiveLifecycleState(of: rhs).shellStatusRank
                 return lr != rr ? lr < rr : lhs.updatedAt > rhs.updatedAt
             }
     }
@@ -1352,7 +1827,7 @@ final class AskSessionStore {
             return makeShellSummary(of: _threads[index])
         }
         return _threads.first {
-            !$0.isArchived && isVisible($0) && !$0.isSettled && self.spaceID(of: $0) == spaceID
+            !$0.isArchived && $0.isListedChat && isVisible($0) && !$0.isSettled && self.spaceID(of: $0) == spaceID
         }.map(makeShellSummary(of:))
     }
 
@@ -1422,11 +1897,14 @@ final class AskSessionStore {
 
     func deleteThread(_ id: UUID) {
         let existing = thread(id)
+        memoryLearner?.discardLearning(in: id)
+        restartLedger?.remove(id)
         tellMac(of: id) { $0.isDeleted = true }
         let runningRemoteStop: (turnID: UUID, sessionID: UUID?, hostID: UUID)?
         if let existing {
             if let turn = existing.runningTurn {
                 cancelStreamingTurn(turn.id, in: id, flush: false)
+                turnEnded(turn.id, in: id)
                 runningRemoteStop = existing.hostDeviceID.map { (turn.id, existing.remoteSessionID, $0) }
             } else {
                 runningRemoteStop = nil
@@ -1439,20 +1917,23 @@ final class AskSessionStore {
         }
         previewTabIDs[id] = nil
         onThreadOver?(id)
+        // Whoever deleted a subagent's chat wants no word of it, and its own subagents go with it.
+        if let (parentID, task) = delegatedTask(of: id) {
+            changeTask(task.id, in: parentID) { $0.delivery.dispose() }
+            sync(task, in: parentID, as: .cancelled())
+        }
+        let children = childThreads(of: id).map(\.id)
+        cancelAllPendingWork(in: id)
         let turns = existing?.turns ?? []
         withMutation(keyPath: \.threads) {
             _threads.removeAll { $0.id == id }
         }
+        indexesDirty = true
         syncShellStatusIfChanged()
         markDeleted(id)
         forgetPictures(of: id)
         forgetWorks(of: turns)
-        composers[id] = nil
-        saveDrafts()
-        offers[id] = nil
-        clearedWorkspaces.remove(id)
-        leaseGates.removeValue(forKey: id)
-        titleTasks.removeValue(forKey: id)?.cancel()
+        forgetThreadState(id)
         local?.forget(threadID: id)
         if let remoteStop = runningRemoteStop {
             let remoteBackend = remote
@@ -1466,7 +1947,20 @@ final class AskSessionStore {
             remote.forget(threadID: id)
         }
         shown = shown.filter { $0.value != .chat(id) }
+        for child in children { deleteThread(child) }
         save()
+    }
+
+    private func forgetThreadState(_ id: UUID) {
+        composers[id] = nil
+        persistDraft(for: id)
+        readingPlaces[id] = nil
+        offers[id] = nil
+        clearedWorkspaces.remove(id)
+        leaseGates.removeValue(forKey: id)
+        askedCompactLimits.removeValue(forKey: id)
+        lastPlacementByThreadID.removeValue(forKey: id)
+        titleTasks.removeValue(forKey: id)?.cancel()
     }
 
     func discardIfBlank(_ id: UUID, leaving surfaceID: UUID) {
@@ -1480,10 +1974,10 @@ final class AskSessionStore {
 
     private func isBlank(_ thread: BrowserAskThread) -> Bool {
         !thread.hasTurns && !thread.isPinned && thread.remoteSessionID == nil
-            && (thread.workspacePath == nil || thread.workspacePath == lastFolders[thread.spaceID])
+            && thread.workspacePath == nil
             && draft(for: thread.id).allSatisfy(\.isWhitespace) && composers[thread.id]?.page == nil
             && attachedTabs(for: thread.id).isEmpty && attachments(for: thread.id).isEmpty
-            && thread.queue.isEmpty
+            && elements(for: thread.id).isEmpty && pageErrors(for: thread.id) == nil && thread.queue.isEmpty
     }
 
     func setWorkspace(_ path: String?, for id: UUID) {
@@ -1539,6 +2033,13 @@ final class AskSessionStore {
             macModels[targetHostID]?.effortID = effortID
             saveMacModels()
         }
+        // What a model doesn't offer isn't the person's choice of level for it.
+        if let effortID, let providerID,
+            let model = provider(providerID, for: targetHostID)?.models.first(where: { $0.id == modelID }),
+            model.efforts.contains(where: { $0.id == effortID })
+        {
+            rememberEffort(effortID, for: model.id, of: providerID, on: targetHostID)
+        }
     }
 
     // MARK: - Actions - Turns
@@ -1546,15 +2047,23 @@ final class AskSessionStore {
     func send(
         _ prompt: String, in id: UUID, page: BrowserAskPageContext? = nil, attachments: [BrowserAskAttachment] = [],
         turnID: UUID? = nil, clearsPendingAttachments: Bool = true, continues: Bool = false,
-        supportsHandwriting: Bool = false, wakeNotification: AskWakeNotification? = nil
+        supportsHandwriting: Bool = false, wakeNotification: AskWakeNotification? = nil, allowOffload: Bool = true,
+        startedBy starterID: UUID? = nil, allowsProviderFallback: Bool = true
     ) {
         let prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard Self.saysSomething(prompt, page) else { return }
-        hydrateInPlace(id)
+        guard Self.saysSomething(prompt, page, attachments) else { return }
+        hydrateInPlace(id, waitForPendingWrite: true)
         guard let thread = threadMetadata(id), !thread.isCold else { return }
-        askedElsewhere.remove(id)
+        isSuspended = false
+        // A chat that wakes itself, or that another one started, is followed from wherever that one is.
+        if let starterID = starterID ?? (wakeNotification == nil ? nil : id) {
+            if askedElsewhere.contains(starterID) { askedElsewhere.insert(id) }
+        } else {
+            askedElsewhere.remove(id)
+        }
         if clearsPendingAttachments && wakeNotification == nil {
             composers[id] = .init(draft: draft(for: id))
+            persistDraft(for: id)
         }
         let replaced = thread.runningTurn
         if let replaced {
@@ -1562,14 +2071,15 @@ final class AskSessionStore {
                 draft(for: id).trimmingCharacters(in: .whitespacesAndNewlines) == prompt
             {
                 composers[id] = nil
-                saveDrafts()
+                persistDraft(for: id)
             }
             cancelStreamingTurn(replaced.id, in: id, flush: true)
             endTurn(replaced.id, in: id, as: .redirected, steps: .interrupted)
         }
         dismissSuggestion(for: id)
         let priorTurns = thread.turns.filter { !$0.state.isRunning }
-        let (turnProviderID, turnModelID, turnEffortID) = selection(of: thread)
+        let (turnProviderID, turnModelID, turnEffortID) = resolvedSelection(
+            of: thread, allowsProviderFallback: allowsProviderFallback)
         let turnModelTitle = initialModelTitle(
             providerID: turnProviderID, modelID: turnModelID, hostDeviceID: thread.hostDeviceID)
         let turn = BrowserAskTurn(
@@ -1589,12 +2099,19 @@ final class AskSessionStore {
             keep(settings, for: path)
         }
         update(id, content: true) {
-            if $0.turns.isEmpty, $0.awaitsTitle, wakeNotification == nil { $0.title = ChatTitle.local(for: prompt) }
+            if $0.turns.isEmpty, $0.awaitsTitle, wakeNotification == nil, !prompt.isEmpty {
+                $0.title = ChatTitle.local(for: prompt)
+            }
+            Self.fillSelection((turnProviderID, turnModelID, turnEffortID), in: &$0)
             $0.turns.append(turn)
             $0.isArchived = false
             $0.settledAt = nil
             $0.hasUnread = false
             $0.leaseHeldByUser = false
+            $0.remoteIsWorking = $0.hostDeviceID != nil
+        }
+        if let (parentID, task) = delegatedTask(of: id), task.stoppedThere == false {
+            changeTask(task.id, in: parentID) { $0.stoppedThere = nil }
         }
         beginLease(id)
         workingFreely.remove(id)
@@ -1605,6 +2122,14 @@ final class AskSessionStore {
             wakeNotification == nil ? orchestration.stoppedTasksNoteByThread.removeValue(forKey: id) : nil
         let basePrompt = page?.modelPrompt(for: prompt, onThisMac: thread.hostDeviceID == nil) ?? prompt
         let modelPrompt = stoppedNote.map { basePrompt + BrowserAskTurn.contextMarker + $0 } ?? basePrompt
+        let forwardedTrustDial: TrustDialMode? = thread.hostDeviceID != nil ? thread.delegatedTrustCeiling : nil
+        let forwardedDepth: Int? = thread.hostDeviceID != nil && thread.delegatedDepth > 0 ? thread.delegatedDepth : nil
+        let delegation: RemoteChatDelegation? =
+            if thread.hostDeviceID != nil, let origin = thread.delegatedFrom, let taskID = thread.delegatedTaskID {
+                .init(
+                    from: origin, taskID: taskID, title: thread.title, role: thread.delegatedRole,
+                    usesWorktree: thread.delegatedBranch != nil)
+            } else { nil }
         start(
             BrowserAskTurnRequest(
                 threadID: id, turnID: turn.id,
@@ -1616,41 +2141,214 @@ final class AskSessionStore {
                 priorTurns: priorTurns,
                 command: offer(for: id).commands.contains { $0.isRun(by: prompt) } ? prompt : nil,
                 personWords: (priorTurns + [turn]).map(\.personWords).joined(separator: "\n"),
-                personRequest: ((continues ? priorTurns.suffix(1) : []) + [turn]).map(\.personWords)
+                personRequest: ((continues ? Self.turnsGoneOnWith(in: priorTurns) : []) + [turn]).map(\.personWords)
                     .joined(separator: "\n"),
-                takenOutPages: thread.takenOut.pages, supportsHandwriting: supportsHandwriting))
+                takenOutPages: thread.takenOut.pages, supportsHandwriting: supportsHandwriting,
+                trustDial: forwardedTrustDial, delegatedDepth: forwardedDepth, delegation: delegation,
+                compactLimit: compactLimit(of: id)),
+            allowOffload: allowOffload, allowsProviderFallback: allowsProviderFallback)
     }
 
-    private static func saysSomething(_ prompt: String, _ page: BrowserAskPageContext?) -> Bool {
-        !prompt.isEmpty || page?.quotes?.isEmpty == false
+    /// The limit chat `id` runs under: the one its device sent along, which the subagents it starts here share, else
+    /// this device's own.
+    func compactLimit(of id: UUID) -> AskCompactionLimit? {
+        if let asked = askedCompactLimits[id] { return asked }
+        return threadMetadata(id)?.parentThreadID.map { compactLimit(of: $0) } ?? .saved()
     }
 
-    func start(_ request: BrowserAskTurnRequest, tries: Int = 0) {
+    /// The turn that goes on now, with the ones it went on from itself, back to what the person asked for.
+    private static func turnsGoneOnWith(in priorTurns: [BrowserAskTurn]) -> ArraySlice<BrowserAskTurn> {
+        var start = max(priorTurns.count - 1, 0)
+        while start > 0, priorTurns[start].displayPrompt == BrowserAskTurn.continueWords,
+            priorTurns[start - 1].endedByQuit
+        {
+            start -= 1
+        }
+        return priorTurns[start...]
+    }
+
+    private static func saysSomething(
+        _ prompt: String, _ page: BrowserAskPageContext?, _ attachments: [BrowserAskAttachment] = []
+    ) -> Bool {
+        !prompt.isEmpty || page?.quotes?.isEmpty == false || page?.elements?.isEmpty == false || !attachments.isEmpty
+    }
+
+    private static func fillSelection(
+        _ sel: (providerID: String?, modelID: String?, effortID: String?), in thread: inout BrowserAskThread
+    ) {
+        thread.providerID = thread.providerID ?? sel.providerID
+        guard thread.providerID == sel.providerID else { return }
+        thread.modelID = thread.modelID ?? sel.modelID
+        if thread.modelID == sel.modelID { thread.effortID = thread.effortID ?? sel.effortID }
+    }
+
+    func start(
+        _ request: BrowserAskTurnRequest, tries: Int = 0, allowOffload: Bool = true,
+        allowsProviderFallback: Bool = true
+    ) {
         let id = request.threadID
         let turnID = request.turnID
         let startGeneration = currentCancellationGeneration(for: id)
-        let events = backend(for: request.hostDeviceID).run(request)
+        if runsLocally, request.hostDeviceID == nil, !hasFoundProviders {
+            running[turnID] = Task { [weak self] in
+                await self?.refreshProviders()
+                guard let self, !Task.isCancelled, self.running[turnID] != nil,
+                    self.currentCancellationGeneration(for: id) == startGeneration
+                else { return }
+                self.launchTurn(
+                    request, tries: tries, allowOffload: allowOffload,
+                    allowsProviderFallback: allowsProviderFallback, startGeneration: startGeneration)
+            }
+            return
+        }
+        launchTurn(
+            request, tries: tries, allowOffload: allowOffload,
+            allowsProviderFallback: allowsProviderFallback, startGeneration: startGeneration)
+    }
+
+    private func launchTurn(
+        _ request: BrowserAskTurnRequest, tries: Int, allowOffload: Bool,
+        allowsProviderFallback: Bool, startGeneration: UInt64
+    ) {
+        let id = request.threadID
+        let turnID = request.turnID
+        var effectiveRequest = request
+        if effectiveRequest.hostDeviceID == nil,
+            effectiveRequest.modelID == nil
+                || (effectiveRequest.providerID.map({
+                    allowsProviderFallback && !Self.isOnDeviceOnlyProvider($0) && !mayRun($0, on: nil)
+                }) ?? true),
+            let currentThread = threadMetadata(id)
+        {
+            let sel = resolvedSelection(of: currentThread, allowsProviderFallback: allowsProviderFallback)
+            (effectiveRequest.providerID, effectiveRequest.modelID, effectiveRequest.effortID) = sel
+            if sel.providerID != nil || sel.modelID != nil {
+                if currentThread.providerID == nil
+                    || (currentThread.providerID == sel.providerID && currentThread.modelID == nil)
+                {
+                    update(id, touch: false, content: false) { Self.fillSelection(sel, in: &$0) }
+                }
+                let title = initialModelTitle(providerID: sel.providerID, modelID: sel.modelID, hostDeviceID: nil)
+                setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) {
+                    ($0.providerID, $0.modelID) = (sel.providerID, sel.modelID)
+                    if let title { $0.modelTitle = title }
+                }
+            }
+        }
+        var isOffloadedDispatch = false
+        #if os(macOS)
+            if allowOffload, tries == 0, runsLocally, effectiveRequest.hostDeviceID == nil,
+                !effectiveRequest.isRunningThere, !effectiveRequest.isOffloaded,
+                // A subagent runs on the Mac it was given to and no other.
+                threadMetadata(id)?.isDelegatedChild != true,
+                !Self.isOnDeviceOnlyProvider(effectiveRequest.providerID),
+                !Self.isOnDeviceOnlyProvider(threadMetadata(id)?.providerID),
+                let isPrivateSpace, let isSpaceLocked,
+                UserDefaults.standard.object(forKey: Self.autoOffloadDefaultsKey) as? Bool ?? true
+            {
+                let activeLocalTurns = _threads.count {
+                    $0.hostDeviceID == nil && $0.isRunning && $0.runningTurn?.id != turnID
+                }
+                let localLoad =
+                    localHostLoadProvider?()
+                    ?? AskConcurrencyBudget.hostLoad(activeTurns: activeLocalTurns, pressure: memoryPressure())
+                if localLoad.isOverloaded {
+                    let currentThread = threadMetadata(id)
+                    let lookup = spaceIDForTab ?? { _ in nil }
+                    let touchedSpaces = currentThread?.touchedSpaceIDs(spaceIDForTab: lookup) ?? []
+                    let requestPageSpaces = effectiveRequest.page?.spaceIDs(spaceIDForTab: lookup) ?? []
+                    let allSpaceIDs = touchedSpaces.union(requestPageSpaces)
+                    let knownSpaceIDs = Set(([effectiveRequest.spaceID] + Array(allSpaceIDs)).compactMap(\.self))
+                    let hasUnresolvedBoundTab =
+                        [currentThread?.boundTabID, effectiveRequest.boundTabID].compactMap(\.self).contains {
+                            lookup($0) == nil
+                        }
+                    let hasUnresolvedPageContent =
+                        (effectiveRequest.page?.hasUnresolvedSpaceContent == true)
+                        || (currentThread?.turns.contains {
+                            $0.attachedPage?.hasUnresolvedSpaceContent == true
+                        } == true)
+                    let hasUnresolvedSpace =
+                        effectiveRequest.spaceID == nil || allSpaceIDs.contains(nil) || hasUnresolvedBoundTab
+                        || hasUnresolvedPageContent
+                    let privateSpace = knownSpaceIDs.contains { isPrivateSpace($0) }
+                    let lockedSpace = knownSpaceIDs.contains { isSpaceLocked($0) }
+                    let hasLocalFolder = effectiveRequest.workspacePath?.isEmpty == false
+                    let hasBoundTab = (currentThread?.boundTabID != nil) || (effectiveRequest.boundTabID != nil)
+                    // What a picked element names is on this Mac.
+                    let hasAttachments =
+                        !effectiveRequest.attachments.isEmpty || effectiveRequest.page?.elements?.isEmpty == false
+                    if !hasUnresolvedSpace, !hasBoundTab, !hasAttachments,
+                        let target = offloadTarget(
+                            forSpaceID: effectiveRequest.spaceID,
+                            isPrivateSpace: privateSpace,
+                            isLockedSpace: lockedSpace,
+                            hasLocalFolder: hasLocalFolder,
+                            providerID: effectiveRequest.providerID),
+                        let targetID = target.id
+                    {
+                        effectiveRequest.hostDeviceID = targetID
+                        effectiveRequest.remoteSessionID = nil
+                        effectiveRequest.trustDial = dial(of: id)
+                        effectiveRequest.delegatedDepth = currentThread?.delegatedDepth ?? 0
+                        effectiveRequest.isOffloaded = true
+                        isOffloadedDispatch = true
+                        setTurn(turnID, in: id, syncsShell: false) {
+                            $0.host = BrowserAskTurn.Host(deviceID: targetID, isOffloaded: true)
+                        }
+                    }
+                }
+            }
+        #endif
+        let dispatchedRequest = effectiveRequest
+        if dispatchedRequest.hostDeviceID == nil, let thread = threadMetadata(id), !touchesPrivateSpace(thread) {
+            restartLedger?.begin(turnID, in: thread)
+        } else {
+            restartLedger?.remove(id)
+        }
+        let offloaded = isOffloadedDispatch
+        let events = backend(for: dispatchedRequest.hostDeviceID).run(dispatchedRequest)
         let batcher = AskDeltaBatcher(interval: Self.deltaBatchInterval) { [weak self] text, reasoning, output in
             self?.applyBufferedDeltas(text: text, reasoning: reasoning, output: output, to: turnID, in: id)
         }
         activeDeltaBatchers[id] = batcher
         running[turnID] = Task { [weak self] in
             var delay: Duration?
+            var sawRemoteSession = false
             defer {
                 batcher.cancel()
                 if self?.activeDeltaBatchers[id] === batcher { self?.activeDeltaBatchers.removeValue(forKey: id) }
+                if offloaded { self?.offloadedSessions.removeValue(forKey: turnID) }
             }
             for await event in events {
                 guard !Task.isCancelled else { return }
                 guard delay == nil else { continue }
+                if case .remoteSession(let sessionID) = event {
+                    sawRemoteSession = true
+                    if offloaded {
+                        self?.offloadedSessions[turnID] = sessionID
+                        continue
+                    }
+                }
                 switch event {
-                case .failed(let message) where request.hostDeviceID == nil && AskFailure(message).passesByItself:
+                case .offloadUnavailable where offloaded && !sawRemoteSession:
+                    batcher.cancel()
+                    self?.setTurn(turnID, in: id, syncsShell: false) {
+                        $0.host = BrowserAskTurn.Host(deviceID: nil, isOffloaded: nil)
+                        $0.isReconnecting = false
+                    }
+                    self?.start(
+                        request, tries: tries, allowOffload: false, allowsProviderFallback: allowsProviderFallback)
+                    return
+                case .failed(let message)
+                where dispatchedRequest.hostDeviceID == nil && AskFailure(message).passesByItself:
                     batcher.flushNow()
                     delay = self?.reconnectDelays.dropFirst(tries).first
                     if delay == nil { self?.apply(event, to: turnID, in: id) }
                 case .textDelta(let text): batcher.appendText(text)
                 case .reasoningDelta(let text): batcher.appendReasoning(text)
                 case .stepOutput(let step, let chunk): batcher.appendOutput(chunk, of: step)
+                case .offloadUnavailable: break
                 case .lost:
                     batcher.flushNow()
                     self?.apply(event, to: turnID, in: id)
@@ -1671,7 +2369,7 @@ final class AskSessionStore {
             }
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
-            self?.reconnect(request, tries: tries + 1)
+            self?.reconnect(dispatchedRequest, tries: tries + 1)
         }
     }
 
@@ -1696,7 +2394,7 @@ final class AskSessionStore {
                 $0.reply += "\n\n"
             }
         }
-        start(request, tries: tries)
+        start(request, tries: tries, allowOffload: false)
     }
 
     func retry(_ turnID: UUID, in id: UUID) {
@@ -1712,16 +2410,24 @@ final class AskSessionStore {
         guard thread.omitsPage, let page = turn.attachedPage, page.selection == nil else { return turn.attachedPage }
         var rest = BrowserAskPageContext(link: nil, title: "", sources: page.tabs)
         rest.quotes = page.quotes
-        return page.tabs.isEmpty && turn.quotes.isEmpty ? nil : rest
+        rest.elements = page.elements
+        rest.errors = page.errors
+        return page.tabs.isEmpty && turn.quotes.isEmpty && page.elements?.isEmpty != false && page.errors == nil
+            ? nil : rest
     }
 
     func continueTurn(_ turnID: UUID, in id: UUID) {
         guard let thread = thread(id), sendBlocker(in: thread) == nil,
             let turn = thread.turns.last, turn.id == turnID, turn.endedByQuit
         else { return }
+        goOn(from: turn, in: thread, saying: BrowserAskTurn.continuePrompt)
+    }
+
+    /// Goes on with `turn`, which a quit cut short, in a new one.
+    func goOn(from turn: BrowserAskTurn, in thread: BrowserAskThread, saying prompt: String, as nextID: UUID? = nil) {
         send(
-            BrowserAskTurn.continuePrompt, in: id, page: resentPage(of: turn, in: thread),
-            attachments: turn.attachments, clearsPendingAttachments: false, continues: true)
+            prompt, in: thread.id, page: resentPage(of: turn, in: thread), attachments: turn.attachments,
+            turnID: nextID, clearsPendingAttachments: false, continues: true, allowOffload: nextID == nil)
     }
 
     func queuedFollowUps(in threadID: UUID) -> [QueuedAskFollowUp] { threadMetadata(threadID)?.queue ?? [] }
@@ -1737,7 +2443,7 @@ final class AskSessionStore {
         attachments: [BrowserAskAttachment] = [], boundTabID: UUID? = nil, supportsHandwriting: Bool = false
     ) -> Bool {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard Self.saysSomething(trimmed, page), let existing = threadMetadata(threadID),
+        guard Self.saysSomething(trimmed, page, attachments), let existing = threadMetadata(threadID),
             canSubmit(in: existing, page: page, boundTabID: boundTabID)
         else { return false }
         if let home = spaceID(of: existing), home != existing.spaceID { place(threadID, in: home) }
@@ -1767,7 +2473,9 @@ final class AskSessionStore {
         attachments: [BrowserAskAttachment] = []
     ) -> Bool {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard Self.saysSomething(trimmed, page), let thread = threadMetadata(threadID) else { return false }
+        guard Self.saysSomething(trimmed, page, attachments), let thread = threadMetadata(threadID) else {
+            return false
+        }
         if let waiting = thread.runningTurn?.pendingApprovals, !waiting.isEmpty {
             for approval in waiting { answer(approval.id, allowed: false) }
             send(trimmed, in: threadID, page: page, attachments: attachments)
@@ -1775,6 +2483,7 @@ final class AskSessionStore {
         }
         if thread.isRunning {
             composers[threadID] = .init(draft: draft(for: threadID))
+            persistDraft(for: threadID)
             changeQueue(of: threadID) {
                 $0.append(QueuedAskFollowUp(prompt: trimmed, page: page, attachments: attachments))
             }
@@ -1789,7 +2498,7 @@ final class AskSessionStore {
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let thread = threadMetadata(threadID),
             let index = thread.queue.firstIndex(where: { $0.id == itemID }),
-            Self.saysSomething(text, thread.queue[index].page),
+            Self.saysSomething(text, thread.queue[index].page, thread.queue[index].attachments),
             canSubmit(in: thread, page: thread.queue[index].page)
         else { return false }
         changeQueue(of: threadID) { $0[index].prompt = text }
@@ -1865,33 +2574,41 @@ final class AskSessionStore {
 
     func stop(_ id: UUID, turn turnID: UUID? = nil) {
         guard let thread = threadMetadata(id) else { return }
-        let runningTurn = thread.runningTurn
-        if let turnID {
-            guard let runningTurn, runningTurn.id == turnID else { return }
-        }
+        if let turnID, thread.runningTurn?.id != turnID { return }
+        var seen: Set<UUID> = []
+        stopDelegatedTasks(from: id, seen: &seen)
+    }
+
+    /// Ends the turn chat `id` runs, and turns away what else still comes of it.
+    func endRun(of id: UUID) {
         cancellationGeneration[id] = currentCancellationGeneration(for: id) &+ 1
-        disposePendingWakes(in: id, turnID: turnID)
-        guard let turn = runningTurn else { return }
+        restartLedger?.remove(id)
+        guard let thread = threadMetadata(id), let turn = thread.runningTurn else { return }
+        cutShort(turn, in: thread)
+    }
+
+    /// Ends `turn` where it is and tells its agent.
+    private func cutShort(_ turn: BrowserAskTurn, in thread: BrowserAskThread) {
+        let id = thread.id
         pauseQueue(in: id)
         cancelStreamingTurn(turn.id, in: id, flush: true)
         endTurn(turn.id, in: id, as: .stopped, steps: .interrupted)
         save()
-        let backend = backend(for: thread.hostDeviceID)
+        let hostDeviceID = turn.host?.isOffloaded == true ? turn.host?.deviceID : thread.hostDeviceID
+        let remoteSessionID =
+            turn.host?.isOffloaded == true ? offloadedSessions[turn.id] : thread.remoteSessionID
+        let backend = backend(for: hostDeviceID)
         Task {
             await backend.stop(
-                threadID: id, turnID: turn.id, remoteSessionID: thread.remoteSessionID,
-                hostDeviceID: thread.hostDeviceID)
+                threadID: id, turnID: turn.id, remoteSessionID: remoteSessionID,
+                hostDeviceID: hostDeviceID)
         }
     }
 
     func allowAlways(_ approvalID: UUID) {
         guard let context = approvalContext(for: approvalID), context.approval.alwaysTitle != nil else { return }
-        if context.thread.hostDeviceID == nil {
-            if context.approval.app == nil {
-                trust.trust(context.approval.site)
-            } else {
-                keepAppAnswer(approvalID, always: true)
-            }
+        if context.thread.hostDeviceID == nil, context.approval.app != nil {
+            keepAppAnswer(approvalID, always: true)
         }
         answer(approvalID, allowed: true, always: true)
     }
@@ -1906,10 +2623,81 @@ final class AskSessionStore {
         backend(for: context.thread.hostDeviceID).keepAnswer(approvalID: approvalID, always: always)
     }
 
-    func answer(_ approvalID: UUID, allowed: Bool, always: Bool = false, chosenWorkspacePath: String? = nil) {
-        guard answerDeliveries[approvalID] != .sending, let context = approvalContext(for: approvalID) else { return }
-        let threadID = context.thread.id
-        let hostDeviceID = context.thread.hostDeviceID
+    /// Answers a question a chat waits on. A yes that signs in on a paired Mac first takes this device's owner, and
+    /// the question stays open when they don't prove who they are.
+    func answer(
+        _ approvalID: UUID, allowed: Bool, always: Bool = false, chosenWorkspacePath: String? = nil,
+        isFromLinkedDevice: Bool = false
+    ) {
+        guard ![.confirming, .sending].contains(answerDeliveries[approvalID]),
+            let context = approvalContext(for: approvalID)
+        else { return }
+        guard allowed, context.approval.usesSavedSignIn else {
+            return deliver(approvalID, allowed: allowed, always: always, chosenWorkspacePath: chosenWorkspacePath)
+        }
+        // A linked device asked its own owner before it passed on a yes.
+        guard context.hostDeviceID != nil, !isFromLinkedDevice else {
+            // Whoever says yes at this Mac is here, where a sign-in that always asks takes their touch or password.
+            if !isFromLinkedDevice { askedElsewhere.remove(context.thread.id) }
+            return deliver(approvalID, allowed: true, always: always)
+        }
+        answerDeliveries[approvalID] = .confirming
+        Task {
+            let outcome: Result<Bool, Error>
+            do {
+                outcome = .success(try await authenticator.authenticate(reason: context.approval.summary))
+            } catch let error as LAError where [.userCancel, .appCancel, .systemCancel].contains(error.code) {
+                outcome = .success(false)
+            } catch {
+                outcome = .failure(error)
+            }
+            guard answerDeliveries[approvalID] == .confirming else { return }
+            switch outcome {
+            case .success(let isOwner):
+                answerDeliveries[approvalID] = nil
+                // Its Space may have been locked while the person was asked.
+                guard isOwner, let now = approvalContext(for: approvalID), isVisible(now.thread) else { return }
+                deliver(approvalID, allowed: true, always: always)
+            case .failure(let error):
+                answerDeliveries[approvalID] = .authFailed(Self.authenticationFailureMessage(for: error))
+            }
+        }
+    }
+
+    private static func authenticationFailureMessage(for error: Error) -> String {
+        guard let laError = error as? LAError else {
+            let detail = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            return detail.isEmpty
+                ? String(localized: "Couldn’t verify your identity on this device. Try again.") : detail
+        }
+        switch laError.code {
+        case .passcodeNotSet:
+            return String(localized: "Set a passcode on this device to approve sign-ins.")
+        case .biometryLockout:
+            #if os(macOS)
+                return String(localized: "Touch ID is locked. Unlock your Mac with your password, then try again.")
+            #else
+                return String(localized: "Biometrics are locked. Unlock with your passcode, then try again.")
+            #endif
+        case .biometryNotEnrolled:
+            #if os(macOS)
+                return String(
+                    localized: "Touch ID isn’t set up. Use your password or set up Touch ID in System Settings.")
+            #else
+                return String(localized: "Set up Face ID or Touch ID in Settings to approve sign-ins.")
+            #endif
+        case .biometryNotAvailable:
+            return String(localized: "Authentication isn’t available on this device.")
+        default:
+            let detail = laError.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            return detail.isEmpty
+                ? String(localized: "Couldn’t verify your identity on this device. Try again.") : detail
+        }
+    }
+
+    private func deliver(_ approvalID: UUID, allowed: Bool, always: Bool, chosenWorkspacePath: String? = nil) {
+        guard let context = approvalContext(for: approvalID) else { return }
+        let (threadID, hostDeviceID) = (context.thread.id, context.hostDeviceID)
         let isWorkspaceApproval = context.approval.kind != .action
         let backend = backend(for: hostDeviceID)
         var allowed = allowed
@@ -1927,14 +2715,19 @@ final class AskSessionStore {
         }
         let receipt = makeApprovalReceipt(
             id: approvalID, approval: context.approval, allowed: allowed, isWorkspaceApproval: isWorkspaceApproval)
-        if hostDeviceID == nil {
+        guard let hostDeviceID else {
             commitApprovalRemoval(approvalID, turnID: context.turn.id, threadID: threadID, receipt: receipt)
             Task { _ = await deliver() }
             return
         }
+        let generation = macGenerations[hostDeviceID, default: 0]
+        guard isCurrent(hostDeviceID, generation) else { return }
         answerDeliveries[approvalID] = .sending
         Task {
-            if await deliver() {
+            guard isCurrent(hostDeviceID, generation) else { return }
+            let delivered = await deliver()
+            guard isCurrent(hostDeviceID, generation) else { return }
+            if delivered {
                 commitApprovalRemoval(approvalID, turnID: context.turn.id, threadID: threadID, receipt: receipt)
             } else {
                 answerDeliveries[approvalID] = .failed
@@ -1943,7 +2736,7 @@ final class AskSessionStore {
     }
 
     private func approvalContext(for approvalID: UUID) -> (
-        thread: BrowserAskThread, turn: BrowserAskTurn, approval: BrowserAskApproval
+        thread: BrowserAskThread, turn: BrowserAskTurn, approval: BrowserAskApproval, hostDeviceID: UUID?
     )? {
         guard
             let thread = _threads.first(where: {
@@ -1952,7 +2745,9 @@ final class AskSessionStore {
             let turn = thread.turns.last,
             let approval = turn.pendingApprovals.first(where: { $0.id == approvalID })
         else { return nil }
-        return (thread, turn, approval)
+        return (
+            thread, turn, approval, turn.host?.isOffloaded == true ? turn.host?.deviceID : thread.hostDeviceID
+        )
     }
 
     private func makeApprovalReceipt(
@@ -1985,15 +2780,48 @@ final class AskSessionStore {
         save()
     }
 
+    /// Cuts every turn short for a restart and saves all of it before returning, since nothing that waits is sure to
+    /// run once the app quits. Unlike `stop(_:)` it forgets no pull request, scheduled task or delegated task.
+    func suspendForRestart() {
+        // Turning AI off ends the work for good; only a quit means to go on with it.
+        let goesOn = OhmAIFeatures.shared.isEnabled
+        restartSettling?.cancel()
+        restartSettling = nil
+        pendingRestarts.removeAll()
+        isSuspended = true
+        if goesOn { onQuit?() }
+        for thread in _threads {
+            guard let turn = thread.runningTurn else { continue }
+            cancellationGeneration[thread.id] = currentCancellationGeneration(for: thread.id) &+ 1
+            if thread.hostDeviceID != nil, thread.remoteSessionID != nil, goesOn {
+                // It runs on its own Mac, and this device joins it again on the next launch.
+                cancelStreamingTurn(turn.id, in: thread.id, flush: true)
+                continue
+            }
+            if thread.hostDeviceID == nil, turn.host?.isOffloaded != true, !touchesPrivateSpace(thread) {
+                restartLedger?.interrupt(turn, in: thread, byCrash: false, hadPausedQueue: thread.isQueuePaused)
+            }
+            setTurn(turn.id, in: thread.id, syncsShell: false) { $0.endedByQuit = true }
+            cutShort(turn, in: thread)
+        }
+        if goesOn { restartLedger?.save() } else { restartLedger?.removeAll() }
+        saveNow()
+    }
+
     func shutdown() async {
+        suspendForRestart()
+        await memoryLearner?.finishLearning()
+        deviceLink.bridge.publishPresence(leaving: true)
+        notificationDestination = nil
+        notificationWindowID = nil
+        routingHosts.removeAll()
+        viewedThreadsByDevice.removeAll()
+        followed?.task.cancel()
+        followed = nil
         cancelScheduledPrewarm(clearDraftReservation: true)
         for task in titleTasks.values { task.cancel() }
         titleTasks.removeAll()
-        for thread in _threads {
-            guard let turn = thread.runningTurn else { continue }
-            setTurn(turn.id, in: thread.id, syncsShell: false) { $0.endedByQuit = true }
-            stop(thread.id)
-        }
+        for thread in _threads { takeover.clearSurfaces(for: thread.id) }
         await local?.shutdown()
         await remote.shutdown()
         saveNow()
@@ -2001,16 +2829,42 @@ final class AskSessionStore {
 
     // MARK: - Actions - Memory
 
-    func finishedTurns(in spaceID: UUID, matching query: String, limit: Int) -> [BrowserAskTurn] {
-        let words = Set(query.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init))
+    private static let recallStopWords: Set<String> = [
+        "about", "after", "again", "all", "also", "am", "an", "and", "any", "are", "as", "at", "be", "because",
+        "been", "before", "being", "between", "both", "but", "by", "can", "could", "did", "do", "does", "doing",
+        "done", "each", "for", "from", "get", "got", "had", "has", "have", "he", "hello", "help", "here", "hey",
+        "how", "if", "in", "into", "is", "it", "its", "just", "know", "let", "like", "look", "make", "may", "me",
+        "might", "more", "most", "much", "must", "my", "need", "no", "not", "now", "of", "off", "on", "one", "only",
+        "or", "other", "our", "out", "over", "please", "pls", "really", "said", "same", "see", "she", "should", "so",
+        "some", "still", "such", "sure", "take", "tell", "than", "thank", "thanks", "that", "the", "their", "them",
+        "then", "there", "these", "they", "thing", "think", "this", "those", "through", "to", "too", "try", "up",
+        "us", "use", "using", "very", "want", "was", "way", "we", "well", "were", "what", "when", "where", "which",
+        "while", "who", "why", "will", "with", "would", "yes", "you", "your",
+    ]
+
+    /// Distinctive lowercase terms from `query` for browsing history and past-chat recall.
+    static func searchKeywords(for query: String) -> Set<String> {
+        let tokens = query.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        let filtered = Set(tokens.filter { $0.count >= 3 && !recallStopWords.contains($0) })
+        if !filtered.isEmpty { return filtered }
+        return Set(tokens.filter { $0.count >= 2 && !recallStopWords.contains($0) })
+    }
+
+    func finishedTurns(
+        in spaceID: UUID, matching query: String, limit: Int, excludingThreadID: UUID? = nil, maxChats: Int? = nil
+    ) -> [BrowserAskTurn] {
+        let words = Self.searchKeywords(for: query)
         guard !words.isEmpty, limit > 0 else { return [] }
-        let scored = chats(in: spaceID).flatMap { chat in
+        let minimumMatches = words.count >= 4 ? 2 : 1
+        let candidates = chats(in: spaceID).filter { $0.id != excludingThreadID }
+        let scoped = maxChats.map { Array(candidates.prefix($0)) } ?? candidates
+        let scored = scoped.flatMap { chat in
             chat.isCold ? (threadArchive(for: chat.id).read()?.turns ?? chat.turns) : chat.turns
         }.compactMap { turn -> (turn: BrowserAskTurn, score: Int)? in
             guard turn.state == .done else { return nil }
             let text = (turn.prompt + " " + turn.reply).lowercased()
             let score = words.count { text.contains($0) }
-            return score > 0 ? (turn, score) : nil
+            return score >= minimumMatches ? (turn, score) : nil
         }
         return scored.sorted {
             $0.score != $1.score ? $0.score > $1.score : $0.turn.startedAt > $1.turn.startedAt
@@ -2077,12 +2931,16 @@ final class AskSessionStore {
         guard let thread = thread(id), let host = thread.hostDeviceID,
             thread.turns.contains(where: { !$0.memoryReceipts.isEmpty })
         else { return }
+        let generation = macGenerations[host, default: 0]
+        guard isCurrent(host, generation) else { return }
         let session = thread.remoteSessionID
         let latest: [UUID: [BrowserAskMemoryReceipt]]? =
             if let session { await backend(for: host).memoryReceipts(sessionID: session, hostDeviceID: host) } else {
                 nil
             }
-        guard threadMetadata(id)?.hostDeviceID == host, threadMetadata(id)?.remoteSessionID == session else { return }
+        guard isCurrent(host, generation), threadMetadata(id)?.hostDeviceID == host,
+            threadMetadata(id)?.remoteSessionID == session
+        else { return }
         hydrateInPlace(id)
         guard let index = threadIndex(id), !_threads[index].isCold else { return }
         guard let latest else {
@@ -2125,13 +2983,15 @@ final class AskSessionStore {
 
     private func setRemoteTakeover(
         for thread: BrowserAskThread, target: AskTakeoverRequest.Target, title: String, siteHost: String,
-        isManualTakeover: Bool
+        isManualTakeover: Bool, device: AskRemoteSurface? = nil
     ) {
-        guard let hostID = thread.hostDeviceID, let sessionID = thread.remoteSessionID else { return }
+        guard let hostID = thread.hostDeviceID, let sessionID = thread.remoteSessionID,
+            takeover.allowsRemoteTakeover(on: hostID)
+        else { return }
         activeTakeover = AskTakeoverRequest(
             hostDeviceID: hostID, hostName: hostName(for: hostID), chatID: thread.id,
             remoteSessionID: sessionID, target: target, title: title, siteHost: siteHost,
-            isManualTakeover: isManualTakeover)
+            isManualTakeover: isManualTakeover, device: device)
     }
 
     func openRemoteTakeover(for approval: BrowserAskApproval, in thread: BrowserAskThread) {
@@ -2143,7 +3003,8 @@ final class AskSessionStore {
     func openRemoteTakeover(for surface: AskRemoteSurface, in thread: BrowserAskThread) {
         setRemoteTakeover(
             for: thread, target: .surface(surfaceID: surface.id), title: surface.title,
-            siteHost: surface.siteHost ?? surface.title, isManualTakeover: thread.leaseHeldByUser)
+            siteHost: surface.siteHost ?? surface.title, isManualTakeover: thread.leaseHeldByUser,
+            device: surface.kind == .device ? surface : nil)
     }
 
     func openRemoteTakeover(forChat thread: BrowserAskThread, isManualTakeover: Bool) {
@@ -2164,14 +3025,17 @@ final class AskSessionStore {
         beginLease(id)
         update(id, content: false) { $0.leaseHeldByUser = false }
         let backend = backend(for: thread.hostDeviceID)
+        let generation = thread.hostDeviceID.map { macGenerations[$0, default: 0] }
         let wasStopped = (thread.activeColdSummary?.lastTurnState ?? thread.turns.last?.state) == .stopped
         Task { [weak self] in
             await backend.restoreLease(
                 threadID: id, tabID: thread.boundTabID, remoteSessionID: thread.remoteSessionID,
                 hostDeviceID: thread.hostDeviceID)
             guard wasStopped, let self, let current = self.threadMetadata(id), !current.isRunning,
+                current.hostDeviceID == thread.hostDeviceID,
                 !current.leaseHeldByUser
             else { return }
+            if let mac = thread.hostDeviceID, let generation, !isCurrent(mac, generation) { return }
             send(
                 String(localized: "I’m done with the page. Go on with the task from how it is now."), in: id,
                 clearsPendingAttachments: false, continues: true)
@@ -2226,7 +3090,8 @@ final class AskSessionStore {
         }
     }
 
-    func startingFolder(in spaceID: UUID?) -> String? { runsLocally ? lastFolders[spaceID] : nil }
+    /// General new chats start with no folder attached; folder-scoped chats pass their folder explicitly.
+    func startingFolder(in _: UUID?) -> String? { nil }
 
     // MARK: - Actions - Hosting
 
@@ -2234,41 +3099,82 @@ final class AskSessionStore {
         sessionID: UUID?, prompt: String, steer: Bool, workspacePath: String?, clearWorkspace: Bool,
         page: BrowserAskPageContext?, turnID: UUID? = nil, providerID: String? = nil, modelID: String? = nil,
         effortID: String? = nil, spaceID: UUID? = nil, takenOutTabs: Set<UUID> = [], putBackTabs: Set<UUID> = [],
-        attachments: [BrowserAskAttachment] = [], supportsHandwriting: Bool = false
+        attachments: [BrowserAskAttachment] = [], supportsHandwriting: Bool = false,
+        trustDial: TrustDialMode? = nil, delegatedDepth: Int? = nil,
+        delegation: RemoteChatDelegation? = nil, worktree: (path: String, branch: String)? = nil,
+        isOffloaded: Bool = false, compactLimit: AskCompactionLimit? = nil
     ) -> BrowserAskThread? {
         guard runsLocally, sessionID.flatMap({ moves[$0] }) == nil else { return nil }
+        #if os(macOS)
+            if let delegatedDepth, delegatedDepth < 0 || delegatedDepth > AgentDelegationLimits.maxDepth {
+                return nil
+            }
+        #else
+            if let delegatedDepth, delegatedDepth < 0 { return nil }
+        #endif
         if let workspacePath, workspacePath != sessionID.flatMap(threadMetadata)?.workspacePath,
             !Self.isFolder(workspacePath)
         {
             return nil
         }
+        let incomingTrustCeiling = trustDial ?? (isOffloaded || delegation != nil ? .look : nil)
         let id: UUID
         if let sessionID, let existing = thread(sessionID) {
             if let turnID, existing.turns.contains(where: { $0.id == turnID }) { return existing }
             id = sessionID
-            if providerID != nil || modelID != nil || effortID != nil {
+            if providerID != nil || modelID != nil || effortID != nil
+                || incomingTrustCeiling != nil || delegatedDepth != nil
+            {
                 update(id, content: false) {
                     if let providerID { $0.providerID = providerID }
                     if let modelID { $0.modelID = modelID }
                     if let effortID { $0.effortID = effortID }
+                    if let incomingTrustCeiling {
+                        $0.delegatedTrustCeiling =
+                            $0.delegatedTrustCeiling.map { .strictest($0, incomingTrustCeiling) }
+                            ?? incomingTrustCeiling
+                    }
+                    if let delegatedDepth {
+                        $0.delegatedDepth = max($0.delegatedDepth, delegatedDepth)
+                    }
                 }
             }
         } else {
+            let defaults = defaultSelection(for: nil as UUID?)
             var thread = BrowserAskThread(
                 id: sessionID ?? UUID(), title: ChatTitle.local(for: prompt),
-                providerID: providerID ?? defaultProviderID, modelID: modelID ?? defaultModelID,
-                effortID: effortID ?? defaultEffortID)
-            thread.workspacePath = workspacePath ?? startingFolder(in: spaceID)
+                providerID: providerID ?? defaults.providerID, modelID: modelID ?? defaults.modelID,
+                effortID: effortID
+                    ?? effort(forModelID: modelID ?? defaults.modelID, of: providerID ?? defaults.providerID, on: nil)
+                    ?? defaults.effortID)
+            // What another chat gave its task works where that chat said, or nowhere, never in this Mac's own choice.
+            let isGiven = isOffloaded || delegation != nil || delegatedDepth ?? 0 > 0
+            thread.workspacePath = workspacePath ?? (isGiven ? nil : startingFolder(in: spaceID))
+            thread.delegatedTrustCeiling = incomingTrustCeiling
+            thread.delegatedDepth = delegatedDepth ?? 0
+            if let delegation, delegation.parentThreadID != thread.id {
+                (thread.title, thread.awaitsTitle) = (delegation.title, false)
+                thread.parentThreadID = delegation.parentThreadID
+                thread.delegatedFrom = delegation.delegatedFrom
+                thread.delegatedTaskID = delegation.delegatedTaskID
+                thread.delegatedRole = delegation.delegatedRole
+                (thread.delegatedWorktreePath, thread.delegatedBranch) = (worktree?.path, worktree?.branch)
+                thread.isFolderAgents = true
+            }
             withMutation(keyPath: \.threads) {
                 _threads.insert(thread, at: 0)
             }
+            indexesDirty = true
             id = thread.id
             syncShellStatusIfChanged()
             markDirty(id, content: true)
             touchHydrated(id)
         }
+        askedCompactLimits[id] = compactLimit
         if let spaceID, threadMetadata(id)?.spaceID == nil { place(id, in: spaceID) }
-        if clearWorkspace {
+        if threadMetadata(id)?.delegatedFrom != nil {
+            // It has its folder since it began, which may be a worktree the sender hasn't heard of yet.
+        } else if clearWorkspace {
             setWorkspace(nil, for: id)
         } else if let workspacePath {
             setWorkspace(workspacePath, for: id)
@@ -2277,7 +3183,7 @@ final class AskSessionStore {
         if !steer, let turn = threadMetadata(id)?.runningTurn { stop(id, turn: turn.id) }
         send(
             prompt, in: id, page: page, attachments: attachments, turnID: turnID,
-            supportsHandwriting: supportsHandwriting)
+            supportsHandwriting: supportsHandwriting, allowOffload: false)
         askedElsewhere.insert(id)
         return thread(id)
     }
@@ -2300,14 +3206,21 @@ final class AskSessionStore {
         }
         markIndexDirty()
         let thread = _threads[index]
+        // Keep on-device conversations purely local; never send excerpts to a cloud/CLI title provider.
+        guard !Self.isOnDeviceOnlyProvider(turn.providerID),
+            !Self.isOnDeviceOnlyProvider(thread.providerID)
+        else { return }
         guard settingsSnapshot(for: thread.hostDeviceID)?.titleChoice != .off, isVisible(thread) else { return }
         let request = ChatTitleRequest(
             sessionID: thread.remoteSessionID, prompt: turn.displayPrompt, reply: turn.plainReply,
             providerID: turn.providerID)
         let backend = backend(for: thread.hostDeviceID)
+        let generation = thread.hostDeviceID.map { macGenerations[$0, default: 0] }
         titleTasks[id] = Task { [weak self] in
             let answer = await backend.title(for: request, hostDeviceID: thread.hostDeviceID)
-            guard let self, self.titleTasks.removeValue(forKey: id) != nil,
+            guard let self, !Task.isCancelled else { return }
+            if let mac = thread.hostDeviceID, let generation, !isCurrent(mac, generation) { return }
+            guard self.titleTasks.removeValue(forKey: id) != nil,
                 let title = answer.flatMap(ChatTitle.cleaned),
                 let current = self.threadMetadata(id), self.isVisible(current)
             else { return }
@@ -2323,7 +3236,7 @@ final class AskSessionStore {
         guard let index = threadIndex(id),
             _threads[index].turns.first(where: { $0.id == turnID })?.state.isRunning == true
         else { return }
-        setTurn(turnID, in: id, syncsShell: false) { turn in
+        setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) { turn in
             if !reasoning.isEmpty { turn.reasoning += reasoning }
             if !text.isEmpty { turn.reply += text }
             for index in turn.steps.indices {
@@ -2339,19 +3252,42 @@ final class AskSessionStore {
 
     private func apply(_ event: BrowserAskEvent, to turnID: UUID, in id: UUID) {
         guard let index = threadIndex(id),
-            _threads[index].turns.first(where: { $0.id == turnID })?.state.isRunning == true
+            let state = _threads[index].turns.first(where: { $0.id == turnID })?.state
         else { return }
+        let updatesSettled: Bool =
+            switch event {
+            case .pageRead: state == .done
+            case .reply(_, nil): state == .done
+            default: false
+            }
+        guard state.isRunning || updatesSettled else { return }
         switch event {
-        case .textDelta(let text): setTurn(turnID, in: id, syncsShell: false) { $0.reply += text }
+        case .textDelta(let text):
+            setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) { $0.reply += text }
         case .reply(let text, let messageID):
-            setTurn(turnID, in: id, syncsShell: false) {
+            setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) {
                 $0.reply = text
                 $0.remoteMessageID = messageID ?? $0.remoteMessageID
             }
-        case .reasoningDelta(let text): setTurn(turnID, in: id, syncsShell: false) { $0.reasoning += text }
-        case .modelResolved(let title): setTurn(turnID, in: id, syncsShell: false) { $0.modelTitle = title }
+        case .reasoningDelta(let text):
+            setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) { $0.reasoning += text }
+        case .workSynced(let reasoning, let steps):
+            guard let own = threadMetadataSnapshot(id)?.turns.first(where: { $0.id == turnID }),
+                steps.count >= own.steps.count
+            else { break }
+            setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) {
+                ($0.reasoning, $0.steps) = (reasoning, steps)
+            }
+            let kept = Set(steps.compactMap(\.workID))
+            if own.steps.contains(where: { $0.workID.map { !kept.contains($0) } == true }) { forgetWorks(of: [own]) }
+        case .modelResolved(let title):
+            setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) { turn in
+                // A model known only to the live catalog can arrive here as its raw ID.
+                let models = provider(turn.providerID, for: turn.host?.deviceID)?.models
+                turn.modelTitle = models?.first { $0.id == title }?.title ?? title
+            }
         case .stepStarted(let callID, let toolName):
-            setTurn(turnID, in: id, syncsShell: false) { turn in
+            setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) { turn in
                 if let index = turn.steps.firstIndex(where: { $0.id == callID }) {
                     turn.steps[index].toolName = toolName
                     return
@@ -2375,7 +3311,8 @@ final class AskSessionStore {
                         narrationStart: narration.isEmpty ? nil : offset - narration.count, startedAt: .now))
             }
         case .stepDetail(let callID, let detail, let kind, let intent):
-            setTurn(turnID, in: id, syncsShell: false) { turn in
+            let targetTurnID = stepOwnerTurnID(for: callID, currentTurnID: turnID, in: id) ?? turnID
+            setTurn(targetTurnID, in: id, syncsShell: false, notifiesThreads: false) { turn in
                 guard let index = turn.steps.firstIndex(where: { $0.id == callID }) else { return }
                 if let detail, !detail.isEmpty,
                     turn.steps[index].work?.command == nil || (kind ?? turn.steps[index].kind) != .command
@@ -2386,38 +3323,90 @@ final class AskSessionStore {
                 if let intent { turn.steps[index].intent = intent }
             }
         case .stepWork(let callID, let work):
-            setTurn(turnID, in: id, syncsShell: false) { turn in
+            let targetTurnID = stepOwnerTurnID(for: callID, currentTurnID: turnID, in: id) ?? turnID
+            setTurn(targetTurnID, in: id, syncsShell: false, notifiesThreads: false) { turn in
                 guard let index = turn.steps.firstIndex(where: { $0.id == callID }) else { return }
                 turn.steps[index].add(work)
                 if turn.steps[index].isFinished { keepWork(of: &turn.steps[index]) }
             }
-        case .delegatedTaskUpdated(let summary):
-            applyDelegatedSummary(summary, to: turnID, in: id)
         case .stepOutput(let callID, let chunk):
-            applyBufferedDeltas(text: "", reasoning: "", output: [callID: chunk], to: turnID, in: id)
+            let targetTurnID = stepOwnerTurnID(for: callID, currentTurnID: turnID, in: id) ?? turnID
+            applyBufferedDeltas(text: "", reasoning: "", output: [callID: chunk], to: targetTurnID, in: id)
             return
+        case .leftToPerson(let step):
+            setTurn(turnID, in: id) { $0.leftToPerson = step }
         case .previewTabs(let ids):
             let previous = previewTabIDs[id, default: []].filter { !ids.contains($0) }
             previewTabIDs[id] = Array((ids.sorted { $0.uuidString < $1.uuidString } + previous).prefix(6))
         case .stepFinished(let callID, let isError, let failure):
             var pictureToMeasure: String?
-            let workspacePath = threadMetadata(id)?.workspacePath
-            let isLocalThread = threadMetadata(id)?.hostDeviceID == nil
-            setTurn(turnID, in: id, syncsShell: false) { turn in
+            var keptPictureToShrink: String?
+            var finished: ProblemReportEvent?
+            let workspacePath = threadMetadataSnapshot(id)?.workspacePath
+            let isLocalThread = threadMetadataSnapshot(id)?.hostDeviceID == nil
+            let picturesRoot = picturesRootURL
+            let chatPicturesFolder = picturesDirectory(for: id)
+            let targetTurnID = stepOwnerTurnID(for: callID, currentTurnID: turnID, in: id) ?? turnID
+            setTurn(targetTurnID, in: id, syncsShell: false, notifiesThreads: false) { turn in
                 guard let index = turn.steps.firstIndex(where: { $0.id == callID }) else { return }
                 turn.steps[index].isFinished = true
                 turn.steps[index].isError = isError
                 turn.steps[index].failure = failure
                 turn.steps[index].finishedAt = .now
                 keepWork(of: &turn.steps[index])
-                if isLocalThread, !isError, turn.steps[index].pictureSize == nil {
-                    pictureToMeasure = turn.steps[index].picture(in: workspacePath)
+                if isLocalThread, !isError {
+                    if let picturePath = turn.steps[index].originalPicture(in: workspacePath),
+                        turn.steps[index].keptPicture == nil
+                    {
+                        if Self.shouldKeepCopy(of: picturePath, excludingRoot: picturesRoot),
+                            let copied = Self.snapshotTemporaryPicture(
+                                at: picturePath, callID: callID, into: chatPicturesFolder)
+                        {
+                            turn.steps[index].keptPicture = copied
+                            keptPictureToShrink = copied
+                        } else if turn.steps[index].pictureSize == nil {
+                            pictureToMeasure = picturePath
+                        }
+                    } else if turn.steps[index].pictureSize == nil {
+                        pictureToMeasure = turn.steps[index].picture(in: workspacePath)
+                    }
                 }
+                finished = ProblemReportEvent(step: turn.steps[index])
             }
-            if let picturePath = pictureToMeasure {
+            if let finished { noteForReport(finished, in: id) }
+            if let snapshotPath = keptPictureToShrink {
+                Task { [weak self] in
+                    let result = await Self.compactKeptPicture(at: snapshotPath, in: chatPicturesFolder)
+                    guard let self else { return }
+                    let stillExists =
+                        self.threadMetadata(id)?.turns.first(where: { $0.id == targetTurnID })?
+                        .steps.contains(where: { $0.id == callID }) == true
+                    guard stillExists else {
+                        if let compacted = result.path, compacted != snapshotPath {
+                            try? FileManager.default.removeItem(atPath: compacted)
+                        }
+                        return
+                    }
+                    var oldToRemove: String?
+                    self.setTurn(targetTurnID, in: id, syncsShell: false, notifiesThreads: false) { turn in
+                        guard let index = turn.steps.firstIndex(where: { $0.id == callID }) else { return }
+                        if let compacted = result.path, turn.steps[index].keptPicture == snapshotPath,
+                            compacted == snapshotPath || FileManager.default.fileExists(atPath: compacted)
+                        {
+                            if compacted != snapshotPath { oldToRemove = snapshotPath }
+                            turn.steps[index].keptPicture = compacted
+                        }
+                        if let measured = result.size, turn.steps[index].pictureSize == nil {
+                            turn.steps[index].pictureSize = measured
+                        }
+                    }
+                    if let oldToRemove { try? FileManager.default.removeItem(atPath: oldToRemove) }
+                    self.save()
+                }
+            } else if let picturePath = pictureToMeasure {
                 Task { [weak self] in
                     guard let measured = await Self.measureImageDimensions(at: picturePath) else { return }
-                    self?.setTurn(turnID, in: id, syncsShell: false) { turn in
+                    self?.setTurn(targetTurnID, in: id, syncsShell: false, notifiesThreads: false) { turn in
                         guard let index = turn.steps.firstIndex(where: { $0.id == callID }),
                             turn.steps[index].pictureSize == nil
                         else { return }
@@ -2432,7 +3421,7 @@ final class AskSessionStore {
                 self?.save()
             }
         case .signInUsed(let use):
-            setTurn(turnID, in: id, syncsShell: false) {
+            setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) {
                 $0.steps.append(
                     BrowserAskStep(
                         id: UUID().uuidString, toolName: "vault_used", detail: use.sentence, isFinished: true,
@@ -2444,7 +3433,7 @@ final class AskSessionStore {
                     $0.pendingApprovals.append(approval)
                 }
             }
-            notifyParentOfDelegatedChange(childThreadID: id, pausedForApproval: true)
+            syncDelegatedTask(of: id)
         case .approvalResolved(let approvalID):
             answerDeliveries[approvalID] = nil
             setTurn(turnID, in: id) { $0.pendingApprovals.removeAll { $0.id == approvalID } }
@@ -2466,10 +3455,15 @@ final class AskSessionStore {
                 for old in turn.pendingApprovals where !activeIDs.contains(old.id) { answerDeliveries[old.id] = nil }
                 turn.pendingApprovals = approvals
             }
+        case .questionSynced(let request): setPendingQuestion(request, for: id)
         case .actionReceiptsSynced(let receipts):
-            setTurn(turnID, in: id, syncsShell: false) { $0.actionReceipts = receipts }
+            setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) { $0.actionReceipts = receipts }
         case .spaceSynced(let spaceID): if threadMetadata(id)?.spaceID == nil { place(id, in: spaceID) }
-        case .workspacePathSynced(let path): update(id, touch: false, content: false) { $0.workspacePath = path }
+        case .workspacePathSynced(let path):
+            guard threadMetadata(id)?.turns.first(where: { $0.id == turnID })?.host?.isOffloaded != true else {
+                break
+            }
+            update(id, touch: false, content: false) { $0.workspacePath = path }
         case .workspaceBound(let path, let created):
             update(id, touch: false, content: false) {
                 if $0.workspacePath != path { $0.isFolderAgents = true }
@@ -2486,35 +3480,44 @@ final class AskSessionStore {
                 $0.actionReceipts.append(receipt)
             }
             save()
-        case .paidUnasked(let summary, let site):
-            setTurn(turnID, in: id, syncsShell: false) {
-                $0.actionReceipts.append(
-                    BrowserAskActionReceipt(
-                        outcome: .allowed, summary: String(localized: "Paid without asking: \(summary)"),
-                        detail: site.isEmpty ? nil : site))
-            }
-            save()
         case .memoryUsed(let spaceID, let receipts):
             setTurn(turnID, in: id) {
                 $0.spaceID = spaceID
                 $0.memoryReceipts = receipts
             }
-        case .pageRead(let page): setTurn(turnID, in: id, syncsShell: false) { $0.readPage = page }
-        case .remoteSession(let sessionID): update(id, content: false) { $0.remoteSessionID = sessionID }
+        case .pageRead(let page):
+            setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) { $0.readPage = page }
+        case .remoteSession(let sessionID):
+            update(id, content: false) { $0.remoteSessionID = sessionID }
+            if viewedThreadBySurface.values.contains(id) { deviceLink.bridge.publishPresence() }
         case .completed(let text):
-            if let text, !text.isEmpty { setTurn(turnID, in: id, syncsShell: false) { $0.reply = text } }
+            if let text, !text.isEmpty {
+                setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) { $0.reply = text }
+            }
             endTurn(turnID, in: id, as: .done, steps: .completed)
-            notifyParentOfDelegatedChange(childThreadID: id)
+            syncDelegatedTask(of: id)
             markUnreadIfUnseen(id)
         case .failed(let message):
             endTurn(turnID, in: id, as: .failed(message), steps: .failed)
-            notifyParentOfDelegatedChange(childThreadID: id)
+            noteForReport(.askFailed(AskFailure(message).category), in: id)
+            syncDelegatedTask(of: id)
             if threadMetadata(id)?.turns.last?.id == turnID { pauseQueue(in: id) }
             markUnreadIfUnseen(id)
         case .stopped:
             endTurn(turnID, in: id, as: .stopped, steps: .interrupted)
-            notifyParentOfDelegatedChange(childThreadID: id)
+            syncDelegatedTask(of: id)
             if threadMetadata(id)?.turns.last?.id == turnID { pauseQueue(in: id) }
+        case .steeredLive:
+            guard let previousTurnID = previousRedirectedTurnID(before: turnID, in: id) else { break }
+            setTurn(previousTurnID, in: id, syncsShell: false) { turn in
+                for index in turn.steps.indices where turn.steps[index].wasInterrupted == true {
+                    turn.steps[index].isFinished = false
+                    turn.steps[index].wasInterrupted = nil
+                    turn.steps[index].finishedAt = nil
+                }
+            }
+        case .offloadUnavailable:
+            break
         case .lost:
             running[turnID] = nil
             setTurn(turnID, in: id) { $0.isReconnecting = true }
@@ -2523,33 +3526,46 @@ final class AskSessionStore {
         onTurnEvent?(id, turnID, event)
     }
 
+    /// Keeps `event` for a problem report made in the next moments, unless the chat touched a private or locked Space.
+    private func noteForReport(_ event: ProblemReportEvent, in id: UUID) {
+        guard let chat = threadMetadata(id), canReport(chat) else { return }
+        let spaces = chat.touchedSpaceIDs(spaceIDForTab: spaceIDForTab ?? { _ in nil }).union([spaceID(of: chat)])
+        ProblemReportRecorder.shared.record(event, in: Set(spaces.compactMap(\.self)))
+    }
+
     private func finish(_ turnID: UUID, in id: UUID, generation: UInt64? = nil) {
         running[turnID] = nil
         if let generation, generation != currentCancellationGeneration(for: id) { return }
         guard let initial = threadMetadata(id),
             let initialTurn = initial.turns.first(where: { $0.id == turnID })
         else { return }
+        // What its Mac began meanwhile, such as a turn the chat woke itself for, waited for this one.
+        if let mac = initial.hostDeviceID {
+            Task {
+                guard await !syncChats(with: mac), threadMetadata(id)?.isRunning == false else { return }
+                // The Mac can't say whether the chat waits for more, so what it said last stands.
+                update(id, touch: false, content: false) { $0.remoteIsWorking = false }
+                syncDelegatedTask(of: id)
+            }
+        }
         closeTabsWhenIdle(of: id)
         let completedImplicitly = initialTurn.state.isRunning
         if completedImplicitly { endTurn(turnID, in: id, as: .done, steps: .completed) }
         let turnState = threadMetadata(id)?.turns.first { $0.id == turnID }?.state
         if turnState == .done { writeTitle(for: id, after: turnID) }
-        notifyParentOfDelegatedChange(childThreadID: id)
         forgetPictures(of: id)
+        defer { syncDelegatedTask(of: id) }
         if let current = threadMetadata(id), current.turns.last?.id == turnID, !current.isRunning {
-            if turnState != .done {
-                pauseQueue(in: id)
-            } else {
-                if completedImplicitly { markUnreadIfUnseen(id) }
-                if orchestration.pendingWakesByThread[id]?.isEmpty == false {
-                    flushPendingWakes(in: id)
-                    if threadMetadata(id)?.isRunning == true { return }
-                }
-                if !current.queue.isEmpty, runNextQueued(in: id) { return }
-            }
+            if turnState != .done { pauseQueue(in: id) } else if completedImplicitly { markUnreadIfUnseen(id) }
+            // A result that is there wakes the chat after a turn that failed as well.
+            if turnState?.endedEarly == false { flushPendingWakes(in: id) }
+            if threadMetadata(id)?.isRunning == true { return }
+            if turnState == .done, !current.queue.isEmpty, runNextQueued(in: id) { return }
         }
         if completedImplicitly, markUnreadIfUnseen(id) { return }
         save()
+        let activeReplies = _threads.lazy.filter(\.isRunning).compactMap { $0.turns.last?.reply }.filter { !$0.isEmpty }
+        OrbitAskMarkdown.pruneFrozenEntries(keeping: Array(activeReplies))
         evictColdThreadsIfNeeded()
     }
 
@@ -2581,9 +3597,34 @@ final class AskSessionStore {
         }
     }
 
+    private func previousRedirectedTurnID(before turnID: UUID, in id: UUID) -> UUID? {
+        guard let turns = threadMetadata(id)?.turns,
+            let index = turns.firstIndex(where: { $0.id == turnID }), index > 0,
+            turns[index - 1].state == .redirected
+        else { return nil }
+        return turns[index - 1].id
+    }
+
+    private func stepOwnerTurnID(for callID: String, currentTurnID: UUID, in id: UUID) -> UUID? {
+        guard let turns = threadMetadata(id)?.turns,
+            let index = turns.firstIndex(where: { $0.id == currentTurnID })
+        else { return nil }
+        if turns[index].steps.contains(where: { $0.id == callID }) { return currentTurnID }
+        // A live steer lets earlier redirected turns' unfinished steps keep running and finish on this stream.
+        var cursor = index - 1
+        while cursor >= 0, turns[cursor].state == .redirected {
+            if turns[cursor].steps.contains(where: { $0.id == callID && !$0.isFinished }) {
+                return turns[cursor].id
+            }
+            cursor -= 1
+        }
+        return nil
+    }
+
     private func endTurn(
         _ turnID: UUID, in id: UUID, as state: BrowserAskTurnState, steps outcome: UnfinishedStepOutcome
     ) {
+        if threadMetadata(id)?.runningTurn?.id == turnID { setPendingQuestion(nil, for: id) }
         setTurn(turnID, in: id) {
             $0.state = state
             $0.finishedAt = .now
@@ -2592,11 +3633,30 @@ final class AskSessionStore {
             Self.settleUnfinishedSteps(of: &$0, as: outcome)
             for index in $0.steps.indices where $0.steps[index].workID == nil { keepWork(of: &$0.steps[index]) }
         }
+        guard state != .redirected, outcome.wasInterrupted != nil || outcome.isError,
+            let turns = threadMetadata(id)?.turns,
+            let index = turns.firstIndex(where: { $0.id == turnID })
+        else { return }
+        // Settle unfinished steps carried forward across earlier live-steered redirects when the turn finally stops.
+        var cursor = index - 1
+        while cursor >= 0, turns[cursor].state == .redirected {
+            let redirectedID = turns[cursor].id
+            if turns[cursor].steps.contains(where: { !$0.isFinished }) {
+                setTurn(redirectedID, in: id, syncsShell: false) {
+                    Self.settleUnfinishedSteps(of: &$0, as: outcome)
+                    for stepIndex in $0.steps.indices where $0.steps[stepIndex].workID == nil {
+                        keepWork(of: &$0.steps[stepIndex])
+                    }
+                }
+            }
+            cursor -= 1
+        }
     }
 
     @discardableResult
     private func markUnreadIfUnseen(_ id: UUID) -> Bool {
-        guard !isViewedOnScreen(id) else { return false }
+        // The chat that gave a subagent its task hears of its end, so the person needn't.
+        guard !isViewedOnScreen(id), threadMetadata(id)?.isDelegatedChild != true else { return false }
         update(id, touch: false, content: false) {
             $0.hasUnread = true
             $0.settledAt = nil
@@ -2616,17 +3676,49 @@ final class AskSessionStore {
         hostDeviceID == nil ? local ?? remote : remote
     }
 
-    private func beginLease(_ id: UUID) {
+    func beginLease(_ id: UUID) {
         var gate = OhmHandLeaseGate()
         gate.beginRun(isPrivateSpace: false, targetResolved: true)
         gate.acquireLease()
         leaseGates[id] = gate
     }
 
-    func threadIndex(_ id: UUID) -> Int? { _threads.firstIndex { $0.id == id } }
+    func threadIndex(_ id: UUID) -> Int? {
+        ensureThreadIndexes()
+        guard let index = threadIndexByID[id], _threads.indices.contains(index), _threads[index].id == id else {
+            return _threads.firstIndex { $0.id == id }
+        }
+        return index
+    }
+
+    func childThreadIndices(of parentID: UUID) -> [Int] {
+        ensureThreadIndexes()
+        return childrenByParentID[parentID] ?? []
+    }
+
     func threadMetadata(_ id: UUID) -> BrowserAskThread? {
         access(keyPath: \.threads)
         return threadIndex(id).map { _threads[$0] }
+    }
+
+    /// Reads thread metadata without registering a SwiftUI observation dependency on `\.threads`.
+    func threadMetadataSnapshot(_ id: UUID) -> BrowserAskThread? {
+        threadIndex(id).map { _threads[$0] }
+    }
+
+    /// Reads the thread (hydrating cold turns without mutating `\.threads`) without registering `\.threads`.
+    func threadContentSnapshot(_ id: UUID) -> BrowserAskThread? {
+        guard let index = threadIndex(id) else { return nil }
+        let current = _threads[index]
+        guard current.isCold else {
+            touchHydrated(id)
+            return current
+        }
+        guard let turns = loadColdTurns(for: id) else { return current }
+        var hydrated = current
+        hydrated.turns = turns
+        hydrated.coldSummary = nil
+        return hydrated
     }
 
     func threadArchive(for id: UUID) -> OhmLocalArchive<BrowserAskThread> {
@@ -2651,6 +3743,7 @@ final class AskSessionStore {
         persistedThreadIDs.remove(id)
         hydratedOrder.removeAll { $0 == id }
         coldReadCache.removeValue(forKey: id)
+        contentSignals.removeValue(forKey: id)
         failedHydrationThreadIDs.remove(id)
         prefetchingThreadIDs.remove(id)
         deletedThreadIDs.insert(id)
@@ -2660,6 +3753,11 @@ final class AskSessionStore {
 
     func hasHydrationFailure(_ id: UUID) -> Bool {
         failedHydrationThreadIDs.contains(id)
+    }
+
+    /// Lets chat `id` be saved again once its Mac gave the turns its file here couldn't.
+    func clearHydrationFailure(_ id: UUID) {
+        failedHydrationThreadIDs.remove(id)
     }
 
     func hasCachedColdTurns(_ id: UUID) -> Bool {
@@ -2686,29 +3784,35 @@ final class AskSessionStore {
                 !self.prefetchingThreadIDs.contains(id)
             else { return }
             self.hoverPrefetchTask = nil
-            self.prefetchingThreadIDs.insert(id)
-            let url = self.threadArchive(for: id).url
-            self.archiveQueue.async { [weak self] in
-                let result = Result { try Self.readChecked(BrowserAskThread.self, from: url).turns }
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    self.prefetchingThreadIDs.remove(id)
-                    guard let latest = self.threadMetadata(id), latest.isCold,
-                        !self.dirtyThreadIDs.contains(id)
-                    else { return }
-                    switch result {
-                    case .success(let turns):
-                        self.failedHydrationThreadIDs.remove(id)
-                        self.cacheColdTurns(turns, for: id)
-                    case .failure:
-                        self.failedHydrationThreadIDs.insert(id)
-                    }
+            self.scheduleAsyncHydration(for: id, from: self.threadArchive(for: id).url, hydrate: false)
+        }
+    }
+
+    private func scheduleAsyncHydration(for id: UUID, from url: URL, hydrate: Bool) {
+        guard !prefetchingThreadIDs.contains(id) else { return }
+        prefetchingThreadIDs.insert(id)
+        archiveQueue.async { [weak self] in
+            let result = Result { try Self.readChecked(BrowserAskThread.self, from: url).turns }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.prefetchingThreadIDs.remove(id)
+                guard let latest = self.threadMetadata(id), latest.isCold,
+                    !self.dirtyThreadIDs.contains(id)
+                else { return }
+                switch result {
+                case .success(let turns):
+                    self.failedHydrationThreadIDs.remove(id)
+                    self.cacheColdTurns(turns, for: id)
+                    if hydrate { self.hydrateInPlace(id, evict: false) }
+                case .failure:
+                    self.failedHydrationThreadIDs.insert(id)
                 }
             }
         }
     }
 
     private func touchHydrated(_ id: UUID) {
+        if hydratedOrder.last == id { return }
         hydratedOrder.removeAll { $0 == id }
         hydratedOrder.append(id)
     }
@@ -2716,21 +3820,26 @@ final class AskSessionStore {
     private func cacheColdTurns(_ turns: [BrowserAskTurn], for id: UUID) {
         coldReadCache[id] = turns
         touchHydrated(id)
-        while coldReadCache.count > Self.maxHydratedThreads,
-            let oldest = hydratedOrder.first(where: { coldReadCache[$0] != nil && $0 != id })
-        {
-            coldReadCache.removeValue(forKey: oldest)
-        }
+        evictColdThreadsIfNeeded()
     }
 
-    private func loadColdTurns(for id: UUID) -> [BrowserAskTurn]? {
+    private func loadColdTurns(for id: UUID, waitForPendingWrite: Bool = false) -> [BrowserAskTurn]? {
         if let cached = coldReadCache[id] {
             touchHydrated(id)
             return cached
         }
         let url = threadArchive(for: id).url
-        let result = archiveQueue.sync {
-            Result { try Self.readChecked(BrowserAskThread.self, from: url).turns }
+        // Per-thread files are written atomically, so skip `archiveQueue.sync` unless this file has a queued write.
+        let result: Result<[BrowserAskTurn], Error>
+        if OhmLocalArchiveQueue.hasPending(url) {
+            if waitForPendingWrite {
+                result = archiveQueue.sync { Result { try Self.readChecked(BrowserAskThread.self, from: url).turns } }
+            } else {
+                scheduleAsyncHydration(for: id, from: url, hydrate: true)
+                return nil
+            }
+        } else {
+            result = Result { try Self.readChecked(BrowserAskThread.self, from: url).turns }
         }
         switch result {
         case .success(let turns):
@@ -2743,41 +3852,61 @@ final class AskSessionStore {
         }
     }
 
-    func hydrateInPlace(_ id: UUID, evict: Bool = true) {
+    func hydrateInPlace(_ id: UUID, evict: Bool = true, waitForPendingWrite: Bool = false) {
         guard let index = threadIndex(id) else { return }
         guard _threads[index].isCold else {
             touchHydrated(id)
             return
         }
-        guard let turns = loadColdTurns(for: id) else { return }
+        guard let turns = loadColdTurns(for: id, waitForPendingWrite: waitForPendingWrite) else { return }
         withMutation(keyPath: \.threads) {
             _threads[index].turns = turns
             _threads[index].coldSummary = nil
         }
+        signalContentChanged(for: id)
         coldReadCache.removeValue(forKey: id)
         touchHydrated(id)
         syncShellStatusIfChanged()
         if evict { evictColdThreadsIfNeeded() }
     }
 
-    private func evictColdThreadsIfNeeded() {
-        let pinned = Set(viewedThreadBySurface.values).union(viewedThreadByDevice.values)
-        var nonPinnedHydrated = 0
+    /// Releases cached turns, non-pinned hydrated threads, and Ask rendering caches under memory pressure.
+    func relieveMemoryPressure(_ level: MemoryPressureLevel) {
+        hoverPrefetchTask?.cancel()
+        hoverPrefetchTask = nil
+        coldReadCache.removeAll()
+        evictColdThreadsIfNeeded(limit: 0)
+        OrbitAskPictureView.relieveMemoryPressure()
+        OrbitCodeText.relieveMemoryPressure()
+        OrbitAskProse.relieveMemoryPressure()
+        OrbitAskMarkdown.relieveMemoryPressure()
+        sites?.relieveMemoryPressure()
+        Task { await files.relieveMemoryPressure() }
+    }
+
+    private func evictColdThreadsIfNeeded(limit: Int = AskSessionStore.maxHydratedThreads) {
+        let pinned = Set(viewedThreadBySurface.values).union(
+            viewedThreadsByDevice.values.filter { $0.expires > .now }.flatMap(\.sessions))
+        var nonPinnedResident = 0
         var evicted = false
         for id in hydratedOrder.reversed() {
-            guard let index = threadIndex(id), !_threads[index].isCold else { continue }
+            guard let index = threadIndex(id) else { continue }
             let thread = _threads[index]
-            if pinned.contains(id) || thread.isRunning || thread.pendingApproval != nil || dirtyThreadIDs.contains(id) {
-                continue
+            let isHydrated = !thread.isCold
+            let hasColdCache = coldReadCache[id] != nil
+            guard isHydrated || hasColdCache else { continue }
+            let isProtected =
+                pinned.contains(id) || thread.isRunning || thread.pendingApproval != nil || dirtyThreadIDs.contains(id)
+            if isProtected { continue }
+            nonPinnedResident += 1
+            if nonPinnedResident <= limit { continue }
+            if hasColdCache { coldReadCache.removeValue(forKey: id) }
+            if isHydrated, persistedThreadIDs.contains(id) {
+                withMutation(keyPath: \.threads) {
+                    _threads[index] = AskThreadSummary(of: thread).stub
+                }
+                evicted = true
             }
-            nonPinnedHydrated += 1
-            if nonPinnedHydrated <= Self.maxHydratedThreads { continue }
-            guard persistedThreadIDs.contains(id) else { continue }
-            withMutation(keyPath: \.threads) {
-                _threads[index] = AskThreadSummary(of: thread).stub
-            }
-            coldReadCache.removeValue(forKey: id)
-            evicted = true
         }
         hydratedOrder.removeAll { id in
             guard let index = threadIndex(id) else { return true }
@@ -2787,37 +3916,69 @@ final class AskSessionStore {
     }
 
     func update(_ id: UUID, touch: Bool = true, content: Bool = true, _ change: (inout BrowserAskThread) -> Void) {
-        if content { hydrateInPlace(id, evict: false) }
+        if content { hydrateInPlace(id, evict: false, waitForPendingWrite: true) }
         guard let index = threadIndex(id) else { return }
         if content && _threads[index].isCold { return }
+        let wasArchived = _threads[index].isArchived
         withMutation(keyPath: \.threads) {
             change(&_threads[index])
+            if !wasArchived, _threads[index].isArchived { memoryLearner?.flushLearning(in: id) }
             if touch {
                 _threads[index].updatedAt = Date()
-                if index != 0 { _threads.insert(_threads.remove(at: index), at: 0) }
+                if index != 0 {
+                    _threads.insert(_threads.remove(at: index), at: 0)
+                    indexesDirty = true
+                }
             }
         }
-        if content { coldReadCache.removeValue(forKey: id) }
+        indexesDirty = true
+        if content {
+            signalContentChanged(for: id)
+            coldReadCache.removeValue(forKey: id)
+        }
         markDirty(id, content: content)
         syncShellStatusIfChanged()
         save()
     }
 
     func rememberVisual(_ state: OrbitAskVisualState, key: String, turnID: UUID, threadID: UUID) {
-        setTurn(turnID, in: threadID, syncsShell: false) { turn in
+        setTurn(turnID, in: threadID, syncsShell: false, notifiesThreads: false) { turn in
             turn.visualStates = turn.visualStates ?? [:]
             turn.visualStates?[key] = state
         }
         save()
     }
 
-    func setTurn(_ turnID: UUID, in id: UUID, syncsShell: Bool = true, _ change: (inout BrowserAskTurn) -> Void) {
-        hydrateInPlace(id, evict: false)
+    func setTurn(
+        _ turnID: UUID, in id: UUID, syncsShell: Bool = true, notifiesThreads: Bool = true,
+        _ change: (inout BrowserAskTurn) -> Void
+    ) {
+        hydrateInPlace(id, evict: false, waitForPendingWrite: true)
         guard let index = threadIndex(id), !_threads[index].isCold,
             let turn = _threads[index].turns.firstIndex(where: { $0.id == turnID })
         else { return }
-        withMutation(keyPath: \.threads) {
+        let wasRunning = _threads[index].turns[turn].state.isRunning
+        let wasAsking = !_threads[index].turns[turn].pendingApprovals.isEmpty
+        if notifiesThreads || syncsShell {
+            withMutation(keyPath: \.threads) {
+                change(&_threads[index].turns[turn])
+            }
+        } else {
             change(&_threads[index].turns[turn])
+            let isSame =
+                _threads[index].turns[turn].state.isRunning == wasRunning
+                && _threads[index].turns[turn].pendingApprovals.isEmpty != wasAsking
+            if isSame { tellThreadsSoon() } else { withMutation(keyPath: \.threads) {} }
+        }
+        signalContentChanged(for: id)
+        let isAsking = !_threads[index].turns[turn].pendingApprovals.isEmpty
+        if wasRunning, !_threads[index].turns[turn].state.isRunning {
+            if _threads[index].turns[turn].state == .done {
+                memoryLearner?.completedTurn(at: turn, in: _threads[index])
+            }
+            turnEnded(turnID, in: id)
+        } else if wasRunning, isAsking != wasAsking {
+            restartLedger?.note(id, isAwaitingApproval: isAsking)
         }
         coldReadCache.removeValue(forKey: id)
         markDirty(id, content: true)
@@ -2835,11 +3996,22 @@ final class AskSessionStore {
         guard step.work == nil, let id = step.workID else { return step.work }
         if let kept = await works.read(id) { return kept }
         guard let thread = threadMetadata(threadID), let mac = thread.hostDeviceID,
-            let session = thread.remoteSessionID,
-            let work = await remote.work(id, of: session, on: mac)
+            let session = thread.remoteSessionID
         else { return nil }
-        if threadMetadata(threadID) != nil { await works.write(work, as: id) }
-        return work
+        let generation = macGenerations[mac, default: 0]
+        guard isCurrent(mac, generation), let work = await remote.work(id, of: session, on: mac),
+            isCurrent(mac, generation), threadMetadata(threadID) != nil
+        else { return nil }
+        await works.write(work, as: id)
+        return isCurrent(mac, generation) ? work : nil
+    }
+
+    private var picturesRootURL: URL {
+        archive.url.deletingLastPathComponent().appending(path: "Pictures", directoryHint: .isDirectory)
+    }
+
+    func picturesDirectory(for id: UUID) -> URL {
+        picturesRootURL.appending(path: id.uuidString, directoryHint: .isDirectory)
     }
 
     private func forgetPictures(of id: UUID) {
@@ -2847,7 +4019,7 @@ final class AskSessionStore {
         func contents(_ folder: URL) -> [URL] {
             (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         }
-        let folders = contents(archive.url.deletingLastPathComponent().appending(path: "Pictures")).filter { folder in
+        let folders = contents(picturesRootURL).filter { folder in
             UUID(uuidString: folder.lastPathComponent).map { $0 == id || threadMetadata($0) == nil } ?? false
         }
         guard !folders.isEmpty else { return }
@@ -2856,7 +4028,7 @@ final class AskSessionStore {
                 let turns = thread.isCold ? (threadArchive(for: thread.id).read()?.turns ?? []) : thread.turns
                 var copy = thread
                 copy.turns = turns
-                return copy.shownFiles
+                return copy.shownFiles + copy.turns.flatMap { OrbitAskMarkdown.linkedImageFiles(in: $0.reply) }
             }.map { ($0 as NSString).lastPathComponent })
         for folder in folders {
             let pictures = contents(folder)
@@ -2890,7 +4062,7 @@ final class AskSessionStore {
     private struct SaveBatch: Sendable {
         var writes: [(id: UUID, url: URL, version: UInt64, turn: Int, thread: BrowserAskThread)]
         var deletes: [(id: UUID, url: URL, version: UInt64, turn: Int)]
-        var index: (url: URL, version: UInt64, turn: Int, snapshot: AskThreadIndex)?
+        var index: (url: URL, version: UInt64, turn: Int, threads: [BrowserAskThread])?
     }
 
     private struct SaveOutcome: Sendable {
@@ -2929,7 +4101,7 @@ final class AskSessionStore {
             writes.append(
                 (
                     id: id, url: url, version: version, turn: OhmLocalArchiveQueue.nextTurn(for: url),
-                    thread: _threads[index].archived
+                    thread: _threads[index]
                 ))
         }
         var deletes: [(id: UUID, url: URL, version: UInt64, turn: Int)] = []
@@ -2940,12 +4112,12 @@ final class AskSessionStore {
             deletes.append((id: id, url: url, version: version, turn: OhmLocalArchiveQueue.nextTurn(for: url)))
         }
         let allDirtyIncluded = dirtyThreadIDs.allSatisfy { id in writes.contains { $0.id == id } }
-        let index: (url: URL, version: UInt64, turn: Int, snapshot: AskThreadIndex)?
+        let index: (url: URL, version: UInt64, turn: Int, threads: [BrowserAskThread])?
         if wantsIndex, allDirtyIncluded {
             index = (
                 url: indexArchive.url, version: indexEditVersion,
                 turn: OhmLocalArchiveQueue.nextTurn(for: indexArchive.url),
-                snapshot: AskThreadIndex(threads: _threads.map(AskThreadSummary.init(of:)))
+                threads: _threads
             )
         } else {
             index = nil
@@ -2971,7 +4143,7 @@ final class AskSessionStore {
         for item in batch.writes {
             defer { OhmLocalArchiveQueue.markCompleted(item.url, turn: item.turn) }
             do {
-                try writeChecked(item.thread, to: item.url)
+                try writeChecked(item.thread.archived, to: item.url)
                 outcome.written.append((id: item.id, version: item.version))
             } catch {
                 outcome.failedWrites.append((id: item.id, version: item.version, error: error.localizedDescription))
@@ -2984,7 +4156,8 @@ final class AskSessionStore {
                 outcome.indexError = "Skipped index commit after thread write failure"
             } else {
                 do {
-                    try writeChecked(index.snapshot, to: index.url)
+                    let snapshot = AskThreadIndex(threads: index.threads.map(AskThreadSummary.init(of:)))
+                    try writeChecked(snapshot, to: index.url)
                     outcome.indexSavedVersion = index.version
                 } catch {
                     outcome.indexError = error.localizedDescription
@@ -3070,16 +4243,126 @@ final class AskSessionStore {
             archiveQueue.sync {}
         }
         indexArchive.flush()
-        saveDrafts()
+        flushDrafts()
         draftsArchive.flush()
+        draftAttachmentsArchive.flush()
     }
 
-    func saveDrafts() {
-        var persisted: [String: String] = [:]
-        for (id, composer) in composers where !composer.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            persisted[id?.uuidString ?? Self.newDraftKey] = composer.draft
+    /// Incrementally updates only the changed composer key in persisted drafts and enqueues a write only on change.
+    private func persistDraft(for id: UUID?) {
+        let textChanged = syncPersistedDraft(for: id)
+        let attachmentsChanged = syncPersistedDraftAttachments(for: id)
+        guard textChanged || attachmentsChanged else { return }
+        if textChanged {
+            draftsDirty = false
+            draftsArchive.writeSoon(persistedDrafts)
         }
-        draftsArchive.writeSoon(persisted)
+        if attachmentsChanged {
+            draftAttachmentsDirty = false
+            draftAttachmentsArchive.writeSoon(persistedDraftAttachments)
+        }
+    }
+
+    private func persistDrafts(for ids: [UUID?]) {
+        var textChanged = false
+        var attachmentsChanged = false
+        for id in ids {
+            if syncPersistedDraft(for: id) { textChanged = true }
+            if syncPersistedDraftAttachments(for: id) { attachmentsChanged = true }
+        }
+        if textChanged {
+            draftsDirty = false
+            draftsArchive.writeSoon(persistedDrafts)
+        }
+        if attachmentsChanged {
+            draftAttachmentsDirty = false
+            draftAttachmentsArchive.writeSoon(persistedDraftAttachments)
+        }
+    }
+
+    @discardableResult
+    private func syncPersistedDraft(for id: UUID?) -> Bool {
+        let key = id?.uuidString ?? Self.newDraftKey
+        let raw = composers[id]?.draft ?? ""
+        let value = Self.hasDraftText(raw) ? raw : nil
+        guard persistedDrafts[key] != value else { return false }
+        persistedDrafts[key] = value
+        draftsDirty = true
+        return true
+    }
+
+    @discardableResult
+    private func syncPersistedDraftAttachments(for id: UUID?) -> Bool {
+        let key = id?.uuidString ?? Self.newDraftKey
+        let files = composers[id]?.files ?? []
+        let value = files.isEmpty ? nil : files
+        guard persistedDraftAttachments[key] != value else { return false }
+        persistedDraftAttachments[key] = value
+        draftAttachmentsDirty = true
+        return true
+    }
+
+    private func flushDrafts() {
+        if draftsDirty {
+            draftsDirty = false
+            draftsArchive.writeSoon(persistedDrafts)
+        }
+        if draftAttachmentsDirty {
+            draftAttachmentsDirty = false
+            draftAttachmentsArchive.writeSoon(persistedDraftAttachments)
+        }
+    }
+
+    /// Reconciles persisted drafts and attachments with all composers after direct dictionary mutations in extensions.
+    func saveDrafts() {
+        var seen = Set<String>(minimumCapacity: composers.count)
+        var seenAttachments = Set<String>(minimumCapacity: composers.count)
+        var changed = false
+        var attachmentsChanged = false
+        for (id, composer) in composers {
+            let key = id?.uuidString ?? Self.newDraftKey
+            if Self.hasDraftText(composer.draft) {
+                seen.insert(key)
+                if persistedDrafts[key] != composer.draft {
+                    persistedDrafts[key] = composer.draft
+                    changed = true
+                }
+            }
+            if !composer.files.isEmpty {
+                seenAttachments.insert(key)
+                if persistedDraftAttachments[key] != composer.files {
+                    persistedDraftAttachments[key] = composer.files
+                    attachmentsChanged = true
+                }
+            }
+        }
+        if seen.count != persistedDrafts.count {
+            for key in Array(persistedDrafts.keys) where !seen.contains(key) {
+                persistedDrafts.removeValue(forKey: key)
+                changed = true
+            }
+        }
+        if seenAttachments.count != persistedDraftAttachments.count {
+            for key in Array(persistedDraftAttachments.keys) where !seenAttachments.contains(key) {
+                persistedDraftAttachments.removeValue(forKey: key)
+                attachmentsChanged = true
+            }
+        }
+        if changed || draftsDirty {
+            draftsDirty = false
+            draftsArchive.writeSoon(persistedDrafts)
+        }
+        if attachmentsChanged || draftAttachmentsDirty {
+            draftAttachmentsDirty = false
+            draftAttachmentsArchive.writeSoon(persistedDraftAttachments)
+        }
+    }
+
+    private static func hasDraftText(_ text: String) -> Bool {
+        for scalar in text.unicodeScalars {
+            if !CharacterSet.whitespacesAndNewlines.contains(scalar) { return true }
+        }
+        return false
     }
 
     private func initialModelTitle(providerID: String?, modelID: String?, hostDeviceID: UUID? = nil) -> String? {
@@ -3097,6 +4380,119 @@ final class AskSessionStore {
         let home = NSHomeDirectory()
         if path == home { return "~" }
         return path.hasPrefix(home + "/") ? "~" + String(path.dropFirst(home.count)) : path
+    }
+
+    nonisolated private static let maximumKeptPictureBytes = 50 * 1024 * 1024
+    nonisolated private static let maximumKeptPicturePixels = 1_600
+
+    nonisolated private static func shouldKeepCopy(of path: String, excludingRoot root: URL) -> Bool {
+        let rootPath = root.resolvingSymlinksInPath().path(percentEncoded: false)
+        let candidatePath = URL(filePath: path).resolvingSymlinksInPath().path(percentEncoded: false)
+        if candidatePath == rootPath || candidatePath.hasPrefix(rootPath + "/") { return false }
+        return BrowserAskStep.isTemporaryPath(path)
+    }
+
+    /// Snapshots a temporary image immediately via APFS copy before the agent can remove it in the next command.
+    nonisolated private static func snapshotTemporaryPicture(
+        at path: String, callID: String, into folder: URL
+    ) -> String? {
+        let fm = FileManager.default
+        let source = URL(filePath: path)
+        guard let values = try? source.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+            values.isRegularFile == true,
+            let size = values.fileSize, size > 0, size <= maximumKeptPictureBytes
+        else { return nil }
+        let ext = (path as NSString).pathExtension.lowercased()
+        let stem = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+            .replacing(/[^A-Za-z0-9._-]+/, with: "-").trimmingCharacters(in: CharacterSet(charactersIn: "-_."))
+        let safeStem = stem.isEmpty ? "image" : String(stem.prefix(48))
+        let digest = String(BrowserAskPageContext.fingerprint(of: "\(callID)|\(path)").prefix(12))
+        let targetName = ext.isEmpty ? "\(digest)-\(safeStem)" : "\(digest)-\(safeStem).\(ext)"
+        let target = folder.appending(path: targetName)
+        do {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            if fm.fileExists(atPath: target.path(percentEncoded: false)) {
+                try? fm.removeItem(at: target)
+            }
+            try fm.copyItem(at: source, to: target)
+            return target.path(percentEncoded: false)
+        } catch {
+            return nil
+        }
+    }
+
+    /// Measures and shrinks a snapshotted temporary image to a compact HEIC/JPEG/PNG copy when smaller.
+    nonisolated static func compactKeptPicture(
+        at path: String, in folder: URL
+    ) async -> (path: String?, size: BrowserAskStep.PictureSize?) {
+        await Task.detached(priority: .utility) {
+            let sourceURL = URL(filePath: path)
+            guard let source = CGImageSourceCreateWithURL(sourceURL as CFURL, nil),
+                let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                let rawWidth = properties[kCGImagePropertyPixelWidth] as? Int,
+                let rawHeight = properties[kCGImagePropertyPixelHeight] as? Int,
+                rawWidth > 0, rawHeight > 0
+            else { return (nil, nil) }
+            let swapsAxes = (5...8).contains(properties[kCGImagePropertyOrientation] as? Int ?? 1)
+            let width = swapsAxes ? rawHeight : rawWidth
+            let height = swapsAxes ? rawWidth : rawHeight
+            let measured = BrowserAskStep.PictureSize(width: width, height: height)
+            let sourceSize =
+                (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? Int.max
+            let isTall = Double(height) > 2.6 * Double(width)
+            let maxSide =
+                isTall
+                ? min(Int((Double(maximumKeptPicturePixels) * Double(height) / Double(width) / 2).rounded(.up)), 8_000)
+                : maximumKeptPicturePixels
+            let targetMax = min(max(width, height), maxSide)
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: max(1, targetMax),
+            ]
+            guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+                return (nil, measured)
+            }
+            let hasAlpha = properties[kCGImagePropertyHasAlpha] as? Bool == true
+            let formats: [(UTType, String, Double?)] =
+                hasAlpha
+                ? [(.heic, "heic", 0.78), (.png, "png", nil)]
+                : [(.heic, "heic", 0.78), (.jpeg, "jpg", 0.78)]
+            var best: (data: Data, ext: String)?
+            for (type, ext, quality) in formats {
+                let data = NSMutableData()
+                guard let dest = CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil) else {
+                    continue
+                }
+                let destProps: CFDictionary? = quality.map {
+                    [kCGImageDestinationLossyCompressionQuality: $0] as CFDictionary
+                }
+                CGImageDestinationAddImage(dest, thumbnail, destProps)
+                if CGImageDestinationFinalize(dest), data.length < sourceSize,
+                    best.map({ data.length < $0.data.count }) ?? true
+                {
+                    best = (data as Data, ext)
+                }
+            }
+            guard let best else { return (nil, measured) }
+            let stem = (sourceURL.deletingPathExtension().lastPathComponent)
+            let target = folder.appending(path: "\(stem).\(best.ext)")
+            if target.path(percentEncoded: false) == path {
+                do {
+                    try best.data.write(to: target, options: .atomic)
+                    return (path, measured)
+                } catch {
+                    return (nil, measured)
+                }
+            }
+            do {
+                try best.data.write(to: target, options: .atomic)
+                return (target.path(percentEncoded: false), measured)
+            } catch {
+                try? FileManager.default.removeItem(at: target)
+                return (nil, measured)
+            }
+        }.value
     }
 
     nonisolated static func measureImageDimensions(at path: String) async -> BrowserAskStep.PictureSize? {

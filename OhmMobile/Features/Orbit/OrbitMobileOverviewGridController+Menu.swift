@@ -55,13 +55,7 @@ extension OrbitMobileOverviewGridController {
     ) -> [UIMenuElement] {
         var items: [UIMenuElement] = []
         if let page {
-            let translation = page.translation
-            if translation.isOffered, !page.readerModeState.isActive {
-                items.append(
-                    item(
-                        String(localized: translation.actionTitle), translation.isWorking ? "stop.circle" : "translate",
-                        perform: translation.act))
-            }
+            if !page.readerModeState.isActive { items += translationItems(for: page.translation) }
             items.append(
                 // The find bar is the page's, so the page comes back for it.
                 item(String(localized: "Find on Page"), "text.page.badge.magnifyingglass") { [model] in
@@ -85,20 +79,47 @@ extension OrbitMobileOverviewGridController {
                     Task { await model.toggleAdBlocker(blocking, for: tab.id) }
                 })
         }
-        if !model.browser.isPrivateBrowsing {
+        if !model.browser.isPrivateBrowsing, OhmAIFeatures.shared.isEnabled {
             items.append(
                 item(String(localized: "Ask about Page"), "sparkles") { [model] in
-                    model.selectTab(tab.id)
-                    model.send(.ask(attachingPage: true))
+                    model.showAsk(attaching: tab.id, focus: true)
                 })
         }
         return items
+    }
+
+    /// `BrowserTranslationMenuItem` as UIKit's menu shows it.
+    private func translationItems(for translation: BrowserPageTranslation) -> [UIMenuElement] {
+        var items: [UIMenuElement] = []
+        if let reason = translation.unavailableReason {
+            items.append(item(reason, "translate", attributes: .disabled) {})
+        }
+        if translation.isWorking || translation.phase == .translated {
+            items.append(
+                item(
+                    String(localized: translation.actionTitle),
+                    translation.isWorking ? "stop.circle" : "arrow.uturn.backward", perform: translation.act))
+        }
+        return items
+            + translation.choices.map { language in
+                item(
+                    String(localized: "Translate to \(BrowserPageTranslation.name(of: language))"), "translate"
+                ) { translation.translate(to: language) }
+            }
     }
 
     private func tabItems(for tab: TabStateModel, in space: SpaceModel) -> [UIMenuElement] {
         let browser = model.browser
         let isShown = tab.id == browser.shownTab?.id
         var items: [UIMenuElement] = []
+        let assignment = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
+        if let audio = model.pages.mediaSession(matching: assignment), audio.isAudible || audio.isMuted {
+            items.append(
+                item(
+                    audio.isMuted ? String(localized: "Unmute Tab") : String(localized: "Mute Tab"),
+                    audio.isMuted ? "speaker.wave.2" : "speaker.slash"
+                ) { [model] in model.pages.setMuted(!audio.isMuted, matching: assignment) })
+        }
         if tab.surface == .webPage {
             items.append(
                 item(String(localized: "Duplicate Tab"), "plus.square.on.square") { [model] in
@@ -124,6 +145,18 @@ extension OrbitMobileOverviewGridController {
                 item(String(localized: "Separate Tabs"), "rectangle.split.2x1.slash") { [model] in
                     model.separateSplit(containing: tab.id)
                 })
+        }
+        let destinations = model.moveDestinations(for: tab)
+        if !destinations.isEmpty {
+            items.append(
+                UIMenu(
+                    title: String(localized: "Move to Space"), image: UIImage(systemName: "arrow.right.square"),
+                    children: destinations.map { destination in
+                        item(
+                            destination.settings.name,
+                            OrbitSpacePicker.symbolName(for: destination, isLocked: false)
+                        ) { [model] in model.moveTab(tab.id, to: destination) }
+                    }))
         }
         if !tab.placement.isDurable {
             items.append(

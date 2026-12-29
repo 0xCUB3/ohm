@@ -1,1 +1,0 @@
-Open a hidden silent copy of `tabID` or `url` to click/scroll/navigate without touching the user's tab. Shares sign-ins, starts fresh; site actions are still real. Closes via `browser_close` or turn end.

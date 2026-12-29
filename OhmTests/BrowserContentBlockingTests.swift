@@ -195,13 +195,6 @@ final class BrowserContentBlockingTests: XCTestCase {
         session.navigating(to: URL(string: "https://a.example/two")!, in: controller)
         XCTAssertTrue(controller.userScripts.elementsEqual([before, installed, after], by: ===))
 
-        // A script list emptied behind the session's back gets its script again.
-        controller.removeAllUserScripts()
-        session.navigating(to: URL(string: "https://a.example/one")!, in: controller)
-        XCTAssertEqual(controller.userScripts.map(\.source), ["a();"])
-        controller.addUserScript(before)
-        controller.addUserScript(after)
-
         // Another site's scriptlets replace the script, and the others stay.
         session.navigating(to: URL(string: "https://b.example/")!, in: controller)
         XCTAssertEqual(controller.userScripts.map(\.source), ["before();", "after();", "b();"])
@@ -284,15 +277,255 @@ final class BrowserContentBlockingTests: XCTestCase {
         let lists = try await provider.balancedRuleLists()
 
         XCTAssertEqual(lists.map(\.identifier), [kept])
+        await provider.staleCleanupTask?.value
         let available = await store.availableIdentifiers()
         XCTAssertEqual(Set(available), [kept, foreign])
+    }
+
+    func testCosmeticSurveyCoversNestedAdditionsAndKeepsBackoffAcrossRoutes() async throws {
+        let web = try await surveyPage()
+
+        // Advance the bridge clock without waiting for real observer rests or idle periods.
+        let result = try await web.callAsyncJavaScript(
+            """
+            \(Self.bridgeClock)
+            const iterator = document.createNodeIterator.bind(document);
+            document.createNodeIterator = (root, ...args) => {
+              walks.push(root.tagName);
+              return iterator(root, ...args);
+            };
+            \(BrowserCosmeticFilterContentBridge.source)
+            const immediate = asks.length === 1 && asks[0].first;
+            await advance(250);
+            const retried = asks.length === 2 && asks[1].first && asks[1].retry;
+            globalThis.__ohmCosmetics.apply({ blocks: true });
+            const deferred = walks.length === 0;
+            await advance(0);
+            walks.length = 0;
+            const parent = document.createElement("section"), child = document.createElement("article");
+            document.body.append(parent);
+            parent.append(child);
+            child.innerHTML = '<div class="nested"></div>';
+            await advance(1000);
+            const nested = walks.join() === "SECTION" && asks.at(-1).classes.includes("nested");
+            for (let i = 0; i < 16; i++) {
+              child.className = "name" + i;
+              await advance(2000);
+            }
+            walks.length = 0;
+            history.pushState({}, "", "/next");
+            history.replaceState({}, "", "/last");
+            if (!window.navigation) window.dispatchEvent(new Event("hashchange"));
+            await advance(200);
+            const before = asks.length;
+            child.className = "route";
+            await advance(300);
+            const backedOff = walks.length === 0 && asks.length === before;
+            await advance(2000);
+            const refreshed = walks.join() === "HTML" && asks.at(-1).classes.includes("route");
+            for (let i = 0; i < 10; i++) child.id = "burst" + i;
+            await advance(100);
+            child.className = "late-ad";
+            await advance(4000);
+            const trailing = asks.at(-1).classes.includes("late-ad");
+            child.id = "later-ad";
+            await advance(2000);
+            const late = asks.at(-1).ids.includes("later-ad");
+            return { immediate, retried, deferred, nested, backedOff, refreshed, trailing, late };
+            """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        let checks = try XCTUnwrap(result as? [String: Bool])
+        for key in ["immediate", "retried", "deferred", "nested", "backedOff", "refreshed", "trailing", "late"] {
+            XCTAssertEqual(checks[key], true, key)
+        }
+    }
+
+    /// A web page for `bridgeClock`'s bridge to run in.
+    private func surveyPage() async throws -> WKWebView {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let web = WKWebView(frame: .zero, configuration: configuration)
+        web.loadSimulatedRequest(
+            URLRequest(url: URL(string: "https://survey.ohm.test/")!),
+            responseHTML: "<!doctype html><main id='start'></main>")
+        for _ in 0..<100 {
+            if !web.isLoading, web.url != nil { break }
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        return web
+    }
+
+    /// Runs the cosmetic bridge on a clock `advance` moves, in place of the
+    /// page's own, with the messages it posts in `asks`.
+    private static let bridgeClock = """
+        let now = 0, serial = 0;
+        const performance = { now: () => now };
+        const timers = new Map(), asks = [], walks = [];
+        const setTimeout = (run, delay = 0) => {
+          timers.set(++serial, { run, at: now + delay });
+          return serial;
+        };
+        const clearTimeout = id => timers.delete(id);
+        const cancelIdleCallback = clearTimeout;
+        const globalThis = {
+          navigation: window.navigation,
+          requestIdleCallback: run => setTimeout(run),
+          webkit: { messageHandlers: { ohmCosmetics: { postMessage: message => asks.push(message) } } }
+        };
+        globalThis.top = globalThis;
+        const advance = async duration => {
+          await Promise.resolve();
+          const until = now + duration;
+          for (;;) {
+            const [id, task] = [...timers].sort((a, b) => a[1].at - b[1].at)[0] || [];
+            if (!task || task.at > until) break;
+            timers.delete(id);
+            now = task.at;
+            task.run();
+            await Promise.resolve();
+          }
+          now = until;
+        };
+        """
+
+    func testCosmeticBridgeOutlivesBadFiltersBusyPagesAndBlockingTurnedOff() async throws {
+        let web = try await surveyPage()
+        let result = try await web.callAsyncJavaScript(
+            """
+            \(Self.bridgeClock)
+            const busy = async count => {
+              for (let i = 0; i < count; i++) main.id = "busy" + serial + i;
+              await advance(10);
+            };
+            const main = document.querySelector("main");
+            main.innerHTML = '<p class="ad">Ad</p><p class="late">Late</p>';
+            const shows = name => getComputedStyle(document.querySelector("." + name)).display !== "none";
+            const filter = (...selector) => JSON.stringify({ selector });
+            \(BrowserCosmeticFilterContentBridge.source)
+            const bridge = globalThis.__ohmCosmetics;
+
+            // Filters that can't run cost neither the others nor the survey.
+            bridge.apply({
+              blocks: true, style: "p:has-text(x){display:none!important}\\n.ad{display:none!important}",
+              procedural: ["null", '{"selector":7}', "{", filter({ type: "css-selector", arg: ".late" })]
+            });
+            await advance(1000);
+            const survived = !shows("ad") && !shows("late") && asks.some(ask => ask.classes.includes("ad"));
+
+            // A page that takes the sheet away and shows an ad again while its
+            // changes outrun the observer has both put right before it calms down.
+            await busy(8);
+            document.adoptedStyleSheets = [];
+            document.querySelector(".late").style.display = "";
+            const undone = shows("ad") && shows("late");
+            await advance(800);
+            const restored = !shows("ad") && !shows("late");
+
+            // One whose changes bring ads is looked at again within the first rest.
+            bridge.apply({ blocks: true, style: ".brought{display:none!important}" });
+            for (let i = 0; i < 4; i++) { await advance(1600); await busy(8); }
+            main.className = "feed-ad";
+            await advance(1700);
+            const prompt = asks.at(-1).classes.includes("feed-ad");
+
+            // Blocking off stops the document, and back on starts it again.
+            bridge.apply({ blocks: false });
+            main.className = "while-off";
+            await advance(5000);
+            const quiet = !asks.some(ask => ask.classes.includes("while-off"));
+            bridge.refresh();
+            const asked = asks.at(-1).first && asks.at(-1).retry;
+            bridge.apply({ blocks: true });
+            await advance(1000);
+            const restarted = asks.some(ask => ask.classes.includes("while-off"));
+            return { survived, undone, restored, prompt, quiet, asked, restarted };
+            """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        let checks = try XCTUnwrap(result as? [String: Bool])
+        for key in ["survived", "undone", "restored", "prompt", "quiet", "asked", "restarted"] {
+            XCTAssertEqual(checks[key], true, key)
+        }
+    }
+
+    func testCosmeticPickerInstallsOnDemandAndKeepsTheRightClickedTarget() async throws {
+        typealias Bridge = BrowserCosmeticFilterContentBridge
+        let canonical = ContentBridge.cosmeticFilter.script().source
+        XCTAssertGreaterThan(canonical.utf8.count - Bridge.source.utf8.count, 20_000)
+
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let controller = configuration.userContentController
+        let web = WKWebView(frame: .zero, configuration: configuration)
+        let session = BrowserCosmeticFilterSession(
+            webView: web, core: OhmKernel(), spaceID: UUID(), picker: BrowserElementPicker())
+        _ = Bridge.install(in: controller, receive: session.receive)
+        // Run the full script as the desktop shell does, in a separate world.
+        controller.add(
+            BrowserScriptMessageProxy { _ in }, contentWorld: .defaultClient, name: Bridge.messageHandlerName)
+        controller.addUserScript(
+            WKUserScript(
+                source: canonical, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .defaultClient))
+
+        func loadPage(_ path: String) async throws {
+            let url = try XCTUnwrap(URL(string: "https://picker.ohm.test/\(path)"))
+            web.loadSimulatedRequest(
+                URLRequest(url: url),
+                responseHTML: "<!doctype html><button id='promo'>Offer</button><aside hidden id='ad'>Ad</aside>")
+            for _ in 0..<100 {
+                if !web.isLoading, web.url == url { return }
+                try await Task.sleep(for: .milliseconds(30))
+            }
+            throw ContentBlockingTestError.navigationTimedOut
+        }
+
+        try await loadPage("pick")
+        let desktop = try await web.callAsyncJavaScript(
+            """
+            const started = __ohmCosmetics.pick({});
+            __ohmCosmetics.command("done");
+            return started;
+            """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        XCTAssertEqual(desktop as? Bool, true)
+
+        // Record which element the picker consults on its first frame, even
+        // though an offscreen web view may never get an animation frame.
+        let eager = try await web.callAsyncJavaScript(
+            """
+            const target = document.querySelector("#promo");
+            target.getBoundingClientRect = () => { window.pickedTarget = target.id; return new DOMRect(); };
+            window.requestAnimationFrame = run => { run(); return 1; };
+            target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+            return __ohmCosmetics.pick({});
+            """, arguments: [:], in: nil, contentWorld: Bridge.contentWorld)
+        XCTAssertEqual(eager as? Bool, false)
+        let started = await session.pickElement(fromContextMenu: true)
+        XCTAssertTrue(started)
+        let target = try await web.callAsyncJavaScript(
+            "return window.pickedTarget;", arguments: [:], in: nil, contentWorld: Bridge.contentWorld)
+        XCTAssertEqual(target as? String, "promo")
+        let duplicate = await session.pickElement(fromContextMenu: false)
+        XCTAssertFalse(duplicate)
+
+        // Either hidden-element action can be the first request in a new document.
+        try await loadPage("describe")
+        let descriptions = await session.describe(["#promo", "#missing"])
+        XCTAssertEqual(descriptions["#promo"]?.words, "Offer")
+        XCTAssertNil(descriptions["#missing"])
+
+        try await loadPage("reveal")
+        let revealed = await session.reveal(["#ad"])
+        XCTAssertFalse(revealed)
+        let visible = await session.reveal(["#promo"])
+        XCTAssertTrue(visible)
+        let restarted = await session.pickElement(fromContextMenu: false)
+        XCTAssertTrue(restarted)
     }
 
     func testCosmeticSessionReadsBridgeMessagesAndSkipsEmptyBatches() async {
         let picker = BrowserElementPicker()
         var answered: [ObjectIdentifier] = []
+        let retryAsked = expectation(description: "Answered cold-start retry")
         let asked = expectation(description: "Answered every batch that asks")
-        asked.expectedFulfillmentCount = 5
+        asked.expectedFulfillmentCount = 4
+        var awaitingRetry = false
         let core = OhmKernel()
         // Off, so each ask is answered at once rather than once the filter compiles.
         _ = try? core.send(SetContentBlocking(isOn: false))
@@ -301,7 +534,12 @@ final class BrowserContentBlockingTests: XCTestCase {
             siteURL: { URL(string: "https://site.example/") },
             evaluate: { _, _, frame in
                 answered.append(ObjectIdentifier(frame.handle))
-                asked.fulfill()
+                if awaitingRetry {
+                    awaitingRetry = false
+                    retryAsked.fulfill()
+                } else {
+                    asked.fulfill()
+                }
                 return true
             })
         let url = "https://site.example/"
@@ -346,11 +584,14 @@ final class BrowserContentBlockingTests: XCTestCase {
         session.receive(["first": true, "classes": ["ad"]], from: frame())
 
         // A cold-start retry from the same top document keeps the active picker
-        // while still asking; a fresh top document ends it.
+        // while still asking; a fresh top document ends it and supersedes any
+        // in-flight answer from the previous document.
         let retryTop = frame(main: true)
+        awaitingRetry = true
         session.receive(
             ["url": url, "first": true, "retry": true, "classes": [], "ids": [], "resources": []], from: retryTop)
         XCTAssertTrue(picker.isActive)
+        await fulfillment(of: [retryAsked], timeout: 5)
         session.receive(["url": url, "first": true, "classes": [], "ids": [], "resources": []], from: top)
         XCTAssertFalse(picker.isActive)
         let classes = frame()
@@ -363,6 +604,159 @@ final class BrowserContentBlockingTests: XCTestCase {
         await fulfillment(of: [asked], timeout: 5)
         XCTAssertEqual(
             Set(answered), Set([retryTop, top, classes, ids, resources].map { ObjectIdentifier($0.handle) }))
+    }
+
+    /// Reddit moves from post to post in one document, so an answer still under
+    /// way as its address changes is for a document that is still there.
+    func testCosmeticAnswersReachADocumentWhoseAddressChangedAndHearWhenBlockingReturns() async throws {
+        let core = OhmKernel()
+        // Off, so each ask is answered at once rather than once the filter compiles.
+        _ = try core.send(SetContentBlocking(isOn: false))
+        var address = "https://www.reddit.com/"
+        var evaluated: [String] = []
+        let session = BrowserCosmeticFilterSession(
+            core: core, spaceID: UUID(), picker: BrowserElementPicker(), siteURL: { URL(string: address) },
+            evaluate: { body, _, _ in
+                evaluated.append(body)
+                return true
+            })
+        let top = BrowserContentFrame(
+            isMainFrame: true, securityProtocol: "https", host: "www.reddit.com", port: 443, handle: NSObject())
+        func ask(first: Bool = false, _ name: String) {
+            session.receive(["url": address, "first": first, "documentID": "1-2-3-4", "classes": [name]], from: top)
+        }
+        func evaluations(reach count: Int) async throws {
+            for _ in 0..<200 where evaluated.count < count { try await Task.sleep(for: .milliseconds(10)) }
+        }
+
+        ask(first: true, "feed")
+        try await evaluations(reach: 1)
+        // The second waits behind the first; both outlast the move to a post.
+        ask("promoted")
+        ask("sidebar")
+        address = "https://www.reddit.com/r/test/comments/1/"
+        try await evaluations(reach: 3)
+        XCTAssertEqual(evaluated, Array(repeating: BrowserCosmeticFilterContentBridge.applyBody, count: 3))
+
+        // An answer about a site the page left goes nowhere.
+        ask("other")
+        address = "https://elsewhere.example/"
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(evaluated.count, 3)
+
+        _ = try core.send(SetContentBlocking(isOn: true))
+        try await evaluations(reach: 4)
+        XCTAssertEqual(evaluated.last, BrowserCosmeticFilterContentBridge.refreshBody)
+    }
+
+    /// WebKit refuses a whole list for one rule it can't read, and the filter
+    /// lists hold tens of thousands.
+    func testOneRefusedRuleCostsNeitherItsListNorTheOthers() async throws {
+        let store = try isolatedRuleListStore()
+        defer { store.remove() }
+        let documents = try TrackerDocuments()
+        defer { documents.remove() }
+        func rule(_ filter: String, _ action: String = "block") -> String {
+            #"{"trigger":{"url-filter":"\#(filter)"},"action":{"type":"\#(action)"}}"#
+        }
+        let harmless = (0..<40).map { rule("harmless-\($0)") }
+        let around = [
+            rule("(unclosed"), rule("tracker"), rule("a{2,3}"), rule("first-", "ignore-previous-rules"),
+        ]
+        let sources = [
+            "first": "[" + rule("first-tracker") + "]",
+            "refused": "[" + (harmless + around).joined(separator: ",") + "]",
+        ]
+        let compiler = BrowserContentRuleListCompilerAdapter()
+        func compiled(_ identifiers: [String]) async throws -> [WKContentRuleList] {
+            try await compiler.compile(
+                identifiers: identifiers,
+                source: { identifier in
+                    guard let source = sources[identifier] else {
+                        throw ContentBlockingTestError.unavailableRuleListStore
+                    }
+                    return source
+                }, store: store.store)
+        }
+
+        let lists = try await compiled(["missing", "refused", "first"])
+        XCTAssertEqual(lists.map(\.identifier), ["refused", "first"])
+        let available = await store.availableIdentifiers()
+        XCTAssertEqual(Set(available), ["refused", "first"])
+        do {
+            _ = try await compiled(["missing"])
+            XCTFail("Lists that all fail must say so.")
+        } catch {}
+
+        // The rules around the refused ones still block, the exception last.
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.userContentController.add(lists[0])
+        let web = WKWebView(frame: .zero, configuration: configuration)
+        web.loadFileURL(documents.documentURL, allowingReadAccessTo: documents.directory)
+        try await finishLoading(web)
+        let loaded = try await web.evaluateJavaScript(
+            "[window.ohmFirstTrackerLoaded === true, window.ohmSecondTrackerLoaded === true]")
+        XCTAssertEqual(loaded as? [Bool], [true, false])
+    }
+
+    func testRulesFollowTheCoreAloneAndReachAPageThatLoadedBeforeTheFirst() async throws {
+        let store = try isolatedRuleListStore()
+        defer { store.remove() }
+        let documents = try TrackerDocuments()
+        defer { documents.remove() }
+        // Not named as Ohm's own, which the provider would sweep before the core names them.
+        let identifiers = ["first", "second"].map { "app.ohm.tests.\($0)-\(UUID().uuidString)" }
+        for (identifier, tracker) in zip(identifiers, ["first", "second"]) {
+            _ = try await BrowserContentRuleListCompiler.compile(
+                identifier: identifier, source: blockingRuleSource(matching: "\(tracker)-tracker\\.js$"),
+                store: store.store)
+        }
+        let core = OhmKernel()
+        core.state.contentRuleLists = ContentRuleListSet(identifiers: [])
+        let rules = WebKitContentRules(provider: BrowserContentRuleListProvider(core: core, ruleListStore: store.store))
+        await rules.prepare()
+        XCTAssertEqual(rules.balancedRuleLists?.count, 0)
+
+        // The page loads, and is given what there is, before the core has any rules.
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let web = WKWebView(frame: .zero, configuration: configuration)
+        web.loadFileURL(documents.documentURL, allowingReadAccessTo: documents.directory)
+        try await finishLoading(web)
+        let session = BrowserPageContentRuleSession(ruleLists: [], additionalRuleList: nil)
+        func apply() {
+            session.apply(
+                policy: .balanced, balancedRuleLists: rules.balancedRuleLists ?? [], to: web, reloadsImmediately: false)
+        }
+        func trackers() async throws -> [Bool]? {
+            try await finishLoading(web)
+            return try await web.evaluateJavaScript(
+                "[window.ohmFirstTrackerLoaded === true, window.ohmSecondTrackerLoaded === true]") as? [Bool]
+        }
+        apply()
+
+        // Each set the core announces compiles with no window asking for it.
+        for (identifier, expected) in zip(identifiers, [[false, true], [false, true]]) {
+            core.state.contentRuleLists = ContentRuleListSet(identifiers: [identifier])
+            for _ in 0..<200 where rules.balancedRuleLists?.map(\.identifier) != [identifier] {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertEqual(rules.balancedRuleLists?.map(\.identifier), [identifier])
+            // The first rules load the page again; later ones leave it alone.
+            apply()
+            try await Task.sleep(for: .milliseconds(100))
+            let state = try await trackers()
+            XCTAssertEqual(state, expected)
+        }
+    }
+
+    private func finishLoading(_ web: WKWebView) async throws {
+        for _ in 0..<200 {
+            if !web.isLoading, web.url != nil { return }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        throw ContentBlockingTestError.navigationTimedOut
     }
 
     func testCosmeticSessionSendsNoAnswerWhileTheFilterCompiles() {
@@ -527,6 +921,7 @@ final class BrowserContentBlockingTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertFalse(late.isSettled)
         answer = [compiled]
+        late.invalidate()
         await page.value
         XCTAssertTrue(late.isSettled)
         XCTAssertEqual(late.balancedRuleLists?.count, 1)
@@ -681,8 +1076,8 @@ private struct IsolatedRuleListStore {
 /// which is how these tests tell a rule-list swap from a reload.
 @MainActor
 private struct TrackerDocuments {
-    private let directory: URL
-    private let documentURL: URL
+    let directory: URL
+    let documentURL: URL
 
     init() throws {
         directory = FileManager.default.temporaryDirectory

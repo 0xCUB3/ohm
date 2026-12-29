@@ -72,6 +72,9 @@ final class MobileBrowserPDFPreviewController: UIViewController {
             })
 
         let menu = UIMenu(children: [
+            UIAction(title: String(localized: "Print…"), image: UIImage(systemName: "printer")) { [weak self] _ in
+                self?.printDocument()
+            },
             UIAction(title: String(localized: "Save to Files…"), image: UIImage(systemName: "folder")) {
                 [weak self] _ in
                 self?.saveToFiles()
@@ -97,6 +100,14 @@ final class MobileBrowserPDFPreviewController: UIViewController {
     }
 
     // MARK: - Actions - Destinations
+
+    private func printDocument() {
+        let controller = UIPrintInteractionController.shared
+        controller.printingItem = fileURL
+        guard let item = navigationItem.rightBarButtonItems?.first,
+            controller.present(from: item, animated: true, completionHandler: MobileBrowserPage.printFinished)
+        else { return MobileBrowserPage.reportPrintFailure() }
+    }
 
     private func share() {
         let controller = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)

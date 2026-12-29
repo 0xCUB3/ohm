@@ -1,3 +1,4 @@
+import Dispatch
 import Foundation
 import ImageIO
 import Synchronization
@@ -24,15 +25,29 @@ actor BrowserSiteIconStore {
     private static let preferredPixels = 64
     /// Name endings that only ever mean a device on the person's own network.
     private static let localSuffixes = [".local", ".localhost", ".lan", ".home.arpa", ".internal", ".intranet"]
+    private static let iconCacheCostLimit = 4 * 1024 * 1024
+    private static let iconCacheCountLimit = 256
+    private static let missingLimit = 512
 
     // MARK: - Variables
 
     private let redirects = BrowserSiteIconRedirects()
-    private var icons: [String: Data] = [:]
+    private let icons: NSCache<NSString, NSData> = {
+        let cache = NSCache<NSString, NSData>()
+        cache.totalCostLimit = iconCacheCostLimit
+        cache.countLimit = iconCacheCountLimit
+        return cache
+    }()
     private var missing: Set<String> = []
     private var loading: [String: Task<Data?, Never>] = [:]
     private let session: URLSession
     private let directory: URL?
+    private let pressureHolder = PressureHolder()
+
+    private final class PressureHolder: @unchecked Sendable {
+        var source: (any DispatchSourceMemoryPressure)?
+        deinit { source?.cancel() }
+    }
 
     // MARK: - Initializers
 
@@ -48,11 +63,23 @@ actor BrowserSiteIconStore {
             .appending(path: Bundle.main.bundleIdentifier ?? "Ohm", directoryHint: .isDirectory)
             .appending(path: "SiteIcons", directoryHint: .isDirectory)
         Self.isLoaded.withLock { $0 = true }
+        let holder = pressureHolder
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        source.setEventHandler { [weak self, weak holder] in
+            guard let self, let event = holder?.source?.data,
+                event.contains(.warning) || event.contains(.critical)
+            else { return }
+            let clearMissing = event.contains(.critical)
+            Task { await self.relieveMemoryPressure(clearMissing: clearMissing) }
+        }
+        holder.source = source
+        source.resume()
     }
 
-    /// Drops in-memory site icons under critical memory pressure; disk copies stay intact.
-    func relieveMemoryPressure() {
-        icons.removeAll()
+    /// Drops in-memory site icons under warning or critical memory pressure; disk copies stay intact.
+    func relieveMemoryPressure(clearMissing: Bool = true) {
+        icons.removeAllObjects()
+        if clearMissing || missing.count > Self.missingLimit / 2 { missing.removeAll() }
     }
 
     /// Relieves memory pressure without instantiating the store if unused.
@@ -68,21 +95,28 @@ actor BrowserSiteIconStore {
     func icon(for origin: CredentialOrigin) async -> Data? {
         guard let site = Self.siteURL(of: origin) else { return nil }
         let key = "\(origin.scheme)_\(origin.host)_\(origin.port)"
-        if let icon = icons[key] { return icon }
+        let cacheKey = key as NSString
+        if let icon = icons.object(forKey: cacheKey) { return icon as Data }
         if missing.contains(key) { return nil }
         if let pending = loading[key] { return await pending.value }
         let task = Task { await self.load(site, key: key) }
         loading[key] = task
         let icon = await task.value
         loading[key] = nil
-        if let icon { icons[key] = icon } else { missing.insert(key) }
+        if let icon {
+            icons.setObject(icon as NSData, forKey: cacheKey, cost: icon.count)
+        } else {
+            if missing.count >= Self.missingLimit { missing.removeAll() }
+            missing.insert(key)
+        }
         return icon
     }
 
     /// The icon of `host`'s site that Ohm already has, which asks no one for it.
     func keptIcon(of host: String) -> Data? {
         [host, "www." + host].lazy.map { "https_\($0)_443" }.compactMap { key in
-            self.icons[key] ?? self.directory.flatMap { Self.kept(at: $0.appending(path: key)) }
+            (self.icons.object(forKey: key as NSString) as Data?)
+                ?? self.directory.flatMap { Self.kept(at: $0.appending(path: key)) }
         }.first
     }
 

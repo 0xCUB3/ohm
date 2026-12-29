@@ -1,21 +1,23 @@
 (() => {
   "use strict";
   if (globalThis.__ohmCredentialBridge) return;
+  // An about:srcdoc or about:blank frame has the origin of the page that made it.
+  if (!/^https?:\/\//.test(self.origin)) return;
 
   const handler = webkit.messageHandlers.ohmCredentials;
   const maximumFields = 40;
   const maximumReadings = 32;
   const maximumText = 256;
   const maximumRules = 1024;
-  const rootsByID = new Map();
-  const idsByRoot = new WeakMap();
+  let rootsByID;
+  let idsByRoot;
   // The roots a watch of the document can't see into: shadow roots and
   // the forms inside them.
-  const outerRoots = new Set();
+  let outerRoots;
   // Each recent reading's inputs, by the index the core names them
   // with, so a fill lands in the fields of the reading the core chose
   // them from, however the form changed since.
-  const readings = new Map();
+  let readings;
   const makeDocumentToken = () => {
     const bytes = new Uint8Array(16);
     if (globalThis.crypto?.getRandomValues) {
@@ -34,16 +36,23 @@
     // Keep reading IDs strictly positive Int32 values for both Swift and core decoders.
     return 1 + (value[0] & 0x3fffffff);
   };
-  const documentToken = makeDocumentToken();
-  let nextReadingID = makeInitialReadingID();
+  let documentToken = null;
+  const getDocumentToken = () => (documentToken ??= makeDocumentToken());
+  let nextReadingID = null;
+  const takeReadingID = () => {
+    if (nextReadingID === null) nextReadingID = makeInitialReadingID();
+    const readingID = nextReadingID;
+    nextReadingID = nextReadingID < 0x7fffffff ? nextReadingID + 1 : 1;
+    return readingID;
+  };
   // The value the person last typed, pasted or dictated into each
   // input, or took from a password Ohm made for them. A value the
   // page put there afterwards is not theirs.
-  const enteredValues = new WeakMap();
+  let enteredValues;
   // Inputs that were password fields, still read as ones after a
   // "Show password" button turns them into text fields.
-  const seenPasswords = new WeakSet();
-  const seenPasswordReferences = new Set();
+  let seenPasswords;
+  let seenPasswordReferences;
   let nextID = 1;
   let pendingSubmission = false;
   let fillingFocus = false;
@@ -57,7 +66,7 @@
   // Ohm gave each. Until every one is through, nothing that happens in
   // the document is the person's own: no field offers Ohm's popup, and
   // no key reaches it.
-  const agentInputs = new Set();
+  let agentInputs;
   let trackedField = null;
   let trackedFieldRect = null;
   let watchedFill = null;
@@ -69,13 +78,15 @@
     try { handler.postMessage({ version: 2, ...body }); } catch (_) {}
   };
 
-  const isVisible = (element) => {
+  const visibleWithRect = (element, rect) => {
     if (!isControl(element) || element.disabled) return false;
     const style = getComputedStyle(element);
     if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) return false;
-    const rect = element.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0;
+    if (rect === undefined) rect = element.getBoundingClientRect();
+    return !!rect && rect.width > 0 && rect.height > 0;
   };
+
+  const isVisible = (element) => visibleWithRect(element);
 
   // Where the field sits in this frame's own viewport, in CSS pixels.
   // The host turns that into its own points; it is the only side that
@@ -94,10 +105,8 @@
   // in its own viewport, unmoved, from a frame it can't reach.
   // The pages around the frame that it follows, until it goes: one of them
   // would keep the whole frame in memory through a listener left behind.
-  let followedViews = new WeakSet();
-  let following = new AbortController();
-  const placementOf = (element) => {
-    const rect = rectOf(element);
+  let followed = null;
+  const placementOf = (rect) => {
     if (!rect) return null;
     let x = rect.x;
     let y = rect.y;
@@ -111,9 +120,10 @@
         y += box.top + frame.clientTop;
         view = view.parent;
         // A page around the frame scrolling moves the field too.
-        if (!followedViews.has(view)) {
-          followedViews.add(view);
-          view.addEventListener("scroll", () => reportFieldGeometry(), { capture: true, passive: true, signal: following.signal });
+        followed ??= { views: new WeakSet(), listeners: new AbortController() };
+        if (!followed.views.has(view)) {
+          followed.views.add(view);
+          view.addEventListener("scroll", () => reportFieldGeometry(), { capture: true, passive: true, signal: followed.listeners.signal });
         }
       }
     } catch (_) {
@@ -137,13 +147,13 @@
   const reportFieldGeometry = (frameMoved) => {
     if (!trackedField) return;
     const input = trackedField.input.deref();
-    if (!input || !input.isConnected || !isVisible(input)) {
+    const rect = input?.isConnected ? rectOf(input) : null;
+    if (!rect || !visibleWithRect(input, rect)) {
       trackedField = null;
       trackedFieldRect = null;
       return;
     }
-    const placement = placementOf(input);
-    if (!placement) return;
+    const placement = placementOf(rect);
     const movedOutOfReach = frameMoved === true && !placement.inTopViewport;
     if (!movedOutOfReach && !rectsDiffer(placement.rect, trackedFieldRect)) return;
     trackedFieldRect = placement.rect;
@@ -156,47 +166,72 @@
     });
   };
 
+  const composedParent = (node) => node ? (node.parentNode || (node instanceof ShadowRoot ? node.host : null)) : null;
+
   const rootFor = (element) => {
     if (element.form) return element.form;
-    const semanticRoot = element.closest("form, [role='form']");
-    if (semanticRoot) return semanticRoot;
-    const treeRoot = element.getRootNode();
-    return treeRoot instanceof ShadowRoot ? treeRoot : document.body;
+    for (let node = composedParent(element); node; node = composedParent(node)) {
+      if (node instanceof HTMLFormElement || (node instanceof Element && node.matches("[role='form']"))) return node;
+    }
+    return document.body || document.documentElement;
+  };
+
+  const walkControls = (root, visit) => {
+    const step = (node) => {
+      if (!node) return true;
+      if (isControl(node)) return visit(node) !== false;
+      if (node.shadowRoot && !step(node.shadowRoot)) return false;
+      for (let child = node.firstElementChild; child; child = child.nextElementSibling) {
+        if (!step(child)) return false;
+      }
+      return true;
+    };
+    step(root);
   };
 
   const pathOf = (event) => typeof event.composedPath === "function" ? event.composedPath() : [];
 
-  const elementFromEvent = (event) =>
-    pathOf(event).find((node) => node instanceof Element)
-      || (event.target instanceof Element ? event.target : null);
+  const elementFromEvent = (event) => {
+    const target = event.target;
+    if (target instanceof Element && !target.shadowRoot) return target;
+    return pathOf(event).find((node) => node instanceof Element) || target;
+  };
 
   const isControl = (node) =>
     node instanceof HTMLInputElement || node instanceof HTMLSelectElement || node instanceof HTMLTextAreaElement;
 
-  const inputFromEvent = (event) =>
-    pathOf(event).find(isControl) || (isControl(event.target) ? event.target : null);
+  const inputFromEvent = (event) => {
+    const target = event.target;
+    if (isControl(target)) return target;
+    return target?.shadowRoot ? pathOf(event).find(isControl) || null : null;
+  };
+
+  let trackedOuterRoots;
+  const trackOuterRoot = (root) => {
+    if (!root || root.getRootNode() === document || trackedOuterRoots?.has(root)) return;
+    (trackedOuterRoots ??= new WeakSet()).add(root);
+    (outerRoots ??= new Set()).add(new WeakRef(root));
+    watchDocument(root);
+  };
 
   const idFor = (root) => {
-    let id = idsByRoot.get(root);
+    let id = idsByRoot?.get(root);
     if (!id) {
-      id = `form-${documentToken}-${nextID++}`;
-      idsByRoot.set(root, id);
-      if (root.getRootNode() !== document) {
-        outerRoots.add(new WeakRef(root));
-        watchDocument(root);
-      }
+      id = `form-${getDocumentToken()}-${nextID++}`;
+      (idsByRoot ??= new WeakMap()).set(root, id);
+      if (root.getRootNode() !== document) trackOuterRoot(root);
     }
-    rootsByID.set(id, new WeakRef(root));
+    (rootsByID ??= new Map()).set(id, new WeakRef(root));
     return id;
   };
 
   const notePassword = (input) => {
-    if (seenPasswords.has(input)) return;
-    seenPasswords.add(input);
-    seenPasswordReferences.add(new WeakRef(input));
+    if (seenPasswords?.has(input)) return;
+    (seenPasswords ??= new WeakSet()).add(input);
+    (seenPasswordReferences ??= new Set()).add(new WeakRef(input));
   };
 
-  const isPassword = (input) => input.type === "password" || seenPasswords.has(input);
+  const isPassword = (input) => input.type === "password" || seenPasswords?.has(input) === true;
 
   const autocompleteOf = (input) => (input.getAttribute("autocomplete") || "").trim().toLowerCase();
 
@@ -223,7 +258,7 @@
       .map((option) => ({ value: (option.value || "").slice(0, maximumText), text: textOf(option.text) }))
     : undefined;
 
-  const isEntered = (input) => enteredValues.has(input) && enteredValues.get(input) === input.value;
+  const isEntered = (input) => enteredValues?.get(input) === input.value;
 
   const textOf = (value, limit = maximumText) => (value || "").replace(/\s+/g, " ").trim().slice(0, limit);
 
@@ -246,7 +281,7 @@
       || control.value || control.title || ""
   );
 
-  const describe = (input, index) => {
+  const describe = (input, index, rect) => {
     const password = isPassword(input);
     if (password) notePassword(input);
     const field = {
@@ -257,7 +292,7 @@
       id: textOf(input.id),
       label: labelOf(input),
       placeholder: textOf(input.placeholder),
-      visible: isVisible(input),
+      visible: visibleWithRect(input, rect),
       hasValue: password ? input.value.length > 0 : input.value.trim().length > 0,
       entered: isEntered(input),
       inputMode: textOf(input.getAttribute("inputmode"))
@@ -272,20 +307,25 @@
     return field;
   };
 
-  // The form's readable inputs, in the order the page shows them. A
-  // scope that isn't a form leaves out the inputs of the forms inside it.
-  // A form reads the controls it owns, its form attribute's too; any
-  // other scope reads the inputs inside it.
-  const read = (root) => {
-    const controls = root instanceof HTMLFormElement ? root.elements : root.querySelectorAll("input, select, textarea");
-    const inputs = Array.from(controls)
-      .filter((input) => isReadable(input) && rootFor(input) === root)
-      .slice(0, maximumFields);
+  // The form's readable inputs, in the order the page shows them, including
+  // controls inside nested open shadow roots whose enclosing form is `root`.
+  const read = (root, focused, rect) => {
+    const inputs = [];
+    const seen = new Set();
+    const visit = (input) => {
+      if (seen.has(input) || !isReadable(input) || rootFor(input) !== root) return true;
+      seen.add(input);
+      inputs.push(input);
+      const treeRoot = input.getRootNode();
+      if (treeRoot instanceof ShadowRoot) trackOuterRoot(treeRoot);
+      return inputs.length < maximumFields;
+    };
+    // A form also owns controls with form="…" outside it, so read the whole page in tree order.
+    walkControls(root instanceof HTMLFormElement ? document.body || document.documentElement : root, visit);
     const formID = idFor(root);
-    const readingID = nextReadingID;
-    nextReadingID = nextReadingID < 0x7fffffff ? nextReadingID + 1 : 1;
-    const fields = inputs.map(describe);
-    readings.set(readingID, { formID, inputs: inputs.map((input) => new WeakRef(input)), fields });
+    const readingID = takeReadingID();
+    const fields = inputs.map((input, index) => describe(input, index, input === focused ? rect : undefined));
+    (readings ??= new Map()).set(readingID, { formID, inputs: inputs.map((input) => new WeakRef(input)), fields });
     if (readings.size > maximumReadings) readings.delete(readings.keys().next().value);
     return { formID, readingID, inputs, fields };
   };
@@ -329,6 +369,7 @@
     lastSubmissionTime = now;
     if (hasPassword) {
       pendingSubmission = true;
+      try { window.top.__ohmPendingSubframeLogin = true; } catch (_) {}
       watchDocument();
     }
     post({
@@ -343,205 +384,218 @@
   };
 
   const hasVisiblePasswordField = () => {
-    if (Array.from(document.querySelectorAll("input[type='password']")).some(isVisible)) {
+    const firstPassword = document.querySelector("input[type='password']");
+    if (firstPassword && (isVisible(firstPassword)
+        || Array.from(document.querySelectorAll("input[type='password']")).some(isVisible))) {
       return true;
     }
-    for (const reference of seenPasswordReferences) {
+    for (const reference of seenPasswordReferences ?? []) {
       const input = reference.deref();
       if (!input || !input.isConnected) {
-        seenPasswordReferences.delete(reference);
+        seenPasswordReferences?.delete(reference);
         continue;
       }
       if (isVisible(input)) return true;
     }
-    for (const [id, reference] of rootsByID) {
+    for (const reference of outerRoots ?? []) {
       const root = reference.deref();
       if (!root || !root.isConnected) {
-        rootsByID.delete(id);
+        outerRoots?.delete(reference);
         continue;
       }
-      if (root instanceof ShadowRoot
-          && Array.from(root.querySelectorAll("input[type='password']")).some(isVisible)) {
+      let found = false;
+      walkControls(root, (input) => {
+        if (input instanceof HTMLInputElement && input.type === "password" && isVisible(input)) {
+          found = true;
+          return false;
+        }
         return true;
-      }
+      });
+      if (found) return true;
     }
     return false;
   };
 
   // Signing in with an account the person has elsewhere. Nothing here decides
   // what is remembered: it says what a page shows and what was pressed on it.
-
-  const everyRoot = () => {
-    const roots = [document];
-    const walker = document.createTreeWalker(document, NodeFilter.SHOW_ELEMENT);
-    for (let count = 0; count < 20000 && walker.nextNode(); count++) {
-      if (walker.currentNode.shadowRoot) roots.push(walker.currentNode.shadowRoot);
-    }
-    return roots;
-  };
-  const everywhere = (selector) => everyRoot().flatMap((root) => Array.from(root.querySelectorAll(selector)));
-
-  const isShown = (element) => {
-    const rect = element.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0
-      && element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
-  };
-
+  // Most documents and frames never sign anyone in, so its names and patterns
+  // are made for the first press or question that needs them.
   const pressable = "a[href], button, input[type='submit'], input[type='button'], input[type='image'], [role='button'], [role='link']";
-  const wayInAddress = /(^|[\/_.?&=-])(log[-_]?in|sign[-_]?in|signon|sso|saml2?|oauth2?|authorize)([\/_.?&=-]|$)/i;
-  const wayOutAddress = /(^|[\/_.?&=-])(log|sign)[-_]?(out|off)([\/_.?&=-]|$)/i;
-  const wayInNames = new Set([
-    "sign in", "signin", "sign on", "log in", "login", "log on", "log in or sign up", "sign in or sign up",
-    "log in / sign up", "sign in / sign up", "sign in / register", "anmelden", "einloggen", "login / registrieren",
-    "se connecter", "connexion", "s'identifier", "iniciar sesión", "inicia sesión", "acceder", "ingresar", "entrar",
-    "iniciar sessão", "fazer login", "accedi", "inloggen", "logga in", "logg inn", "log ind", "kirjaudu sisään",
-    "kirjaudu", "zaloguj się", "zaloguj", "přihlásit se", "přihlásit", "bejelentkezés", "autentificare", "conectare",
-    "вход", "войти", "увійти", "σύνδεση", "giriş yap", "oturum aç", "ログイン", "サインイン", "登录", "登入",
-    "로그인", "đăng nhập", "masuk", "log masuk", "เข้าสู่ระบบ", "تسجيل الدخول", "התחברות", "लॉग इन करें"
-  ]);
+  const makeSignIn = () => {
+    const everyRoot = () => {
+      const roots = [document];
+      const walker = document.createTreeWalker(document, NodeFilter.SHOW_ELEMENT);
+      for (let count = 0; count < 20000 && walker.nextNode(); count++) {
+        if (walker.currentNode.shadowRoot) roots.push(walker.currentNode.shadowRoot);
+      }
+      return roots;
+    };
+    const queryRoots = (roots, selector) => roots.flatMap((root) => Array.from(root.querySelectorAll(selector)));
+    const everywhere = (selector) => queryRoots(everyRoot(), selector);
 
-  // "Continue with Google" and the like: an account elsewhere, and going in.
-  const elsewhere = /(^|[^a-z0-9])(google|apple|microsoft|facebook|github|gitlab|twitter|x|linkedin|amazon|slack|discord|okta|yahoo|paypal|sso|id)([^a-z0-9]|$)/i;
-  const goingIn = /(^|[^a-z])(continue|sign ?in|sign ?on|log ?in|continuer|se connecter|connexion|s'identifier|continuar|iniciar|inicia|entrar|acceder|fazer login|continua|accedi)([^a-z]|$)|anmelden|einloggen|fortfahren|inloggen|doorgaan|logga in|fortsätt|logg inn|fortsett|log ind|fortsæt|kirjaudu|jatka|zaloguj|kontynuuj|přihlásit|pokračovat|войти|продолжить|увійти|продовжити|σύνδεση|συνέχεια|giriş|oturum|devam|ログイン|サインイン|続行|続ける|登录|登入|继续|繼續|로그인|계속|đăng nhập|tiếp tục|masuk|lanjutkan|เข้าสู่ระบบ|ดำเนินการต่อ|تسجيل الدخول|متابعة|התחברות|המשך|जारी रखें|साइन इन/i;
+    const isShown = (element) => {
+      const rect = element.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0
+        && element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+    };
 
-  const addressOf = (element) => element.getAttribute("href") || element.getAttribute("formaction")
-    || (element.matches("button, input") && element.form?.getAttribute("action")) || "";
-  const nameOf = (element) => controlLabelOf(element).toLowerCase();
+    const wayInAddress = /(^|[\/_.?&=-])(log[-_]?in|sign[-_]?in|signon|sso|saml2?|oauth2?|authorize)([\/_.?&=-]|$)/i;
+    const wayOutAddress = /(^|[\/_.?&=-])(log|sign)[-_]?(out|off)([\/_.?&=-]|$)/i;
+    const wayInNames = new Set([
+      "sign in", "signin", "sign on", "log in", "login", "log on", "log in or sign up", "sign in or sign up",
+      "log in / sign up", "sign in / sign up", "sign in / register", "anmelden", "einloggen", "login / registrieren",
+      "se connecter", "connexion", "s'identifier", "iniciar sesión", "inicia sesión", "acceder", "ingresar", "entrar",
+      "iniciar sessão", "fazer login", "accedi", "inloggen", "logga in", "logg inn", "log ind", "kirjaudu sisään",
+      "kirjaudu", "zaloguj się", "zaloguj", "přihlásit se", "přihlásit", "bejelentkezés", "autentificare", "conectare",
+      "вход", "войти", "увійти", "σύνδεση", "giriş yap", "oturum aç", "ログイン", "サインイン", "登录", "登入",
+      "로그인", "đăng nhập", "masuk", "log masuk", "เข้าสู่ระบบ", "تسجيل الدخول", "התחברות", "लॉग इन करें"
+    ]);
 
-  const isSignInField = (input) => {
-    if (!(input instanceof HTMLInputElement)) return false;
-    const matchesKind = isPassword(input)
-      ? !/\bnew-password\b/.test(autocompleteOf(input))
-      : /\b(username|current-password|webauthn)\b/.test(autocompleteOf(input));
-    return matchesKind && isVisible(input);
+    // "Continue with Google" and the like: an account elsewhere, and going in.
+    const elsewhere = /(^|[^a-z0-9])(google|apple|microsoft|facebook|github|gitlab|twitter|x|linkedin|amazon|slack|discord|okta|yahoo|paypal|sso|id)([^a-z0-9]|$)/i;
+    const goingIn = /(^|[^a-z])(continue|sign ?in|sign ?on|log ?in|continuer|se connecter|connexion|s'identifier|continuar|iniciar|inicia|entrar|acceder|fazer login|continua|accedi)([^a-z]|$)|anmelden|einloggen|fortfahren|inloggen|doorgaan|logga in|fortsätt|logg inn|fortsett|log ind|fortsæt|kirjaudu|jatka|zaloguj|kontynuuj|přihlásit|pokračovat|войти|продолжить|увійти|продовжити|σύνδεση|συνέχεια|giriş|oturum|devam|ログイン|サインイン|続行|続ける|登录|登入|继续|繼續|로그인|계속|đăng nhập|tiếp tục|masuk|lanjutkan|เข้าสู่ระบบ|ดำเนินการต่อ|تسجيل الدخول|متابعة|התחברות|המשך|जारी रखें|साइन इन/i;
+
+    const addressOf = (element) => element.getAttribute("href") || element.getAttribute("formaction")
+      || (element.matches("button, input") && element.form?.getAttribute("action")) || "";
+    const nameOf = (element) => controlLabelOf(element).toLowerCase();
+
+    const isSignInField = (input) => {
+      if (!(input instanceof HTMLInputElement)) return false;
+      const matchesKind = isPassword(input)
+        ? !/\bnew-password\b/.test(autocompleteOf(input))
+        : /\b(username|current-password|webauthn)\b/.test(autocompleteOf(input));
+      return matchesKind && isVisible(input);
+    };
+
+    // A control that leads to signing in: one named so, or a link to an
+    // address that says so. A long text that links there, such as a news
+    // story's, is none.
+    const leadsToSignIn = (element) => {
+      const name = nameOf(element);
+      return wayInNames.has(name) || (name.length <= 40 && element.hasAttribute("href")
+        && wayInAddress.test(element.getAttribute("href").split(/[?#]/)[0]));
+    };
+
+    const rawControlLabelOf = (control) => !control ? "" : textOf(
+      textOf(control.getAttribute("aria-label")) || textOf(labelledByOf(control)) || control.textContent
+        || control.value || control.title || ""
+    );
+
+    const mayBeWayIn = (element) => {
+      const href = element.getAttribute("href");
+      if (href && wayInAddress.test(href.split(/[?#]/)[0])) return true;
+      const rough = rawControlLabelOf(element).toLowerCase();
+      if (!rough) return false;
+      if (wayInNames.has(rough)) return true;
+      if (elsewhere.test(rough) && goingIn.test(rough)) return true;
+      // If hidden children could pad textContent, fall back to the exact check.
+      return element.childElementCount > 0 && Array.from(wayInNames).some((name) => rough.includes(name));
+    };
+
+    // Either that, or a button that goes in with an account elsewhere.
+    const isWayIn = (element) => {
+      const name = nameOf(element);
+      return leadsToSignIn(element) || (name.length <= 60 && elsewhere.test(name) && goingIn.test(name));
+    };
+
+    const emailIn = (text) => /[^\s<>()"',:;]+@[^\s<>()"',:;]+\.[^\s<>()"',:;.]+/.exec(text || "")?.[0] || null;
+
+    // The addresses `element` names, each from a text of its own: a name set
+    // right before one would otherwise run into it.
+    const emailsIn = (element) => {
+      const texts = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      const emails = [];
+      while (texts.nextNode()) emails.push(emailIn(texts.currentNode.data));
+      return emails.filter(Boolean);
+    };
+
+    // The account the page names: the one just pressed, the one typed, or the
+    // only one shown on a page as small as a sign-in's.
+    const accountShown = (pressed) => {
+      const row = pressed?.closest(`${pressable}, li, [role='option'], [role='listitem'], [data-identifier]`);
+      const pressedEmail = row && row.textContent.length <= 400 && emailsIn(row)[0];
+      if (pressedEmail) return pressedEmail;
+      const typed = Array.from(document.querySelectorAll("input")).find((input) => !isPassword(input) && isVisible(input)
+        && input.value.trim() && (input.type === "email" || /\b(username|email)\b/.test(autocompleteOf(input))));
+      if (typed) return textOf(typed.value);
+      const login = document.querySelector("meta[name='user-login']")?.content;
+      if (login) return textOf(login);
+      if (document.getElementsByTagName("*").length > 3000) return null;
+      if (!(document.body?.textContent || "").includes("@")) return null;
+      const emails = new Set((document.body?.innerText || "").split("\n").map(emailIn).filter(Boolean));
+      return emails.size === 1 ? [...emails][0] : null;
+    };
+
+    const signInSight = (pressed, roots = everyRoot()) => {
+      const controls = queryRoots(roots, `${pressable}, form[action]`);
+      const offersWayOut = controls.some((element) => wayOutAddress.test(element.getAttribute("href") || element.getAttribute("action") || ""));
+      const asks = !offersWayOut && (queryRoots(roots, "input").some(isSignInField)
+        || controls.some((element) => element.localName !== "form" && mayBeWayIn(element) && isWayIn(element) && isShown(element)));
+      return { asks, offersWayOut, account: accountShown(pressed) };
+    };
+
+    // Presses `element`, or answers where it is for an engine that presses
+    // there itself, as a window may only open from a press of its own.
+    const press = (element, clicks) => {
+      if (!element) return null;
+      element.scrollIntoView({ block: "nearest", behavior: "instant" });
+      const { left, top, width, height } = element.getBoundingClientRect();
+      if (clicks) element.click();
+      return { x: left + width / 2, y: top + height / 2 };
+    };
+
+    const reportPress = (control) => {
+      const signIn = signInSight(control);
+      const label = signIn.asks || window !== window.top ? controlLabelOf(control) || undefined : undefined;
+      post({ event: "press", trusted: true, signIn, control: label });
+    };
+
+    // The page's button for signing in with a provider: the very one pressed
+    // before, one that leads to the provider, or one that names it anywhere a
+    // page names a button, which needs no translation.
+    const providerButton = (provider) => {
+      const controls = everywhere(pressable).filter(isShown);
+      const named = new RegExp(`(^|[^a-z0-9])(${provider.names.map((name) => name.replace(/[^a-z0-9]/gi, "\\$&")).join("|")})([^a-z0-9]|$)`, "i");
+      const marks = (element) => [element, ...element.querySelectorAll("img, svg, use, i, span")].flatMap((part) =>
+        ["id", "class", "name", "value", "alt", "title", "aria-label", "data-provider", "href"].map((name) => part.getAttribute(name) || "")).join(" ");
+      return [
+        (element) => provider.control && controlLabelOf(element) === provider.control,
+        (element) => provider.addresses.some((address) => addressOf(element).includes(address)),
+        (element) => nameOf(element).length <= 60 && named.test(nameOf(element)),
+        (element) => nameOf(element).length <= 60 && named.test(`${marks(element)} ${addressOf(element)}`)
+      ].reduce((found, test) => found || controls.find(test), null) || null;
+    };
+
+    return {
+      mayBeWayIn,
+      reportPress,
+      signInSight,
+      // Presses the page's button for a provider. In the provider's own
+      // frame, which is nothing but its button, that is the one there is.
+      pressProvider(provider, clicks) {
+        return press(provider.isFrame ? everywhere(pressable).find(isShown) : providerButton(provider), clicks);
+      },
+      // Presses the row of a provider's account chooser that names `account`.
+      // A page that only says who is signed in has no other row beside it.
+      pressAccount(account, clicks) {
+        if (location.hostname === "accounts.google.com" && !/choose/i.test(location.pathname)) return null;
+        const rows = everywhere(`${pressable}, li, [role='option'], [data-identifier]`).filter((row) =>
+          isShown(row) && row.textContent.length <= 400);
+        const wanted = account.toLowerCase();
+        const named = rows.filter((row) => emailIn(account)
+          ? emailsIn(row).some((email) => email.toLowerCase() === wanted) : row.textContent.toLowerCase().includes(wanted));
+        const row = named.find((candidate) => !named.some((other) => other !== candidate && candidate.contains(other)));
+        return row && rows.some((other) => !other.contains(row) && !row.contains(other)) ? press(row, clicks) : null;
+      }
+    };
   };
+  let signInTools = null;
+  const signIn = () => (signInTools ??= makeSignIn());
 
-  // A control that leads to signing in: one named so, or a link to an
-  // address that says so. A long text that links there, such as a news
-  // story's, is none.
-  const leadsToSignIn = (element) => {
-    const name = nameOf(element);
-    return wayInNames.has(name) || (name.length <= 40 && element.hasAttribute("href")
-      && wayInAddress.test(element.getAttribute("href").split(/[?#]/)[0]));
-  };
-
-  // Either that, or a button that goes in with an account elsewhere.
-  const isWayIn = (element) => {
-    const name = nameOf(element);
-    return leadsToSignIn(element) || (name.length <= 60 && elsewhere.test(name) && goingIn.test(name));
-  };
-
-  const emailIn = (text) => /[^\s<>()"',:;]+@[^\s<>()"',:;]+\.[^\s<>()"',:;.]+/.exec(text || "")?.[0] || null;
-
-  // The addresses `element` names, each from a text of its own: a name set
-  // right before one would otherwise run into it.
-  const emailsIn = (element) => {
-    const texts = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-    const emails = [];
-    while (texts.nextNode()) emails.push(emailIn(texts.currentNode.data));
-    return emails.filter(Boolean);
-  };
-
-  // The account the page names: the one just pressed, the one typed, or the
-  // only one shown on a page as small as a sign-in's.
-  const accountShown = (pressed) => {
-    const row = pressed?.closest(`${pressable}, li, [role='option'], [role='listitem'], [data-identifier]`);
-    const pressedEmail = row && row.textContent.length <= 400 && emailsIn(row)[0];
-    if (pressedEmail) return pressedEmail;
-    const typed = Array.from(document.querySelectorAll("input")).find((input) => !isPassword(input) && isVisible(input)
-      && input.value.trim() && (input.type === "email" || /\b(username|email)\b/.test(autocompleteOf(input))));
-    if (typed) return textOf(typed.value);
-    const login = document.querySelector("meta[name='user-login']")?.content;
-    if (login) return textOf(login);
-    if (document.getElementsByTagName("*").length > 3000) return null;
-    const emails = new Set((document.body?.innerText || "").split("\n").map(emailIn).filter(Boolean));
-    return emails.size === 1 ? [...emails][0] : null;
-  };
-
-  const signInSight = (pressed) => {
-    const controls = everywhere(`${pressable}, form[action]`);
-    const offersWayOut = controls.some((element) => wayOutAddress.test(element.getAttribute("href") || element.getAttribute("action") || ""));
-    const asks = !offersWayOut && (everywhere("input").some(isSignInField)
-      || controls.some((element) => element.localName !== "form" && isWayIn(element) && isShown(element)));
-    return { asks, offersWayOut, account: accountShown(pressed) };
-  };
-
-  // Presses `element`, or answers where it is for an engine that presses
-  // there itself, as a window may only open from a press of its own.
-  const press = (element, clicks) => {
-    if (!element) return null;
-    element.scrollIntoView({ block: "nearest", behavior: "instant" });
-    const { left, top, width, height } = element.getBoundingClientRect();
-    if (clicks) element.click();
-    return { x: left + width / 2, y: top + height / 2 };
-  };
-
-  const reportPress = (control) => post({
-    event: "press", trusted: true, signIn: signInSight(control), control: controlLabelOf(control) || undefined
-  });
-
-  // The page's button for signing in with a provider: the very one pressed
-  // before, one that leads to the provider, or one that names it anywhere a
-  // page names a button, which needs no translation.
-  const providerButton = (provider) => {
-    const controls = everywhere(pressable).filter(isShown);
-    const named = new RegExp(`(^|[^a-z0-9])(${provider.names.map((name) => name.replace(/[^a-z0-9]/gi, "\\$&")).join("|")})([^a-z0-9]|$)`, "i");
-    const marks = (element) => [element, ...element.querySelectorAll("img, svg, use, i, span")].flatMap((part) =>
-      ["id", "class", "name", "value", "alt", "title", "aria-label", "data-provider", "href"].map((name) => part.getAttribute(name) || "")).join(" ");
-    return [
-      (element) => provider.control && controlLabelOf(element) === provider.control,
-      (element) => provider.addresses.some((address) => addressOf(element).includes(address)),
-      (element) => nameOf(element).length <= 60 && named.test(nameOf(element)),
-      (element) => nameOf(element).length <= 60 && named.test(`${marks(element)} ${addressOf(element)}`)
-    ].reduce((found, test) => found || controls.find(test), null) || null;
-  };
-
-  const checks = "iframe[src*='recaptcha/api2/bframe'], iframe[src*='recaptcha/enterprise/bframe'], iframe[src*='hcaptcha.com'][src*='challenge'], iframe[src*='challenges.cloudflare.com'], iframe[src*='arkoselabs'], iframe[src*='funcaptcha']";
-  // What a check keeps its answer in once the person passed it.
-  const checkAnswers = "[name='cf-turnstile-response'], [name^='g-recaptcha-response'], [name='h-captcha-response'], [name='fc-token']";
-  const passkeyNames = /passkey|security key|face id|touch id|windows hello|パスキー|密钥登录|通行密钥|패스키|clé d.accès|llave de acceso|clave de acceso|chave de acesso|passkey|zugangsschlüssel/i;
-  // Whether this document was told to go on once already.
-  let hasReturned = false;
-  const goOnNames = new Set(["continue", "weiter", "continuer", "continuar", "continua", "doorgaan", "fortsätt", "fortsæt", "fortsett", "jatka", "kontynuuj", "pokračovat", "devam", "devam et", "продолжить", "продовжити", "συνέχεια", "続行", "次へ", "继续", "繼續", "계속", "tiếp tục", "lanjutkan", "ดำเนินการต่อ", "متابعة", "המשך", "जारी रखें"]);
-
-  const isCodeField = (input) => input instanceof HTMLInputElement && isVisible(input) && (/\bone-time-code\b/.test(autocompleteOf(input))
-    || !isPassword(input) && ["text", "tel", "number"].includes(input.type)
-      && /(^|[^a-z])(otp|mfa|totp|2fa)([^a-z]|$)|one.?time|two.?factor|authenticator|passcode|(verification|verify|auth|security).?code/i.test(
-        [input.name, input.id, input.placeholder, labelOf(input)].join(" ")));
-
-  const passkeyButton = () => everywhere(pressable).find((element) => isShown(element) && passkeyNames.test(nameOf(element)));
-
-  // What the page asks for to sign in, one thing or several.
-  const signInStep = () => {
-    const { asks, offersWayOut } = signInSight(null);
-    const inputs = everywhere("input").filter(isVisible);
-    const password = inputs.some((input) => isPassword(input) && isSignInField(input));
-    const code = inputs.some(isCodeField);
-    const username = inputs.some((input) => !isPassword(input) && !isCodeField(input) && (isSignInField(input)
-      || asks && (input.type === "email" || /user|email|login|account|identifier/i.test([input.name, input.id].join(" ")))));
-    return { asks: asks || username && password, offersWayOut, username, password, code,
-      check: !Array.from(document.querySelectorAll(checkAnswers)).some((field) => field.value)
-        && Array.from(document.querySelectorAll(checks)).some((frame) => isShown(frame) && frame.offsetHeight > 40),
-      passkey: Boolean(passkeyButton()) };
-  };
-
-  // The button that sends the sign-in form the page shows.
-  const submitButton = () => {
-    const field = everywhere("input").find((input) => isCodeField(input) || isSignInField(input))
-      || everywhere("input").find((input) => isVisible(input) && input.type === "email");
-    const root = field && rootFor(field);
-    if (!root) return null;
-    const controls = Array.from(root.querySelectorAll("button, input[type='submit'], input[type='image'], [role='button']"))
-      .filter((control) => isShown(control) && !control.disabled && control.getAttribute("aria-disabled") !== "true");
-    return controls.find((control) => control.type === "submit" && !passkeyNames.test(nameOf(control)))
-      || controls.find((control) => wayInNames.has(nameOf(control)) || goOnNames.has(nameOf(control)) || nameOf(control) === "next")
-      || null;
-  };
-
-  const reportDocumentState = () => post({
+  const reportDocumentState = (hasPassword) => post({
     event: "documentState",
     trusted: false,
-    hasVisiblePasswordField: hasVisiblePasswordField()
+    hasVisiblePasswordField: hasPassword
   });
 
   const mutationOptions = {
@@ -562,33 +616,35 @@
   const mutationDidOccur = () => {
     if (watchedFill && heldForm === watchedFill.formID && watchedFill.inputs.some((reference) => {
       const input = reference.deref();
-      return !input?.isConnected || !isVisible(input) || idsByRoot.get(rootFor(input)) !== heldForm;
+      return !input?.isConnected || !isVisible(input) || idsByRoot?.get(rootFor(input)) !== heldForm;
     })) dismissOffer();
     if (pendingSubmission && !hasVisiblePasswordField()) {
       pendingSubmission = false;
-      reportDocumentState();
+      reportDocumentState(false);
     }
     if (!isWatching()) {
-      observer.disconnect();
+      observer?.disconnect();
       watching = false;
     }
   };
 
-  const observer = new MutationObserver(mutationDidOccur);
+  let observer = null;
+  const ensureObserver = () => (observer ??= new MutationObserver(mutationDidOccur));
 
   // Starts watching the document and the roots it can't see into, or
   // adds `root` to a watch already on.
   watchDocument = (root) => {
     if (watching) {
-      if (root) observer.observe(root, mutationOptions);
+      if (root) ensureObserver().observe(root, mutationOptions);
       return;
     }
     if (!isWatching()) return;
     watching = true;
-    observer.observe(document, mutationOptions);
-    for (const reference of outerRoots) {
+    const activeObserver = ensureObserver();
+    activeObserver.observe(document, mutationOptions);
+    for (const reference of outerRoots ?? []) {
       const outer = reference.deref();
-      if (outer) observer.observe(outer, mutationOptions); else outerRoots.delete(reference);
+      if (outer) activeObserver.observe(outer, mutationOptions); else outerRoots?.delete(reference);
     }
   };
 
@@ -609,11 +665,12 @@
   const reportFocus = (input) => {
     heldForm = null;
     offeredForm = null;
-    const reading = read(rootFor(input));
+    const localRect = rectOf(input);
+    const reading = read(rootFor(input), input, localRect);
     const index = reading.inputs.indexOf(input);
     if (index < 0) return false;
     offeredForm = reading.formID;
-    const placement = placementOf(input);
+    const placement = placementOf(localRect);
     const rect = placement?.rect || null;
     trackedField = rect ? { input: new WeakRef(input), formID: reading.formID, readingID: reading.readingID } : null;
     trackedFieldRect = rect;
@@ -648,19 +705,19 @@
   };
 
   const inputAt = (formID, readingID, index) => {
-    const root = rootsByID.get(formID)?.deref();
+    const root = rootsByID?.get(formID)?.deref();
     if (!root || !root.isConnected) {
-      rootsByID.delete(formID);
+      rootsByID?.delete(formID);
       return null;
     }
-    const reading = readings.get(readingID);
+    const reading = readings?.get(readingID);
     if (!reading || reading.formID !== formID) return null;
     const input = reading.inputs[index]?.deref();
     return input && input.isConnected && !input.disabled && rootFor(input) === root ? input : null;
   };
 
   const allowsVisibleLogin = () => {
-    if (window !== window.top || agentInputs.size) return false;
+    if (window !== window.top || agentInputs?.size) return false;
     if (location.protocol === "https:") return true;
     if (location.protocol !== "http:") return false;
     // The browser serializes IPv4 hostnames in dotted decimal and IPv6 in brackets.
@@ -678,7 +735,7 @@
     // from this reading. Recheck its controls before disclosing each value.
     fillVisibleAddress(formID, readingID, focusedIndex, entries) {
       if (!allowsVisibleLogin() || offeredForm !== formID || trackedField?.readingID !== readingID) return false;
-      const original = readings.get(readingID)?.fields;
+      const original = readings?.get(readingID)?.fields;
       const currentField = (index) => {
         const input = inputAt(formID, readingID, index);
         if (!input || !isReadable(input) || isPassword(input) || !isVisible(input)
@@ -698,7 +755,7 @@
         if (currentField(focusedIndex) !== focused || focused.getRootNode().activeElement !== focused
             || currentField(field) !== input) return false;
         setInputValue(input, value);
-        enteredValues.delete(input);
+        enteredValues?.delete(input);
       }
       heldForm = null;
       offeredForm = null;
@@ -727,7 +784,7 @@
       if (!focused || !isVisible(focused) || trackedField.readingID !== readingID) return false;
       if (fillsCode) {
         if (focused.getRootNode().activeElement !== focused) return false;
-        const original = readings.get(readingID)?.fields;
+        const original = readings?.get(readingID)?.fields;
         const codeField = (index) => {
           const input = visibleInput(index);
           if (!input) return null;
@@ -741,14 +798,14 @@
           const target = targets[position];
           if (codeField(fieldIndices[position]) !== target) return false;
           setInputValue(target, targets.length === 1 ? password : password[position]);
-          enteredValues.delete(target);
+          enteredValues?.delete(target);
         }
         heldForm = null;
         offeredForm = null;
         return true;
       }
       if (fieldIndices.length) {
-        const original = readings.get(readingID)?.fields;
+        const original = readings?.get(readingID)?.fields;
         const generatedField = (index) => {
           const input = visiblePassword(index);
           if (!input) return null;
@@ -762,7 +819,7 @@
           const target = targets[position];
           if (generatedField(fieldIndices[position]) !== target) return false;
           setInputValue(target, password);
-          enteredValues.set(target, password);
+          (enteredValues ??= new WeakMap()).set(target, password);
         }
         heldForm = null;
         offeredForm = null;
@@ -774,13 +831,13 @@
         const account = visibleInput(usernameIndex);
         if (!account || isPassword(account) || !["text", "email", "tel"].includes(account.type)) return false;
         setInputValue(account, username);
-        enteredValues.delete(account);
+        enteredValues?.delete(account);
       }
       // The account's input and change listeners may have changed the form.
       if (target) {
         if (secretField() !== target) return false;
         setInputValue(target, password);
-        enteredValues.delete(target);
+        enteredValues?.delete(target);
       }
       heldForm = null;
       offeredForm = null;
@@ -804,7 +861,7 @@
         // leaves this one no longer matching the selected form and reading.
         if (inputAt(formID, readingID, index) !== input) return false;
         setInputValue(input, value);
-        if (generated) enteredValues.set(input, value); else enteredValues.delete(input);
+        if (generated) (enteredValues ??= new WeakMap()).set(input, value); else enteredValues?.delete(input);
       }
       heldForm = null;
       offeredForm = null;
@@ -819,53 +876,26 @@
     // for the password step after a username step where the person
     // chose a login, which fills it. It moves no focus itself.
     offerPasswordStep() {
-      if (agentInputs.size) return false;
-      const input = Array.from(document.querySelectorAll("input[type='password']")).find((field) =>
-        !field.disabled && !field.readOnly && isVisible(field)
-          && !/new-password/i.test(field.getAttribute("autocomplete") || ""));
+      if (agentInputs?.size) return false;
+      let input = null;
+      walkControls(document.body || document.documentElement, (field) => {
+        if (field instanceof HTMLInputElement && field.type === "password" && !field.disabled && !field.readOnly
+            && isVisible(field) && !/new-password/i.test(field.getAttribute("autocomplete") || "")) {
+          input = field;
+          return false;
+        }
+        return true;
+      });
       return input ? reportFocus(input) : false;
     },
     signInSight() {
-      return document.readyState === "loading" ? null : signInSight(null);
+      return document.readyState === "loading" ? null : signIn().signInSight(null);
     },
-    signInStep() {
-      return document.readyState === "loading" ? null : signInStep();
-    },
-    // Presses what leads on from here: to the page's sign-in, past the form
-    // it shows, to a passkey, or through what a provider asks again of a
-    // site the person already signed in to with it.
-    pressWayIn(clicks) {
-      return press(everywhere(pressable).find((element) => isShown(element) && leadsToSignIn(element)
-        && !elsewhere.test(nameOf(element))), clicks);
-    },
-    pressSubmit(clicks) {
-      return press(submitButton(), clicks);
-    },
-    pressPasskey(clicks) {
-      return press(passkeyButton(), clicks);
-    },
-    pressReturning(clicks) {
-      const isAskedAgain = location.hostname === "accounts.google.com" && location.pathname.startsWith("/signin/oauth/id");
-      if (!isAskedAgain || hasReturned) return null;
-      hasReturned = true;
-      return press(everywhere("button, [role='button']").find((element) => isShown(element) && goOnNames.has(nameOf(element))), clicks);
-    },
-    // Presses the page's button for a provider. In the provider's own
-    // frame, which is nothing but its button, that is the one there is.
     pressProvider(provider, clicks) {
-      return press(provider.isFrame ? everywhere(pressable).find(isShown) : providerButton(provider), clicks);
+      return signIn().pressProvider(provider, clicks);
     },
-    // Presses the row of a provider's account chooser that names `account`.
-    // A page that only says who is signed in has no other row beside it.
     pressAccount(account, clicks) {
-      if (location.hostname === "accounts.google.com" && !/choose/i.test(location.pathname)) return null;
-      const rows = everywhere(`${pressable}, li, [role='option'], [data-identifier]`).filter((row) =>
-        isShown(row) && row.textContent.length <= 400);
-      const wanted = account.toLowerCase();
-      const named = rows.filter((row) => emailIn(account)
-        ? emailsIn(row).some((email) => email.toLowerCase() === wanted) : row.textContent.toLowerCase().includes(wanted));
-      const row = named.find((candidate) => !named.some((other) => other !== candidate && candidate.contains(other)));
-      return row && rows.some((other) => !other.contains(row) && !row.contains(other)) ? press(row, clicks) : null;
+      return signIn().pressAccount(account, clicks);
     },
     // Sends the focused field's arrow, Return and Escape keys to
     // Ohm's popup while it is open for the form, or gives them back.
@@ -874,11 +904,11 @@
       if (hold) {
         // An offer the person typed past while it loaded takes no keys,
         // and none takes them while an agent's input is on its way.
-        if (formID !== offeredForm || agentInputs.size) return false;
+        if (formID !== offeredForm || agentInputs?.size) return false;
         heldForm = formID;
         if (watchFields && trackedField?.formID === formID) {
           // A desktop popup also closes when fields from its reading change.
-          const reading = readings.get(trackedField.readingID);
+          const reading = readings?.get(trackedField.readingID);
           if (reading) {
             watchedFill = { formID, inputs: reading.inputs.filter((reference) => isVisible(reference.deref())) };
             watchDocument();
@@ -896,10 +926,10 @@
     agentInput(name, delivering) {
       if (typeof name !== "string" || !name) return false;
       if (delivering) {
-        agentInputs.add(name);
+        (agentInputs ??= new Set()).add(name);
         dismissOffer();
       } else {
-        agentInputs.delete(name);
+        agentInputs?.delete(name);
       }
       return true;
     },
@@ -912,7 +942,7 @@
   });
 
   document.addEventListener("focusin", (event) => {
-    if (!event.isTrusted || fillingFocus || agentInputs.size) return;
+    if (!event.isTrusted || fillingFocus || agentInputs?.size) return;
     const input = inputFromEvent(event);
     if (!isReadable(input) || input.type === "hidden") return;
     reportFocus(input);
@@ -923,6 +953,7 @@
   // the document orbitgether is the person reaching for the prompt
   // itself, which is exactly when it must keep following.
   document.addEventListener("focusout", (event) => {
+    if (!offeredForm && !trackedField) return;
     if (event.relatedTarget instanceof Element) offeredForm = null;
     if (!trackedField || trackedField.input.deref() !== event.target) return;
     if (event.relatedTarget instanceof Element) {
@@ -935,20 +966,22 @@
   // Recorded before the page's own handlers run, and for a field that
   // isn't a password, again after them in case they reformat what was
   // typed. A password the page rewrites is no longer the person's.
-  const noteEntered = (event) => {
-    const input = event.isTrusted ? inputFromEvent(event) : null;
+  const unfillableTypes = ["checkbox", "radio", "range", "button", "submit", "reset", "image", "file", "color"];
+  const noteEntered = (event, afterHandlers = false) => {
+    if (!event.isTrusted) return;
+    const input = inputFromEvent(event);
     if (!input) return;
-    enteredValues.set(input, input.value);
+    if (!(input instanceof HTMLInputElement && unfillableTypes.includes(input.type))) {
+      if (afterHandlers && isPassword(input)) return;
+      (enteredValues ??= new WeakMap()).set(input, input.value);
+    }
     // Typing in the field closes the popup, or the one still loading,
     // and gives its keys back, so Return sends what the person typed.
     const formID = heldForm || offeredForm;
-    if (formID && idsByRoot.get(rootFor(input)) === formID) dismissOffer();
+    if (formID && idsByRoot?.get(rootFor(input)) === formID) dismissOffer();
   };
   document.addEventListener("input", noteEntered, { capture: true, passive: true });
-  addEventListener("input", (event) => {
-    const input = event.isTrusted ? inputFromEvent(event) : null;
-    if (input && !isPassword(input)) noteEntered(event);
-  }, { passive: true });
+  addEventListener("input", (event) => noteEntered(event, true), { passive: true });
 
   addEventListener("resize", reportFieldGeometry, { passive: true });
 
@@ -972,15 +1005,17 @@
     reportFieldGeometry();
     tellFocusedFrame();
   }, { capture: true, passive: true });
-  addEventListener("message", (event) => {
-    if (window === window.top || event.source !== window.parent) return;
-    if (event.data === frameMovedSignal) {
-      reportFieldGeometry(true);
-      tellFocusedFrame();
-    } else if (event.data === pressedOutsideSignal) {
-      pressedOutside();
-    }
-  });
+  if (window !== window.top) {
+    addEventListener("message", (event) => {
+      if (event.source !== window.parent) return;
+      if (event.data === frameMovedSignal) {
+        reportFieldGeometry(true);
+        tellFocusedFrame();
+      } else if (event.data === pressedOutsideSignal) {
+        pressedOutside();
+      }
+    });
+  }
 
   // A press anywhere but the focused field closes its popup, as a
   // menu closes. A frame holding the focus hears of presses around it.
@@ -993,9 +1028,12 @@
   };
   addEventListener("pointerdown", (event) => {
     if (!event.isTrusted) return;
-    const path = pathOf(event);
     const focused = document.activeElement;
+    const hasActiveFrame = focused instanceof HTMLIFrameElement || focused instanceof HTMLFrameElement;
+    if (!heldForm && !offeredForm && !trackedField && !hasActiveFrame) return;
     const field = trackedField?.input.deref();
+    if (event.target === field || (focused && focused !== document.body && event.target === focused)) return;
+    const path = pathOf(event);
     if ((field && path.includes(field)) || (focused && focused !== document.body && path.includes(focused))) return;
     pressedOutside();
   }, { capture: true, passive: true });
@@ -1003,7 +1041,7 @@
   document.addEventListener("submit", (event) => {
     if (!event.isTrusted || !(event.target instanceof HTMLFormElement)) return;
     capture(event.target, "submit", event.submitter);
-    if (!event.submitter) reportPress(event.target);
+    if (!event.submitter) signIn().reportPress(event.target);
   }, { capture: true, passive: true });
 
   document.addEventListener("click", (event) => {
@@ -1011,15 +1049,17 @@
     const target = elementFromEvent(event);
     if (!(target instanceof Element)) return;
     const pressed = target.closest(`${pressable}, li, [role='option'], [data-identifier]`);
-    if (pressed) reportPress(pressed);
-    const control = target.closest(
-      "button, input[type='submit'], input[type='image'], input[type='button'], [role='button']"
-    );
+    if (pressed && (pressed.matches(pressable) || pressed.hasAttribute("data-identifier")
+        || pressed.closest("form") || (pressed.textContent || "").includes("@") || signIn().mayBeWayIn(pressed))) {
+      signIn().reportPress(pressed);
+    }
+    const buttonSelector = "button, input[type='submit'], input[type='image'], input[type='button'], [role='button']";
+    const control = pathOf(event).find((node) => node instanceof Element && node.matches(buttonSelector))
+      || target.closest(buttonSelector);
     if (!control) return;
     const sendsForm = (control instanceof HTMLButtonElement && control.type === "submit")
       || (control instanceof HTMLInputElement && (control.type === "submit" || control.type === "image"));
-    const root = rootFor(control);
-    queueMicrotask(() => capture(root, sendsForm ? "submitControl" : "button", control));
+    capture(rootFor(control), sendsForm ? "submitControl" : "button", control);
   }, { capture: true, passive: true });
 
   // Captured at the window, ahead of the page's document listeners and
@@ -1027,10 +1067,11 @@
   // the page or the Return capture below.
   const popupKeys = { ArrowDown: "down", ArrowUp: "up", Enter: "choose", Escape: "dismiss" };
   addEventListener("keydown", (event) => {
+    if (!heldForm || !event.isTrusted || event.isComposing || agentInputs?.size) return;
     const key = popupKeys[event.key];
-    if (!heldForm || !key || !event.isTrusted || event.isComposing || agentInputs.size) return;
+    if (!key) return;
     const input = inputFromEvent(event);
-    if (!input || idsByRoot.get(rootFor(input)) !== heldForm) return;
+    if (!input || idsByRoot?.get(rootFor(input)) !== heldForm) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     const formID = heldForm;
@@ -1048,18 +1089,31 @@
   addEventListener("pagehide", (event) => {
     if (!event.isTrusted) return;
     dismissOffer();
-    following.abort();
-    following = new AbortController();
-    followedViews = new WeakSet();
+    followed?.listeners.abort();
+    followed = null;
     trackedField = null;
     trackedFieldRect = null;
-    rootsByID.clear();
-    readings.clear();
+    rootsByID?.clear();
+    readings?.clear();
   });
 
+  const isSameOriginWithTop = () => {
+    try { return window.top.origin === self.origin; } catch (_) { return false; }
+  };
+
+  const hasPendingSubframeLogin = () => {
+    try { return window.top.__ohmPendingSubframeLogin === true; } catch (_) { return false; }
+  };
+
+  const reportInitialDocumentState = () => {
+    const hasPassword = hasVisiblePasswordField();
+    if (!hasPassword && window !== window.top && isSameOriginWithTop() && !hasPendingSubframeLogin()) return;
+    reportDocumentState(hasPassword);
+  };
+
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", reportDocumentState, { once: true });
+    document.addEventListener("DOMContentLoaded", reportInitialDocumentState, { once: true });
   } else {
-    reportDocumentState();
+    reportInitialDocumentState();
   }
 })();

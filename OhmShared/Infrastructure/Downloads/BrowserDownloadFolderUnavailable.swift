@@ -20,7 +20,7 @@ struct BrowserDownloadFolderUnavailable: BrowserPlatformDownloadResolution {
                     downloadID: itemID, reason: .folderUnavailable,
                     message: String(
                         localized:
-                            "The download folder is unavailable. Open Ohm Settings > General > System Permissions to check folder access or choose another folder."
+                            "The download folder is unavailable. Open Ohm Settings > Spaces to choose another download folder, or allow Ohm in System Settings > Privacy & Security > Files and Folders."
                     )
                 ))
         #else

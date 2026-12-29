@@ -1,5 +1,7 @@
 import Foundation
 import Network
+import OhmCore
+import OhmDeviceLink
 import UIKit
 import WebKit
 import XCTest
@@ -228,8 +230,174 @@ final class MobileBrowserInteropTests: XCTestCase {
         XCTAssertEqual(failClosed.count, 1)
         let onlyOpen = try XCTUnwrap(failClosed[0] as? UIAction)
         XCTAssertEqual(onlyOpen.identifier, UIAction.Identifier("WKElementActionTypeOpen"))
+
+        let saveImage = UIAction(
+            title: "Save to Photos", identifier: UIAction.Identifier("WKElementActionTypeSaveImage")
+        ) { _ in }
+        let copyImage = UIAction(
+            title: "Copy Image", identifier: UIAction.Identifier("WKElementActionTypeCopyImage")
+        ) { _ in }
+        let imageActions = MobileBrowserPage.superCopyLinkActions(
+            [copyAction, shareAction, saveImage, copyImage],
+            link: nil,
+            onCopy: { _ in XCTFail("Copy link must be dropped when link URL is nil") },
+            onShare: { _ in XCTFail("Share link must be dropped when link URL is nil") }
+        )
+        XCTAssertEqual(
+            imageActions.compactMap { ($0 as? UIAction)?.identifier },
+            [
+                UIAction.Identifier("WKElementActionTypeSaveImage"),
+                UIAction.Identifier("WKElementActionTypeCopyImage"),
+            ]
+        )
     }
 
+    func testAskWebLinkMenuAndSelectionCopyUseSuperCopy() throws {
+        let core = OhmKernel.hostingPages()
+        let rawURL = try XCTUnwrap(URL(string: "https://example.com/article?utm_source=x&id=7"))
+        let cleanedLink = core.linkToCopy(rawURL)
+        let expectedURL = try XCTUnwrap(cleanedLink.url)
+        XCTAssertEqual(expectedURL.absoluteString, "https://example.com/article?id=7")
+
+        var openedURL: URL?
+        var copiedLink: BrowserCopiedLink?
+        var sharedURL: URL?
+        let menu = OrbitAskTextView.webLinkMenu(
+            for: rawURL,
+            copied: cleanedLink,
+            onOpen: { openedURL = $0 },
+            onCopy: { copiedLink = $0 },
+            onShare: { sharedURL = $0 }
+        )
+        XCTAssertEqual(menu.children.count, 3)
+        for child in menu.children {
+            (child as? UIAction)?.performWithSender(nil, target: nil)
+        }
+        XCTAssertEqual(openedURL, rawURL)
+        XCTAssertEqual(copiedLink?.url, expectedURL)
+        XCTAssertEqual(sharedURL, expectedURL)
+
+        let failClosedMenu = OrbitAskTextView.webLinkMenu(
+            for: rawURL,
+            copied: nil,
+            onOpen: { openedURL = $0 },
+            onCopy: { _ in XCTFail("Copy must be omitted when link preparation fails") },
+            onShare: { _ in XCTFail("Share must be omitted when link preparation fails") }
+        )
+        XCTAssertEqual(failClosedMenu.children.count, 1)
+
+        let fileURL = try XCTUnwrap(URL(string: "ohm-file:///tmp/report.pdf"))
+        let schemelessText = "www.example.com/?utm_source=x&id=9"
+        let schemelessURL = try XCTUnwrap(URL(string: "http://\(schemelessText)"))
+        let encodedDisplay = "https://example.com/café?utm_source=x&id=11"
+        let encodedURL = try XCTUnwrap(URL(string: encodedDisplay, encodingInvalidCharacters: true))
+        let siteMark = OrbitAskSiteMark.letter
+        let rich = NSMutableAttributedString()
+        rich.append(NSAttributedString(string: "\t1.\t", attributes: [.orbitSource: "1. "]))
+        rich.append(
+            NSAttributedString(string: "web", attributes: [.link: rawURL, .orbitSource: rawURL.absoluteString]))
+        rich.append(NSAttributedString(string: " "))
+        rich.append(NSAttributedString(string: "str", attributes: [.link: rawURL.absoluteString]))
+        rich.append(NSAttributedString(string: " "))
+        rich.append(NSAttributedString(string: "file", attributes: [.link: fileURL]))
+        rich.append(NSAttributedString(string: " "))
+        rich.append(
+            NSAttributedString(
+                string: rawURL.absoluteString, attributes: [.link: rawURL, .orbitSource: rawURL.absoluteString]))
+        rich.append(NSAttributedString(string: " "))
+        rich.append(
+            NSAttributedString(
+                string: siteMark, attributes: [.link: schemelessURL, .orbitSite: "example.com", .orbitSource: ""]))
+        rich.append(
+            NSAttributedString(
+                string: "example.com", attributes: [.link: schemelessURL, .orbitSource: schemelessText]))
+        rich.append(NSAttributedString(string: " "))
+        // Cached favicon U+2060 sharing `.link` with a percent-decoded visible URL (no `.orbitSource`).
+        rich.append(
+            NSAttributedString(
+                string: siteMark, attributes: [.link: encodedURL, .orbitSite: "example.com", .orbitSource: ""]))
+        rich.append(NSAttributedString(string: encodedDisplay, attributes: [.link: encodedURL]))
+        rich.append(NSAttributedString(string: " "))
+        rich.append(NSAttributedString(string: "x=1.5", attributes: [.orbitSource: "$x=1.5$"]))
+
+        let cleaned = OrbitAskTextView.sanitizedRichText(rich) { core.linkToCopy($0) }
+        XCTAssertEqual(cleaned.attribute(.link, at: 4, effectiveRange: nil) as? URL, expectedURL)
+        XCTAssertEqual(cleaned.attribute(.link, at: 8, effectiveRange: nil) as? URL, expectedURL)
+        XCTAssertEqual(cleaned.attribute(.link, at: 12, effectiveRange: nil) as? URL, fileURL)
+        let cleanedPlain = OrbitAskTextView.plainText(of: cleaned)
+        XCTAssertFalse(cleanedPlain.contains("utm_source"), cleanedPlain)
+        XCTAssertTrue(cleanedPlain.hasPrefix("1. "), cleanedPlain)
+        XCTAssertTrue(cleanedPlain.contains(expectedURL.absoluteString), cleanedPlain)
+        XCTAssertTrue(cleanedPlain.contains("http://www.example.com/?id=9"), cleanedPlain)
+        XCTAssertTrue(cleanedPlain.contains("id=11"), cleanedPlain)
+        XCTAssertTrue(cleanedPlain.contains("$x=1.5$"), cleanedPlain)
+        XCTAssertFalse(cleanedPlain.contains("http://1."), cleanedPlain)
+        XCTAssertFalse(cleanedPlain.contains("http://$x=1.5$"), cleanedPlain)
+
+        let stripped = OrbitAskTextView.sanitizedRichText(rich) { _ in nil }
+        XCTAssertNil(stripped.attribute(.link, at: 4, effectiveRange: nil))
+        XCTAssertNil(stripped.attribute(.link, at: 8, effectiveRange: nil))
+        XCTAssertEqual(stripped.attribute(.link, at: 12, effectiveRange: nil) as? URL, fileURL)
+        let strippedPlain = OrbitAskTextView.plainText(of: stripped)
+        XCTAssertFalse(strippedPlain.contains("utm_source"), strippedPlain)
+        XCTAssertTrue(strippedPlain.hasPrefix("1. "), strippedPlain)
+        XCTAssertTrue(strippedPlain.contains("$x=1.5$"), strippedPlain)
+        XCTAssertFalse(strippedPlain.contains("http://1."), strippedPlain)
+        XCTAssertFalse(strippedPlain.contains("http://$x=1.5$"), strippedPlain)
+    }
+
+    func testAMacsChatIsReadAgainAfterItsSavedFileOrItsMacFails() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let mac = UUID()
+        let chat = BrowserAskThread(
+            id: UUID(), title: "Chat", hostDeviceID: mac, remoteSessionID: UUID(),
+            turns: [BrowserAskTurn(id: UUID(), prompt: String(repeating: "Long ", count: 60), reply: "Saved")])
+        let remote = MobileRemoteTurnsBackend()
+        func makeStore() -> AskSessionStore {
+            let bridge = OhmDeviceLinkBridge(archive: .init(url: folder.appending(path: "paired.json")))
+            let identity = DeviceIdentity(name: "Mac", kind: .macDesktop)
+            bridge.remember(
+                LinkedDevice(
+                    id: mac, name: identity.name, kind: identity.kind, publicKeyFingerprint: identity.fingerprint,
+                    publicKeyData: identity.publicKeyData, grantedScope: .approve))
+            return AskSessionStore(
+                local: nil, remote: remote, deviceLink: DeviceLinkSessionStore(bridge: bridge, hosting: nil),
+                archive: OhmLocalArchive(url: folder.appending(path: "threads.json")))
+        }
+        OhmLocalArchive<[BrowserAskThread]>(url: folder.appending(path: "threads.json")).write([chat])
+        let file = makeStore().threadArchive(for: chat.id)
+        XCTAssertEqual(file.read()?.turns.map(\.prompt), chat.turns.map(\.prompt))
+        try Data("unreadable".utf8).write(to: file.url)
+
+        let store = makeStore()
+        let failed = await store.loadTurns(of: chat.id)
+        XCTAssertEqual(failed, .failed)
+        XCTAssertEqual(store.threadMetadata(chat.id)?.isCold, true)
+
+        remote.turns = chat.turns
+        let loaded = await store.loadTurns(of: chat.id)
+        XCTAssertEqual(loaded, .loaded)
+        XCTAssertEqual(store.threadMetadata(chat.id)?.isCold, false)
+        XCTAssertEqual(store.thread(chat.id)?.turns.map(\.prompt), chat.turns.map(\.prompt))
+        XCTAssertEqual(file.read()?.turns.map(\.prompt), chat.turns.map(\.prompt))
+    }
+}
+
+/// A Mac that gives a chat's turns once it has any, and fails before.
+@MainActor
+private final class MobileRemoteTurnsBackend: BrowserAskBackend {
+    var turns: [BrowserAskTurn]?
+
+    func providers() async -> [BrowserAskProvider] { [] }
+    func run(_: BrowserAskTurnRequest) -> AsyncStream<BrowserAskEvent> { AsyncStream { $0.finish() } }
+    func stop(threadID _: UUID, turnID _: UUID, remoteSessionID _: UUID?, hostDeviceID _: UUID?) async {}
+    func answer(approvalID _: UUID, allowed _: Bool, always _: Bool, hostDeviceID _: UUID?) async -> Bool { false }
+    func turns(of _: UUID, on _: UUID) async throws -> [BrowserAskTurn] {
+        guard let turns else { throw CancellationError() }
+        return turns
+    }
+    func shutdown() async {}
 }
 
 private enum MobileBrowserInteropTestError: Error {

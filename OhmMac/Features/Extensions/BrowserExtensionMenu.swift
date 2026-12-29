@@ -41,8 +41,10 @@ struct BrowserExtensionMenu: View {
                 windows?.openSettings(
                     .extensions, for: BrowserSpaceRuntimeAssignment(space: space), in: model.windowID)
             }
-            Button("Remove Extension…", systemImage: "trash") { extensions.confirmRemoval(item, in: space) }
-                .disabled(!item.changeable)
+            Button("Remove Extension…", systemImage: "trash", role: .destructive) {
+                extensions.confirmRemoval(item, in: space)
+            }
+            .disabled(!item.changeable)
         }
         .labelStyle(.titleAndIcon)
     }

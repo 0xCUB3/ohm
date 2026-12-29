@@ -5,34 +5,21 @@ struct BrowserWebFocusRestorationGate: Equatable {
     let browserChromeOwnsFocus: Bool
     let pageChromeOwnsFocus: Bool
 
-    static let suppressed = BrowserWebFocusRestorationGate(
-        browserChromeOwnsFocus: true, pageChromeOwnsFocus: false
-    )
-
+    static let suppressed = BrowserWebFocusRestorationGate(browserChromeOwnsFocus: true, pageChromeOwnsFocus: false)
     var allowsWebPageFocus: Bool { !browserChromeOwnsFocus && !pageChromeOwnsFocus }
-
     func allowsRestoration(
-        hasPendingCandidate: Bool,
-        candidateBelongsToWebView: Bool,
-        windowIsKey: Bool,
-        applicationIsActive: Bool,
-        windowHasAttachedSheet: Bool,
-        menuIsTracking: Bool,
-        accessibilityOwnsFocus: Bool,
+        hasPendingCandidate: Bool, candidateBelongsToWebView: Bool, windowIsKey: Bool, applicationIsActive: Bool,
+        windowHasAttachedSheet: Bool, menuIsTracking: Bool, accessibilityOwnsFocus: Bool,
         currentOwner: BrowserWebFocusRestorationCurrentOwner
     ) -> Bool {
-        hasPendingCandidate && candidateBelongsToWebView && allowsWebPageFocus && windowIsKey
-            && applicationIsActive && !windowHasAttachedSheet && !menuIsTracking
-            && !accessibilityOwnsFocus && currentOwner != .other
+        hasPendingCandidate && candidateBelongsToWebView && allowsWebPageFocus && windowIsKey && applicationIsActive
+            && !windowHasAttachedSheet && !menuIsTracking && !accessibilityOwnsFocus && currentOwner != .other
     }
 
     /// Whether the page may claim an unheld keyboard in its window. Unlike
     /// restoration, nothing is taken from assistive technologies.
     func allowsTakingUnheldKeyboard(
-        windowIsKey: Bool,
-        applicationIsActive: Bool,
-        windowHasAttachedSheet: Bool,
-        menuIsTracking: Bool
+        windowIsKey: Bool, applicationIsActive: Bool, windowHasAttachedSheet: Bool, menuIsTracking: Bool
     ) -> Bool {
         allowsWebPageFocus && windowIsKey && applicationIsActive && !windowHasAttachedSheet && !menuIsTracking
     }
@@ -48,18 +35,17 @@ enum BrowserWebFocusRestorationCurrentOwner: Equatable {
 @MainActor
 final class BrowserMenuTrackingMonitor {
     static let shared = BrowserMenuTrackingMonitor()
+    private static let transitions: [(Notification.Name, Int)] = [
+        (NSMenu.didBeginTrackingNotification, 1),
+        (NSMenu.didEndTrackingNotification, -1),
+    ]
 
     private var observationTokens: [NSObjectProtocol] = []
     private var trackingDepth = 0
-
     var isTracking: Bool { trackingDepth > 0 }
 
     init(notificationCenter: NotificationCenter = .default) {
-        let transitions: [(Notification.Name, Int)] = [
-            (NSMenu.didBeginTrackingNotification, 1),
-            (NSMenu.didEndTrackingNotification, -1),
-        ]
-        observationTokens = transitions.map { name, delta in
+        observationTokens = Self.transitions.map { name, delta in
             notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
@@ -81,20 +67,13 @@ final class BrowserWebFocusRestorationController {
     private var presentationFocusProtectionGeneration = 0
     private(set) var allowsNativeFocusAcquisition = true
 
-    init(webView: NSView) {
-        self.webView = webView
-    }
-
+    init(webView: NSView) { self.webView = webView }
     func remember(_ responder: NSView) {
         guard let webView, Self.isView(responder, containedIn: webView) else { return }
         candidate = responder
     }
-
     func captureBeforeDeparture() {
-        guard let webView, let window = webView.window else {
-            invalidate()
-            return
-        }
+        guard let webView, let window = webView.window else { return invalidate() }
         if let responder = window.firstResponder as? NSView, Self.isView(responder, containedIn: webView) {
             remember(responder)
             hasPendingRestoration = false
@@ -103,7 +82,6 @@ final class BrowserWebFocusRestorationController {
         let isNeutral = window.firstResponder == nil || window.firstResponder === window
         if !(isNeutral && validCandidate() != nil) { invalidate() }
     }
-
     /// Adopts the responder already inside the web view so an older candidate
     /// cannot steal focus from it.
     func adoptCurrentFocus() -> Bool {
@@ -111,11 +89,9 @@ final class BrowserWebFocusRestorationController {
             Self.isView(responder, containedIn: webView)
         else { return false }
         candidate = responder
-        permittedOutgoingWebView = nil
-        hasPendingRestoration = false
+        clearPending()
         return true
     }
-
     /// Requests focus for the page once chrome lets go, optionally displacing
     /// an outgoing page such as a closing Peek.
     func requestPageFocus(displacing outgoingWebView: NSView? = nil) {
@@ -124,30 +100,25 @@ final class BrowserWebFocusRestorationController {
         permittedOutgoingWebView = outgoingWebView
         hasPendingRestoration = true
     }
-
     func requestRestoration(displacing outgoingWebView: NSView? = nil) {
-        guard validCandidate() != nil else {
-            hasPendingRestoration = false
-            permittedOutgoingWebView = nil
-            return
-        }
+        guard validCandidate() != nil else { return clearPending() }
         permittedOutgoingWebView = outgoingWebView
         hasPendingRestoration = true
     }
-
     func invalidate() {
         candidate = nil
+        clearPending()
+    }
+    private func clearPending() {
         permittedOutgoingWebView = nil
         hasPendingRestoration = false
     }
-
     func beginPresentationFocusProtection() -> Int {
         // Suppress SwiftUI replaying prior focus while mounting an active tab under chrome focus.
         presentationFocusProtectionGeneration &+= 1
         allowsNativeFocusAcquisition = false
         return presentationFocusProtectionGeneration
     }
-
     func endPresentationFocusProtection(generation: Int) {
         guard generation == presentationFocusProtectionGeneration else { return }
         allowsNativeFocusAcquisition = true
@@ -155,13 +126,9 @@ final class BrowserWebFocusRestorationController {
 
     @discardableResult
     func restoreIfNeeded(
-        in host: NSView,
-        gate: BrowserWebFocusRestorationGate,
-        applicationIsActive: Bool = NSApp.isActive,
-        accessibilityOwnsFocus: Bool =
-            NSWorkspace.shared.isVoiceOverEnabled || NSApp.isFullKeyboardAccessEnabled,
-        menuIsTracking: Bool = BrowserMenuTrackingMonitor.shared.isTracking,
-        windowIsKey: Bool? = nil
+        in host: NSView, gate: BrowserWebFocusRestorationGate, applicationIsActive: Bool = NSApp.isActive,
+        accessibilityOwnsFocus: Bool = NSWorkspace.shared.isVoiceOverEnabled || NSApp.isFullKeyboardAccessEnabled,
+        menuIsTracking: Bool = BrowserMenuTrackingMonitor.shared.isTracking, windowIsKey: Bool? = nil
     ) -> Bool {
         guard hasPendingRestoration, webView != nil, let window = host.window else { return false }
         guard let candidate = validCandidate() else {
@@ -172,22 +139,16 @@ final class BrowserWebFocusRestorationController {
         guard let candidateWindow = candidate.window else { return false }
         guard candidateWindow === window,
             gate.allowsRestoration(
-                hasPendingCandidate: true,
-                candidateBelongsToWebView: true,
-                windowIsKey: windowIsKey ?? window.isKeyWindow,
-                applicationIsActive: applicationIsActive,
-                windowHasAttachedSheet: window.attachedSheet != nil,
-                menuIsTracking: menuIsTracking,
+                hasPendingCandidate: true, candidateBelongsToWebView: true,
+                windowIsKey: windowIsKey ?? window.isKeyWindow, applicationIsActive: applicationIsActive,
+                windowHasAttachedSheet: window.attachedSheet != nil, menuIsTracking: menuIsTracking,
                 accessibilityOwnsFocus: accessibilityOwnsFocus,
-                currentOwner: currentOwner(window.firstResponder, candidate: candidate, host: host)
-            )
+                currentOwner: currentOwner(window.firstResponder, candidate: candidate, host: host))
         else {
             invalidate()
             return false
         }
-
-        hasPendingRestoration = false
-        permittedOutgoingWebView = nil
+        clearPending()
         guard window.makeFirstResponder(candidate) else {
             invalidate()
             return false
@@ -197,20 +158,14 @@ final class BrowserWebFocusRestorationController {
 
     @discardableResult
     func takeUnheldKeyboard(
-        in host: NSView,
-        gate: BrowserWebFocusRestorationGate,
-        applicationIsActive: Bool = NSApp.isActive,
-        menuIsTracking: Bool = BrowserMenuTrackingMonitor.shared.isTracking,
-        windowIsKey: Bool? = nil
+        in host: NSView, gate: BrowserWebFocusRestorationGate, applicationIsActive: Bool = NSApp.isActive,
+        menuIsTracking: Bool = BrowserMenuTrackingMonitor.shared.isTracking, windowIsKey: Bool? = nil
     ) -> Bool {
         guard !hasPendingRestoration, let webView, let window = host.window, webView.window === window,
             currentOwner(window.firstResponder, candidate: nil, host: host) == .neutral,
             gate.allowsTakingUnheldKeyboard(
-                windowIsKey: windowIsKey ?? window.isKeyWindow,
-                applicationIsActive: applicationIsActive,
-                windowHasAttachedSheet: window.attachedSheet != nil,
-                menuIsTracking: menuIsTracking
-            )
+                windowIsKey: windowIsKey ?? window.isKeyWindow, applicationIsActive: applicationIsActive,
+                windowHasAttachedSheet: window.attachedSheet != nil, menuIsTracking: menuIsTracking)
         else { return false }
         return window.makeFirstResponder(validCandidate() ?? webView)
     }
@@ -219,11 +174,8 @@ final class BrowserWebFocusRestorationController {
         guard let webView, let candidate, Self.isView(candidate, containedIn: webView) else { return nil }
         return candidate
     }
-
     private func currentOwner(
-        _ responder: NSResponder?,
-        candidate: NSView?,
-        host: NSView
+        _ responder: NSResponder?, candidate: NSView?, host: NSView
     ) -> BrowserWebFocusRestorationCurrentOwner {
         if responder == nil || responder === host.window || responder === host { return .neutral }
         if let candidate, responder === candidate { return .webContent }
@@ -234,7 +186,6 @@ final class BrowserWebFocusRestorationController {
         }
         return .other
     }
-
     fileprivate static func isView(_ view: NSView, containedIn ancestor: NSView) -> Bool {
         view === ancestor || view.isDescendant(of: ancestor)
     }
@@ -304,20 +255,16 @@ final class BrowserWebHostView: NSView {
     private var replacedWebView: NSView?
     private var replacedFramesLeft = 0
     private var replacedDisplayLink: CADisplayLink?
+    var hasActiveReplacementDisplayLink: Bool { replacedDisplayLink != nil }
     private var cover: BrowserPageEngineCover?
     private var pageHold: PageHold?
 
     // MARK: - Actions - Hosting
 
     func attach(
-        _ webView: NSView,
-        focusRestoration: BrowserWebFocusRestorationController? = nil,
-        allowsAttachment: Bool = true
+        _ webView: NSView, focusRestoration: BrowserWebFocusRestorationController? = nil, allowsAttachment: Bool = true
     ) {
-        guard allowsAttachment else {
-            detach()
-            return
-        }
+        guard allowsAttachment else { return detach() }
         if hostedWebView === webView {
             if awaitsWindow || webView.superview === self {
                 self.focusRestoration = focusRestoration
@@ -358,15 +305,11 @@ final class BrowserWebHostView: NSView {
         if let replaced { holdUntilReplacementDraws(replaced) }
     }
 
-    func detach() {
-        detach(keepingInWindow: false)
-    }
+    func detach() { detach(keepingInWindow: false) }
 
     /// SwiftUI took this host down; keep a presented view hidden in the window
     /// briefly for the replacement host SwiftUI mounts next.
-    func dismantle() {
-        detach(keepingInWindow: true)
-    }
+    func dismantle() { detach(keepingInWindow: true) }
 
     private func detach(keepingInWindow: Bool) {
         dropHold()
@@ -404,27 +347,22 @@ final class BrowserWebHostView: NSView {
         takesUnheldKeyboard = false
         focusRestorationAttemptGeneration &+= 1
     }
-
     private func isPlaced(with window: NSWindow?) -> Bool {
         guard let window, let placement = self.window ?? lastWindow else { return true }
         return placement === window
     }
-
     private var isDrawn: Bool { window != nil && !isHiddenOrHasHiddenAncestor }
 
     private static func successor(for webView: NSView, in window: NSWindow?) -> BrowserWebHostView? {
         var best: BrowserWebHostView?
         for candidate in claimants.allObjects
-        where candidate.hostedWebView === webView
-            && candidate.isPlaced(with: window)
-        {
-            if let current = best {
-                if (candidate.isDrawn ? 1 : 0, candidate.claim) > (current.isDrawn ? 1 : 0, current.claim) {
-                    best = candidate
-                }
-            } else {
-                best = candidate
+        where candidate.hostedWebView === webView && candidate.isPlaced(with: window) {
+            if let current = best,
+                (candidate.isDrawn ? 1 : 0, candidate.claim) <= (current.isDrawn ? 1 : 0, current.claim)
+            {
+                continue
             }
+            best = candidate
         }
         return best
     }
@@ -452,7 +390,6 @@ final class BrowserWebHostView: NSView {
             }
         }
     }
-
     private static func showWhereDrawn(_ webView: NSView) {
         guard let showing = webView.superview as? BrowserWebHostView, !showing.isDrawn,
             let host = successor(for: webView, in: showing.window ?? showing.lastWindow), host.isDrawn
@@ -468,12 +405,9 @@ final class BrowserWebHostView: NSView {
     private func replaceableWebView() -> NSView? {
         releaseReplacedWebView()
         guard let hostedWebView, hostedWebView.superview === self, window != nil,
-            (hostedWebView as? any BrowserNativePageSurfaceLifecycle)?.holdsReplacedPageUntilDrawn == true
+            (hostedWebView as? any BrowserNativePageSurfaceLifecycle)?.holdsReplacedPageUntilDrawn == true,
+            !Self.claimants.allObjects.contains(where: { $0 !== self && $0.hostedWebView === hostedWebView })
         else { return nil }
-        for candidate in Self.claimants.allObjects where candidate !== self && candidate.hostedWebView === hostedWebView
-        {
-            return nil
-        }
         return hostedWebView
     }
 
@@ -484,12 +418,10 @@ final class BrowserWebHostView: NSView {
         link.add(to: .main, forMode: .common)
         replacedDisplayLink = link
     }
-
     @objc private func replacementFrameElapsed(_ link: CADisplayLink) {
         replacedFramesLeft -= 1
         if replacedFramesLeft <= 0 { releaseReplacedWebView() }
     }
-
     private func releaseReplacedWebView() {
         replacedDisplayLink?.invalidate()
         replacedDisplayLink = nil
@@ -499,7 +431,6 @@ final class BrowserWebHostView: NSView {
         (replaced as? any BrowserNativePageSurfaceLifecycle)?.willDetach(from: self)
         replaced.removeFromSuperview()
     }
-
     func cover(with cover: BrowserPageEngineCover?) {
         guard cover !== self.cover else { return }
         if self.cover?.superview === self { self.cover?.removeFromSuperview() }
@@ -538,7 +469,6 @@ final class BrowserWebHostView: NSView {
             picture.fade(over: Self.pictureFade)
         }
     }
-
     private func endHold() {
         guard let pageHold else { return }
         pageHold.steps.cancel()
@@ -546,7 +476,6 @@ final class BrowserWebHostView: NSView {
         layoutHostedWebView()
         titleBarTracker.checkPointerSoon()
     }
-
     private func dropHold() {
         endHold()
         for case let picture as PagePicture in subviews {
@@ -638,11 +567,8 @@ final class BrowserWebHostView: NSView {
             else { return }
             if focusRestoration.restoreIfNeeded(in: self, gate: self.focusRestorationGate) {
                 self.takesUnheldKeyboard = false
-                return
-            }
-            guard self.takesUnheldKeyboard, self.presentation == .presented else { return }
-            if focusRestoration.takeUnheldKeyboard(in: self, gate: self.focusRestorationGate)
-                || self.pageHoldsKeyboard
+            } else if self.takesUnheldKeyboard, self.presentation == .presented,
+                focusRestoration.takeUnheldKeyboard(in: self, gate: self.focusRestorationGate) || self.pageHoldsKeyboard
             {
                 self.takesUnheldKeyboard = false
             }
@@ -653,7 +579,6 @@ final class BrowserWebHostView: NSView {
         guard let hostedWebView, let responder = window?.firstResponder as? NSView else { return false }
         return BrowserWebFocusRestorationController.isView(responder, containedIn: hostedWebView)
     }
-
     private func watchWindow() {
         stopWatchingWindow()
         guard let window else {
@@ -677,11 +602,8 @@ final class BrowserWebHostView: NSView {
 
     private func stopWatchingWindow() {
         let center = NotificationCenter.default
-        for name in Self.windowNotificationNames {
-            center.removeObserver(self, name: name, object: nil)
-        }
+        for name in Self.windowNotificationNames { center.removeObserver(self, name: name, object: nil) }
     }
-
     @objc private func windowMayHandOverKeyboard(_ notification: Notification) {
         guard isPageActive, takesUnheldKeyboard else { return }
         scheduleFocusRestoration()
@@ -722,12 +644,10 @@ final class BrowserWebHostView: NSView {
         layoutHostedWebView()
         if pageHold == nil { titleBarTracker.checkPointerSoon() }
     }
-
     override func resizeSubviews(withOldSize oldSize: NSSize) {
         // Ignore transient empty frames from SwiftUI transitions.
         layoutHostedWebView()
     }
-
     private func layoutHostedWebView() {
         guard !bounds.isEmpty, let hostedWebView, hostedWebView.superview === self else { return }
         let place = pageHold.map { convert($0.place, from: nil) } ?? bounds
@@ -747,7 +667,6 @@ final class BrowserWebHostView: NSView {
         }
         super.viewWillMove(toWindow: newWindow)
     }
-
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if let window { lastWindow = window }
@@ -756,7 +675,6 @@ final class BrowserWebHostView: NSView {
         watchWindow()
         if isPageActive { scheduleFocusRestoration(takingUnheldKeyboard: true) }
     }
-
     private func showAwaitedWebView() {
         awaitsWindow = false
         guard let hostedWebView, hostedWebView.superview !== self else { return }
@@ -771,13 +689,11 @@ final class BrowserWebHostView: NSView {
         titleBarTracker.release()
         if let hostedWebView { Self.showWhereDrawn(hostedWebView) }
     }
-
     override func viewDidUnhide() {
         super.viewDidUnhide()
         titleBarTracker.checkPointerSoon()
         if let hostedWebView { Self.showWhereDrawn(hostedWebView) }
     }
-
     private func trackTitleBarPointer() {
         guard window != nil else { return }
         if titleBarTrackingArea == nil {
@@ -810,9 +726,7 @@ private final class PagePicture: NSView {
     }
 
     required init?(coder: NSCoder) { nil }
-
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
     func fade(over duration: TimeInterval) {
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = 1

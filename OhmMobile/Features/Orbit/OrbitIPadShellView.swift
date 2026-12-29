@@ -1,6 +1,11 @@
 import SwiftUI
 
 struct OrbitIPadShellView: View {
+    // MARK: - Static Variables
+
+    private static let minimumInlineWidth: CGFloat = 240
+    private static let leadingToolbarWidth: CGFloat = 168
+
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
@@ -14,16 +19,20 @@ struct OrbitIPadShellView: View {
     @AppStorage(BrowserTabLayout.storageKey) private var tabLayout = BrowserTabLayout.standard
     @State private var detailWidth: CGFloat = 0
     @State private var windowControlsLeadingInset: CGFloat = 0
+    @State private var agentWidth: CGFloat = 0
+    @State private var hasLiveAgents = false
     @State private var hasTabsReady = false
     @State private var windowTopInset: CGFloat = 0
     @State private var pinnedExtensionIDs: [String] = []
 
     private var browser: BrowserStore { model.browser }
     private var overview: OrbitMobileOverviewTransition { model.overview }
+    private var isIPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
     private var isSpaceLocked: Bool { model.selectedSpaceIsLocked }
+    private var canUseAsk: Bool { OhmAIFeatures.shared.isEnabled && !browser.isPrivateBrowsing && !isSpaceLocked }
     private var openSpace: SpaceModel? { isSpaceLocked ? nil : browser.shownSpace }
     private var isShowingAsk: Bool {
-        guard !isSpaceLocked else { return false }
+        guard canUseAsk else { return false }
         let members = model.presentedSplitMembers
         if members.count > 1 {
             return members.prefix(2).contains { $0.surface == .nativeView && $0.nativeView == .ask }
@@ -46,10 +55,14 @@ struct OrbitIPadShellView: View {
         }
         return (Color(uiColor: isShowingAsk ? .systemBackground : .systemGroupedBackground), colorScheme)
     }
+    private var hidesSidebarForOverview: Bool { overview.phase.isOpenOrOpening }
     private var columns: Binding<NavigationSplitViewVisibility> {
         Binding(
-            get: { model.showsSidebar ? .all : .detailOnly },
-            set: { if ($0 != .detailOnly) != model.showsSidebar { model.toggleSidebar() } })
+            get: { model.showsSidebar && !hidesSidebarForOverview ? .all : .detailOnly },
+            set: { next in
+                guard !hidesSidebarForOverview else { return }
+                if (next != .detailOnly) != model.showsSidebar { model.toggleSidebar() }
+            })
     }
 
     // MARK: - Body
@@ -57,25 +70,33 @@ struct OrbitIPadShellView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: columns) {
             sidebar
+                .accessibilityHidden(overview.phase.hidesPage || isComposing)
                 .navigationTitle(isSpaceLocked ? String(localized: "Locked") : "")
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItemGroup(placement: .topBarLeading) { historyButtons } }
+                .toolbar {
+                    ToolbarItemGroup(placement: .topBarLeading) {
+                        historyButtons
+                            .tint(.primary)
+                            .accessibilityHidden(overview.phase.hidesPage || isComposing)
+                    }
+                }
                 .navigationSplitViewColumnWidth(min: 220, ideal: 280, max: 380)
                 // The tabs have a sidebar button of their own in the same place.
-                .toolbar(removing: overview.phase.isOpenOrOpening && !model.showsSidebar ? .sidebarToggle : nil)
+                .toolbar(removing: overview.phase.isOpenOrOpening ? .sidebarToggle : nil)
         } detail: {
             detailContent
         }
         .navigationSplitViewStyle(.balanced)
         .onGeometryChange(for: CGFloat.self, of: \.safeAreaInsets.top) { windowTopInset = $0 }
-        .ignoresSafeArea(isShowingAsk ? [] : .keyboard)
+        .ignoresSafeArea(isShowingAsk || overview.phase.isOpenOrOpening ? [] : .keyboard)
         .onChange(of: model.showsSidebar, initial: true) { _, shows in
             BrowserAppPreferenceStore.shared.newTabPosition = shows ? .top : .bottom
         }
         .overlay {
             OrbitMobilePeekOverlay(
                 browser: browser, pages: model.pages, coordinator: transientBrowsing,
-                spaceAccess: model.spaceAccess, supportsSplit: true, onPromoted: { model.pages.select() }
+                spaceAccess: model.spaceAccess, supportsSplit: true, onPromoted: { model.pages.select() },
+                onAsk: { model.showAsk(attaching: browser.shownTab?.id, focus: true) }
             ).zIndex(20)
         }
         .onChange(of: model.presentedSplitMembers.map(\.id), initial: true) { _, ids in
@@ -98,12 +119,13 @@ struct OrbitIPadShellView: View {
                 .modifier(OrbitMobileDraggedPage(drag: overview.drag))
                 .background { OrbitMobileOverviewAnchor { overview.pageView = $0 } }
                 .padding(.top, stripHeight).ignoresSafeArea(isShowingAsk ? .container : .all, edges: .bottom)
-                .animation(reduceMotion ? nil : OrbitMobileTokens.tabMotion) {
+                .animation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion)) {
                     $0.modifier(OrbitMobileStripShift(shownHeight: stripHeight, height: stripHeight).ignoredByLayout())
                 }
                 .gesture(OrbitMobilePagePinch(page: model.selectedPage, drag: overview.drag))
                 .opacity(overview.phase.hidesPage ? 0 : 1).allowsHitTesting(!overview.phase.hidesPage)
-                .accessibilityHidden(overview.phase.hidesPage).zIndex(1)
+                .accessibilityHidden(overview.phase.hidesPage || (isComposing && !model.showsSidebar))
+                .environment(\.orbitPageIsCovered, overview.phase.hidesPage || isComposing).zIndex(1)
             ZStack {
                 if stripHeight > 0, overview.phase == .closed {
                     OrbitIPadTabStrip(model: model, entries: entries, pins: pins)
@@ -111,7 +133,7 @@ struct OrbitIPadShellView: View {
                 }
             }
             .animation(
-                reduceMotion ? nil : OrbitMobileTokens.tabMotion,
+                OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion),
                 value: OrbitIPadStripState(entries: entries, pins: pins, shownID: browser.shownTab?.id)
             ).zIndex(2)
             if overview.phase != .closed || hasTabsReady {
@@ -127,13 +149,15 @@ struct OrbitIPadShellView: View {
             hasTabsReady = true
         }
         .background {
-            stage.color.ignoresSafeArea(edges: model.showsSidebar ? .vertical : .all)
+            stage.color.ignoresSafeArea(edges: model.showsSidebar && !hidesSidebarForOverview ? .vertical : .all)
             let extensionSpace = browser.isPrivateBrowsing ? nil : openSpace
             OrbitIPadToolbarExtensionsObserver(
                 browser: browser, space: extensionSpace, profileID: extensionSpace?.profileID,
                 pinnedIDs: $pinnedExtensionIDs
             )
             .equatable()
+            OrbitIPadLiveAgentsObserver(isBlocked: !canUseAsk, hasLiveAgents: $hasLiveAgents)
+            MobileBrowserShortcutAliases(model: model, isComposing: isComposing)
         }
         .onGeometryChange(for: CGFloat.self, of: \.size.width) { detailWidth = $0 }
         .onGeometryChange(for: CGFloat.self, of: \.containerCornerInsets.topLeading.width) {
@@ -143,36 +167,63 @@ struct OrbitIPadShellView: View {
         .toolbarColorScheme(stage.scheme == colorScheme ? nil : stage.scheme, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if !model.showsSidebar && !overview.phase.isOpenOrOpening {
-                browserToolbar(entries, pins: pins, isInline: tabLayout.inline && hasSeveralTabs)
+            if !overview.phase.isOpenOrOpening {
+                if model.showsSidebar {
+                    trailingToolbarItems(toolbarLayout(isInline: false))
+                } else {
+                    browserToolbar(entries, pins: pins, isInline: tabLayout.inline && hasSeveralTabs)
+                }
             }
         }
-        .toolbar(model.showsSidebar ? .hidden : .visible, for: .navigationBar)
+        .toolbar(overview.phase.isOpenOrOpening ? .hidden : .visible, for: .navigationBar)
     }
 
     private var sidebar: some View {
         VStack(spacing: 0) {
             OrbitIPadLocationField(model: model, isComposing: isComposing)
                 .padding(.horizontal, 12).padding(.vertical, 8)
+            if isIPad { spaceBar }
             if let openSpace {
-                OrbitUnboxedTabListView(model: model, space: openSpace)
+                OrbitIPadSpaceList(model: model, space: openSpace)
+                    .frame(maxHeight: .infinity)
+            } else if let space = browser.shownSpace {
+                ContentUnavailableView {
+                    Label(space.settings.name, systemImage: "lock.fill")
+                } actions: {
+                    SpaceUnlockButton(space: space, access: model.spaceAccess)
+                        .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.small)
+                }
+                .frame(maxHeight: .infinity)
             } else {
-                OrbitSpacePicker(model: model)
+                Spacer(minLength: 0)
             }
-            HStack {
-                OrbitSpacePickerButton(model: model, privateBrowsing: privateBrowsing)
-                Spacer()
+            if !isIPad { spaceBar }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .ignoresSafeArea(.keyboard, edges: .bottom)
+    }
+
+    /// The Space, over its lists on an iPad and under its tabs on a wide iPhone.
+    private var spaceBar: some View {
+        HStack(spacing: 8) {
+            OrbitSpacePickerButton(model: model, privateBrowsing: privateBrowsing)
+                .labelStyle(.titleAndIcon)
+                .lineLimit(1)
+                .buttonStyle(OrbitSidebarBarButtonStyle(horizontalPadding: 14))
+            Spacer(minLength: 0)
+            Group {
                 if hasActiveDownloads {
                     Button("Downloads", systemImage: "arrow.down.circle", action: model.presentDownloads)
                 }
-                if !browser.isPrivateBrowsing && !isSpaceLocked {
+                if canUseAsk {
                     OrbitMobileAgentBeadsPill(model: model)
-                    Button("Ask", systemImage: "sparkles", action: model.startAsking)
+                    if !isIPad { Button("Agents", systemImage: "sparkles", action: model.askOhm) }
                 }
             }
-            .labelStyle(.iconOnly).buttonStyle(OrbitSidebarBarButtonStyle()).menuStyle(.button)
-            .padding(.horizontal, 8).frame(minHeight: 48)
+            .labelStyle(.iconOnly)
         }
+        .buttonStyle(OrbitSidebarBarButtonStyle()).menuStyle(.button)
+        .padding(.horizontal, 12).padding(.top, isIPad ? 0 : 8).padding(.bottom, isIPad ? 4 : 8)
     }
 
     private var contentStage: some View {
@@ -195,13 +246,63 @@ struct OrbitIPadShellView: View {
 
     private func toolbarLayout(isInline: Bool) -> OrbitIPadToolbarArrangement.Layout {
         let items = OrbitIPadToolbarArrangement.shared.toolbarItems(pinnedExtensionIDs: pinnedExtensionIDs)
-        let hidesAsk = browser.isPrivateBrowsing || isSpaceLocked
+        let hidesAsk = !canUseAsk
+        let availableItems = hidesAsk ? items.filter { $0 != OrbitIPadToolbarArrangement.BuiltIn.ask.rawValue } : items
+        let buttonWidth = OrbitIPadToolbarArrangement.buttonWidth
+        let extraTrailingWidth = buttonWidth + (canUseAsk && hasLiveAgents ? agentWidth : 0)
+        if model.showsSidebar {
+            return OrbitIPadToolbarArrangement.layout(
+                items: availableItems,
+                totalWidth: detailWidth,
+                leadingWidth: 0,
+                extraTrailingWidth: extraTrailingWidth,
+                preferredPrincipalWidth: 0,
+                minPrincipalWidth: 0)
+        }
         return OrbitIPadToolbarArrangement.layout(
-            items: hidesAsk ? items.filter { $0 != OrbitIPadToolbarArrangement.BuiltIn.ask.rawValue } : items,
-            totalWidth: detailWidth, leadingWidth: max(168, windowControlsLeadingInset), extraTrailingWidth: 46,
+            items: availableItems,
+            totalWidth: detailWidth,
+            leadingWidth: max(Self.leadingToolbarWidth, windowControlsLeadingInset),
+            extraTrailingWidth: extraTrailingWidth,
+            leadingWidthWithoutHistory: max(Self.leadingToolbarWidth - 2 * buttonWidth, windowControlsLeadingInset),
             preferredPrincipalWidth: isInline
                 ? min(440, max(320, detailWidth * 0.45)) : OrbitMobileTokens.ipadFieldWidth,
-            minPrincipalWidth: isInline ? 240 : 200)
+            minPrincipalWidth: isInline ? Self.minimumInlineWidth : 200)
+    }
+
+    @ToolbarContentBuilder
+    private func trailingToolbarItems(_ layout: OrbitIPadToolbarArrangement.Layout) -> some ToolbarContent {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            Group {
+                // Only mount the agent beads slot while agents are live so Liquid Glass leaves no empty slot beside Share.
+                if canUseAsk && hasLiveAgents {
+                    OrbitMobileAgentBeadsPill(model: model)
+                        .onGeometryChange(for: CGFloat.self, of: \.size.width) { agentWidth = $0 }
+                        .onDisappear { agentWidth = 0 }
+                }
+                ForEach(layout.shown, id: \.self) { toolbarItem($0) }
+                if layout.historyInOverflow || !layout.overflow.isEmpty {
+                    Menu {
+                        Group {
+                            if layout.historyInOverflow {
+                                historyButtons
+                                Divider()
+                            }
+                            ForEach(layout.overflow, id: \.self) { toolbarItem($0, isInMenu: true) }
+                            Divider()
+                            OrbitIPadCustomizeToolbarButton(model: model)
+                        }
+                        .labelStyle(.titleAndIcon)
+                    } label: {
+                        Label("More", systemImage: "ellipsis")
+                    }
+                    .accessibilityLabel(Text("More Toolbar Items"))
+                }
+                Button("Tab Overview", systemImage: "square.on.square") { overview.open() }
+                    .disabled(isSpaceLocked).accessibilityLabel(Text("Tab Overview"))
+            }
+            .tint(.primary)
+        }
     }
 
     @ToolbarContentBuilder
@@ -209,37 +310,21 @@ struct OrbitIPadShellView: View {
         _ entries: [OrbitIPadTabEntry], pins: [TabStateModel], isInline: Bool
     ) -> some ToolbarContent {
         let layout = toolbarLayout(isInline: isInline)
-        ToolbarItemGroup(placement: .topBarLeading) { historyButtons }
+        if !layout.historyInOverflow {
+            ToolbarItemGroup(placement: .topBarLeading) { historyButtons.tint(.primary) }
+        }
         ToolbarItem(placement: .principal) {
-            if isInline {
+            if isInline, layout.principalWidth >= Self.minimumInlineWidth {
                 OrbitIPadCompactTabs(
                     model: model, entries: entries, pins: pins, barWidth: layout.principalWidth,
                     isComposing: isComposing)
             } else {
                 OrbitIPadLocationField(
                     model: model, isComposing: isComposing,
-                    width: min(OrbitMobileTokens.ipadFieldWidth, max(180, layout.principalWidth)))
+                    width: min(OrbitMobileTokens.ipadFieldWidth, layout.principalWidth))
             }
         }
-        ToolbarItemGroup(placement: .topBarTrailing) {
-            if !browser.isPrivateBrowsing && !isSpaceLocked { OrbitMobileAgentBeadsPill(model: model) }
-            ForEach(layout.shown, id: \.self) { toolbarItem($0) }
-            if !layout.overflow.isEmpty {
-                Menu {
-                    Group {
-                        ForEach(layout.overflow, id: \.self) { toolbarItem($0, isInMenu: true) }
-                        Divider()
-                        OrbitIPadCustomizeToolbarButton(model: model)
-                    }
-                    .labelStyle(.titleAndIcon)
-                } label: {
-                    Label("More", systemImage: "ellipsis")
-                }
-                .accessibilityLabel(Text("More Toolbar Items"))
-            }
-            Button("Tab Overview", systemImage: "square.on.square") { overview.open() }
-                .disabled(isSpaceLocked).accessibilityLabel(Text("Tab Overview"))
-        }
+        trailingToolbarItems(layout)
     }
 
     private func toolbarItem(_ id: String, isInMenu: Bool = false) -> some View {
@@ -290,6 +375,28 @@ private struct OrbitIPadToolbarExtensionsObserver: View, Equatable {
     }
 }
 
+/// Isolates live-agent environment observation so streamed Ask updates never re-evaluate `OrbitIPadShellView`.
+private struct OrbitIPadLiveAgentsObserver: View {
+    // MARK: - Variables
+
+    let isBlocked: Bool
+    @Binding var hasLiveAgents: Bool
+    @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
+
+    private var isActive: Bool {
+        OrbitMobileAgentBeadsPill.hasLiveThreads(ohm: ohm, isBlocked: isBlocked)
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
+            .onChange(of: isActive, initial: true) { _, next in
+                if hasLiveAgents != next { hasLiveAgents = next }
+            }
+    }
+}
+
 /// Opens the sheet that arranges the toolbar.
 struct OrbitIPadCustomizeToolbarButton: View {
     let model: MobileBrowserRootModel
@@ -312,7 +419,8 @@ private struct OrbitIPadHistoryButton: View {
         let isEnabled = (isForward ? page?.live.canGoForward : page?.live.canGoBack) == true
         if let page, !(isForward ? page.forwardHistory : page.backHistory).isEmpty {
             Menu {
-                OrbitMobileHistoryItems(model: model, page: page, isForward: isForward)
+                Group { OrbitMobileHistoryItems(model: model, page: page, isForward: isForward) }
+                    .labelStyle(.titleAndIcon)
             } label: {
                 Label(title, systemImage: symbol)
             } primaryAction: {
@@ -344,7 +452,16 @@ private struct OrbitIPadToolbarItem: View {
             } else if isInMenu {
                 button(builtIn)
             } else {
-                button(builtIn).contextMenu { OrbitIPadCustomizeToolbarButton(model: model) }
+                button(builtIn).contextMenu {
+                    Group {
+                        if builtIn == .newTab {
+                            OrbitMobileRecentlyClosedMenu(model: model)
+                            Divider()
+                        }
+                        OrbitIPadCustomizeToolbarButton(model: model)
+                    }
+                    .labelStyle(.titleAndIcon)
+                }
             }
         } else if let space = model.browser.shownSpace, let extensions = model.browser.core.engines.browserExtensions,
             let item = extensions.installed(in: space).first(where: {
@@ -362,7 +479,10 @@ private struct OrbitIPadToolbarItem: View {
     @ViewBuilder
     private func button(_ builtIn: OrbitIPadToolbarArrangement.BuiltIn) -> some View {
         switch builtIn {
-        case .ask: Button(builtIn.title, systemImage: builtIn.symbol, action: model.startAsking)
+        case .ask:
+            if OhmAIFeatures.shared.isEnabled {
+                Button(builtIn.title, systemImage: builtIn.symbol, action: model.askOhm)
+            }
         case .newTab:
             Button(builtIn.title, systemImage: builtIn.symbol, action: model.openNewTabAndSearch)
                 .disabled(model.selectedSpaceIsLocked)
@@ -418,7 +538,7 @@ private struct OrbitIPadExtensionButton: View {
                 if !action.badge.isEmpty {
                     Text(verbatim: action.badge).font(.system(size: 9, weight: .bold)).foregroundStyle(.white)
                         .padding(.horizontal, 3.5).frame(minWidth: 14, minHeight: 13)
-                        .background(.red, in: .capsule).offset(x: 4, y: 3)
+                        .background(OhmStatusTone.danger.color, in: .capsule).offset(x: 4, y: 3)
                 }
             }
         }
@@ -451,6 +571,7 @@ private struct OrbitIPadLocationField: View {
     let isComposing: Bool
     var width: CGFloat?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let inSidebar = model.showsSidebar
@@ -460,11 +581,16 @@ private struct OrbitIPadLocationField: View {
         HStack(spacing: 0) {
             if let shownTab, let page {
                 Menu {
-                    OrbitMobileExtensionsMenuSection(model: model)
-                    OrbitMobileTabMenu(tab: shownTab, model: model, offersSplit: true)
-                    if !inSidebar { Section { OrbitIPadCustomizeToolbarButton(model: model) } }
+                    Group {
+                        OrbitMobileExtensionsMenuSection(model: model)
+                        OrbitMobileTabMenu(tab: shownTab, model: model, offersSplit: true)
+                        if !inSidebar { Section { OrbitIPadCustomizeToolbarButton(model: model) } }
+                    }
+                    .labelStyle(.titleAndIcon)
                 } label: {
                     icon(page.readerModeState.canToggle ? "line.3.horizontal" : "text.page")
+                        // The symbol calls itself "Drag", in automation even while hidden.
+                        .accessibilityLabel(Text(verbatim: "")).accessibilityHidden(true)
                 }
                 .background { MobileExtensionAnchor() }.accessibilityLabel(Text("Page Menu"))
             }
@@ -475,7 +601,7 @@ private struct OrbitIPadLocationField: View {
                     } else if let host = OrbitMobileTokens.displayHost(for: URL(string: model.shownAddress)) {
                         Text(verbatim: host)
                     } else {
-                        Text(inSidebar ? "Search or Go" : "Search or enter website name").foregroundStyle(.secondary)
+                        Text("Search or enter website name").foregroundStyle(.secondary)
                     }
                 }
                 .lineLimit(1).padding(.horizontal, page == nil ? 16 : 0)
@@ -488,9 +614,19 @@ private struct OrbitIPadLocationField: View {
         }
         .buttonStyle(.plain).font(.body).foregroundStyle(.primary).disabled(isLocked).frame(width: width)
         .overlay(alignment: .bottom) { if let page { OrbitMobileLoadingProgress(page: page, height: 2) } }
-        .clipShape(.capsule).glassEffect(.regular.interactive(), in: .capsule)
+        .clipShape(.capsule)
+        .background {
+            if inSidebar {
+                Capsule().fill(OrbitMobileTokens.fieldFill(for: colorScheme))
+                    .overlay {
+                        Capsule().strokeBorder(OrbitMobileTokens.fieldLine(for: colorScheme), lineWidth: 0.5)
+                    }
+            }
+        }
+        // The sidebar is glass already, and a field recessed in it wears none.
+        .glassEffect(inSidebar ? .identity : .regular.interactive(), in: .capsule)
         .modifier(OrbitMobileFieldHandover(progress: !inSidebar && isComposing ? 1 : 0))
-        .animation(reduceMotion ? OrbitMobileTokens.contentMotion : OrbitMobileTokens.tabMotion, value: isComposing)
+        .animation(reduceMotion ? OhmMotion.hoverFade : OhmMotion.tabs, value: isComposing)
         .background { if !inSidebar { OrbitMobileBarFieldAnchor(model: model) } }
     }
 
@@ -570,7 +706,7 @@ private struct OrbitIPadTabEntry: Identifiable {
         _ scroll: ScrollViewProxy, to id: UUID?, from old: UUID?, in entries: [Self], reduceMotion: Bool
     ) {
         guard let id else { return }
-        withAnimation(old == id || reduceMotion ? nil : OrbitMobileTokens.tabMotion) {
+        withAnimation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: old == id || reduceMotion)) {
             scroll.scrollTo(entries.first { $0.contains(id) }?.id ?? id)
         }
     }
@@ -598,8 +734,21 @@ private struct OrbitIPadTabStrip: View {
             ScrollViewReader { scroll in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 0) {
-                        ForEach(entries) { entry in
+                        ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                            let showsDivider =
+                                index < entries.count - 1
+                                && !entry.contains(shownID)
+                                && !entries[index + 1].contains(shownID)
                             entryView(entry, shownID: shownID)
+                                .overlay(alignment: .trailing) {
+                                    if showsDivider {
+                                        Rectangle()
+                                            .fill(Color(uiColor: .separator).opacity(0.6))
+                                            .frame(width: 0.5, height: 16)
+                                            .allowsHitTesting(false)
+                                            .accessibilityHidden(true)
+                                    }
+                                }
                                 .containerRelativeFrame(.horizontal) { track, _ in
                                     max(
                                         OrbitMobileTokens.ipadTopbarTabMinWidth,
@@ -623,6 +772,7 @@ private struct OrbitIPadTabStrip: View {
             OrbitIPadFolderTab(folder: folder, tabs: entry.tabs, model: model)
         } else if let tab = entry.tabs.first {
             OrbitIPadTab(tab: tab, model: model, isActive: tab.id == shownID)
+                .equatable()
                 .modifier(OrbitMobileTabReorder(tab: tab, browser: model.browser, heldID: $heldTabID))
         }
     }
@@ -645,13 +795,13 @@ private struct OrbitIPadCompactTabs: View {
         let others = CGFloat(entries.count { !$0.contains(shownID) })
         let room = max(0, barWidth - CGFloat(pins.count) * 52)
         let width = others == 0 ? 0 : min(180, max(44, (room - min(280, max(160, room * 0.55))) / others - 8))
-        let fieldWidth = max(min(180, room), room - others * (width + 8))
+        let fieldWidth = max(180, room - others * (width + 8))
         ScrollViewReader { scroll in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(pins) { pin in
                         if pin.id == shownID {
-                            field.frame(width: 280).id(pin.id)
+                            field.frame(width: min(280, barWidth)).id(pin.id)
                         } else {
                             OrbitIPadTab(tab: pin, model: model, showsTitle: false, standsAlone: true)
                         }
@@ -662,9 +812,10 @@ private struct OrbitIPadCompactTabs: View {
                             if isShown {
                                 field.frame(width: fieldWidth)
                             } else if let folder = entry.folder {
-                                OrbitIPadFolderTab(folder: folder, tabs: entry.tabs, model: model)
+                                OrbitIPadFolderTab(folder: folder, tabs: entry.tabs, model: model, standsAlone: true)
                             } else if let tab = entry.tabs.first {
                                 OrbitIPadTab(tab: tab, model: model, showsTitle: width > 76, standsAlone: true)
+                                    .equatable()
                                     .modifier(
                                         OrbitMobileTabReorder(tab: tab, browser: model.browser, heldID: $heldTabID)
                                     )
@@ -685,30 +836,38 @@ private struct OrbitIPadCompactTabs: View {
                     scroll, to: id ?? Self.startFieldID, from: old, in: entries, reduceMotion: reduceMotion)
             }
         }
-        .frame(width: max(180, barWidth), height: OrbitMobileTokens.ipadFieldHeight)
+        .frame(width: barWidth, height: OrbitMobileTokens.ipadFieldHeight)
         .animation(
-            reduceMotion ? nil : OrbitMobileTokens.tabMotion,
+            OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion),
             value: OrbitIPadStripState(entries: entries, pins: pins, shownID: shownID))
     }
 }
 
 /// One tab in a row of them, by its icon alone when there is no room for its name.
-private struct OrbitIPadTab: View {
+private struct OrbitIPadTab: View, Equatable {
     let tab: TabStateModel
     let model: MobileBrowserRootModel
     var isActive = false
     var showsTitle = true
     var standsAlone = false
+    @State private var isHovered = false
+    @State private var isCloseHovered = false
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.tab === rhs.tab && lhs.model === rhs.model && lhs.isActive == rhs.isActive
+            && lhs.showsTitle == rhs.showsTitle && lhs.standsAlone == rhs.standsAlone
+    }
 
     var body: some View {
         let title = model.shellTabTitle(for: tab)
         let height = standsAlone ? OrbitMobileTokens.ipadFieldHeight : OrbitMobileTokens.ipadTabHeight
+        let showsClose = (isActive || isHovered) && showsTitle && !tab.placement.isDurable
         Button(action: { if isActive, showsTitle { model.editAddress() } else { model.selectTab(tab.id) } }) {
             HStack(spacing: 6) {
                 OrbitMobileTabFavicon(tab: tab, favicons: model.browser.core.state.favicons, size: 16, cornerRadius: 4)
                 if showsTitle { Text(verbatim: title).font(.footnote.weight(.medium)).lineLimit(1) }
             }
-            .padding(.leading, !showsTitle ? 0 : isActive ? height : 12).padding(.trailing, showsTitle ? 12 : 0)
+            .padding(.leading, !showsTitle ? 0 : showsClose ? height : 12).padding(.trailing, showsTitle ? 12 : 0)
             .frame(minWidth: 44, maxWidth: showsTitle || standsAlone ? .infinity : 44).frame(height: height)
             .background {
                 if standsAlone { Capsule().fill(.fill.secondary) } else { OrbitIPadRaisedTab(isActive: isActive) }
@@ -718,13 +877,30 @@ private struct OrbitIPadTab: View {
         .buttonStyle(.plain).hoverEffect(.highlight)
         .accessibilityLabel(Text(verbatim: title)).accessibilityAddTraits(isActive ? .isSelected : [])
         .overlay(alignment: .leading) {
-            if isActive, showsTitle, !tab.placement.isDurable {
-                Button("Close \(title)", systemImage: "xmark.circle.fill") { model.closeTab(tab.id) }
-                    .labelStyle(.iconOnly).font(.footnote).frame(width: height, height: height)
-                    .contentShape(.rect).buttonStyle(.plain)
+            if showsClose {
+                Button {
+                    model.closeTab(tab.id)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(isCloseHovered ? .primary : .secondary)
+                        .frame(width: 20, height: 20)
+                        .background(
+                            isCloseHovered ? AnyShapeStyle(.fill.secondary) : AnyShapeStyle(.fill.tertiary),
+                            in: .circle
+                        )
+                        .frame(width: height, height: height)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .onHover { isCloseHovered = $0 }
+                .accessibilityLabel(Text("Close \(title)"))
             }
         }
-        .contextMenu { OrbitMobileTabMenu(tab: tab, model: model, offersSplit: true) }
+        .onHover { isHovered = $0 }
+        .contextMenu {
+            Group { OrbitMobileTabMenu(tab: tab, model: model, offersSplit: true) }.labelStyle(.titleAndIcon)
+        }
     }
 }
 
@@ -733,10 +909,12 @@ private struct OrbitIPadFolderTab: View {
     let folder: FolderStateModel
     let tabs: [TabStateModel]
     let model: MobileBrowserRootModel
+    var standsAlone = false
 
     var body: some View {
         let shownID = model.browser.shownTab?.id
         let isActive = tabs.contains { $0.id == shownID }
+        let height = standsAlone ? OrbitMobileTokens.ipadFieldHeight : OrbitMobileTokens.ipadTabHeight
         Menu {
             ForEach(tabs) { tab in
                 Button(
@@ -744,14 +922,18 @@ private struct OrbitIPadFolderTab: View {
                     systemImage: tab.id == shownID ? "checkmark" : "globe"
                 ) { model.selectTab(tab.id) }
             }
+            .labelStyle(.titleAndIcon)
         } label: {
             Label(
                 folder.title.isEmpty ? String(localized: "Folder") : folder.title,
                 systemImage: isActive ? "folder.fill" : "folder"
             )
             .font(.footnote.weight(.medium)).lineLimit(1).padding(.horizontal, 12)
-            .frame(maxWidth: .infinity).frame(height: OrbitMobileTokens.ipadTabHeight)
-            .background { OrbitIPadRaisedTab(isActive: isActive) }.contentShape(.capsule)
+            .frame(maxWidth: .infinity).frame(height: height)
+            .background {
+                if standsAlone { Capsule().fill(.fill.secondary) } else { OrbitIPadRaisedTab(isActive: isActive) }
+            }
+            .contentShape(.capsule)
         }
         .buttonStyle(.plain).hoverEffect(.highlight).accessibilityAddTraits(isActive ? .isSelected : [])
     }
@@ -759,12 +941,9 @@ private struct OrbitIPadFolderTab: View {
 
 /// The raised capsule behind the shown tab; kept mounted on every tab to avoid reallocating on switch.
 private struct OrbitIPadRaisedTab: View {
-    private static let fill = Color(
-        uiColor: UIColor { $0.userInterfaceStyle == .dark ? .systemGray2 : .systemBackground })
     let isActive: Bool
     var body: some View {
-        Capsule().fill(Self.fill)
-            .overlay { Capsule().strokeBorder(.separator, lineWidth: 0.5) }.opacity(isActive ? 1 : 0)
+        OrbitRowGround(state: .selected, radius: OrbitMobileTokens.ipadTabHeight / 2).opacity(isActive ? 1 : 0)
     }
 }
 
@@ -781,12 +960,15 @@ private struct OrbitMobileStripShift: GeometryEffect {
     }
 }
 
-/// A plain, full-size button in the bar under the sidebar's tabs.
+/// A glass button in the bar under the sidebar's tabs: a circle for a symbol, and a capsule with room for a name.
 private struct OrbitSidebarBarButtonStyle: ButtonStyle {
+    var horizontalPadding: CGFloat = 0
+
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.title3).foregroundStyle(.primary)
-            .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
-            .opacity(configuration.isPressed ? 0.5 : 1).hoverEffect(.highlight)
+        configuration.label.font(.body.weight(.medium)).foregroundStyle(.primary)
+            .padding(.horizontal, horizontalPadding)
+            .frame(minWidth: 44, minHeight: 44).contentShape(.capsule)
+            .glassEffect(.regular.interactive(), in: .capsule)
     }
 }
 

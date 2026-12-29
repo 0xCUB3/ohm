@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "tailscale-on-demand-ios",
+      "category": "fixed",
+      "platforms": ["ios"],
+      "message": "Opening or returning to Ohm on iPhone and iPad now triggers Tailscale VPN On Demand for paired Macs using MagicDNS, even when the Mac is also reachable on the local network."
+    }
+  ]
+}

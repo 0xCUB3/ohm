@@ -94,7 +94,7 @@ struct OrbitFilterListsView: View {
                 Spacer(minLength: 0)
                 if let note = entry.note, entry.health.isFailure {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.yellow)
+                        .foregroundStyle(OhmStatusTone.warning.color)
                         .help(Text(note))
                         .accessibilityLabel(Text(note))
                 }
@@ -141,7 +141,8 @@ struct OrbitFilterListsView: View {
                     Text(verbatim: entry.title)
                     if let note = entry.note {
                         Text(note).foregroundStyle(
-                            entry.health.isFailure ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                            entry.health.isFailure
+                                ? AnyShapeStyle(OhmStatusTone.danger.color) : AnyShapeStyle(.secondary))
                     }
                 }
             }
@@ -149,7 +150,7 @@ struct OrbitFilterListsView: View {
                 Button(entry.isOn ? "Turn Off" : "Turn On", systemImage: entry.isOn ? "xmark" : "checkmark") {
                     entry.setOn(!entry.isOn, in: core)
                 }
-                .tint(entry.isOn ? .gray : .green)
+                .tint(entry.isOn ? .gray : OhmStatusTone.success.color)
             }
         }
     #endif

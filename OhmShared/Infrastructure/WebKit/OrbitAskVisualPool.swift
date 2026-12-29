@@ -10,9 +10,15 @@ final class OrbitAskVisualPool {
     // MARK: - Static Variables
 
     static let shared = OrbitAskVisualPool()
-    static let limit = 4
-    /// How long a page no visual needs is kept for the next one.
-    private static let idleTime = Duration.seconds(20)
+    #if os(macOS)
+        static let limit = 4
+        /// How long a page no visual needs is kept for the next one.
+        private static let idleTime = Duration.seconds(20)
+    #else
+        static let limit = 2
+        /// How long a page no visual needs is kept for the next one.
+        private static let idleTime = Duration.seconds(5)
+    #endif
     private static var isLoaded = false
 
     // MARK: - Variables
@@ -32,12 +38,16 @@ final class OrbitAskVisualPool {
 
     // MARK: - Actions
 
-    /// Releases the idle visual page immediately under memory pressure.
+    /// Releases the idle page, off-screen live visuals, and cached snapshot bytes under memory pressure.
     func relieveMemoryPressure(_ level: MemoryPressureLevel) {
         expiry?.cancel()
         expiry = nil
         idle = nil
-        if level == .critical { OrbitAskVisualModel.relieveMemoryPressure() }
+        let offscreen = live.filter { !$0.isVisible }
+        for model in offscreen {
+            Task { await model.putAway(storingPicture: false) }
+        }
+        OrbitAskVisualModel.relieveMemoryPressure(level)
     }
 
     /// Relieves memory pressure without creating the pool if Ask visuals were unused.

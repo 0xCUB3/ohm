@@ -1,3 +1,4 @@
+import OhmCore
 import SwiftUI
 
 /// Borderless-safe mobile agent beads living inside iPad Topbar / Sidebar footer and iPhone bottom capsule.
@@ -8,12 +9,18 @@ struct OrbitMobileAgentBeadsPill: View {
     // Every view that reads an object from the environment is made again with
     // what is around it, so the bar that moves has this one instead.
     var body: some View { OrbitMobileAgentBeads(model: model) }
+
+    @MainActor
+    static func hasLiveThreads(ohm: OhmIntelligenceHost?, isBlocked: Bool) -> Bool {
+        OrbitMobileAgentBeads.hasLiveThreads(ohm: ohm, isBlocked: isBlocked)
+    }
 }
 
 private struct OrbitMobileAgentBeads: View {
     let model: MobileBrowserRootModel
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
+    @Environment(\.dismiss) private var dismiss
 
     private var isBlocked: Bool {
         model.browser.isPrivateBrowsing || model.selectedSpaceIsLocked
@@ -27,7 +34,7 @@ private struct OrbitMobileAgentBeads: View {
             } label: {
                 HStack(spacing: 4) {
                     ForEach(Array(threads.prefix(4))) { thread in
-                        if thread.pendingApproval != nil {
+                        if Self.needsInput(thread, in: ohm?.intelligence?.ask) {
                             ZStack {
                                 Circle()
                                     .fill(OhmStatusTone.danger.color)
@@ -58,19 +65,61 @@ private struct OrbitMobileAgentBeads: View {
     }
 
     @MainActor
+    static func hasLiveThreads(
+        ohm: OhmIntelligenceHost?,
+        isBlocked: Bool
+    ) -> Bool {
+        guard !isBlocked, let ask = ohm?.intelligence?.ask else { return false }
+        var activeParents: Set<UUID>?
+        for thread in ask.visibleThreads where !thread.isDelegatedChild {
+            if thread.isRunning || thread.lifecycleState == .needsInput
+                || thread.remoteHasChildPendingApproval || thread.remoteIsWaitingForBackgroundWork
+                || !ask.awaitedBackgroundTasks(for: thread.id).isEmpty
+            {
+                return true
+            }
+            let parents = activeParents ?? activeParentThreadIDs(in: ask)
+            activeParents = parents
+            if parents.contains(thread.id) { return true }
+        }
+        return false
+    }
+
+    @MainActor
     fileprivate static func liveThreads(
         ohm: OhmIntelligenceHost?,
         isBlocked: Bool
     ) -> [BrowserAskThread] {
         guard !isBlocked, let ask = ohm?.intelligence?.ask else { return [] }
+        // Asked again with every streamed word, so only chats with something under way are looked at closely.
+        let parents = activeParentThreadIDs(in: ask)
         return ask.visibleThreads
-            .filter { $0.pendingApproval != nil || $0.isRunning }
+            .filter { isLiveThread($0, parents: parents, in: ask) }
             .sorted { lhs, rhs in
-                let lp = lhs.pendingApproval != nil ? 1 : 0
-                let rp = rhs.pendingApproval != nil ? 1 : 0
+                let lp = needsInput(lhs, in: ask) ? 1 : 0
+                let rp = needsInput(rhs, in: ask) ? 1 : 0
                 if lp != rp { return lp > rp }
                 return lhs.updatedAt > rhs.updatedAt
             }
+    }
+
+    private static func activeParentThreadIDs(in ask: AskSessionStore) -> Set<UUID> {
+        Set(ask.threads.filter { $0.isRunning || $0.lifecycleState == .needsInput }.compactMap(\.parentThreadID))
+    }
+
+    private static func isLiveThread(
+        _ thread: BrowserAskThread,
+        parents: Set<UUID>,
+        in ask: AskSessionStore
+    ) -> Bool {
+        guard !thread.isDelegatedChild else { return false }
+        return thread.isRunning || thread.lifecycleState == .needsInput || parents.contains(thread.id)
+            || thread.remoteHasChildPendingApproval || thread.remoteIsWaitingForBackgroundWork
+            || !ask.awaitedBackgroundTasks(for: thread.id).isEmpty
+    }
+
+    private static func needsInput(_ thread: BrowserAskThread, in ask: AskSessionStore?) -> Bool {
+        thread.lifecycleState == .needsInput || ask?.hasChildPendingApproval(for: thread.id) == true
     }
 }
 
@@ -80,6 +129,7 @@ struct OrbitMobileAgentsSheet: View {
     let model: MobileBrowserRootModel
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
+    @Environment(\.dismiss) private var dismiss
 
     private var ask: AskSessionStore? { ohm?.intelligence?.ask }
 
@@ -100,45 +150,27 @@ struct OrbitMobileAgentsSheet: View {
                     ContentUnavailableView("All Done", systemImage: "checkmark.circle")
                 } else {
                     List {
-                        ForEach(threads.filter(model.offers)) { thread in
-                            VStack(alignment: .leading, spacing: 8) {
-                                Button {
-                                    model.openChat(thread)
-                                    model.openAskTab()
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(verbatim: thread.title)
-                                            .font(.headline)
-                                            .foregroundStyle(.primary)
-                                        if thread.pendingApproval == nil {
-                                            Text(verbatim: thread.shortLiveSummary)
-                                                .font(.subheadline)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-
-                                if let approval = thread.pendingApproval, let ask {
-                                    OrbitApprovalCard(
-                                        approval: approval, thread: thread, ask: ask, canAnswer: { !isBlocked }
-                                    )
-                                    .id(approval.id)
-                                }
+                        if let ask {
+                            ForEach(threads.filter(model.offers)) { thread in
+                                OrbitMobileAgentRow(
+                                    threadID: thread.id, ask: ask, canAnswer: { !isBlocked },
+                                    open: { model.showAsk(.chat($0.id)) })
                             }
-                            .padding(.vertical, 4)
                         }
                         elsewhere(threads)
                     }
+                    .listStyle(.insetGrouped)
                 }
             }
             .navigationTitle("Agents")
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Open Ask", action: model.openAskTab)
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Open Agents") { model.showAsk() }
                         .disabled(isBlocked)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
                 }
             }
         }
@@ -170,5 +202,103 @@ struct OrbitMobileAgentsSheet: View {
                 }
             }
         }
+    }
+}
+
+/// A chat at work on two lines, with any approval it waits for and its agents on a line each.
+private struct OrbitMobileAgentRow: View {
+    // MARK: - Variables
+
+    let threadID: UUID
+    let ask: AskSessionStore
+    let canAnswer: () -> Bool
+    let open: (BrowserAskThread) -> Void
+
+    // MARK: - Body
+
+    var body: some View {
+        if let thread = ask.thread(threadID) {
+            let agents = ask.subagents(of: threadID).filter(\.isActive)
+            VStack(alignment: .leading, spacing: 8) {
+                chat(thread, agentCount: agents.count)
+                card(for: thread)
+                if !agents.isEmpty {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(agents) { agent($0) }
+                    }
+                }
+            }
+            .alignmentGuide(.listRowSeparatorLeading) { _ in 40 }
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                if thread.isRunning {
+                    Button("Stop", systemImage: "stop.fill") { ask.stop(thread.id) }.tint(OhmStatusTone.danger.color)
+                } else if ask.canCancelPendingWork(in: thread) {
+                    Button("Cancel", systemImage: "stop.fill") { ask.cancelAllPendingWork(in: thread.id) }.tint(
+                        OhmStatusTone.danger.color)
+                }
+            }
+        }
+    }
+
+    // MARK: - Actions - Rows
+
+    private func chat(_ thread: BrowserAskThread, agentCount: Int) -> some View {
+        Button {
+            open(thread)
+        } label: {
+            OrbitAgentLiveChatContent(
+                thread: thread, ask: ask, title: title(of: thread), agentCount: agentCount,
+                iconSize: 28, spacing: 12, titleSpacing: 2, timerFont: .footnote, activityFont: .subheadline
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// One agent at work for the chat above it, on a single line.
+    @ViewBuilder
+    private func agent(_ item: AskSessionStore.AskSubagentItem) -> some View {
+        let child = ask.namedChat(item.childThreadID)
+        Button {
+            if let child { open(child) }
+        } label: {
+            OrbitAgentLiveSubagentContent(
+                item: item, child: child, ask: ask, iconSize: 16, spacing: 8, timerFont: nil
+            )
+            .font(.footnote)
+            .frame(minHeight: 30)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(child == nil)
+        .contextMenu {
+            if child != nil || ask.thread(threadID)?.hostDeviceID == nil {
+                Button("Stop Subagent", systemImage: "stop.circle") {
+                    ask.cancelSubagent(childThreadID: item.childThreadID)
+                }
+                .labelStyle(.titleAndIcon)
+            }
+        }
+        .padding(.leading, 40)
+        if let child { card(for: child) }
+    }
+
+    @ViewBuilder
+    private func card(for thread: BrowserAskThread) -> some View {
+        if let approval = thread.pendingApproval {
+            OrbitApprovalCard(
+                approval: OrbitAgentInsight.droppingRepeats(in: approval), thread: thread, ask: ask,
+                canAnswer: canAnswer
+            )
+            .id(approval.id)
+            .controlSize(.small)
+        }
+    }
+
+    // MARK: - Actions
+
+    private func title(of thread: BrowserAskThread) -> String {
+        let title = OrbitAgentInsight.title(thread.title)
+        return title.isEmpty ? String(localized: "New Chat") : title
     }
 }

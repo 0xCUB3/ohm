@@ -9,7 +9,7 @@ keywords: [Chrome Web Store, Add to Ohm, CRX3, install extension, Space]
 
 # Install from the Chrome Web Store
 
-Ohm for Mac installs extensions from the Chrome Web Store. You add an extension once, and it works in both WebKit and Chromium pages. Extensions need macOS 15.4 or later to run in WebKit pages. Ohm on iPhone and iPad runs no extensions.
+Ohm installs extensions from the Chrome Web Store on Mac, iPhone, and iPad. On Mac, you add an extension once and it works in both WebKit (macOS 15.4 or later) and Chromium pages. On iPhone and iPad, Chrome Web Store extensions run through WebKit's `WKWebExtension` support (iOS/iPadOS 26.1 or later).
 
 ## Before you add it
 

@@ -1,19 +1,22 @@
 import OhmCore
 import SwiftUI
 
-/// How far Ask goes on its own, in sight of the prompt and one click from it. It is the folder's own choice where it has
-/// one, and else Settings', which holds for every chat on this Mac. A task under way follows it from its next action.
+/// How far Ask goes on its own, in sight of the prompt and one click from it. Always edits one unambiguous scope:
+/// the folder override when active, or this Mac's default otherwise.
 struct OrbitAskPermissionMenu: View {
     // MARK: - Variables
 
     let ask: AskSessionStore
     let chatID: UUID?
     let folder: AskFolder
+    var onClose: (() -> Void)? = nil
+
+    @State private var showsModes = false
 
     private var own: TrustDialMode? { folder.path == nil ? nil : ask.entry(of: folder).settings.dial }
     private var dial: Binding<TrustDialMode> {
         Binding(
-            get: { chatID.map(ask.dial) ?? own ?? ask.trust.dial },
+            get: { own ?? ask.trust.dial },
             set: { chosen in
                 guard own != nil, let path = folder.path else {
                     ask.trust.dial = chosen
@@ -28,26 +31,38 @@ struct OrbitAskPermissionMenu: View {
     // MARK: - Body
 
     var body: some View {
-        Menu {
-            Section(own == nil ? String(localized: "On This Mac") : ask.name(of: folder)) {
-                Picker("Agent permissions", selection: dial) {
-                    ForEach(TrustDialMode.allCases, id: \.self) { mode in
-                        Label(mode.title, systemImage: mode.symbolName).tag(mode)
-                    }
-                }
-                .pickerStyle(.inline)
-                .labelsHidden()
-            }
-            .labelStyle(.titleAndIcon)
+        Button {
+            showsModes.toggle()
         } label: {
             Label("Agent permissions", systemImage: dial.wrappedValue.symbolName).labelStyle(.iconOnly)
         }
-        .menuStyle(.button)
         .buttonStyle(.borderless)
-        .menuIndicator(.hidden)
         .fixedSize()
+        .ohmPopover(isPresented: $showsModes, arrowEdge: .top) { modes }
+        .onChange(of: showsModes) { wasShown, isShown in
+            if wasShown, !isShown { onClose?() }
+        }
         .accessibilityValue(dial.wrappedValue.title)
         .help(dial.wrappedValue.subtitle)
         .accessibilityIdentifier("orbit-ask-permission-menu")
+    }
+
+    private var modes: some View {
+        OrbitFlyoutPicker<TrustDialMode>(
+            heading: own == nil ? Text("On This Mac") : Text(verbatim: ask.name(of: folder)),
+            choices: TrustDialMode.allCases.map { .init(value: $0, title: $0.title, symbol: $0.symbolName) },
+            selection: dial.wrappedValue,
+            onSelect: { dial.wrappedValue = $0 },
+            onReset: own == nil ? nil : { reset() })
+    }
+
+    // MARK: - Actions
+
+    /// Has the folder go by this Mac's default again.
+    private func reset() {
+        guard let path = folder.path else { return }
+        var settings = ask.entry(of: folder).settings
+        settings.dial = nil
+        ask.keep(settings, for: path)
     }
 }

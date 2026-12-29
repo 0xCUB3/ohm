@@ -51,8 +51,39 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let spawnDirectoryPath: String
         let transport: any HarnessTransport
         var handoffDelivered: Bool
-        var lastPrefetchedPage: (tabID: UUID, page: PrefetchedPageExcerpt)?
+        /// The page texts the session was last given, by tab, so none is given twice while it stays the same.
+        var givenPages: [UUID: PrefetchedPageExcerpt] = [:]
         var folder: (told: FolderInstructions, known: FolderInstructions, sent: FolderInstructions)?
+    }
+
+    private struct WatchedDownload: Identifiable {
+        let id: UUID
+        let downloadID: UUID
+        let threadID: UUID
+        let title: String
+        let startedAt: Date
+        let generation: UInt64?
+        var progress: String?
+    }
+
+    @MainActor
+    private final class DownloadWatchHostAdapter: AgentDownloadWatchHost {
+        private weak var backend: OhmMacAskBackend?
+
+        init(_ backend: OhmMacAskBackend) { self.backend = backend }
+
+        func watchDownload(id: UUID, title: String?, threadID: UUID) async throws -> AgentWatchedDownload {
+            guard let backend else { throw AgentDispatchError.blockedByPolicy("Download watching is unavailable.") }
+            return try backend.watchDownload(id: id, title: title, threadID: threadID)
+        }
+
+        func unwatchDownload(id: UUID, threadID: UUID) async -> Bool {
+            backend?.cancelDownloadWatch(id: id.uuidString, in: threadID) ?? false
+        }
+
+        func listWatchedDownloads(threadID: UUID) async -> [AgentWatchedDownload] {
+            backend?.listWatchedDownloads(in: threadID) ?? []
+        }
     }
 
     private struct SavedSession: Codable, Equatable, Sendable {
@@ -79,23 +110,42 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private static let logger = Logger(subsystem: "app.ohm.browser", category: "MacAskBackend")
     static let maxWarmIdleTransports = 2
     private static let maxStopHookRetries = 3
+    private static let maxOnDevicePageExcerptCharacters = 2_400
+    private static let localHostName: String? = {
+        let name = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name?.isEmpty == false ? name : nil
+    }()
+
+    private static let maxPeerTabs = 16
+    nonisolated private static let endedTurnPolicy = AgentPolicyContext(isPrivateSpace: true, trustDialMode: .look)
 
     private static var missingAgentMessage: String {
-        String(localized: "Install Claude Code or Codex to use Ask on this Mac.")
+        String(localized: "Install Claude Code or Codex to use Agents on this Mac.")
+    }
+    private static var onDeviceUnavailableMessage: String {
+        String(localized: "On-device Apple Intelligence isn’t available on this Mac right now.")
+    }
+    private static var onDeviceAttachmentsUnsupportedMessage: String {
+        String(
+            localized:
+                "On-device Apple Intelligence doesn’t support file or image attachments. Switch to another agent to attach files."
+        )
     }
 
     // MARK: - Variables
 
     private let browser: OhmOhmBrowserBridge
     private let memory: OhmLocalMemoryBackend
-    private let providerSettings = LocalProviderSettingsService()
+    let providerSettings = LocalProviderSettingsService()
     private lazy var titles = ChatTitleWriter(settings: providerSettings)
     private var harnesses: [String: DiscoveredHarness] = [:]
-    private var inFlightProvidersScan: Task<[BrowserAskProvider], Never>?
+    private var inFlightProvidersScan: Task<(providers: [BrowserAskProvider], defaultProviderID: String?), Never>?
     private var catalog = HarnessModelCatalog()
     private var offerListener: (@MainActor (UUID, HarnessOffer) -> Void)?
     var makeOrchestrationHost: (@MainActor (_ threadID: UUID, _ turnID: UUID) -> (any AgentOrchestrationHost)?)?
     var currentCancellationGeneration: (@MainActor (_ threadID: UUID) -> UInt64)?
+    /// The current provider's models shown to a chat's agent for `delegate_task`.
+    var subagentModels: (@MainActor (_ threadID: UUID) -> String?)?
     var enqueueWakeHandler:
         (
             @MainActor (
@@ -103,8 +153,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 _ taskIDs: [String], _ prompt: String, _ mode: AskWakeDeliveryMode, _ generation: UInt64?
             ) -> Void
         )?
-    var registerBackgroundJobHandler:
-        (@MainActor (_ threadID: UUID, _ id: String, _ title: String, _ awaited: Bool) -> Void)?
+    var onBackgroundWorkChanged: (@MainActor () -> Void)?
     var scheduledTaskDeliverer: (@MainActor (_ task: OhmScheduledTask) async -> Bool)?
     private var transports: [UUID: ThreadTransport] = [:]
     private let maxWarmIdleTransports: Int
@@ -118,23 +167,36 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private nonisolated(unsafe) var credentialsObserver: NSObjectProtocol?
     private var threadHosts: [UUID: ThreadHost] = [:]
     private var openingHosts: [UUID: Task<ThreadHost, Error>] = [:]
+    /// What each chat was asked last. The turn a steer cuts short is still running in the history sent along with it,
+    /// so it is missing there.
+    private var lastRequests: [UUID: BrowserAskTurn] = [:]
+    var onTurnStart: (@MainActor () -> Void)?
     private var turnTasks: [UUID: (turnID: UUID, task: Task<Void, Never>, sawTerminal: Bool)] = [:]
     private let turns = OhmThreadTurnRegistry()
     private lazy var approvals = OhmAskApprovalRouter(trust: browser.trust) { [weak self] threadID, turnID in
         self?.turns.isActive(threadID: threadID, turnID: turnID) == true
     }
-    private var processWatcherStorage: OhmProcessWatcher?
     private var pullRequestWatcherStorage: OhmPullRequestWatcher?
-    private var prWatchGenerations: [UUID: UInt64] = [:]
-    private var prWatchGenerationByThread: [UUID: UInt64] = [:]
+    private var commandWatcherStorage: OhmBackgroundCommandWatcher?
+    private var watchedDownloads: [UUID: WatchedDownload] = [:]
+    private var isFollowingDownloads = false
+    /// The cancellation generation each watched pull request or command began in, so one from before a Stop never
+    /// wakes its chat.
+    private var watchGenerations: [UUID: UInt64] = [:]
+    private var watchGenerationByThread: [UUID: UInt64] = [:]
     private var scheduledTaskStoreStorage: OhmScheduledTaskStore?
     private var hooksEngineStorage: OhmHooksEngine?
     private var stopHookRetryCount: [UUID: Int] = [:]
     private var pendingStopHookRetryThreads: Set<UUID> = []
-    private lazy var secretRouter = OhmAskSecretRouter()
+    private let secretRouter = OhmAskSecretRouter(id: \.requestID, cancelled: .cancelled)
+    private let questionRouter = OhmAskQuestionRouter(id: \.requestID, cancelled: .cancelled)
     var onSecretRequestChanged: (@MainActor (_ threadID: UUID, _ request: SecretPromptRequest?) -> Void)? {
         get { secretRouter.onChanged }
         set { secretRouter.onChanged = newValue }
+    }
+    var onQuestionRequestChanged: (@MainActor (_ threadID: UUID, _ request: UserQuestionRequest?) -> Void)? {
+        get { questionRouter.onChanged }
+        set { questionRouter.onChanged = newValue }
     }
     /// Supplies trusted thread metadata (title, provider, workspace) for `OrbitSecretRequestCard` attribution.
     var secretAttributionProvider:
@@ -157,9 +219,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
         self.memory = memory
         self.maxWarmIdleTransports = max(0, maxWarmIdleTransports)
         self.savedSessions = sessionArchive.read() ?? [:]
-        // Only allocate/arm persistent reactive stores when state already exists on disk.
+        // Only allocate/arm persistent reactive stores when non-empty state exists on disk.
         // PR watches are loaded after `installCancellationGenerationProvider` so restored watches pin cleanly.
-        if FileManager.default.fileExists(atPath: OhmScheduledTaskStore.defaultStoreURL.path) {
+        if OhmAIFeatures.shared.isEnabled, Self.hasNonEmptyStore(at: OhmScheduledTaskStore.defaultStoreURL) {
             _ = scheduledTaskStore()
         }
         credentialsObserver = NotificationCenter.default.addObserver(
@@ -176,12 +238,14 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     // MARK: - Actions - Providers
 
-    func providers() async -> [BrowserAskProvider] {
+    func providers() async -> [BrowserAskProvider] { await providerCatalog().providers }
+
+    func providerCatalog() async -> (providers: [BrowserAskProvider], defaultProviderID: String?) {
         if let inFlightProvidersScan { return await inFlightProvidersScan.value }
         let settingsService = providerSettings
         let shouldForceRefresh = needsProviderRefresh
         needsProviderRefresh = false
-        let scan = Task<[BrowserAskProvider], Never> { @MainActor in
+        let scan = Task<(providers: [BrowserAskProvider], defaultProviderID: String?), Never> { @MainActor in
             let enabled = await Task.detached(priority: .userInitiated) {
                 settingsService.enabledHarnesses(forceRefresh: shouldForceRefresh)
             }.value
@@ -206,17 +270,21 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     await evictTransports(for: providerID)
                 }
             }
-            return enabled.compactMap { harness in
+            let mapped = enabled.compactMap { harness -> BrowserAskProvider? in
                 let userConfig = config.providers[harness.providerID]
-                let baseKindID = userConfig?.baseKindID ?? harness.providerID
-                let descriptor = HarnessProviderDescriptor.builtIn.first { $0.id == baseKindID }
-                if let descriptor, !HarnessKind.agents.contains(descriptor.harnessKind) { return nil }
+                let descriptor = HarnessProviderDescriptor.builtIn.first {
+                    $0.id == (userConfig?.baseKindID ?? harness.providerID)
+                }
+                if let descriptor, !HarnessKind.builtInAskKinds.contains(descriptor.harnessKind) { return nil }
                 let models: [BrowserAskModel] =
                     descriptor.map { descriptor in
-                        catalog.models(
-                            for: descriptor.harnessKind, agentName: descriptor.id, listed: harness.listedModels
-                        ).map { model in
-                            let isDefault = userConfig?.defaultModelID.map { model.id == $0 } ?? model.isDefault
+                        let listed = catalog.models(
+                            for: descriptor.harnessKind, agentName: descriptor.id, listed: harness.listedModels)
+                        let savedID = userConfig?.defaultModelID.flatMap { id in
+                            listed.contains { $0.id == id } ? id : nil
+                        }
+                        return listed.map { model in
+                            let isDefault = savedID.map { model.id == $0 } ?? model.isDefault
                             let effortID =
                                 (isDefault ? userConfig?.defaultEffortID : nil) ?? model.defaultEffort.rawValue
                             return BrowserAskModel(
@@ -230,6 +298,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     id: harness.providerID, title: title, symbol: descriptor?.symbolName ?? "terminal",
                     models: models, isReady: harness.authStatus.isReady)
             }
+            return (mapped, config.defaultProviderID)
         }
         inFlightProvidersScan = scan
         let result = await scan.value
@@ -284,7 +353,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private func evictTransports(for providerID: String) async {
         for (threadID, entry) in transports where entry.providerID == providerID {
             guard transports[threadID]?.transport === entry.transport else { continue }
-            if hasActiveTurn(for: threadID) {
+            if hasActiveTurn(for: threadID) || !entry.transport.pendingBackgroundTasks.isEmpty {
                 pendingEvictions.insert(threadID)
                 continue
             }
@@ -299,32 +368,76 @@ final class OhmMacAskBackend: BrowserAskBackend {
     func run(_ request: BrowserAskTurnRequest) -> AsyncStream<BrowserAskEvent> {
         // Claim ownership synchronously before any await so a late turn cannot overwrite its replacement.
         turns.claim(threadID: request.threadID, turnID: request.turnID)
+        onTurnStart?()
+        let request = Self.keepingInterrupted(lastRequests[request.threadID], in: request)
+        lastRequests[request.threadID] = BrowserAskTurn(
+            id: request.turnID, prompt: request.prompt, state: .redirected, attachedPage: request.page,
+            spaceID: request.spaceID)
         let prior = turnTasks[request.threadID]
-        if let prior, !prior.sawTerminal { prior.task.cancel() }
+        let canAttemptLiveSteer: Bool = {
+            guard request.steer, let prior, !prior.sawTerminal,
+                request.attachments.isEmpty, request.command == nil,
+                let cached = self.transports[request.threadID]
+            else { return false }
+            let requestedProvider = request.providerID ?? self.preferredProviderID()
+            return requestedProvider == nil || cached.providerID == requestedProvider
+        }()
+        if let prior, !prior.sawTerminal, !canAttemptLiveSteer { prior.task.cancel() }
         return AsyncStream { continuation in
             let task = Task { @MainActor in
-                if let prior {
-                    if prior.sawTerminal {
-                        await prior.task.value
+                var handledByLiveSteer = false
+                if canAttemptLiveSteer, let prior, !prior.sawTerminal,
+                    let cached = self.transports[request.threadID]
+                {
+                    let origin = self.browser.memoryOrigin(for: request)
+                    let policy = self.approvals.policy(
+                        threadID: request.threadID, turnID: request.turnID, access: origin.access,
+                        events: continuation)
+                    let host = self.threadHosts[request.threadID]
+                    let previousActiveTurn = host?.activeTurn
+                    host?.activeTurn = (request.turnID, policy)
+                    // The turn this message joins ended as it was sent, and let go of the pages the agent works with.
+                    host?.hand.goOn()
+                    if let steeredStream = await cached.transport.steer(prompt: request.prompt) {
+                        handledByLiveSteer = true
+                        continuation.yield(.steeredLive)
+                        await self.runSteered(
+                            request, stream: steeredStream, active: cached, origin: origin,
+                            continuation: continuation)
                     } else {
-                        await self.threadHosts[request.threadID]?.server.cancelAllInFlightRequests()
-                        if let oldTransport = self.transports[request.threadID]?.transport {
-                            let interrupted = await oldTransport.interrupt()
-                            if !interrupted {
-                                await self.stopCachedTransport(for: request.threadID, matching: oldTransport)
-                            }
-                            await prior.task.value
-                            if !interrupted, let lateTransport = self.transports[request.threadID]?.transport {
-                                await self.stopCachedTransport(for: request.threadID, matching: lateTransport)
-                            }
-                        } else {
-                            await prior.task.value
+                        if host?.activeTurn?.turnID == request.turnID {
+                            host?.activeTurn = previousActiveTurn
                         }
+                        prior.task.cancel()
                     }
                 }
-                await self.run(request, continuation)
+                if !handledByLiveSteer {
+                    if let prior {
+                        if prior.sawTerminal {
+                            prior.task.cancel()
+                            await prior.task.value
+                        } else {
+                            await self.threadHosts[request.threadID]?.server.cancelAllInFlightRequests()
+                            if let oldTransport = self.transports[request.threadID]?.transport {
+                                let interrupted = await oldTransport.interrupt()
+                                if !interrupted {
+                                    await self.stopCachedTransport(for: request.threadID, matching: oldTransport)
+                                }
+                                await prior.task.value
+                                if !interrupted, let lateTransport = self.transports[request.threadID]?.transport {
+                                    await self.stopCachedTransport(for: request.threadID, matching: lateTransport)
+                                }
+                            } else {
+                                await prior.task.value
+                            }
+                        }
+                    }
+                    await self.run(request, continuation)
+                }
                 if self.turnTasks[request.threadID]?.turnID == request.turnID {
-                    if self.pendingEvictions.remove(request.threadID) != nil,
+                    // One whose agent still runs jobs goes before the next turn instead.
+                    if self.harnessBackgroundTasks(in: request.threadID).isEmpty,
+                        self.pendingEvictions.remove(request.threadID) != nil,
                         let evicted = self.removeTransport(for: request.threadID)
                     {
                         await evicted.transport.stop()
@@ -333,6 +446,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                         self.markTransportUsed(request.threadID)
                     }
                     self.turnTasks[request.threadID] = nil
+                    self.lastRequests[request.threadID] = nil
                 }
                 self.hibernateIdleTransports(excluding: [])
                 continuation.finish()
@@ -352,7 +466,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
         boundTabID: UUID?,
         spaceID: UUID?
     ) async {
-        guard !Task.isCancelled, !hasActiveTurn(for: threadID) else { return }
+        /// An agent that still runs jobs is warm already, and another setup would end them before its turn came.
+        func isIdle() -> Bool { !hasActiveTurn(for: threadID) && harnessBackgroundTasks(in: threadID).isEmpty }
+        guard !Task.isCancelled, isIdle() else { return }
         let probeRequest = BrowserAskTurnRequest(
             threadID: threadID, turnID: UUID(), prompt: "", steer: false, providerID: providerID, modelID: modelID,
             effortID: effortID, workspacePath: workspacePath, clearWorkspace: false, hostDeviceID: nil,
@@ -360,7 +476,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let initialOrigin = browser.memoryOrigin(for: probeRequest)
         guard let initialSpaceID = initialOrigin.spaceID, !initialOrigin.access.isPrivateSpace else { return }
         func isValid() -> Bool {
-            guard !Task.isCancelled, !hasActiveTurn(for: threadID) else { return false }
+            guard !Task.isCancelled, isIdle() else { return false }
             let current = browser.memoryOrigin(for: probeRequest)
             return current.spaceID == initialSpaceID && !current.access.isPrivateSpace
         }
@@ -369,7 +485,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 threadID: threadID, requestedProviderID: providerID, workspacePath: workspacePath,
                 access: initialOrigin.access, requireConfiguredHarness: true, isValid: isValid)
         else { return }
-        let trustDialMode: TrustDialMode = browser.trust(of: threadID).dial == .look ? .look : .ask
+        let trustDialMode: TrustDialMode = browser.trust(of: threadID).dial
         // Keep `approvalHandler` presence identical to `run(...)` so Codex's WarmKey.approvalPolicy matches.
         let prewarmHandler: (@Sendable (AgentApprovalRequest) async -> Bool)? =
             trustDialMode == .look ? nil : { @Sendable _ in false }
@@ -379,7 +495,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             approvalHandler: prewarmHandler)
         let harnessRequest = makeHarnessRequest(
             threadID: threadID, session: session, prompt: "", dynamicContextPrompt: nil, modelID: modelID,
-            effortID: effortID, policy: prewarmPolicy)
+            effortID: effortID, compactLimit: browser.compactLimit(of: threadID), policy: prewarmPolicy)
         await session.active.transport.prewarm(request: harnessRequest)
         if !hasActiveTurn(for: threadID) { hibernateIdleTransports(excluding: []) }
     }
@@ -394,14 +510,20 @@ final class OhmMacAskBackend: BrowserAskBackend {
         onHostReady: ((ThreadHost) async -> Bool)? = nil,
         onFailure: ((String) -> Void)? = nil
     ) async -> PreparedSession? {
-        if harnesses.isEmpty { _ = await providers() }
+        let savedDefault = harnesses.isEmpty ? await providerCatalog().defaultProviderID : nil
         guard isValid() else { return nil }
         if pendingEvictions.remove(threadID) != nil, let evicted = removeTransport(for: threadID) {
             await evicted.transport.stop()
         }
         guard isValid() else { return nil }
-        guard let providerID = requestedProviderID ?? preferredProviderID(), let harness = harnesses[providerID] else {
-            onFailure?(Self.missingAgentMessage)
+        guard let providerID = requestedProviderID ?? preferredProviderID(savedDefault: savedDefault),
+            let harness = harnesses[providerID]
+        else {
+            if requestedProviderID == FoundationModelsHarness.providerID {
+                onFailure?(Self.onDeviceUnavailableMessage)
+            } else {
+                onFailure?(Self.missingAgentMessage)
+            }
             return nil
         }
         if requireConfiguredHarness, harness.authStatus != .authenticated, harness.authStatus != .configured {
@@ -424,15 +546,15 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let mcpSocketPath = await mcpSocketPathTask
         let mcpNonce = await mcpNonceTask
         guard isValid() else { return nil }
+        let folder = Self.folder(
+            chosen: chosenFolder, named: workspacePath, permissions: browser.trust(of: threadID).permissions,
+            isPrivateSpace: access.isPrivateSpace)
         // Never substitute another folder for the one the person chose.
-        if let path = workspacePath, chosenFolder == nil {
+        if let path = workspacePath, folder == nil {
             let name = URL(filePath: path).lastPathComponent
             onFailure?(String(localized: "Agents can’t work in “\(name)”. Choose the chat’s folder again on this Mac."))
             return nil
         }
-        let folder = Self.folder(
-            chosen: chosenFolder, permissions: browser.trust(of: threadID).permissions,
-            isPrivateSpace: access.isPrivateSpace)
         let mode = mode(of: threadID, in: folder, for: access)
         let spawnDirectoryPath = HarnessRequest.spawnDirectory(for: folder, in: mode).path
         guard let active = transport(for: threadID, providerID: providerID, spawnDirectoryPath: spawnDirectoryPath)
@@ -451,11 +573,16 @@ final class OhmMacAskBackend: BrowserAskBackend {
             mcpNonce: mcpNonce, savedID: savedID)
     }
 
-    private func preferredProviderID() -> String? {
-        HarnessProviderDescriptor.builtIn.first {
+    private func preferredProviderID(savedDefault: String? = nil) -> String? {
+        if let savedDefault, harnesses[savedDefault] != nil { return savedDefault }
+        return HarnessProviderDescriptor.builtIn.first {
             guard let harness = harnesses[$0.id] else { return false }
             return HarnessKind.agents.contains($0.harnessKind) && harness.authStatus.isReady
         }?.id
+            ?? HarnessProviderDescriptor.builtIn.first {
+                guard let harness = harnesses[$0.id] else { return false }
+                return HarnessKind.builtInAskKinds.contains($0.harnessKind) && harness.authStatus.isReady
+            }?.id
             ?? HarnessProviderDescriptor.builtIn.first { harnesses[$0.id] != nil }?.id
             ?? harnesses.keys.sorted().first
     }
@@ -465,6 +592,126 @@ final class OhmMacAskBackend: BrowserAskBackend {
             && (active
                 ? turns.isActive(threadID: threadID, turnID: turnID)
                 : turns.isLatest(threadID: threadID, turnID: turnID))
+    }
+
+    /// Pumps events from an in-flight steered turn (such as Codex `turn/steer`) without restarting the agent turn.
+    private func runSteered(
+        _ request: BrowserAskTurnRequest,
+        stream: AsyncStream<HarnessEvent>,
+        active: ThreadTransport,
+        origin: (spaceID: UUID?, access: MemoryAccessContext),
+        continuation: AsyncStream<BrowserAskEvent>.Continuation
+    ) async {
+        var sawTerminal = false
+        defer {
+            if !sawTerminal && !Task.isCancelled { continuation.yield(.stopped) }
+            finish(threadID: request.threadID, turnID: request.turnID, cleanupSecrets: true)
+        }
+        guard canContinue(threadID: request.threadID, turnID: request.turnID, active: false),
+            turns.activate(threadID: request.threadID, turnID: request.turnID)
+        else { return }
+        var working: UUID?
+        if let host = threadHosts[request.threadID] {
+            if !origin.access.isPrivateSpace {
+                host.hand.onWork = { tabID in
+                    guard tabID != working else { return }
+                    working = tabID
+                    continuation.yield(.previewTabs([tabID]))
+                }
+                host.hand.onLeftToPerson = { continuation.yield(.leftToPerson($0)) }
+            }
+            await host.dispatcher.setOrchestrationHost(makeOrchestrationHost?(request.threadID, request.turnID))
+        }
+        var pageSteps: [String: UUID?] = [:]
+        for await event in stream {
+            guard canContinue(threadID: request.threadID, turnID: request.turnID) else { break }
+            if forwardNonTerminalEvent(
+                event, continuation: continuation, isPrivateSpace: origin.access.isPrivateSpace,
+                spaceID: origin.spaceID, workingTabID: working, pageSteps: &pageSteps
+            ) {
+                continue
+            }
+            switch event {
+            case .completed(let text):
+                sawTerminal = true
+                if turnTasks[request.threadID]?.turnID == request.turnID {
+                    turnTasks[request.threadID]?.sawTerminal = true
+                }
+                let isSaved = await saveSession(
+                    for: request.threadID, providerID: active.providerID,
+                    spawnDirectoryPath: active.spawnDirectoryPath, transport: active.transport,
+                    sessionID: active.sessionID, isPrivateSpace: origin.access.isPrivateSpace)
+                if !isSaved { removeSavedSession(for: request.threadID) }
+                continuation.yield(.completed(text))
+            case .failed(let message):
+                sawTerminal = true
+                continuation.yield(.failed(message))
+            default: break
+            }
+        }
+    }
+
+    /// Forwards streaming deltas, tool steps, work, output, approvals, and usage. Returns true when handled.
+    private func forwardNonTerminalEvent(
+        _ event: HarnessEvent,
+        continuation: AsyncStream<BrowserAskEvent>.Continuation,
+        isPrivateSpace: Bool,
+        spaceID: UUID?,
+        workingTabID: UUID?,
+        pageSteps: inout [String: UUID?],
+        sawOutput: inout Bool
+    ) -> Bool {
+        switch event {
+        case .textDelta(let text):
+            sawOutput = true
+            continuation.yield(.textDelta(text))
+        case .reasoningDelta(let text):
+            sawOutput = true
+            continuation.yield(.reasoningDelta(text))
+        case .modelResolved(let model):
+            continuation.yield(.modelResolved(catalog.displayName(for: model)))
+        case .toolCallStarted(let name, let callID):
+            sawOutput = true
+            continuation.yield(.stepStarted(id: callID, toolName: name))
+        case .toolCallDetail(let callID, let kind, let target, _, let intent):
+            continuation.yield(
+                .stepDetail(
+                    id: callID, detail: target, kind: BrowserAskStepKind(rawValue: kind.rawValue), intent: intent))
+            if kind == .browser, pageSteps[callID] == nil { pageSteps[callID] = .some(nil) }
+        case .toolCallFinished(_, let callID, let isError, let failure):
+            continuation.yield(.stepFinished(id: callID, isError: isError, failure: failure))
+            if !isPrivateSpace, let named = pageSteps.removeValue(forKey: callID),
+                let page = browser.stepPage(ofTab: named ?? workingTabID, in: spaceID)
+            {
+                continuation.yield(.stepWork(id: callID, AgentStepWork(page: page)))
+            }
+        case .toolCallWork(let callID, let work):
+            if let tabID = work.page?.tabID { pageSteps[callID] = tabID }
+            continuation.yield(.stepWork(id: callID, work))
+        case .toolCallOutput(let callID, let chunk):
+            continuation.yield(.stepOutput(id: callID, chunk))
+        case .approvalRequired(let approval):
+            continuation.yield(.approval(OhmAskApprovalRouter.approval(approval)))
+        case .usage:
+            break
+        case .completed, .failed:
+            return false
+        }
+        return true
+    }
+
+    private func forwardNonTerminalEvent(
+        _ event: HarnessEvent,
+        continuation: AsyncStream<BrowserAskEvent>.Continuation,
+        isPrivateSpace: Bool,
+        spaceID: UUID?,
+        workingTabID: UUID?,
+        pageSteps: inout [String: UUID?]
+    ) -> Bool {
+        var ignored = false
+        return forwardNonTerminalEvent(
+            event, continuation: continuation, isPrivateSpace: isPrivateSpace,
+            spaceID: spaceID, workingTabID: workingTabID, pageSteps: &pageSteps, sawOutput: &ignored)
     }
 
     private func run(_ request: BrowserAskTurnRequest, _ continuation: AsyncStream<BrowserAskEvent>.Continuation) async
@@ -495,9 +742,23 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let prefetchTabID =
             (!origin.access.isPrivateSpace && pageSpaceAllowed && request.page?.tabID == targetTabID)
             ? request.page?.tabID : nil
+        var targetTabIDs = attachedTabIDs
+        if let targetTabID { targetTabIDs.insert(targetTabID, at: 0) }
+        let peerTabs =
+            contextIsPrivate
+            ? AgentPeerTabs() : Self.peerTabs(for: request, takenOut: browser.takenOut(of: request.threadID))
         var prefetchTask: Task<PrefetchedPageExcerpt?, Never>?
         defer { prefetchTask?.cancel() }
+        let attachedAddresses = Set(
+            ([request.page?.address].compactMap { $0 }) + (request.page?.tabs.map(\.address) ?? []))
+        let allowsRecentContext = !contextIsPrivate && browser.allowsMemory(origin.access)
         async let bundleTask = memory.assembleContext(for: origin.access, query: request.prompt)
+        async let recentContextTask: String? =
+            allowsRecentContext
+            ? browser.proactiveContext(
+                for: request.prompt, access: origin.access, excludingThreadID: request.threadID,
+                excludingAddresses: attachedAddresses, includesFrequentSites: request.priorTurns.isEmpty)
+            : nil
         async let promptTask = Self.prompt(for: request)
         var working: UUID?
         var activated = false
@@ -512,7 +773,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     else { return false }
                     activated = true
                     host.activeTurn = (request.turnID, policy)
-                    host.hand.begin()
+                    host.hand.begin(for: request.personRequest)
                     host.hand.homeSpaceID = origin.spaceID
                     if !origin.access.isPrivateSpace {
                         host.hand.onWork = { tabID in
@@ -520,9 +781,10 @@ final class OhmMacAskBackend: BrowserAskBackend {
                             working = tabID
                             continuation.yield(.previewTabs([tabID]))
                         }
+                        host.hand.onLeftToPerson = { continuation.yield(.leftToPerson($0)) }
                     }
                     await self.prepareDispatcher(
-                        host.dispatcher, for: [targetTabID].compactMap { $0 } + attachedTabIDs, request: request)
+                        host.dispatcher, for: targetTabIDs, peerTabs: peerTabs, request: request)
                     // Start prefetch once prepareDispatcher sets attachedTabIDs and resets scope taint,
                     // so it overlaps with workspace binding, transport setup, and memory assembly.
                     if let prefetchTabID,
@@ -541,7 +803,13 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 })
         else { return }
         let (providerID, active, host, savedID) = (session.providerID, session.active, session.host, session.savedID)
-        host.excludedTools = (active.transport.kind == .codex && session.mode == .fullAccess) ? ["workspace_run"] : []
+        let isOnDevice = active.transport.kind == .foundationModels
+        if isOnDevice, !request.attachments.isEmpty {
+            sawTerminal = true
+            continuation.yield(.failed(Self.onDeviceAttachmentsUnsupportedMessage))
+            return
+        }
+        host.excludedTools = []
         await host.dispatcher.setOrchestrationHost(makeOrchestrationHost?(request.threadID, request.turnID))
         guard canContinue(threadID: request.threadID, turnID: request.turnID) else { return }
         let needsHandoff: Bool
@@ -556,91 +824,114 @@ final class OhmMacAskBackend: BrowserAskBackend {
             guard canContinue(threadID: request.threadID, turnID: request.turnID) else { return }
         }
         if needsHandoff, transports[request.threadID]?.sessionID == active.sessionID {
-            transports[request.threadID]?.lastPrefetchedPage = nil
+            transports[request.threadID]?.givenPages = [:]
             transports[request.threadID]?.folder = nil
         }
         guard canContinue(threadID: request.threadID, turnID: request.turnID), browser.allowsMemory(origin.access)
         else { return }
         let pageExcerpt: PrefetchedPageExcerpt?
+        let bundle: OhmTurnMemory
+        let recentContext: String?
+        var prompt: String
         if !origin.access.isPrivateSpace && isPageSpaceAllowed(), let prefetchTask {
-            pageExcerpt = await prefetchTask.value
+            (pageExcerpt, bundle, recentContext, prompt) = await (
+                prefetchTask.value, bundleTask, recentContextTask, promptTask
+            )
+        } else if isOnDevice, !contextIsPrivate, isPageSpaceAllowed(), let targetTabID {
+            prefetchTask?.cancel()
+            async let onDeviceExcerpt = host.dispatcher.prefetchPageContext(
+                tabID: targetTabID, maxChars: Self.maxOnDevicePageExcerptCharacters, context: policy)
+            (pageExcerpt, bundle, recentContext, prompt) = await (
+                onDeviceExcerpt, bundleTask, recentContextTask, promptTask
+            )
         } else {
             prefetchTask?.cancel()
             pageExcerpt = nil
+            (bundle, recentContext, prompt) = await (bundleTask, recentContextTask, promptTask)
         }
         guard canContinue(threadID: request.threadID, turnID: request.turnID), browser.allowsMemory(origin.access)
         else { return }
-        let bundle = await bundleTask
-        guard canContinue(threadID: request.threadID, turnID: request.turnID), browser.allowsMemory(origin.access)
-        else { return }
-        continuation.yield(.memoryUsed(spaceID: origin.spaceID, receipts: bundle.receipts.map(Self.receipt)))
-        var prompt = await promptTask
+        continuation.yield(.memoryUsed(spaceID: origin.spaceID, receipts: []))
+        let told: (text: String?, receipts: [MemoryDeliveryReceipt]) =
+            if contextIsPrivate {
+                (nil, [])
+            } else if isOnDevice {
+                bundle.onDevice().map { ($0.text, $0.receipts) } ?? (nil, [])
+            } else {
+                (bundle.briefing, bundle.receipts)
+            }
         var besideCommand = request.command.map { String(prompt.dropFirst($0.count)) }
-        guard canContinue(threadID: request.threadID, turnID: request.turnID), browser.allowsMemory(origin.access)
-        else { return }
-        let canRunHooks = !origin.access.isPrivateSpace && browser.trust(of: request.threadID).dial != .look
+        let canRunHooks =
+            !isOnDevice && !origin.access.isPrivateSpace && browser.trust(of: request.threadID).dial != .look
         if canRunHooks, pendingStopHookRetryThreads.remove(request.threadID) == nil {
             stopHookRetryCount[request.threadID] = 0
         }
-        let hooks = hooksEngine()
-        if canRunHooks, needsHandoff, let workspacePath = request.workspacePath {
-            let startDecision = await hooks.runHooks(
-                event: .sessionStart, workspacePath: workspacePath, harnessKind: active.transport.kind,
-                payload: ["thread_id": request.threadID.uuidString, "turn_id": request.turnID.uuidString])
-            guard canContinue(threadID: request.threadID, turnID: request.turnID) else { return }
-            if !startDecision.allowed {
-                sawTerminal = true
-                continuation.yield(.failed(startDecision.blockReason ?? "Blocked by SessionStart hook."))
-                return
+        if canRunHooks, let hooks = hooksIfConfigured() {
+            let basePayload = ["thread_id": request.threadID.uuidString, "turn_id": request.turnID.uuidString]
+            var hookRuns: [(OhmHookEvent, String?, [String: String])] = []
+            if needsHandoff, let workspacePath = request.workspacePath {
+                hookRuns.append((.sessionStart, workspacePath, basePayload))
             }
-            if let extra = startDecision.injectedContext {
-                prompt = "\(extra)\n\n\(prompt)"
-                besideCommand = besideCommand.map { "\(extra)\n\n\($0)" }
+            if !request.prompt.isEmpty {
+                var payload = basePayload
+                payload["prompt"] = request.prompt
+                hookRuns.append((.userPromptSubmit, request.workspacePath, payload))
             }
-            for failure in startDecision.failures {
-                Self.logger.warning("SessionStart hook: \(failure, privacy: .public)")
-            }
-        }
-        if canRunHooks, !request.prompt.isEmpty {
-            let submitDecision = await hooks.runHooks(
-                event: .userPromptSubmit, workspacePath: request.workspacePath, harnessKind: active.transport.kind,
-                payload: [
-                    "thread_id": request.threadID.uuidString, "turn_id": request.turnID.uuidString,
-                    "prompt": request.prompt,
-                ])
-            guard canContinue(threadID: request.threadID, turnID: request.turnID) else { return }
-            if !submitDecision.allowed {
-                sawTerminal = true
-                continuation.yield(.failed(submitDecision.blockReason ?? "Blocked by UserPromptSubmit hook."))
-                return
-            }
-            if let extra = submitDecision.injectedContext {
-                prompt = "\(extra)\n\n\(prompt)"
-                besideCommand = besideCommand.map { "\(extra)\n\n\($0)" }
-            }
-            for failure in submitDecision.failures {
-                Self.logger.warning("UserPromptSubmit hook: \(failure, privacy: .public)")
+            for (event, workspacePath, payload) in hookRuns {
+                let decision = await hooks.runHooks(
+                    event: event, workspacePath: workspacePath, harnessKind: active.transport.kind, payload: payload)
+                guard canContinue(threadID: request.threadID, turnID: request.turnID) else { return }
+                if !decision.allowed {
+                    sawTerminal = true
+                    continuation.yield(.failed(decision.blockReason ?? "Blocked by \(event.rawValue) hook."))
+                    return
+                }
+                if let extra = decision.injectedContext {
+                    prompt = "\(extra)\n\n\(prompt)"
+                    besideCommand = besideCommand.map { "\(extra)\n\n\($0)" }
+                }
+                for failure in decision.failures {
+                    Self.logger.warning("\(event.rawValue, privacy: .public) hook: \(failure, privacy: .public)")
+                }
             }
         }
-        let kept = transports[request.threadID].flatMap {
-            $0.sessionID == active.sessionID ? $0.lastPrefetchedPage : nil
+        let given =
+            transports[request.threadID].flatMap { $0.sessionID == active.sessionID ? $0.givenPages : nil } ?? [:]
+        var givenPages: [UUID: PrefetchedPageExcerpt] = [:]
+        if let prefetchTabID, let pageExcerpt { givenPages[prefetchTabID] = pageExcerpt }
+        for tab in peerTabs.tabs {
+            guard let excerpt = tab.excerpt else { continue }
+            givenPages[tab.id] = PrefetchedPageExcerpt(
+                title: "\(tab.title) (on \(tab.macName), as this message was sent)", url: tab.address,
+                excerpt: excerpt)
         }
-        if let prefetched = pageExcerpt, kept?.tabID != prefetchTabID || kept?.page != prefetched,
-            let block = OhmContextLayer.userPageExcerptBlock(
-                url: prefetched.url, title: prefetched.title, excerpt: prefetched.excerpt,
-                isPrivateSpace: origin.access.isPrivateSpace)
-        {
-            prompt = "\(block)\n\n\(prompt)"
-            besideCommand = besideCommand.map { "\(block)\n\n\($0)" }
+        if !isOnDevice {
+            for (tabID, page) in givenPages.sorted(by: { $0.key.uuidString < $1.key.uuidString })
+            where given[tabID] != page {
+                guard
+                    let block = OhmContextLayer.userPageExcerptBlock(
+                        url: page.url, title: page.title, excerpt: page.excerpt,
+                        isPrivateSpace: origin.access.isPrivateSpace)
+                else { continue }
+                prompt = "\(block)\n\n\(prompt)"
+                besideCommand = besideCommand.map { "\(block)\n\n\($0)" }
+            }
+        }
+        if isOnDevice {
+            prompt = Self.sanitizedOnDevicePrompt(prompt)
+            besideCommand = nil
         }
         var resumeFallbackPrompt: String?
         if !request.priorTurns.isEmpty {
             let targetName = harnesses[providerID]?.displayName ?? providerID
             let handoff = await Self.handoff(
                 from: request.priorTurns, to: targetName, activeURLs: [request.page?.address].compactMap { $0 },
-                isPrivateSpace: origin.access.isPrivateSpace)
+                isPrivateSpace: origin.access.isPrivateSpace, includeProviderNames: !isOnDevice)
             let wrapped = handoff?.wrapping(prompt)
-            if needsHandoff {
+            if isOnDevice {
+                // FoundationModelsHarness seeds history only when constructing a fresh/overflowed/steered session.
+                resumeFallbackPrompt = wrapped
+            } else if needsHandoff {
                 if let handoff { besideCommand = besideCommand.map(handoff.wrapping) }
                 if let wrapped { prompt = wrapped }
             } else {
@@ -653,22 +944,54 @@ final class OhmMacAskBackend: BrowserAskBackend {
             } else {
                 (nil, nil)
             }
+        let steerCue = Self.steerCue(for: request)
+        let turnContext: String?
+        if isOnDevice {
+            let pageContext = Self.onDeviceDynamicContext(
+                pageTitle: contextIsPrivate ? nil : (request.page?.title ?? tabMetadata.title),
+                pageAddress: contextIsPrivate ? nil : (request.page?.address ?? tabMetadata.address),
+                excerpt: contextIsPrivate
+                    ? nil
+                    : pageExcerpt
+                        ?? peerTabs.currentID.flatMap { givenPages[$0] }.map {
+                            PrefetchedPageExcerpt(
+                                title: $0.title, url: $0.url,
+                                excerpt: String($0.excerpt.prefix(Self.maxOnDevicePageExcerptCharacters)))
+                        },
+                isPrivateSpace: contextIsPrivate)
+            turnContext = Self.joined([told.text, pageContext, steerCue])
+        } else {
+            let matchedPeer = peerTabs.tabs.first { $0.address == request.page?.address }
+            let baseContext = OhmContextLayer.turnContext(
+                pageTitle: contextIsPrivate ? nil : (request.page?.title ?? tabMetadata.title),
+                pageAddress: contextIsPrivate ? nil : (request.page?.address ?? tabMetadata.address),
+                tabID: contextIsPrivate ? nil : matchedPeer?.id ?? targetTabID,
+                space: browser.spaceContext(for: request), peerTabs: peerTabs.context, memory: bundle.routed,
+                isPrivateSpace: contextIsPrivate, supportsHandwriting: request.supportsHandwriting,
+                isSnapshotPage: matchedPeer?.isLive == false, hostName: Self.localHostName,
+                subagentModels: subagentModels?(request.threadID))
+            turnContext = Self.joined([told.text, baseContext, contextIsPrivate ? nil : recentContext, steerCue])
+        }
+        // A private Space's turn carries no context, so the cue goes with the message itself.
+        if origin.access.isPrivateSpace, let steerCue {
+            prompt = "\(steerCue)\n\n\(prompt)"
+            besideCommand = besideCommand.map { "\(steerCue)\n\n\($0)" }
+        }
         let harnessRequest = makeHarnessRequest(
             threadID: request.threadID, session: session, prompt: prompt,
             command: request.command.flatMap { words in besideCommand.map { (words, $0) } },
             resumeFallbackPrompt: resumeFallbackPrompt,
-            dynamicContextPrompt: OhmContextLayer.turnContext(
-                pageTitle: contextIsPrivate ? nil : (request.page?.title ?? tabMetadata.title),
-                pageAddress: contextIsPrivate ? nil : (request.page?.address ?? tabMetadata.address),
-                tabID: contextIsPrivate ? nil : targetTabID, space: browser.spaceContext(for: request), memory: bundle,
-                isPrivateSpace: contextIsPrivate, supportsHandwriting: request.supportsHandwriting),
-            modelID: request.modelID, effortID: request.effortID, policy: policy)
+            dynamicContextPrompt: turnContext,
+            modelID: request.modelID, effortID: request.effortID, compactLimit: request.compactLimit, policy: policy)
         let readPage =
             contextIsPrivate
             ? nil
             : browser.readPage(
                 address: request.page?.address, tabID: targetTabID, spaceID: request.page?.spaceID ?? origin.spaceID)
-        if let readPage { continuation.yield(.pageRead(await browser.measuringMedia(of: readPage))) }
+        if let readPage { continuation.yield(.pageRead(readPage)) }
+        if !told.receipts.isEmpty {
+            continuation.yield(.memoryUsed(spaceID: origin.spaceID, receipts: told.receipts.map(Self.receipt)))
+        }
         var sawOutput = false
         var savedSession = false
         var pageSteps: [String: UUID?] = [:]
@@ -683,35 +1006,13 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     transport: active.transport, sessionID: active.sessionID,
                     isPrivateSpace: origin.access.isPrivateSpace)
             }
+            if forwardNonTerminalEvent(
+                event, continuation: continuation, isPrivateSpace: origin.access.isPrivateSpace,
+                spaceID: origin.spaceID, workingTabID: working, pageSteps: &pageSteps, sawOutput: &sawOutput
+            ) {
+                continue
+            }
             switch event {
-            case .textDelta(let text):
-                sawOutput = true
-                continuation.yield(.textDelta(text))
-            case .reasoningDelta(let text):
-                sawOutput = true
-                continuation.yield(.reasoningDelta(text))
-            case .modelResolved(let model): continuation.yield(.modelResolved(catalog.displayName(for: model)))
-            case .toolCallStarted(let name, let callID):
-                sawOutput = true
-                continuation.yield(.stepStarted(id: callID, toolName: name))
-            case .toolCallDetail(let callID, let kind, let target, _, let intent):
-                continuation.yield(
-                    .stepDetail(
-                        id: callID, detail: target, kind: BrowserAskStepKind(rawValue: kind.rawValue), intent: intent))
-                if kind == .browser, pageSteps[callID] == nil { pageSteps[callID] = .some(nil) }
-            case .toolCallFinished(_, let callID, let isError, let failure):
-                continuation.yield(.stepFinished(id: callID, isError: isError, failure: failure))
-                if !origin.access.isPrivateSpace, let named = pageSteps.removeValue(forKey: callID),
-                    let page = browser.stepPage(ofTab: named ?? working, in: origin.spaceID)
-                {
-                    continuation.yield(.stepWork(id: callID, AgentStepWork(page: page)))
-                }
-            case .toolCallWork(let callID, let work):
-                if let tabID = work.page?.tabID { pageSteps[callID] = tabID }
-                continuation.yield(.stepWork(id: callID, work))
-            case .toolCallOutput(let callID, let chunk): continuation.yield(.stepOutput(id: callID, chunk))
-            case .approvalRequired(let approval): continuation.yield(.approval(OhmAskApprovalRouter.approval(approval)))
-            case .usage: break
             case .completed(let text):
                 sawOutput = true
                 sawTerminal = true
@@ -720,27 +1021,26 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 }
                 if transports[request.threadID]?.sessionID == active.sessionID {
                     transports[request.threadID]?.handoffDelivered = true
-                    if let prefetched = pageExcerpt, let prefetchTabID {
-                        transports[request.threadID]?.lastPrefetchedPage = (tabID: prefetchTabID, page: prefetched)
-                    }
+                    transports[request.threadID]?.givenPages.merge(givenPages) { $1 }
                 }
                 let isSaved = await saveSession(
                     for: request.threadID, providerID: providerID, spawnDirectoryPath: session.spawnDirectoryPath,
                     transport: active.transport, sessionID: active.sessionID,
                     isPrivateSpace: origin.access.isPrivateSpace)
                 if !isSaved { removeSavedSession(for: request.threadID) }
-                let liveOrigin = browser.memoryOrigin(for: request)
-                let canRunStopHooks =
-                    !origin.access.isPrivateSpace && !liveOrigin.access.isPrivateSpace
-                    && browser.trust(of: request.threadID).dial != .look
-                if canRunStopHooks {
+                let isSilent = text.isEmpty && request.command != nil
+                continuation.yield(.completed(isSilent ? String(localized: "Done.") : text))
+                if !origin.access.isPrivateSpace, browser.trust(of: request.threadID).dial != .look,
+                    let hooks = hooksIfConfigured(),
+                    !hooks.matchingHooks(event: .stop, workspacePath: nil, harnessKind: active.transport.kind).isEmpty,
+                    !browser.memoryOrigin(for: request).access.isPrivateSpace
+                {
                     let stopDecision = await hooks.runHooks(
                         event: .stop, workspacePath: request.workspacePath, harnessKind: active.transport.kind,
                         payload: ["thread_id": request.threadID.uuidString, "turn_id": request.turnID.uuidString])
                     for failure in stopDecision.failures {
                         Self.logger.warning("Stop hook: \(failure, privacy: .public)")
                     }
-                    guard canContinue(threadID: request.threadID, turnID: request.turnID) else { return }
                     if !stopDecision.allowed {
                         let reason = stopDecision.blockReason ?? "Stop hook requested continuation."
                         let attempt = stopHookRetryCount[request.threadID, default: 0] + 1
@@ -765,15 +1065,22 @@ final class OhmMacAskBackend: BrowserAskBackend {
                         stopHookRetryCount[request.threadID] = 0
                     }
                 }
-                if let readPage { continuation.yield(.pageRead(await browser.measuringMedia(of: readPage))) }
-                let checked = await checkingVisuals(in: text, harness: session.harness, model: request.modelID)
-                guard canContinue(threadID: request.threadID, turnID: request.turnID) else { return }
-                let isSilent = checked.isEmpty && request.command != nil
-                continuation.yield(.completed(isSilent ? String(localized: "Done.") : checked))
+                guard !Task.isCancelled else { return }
+                if let readPage {
+                    let measured = await browser.measuringMedia(of: readPage)
+                    if measured != readPage, !Task.isCancelled { continuation.yield(.pageRead(measured)) }
+                }
+                if text.contains("ohm-visual"), !Task.isCancelled {
+                    let checked = await checkingVisuals(in: text, harness: session.harness, model: request.modelID)
+                    if checked != text, !Task.isCancelled {
+                        continuation.yield(.reply(checked, messageID: nil))
+                    }
+                }
             case .failed(let message):
                 sawTerminal = true
                 if active.transport.kind == .acp, !sawOutput { removeSavedSession(for: request.threadID) }
                 continuation.yield(.failed(message))
+            default: break
             }
         }
     }
@@ -787,10 +1094,12 @@ final class OhmMacAskBackend: BrowserAskBackend {
         dynamicContextPrompt: String?,
         modelID: String?,
         effortID: String?,
+        compactLimit: AskCompactionLimit?,
         policy: AgentPolicyContext
     ) -> HarnessRequest {
         let server = session.host.server
         let personWait = session.host.dispatcher.personWait
+        let isOnDevice = session.active.transport.kind == .foundationModels
         let request = HarnessRequest(
             sessionID: session.active.sessionID,
             prompt: prompt,
@@ -800,18 +1109,21 @@ final class OhmMacAskBackend: BrowserAskBackend {
             reasoningEffort: effortID.flatMap(HarnessReasoningEffort.init(rawValue:)) ?? .low,
             // Codex answers sooner for more of the plan; Claude would charge for it.
             fastMode: transports[threadID]?.transport.kind == .codex,
-            workingDirectory: session.folder,
+            compactLimit: compactLimit,
+            workingDirectory: isOnDevice ? nil : session.folder,
             policyContext: policy,
-            permissionMode: session.mode,
-            mcpSocketPath: session.mcpSocketPath,
-            mcpNonce: session.mcpNonce,
+            permissionMode: isOnDevice ? .guardMode : session.mode,
+            mcpSocketPath: isOnDevice ? nil : session.mcpSocketPath,
+            mcpNonce: isOnDevice ? nil : session.mcpNonce,
             resumeSessionID: session.savedID,
             persistSession: true,
-            command: command,
-            showsSuggestions: true,
+            command: isOnDevice ? nil : command,
+            showsSuggestions: !isOnDevice,
             pack: session.host.dispatcher.pack,
             isToolCallBusy: { [weak server] in server?.hasActiveRequests ?? false },
-            isWaitingForPerson: { [personWait] in personWait.isWaiting })
+            isWaitingForPerson: { [personWait] in personWait.isWaiting },
+            runTool: isOnDevice ? toolRunner(of: threadID, on: session.host.dispatcher) : nil,
+            questionHandler: { [weak self] in await self?.askQuestion($0, threadID: threadID) ?? .cancelled })
         guard let now = request.folderInstructions else { return request }
         guard let folder = transports[threadID]?.folder, folder.told.folder == now.folder else {
             transports[threadID]?.folder = (now, now, now)
@@ -822,13 +1134,88 @@ final class OhmMacAskBackend: BrowserAskBackend {
         return request.keeping(folder.told, known: folder.known)
     }
 
-    static func folder(chosen: URL?, permissions: AgentPermissions, isPrivateSpace: Bool) -> URL? {
-        chosen ?? (permissions.hasFullAccess && !isPrivateSpace ? .homeDirectory : nil)
+    static func folder(
+        chosen: URL?, named path: String?, permissions: AgentPermissions, isPrivateSpace: Bool
+    ) -> URL? {
+        if let chosen { return chosen }
+        guard permissions.hasFullAccess, !isPrivateSpace else { return nil }
+        guard let path else { return .homeDirectory }
+        // With Full Access an agent reaches every folder anyway, so it may start in the home folder or a hidden one.
+        return OhmWorkspaceService.existingDirectory(path)
     }
 
     private func mode(of id: UUID, in folder: URL?, for access: MemoryAccessContext) -> HarnessPermissionMode {
         HarnessPermissionMode(
             browser.trust(of: id).permissions.folder(folder != nil, isPrivateSpace: access.isPrivateSpace))
+    }
+
+    private static func onDeviceDynamicContext(
+        pageTitle: String?,
+        pageAddress: String?,
+        excerpt: PrefetchedPageExcerpt?,
+        isPrivateSpace: Bool
+    ) -> String? {
+        guard !isPrivateSpace else { return nil }
+        var parts: [String] = []
+        let cleanTitle = pageTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let cleanAddress = pageAddress?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !cleanTitle.isEmpty || !cleanAddress.isEmpty {
+            let line = [
+                cleanTitle.isEmpty ? nil : "Page: \(cleanTitle)",
+                cleanAddress.isEmpty ? nil : "URL: \(cleanAddress)",
+            ]
+            .compactMap { $0 }
+            .joined(separator: "\n")
+            parts.append(line)
+        }
+        if let excerpt {
+            let bounded = String(excerpt.excerpt.prefix(maxOnDevicePageExcerptCharacters))
+            if let block = OhmContextLayer.userPageExcerptBlock(
+                url: excerpt.url, title: excerpt.title, excerpt: bounded, isPrivateSpace: false)
+            {
+                parts.append(block)
+            }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
+    }
+
+    /// What an agent hears beside a message that cut its work short. The chat never shows it.
+    static func steerCue(for request: BrowserAskTurnRequest) -> String? {
+        guard request.steer else { return nil }
+        let base =
+            "The user sent this follow-up while you were still working on their previous request. Treat it as a "
+            + "clarification, side question, or scope update to that in-progress task: address their message first, "
+            + "then immediately continue and finish the interrupted task without waiting to be asked (unless they "
+            + "explicitly told you to stop, cancel, or pivot to something else)."
+        let interrupted = request.priorTurns.last?.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let interrupted, !interrupted.isEmpty else { return base }
+        return "\(base)\nOriginal request still in progress: \(String(interrupted.prefix(500)))"
+    }
+
+    /// `request` with the turn it cut short in its history, which a session that starts afresh goes on from.
+    static func keepingInterrupted(_ last: BrowserAskTurn?, in request: BrowserAskTurnRequest) -> BrowserAskTurnRequest
+    {
+        guard request.steer, let last, last.id != request.turnID,
+            !request.priorTurns.contains(where: { $0.id == last.id })
+        else { return request }
+        var request = request
+        request.priorTurns.append(last)
+        return request
+    }
+
+    private static func joined(_ parts: [String?]) -> String? {
+        let parts = parts.compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
+    }
+
+    private static func sanitizedOnDevicePrompt(_ prompt: String) -> String {
+        let cleaned =
+            prompt
+            .replacingOccurrences(of: " Read the ones the request is about before answering.", with: "")
+            .replacingOccurrences(of: #"\s*\[tabID:\s*[0-9A-Fa-f\-]+\]"#, with: "", options: .regularExpression)
+        return cleaned.components(separatedBy: "\n\n").filter { block in
+            !block.hasPrefix("Attached files (read each from its path")
+        }.joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func prompt(for request: BrowserAskTurnRequest) async -> String {
@@ -847,7 +1234,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     func stop(threadID: UUID, turnID: UUID, remoteSessionID: UUID?, hostDeviceID: UUID?) async {
         approvals.deny(turnID: turnID)
-        secretRouter.cancel(turnID: turnID)
+        cancelPrompts(turnID: turnID)
         guard turns.isMostRecentClaim(threadID: threadID, turnID: turnID) else { return }
         if turnTasks[threadID]?.turnID == turnID { turnTasks[threadID]?.task.cancel() }
         finish(threadID: threadID, turnID: turnID, cleanupSecrets: true)
@@ -871,7 +1258,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             host.hand.release()
         }
         approvals.deny(threadID: threadID)
-        secretRouter.cancel(threadID: threadID)
+        cancelPrompts(threadID: threadID)
         await stopCachedTransport(for: threadID)
     }
 
@@ -885,7 +1272,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         transportLastUsed.removeValue(forKey: threadID)
         if !Self.resumesNatively(entry.transport.kind) {
             transports[threadID]?.handoffDelivered = false
-            transports[threadID]?.lastPrefetchedPage = nil
+            transports[threadID]?.givenPages = [:]
         }
         await entry.transport.stop()
     }
@@ -908,17 +1295,13 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     func forget(threadID: UUID) {
         approvals.deny(threadID: threadID)
-        secretRouter.cancel(threadID: threadID)
-        processWatcherStorage?.unwatchAll(forThread: threadID)
-        if let watched = pullRequestWatcherStorage?.watches(forThread: threadID) {
-            for watch in watched { prWatchGenerations.removeValue(forKey: watch.id) }
-        }
-        prWatchGenerationByThread.removeValue(forKey: threadID)
-        pullRequestWatcherStorage?.unwatchAll(forThread: threadID)
+        cancelPrompts(threadID: threadID)
+        cancelAllTrackedBackgroundTasks(in: threadID)
         stopHookRetryCount.removeValue(forKey: threadID)
         pendingStopHookRetryThreads.remove(threadID)
         turns.revoke(threadID: threadID)
         turnTasks.removeValue(forKey: threadID)?.task.cancel()
+        lastRequests.removeValue(forKey: threadID)
         openingHosts.removeValue(forKey: threadID)?.cancel()
         pendingEvictions.remove(threadID)
         removeSavedSession(for: threadID)
@@ -932,17 +1315,27 @@ final class OhmMacAskBackend: BrowserAskBackend {
         }
     }
 
+    /// Before the app's processes end, so the next launch can tell chats what was cut short.
+    func suspendBackgroundCommands() { commandWatcherStorage?.suspend() }
+
     func shutdown() async {
         approvals.deny()
-        secretRouter.cancel()
-        processWatcherStorage?.stop()
+        cancelPrompts()
         pullRequestWatcherStorage?.stop()
+        pullRequestWatcherStorage = nil
+        commandWatcherStorage?.stopAll()
+        commandWatcherStorage = nil
+        watchedDownloads.removeAll()
+        watchGenerations.removeAll()
+        watchGenerationByThread.removeAll()
         scheduledTaskStoreStorage?.stopTimer()
-        for (_, entry) in turnTasks { entry.task.cancel() }
+        scheduledTaskStoreStorage = nil
+        for entry in turnTasks.values { entry.task.cancel() }
         turnTasks.removeAll()
-        for (_, task) in openingHosts { task.cancel() }
+        lastRequests.removeAll()
+        for task in openingHosts.values { task.cancel() }
         openingHosts.removeAll()
-        for (_, entry) in transports { await entry.transport.stop() }
+        for entry in transports.values { await entry.transport.stop() }
         transports.removeAll()
         transportLastUsed.removeAll()
         let pendingHibernations = hibernatingTasks.values.map(\.task)
@@ -983,7 +1376,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private func hibernateIdleTransports(
         excluding protectedIDs: Set<UUID>, maxIdle: Int? = nil, releaseIdleREPLs: Bool = false
     ) {
-        let activeIDs = Set(transports.keys.filter { hasActiveTurn(for: $0) })
+        let activeIDs = Set(
+            transports.keys.filter { hasActiveTurn(for: $0) || !harnessBackgroundTasks(in: $0).isEmpty })
         let toHibernate = SubprocessLifecycle.idleIDsToHibernate(
             lastUsed: transportLastUsed.filter { transports[$0.key] != nil },
             activeIDs: activeIDs, protectedIDs: protectedIDs, maxIdle: maxIdle ?? maxWarmIdleTransports)
@@ -993,7 +1387,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             transportLastUsed.removeValue(forKey: threadID)
             if !Self.resumesNatively(entry.transport.kind), savedSessions[threadID] == nil {
                 transports[threadID]?.handoffDelivered = false
-                transports[threadID]?.lastPrefetchedPage = nil
+                transports[threadID]?.givenPages = [:]
             }
             if let host = threadHosts[threadID], host.activeTurn == nil { host.releaseREPL() }
             let token = UUID()
@@ -1026,6 +1420,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         if let kept = transports[threadID], kept.providerID == providerID, kept.fingerprint == fingerprint,
             kept.spawnDirectoryPath == spawnDirectoryPath
         {
+            followBackgroundTasks(of: kept.transport, in: threadID)
             return (kept.transport, kept.sessionID, !kept.handoffDelivered)
         }
         let transport = harness.makeTransport(ohmBinaryPath: ohmPath)
@@ -1051,7 +1446,25 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 self.offerListener?(threadID, offer)
             }
         }
+        followBackgroundTasks(of: transport, in: threadID)
         return (entry.transport, entry.sessionID, true)
+    }
+
+    /// Follows the jobs `transport`'s agent runs on past its turns. A Stop ends them all, so those it runs from here on
+    /// belong to the present generation, and one that ends just as the person stops the chat never wakes it.
+    private func followBackgroundTasks(of transport: any HarnessTransport, in threadID: UUID) {
+        let generation = currentCancellationGeneration?(threadID)
+        transport.setBackgroundTaskObserver(
+            HarnessBackgroundTaskObserver(
+                onChanged: { [weak self] in Task { @MainActor in self?.onBackgroundWorkChanged?() } },
+                onCompletedWhileIdle: { [weak self, weak transport] completion in
+                    Task { @MainActor in
+                        guard OhmAIFeatures.shared.isEnabled, let self, let transport,
+                            self.transports[threadID]?.transport === transport
+                        else { return }
+                        await self.handleHarnessTaskCompletion(completion, in: threadID, generation: generation)
+                    }
+                }))
     }
 
     private func savedSessionID(
@@ -1094,15 +1507,19 @@ final class OhmMacAskBackend: BrowserAskBackend {
     }
 
     @concurrent nonisolated private static func handoff(
-        from priorTurns: [BrowserAskTurn], to harness: String, activeURLs: [String], isPrivateSpace: Bool
+        from priorTurns: [BrowserAskTurn], to harness: String, activeURLs: [String], isPrivateSpace: Bool,
+        includeProviderNames: Bool = true
     ) async -> HarnessHandoffPacket? {
         OhmContextLayer.buildHandoffContext(
-            messages: handoffTurns(from: priorTurns), targetHarness: harness, activeURLs: activeURLs,
-            isPrivateSpace: isPrivateSpace)
+            messages: handoffTurns(from: priorTurns, includeProviderNames: includeProviderNames),
+            targetHarness: harness, activeURLs: activeURLs, isPrivateSpace: isPrivateSpace)
     }
 
-    nonisolated static func handoffTurns(from priorTurns: [BrowserAskTurn]) -> [HarnessHandoffTurn] {
+    nonisolated static func handoffTurns(
+        from priorTurns: [BrowserAskTurn], includeProviderNames: Bool = true
+    ) -> [HarnessHandoffTurn] {
         var out: [HarnessHandoffTurn] = []
+        out.reserveCapacity(priorTurns.count)
         for turn in priorTurns {
             if !turn.promptMarkdown.isEmpty {
                 out.append(HarnessHandoffTurn(id: turn.id, role: .user, text: turn.promptMarkdown))
@@ -1114,7 +1531,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 HarnessHandoffTurn(
                     id: UUID(), role: .assistant,
                     text: reply.isEmpty ? turn.state.failureMessage ?? "Interrupted after the steps below." : reply,
-                    provider: turn.modelTitle, failed: turn.state.failureMessage != nil,
+                    provider: includeProviderNames ? turn.modelTitle : nil, failed: turn.state.failureMessage != nil,
                     steps: turn.endedByQuit
                         ? finished.map { step in
                             [step.toolName, Self.handoffDetail(of: step)].compactMap { $0 }.joined(separator: " ")
@@ -1122,6 +1539,23 @@ final class OhmMacAskBackend: BrowserAskBackend {
                         } : turn.steps.map(\.toolName)))
         }
         return out
+    }
+
+    /// What a tool call of `threadID` may do now: as the turn it runs in, unless its Space was locked meanwhile.
+    private func toolPolicy(of threadID: UUID) -> AgentPolicyContext {
+        guard let policy = threadHosts[threadID]?.activeTurn?.policy,
+            browser.allowsMemory(policy.effectiveMemoryAccess)
+        else { return Self.endedTurnPolicy }
+        return policy
+    }
+
+    private func toolRunner(
+        of threadID: UUID, on dispatcher: AgentToolDispatcher
+    ) -> @Sendable (AgentToolCall) async -> AgentToolResult {
+        { [weak self] call in
+            let policy = await self?.toolPolicy(of: threadID) ?? Self.endedTurnPolicy
+            return await dispatcher.dispatch(call, context: policy)
+        }
     }
 
     private func openHost(for threadID: UUID) async throws -> ThreadHost {
@@ -1145,17 +1579,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
             let server = OhmUnixMCPServer(
                 socketURL: directory.appending(path: "ohm.sock"), dispatcher: dispatcher, requireNonceHandshake: true,
                 policyContextProvider: { [weak self] in
-                    await MainActor.run {
-                        guard let self, let policy = self.threadHosts[threadID]?.activeTurn?.policy,
-                            self.browser.allowsMemory(policy.effectiveMemoryAccess)
-                        else {
-                            return AgentPolicyContext(isPrivateSpace: true, trustDialMode: .look)
-                        }
-                        return policy
-                    }
+                    await self?.toolPolicy(of: threadID) ?? Self.endedTurnPolicy
                 },
                 allowWorkspaceTools: true,
-                useCompactToolCatalog: true,
                 excludedToolNamesProvider: { [weak self] in
                     await MainActor.run { self?.threadHosts[threadID]?.excludedTools ?? [] }
                 })
@@ -1174,53 +1600,38 @@ final class OhmMacAskBackend: BrowserAskBackend {
             }
             await dispatcher.setReactiveWatcherProviders(
                 threadID: threadID,
-                processWatcher: { [weak self] in
-                    await MainActor.run { self?.processWatcher() }
-                },
                 pullRequestWatcher: { [weak self] in
                     await MainActor.run {
                         guard let self else { return nil }
                         let watcher = self.pullRequestWatcher()
-                        if let gen = self.currentCancellationGeneration?(threadID) {
-                            for existing in watcher.watches(forThread: threadID)
-                            where self.prWatchGenerations[existing.id] == nil {
-                                self.prWatchGenerations[existing.id] =
-                                    self.prWatchGenerationByThread[threadID] ?? gen
-                            }
-                            self.prWatchGenerationByThread[threadID] = gen
-                        }
+                        self.beginWatches(in: threadID)
                         return watcher
                     }
                 },
-                onJobRegistered: { [weak self] job in
-                    let handled = await MainActor.run { () -> Bool in
-                        guard let self, let register = self.registerBackgroundJobHandler else { return false }
-                        register(job.threadID, job.id.uuidString, job.label, job.awaited)
-                        return true
+                backgroundCommandWatcher: { [weak self] in
+                    await MainActor.run {
+                        guard let self else { return nil }
+                        let watcher = self.backgroundCommandWatcher()
+                        self.beginWatches(in: threadID)
+                        return watcher
                     }
-                    guard !handled,
-                        let lifecycle = await MainActor.run(body: {
-                            self?.makeOrchestrationHost?(job.threadID, UUID()) as? any AgentThreadLifecycleHost
-                        })
-                    else { return }
-                    await lifecycle.registerBackgroundTask(
-                        id: job.id.uuidString, source: "backgroundTask", title: job.label)
                 },
-                onJobUnwatched: { [weak self] id in
-                    guard
-                        let lifecycle = await MainActor.run(body: {
-                            self?.makeOrchestrationHost?(threadID, UUID()) as? any AgentThreadLifecycleHost
-                        })
-                    else { return }
-                    await lifecycle.unregisterBackgroundTask(id: id.uuidString)
+                downloadWatchHost: { [weak self] in
+                    await MainActor.run {
+                        guard let self else { return nil }
+                        return DownloadWatchHostAdapter(self)
+                    }
                 })
             await dispatcher.setSecretPromptHandler { [weak self] request in
                 guard let self else { return .cancelled }
                 return await self.requestSecret(request, threadID: threadID)
             }
-            await dispatcher.setREPLEvaluator { [weak host] code, policy in
+            await dispatcher.setQuestionHandler { [weak self] in
+                await self?.askQuestion($0, threadID: threadID) ?? .cancelled
+            }
+            await dispatcher.setREPLEvaluator { [weak host] code, policy, timeoutSeconds in
                 guard let repl = await host?.makeREPL() else { throw AgentDispatchError.replUnavailable }
-                return try await repl.evaluate(code, context: policy).reply
+                return try await repl.evaluate(code, context: policy, timeoutSeconds: timeoutSeconds).reply
             }
             SubprocessLifecycle.trackSocketDirectory(directory)
             do {
@@ -1246,17 +1657,39 @@ final class OhmMacAskBackend: BrowserAskBackend {
         request.page?.tabID ?? request.boundTabID
     }
 
+    /// The tabs of other Macs the chat may use: those that came with this prompt, whose first is the page it is about,
+    /// and those attached before. A prompt about a page of this Mac means that one.
+    static func peerTabs(for request: BrowserAskTurnRequest, takenOut: Set<UUID>) -> AgentPeerTabs {
+        let own = request.page?.peerTabs ?? []
+        let earlier = request.priorTurns.reversed().compactMap(\.attachedPage)
+        var seen = takenOut
+        var tabs: [AgentPeerTab] = []
+        for (tab, isOwn) in own.map({ ($0, true) }) + earlier.flatMap({ $0.peerTabs ?? [] }).map({ ($0, false) })
+        where tabs.count < maxPeerTabs && seen.insert(tab.id).inserted {
+            tabs.append(
+                AgentPeerTab(
+                    id: tab.id, title: tab.title, address: tab.address, macID: tab.macID, macName: tab.macName,
+                    isLive: tab.isLive, excerpt: isOwn ? tab.excerpt : nil))
+        }
+        let latest = ([request.page].compactMap(\.self) + earlier).first {
+            $0.tabID != nil || $0.peerTabs?.isEmpty == false
+        }
+        let current = latest?.tabID == nil ? latest?.peerTabs?.first?.id : nil
+        return AgentPeerTabs(tabs, currentID: current.flatMap { id in tabs.contains { $0.id == id } ? id : nil })
+    }
+
     private static func resumesNatively(_ kind: HarnessKind) -> Bool {
         kind == .claudeCode || kind == .codex || kind == .pi
     }
 
     private func prepareDispatcher(
-        _ dispatcher: AgentToolDispatcher, for tabIDs: [UUID], request: BrowserAskTurnRequest
+        _ dispatcher: AgentToolDispatcher, for tabIDs: [UUID], peerTabs: AgentPeerTabs, request: BrowserAskTurnRequest
     ) async {
         await dispatcher.replaceAttachedTab(
             tabIDs.first, with: Array(tabIDs.dropFirst()), isShown: request.page?.tabID != nil)
         await dispatcher.resetScopeForNewRun(
             personWords: request.personWords, personRequest: request.personRequest, attachedTabs: Set(tabIDs))
+        await dispatcher.setPeerTabs(peerTabs)
         if tabIDs.isEmpty {
             await dispatcher.handBack(attachedTabs: 1)
         } else {
@@ -1267,7 +1700,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private func finish(threadID: UUID, turnID: UUID, cleanupSecrets: Bool = false) {
         turns.finish(threadID: threadID, turnID: turnID)
         approvals.deny(turnID: turnID)
-        secretRouter.cancel(turnID: turnID)
+        cancelPrompts(turnID: turnID)
         guard let host = threadHosts[threadID] else { return }
         let ownsTurn = host.activeTurn?.turnID == turnID
         if ownsTurn {
@@ -1275,154 +1708,437 @@ final class OhmMacAskBackend: BrowserAskBackend {
             host.excludedTools = []
         }
         if host.activeTurn == nil { host.hand.release() }
+        if ownsTurn { host.hand.closeTabsLeftAlone() }
         Task {
             if ownsTurn {
                 await host.dispatcher.setOrchestrationHost(nil)
                 await host.server.cancelAllInFlightRequests()
                 if cleanupSecrets { await host.dispatcher.cleanupSecrets() }
+                await host.dispatcher.closeHiddenCopies()
+                await host.dispatcher.endComputerUse()
             }
-            await host.dispatcher.closeHiddenCopies()
-            await host.dispatcher.endComputerUse()
         }
     }
 
     // MARK: - Actions - Reactive Engines & Secrets
 
-    private func hooksEngine() -> OhmHooksEngine {
-        if let existing = hooksEngineStorage { return existing }
+    private func hooksIfConfigured() -> OhmHooksEngine? {
+        if let existing = hooksEngineStorage { return existing.snapshot().hooks.isEmpty ? nil : existing }
+        let home = FileManager.default.homeDirectoryForCurrentUser.path as NSString
+        guard
+            FileManager.default.fileExists(atPath: home.appendingPathComponent(".claude/settings.json"))
+                || FileManager.default.fileExists(atPath: home.appendingPathComponent(".ohm/hooks.json"))
+        else { return nil }
         let created = OhmHooksEngine()
         hooksEngineStorage = created
-        return created
+        return created.snapshot().hooks.isEmpty ? nil : created
     }
 
-    private func processWatcher() -> OhmProcessWatcher {
-        if let existing = processWatcherStorage { return existing }
-        let created = OhmProcessWatcher { [weak self] event in
-            Task { @MainActor [weak self] in await self?.handleWatchedJobEvent(event) }
-        }
-        processWatcherStorage = created
-        return created
+    nonisolated static func hasPersistedBackgroundWork(
+        scheduledTasksURL: URL = OhmScheduledTaskStore.defaultStoreURL,
+        prWatchesURL: URL = OhmPullRequestWatcher.defaultStoreURL,
+        commandWatchesURL: URL = OhmBackgroundCommandWatcher.defaultStoreURL,
+        restartLedgerURL: URL = AskRestartLedger.defaultStoreURL
+    ) -> Bool {
+        [scheduledTasksURL, prWatchesURL, commandWatchesURL, restartLedgerURL].contains(where: hasNonEmptyStore)
+    }
+
+    nonisolated private static func hasNonEmptyStore(at url: URL) -> Bool {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+            let size = (attrs[.size] as? NSNumber)?.uint64Value
+        else { return false }
+        return size > 2
+    }
+
+    /// The watched pull requests the UI may ask about, taken up with the cancellation generations.
+    var livePullRequestWatcher: OhmPullRequestWatcher? {
+        OhmAIFeatures.shared.isEnabled ? pullRequestWatcherStorage : nil
     }
 
     func installCancellationGenerationProvider(_ provider: @escaping @MainActor (_ threadID: UUID) -> UInt64) {
         currentCancellationGeneration = provider
-        if let existing = pullRequestWatcherStorage {
-            pinUnpinnedPRWatches(in: existing)
-        } else if FileManager.default.fileExists(atPath: OhmPullRequestWatcher.defaultStoreURL.path) {
+        pinWatches()
+        if pullRequestWatcherStorage == nil, OhmAIFeatures.shared.isEnabled,
+            Self.hasNonEmptyStore(at: OhmPullRequestWatcher.defaultStoreURL)
+        {
             _ = pullRequestWatcher()
+        }
+        if commandWatcherStorage == nil, OhmAIFeatures.shared.isEnabled,
+            Self.hasNonEmptyStore(at: OhmBackgroundCommandWatcher.defaultStoreURL)
+        {
+            _ = backgroundCommandWatcher()
         }
     }
 
-    private func pinUnpinnedPRWatches(in watcher: OhmPullRequestWatcher) {
-        for watch in watcher.watches() where prWatchGenerations[watch.id] == nil {
-            guard let gen = currentCancellationGeneration?(watch.threadID) else { continue }
-            prWatchGenerations[watch.id] = prWatchGenerationByThread[watch.threadID] ?? gen
-            if prWatchGenerationByThread[watch.threadID] == nil {
-                prWatchGenerationByThread[watch.threadID] = gen
-            }
+    func resumeBackgroundWork() {
+        guard OhmAIFeatures.shared.isEnabled else { return }
+        if Self.hasNonEmptyStore(at: OhmScheduledTaskStore.defaultStoreURL) {
+            _ = scheduledTaskStore()
+        }
+        if Self.hasNonEmptyStore(at: OhmPullRequestWatcher.defaultStoreURL) {
+            _ = pullRequestWatcher()
+        }
+        if Self.hasNonEmptyStore(at: OhmBackgroundCommandWatcher.defaultStoreURL) {
+            _ = backgroundCommandWatcher()
+        }
+    }
+
+    private func lifecycleHost(for threadID: UUID) -> (any AgentThreadLifecycleHost)? {
+        makeOrchestrationHost?(threadID, UUID()) as? any AgentThreadLifecycleHost
+    }
+
+    /// Pins what chat `threadID` already watches, so whatever its agent watches next belongs to the present generation.
+    private func beginWatches(in threadID: UUID) {
+        pinWatches(in: threadID)
+        if let generation = currentCancellationGeneration?(threadID) { watchGenerationByThread[threadID] = generation }
+    }
+
+    private func pinWatches(in threadID: UUID? = nil) {
+        pin((pullRequestWatcherStorage?.watches(forThread: threadID) ?? []).map { ($0.id, $0.threadID) })
+        pin((commandWatcherStorage?.watches(forThread: threadID) ?? []).map { ($0.id, $0.threadID) })
+    }
+
+    private func pin(_ watches: [(id: UUID, threadID: UUID)]) {
+        for watch in watches where watchGenerations[watch.id] == nil {
+            guard let current = currentCancellationGeneration?(watch.threadID) else { continue }
+            let generation = watchGenerationByThread[watch.threadID] ?? current
+            watchGenerations[watch.id] = generation
+            watchGenerationByThread[watch.threadID] = generation
         }
     }
 
     private func pullRequestWatcher() -> OhmPullRequestWatcher {
         if let existing = pullRequestWatcherStorage { return existing }
         let created = OhmPullRequestWatcher { [weak self] event in
-            Task { @MainActor [weak self] in await self?.handlePRWatchEvent(event) }
+            Task { @MainActor [weak self] in
+                guard OhmAIFeatures.shared.isEnabled else { return }
+                await self?.handlePRWatchEvent(event)
+            }
+        }
+        created.setChangeHandler { [weak self] in
+            Task { @MainActor [weak self] in self?.onBackgroundWorkChanged?() }
         }
         created.loadIfNeeded()
         pullRequestWatcherStorage = created
-        pinUnpinnedPRWatches(in: created)
+        pin(created.watches().map { ($0.id, $0.threadID) })
         return created
+    }
+
+    private func backgroundCommandWatcher() -> OhmBackgroundCommandWatcher {
+        if let existing = commandWatcherStorage { return existing }
+        let created = OhmBackgroundCommandWatcher { [weak self] event in
+            Task { @MainActor [weak self] in
+                guard OhmAIFeatures.shared.isEnabled else { return }
+                await self?.handleCommandWatchEvent(event)
+            }
+        }
+        created.setChangeHandler { [weak self] in
+            Task { @MainActor [weak self] in self?.onBackgroundWorkChanged?() }
+        }
+        commandWatcherStorage = created
+        created.loadIfNeeded()
+        pin(created.watches().map { ($0.id, $0.threadID) })
+        return created
+    }
+
+    func commandWatchSnapshots(in threadID: UUID) -> [OhmWatchedCommandSnapshot] {
+        commandWatcherStorage?.snapshots(forThread: threadID) ?? []
+    }
+
+    func downloadWatchSnapshots(in threadID: UUID) -> [(id: UUID, title: String, startedAt: Date, progress: String?)] {
+        watchedDownloads.values
+            .filter { $0.threadID == threadID }
+            .sorted { $0.startedAt < $1.startedAt }
+            .map { ($0.id, $0.title, $0.startedAt, $0.progress) }
+    }
+
+    private func startFollowingDownloadsIfNeeded() {
+        guard !isFollowingDownloads else { return }
+        isFollowingDownloads = true
+        browser.application.browser.core.followDownloads(self) { [weak self] download in
+            Task { @MainActor [weak self] in self?.downloadChanged(download) }
+        }
+    }
+
+    private func watchDownload(id downloadID: UUID, title: String?, threadID: UUID) throws -> AgentWatchedDownload {
+        guard let download = browser.application.pages.downloadCenter.item(downloadID) else {
+            throw AgentDispatchError.invalidArguments("No download found with id \(downloadID.uuidString).")
+        }
+        let openSpaces = browser.spaces().filter { $0.profileID == download.profileID }
+        guard !openSpaces.isEmpty, openSpaces.allSatisfy({ !browser.application.spaceAccess.isLocked($0) }) else {
+            throw AgentDispatchError.privateSpaceReadBlocked
+        }
+        let cleanTitle =
+            title?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? download.filename
+        if !download.phase.isLive {
+            return AgentWatchedDownload(
+                id: download.id, downloadID: download.id, title: cleanTitle,
+                state: download.phase.name, path: download.destinationURL?.path ?? download.destination)
+        }
+        startFollowingDownloadsIfNeeded()
+        if let existing = watchedDownloads.values.first(where: {
+            $0.threadID == threadID && $0.downloadID == downloadID
+        }) {
+            return AgentWatchedDownload(
+                id: existing.id, downloadID: existing.downloadID, title: existing.title,
+                state: download.phase.name, path: download.destinationURL?.path ?? download.destination)
+        }
+        let watch = WatchedDownload(
+            id: UUID(), downloadID: downloadID, threadID: threadID, title: cleanTitle,
+            startedAt: Date(), generation: currentCancellationGeneration?(threadID),
+            progress: download.liveStatusSummary)
+        watchedDownloads[watch.id] = watch
+        onBackgroundWorkChanged?()
+        return AgentWatchedDownload(
+            id: watch.id, downloadID: watch.downloadID, title: watch.title,
+            state: download.phase.name, path: download.destinationURL?.path ?? download.destination)
+    }
+
+    private func listWatchedDownloads(in threadID: UUID) -> [AgentWatchedDownload] {
+        watchedDownloads.values
+            .filter { $0.threadID == threadID }
+            .sorted { $0.startedAt < $1.startedAt }
+            .map { watch in
+                let dl = browser.application.pages.downloadCenter.item(watch.downloadID)
+                return AgentWatchedDownload(
+                    id: watch.id, downloadID: watch.downloadID, title: watch.title,
+                    state: dl?.phase.name ?? "unknown", path: dl?.destinationURL?.path ?? dl?.destination)
+            }
+    }
+
+    private func downloadChanged(_ download: DownloadState) {
+        let matching = watchedDownloads.values.filter { $0.downloadID == download.id }
+        guard !matching.isEmpty else { return }
+        if download.phase.isLive {
+            var changed = false
+            let summary = download.liveStatusSummary
+            for watch in matching where watchedDownloads[watch.id]?.progress != summary {
+                watchedDownloads[watch.id]?.progress = summary
+                changed = true
+            }
+            if changed { onBackgroundWorkChanged?() }
+            return
+        }
+        let path = download.destinationURL?.path ?? download.destination
+        let outcome = download.phase.isComplete ? "completed" : "failed"
+        let headline =
+            download.phase.isComplete
+            ? "Download finished: \(download.filename)"
+            : "Download \(download.phase.name): \(download.filename)"
+        let prompt =
+            if download.phase.isComplete, let path, !path.isEmpty {
+                "\(headline)\nFile: \(path)\nSize: \(download.statusSummary)"
+            } else {
+                "\(headline)\nStatus: \(download.statusSummary)"
+            }
+        for watch in matching {
+            watchedDownloads.removeValue(forKey: watch.id)
+            onBackgroundWorkChanged?()
+            Task { @MainActor [weak self] in
+                guard OhmAIFeatures.shared.isEnabled, let self else { return }
+                await self.deliverWake(
+                    to: watch.threadID, from: .download, outcome: outcome, summary: headline,
+                    prompt: prompt, taskID: watch.id.uuidString, generation: watch.generation)
+            }
+        }
+    }
+
+    var liveScheduledTaskStore: OhmScheduledTaskStore? {
+        guard OhmAIFeatures.shared.isEnabled else { return nil }
+        if let existing = scheduledTaskStoreStorage { return existing }
+        return scheduledTaskStore()
     }
 
     private func scheduledTaskStore() -> OhmScheduledTaskStore {
         if let existing = scheduledTaskStoreStorage { return existing }
-        let created = OhmScheduledTaskStore(delivering: { [weak self] task in
-            await self?.handleScheduledTask(task) ?? false
-        })
+        let created = OhmScheduledTaskStore(
+            preflight: { [weak self] task in
+                try await MainActor.run {
+                    guard let self, OhmAIFeatures.shared.isEnabled,
+                        let ask = self.browser.application.intelligence?.ask,
+                        let space = task.ownerSpaceID, self.browser.spaces().contains(where: { $0.id == space })
+                    else { throw CocoaError(.fileReadNoPermission) }
+                    try ask.checkScheduledWake(task)
+                }
+            },
+            delivering: { [weak self] task in
+                guard await MainActor.run(body: { OhmAIFeatures.shared.isEnabled }) else { return false }
+                return try await self?.handleScheduledTask(task) ?? false
+            })
+        created.setChangeHandler { [weak self] in
+            Task { @MainActor [weak self] in self?.onBackgroundWorkChanged?() }
+        }
         created.loadIfNeeded()
         scheduledTaskStoreStorage = created
         return created
     }
 
-    private func handleWatchedJobEvent(_ event: OhmWatchedJobEvent) async {
-        guard let lifecycle = makeOrchestrationHost?(event.threadID, UUID()) as? any AgentThreadLifecycleHost else {
-            return
+    /// The jobs chat `threadID`'s agent runs on past its turns with its own tools.
+    func harnessBackgroundTasks(in threadID: UUID) -> [HarnessPendingBackgroundTask] {
+        transports[threadID]?.transport.pendingBackgroundTasks ?? []
+    }
+
+    @discardableResult
+    func cancelHarnessBackgroundTask(id taskID: String, in threadID: UUID) -> Bool {
+        transports[threadID]?.transport.stopBackgroundTask(id: taskID) == true
+    }
+
+    func cancelAllHarnessBackgroundTasks(in threadID: UUID) {
+        transports[threadID]?.transport.stopAllBackgroundTasks()
+    }
+
+    @discardableResult
+    func cancelCommandWatch(id taskID: String, in threadID: UUID) -> Bool {
+        guard let id = UUID(uuidString: taskID),
+            commandWatcherStorage?.watches(forThread: threadID).contains(where: { $0.id == id }) == true
+        else { return false }
+        watchGenerations.removeValue(forKey: id)
+        return commandWatcherStorage?.stop(id: id, forThread: threadID) == true
+    }
+
+    func cancelAllCommandWatches(in threadID: UUID) {
+        for watch in commandWatcherStorage?.watches(forThread: threadID) ?? [] {
+            watchGenerations.removeValue(forKey: watch.id)
         }
-        switch event {
-        case .completed(let job, let exitCode, let logTail, let note):
-            let outcome = exitCode == 0 ? "done" : (exitCode == nil ? "exited" : "failed")
-            let summary =
-                exitCode.map { "\(job.label) exited (\($0))" }
-                ?? note.map { "\(job.label): \($0)" }
-                ?? "\(job.label) exited"
-            var wakePrompt = "Watched job \"\(job.label)\" (PID \(job.pid)) [\(outcome)]: \(summary)."
-            if let logTail, !logTail.isEmpty { wakePrompt += "\nLog tail:\n\(logTail)" }
-            await lifecycle.completeBackgroundTask(
-                id: job.id.uuidString, outcome: outcome, summary: summary, wakePrompt: wakePrompt)
-        case .timedOut(let job, let logTail):
-            let summary = "\(job.label) timed out"
-            var wakePrompt =
-                "Watched job \"\(job.label)\" (PID \(job.pid)) timed out after "
-                + "\(Int(job.timeoutSeconds ?? 0))s."
-            if let logTail, !logTail.isEmpty { wakePrompt += "\nLog tail:\n\(logTail)" }
-            await lifecycle.completeBackgroundTask(
-                id: job.id.uuidString, outcome: "timed_out", summary: summary, wakePrompt: wakePrompt)
+        commandWatcherStorage?.stopAll(forThread: threadID)
+    }
+
+    @discardableResult
+    func cancelDownloadWatch(id taskID: String, in threadID: UUID) -> Bool {
+        guard let id = UUID(uuidString: taskID), let watch = watchedDownloads[id], watch.threadID == threadID
+        else { return false }
+        watchedDownloads.removeValue(forKey: id)
+        onBackgroundWorkChanged?()
+        return true
+    }
+
+    func cancelAllDownloadWatches(in threadID: UUID) {
+        let removed = watchedDownloads.values.filter { $0.threadID == threadID }.map(\.id)
+        guard !removed.isEmpty else { return }
+        for id in removed { watchedDownloads.removeValue(forKey: id) }
+        onBackgroundWorkChanged?()
+    }
+
+    @discardableResult
+    func cancelPRWatch(id taskID: String, in threadID: UUID) -> Bool {
+        guard let id = UUID(uuidString: taskID),
+            pullRequestWatcherStorage?.watches(forThread: threadID).contains(where: { $0.id == id }) == true
+        else { return false }
+        pullRequestWatcherStorage?.unwatch(id: id)
+        watchGenerations.removeValue(forKey: id)
+        return true
+    }
+
+    func cancelAllPRWatches(in threadID: UUID) {
+        for watch in pullRequestWatcherStorage?.watches(forThread: threadID) ?? [] {
+            watchGenerations.removeValue(forKey: watch.id)
         }
+        pullRequestWatcherStorage?.unwatchAll(forThread: threadID)
+    }
+
+    /// Stops the agent's own job `taskID` of chat `threadID`, or watching that command/download/PR.
+    @discardableResult
+    func cancelTrackedBackgroundTask(id taskID: String, in threadID: UUID) -> Bool {
+        cancelHarnessBackgroundTask(id: taskID, in: threadID)
+            || cancelCommandWatch(id: taskID, in: threadID)
+            || cancelDownloadWatch(id: taskID, in: threadID)
+            || cancelPRWatch(id: taskID, in: threadID)
+    }
+
+    func cancelAllTrackedBackgroundTasks(in threadID: UUID) {
+        cancelAllHarnessBackgroundTasks(in: threadID)
+        cancelAllCommandWatches(in: threadID)
+        cancelAllDownloadWatches(in: threadID)
+        cancelAllPRWatches(in: threadID)
+        watchGenerationByThread.removeValue(forKey: threadID)
+    }
+
+    private func handleCommandWatchEvent(_ event: OhmWatchedCommandEvent) async {
+        await wake(
+            event.watch.threadID, from: .backgroundTask, outcome: event.outcome, summary: event.summary,
+            prompt: event.prompt, watchID: event.watch.id, isOver: true)
+    }
+
+    private func handleHarnessTaskCompletion(
+        _ completion: HarnessBackgroundTaskCompletion, in threadID: UUID, generation: UInt64?
+    ) async {
+        // A subagent's summary is its whole report, which the agent reads and the divider only names.
+        let isShort = completion.summary.count <= 140 && !completion.summary.contains(where: \.isNewline)
+        await deliverWake(
+            to: threadID, from: .backgroundTask, outcome: completion.outcome,
+            summary: isShort ? completion.summary : "\(completion.title) \(completion.outcome)",
+            prompt: "Background task \"\(completion.title)\" (\(completion.taskID)) [\(completion.outcome)]: "
+                + "\(completion.summary)\nAny interruption just before this came from Ohm, not the person.",
+            taskID: completion.taskID, generation: generation)
     }
 
     private func handlePRWatchEvent(_ event: OhmPRWatchEvent) async {
-        let trackedGeneration =
-            (event.stopped
-                ? prWatchGenerations.removeValue(forKey: event.watch.id)
-                : prWatchGenerations[event.watch.id])
-            ?? prWatchGenerationByThread[event.watch.threadID]
-        let generation: UInt64?
-        if let trackedGeneration {
-            if !event.stopped, prWatchGenerations[event.watch.id] == nil {
-                prWatchGenerations[event.watch.id] = trackedGeneration
-            }
-            generation = trackedGeneration
-        } else if let storeGeneration = currentCancellationGeneration?(event.watch.threadID) {
-            // Restored watches without an in-memory generation pin are rejected if the thread was stopped since restore.
-            if storeGeneration > 1 { return }
-            if !event.stopped { prWatchGenerations[event.watch.id] = storeGeneration }
-            generation = storeGeneration
-        } else {
-            generation = nil
-        }
         let outcome = event.stopped ? "stopped" : (event.bullets.first?.rawValue ?? "updated")
         let summary = "PR \(event.watch.repository)#\(event.watch.prNumber): \(event.summary)"
-        if let enqueueWakeHandler {
-            enqueueWakeHandler(
-                event.watch.threadID, .monitor, outcome, summary, [event.watch.id.uuidString], summary, .immediate,
-                generation)
-            return
-        }
-        guard let lifecycle = makeOrchestrationHost?(event.watch.threadID, UUID()) as? any AgentThreadLifecycleHost
-        else { return }
-        await lifecycle.enqueueWake(
-            source: "monitor", outcome: outcome, summary: summary, taskIDs: [event.watch.id.uuidString],
-            prompt: summary, mode: "immediate")
+        await wake(
+            event.watch.threadID, from: .monitor, outcome: outcome, summary: summary, prompt: summary,
+            watchID: event.watch.id, isOver: event.stopped)
     }
 
-    private func handleScheduledTask(_ task: OhmScheduledTask) async -> Bool {
+    /// Wakes chat `threadID` for what it watches, unless the chat was stopped since the watch began.
+    private func wake(
+        _ threadID: UUID, from source: AskWakeSource, outcome: String, summary: String, prompt: String,
+        watchID: UUID, isOver: Bool
+    ) async {
+        let current = currentCancellationGeneration?(threadID)
+        let pinned = watchGenerations[watchID] ?? watchGenerationByThread[threadID]
+        // One with no pin left was restored, and is turned away if the chat was stopped since.
+        if pinned == nil, let current, current > 1 { return }
+        let generation = pinned ?? current
+        watchGenerations[watchID] = isOver ? nil : generation
+        await deliverWake(
+            to: threadID, from: source, outcome: outcome, summary: summary, prompt: prompt,
+            taskID: watchID.uuidString, generation: generation)
+    }
+
+    private func deliverWake(
+        to threadID: UUID, from source: AskWakeSource, outcome: String, summary: String, prompt: String,
+        taskID: String, generation: UInt64?
+    ) async {
+        if let enqueueWakeHandler {
+            enqueueWakeHandler(threadID, source, outcome, summary, [taskID], prompt, .immediate, generation)
+            return
+        }
+        guard let lifecycle = lifecycleHost(for: threadID) else { return }
+        await lifecycle.enqueueWake(
+            source: source.rawValue, outcome: outcome, summary: summary, taskIDs: [taskID], prompt: prompt,
+            mode: "immediate")
+    }
+
+    private func handleScheduledTask(_ task: OhmScheduledTask) async throws -> Bool {
+        try browser.application.intelligence?.ask.checkScheduledWake(task)
         guard let scheduledTaskDeliverer else {
-            Self.logger.info("Scheduled task '\(task.title, privacy: .public)' fired without a delivery handler.")
+            Self.logger.info("Scheduled task fired without a delivery handler.")
             return false
         }
         return await scheduledTaskDeliverer(task)
     }
 
-    var pendingSecretRequestsByThread: [UUID: SecretPromptRequest] {
-        secretRouter.pendingRequestsByThread
-    }
-
-    func pendingSecretRequest(for threadID: UUID) -> SecretPromptRequest? {
-        secretRouter.pendingRequest(for: threadID)
-    }
-
     func answerSecret(requestID: UUID, values: [String: String], approved: Bool) {
-        secretRouter.answer(requestID: requestID, values: values, approved: approved)
+        secretRouter.answer(
+            requestID, with: approved ? SecretPromptResponse(approved: true, values: values) : .cancelled)
+    }
+
+    func answerQuestion(_ requestID: UUID, with response: UserQuestionResponse, hostDeviceID: UUID?) async -> Bool {
+        questionRouter.answer(requestID, with: response)
+    }
+
+    private func askQuestion(_ request: UserQuestionRequest, threadID: UUID) async -> UserQuestionResponse {
+        guard let turnID = threadHosts[threadID]?.activeTurn?.turnID,
+            turns.isActive(threadID: threadID, turnID: turnID)
+        else { return .cancelled }
+        return await questionRouter.request(request, threadID: threadID, turnID: turnID)
+    }
+
+    /// Ends what tools still ask of the person, as if they had dismissed it.
+    private func cancelPrompts(threadID: UUID? = nil, turnID: UUID? = nil) {
+        secretRouter.cancel(threadID: threadID, turnID: turnID)
+        questionRouter.cancel(threadID: threadID, turnID: turnID)
     }
 
     private func requestSecret(_ request: SecretPromptRequest, threadID: UUID) async -> SecretPromptResponse {
@@ -1465,6 +2181,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
             case .hostAlias: String(localized: "Related site")
             case .projectBinding: String(localized: "This project")
             case .routineBinding: String(localized: "This routine")
+            case .spaceRule where receipt.scopeLabel == MemoryBlockMetadata.Scope.global.label:
+                String(localized: "Every Space")
             case .spaceRule: String(localized: "This Space")
             case .pinned: String(localized: "Pinned")
             case .lexicalBM25: String(localized: "Matches your question")
@@ -1475,79 +2193,77 @@ final class OhmMacAskBackend: BrowserAskBackend {
     }
 }
 
-/// Routes ephemeral `request_secret` prompts to the originating thread's approval dock without
-/// persisting values or popping sheets over unrelated active windows.
+/// Shows what a tool asks of the person in the chat it runs in, one card at a time, and waits for the answer there
+/// without persisting it or popping sheets over unrelated active windows.
 @MainActor
-final class OhmAskSecretRouter {
+final class OhmAskPromptRouter<Request: Sendable, Response: Sendable> {
     // MARK: - Types
 
     private struct Pending {
         let threadID: UUID
         let turnID: UUID
-        let request: SecretPromptRequest
-        let continuation: CheckedContinuation<SecretPromptResponse, Never>
+        let request: Request
+        let continuation: CheckedContinuation<Response, Never>
     }
 
     // MARK: - Variables
 
-    var onChanged: (@MainActor (_ threadID: UUID, _ request: SecretPromptRequest?) -> Void)?
-    private var pending: [UUID: Pending] = [:]
+    var onChanged: (@MainActor (_ threadID: UUID, _ request: Request?) -> Void)?
+    /// In the order they were asked.
+    private var pending: [Pending] = []
+    private let id: @Sendable (Request) -> UUID
+    private let cancelled: Response
 
-    var pendingRequestsByThread: [UUID: SecretPromptRequest] {
-        var result: [UUID: SecretPromptRequest] = [:]
-        for entry in pending.values where result[entry.threadID] == nil {
-            result[entry.threadID] = entry.request
-        }
-        return result
+    // MARK: - Initializers
+
+    init(id: @escaping @Sendable (Request) -> UUID, cancelled: Response) {
+        (self.id, self.cancelled) = (id, cancelled)
     }
 
     // MARK: - Actions
 
-    func pendingRequest(for threadID: UUID) -> SecretPromptRequest? {
-        pending.values.first { $0.threadID == threadID }?.request
-    }
-
-    func request(
-        _ request: SecretPromptRequest, threadID: UUID, turnID: UUID
-    ) async -> SecretPromptResponse {
-        let id = request.requestID
+    func request(_ request: Request, threadID: UUID, turnID: UUID) async -> Response {
+        let requestID = id(request)
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 guard !Task.isCancelled else {
-                    continuation.resume(returning: .cancelled)
+                    continuation.resume(returning: cancelled)
                     return
                 }
-                pending[id] = Pending(
-                    threadID: threadID, turnID: turnID, request: request, continuation: continuation)
-                onChanged?(threadID, request)
+                pending.append(
+                    Pending(threadID: threadID, turnID: turnID, request: request, continuation: continuation))
+                show(in: threadID)
             }
         } onCancel: {
             Task { @MainActor [weak self] in
-                self?.resolve(requestID: id, response: .cancelled)
+                guard let self else { return }
+                self.answer(requestID, with: self.cancelled)
             }
         }
     }
 
-    func answer(requestID: UUID, values: [String: String], approved: Bool) {
-        resolve(
-            requestID: requestID,
-            response: approved ? SecretPromptResponse(approved: true, values: values) : .cancelled)
+    /// False when nobody waits for it any more.
+    @discardableResult
+    func answer(_ requestID: UUID, with response: Response) -> Bool {
+        guard let index = pending.firstIndex(where: { id($0.request) == requestID }) else { return false }
+        let entry = pending.remove(at: index)
+        show(in: entry.threadID)
+        entry.continuation.resume(returning: response)
+        return true
     }
 
     func cancel(threadID: UUID? = nil, turnID: UUID? = nil) {
-        let matches: (Pending) -> Bool = {
-            (threadID == nil || $0.threadID == threadID) && (turnID == nil || $0.turnID == turnID)
+        for entry in pending
+        where (threadID == nil || entry.threadID == threadID) && (turnID == nil || entry.turnID == turnID) {
+            answer(id(entry.request), with: cancelled)
         }
-        let ids = pending.compactMap { matches($0.value) ? $0.key : nil }
-        for id in ids { resolve(requestID: id, response: .cancelled) }
     }
 
-    private func resolve(requestID: UUID, response: SecretPromptResponse) {
-        guard let entry = pending.removeValue(forKey: requestID) else { return }
-        onChanged?(entry.threadID, pendingRequest(for: entry.threadID))
-        entry.continuation.resume(returning: response)
-    }
+    private func show(in threadID: UUID) { onChanged?(threadID, pending.first { $0.threadID == threadID }?.request) }
 }
+
+typealias OhmAskSecretRouter = OhmAskPromptRouter<SecretPromptRequest, SecretPromptResponse>
+typealias OhmAskQuestionRouter = OhmAskPromptRouter<UserQuestionRequest, UserQuestionResponse>
 
 /// Routes each turn's approval questions to that turn's own card while it runs.
 @MainActor
@@ -1559,12 +2275,6 @@ final class OhmAskApprovalRouter {
         let turnID: UUID
         let answer: CheckedContinuation<Bool, Never>
         let computer: ComputerQuestion?
-        let folder: String?
-    }
-
-    private struct ChatFolder: Hashable {
-        let chatID: UUID
-        let path: String
     }
 
     private struct PendingWorkspace {
@@ -1579,7 +2289,6 @@ final class OhmAskApprovalRouter {
     private let trust: @MainActor (_ threadID: UUID) -> OhmAskTrust
     private var pending: [UUID: Pending] = [:]
     private var pendingWorkspace: [UUID: PendingWorkspace] = [:]
-    private var allowedFolders: Set<ChatFolder> = []
 
     // MARK: - Initializers
 
@@ -1598,7 +2307,7 @@ final class OhmAskApprovalRouter {
     ) -> AgentPolicyContext {
         AgentPolicyContext(
             isPrivateSpace: access.isPrivateSpace,
-            trustDialMode: trust(threadID).dial == .look ? .look : .ask,
+            trustDialMode: trust(threadID).dial,
             computerUseEnabled: OhmMacComputer.isEnabled,
             memoryAccess: access,
             approvalHandler: { [weak self] request in
@@ -1615,9 +2324,6 @@ final class OhmAskApprovalRouter {
                 }
             },
             permissions: { [trust] in await trust(threadID).permissions },
-            onUnaskedPayment: { request in
-                events.yield(.paidUnasked(summary: request.actionSummary, site: request.domain))
-            },
             onVaultUsed: { [weak self] use in
                 await MainActor.run {
                     guard self?.isRunning(threadID, turnID) == true else { return }
@@ -1629,10 +2335,10 @@ final class OhmAskApprovalRouter {
 
     func answer(_ approvalID: UUID, allowed: Bool, always: Bool) {
         guard let entry = pending.removeValue(forKey: approvalID) else { return }
-        if allowed, always, let folder = entry.folder {
-            allowedFolders.insert(ChatFolder(chatID: entry.threadID, path: folder))
+        if allowed, let question = entry.computer {
+            ComputerAppGrants.saved.allowInChat(question)
+            if always, question.subject == .use { ComputerAppGrants.saved.set(.always, for: question.app) }
         }
-        if allowed, let question = entry.computer { ComputerAppGrants.saved.allowInChat(question) }
         entry.answer.resume(returning: allowed)
     }
 
@@ -1648,6 +2354,7 @@ final class OhmAskApprovalRouter {
     }
 
     func deny(threadID: UUID? = nil, turnID: UUID? = nil) {
+        guard !pending.isEmpty || !pendingWorkspace.isEmpty else { return }
         let matches: (UUID, UUID) -> Bool = { (threadID ?? $0) == $0 && (turnID ?? $1) == $1 }
         for id in pending.compactMap({ matches($1.threadID, $1.turnID) ? $0 : nil }) {
             pending.removeValue(forKey: id)?.answer.resume(returning: false)
@@ -1658,17 +2365,14 @@ final class OhmAskApprovalRouter {
         }
     }
 
-    private func ask(
+    func ask(
         _ request: AgentApprovalRequest, threadID: UUID, turnID: UUID,
         events: AsyncStream<BrowserAskEvent>.Continuation
     ) async -> Bool {
         guard !Task.isCancelled, isRunning(threadID, turnID) else { return false }
-        if let folder = request.folder {
-            let gate = trust(threadID).permissions.folder(
-                true, isPrivateSpace: false,
-                isAllowedInChat: allowedFolders.contains(ChatFolder(chatID: threadID, path: folder)))
-            guard gate.asks else { return gate.changes }
-        } else {
+        if request.folder != nil {
+            if let decision = trust(threadID).permissions.escalatedFolderApprovalDecision { return decision }
+        } else if request.computer != nil {
             switch trust(threadID).decision(on: request) {
             case .allow: return true
             case .block: return false
@@ -1680,7 +2384,7 @@ final class OhmAskApprovalRouter {
             approval: Self.approval(request), cancelled: false,
             store: {
                 pending[request.requestID] = Pending(
-                    threadID: threadID, turnID: turnID, answer: $0, computer: request.computer, folder: request.folder)
+                    threadID: threadID, turnID: turnID, answer: $0, computer: request.computer)
             },
             take: { $0.pending.removeValue(forKey: $1)?.answer })
     }
@@ -1744,21 +2448,15 @@ final class OhmAskApprovalRouter {
             return approval
         }
         let signsIn = request.toolName == AgentToolDispatcher.signInTool
-        let canTakeover = signsIn || request.tabID != nil || request.appName != nil
-        var approval = BrowserAskApproval(
+        return BrowserAskApproval(
             id: request.requestID, summary: request.actionSummary, site: request.domain,
             toolName: request.appName ?? request.folder.map(AskSessionStore.abbreviateHome) ?? request.toolName,
             detail: request.detail,
             actionVerb: signsIn ? String(localized: "Done") : request.kind == .pay ? String(localized: "Pay") : nil,
             isUndoable: !signsIn && request.proposedAction.tier < .tier2Irreversible
                 && request.signedInTextSource == nil,
-            reason: request.reason, tabID: request.tabID, signInNeed: request.signInNeed, canTakeover: canTakeover)
-        if request.folder != nil {
-            approval.alwaysTitle = String(localized: "Allow in This Chat")
-        } else if approval.isUndoable, !approval.site.isEmpty {
-            approval.alwaysTitle = String(localized: "Always Allow on \(approval.site)")
-        }
-        return approval
+            reason: request.reason, tabID: request.tabID, signInNeed: request.signInNeed,
+            canTakeover: signsIn || request.tabID != nil || request.appName != nil)
     }
 
     static func workspaceApproval(_ request: WorkspaceApprovalRequest) -> BrowserAskApproval {

@@ -28,6 +28,7 @@ struct MobileBrowserCommands: Commands {
             menu(.view)
             if UIDevice.current.userInterfaceIdiom == .pad {
                 Divider()
+                viewScreenMenu
                 Button("Customize Toolbar…", systemImage: "slider.horizontal.3") {
                     context?.model.send(.present(.customizeToolbar))
                 }
@@ -37,6 +38,35 @@ struct MobileBrowserCommands: Commands {
     }
 
     // MARK: - Actions - Menus
+
+    private var screenModel: MobileBrowserRootModel? {
+        guard let context, !context.isPrivate, !context.model.selectedSpaceIsLocked,
+            context.model.presentation.sheet == nil
+        else { return nil }
+        return context.model
+    }
+
+    @ViewBuilder private var viewScreenMenu: some View {
+        if let model = screenModel {
+            Menu("View Screen", systemImage: "display") {
+                if model.pairedMacs.isEmpty {
+                    Label("No Linked Macs", systemImage: "desktopcomputer").labelStyle(.titleAndIcon)
+                }
+                ForEach(model.pairedMacs) { mac in
+                    Button(mac.name, systemImage: mac.symbol) {
+                        guard let current = screenModel, current === model,
+                            let linked = current.pairedMacs.first(where: { $0.id == mac.id && $0.isReachable })
+                        else { return }
+                        current.askStore?.takeover.viewScreen(
+                            of: linked.id, named: linked.name, in: current.browser.windowID)
+                    }
+                    .disabled(!mac.isReachable)
+                }
+                .labelStyle(.titleAndIcon)
+            }
+            .labelStyle(.titleAndIcon)
+        }
+    }
 
     private func menu(
         _ menu: ShortcutMenu, excluding excluded: ShortcutCommand? = nil, selects target: NumberedSelectionTarget? = nil
@@ -63,6 +93,7 @@ private struct MobileBrowserCommandMenu: View {
             let commands = group.filter { command in
                 guard command != excluded, command.selects == nil else { return false }
                 if command == .newWindow { return true }
+                if command == .closeWindow { return UIDevice.current.userInterfaceIdiom == .pad }
                 guard let action = MobileBrowserCommand.all[command] else { return false }
                 return context.map(action.isAvailable) ?? true
             }
@@ -107,30 +138,6 @@ private struct MobileBrowserCommandMenu: View {
 /// The menu's item for a command: its title and symbol, the platform's action
 /// and the person's chord, enabled while the window can run it.
 private struct MobileBrowserCommandButton: View {
-    // MARK: - Types
-
-    private struct Alias {
-        let command: ShortcutCommand
-        let title: LocalizedStringResource
-        let shortcut: KeyboardShortcut
-    }
-
-    // MARK: - Static Variables
-
-    /// Second chords for commands the table already carries; the store holds
-    /// exactly one binding per command, so these stay literal to preserve
-    /// ⌘←/→ and ⇧⌘[/] on iPad hardware keyboards when a person rebinds them.
-    private static let aliases: [ShortcutCommand: [Alias]] = [
-        .back: [.init(command: .back, title: "Back (Arrow)", shortcut: .init(.leftArrow))],
-        .forward: [.init(command: .forward, title: "Forward (Arrow)", shortcut: .init(.rightArrow))],
-        .nextTab: [
-            .init(
-                command: .previousTab, title: "Previous Tab (Bracket)",
-                shortcut: .init("[", modifiers: [.command, .shift])),
-            .init(command: .nextTab, title: "Next Tab (Bracket)", shortcut: .init("]", modifiers: [.command, .shift])),
-        ],
-    ]
-
     // MARK: - Variables
 
     let command: ShortcutCommand
@@ -138,6 +145,7 @@ private struct MobileBrowserCommandButton: View {
     let context: MobileBrowserCommandContext?
 
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissWindow) private var dismissWindow
 
     // MARK: - Body
 
@@ -145,27 +153,96 @@ private struct MobileBrowserCommandButton: View {
         if command == .newWindow {
             Button("New Window", systemImage: command.symbol) { openWindow(value: MobileWindowRequest()) }
                 .keyboardShortcut(shortcuts.keyboardShortcut(for: command))
+        } else if command == .closeWindow {
+            Button("Close Window", systemImage: command.symbol) { dismissWindow() }
+                .keyboardShortcut(
+                    shortcuts.keyboardShortcut(for: command)
+                        ?? (shortcuts.isCustomized(command)
+                            ? nil : KeyboardShortcut("w", modifiers: [.command, .shift]))
+                )
+                .disabled(context == nil)
         } else if let action = MobileBrowserCommand.all[command] {
-            button(
-                command, title: action.menuTitle(context) ?? command.menuTitle ?? command.title,
-                shortcut: shortcuts.keyboardShortcut(for: command))
-            ForEach(Self.aliases[command] ?? [], id: \.shortcut) {
-                button($0.command, title: $0.title, shortcut: $0.shortcut)
+            let isEnabled = context.flatMap { action.isEnabled($0) } == true
+            Button(action.menuTitle(context) ?? command.menuTitle ?? command.title, systemImage: command.symbol) {
+                if let context { action.run(context) }
             }
+            .keyboardShortcut(
+                shortcuts.keyboardShortcut(for: command)
+                    ?? (shortcuts.isCustomized(command) ? nil : action.defaultShortcut)
+            )
+            .disabled(!isEnabled)
         }
     }
+}
 
-    // MARK: - Actions - Subviews
+/// Registers secondary hardware-keyboard chords (`⌘←/→`, `⇧⌘[/]`, `⇧⌘\`) outside the visible menu bar. Back and
+/// Forward go to an open Peek's page, as the menus' do; the others wait for it to close, and all wait under a sheet.
+struct MobileBrowserShortcutAliases: View {
+    // MARK: - Variables
 
-    private func button(
-        _ command: ShortcutCommand, title: LocalizedStringResource, shortcut: KeyboardShortcut?
-    ) -> some View {
-        let action = MobileBrowserCommand.all[command]
-        let isEnabled = context.flatMap { action?.isEnabled($0) } == true
-        return Button(title, systemImage: command.symbol) {
-            if let context { action?.run(context) }
+    let model: MobileBrowserRootModel
+    let isComposing: Bool
+
+    @FocusedValue(\.mobileBrowserCommandContext) private var context
+
+    /// Whether a sheet lies over the window.
+    private var isCovered: Bool { model.presentation.sheet != nil }
+    private var page: MobileBrowserPage? {
+        isCovered || model.selectedSpaceIsLocked ? nil : context?.page
+    }
+    private var canLeaveTab: Bool { !isCovered && !model.selectedSpaceIsLocked && context?.showsPeek == false }
+
+    // MARK: - Body
+
+    var body: some View {
+        ZStack {
+            if !isComposing {
+                let page = page
+                let canLeaveTab = canLeaveTab
+                let canChangeTab = canLeaveTab && model.neighboringTabs.count > 1
+                Button("Back") { perform { page?.goBack() } }
+                    .keyboardShortcut(.leftArrow)
+                    .disabled(page?.live.canGoBack != true)
+                Button("Forward") { perform { page?.goForward() } }
+                    .keyboardShortcut(.rightArrow)
+                    .disabled(page?.live.canGoForward != true)
+                Button("Previous Tab") { perform { _ = model.showNeighbor(-1) } }
+                    .keyboardShortcut("[", modifiers: [.command, .shift])
+                    .disabled(!canChangeTab)
+                Button("Next Tab") { perform { _ = model.showNeighbor(1) } }
+                    .keyboardShortcut("]", modifiers: [.command, .shift])
+                    .disabled(!canChangeTab)
+                Button("Tab Overview") {
+                    perform {
+                        if model.overview.phase.isOpenOrOpening {
+                            model.overview.close()
+                        } else {
+                            model.overview.open()
+                        }
+                    }
+                }
+                .keyboardShortcut("\\", modifiers: [.command, .shift])
+                .disabled(!canLeaveTab)
+            }
         }
-        .keyboardShortcut(shortcut)
-        .disabled(!isEnabled)
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    // MARK: - Actions - Commands
+
+    /// Runs `action` unless a view inside the window presented something over it that the model doesn't know of, such
+    /// as the Space sheet or an alert. A popover covers nothing.
+    private func perform(_ action: () -> Void) {
+        var presenter = model.pages.presentationWindow?.rootViewController
+        while let presented = presenter?.presentedViewController {
+            if !presented.isBeingDismissed, presented.modalPresentationStyle != .popover {
+                return
+            }
+            presenter = presented
+        }
+        action()
     }
 }

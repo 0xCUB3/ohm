@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// A chat an agent started, wrote to or gave a task, in one line that opens it: who answers in it, what it is about and
-/// how it stands.
+/// how it stands. A turn's timeline and the panel below the last turn both show it so.
 struct OrbitAskChatRow: View {
     // MARK: - Static Variables
 
@@ -10,27 +10,59 @@ struct OrbitAskChatRow: View {
 
     // MARK: - Variables
 
-    let step: BrowserAskStep
-    let actions: OrbitAskStepActions
+    /// The task the agent gave the chat, if it gave one.
+    private let delegated: BrowserAskStep.DelegatedSummary?
+    private let chatID: UUID?
+    /// What the agent did to a chat it gave no task.
+    private let label: String?
+    private let isStepActive: Bool
+    private let startedAt: Date?
+    private let finishedAt: Date?
+    private let actions: OrbitAskStepActions
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
+    // MARK: - Initializers
+
+    init(_ step: BrowserAskStep, actions: OrbitAskStepActions) {
+        delegated = step.delegated
+        chatID = step.delegated?.childThreadID ?? step.chatID
+        label = step.delegated == nil ? OrbitAskWorkSummary.label(of: step, isNamed: false) : nil
+        isStepActive = step.isActive
+        (startedAt, finishedAt) = (step.startedAt, step.finishedAt)
+        self.actions = actions
+    }
+
+    init(_ subagent: AskSessionStore.AskSubagentItem, actions: OrbitAskStepActions) {
+        delegated = subagent.delegated
+        chatID = subagent.childThreadID
+        label = nil
+        isStepActive = subagent.isActive
+        (startedAt, finishedAt) = (subagent.startedAt, subagent.finishedAt)
+        self.actions = actions
+    }
+
     // MARK: - Body
 
     var body: some View {
-        let task = step.delegated.map { actions.ask?.latest($0) ?? $0 }
-        let chat = (task?.childThreadID ?? step.chatID).flatMap { actions.ask?.namedChat($0) }
-        let open = chat.flatMap { chat in actions.openChat.map { open in { open(chat.id) } } }
+        let task = delegated.map { actions.ask?.latest($0) ?? $0 }
+        let chat = chatID.flatMap { actions.ask?.namedChat($0) }
+        let open = actions.opening(chatID)
         Button {
             open?()
         } label: {
-            line(task: task, chat: chat, opens: open != nil)
+            // What it asks for leaves its name the room its clock takes.
+            ViewThatFits(in: .horizontal) {
+                line(task: task, chat: chat, opens: open != nil)
+                line(task: task, chat: chat, opens: open != nil, showsClock: task?.state != .needsInput)
+            }
         }
         .buttonStyle(.plain)
         .background(isHovered ? AnyShapeStyle(.fill.quaternary) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 6))
         .padding(.horizontal, -Self.margin)
         .onHover { isHovered = $0 && open != nil }
+        .help(moment(of: task))
         .accessibilityElement(children: .combine)
         .contextMenu {
             Group {
@@ -40,25 +72,33 @@ struct OrbitAskChatRow: View {
                         OrbitAskMarkdownView.copyString(task.summary)
                     }
                 }
-                #if os(macOS)
-                    if let task, !task.state.hasEnded, let ask = actions.ask, chat != nil {
-                        Button("Cancel Subagent", systemImage: "stop.circle") {
-                            // One from before Ohm was last opened is no longer a task, only a chat.
-                            if (try? ask.cancelDelegatedTask(taskID: task.taskID)) == nil {
-                                ask.stop(task.childThreadID)
-                            }
-                        }
+                if let task, !task.state.hasEnded, let ask = actions.ask, let chat {
+                    Button("Stop Subagent", systemImage: "stop.circle") {
+                        ask.cancelSubagent(childThreadID: chat.id)
                     }
-                #endif
+                }
             }
             .labelStyle(.titleAndIcon)
         }
     }
 
+    // MARK: - Actions
+
+    /// When it started, or ended if it has.
+    private func time(of task: BrowserAskStep.DelegatedSummary?) -> Date? {
+        task?.state.hasEnded == false ? startedAt : finishedAt ?? startedAt
+    }
+
+    private func moment(of task: BrowserAskStep.DelegatedSummary?) -> String {
+        time(of: task)?.formatted(date: .abbreviated, time: .standard) ?? ""
+    }
+
     // MARK: - Actions - Subviews
 
-    private func line(task: BrowserAskStep.DelegatedSummary?, chat: BrowserAskThread?, opens: Bool) -> some View {
-        let isActive = task.map { $0.state == .running } ?? step.isActive
+    private func line(
+        task: BrowserAskStep.DelegatedSummary?, chat: BrowserAskThread?, opens: Bool, showsClock: Bool = true
+    ) -> some View {
+        let isActive = task.map { $0.state == .running } ?? isStepActive
         return HStack(spacing: 6) {
             OrbitProviderIcon(
                 providerID: chat?.providerID ?? task?.providerID, fallbackSymbol: "person.2", size: 14,
@@ -66,8 +106,8 @@ struct OrbitAskChatRow: View {
             )
             .frame(width: OrbitAskStepMetrics.iconWidth)
             HStack(spacing: 5) {
-                if task == nil {
-                    Text(verbatim: OrbitAskWorkSummary.label(of: step, isNamed: false))
+                if let label {
+                    Text(verbatim: label)
                         .foregroundStyle(OrbitAskStepMetrics.quiet)
                         .fixedSize()
                 }
@@ -81,7 +121,7 @@ struct OrbitAskChatRow: View {
             }
             .layoutPriority(1)
             summary(of: task)
-            trailing(task: task, chat: chat, opens: opens)
+            trailing(task: task, chat: chat, opens: opens, showsClock: showsClock)
         }
         .font(OrbitAskStepMetrics.font)
         .lineLimit(1)
@@ -105,7 +145,9 @@ struct OrbitAskChatRow: View {
         }
     }
 
-    private func trailing(task: BrowserAskStep.DelegatedSummary?, chat: BrowserAskThread?, opens: Bool) -> some View {
+    private func trailing(
+        task: BrowserAskStep.DelegatedSummary?, chat: BrowserAskThread?, opens: Bool, showsClock: Bool
+    ) -> some View {
         let host = chat.flatMap { chat in actions.ask?.hosts.first { $0.id == chat.hostDeviceID && !$0.isLocal } }
         return HStack(spacing: 8) {
             if let mac = host?.name ?? task?.macName {
@@ -115,14 +157,32 @@ struct OrbitAskChatRow: View {
                 }
             }
             if let state = task?.state {
-                Text(verbatim: state.title)
+                // How long it has been at it says that it runs.
+                if state != .running || startedAt == nil {
+                    Group {
+                        if state == .needsInput, opens {
+                            Text(chat?.asksQuestion == true ? "Open question" : "Open approval")
+                        } else {
+                            Text(verbatim: state.title)
+                        }
+                    }
                     .foregroundStyle(
                         state.tone == .neutral ? AnyShapeStyle(.tertiary) : AnyShapeStyle(state.tone.color))
+                }
+                if showsClock, !state.hasEnded, let startedAt {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        Text(verbatim: AskSessionStore.elapsedClock(since: startedAt, relativeTo: context.date))
+                            .monospacedDigit()
+                    }
+                    .accessibilityLabel(Text(verbatim: state.title))
+                }
             }
-            if let time = task?.state.hasEnded == false ? step.startedAt : step.finishedAt ?? step.startedAt {
-                Text(verbatim: time.formatted(date: .omitted, time: .shortened)).monospacedDigit()
-            }
-            // Its place is kept, so the times line up and nothing moves under the pointer.
+            #if os(iOS)
+                if task?.state.hasEnded != false, let time = time(of: task) {
+                    Text(verbatim: time.formatted(date: .omitted, time: .shortened)).monospacedDigit()
+                }
+            #endif
+            // Its place is kept, so nothing moves under the pointer.
             Image(systemName: "arrow.up.right")
                 .font(.orbitAsk(10, weight: .semibold, iOS: .caption2))
                 .frame(width: 7)

@@ -67,7 +67,10 @@ public struct PairedArchiveStamp: Equatable, Sendable {
 // MARK: - Modular Device Link Protocol Boundaries
 
 public enum DeviceLinkError: Error, Sendable, Equatable, LocalizedError {
+    /// The other device didn't prove who it is, or speaks another protocol.
     case handshakeFailed(String)
+    /// The other device answered a call with a no, in its own words.
+    case requestFailed(String)
     case unauthorizedScope(required: DeviceLinkScope, granted: DeviceLinkScope)
     case peerRevoked
     case privateSpaceBlocked
@@ -83,16 +86,11 @@ public enum DeviceLinkError: Error, Sendable, Equatable, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .handshakeFailed(let msg):
-            if msg.hasPrefix("Requires ") && msg.contains(" access") {
-                if msg.contains("Ohm Settings") || msg.contains("Request Access") { return msg }
-                return
-                    "\(msg). Request access below or set this device to Run Ask & Tabs in Ohm Settings → Devices on the host Mac."
-            }
-            return msg.hasPrefix("This device ") ? msg : "Could not verify device identity: \(msg)"
+        case .handshakeFailed(let msg): return "Could not verify device identity: \(msg)"
+        case .requestFailed(let msg): return msg
         case .unauthorizedScope(let req, let granted):
             return
-                "Requires \(Self.accessLabel(for: req)) access (currently \(Self.accessLabel(for: granted))). Request access below or set this device to Run Ask & Tabs in Ohm Settings → Devices on the host Mac."
+                "Requires \(Self.accessLabel(for: req)) access (currently \(Self.accessLabel(for: granted))). Request access below or set this device to Run Agents & Tabs in Ohm Settings → Devices on the host Mac."
         case .peerRevoked:
             return "That Mac removed this device. Connect to it again in Ohm Settings > Devices."
         case .privateSpaceBlocked: return "Private windows stay on their device."
@@ -112,8 +110,8 @@ public enum DeviceLinkError: Error, Sendable, Equatable, LocalizedError {
 
     private static func accessLabel(for scope: DeviceLinkScope) -> String {
         switch scope {
-        case .tabsOnly: return "Tabs & Read Ask"
-        case .approve: return "Run Ask & Tabs"
+        case .tabsOnly: return "Tabs & Read Agents"
+        case .approve: return "Run Agents & Tabs"
         case .fullControl: return "Full Control"
         }
     }
@@ -136,6 +134,7 @@ public struct LinkCandidate: Identifiable, Sendable, Equatable, Hashable {
 public protocol LinkPipe: Sendable {
     var routeKind: LinkRouteKind { get }
     var maxFrameBytes: Int { get }
+    var remoteHost: String? { get }
     func sendFrame(_ data: Data) async throws
     func receiveFrame() async throws -> Data
     func close() async
@@ -143,6 +142,7 @@ public protocol LinkPipe: Sendable {
 
 extension LinkPipe {
     public var maxFrameBytes: Int { 4 * 1024 * 1024 }
+    public var remoteHost: String? { nil }
 
     /// Receives a frame, closing the pipe and throwing `DeviceLinkError.timeout` if none arrives in time.
     public func receiveFrame(timeout: Duration) async throws -> Data {
@@ -231,15 +231,21 @@ public struct PeerContext: Sendable, Equatable {
     public let effectiveScope: DeviceLinkScope
     public let sessionID: UUID
     public let allowsRemoteTakeover: Bool
+    public let allowsScreenSharing: Bool
+    public let allowsScreenControl: Bool
 
     public init(
         peerID: UUID, peerName: String, peerKind: DeviceKind, publicKeyFingerprint: String,
-        effectiveScope: DeviceLinkScope, sessionID: UUID = UUID(), allowsRemoteTakeover: Bool = false
+        effectiveScope: DeviceLinkScope, sessionID: UUID = UUID(), allowsRemoteTakeover: Bool = false,
+        allowsScreenSharing: Bool = false, allowsScreenControl: Bool = false
     ) {
         (
             self.peerID, self.peerName, self.peerKind, self.publicKeyFingerprint, self.effectiveScope, self.sessionID,
-            self.allowsRemoteTakeover
-        ) = (peerID, peerName, peerKind, publicKeyFingerprint, effectiveScope, sessionID, allowsRemoteTakeover)
+            self.allowsRemoteTakeover, self.allowsScreenSharing, self.allowsScreenControl
+        ) = (
+            peerID, peerName, peerKind, publicKeyFingerprint, effectiveScope, sessionID, allowsRemoteTakeover,
+            allowsScreenSharing, allowsScreenControl && allowsScreenSharing
+        )
     }
 }
 
@@ -248,6 +254,48 @@ public protocol LinkCapability: Sendable {
     var id: String { get }
     func minimumScope(for method: String) -> DeviceLinkScope
     func serve(_ call: LinkCall, peer: PeerContext) async throws -> LinkReply
+}
+
+/// Device identity and platform come from the authenticated session.
+public struct DevicePresenceReport: Codable, Sendable, Equatable {
+    public let awake: Bool
+    public let unlocked: Bool
+    public let foreground: Bool
+    public let idleAge: TimeInterval
+    public let viewedSessions: Set<UUID>
+    public let sequence: UInt64
+
+    public init(
+        awake: Bool, unlocked: Bool, foreground: Bool, idleAge: TimeInterval,
+        viewedSessions: Set<UUID>, sequence: UInt64
+    ) {
+        self.awake = awake
+        self.unlocked = unlocked
+        self.foreground = foreground
+        self.idleAge = idleAge
+        self.viewedSessions = viewedSessions
+        self.sequence = sequence
+    }
+}
+
+public struct AgentNotificationReceipt: Codable, Sendable, Equatable {
+    public let eventID: UUID
+    public let accepted: Bool
+
+    public init(eventID: UUID, accepted: Bool) {
+        self.eventID = eventID
+        self.accepted = accepted
+    }
+}
+
+public enum AgentNotificationEvent: String, Sendable {
+    case notify = "agent.notify"
+    case dismiss = "agent.dismiss"
+
+    public static let capability = "agents"
+    public static let presenceMethod = "presence"
+    public static let receiptMethod = "notificationReceipt"
+    public static let scope: DeviceLinkScope = .tabsOnly
 }
 
 /// Server-pushed streaming event frame carried inside an authenticated `SecureChannel`.
@@ -361,7 +409,8 @@ public enum DeviceLinkSharedStorage {
                 try? FileManager.default.removeItem(at: fallbackURL)
                 return restored
             }
-            return readFallback(at: fallbackURL, name: name, kind: kind)?.1 ?? DeviceIdentity(name: name, kind: kind)
+            return readFallback(at: fallbackURL, name: name, kind: kind)?.1
+                ?? DeviceIdentity(name: name, kind: kind, isEphemeralFallback: true)
 
         case .failure:
             return readFallback(at: fallbackURL, name: name, kind: kind)?.1
@@ -389,16 +438,19 @@ public enum DeviceLinkSharedStorage {
                 StoredIdentity(deviceID: fresh.deviceID, signingKeyData: fresh.signingKeyData))
             {
                 switch addKeychain(service: service, data: data) {
-                case .added: break
+                case .added:
+                    return fresh
                 case .duplicate:
                     if let existing = readKeychainIdentity(service: service, name: name, kind: kind) {
                         return existing
                     }
                 case .failure:
-                    saveFallback(data, to: fallbackURL)
+                    if saveFallback(data, to: fallbackURL) { return fresh }
                 }
             }
-            return fresh
+            return DeviceIdentity(
+                deviceID: fresh.deviceID, name: name, kind: kind, signingKeyData: fresh.signingKeyData,
+                isEphemeralFallback: true) ?? DeviceIdentity(name: name, kind: kind, isEphemeralFallback: true)
         }
     }
 
@@ -409,12 +461,17 @@ public enum DeviceLinkSharedStorage {
         return (data, identity)
     }
 
-    private static func saveFallback(_ data: Data, to url: URL) {
+    private static func saveFallback(_ data: Data, to url: URL) -> Bool {
         let dir = url.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        chmod(dir.path, 0o700)
-        try? data.write(to: url, options: .atomic)
-        chmod(url.path, 0o600)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            chmod(dir.path, 0o700)
+            try data.write(to: url, options: .atomic)
+            chmod(url.path, 0o600)
+            return true
+        } catch {
+            return false
+        }
     }
 
     private static func readKeychainIdentity(service: String, name: String, kind: DeviceKind) -> DeviceIdentity? {

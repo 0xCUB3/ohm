@@ -9,16 +9,17 @@ final class BrowserToolbarState {
     // MARK: - Types
 
     final class Actions {
-        var toggleSidebar: @MainActor () -> Void = {}
-        var setLayout: @MainActor (BrowserTabLayout) -> Void = { _ in }
-        var ask: @MainActor () -> Void = {}
         var askTab: @MainActor () -> Void = {}
+        var toggleAsk: @MainActor (OrbitAskPlace) -> Void = { _ in }
         var editor: @MainActor () -> OrbitCommandPaletteOverlay? = { nil }
     }
 
     // MARK: - Static Variables
 
     private nonisolated static let minimumFieldWidth: CGFloat = 256
+    /// What the buttons beside the address field take of the page's width.
+    private nonisolated static let gutter: CGFloat = 192
+    nonisolated static let minimumPageWidth = minimumFieldWidth + gutter
 
     // MARK: - Variables
 
@@ -27,19 +28,30 @@ final class BrowserToolbarState {
     let askHeader: OrbitAskHeader
     @ObservationIgnored weak var actions: Actions?
     @ObservationIgnored weak var ohm: OhmIntelligenceHost?
+    weak var softwareUpdates: BrowserSoftwareUpdateService?
     @ObservationIgnored weak var windows: BrowserMacWindows?
     @ObservationIgnored weak var paletteController: OrbitCommandPaletteController?
     var style = BrowserWindowToolbar.Style.none
     var layout = BrowserTabLayout.standard
-    var showsSidebar = false
     var isEditing = false
-    var hasSidebar = false
+    /// Whether the window has Ask at all, which a locked Space keeps from use.
     var hasAsk = false
+    var canUseAsk = false
+    /// Whether the window can show Ask's sidebar as it is, with no Ask tab in the way.
     var canShowAsk = false
+    /// Whether Ask can go to the sidebar, from a full Ask tab too.
+    var offersAskSidebar = false
+    /// Where Ask shows now.
+    var shownAskPlace: OrbitAskPlace? {
+        model.isShowingAskSurface ? .tab : model.chrome.isAskDrawerPresented ? .sidebar : nil
+    }
     var activeDrawerThreadID: UUID?
-    var page: ClosedRange<CGFloat> = 0...0 { didSet { pageWidth = page.upperBound - page.lowerBound } }
-    @ObservationIgnored private var pageWidth: CGFloat = 0
+    var page: ClosedRange<CGFloat> = 0...BrowserMacWindowKind.browserContentSize.width {
+        didSet { pageWidth = page.upperBound - page.lowerBound }
+    }
+    @ObservationIgnored private var pageWidth: CGFloat = BrowserMacWindowKind.browserContentSize.width
 
+    var setupCompleted: Bool { model.browser.core.state.setupCompleted != false }
     var isLocked: Bool { model.selectedSpaceIsLocked }
     var extensions: WebKitExtensionActions { WebKitExtensionActions(model: model) }
     var commandActions: BrowserCommandActions {
@@ -48,13 +60,11 @@ final class BrowserToolbarState {
             layoutDirection: NSApp.userInterfaceLayoutDirection == .rightToLeft ? .rightToLeft : .leftToRight)
     }
     var activityButton: OrbitAgentBeadsButton {
-        OrbitAgentBeadsButton(
-            ohm: ohm, controller: agentBeads, activeDrawerThreadID: activeDrawerThreadID,
-            currentSpaceID: model.browser.shownSpace?.id)
+        OrbitAgentBeadsButton(ohm: ohm, controller: agentBeads, currentSpaceID: model.browser.shownSpace?.id)
     }
     var locationWidths: ClosedRange<CGFloat> {
-        let field = Self.fieldWidth(besidePageOf: pageWidth, besideSidebar: showsSidebar)
-        let isInline = layout.inline && OrbitTopbarView.supportsInlineEditing(in: model)
+        let field = Self.fieldWidth(besidePageOf: pageWidth)
+        let isInline = OrbitTopbarView.usesCompactToolbar(in: model, layout: layout)
         return field...(isInline ? max(field, pageWidth) : field)
     }
 
@@ -83,12 +93,8 @@ final class BrowserToolbarState {
 
     // MARK: - Actions - Layout
 
-    private nonisolated static func gutter(besideSidebar: Bool) -> CGFloat { besideSidebar ? 72 : 192 }
-    nonisolated static func minimumPageWidth(besideSidebar: Bool) -> CGFloat {
-        minimumFieldWidth + gutter(besideSidebar: besideSidebar)
-    }
-    nonisolated static func fieldWidth(besidePageOf width: CGFloat, besideSidebar: Bool = false) -> CGFloat {
-        min(max(minimumFieldWidth, (width * 0.41).rounded(.up)), max(96, width - gutter(besideSidebar: besideSidebar)))
+    nonisolated static func fieldWidth(besidePageOf width: CGFloat) -> CGFloat {
+        min(max(minimumFieldWidth, (width * 0.41).rounded(.up)), max(96, width - gutter))
     }
     nonisolated static func stripSpan(
         in room: ClosedRange<CGFloat>, around center: CGFloat, comfortable: CGFloat, most: CGFloat
@@ -106,10 +112,51 @@ final class BrowserToolbarState {
     }
 }
 
+/// Marks hosted SwiftUI toolbar views so toolbar settling never cancels their in-flight transitions.
+protocol BrowserToolbarHostedView: AnyObject {}
+
 /// Hosts a view in a toolbar item, out of VoiceOver's way so the toolbar doesn't double-wrap its label.
-class BrowserToolbarHost<Content: View>: NSHostingView<Content> {
+class BrowserToolbarHost<Content: View>: NSHostingView<Content>, BrowserToolbarHostedView {
     override func isAccessibilityElement() -> Bool { false }
     override func setAccessibilityLabel(_ label: String?) {}
+}
+
+/// Zero-size anchor placed inside the detail pane before `.inspector` so split views are discovered by walking up.
+struct BrowserToolbarSplitAnchor: NSViewRepresentable {
+    // MARK: - Types
+
+    @MainActor
+    final class Handle {
+        weak var view: NSView?
+        var onWindowChange: (@MainActor (NSView) -> Void)?
+    }
+
+    final class Anchor: NSView {
+        var handle: Handle?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            handle?.view = self
+            handle?.onWindowChange?(self)
+        }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    // MARK: - Variables
+
+    let handle: Handle
+
+    // MARK: - Actions - View
+
+    func makeNSView(context: Context) -> Anchor {
+        let anchor = Anchor()
+        anchor.handle = handle
+        handle.view = anchor
+        return anchor
+    }
+    func updateNSView(_ anchor: Anchor, context: Context) {
+        anchor.handle = handle
+        handle.view = anchor
+    }
 }
 
 struct BrowserToolbarBridge: NSViewRepresentable {
@@ -129,6 +176,7 @@ struct BrowserToolbarBridge: NSViewRepresentable {
     let model: BrowserRootModel
     let agentBeads: OrbitAgentBeadsController
     let askHeader: OrbitAskHeader
+    let splitAnchor: BrowserToolbarSplitAnchor.Handle
     let update: @MainActor (BrowserToolbarState, BrowserToolbarState.Actions) -> Void
 
     // MARK: - Actions - View
@@ -138,36 +186,139 @@ struct BrowserToolbarBridge: NSViewRepresentable {
     }
     func makeNSView(context: Context) -> Anchor {
         let anchor = Anchor()
-        anchor.toolbar = context.coordinator
-        context.coordinator.state.actions = anchor.actions
+        let toolbar = context.coordinator
+        anchor.toolbar = toolbar
+        toolbar.state.actions = anchor.actions
+        splitAnchor.onWindowChange = { [weak toolbar] in toolbar?.attachSplits(from: $0) }
+        if let view = splitAnchor.view, view.window != nil { toolbar.attachSplits(from: view) }
         return anchor
     }
     func updateNSView(_ anchor: Anchor, context: Context) {
         update(context.coordinator.state, anchor.actions)
-        if context.coordinator.needsSplits { Task { [toolbar = context.coordinator] in toolbar.findSplits() } }
     }
 }
 
 struct BrowserToolbarContext: ViewModifier {
     let state: BrowserToolbarState
     func body(content: Content) -> some View {
-        content.environment(state.model).environment(state.ohm).environment(\.browserMacWindows, state.windows)
+        content.disabled(!state.setupCompleted).allowsHitTesting(state.setupCompleted).environment(state.model)
+            .environment(state.ohm).environment(state.softwareUpdates).environment(\.browserMacWindows, state.windows)
     }
 }
 
 // MARK: - Items
 
-struct BrowserToolbarSidebarButton: View {
+/// Ask's two places in one glass, as Back and Forward are: a tab of its own, and the sidebar beside the page.
+struct BrowserToolbarAsk: View {
     let state: BrowserToolbarState
     var body: some View {
-        Button(state.showsSidebar ? "Hide Sidebar" : "Show Sidebar", systemImage: "sidebar.left") {
-            state.actions?.toggleSidebar()
+        ControlGroup {
+            BrowserAskCommands(state: state)
         }
-        .labelStyle(.iconOnly)
+        .controlGroupStyle(.navigation).labelStyle(.iconOnly)
         .contextMenu {
-            BrowserLayoutPicker(layout: Binding(get: { state.layout }, set: { state.actions?.setLayout($0) }))
+            BrowserAskCommands(state: state).labelStyle(.titleAndIcon)
             Divider()
-            BrowserCustomizeToolbarButton()
+            BrowserToolbarMenuItems()
+        }
+    }
+}
+
+struct BrowserAskCommands: View {
+    let state: BrowserToolbarState
+    var body: some View {
+        OrbitAskPlaceButtons(shown: state.shownAskPlace, offersSidebar: state.offersAskSidebar) {
+            state.actions?.toggleAsk($0)
+        }
+        .disabled(!state.canUseAsk)
+    }
+}
+
+/// Opens a new tab. Held or right-clicked, it offers the tabs closed last.
+struct BrowserToolbarNewTabButton: View {
+    let state: BrowserToolbarState
+    var body: some View {
+        Menu {
+            BrowserClosedTabsMenuItems(model: state.model).labelStyle(.titleAndIcon)
+        } label: {
+            Label("New Tab", systemImage: "plus")
+        } primaryAction: {
+            state.model.openNewTab()
+        }
+        .labelStyle(.iconOnly).menuIndicator(.hidden)
+        .accessibilityElement(children: .ignore).accessibilityLabel("New Tab").accessibilityAddTraits(.isButton)
+        .accessibilityAction { state.model.openNewTab() }
+        .contextMenu {
+            BrowserClosedTabsMenuItems(model: state.model).labelStyle(.titleAndIcon)
+            Divider()
+            BrowserToolbarMenuItems()
+        }
+        .disabled(state.isLocked).help("New Tab")
+    }
+}
+
+/// The tabs closed last in the Space on show, newest first, as the menu of a New Tab button lists them.
+struct BrowserClosedTabsMenuItems: View {
+    // MARK: - Static Variables
+
+    private static let limit = 10
+    private static let iconSize = CGSize(width: 16, height: 16)
+
+    // MARK: - Variables
+
+    let model: BrowserRootModel
+
+    // MARK: - Body
+
+    var body: some View {
+        if let space = model.browser.shownSpace, !model.spaceAccess.isLocked(space) {
+            let closed = space.archive.entries
+                .filter { !$0.reason.isExplicitDeletion && $0.tab.surface.showsPage }
+                .sorted { $0.archivedAt > $1.archivedAt }
+                .prefix(Self.limit)
+            let reopen = ShortcutCommand.reopenClosedTab
+            Group {
+                Button(String(localized: reopen.title), systemImage: reopen.symbol) {
+                    model.chrome.dismissCommandPalette()
+                    if model.browser.reopenClosedTab() { model.pages.select() }
+                }
+                .disabled(space.archive.entries.isEmpty)
+                if !closed.isEmpty {
+                    Divider()
+                    ForEach(closed, id: \.tab.id) { entry in
+                        Button {
+                            restore(entry.tab.id, in: space)
+                        } label: {
+                            Label {
+                                Text(verbatim: entry.tab.displayTitle)
+                            } icon: {
+                                icon(of: entry.tab.id)
+                            }
+                        }
+                    }
+                }
+            }
+            .labelStyle(.titleAndIcon)
+        }
+    }
+
+    /// The tab's icon at the size of a menu's, which draws an image at its own.
+    private func icon(of tabID: UUID) -> Image {
+        guard let favicon = model.browser.core.state.favicons.icon(of: tabID),
+            let image = OrbitFaviconCache.shared.image(for: favicon, targetPoints: Self.iconSize.width)?.copy()
+                as? NSImage
+        else { return Image(systemName: "globe") }
+        image.size = Self.iconSize
+        return Image(nsImage: image)
+    }
+
+    // MARK: - Actions
+
+    private func restore(_ tabID: UUID, in space: SpaceModel) {
+        guard !model.spaceAccess.isLocked(space) else { return }
+        model.chrome.dismissCommandPalette()
+        if model.browser.restoreArchivedTab(tabID, matching: BrowserSpaceRuntimeAssignment(space: space)) {
+            model.pages.select()
         }
     }
 }
@@ -180,7 +331,6 @@ struct BrowserToolbarHistory: View {
             BrowserHistoryMenu(model: model, direction: .forward)
         }
         .controlGroupStyle(.navigation).menuIndicator(.hidden)
-        .id([model.pages.canGoBack, model.pages.canGoForward, model.selectedSpaceIsLocked])
     }
 }
 
@@ -200,19 +350,44 @@ struct BrowserHistoryCommands: View {
 
 struct BrowserToolbarActivity: View {
     let state: BrowserToolbarState
-    var body: some View { state.activityButton }
+    var body: some View { state.activityButton.buttonStyle(.borderless).font(.system(size: 15)) }
 }
 
 struct BrowserToolbarLocation: View {
     let state: BrowserToolbarState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
+
     var body: some View {
+        // As the toolbar rearranges, AppKit names what lies directly in an item after it. The group takes that name,
+        // which would otherwise replace each pin's own.
+        content.accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder
+    private var content: some View {
         let editor = (state.paletteController?.isPresented ?? state.isEditing) ? state.actions?.editor() : nil
-        if state.layout.inline, OrbitTopbarView.supportsInlineEditing(in: state.model) {
+        if OrbitTopbarView.usesCompactToolbar(in: state.model, layout: state.layout) {
             OrbitTopbarView(model: state.model, compact: true, editor: editor, page: state.page)
         } else {
-            ZStack { if let editor { editor } else { BrowserLocationButton(model: state.model) } }
-                .frame(maxWidth: .infinity).frame(height: 36).animation(nil, value: editor != nil)
-                .modifier(OrbitTabStripSurface(isShown: true))
+            let showsSeparateStrip = OrbitTopbarView.showsSeparateStrip(in: state.model, layout: state.layout)
+            let space = state.model.browser.shownSpace
+            let agents =
+                (!showsSeparateStrip && !state.layout.showsSidebar)
+                ? space.map { state.model.agentTabGroups(in: $0, ask: ohm?.intelligence?.ask) } ?? []
+                : []
+            let motion = OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion)
+            HStack(spacing: 0) {
+                ZStack { if let editor { editor } else { BrowserLocationButton(model: state.model) } }
+                    .frame(maxWidth: .infinity).frame(height: 36).animation(nil, value: editor != nil)
+                if let space, !agents.isEmpty {
+                    OrbitAgentTabsButton(groups: agents, space: space, model: state.model)
+                        .transition(.opacity)
+                }
+            }
+            .animation(motion, value: agents.isEmpty)
+            .frame(maxWidth: .infinity).frame(height: 36).clipShape(Capsule())
+            .modifier(OrbitTabStripSurface(isShown: true))
         }
     }
 }
@@ -242,7 +417,7 @@ final class BrowserToolbarLocationHost: BrowserToolbarHost<
 struct BrowserLayoutPicker: View {
     @Binding var layout: BrowserTabLayout
     var body: some View {
-        Picker("Tab Layout", selection: $layout) {
+        Picker("Tab Layout", systemImage: "macwindow", selection: $layout) {
             ForEach(BrowserTabLayout.all) { style in Label(style.title, systemImage: style.symbol).tag(style) }
         }
     }
@@ -298,30 +473,41 @@ struct BrowserLocationButton: View {
                 )
                 .contentShape(Rectangle())
             }
-            .padding(.leading, followsPin ? 24 : !inSidebar && page != nil && isRoomy ? 26 : 0)
+            .padding(.leading, !followsPin && !inSidebar && page != nil && isRoomy ? 26 : 0)
             .accessibilityLabel("Smart Search Field").accessibilityValue(text)
-            .optionalContextMenu(enabled: !inSidebar) { locationContextMenu(isLocked: isLocked, tab: tab, page: page) }
+            .contextMenu { locationContextMenu(isLocked: isLocked, tab: tab, page: page) }
             if let page {
-                if isRoomy { BrowserEngineIndicator(page: page) }
+                if isRoomy {
+                    BrowserEngineIndicator(page: page)
+                } else if let engine = page.corePage.unusualEngine {
+                    Menu {
+                        BrowserEngineMenuRows(page: page).labelStyle(.titleAndIcon)
+                    } label: {
+                        Text(String(localized: engine.title).prefix(1)).font(.caption.bold())
+                    }
+                    .menuStyle(.button).menuIndicator(.hidden).buttonStyle(BrowserFieldButtonStyle())
+                    .accessibilityLabel(Text(engine.pageDescription)).help(engine.pageDescription)
+                }
                 BrowserTranslationButton(page: page)
             }
             if inSidebar {
                 Menu {
-                    pageMenuItems(isLocked: isLocked, page: page)
+                    pageMenuItems(isLocked: isLocked, page: page).labelStyle(.titleAndIcon)
                 } label: {
                     Label("Page Menu", systemImage: "slider.horizontal.3").labelStyle(.iconOnly)
                 }
                 .menuStyle(.button).buttonStyle(BrowserFieldButtonStyle()).menuIndicator(.hidden)
             } else if page != nil {
-                BrowserReloadButton(model: model, symbolSize: 13, frameSize: CGSize(width: 24, height: 24))
+                BrowserReloadButton(model: model)
             }
         }
         .buttonStyle(.plain).padding(.horizontal, inSidebar ? 12 : 8)
         .onGeometryChange(for: Bool.self) {
             inSidebar || $0.size.width >= 240
         } action: {
-            isRoomy = $0
+            if isRoomy != $0 { isRoomy = $0 }
         }
+        .onHover { if $0 { Task { await OrbitAddressPasteboard.shared.detect() } } }
         .overlay(alignment: .bottomLeading) {
             BrowserLoadingBar(page: page).frame(height: 2).padding(.horizontal, inSidebar ? 6 : 10)
         }
@@ -334,7 +520,7 @@ struct BrowserLocationButton: View {
         isLocked: Bool, isAsk: Bool, isPrivate: Bool, tab: TabStateModel?, page: BrowserPage?, location: String
     ) -> String {
         if isLocked { return String(localized: "Locked") }
-        if isAsk { return String(localized: "Ask") }
+        if isAsk { return String(localized: "Agents") }
         if location.isEmpty {
             if compact, let view = tab?.nativeView, tab?.surface != .startPage { return String(localized: view.title) }
             if inSidebar && !isPrivate {
@@ -342,7 +528,8 @@ struct BrowserLocationButton: View {
             }
             return isPrivate ? String(localized: "Private Browsing") : String(localized: "Search or enter website name")
         }
-        if inSidebar, location.hasPrefix("data:") { return "data:" }
+        // Its address is the page itself, and its title is the page's own word for where it is.
+        if location.hasPrefix("data:") { return String(localized: "Local Page") }
         return BrowserAddressPresentation.publishedHost(page?.live.displayAddress, spelling: page?.live.address)
             ?? BrowserAddressPresentation(location).domain
     }
@@ -374,16 +561,19 @@ struct BrowserLocationButton: View {
                 OrbitTabContextMenuContent(tab: tab, space: space, model: model, isInStrip: true)
                 if !isLocked {
                     Divider()
+                    BrowserPasteAndGoButton(model: model)
                     Menu("Page Menu", systemImage: "slider.horizontal.3") {
-                        pageMenuItems(isLocked: isLocked, page: page)
+                        pageMenuItems(isLocked: isLocked, page: page).labelStyle(.titleAndIcon)
                     }
                 }
                 Divider()
             } else if !isLocked {
-                pageMenuItems(isLocked: isLocked, page: page)
+                BrowserPasteAndGoButton(model: model)
                 Divider()
+                pageMenuItems(isLocked: isLocked, page: page).labelStyle(.titleAndIcon)
+                if !inSidebar { Divider() }
             }
-            BrowserCustomizeToolbarButton()
+            if !inSidebar { BrowserToolbarMenuItems() }
         }
         .labelStyle(.titleAndIcon)
     }
@@ -393,8 +583,17 @@ struct BrowserLocationButton: View {
         if !isLocked {
             let actions = model.commandActions(windows: windows, layoutDirection: layoutDirection)
             Group {
+                if inSidebar, let page { BrowserEngineMenuRows(page: page) }
                 if actions.hasCommandPage {
+                    if actions.canPerform(.toggleReaderMode), let reader = page?.readerModeState {
+                        Button(
+                            String(localized: reader.actionTitle),
+                            systemImage: ShortcutCommand.toggleReaderMode.symbol
+                        ) { actions.perform(.toggleReaderMode) }
+                        if reader.isActive { BrowserReaderAppearanceMenu() }
+                    }
                     Button("Copy Link", systemImage: "link", action: actions.copyPageLink)
+                    Button("Share…", systemImage: "square.and.arrow.up") { actions.perform(.sharePage) }
                     if actions.commandPageSupports(.find) {
                         Button("Find on Page", systemImage: "magnifyingglass", action: actions.presentFind)
                     }
@@ -406,7 +605,10 @@ struct BrowserLocationButton: View {
                 if actions.canZoom {
                     Button("Zoom In", systemImage: "plus.magnifyingglass", action: actions.zoomIn)
                     Button("Zoom Out", systemImage: "minus.magnifyingglass", action: actions.zoomOut)
+                    let zoom = actions.commandPage?.pageZoom ?? actions.defaultZoom
                     Button("Actual Size", systemImage: "1.magnifyingglass", action: actions.resetZoom)
+                        .badge(
+                            zoom.matchesPageZoom(actions.defaultZoom) ? nil : Text(verbatim: zoom.pageZoomPercentage))
                     Divider()
                 }
                 Button("Settings…", systemImage: "gearshape") {
@@ -420,11 +622,18 @@ struct BrowserLocationButton: View {
     }
 }
 
-extension View {
-    @ViewBuilder fileprivate func optionalContextMenu<MenuContent: View>(
-        enabled: Bool, @ViewBuilder _ menuContent: () -> MenuContent
-    ) -> some View {
-        if enabled { contextMenu(menuItems: menuContent) } else { self }
+/// Opens what is copied from an address at rest, without editing it first.
+private struct BrowserPasteAndGoButton: View {
+    let model: BrowserRootModel
+    var body: some View {
+        let pasteboard = OrbitAddressPasteboard.shared
+        Button(pasteboard.title, systemImage: OrbitAddressPasteboard.symbol) {
+            guard !model.selectedSpaceIsLocked, let text = pasteboard.text else { return }
+            model.chrome.dismissCommandPalette()
+            OrbitPaletteNavigationAction.openAddress(text).execute(
+                in: model, opening: .chosen(by: NSEvent.modifierFlags, opensInNewTab: false))
+        }
+        .labelStyle(.titleAndIcon).disabled(!pasteboard.hasText)
     }
 }
 
@@ -448,14 +657,41 @@ struct BrowserHistoryDirection: Sendable {
     let navigateToItem: @MainActor @Sendable (BrowserPagePool, BrowserNavigationHistoryItem) -> Void
 }
 
-struct BrowserHistoryButton: View {
+/// Back and Forward in one glass, where no toolbar reaches. Forward collapses away when there is nowhere to go.
+struct BrowserHistoryButtons: View {
     let model: BrowserRootModel
-    let direction: BrowserHistoryDirection
-    let symbolSize: CGFloat
-    let frameSize: CGSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var showsForward: Bool {
+        !model.selectedSpaceIsLocked && model.pages.canGoForward
+    }
+
+    private var canNavigate: Bool {
+        !model.selectedSpaceIsLocked && (model.pages.canGoBack || model.pages.canGoForward)
+    }
+
     var body: some View {
-        BrowserHistoryMenu(model: model, direction: direction).labelStyle(.iconOnly).menuIndicator(.hidden)
-            .menuStyle(.button).buttonStyle(BrowserFieldButtonStyle(symbolSize: symbolSize, size: frameSize))
+        let motion = OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion)
+        HStack(spacing: 0) {
+            BrowserHistoryMenu(model: model, direction: .back)
+            if showsForward {
+                BrowserHistoryMenu(model: model, direction: .forward)
+                    .transition(
+                        reduceMotion
+                            ? .opacity
+                            : .scale(scale: OhmMotion.entranceScale).combined(with: .opacity))
+            }
+        }
+        .labelStyle(.iconOnly).menuIndicator(.hidden).menuStyle(.button).buttonStyle(BrowserFieldButtonStyle.titlebar)
+        .overlay {
+            if #available(macOS 26, *), showsForward {
+                Divider().frame(height: 20)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+        }
+        .modifier(OrbitTabStripSurface(isShown: true, isInteractive: canNavigate))
+        .animation(motion, value: showsForward)
     }
 }
 
@@ -463,10 +699,45 @@ struct BrowserHistoryMenu: View {
     let model: BrowserRootModel
     let direction: BrowserHistoryDirection
     private var canNavigate: Bool { !model.selectedSpaceIsLocked && direction.canNavigate(model.pages) }
+
+    @State private var keptIcons: [String: NSImage] = [:]
+    @State private var menuOpenRevision = 0
+
+    private var historyHosts: Set<String> {
+        guard canNavigate, !model.browser.isPrivateBrowsing else { return [] }
+        return Set(direction.history(model.pages).compactMap { $0.url.host() })
+    }
+
+    /// Match only icons this Space already holds. Scan its tabs once for the whole menu.
+    private func cachedIcons(for items: [BrowserNavigationHistoryItem]) -> [String: NSImage] {
+        guard let space = model.browser.shownSpace else { return [:] }
+        var remaining = Set(items.compactMap { $0.url.host() })
+        var found = model.browser.isPrivateBrowsing ? [:] : keptIcons
+        func include(_ address: String?, id: UUID) {
+            guard let address, let host = URL(string: address)?.host(), remaining.contains(host),
+                let icon = model.browser.core.state.favicons.icon(of: id),
+                let image = OrbitFaviconCache.shared.image(for: icon)
+            else { return }
+            found[host] = image
+            remaining.remove(host)
+        }
+        for tab in space.tabs.models {
+            if remaining.isEmpty { return found }
+            include(tab.url, id: tab.id)
+        }
+        for entry in space.archive.entries {
+            if remaining.isEmpty { break }
+            include(entry.tab.url, id: entry.tab.id)
+        }
+        return found
+    }
+
     var body: some View {
         Menu {
             if canNavigate, let page = model.pages.activePage {
-                ForEach(direction.history(model.pages)) { item in
+                let items = direction.history(model.pages)
+                let icons = cachedIcons(for: items)
+                ForEach(items) { item in
                     Button {
                         guard canNavigate, model.pages.activePage === page,
                             direction.history(model.pages).contains(item)
@@ -474,11 +745,22 @@ struct BrowserHistoryMenu: View {
                         model.chrome.dismissCommandPalette()
                         direction.navigateToItem(model.pages, item)
                     } label: {
-                        Label(item.title, systemImage: "globe")
+                        Label {
+                            Text(verbatim: item.title)
+                        } icon: {
+                            if let host = item.url.host(), let icon = icons[host] {
+                                Image(nsImage: icon).resizable().frame(width: 16, height: 16)
+                            } else {
+                                Image(systemName: "globe")
+                            }
+                        }
                     }
                     .help(item.url.absoluteString)
                 }
                 .labelStyle(.titleAndIcon)
+                Divider()
+                Button("Show History", systemImage: "clock", action: model.chrome.showHistory)
+                    .labelStyle(.titleAndIcon)
             }
         } label: {
             Label(direction.title, systemImage: direction.symbol)
@@ -488,6 +770,27 @@ struct BrowserHistoryMenu: View {
             direction.navigate(model.pages)
         }
         .disabled(!canNavigate).help(direction.title)
+        .onAppear { menuOpenRevision &+= 1 }
+        .task(id: menuOpenRevision) {
+            let hosts = historyHosts
+            guard !hosts.isEmpty else {
+                if !keptIcons.isEmpty { keptIcons = [:] }
+                return
+            }
+            var updated = keptIcons.filter { hosts.contains($0.key) }
+            var changed = updated.count != keptIcons.count
+            for host in hosts where updated[host] == nil {
+                guard let data = await BrowserSiteIconStore.shared.keptIcon(of: host) else { continue }
+                guard !Task.isCancelled else { return }
+                let image = await Task.detached(priority: .utility) { NSImage(data: data) }.value
+                guard !Task.isCancelled else { return }
+                if let image {
+                    updated[host] = image
+                    changed = true
+                }
+            }
+            if changed { keptIcons = updated }
+        }
     }
 }
 
@@ -500,10 +803,16 @@ extension BrowserTabIconAccent {
     }
 }
 
-struct BrowserCustomizeToolbarButton: View {
+/// What the menus of the toolbar, its buttons and the tabs in it end with.
+struct BrowserToolbarMenuItems: View {
+    @AppStorage(BrowserTabLayout.storageKey) private var layout = BrowserTabLayout.standard
+
     var body: some View {
-        Button("Customize Toolbar…", systemImage: "rectangle.topthird.inset.filled") {
-            NSApp.keyWindow?.runToolbarCustomizationPalette(nil)
+        Group {
+            BrowserLayoutPicker(layout: $layout)
+            Button("Customize Toolbar…", systemImage: "rectangle.topthird.inset.filled") {
+                NSApp.keyWindow?.runToolbarCustomizationPalette(nil)
+            }
         }
         .labelStyle(.titleAndIcon)
     }

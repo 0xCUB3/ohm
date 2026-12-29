@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "autofill-keeps-form-field-order",
+      "category": "internal",
+      "platforms": ["mac", "ios"],
+      "message": "Read a form’s own controls and its form-associated controls in page order."
+    }
+  ]
+}

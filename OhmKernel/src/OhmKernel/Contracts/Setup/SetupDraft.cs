@@ -56,7 +56,7 @@ public sealed record SetupDraft(Guid WorkspaceId, IReadOnlyList<SetupDraftSpace>
         ArgumentNullException.ThrowIfNull(look);
         int count = Spaces.Count;
         if (count >= SessionState.MaximumSpaces) throw new Rejected(new SpaceLimitReached(SessionState.MaximumSpaces));
-        var accent = SpaceAccent.All[count % SpaceAccent.All.Count];
+        var accent = SpaceAccent.DefaultFor(count + 1);
         var space = new SetupDraftSpace(nextId(), nextId(), IsNew: true,
             new($"Space {count + 1}", NewSpaceSymbol, accent, look.NewSpaceLook(accent)));
         return this with { Spaces = [.. Spaces, space] };

@@ -6,6 +6,8 @@ import WebKit
 /// history stays with its engine rather than leaking WKBackForwardListItem to UI.
 @Observable @MainActor
 final class BrowserWebKitPageEngine: BrowserPageEngine {
+    // MARK: - Variables
+
     let registration = BrowserEngineRegistration.webKit
     let webView: WKWebView
     var history = BrowserPageNavigationHistory()
@@ -18,22 +20,11 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
     /// snapshot reports.
     @ObservationIgnored private(set) var knownMediaActivity: PageMediaActivity = []
     @ObservationIgnored private var stagedRequest: URLRequest?
-    private struct AppInitiatedWebNavigation {
-        var url: URL
-        let recordedAt: TimeInterval
-        var navigationID: ObjectIdentifier?
-    }
-
-    private static let appInitiatedRedirectWindow: TimeInterval = 5.0
     /// Whether the web view runs `WebKitRestoredTraversalBridge`, which it
     /// takes on the first restore of saved history and removes once it leaves.
     @ObservationIgnored private var runsRestoredTraversalBridge = false
     /// Restored items the traversal bridge applies to; empty once left.
     @ObservationIgnored private var restoredTraversalEntries: Set<ObjectIdentifier> = []
-    /// Recent app-initiated web load URL, kept briefly so same-site redirects
-    /// (such as `youtube.com` -> `www.youtube.com`) keep download protection
-    /// without widening `file:` scheme authorization.
-    @ObservationIgnored private var appInitiatedWebNavigation: AppInitiatedWebNavigation?
     /// Whether the current history restore should trigger a fresh reload once
     /// its restored entry commits, so unloaded tabs refresh cached content.
     @ObservationIgnored private var reloadsAfterRestore = false
@@ -45,11 +36,27 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
         @ObservationIgnored var finalPicture: Task<Void, Never>?
     #endif
 
-    init(webView: WKWebView) { self.webView = webView }
-
     /// The binding's page this port serves, which stages links through the
     /// core.
     @ObservationIgnored weak var enginePage: WebKitEnginePage?
+
+    @ObservationIgnored private weak var synchronizedItem: WKBackForwardListItem?
+
+    var currentURL: URL? { webView.url }
+
+    /// The page's history as the core keeps it, brought up to date with
+    /// WebKit's own list first.
+    var reportedHistory: (entries: [PageHistoryEntry], current: Int)? {
+        history.synchronize(with: webView.backForwardList)
+        synchronizedItem = webView.backForwardList.currentItem
+        return history.reported
+    }
+
+    // MARK: - Initializers
+
+    init(webView: WKWebView) { self.webView = webView }
+
+    // MARK: - Actions - Staging
 
     /// The link the core staged as the page's first load, through the
     /// binding, which its first load of that address replays.
@@ -64,6 +71,8 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
         stagedRequest = request
         return true
     }
+
+    // MARK: - Actions - Restoration
 
     /// WebKit's own history of the page, once a document committed; a web
     /// view that never loaded has nothing worth keeping.
@@ -92,14 +101,15 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
         restoredTraversalEntries = Set((list.backList + [current] + list.forwardList).map(ObjectIdentifier.init))
         // WebKit restores interactionState from cache and drops a reload asked
         // before the restored entry commits, so wait for commit to refresh it.
+        synchronizedItem = nil
+        synchronizeHistory()
         reloadsAfterRestore = true
         return true
     }
 
     /// Removes the restored traversal bridge once the tab commits a document
     /// outside the history restored from saved session state.
-    func documentDidCommit(for navigation: WKNavigation? = nil) {
-        clearAppInitiatedRedirect(for: navigation)
+    func documentDidCommit() {
         guard runsRestoredTraversalBridge else { return }
         if let current = webView.backForwardList.currentItem,
             restoredTraversalEntries.contains(ObjectIdentifier(current))
@@ -117,61 +127,7 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
         WebKitRestoredTraversalBridge.remove(from: webView.configuration.userContentController)
     }
 
-    /// Records a web-scheme app-initiated navigation for short-window redirect
-    /// download protection. Non-web schemes such as `file:` are ignored.
-    func recordAppInitiatedWebNavigation(_ url: URL) {
-        guard url.webScheme != nil else { return }
-        appInitiatedWebNavigation = AppInitiatedWebNavigation(
-            url: url,
-            recordedAt: ProcessInfo.processInfo.systemUptime,
-            navigationID: nil
-        )
-    }
-
-    /// Associates a pending app-initiated redirect window with its `WKNavigation`
-    /// so a stale failure cannot clear a newer navigation's state.
-    func bindAppInitiatedNavigation(_ navigation: WKNavigation?) {
-        guard let navigation, var pending = appInitiatedWebNavigation, pending.navigationID == nil else { return }
-        pending.navigationID = ObjectIdentifier(navigation)
-        appInitiatedWebNavigation = pending
-    }
-
-    /// Extends active same-site redirect tracking when the server redirects.
-    func recordAppInitiatedRedirect(_ url: URL, for navigation: WKNavigation? = nil) {
-        guard var pending = appInitiatedWebNavigation,
-            ProcessInfo.processInfo.systemUptime - pending.recordedAt <= Self.appInitiatedRedirectWindow,
-            BrowserNavigationDecision.sameRegistrableSite(url, as: pending.url)
-        else { return }
-        if let navigation {
-            let id = ObjectIdentifier(navigation)
-            if let pendingID = pending.navigationID, pendingID != id { return }
-            pending.navigationID = id
-        }
-        pending.url = url
-        appInitiatedWebNavigation = pending
-    }
-
-    /// True when `url` is a same-site web redirect from a recent app-initiated
-    /// load.
-    func matchesAppInitiatedRedirect(_ url: URL) -> Bool {
-        guard let pending = appInitiatedWebNavigation else { return false }
-        guard ProcessInfo.processInfo.systemUptime - pending.recordedAt <= Self.appInitiatedRedirectWindow else {
-            appInitiatedWebNavigation = nil
-            return false
-        }
-        return BrowserNavigationDecision.sameRegistrableSite(url, as: pending.url)
-    }
-
-    /// Clears app-initiated redirect tracking unconditionally when `navigation`
-    /// is nil, or only when it matches the tracked navigation identity.
-    func clearAppInitiatedRedirect(for navigation: WKNavigation? = nil) {
-        guard let navigation else {
-            appInitiatedWebNavigation = nil
-            return
-        }
-        guard appInitiatedWebNavigation?.navigationID == ObjectIdentifier(navigation) else { return }
-        appInitiatedWebNavigation = nil
-    }
+    // MARK: - Actions - Restored requests
 
     /// Skips the post-restore reload when the restored entry would repost form
     /// data.
@@ -215,19 +171,23 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
         reloadsAfterRestore = false
     }
 
-    var currentURL: URL? { webView.url }
+    // MARK: - Actions - Navigation
 
+    /// Keep intermediate arrivals even when several occur in a single turn.
+    /// Only a changed list needs a new report at the end of that turn.
     @discardableResult
     func synchronizeHistory() -> URL? {
-        history.synchronize(with: webView.backForwardList)
-        return webView.backForwardList.currentItem?.url
-    }
-
-    /// The page's history as the core keeps it, brought up to date with
-    /// WebKit's own list first.
-    var reportedHistory: (entries: [PageHistoryEntry], current: Int)? {
-        history.synchronize(with: webView.backForwardList)
-        return history.reported
+        let list = webView.backForwardList
+        let back = history.backItems
+        let forward = history.forwardItems
+        history.synchronize(with: list)
+        if list.currentItem !== synchronizedItem || !back.elementsEqual(history.backItems, by: ===)
+            || !forward.elementsEqual(history.forwardItems, by: ===)
+        {
+            synchronizedItem = list.currentItem
+            (enginePage?.host as? BrowserPlatformPage)?.navigationReporter?.historyChanged()
+        }
+        return list.currentItem?.url
     }
 
     func load(_ request: URLRequest) {
@@ -262,6 +222,9 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
     func reload(bypassingCache: Bool) {
         if bypassingCache { webView.reloadFromOrigin() } else { webView.reload() }
     }
+
+    // MARK: - Actions - Media
+
     func mediaActivity() async -> PageMediaActivity? {
         let state = await withCheckedContinuation { continuation in
             webView.requestMediaPlaybackState { continuation.resume(returning: $0) }
@@ -283,6 +246,8 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
         return true
     }
     #if os(macOS)
+        // MARK: - Actions - Closing
+
         /// Asks the page's beforeunload handlers whether it may close. WebKit runs
         /// them for an embedder close only through `_tryClose`, which answers
         /// immediately when no document in the process needs the event, and

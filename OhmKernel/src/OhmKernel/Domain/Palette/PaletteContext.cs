@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 using OhmKernel.Contracts;
 
 namespace OhmKernel.Domain;
@@ -11,6 +13,14 @@ namespace OhmKernel.Domain;
 /// and each signal to score them. It reads only immutable records, so a
 /// palette answers without holding the core's lock.
 internal sealed class PaletteContext {
+    #region Static Variables
+
+    /// A group search can copy the list without changing any immutable entry.
+    /// Remember its index key weakly so a tab list never keeps cleared history alive.
+    private static readonly ConditionalWeakTable<IReadOnlyList<TabState>, WeakReference<IReadOnlyList<HistoryEntryState>>> Histories = [];
+
+    #endregion
+
     #region Variables
 
     /// The Space the palette speaks for, or null when the window shows none
@@ -66,7 +76,14 @@ internal sealed class PaletteContext {
         Memory = memory;
         Spaces = spaces;
         Now = now;
-        History = space is null ? null : AddressIndex.Of(space.History);
+        if (space is null) return;
+        var history = space.History;
+        if (!isPrivate && space.Tabs.Count > 0 && history.Count > 0) {
+            if (Histories.TryGetValue(space.Tabs, out var previous) && previous.TryGetTarget(out var indexed)
+                && indexed.SequenceEqual(history, ReferenceEqualityComparer.Instance)) history = indexed;
+            else Histories.AddOrUpdate(space.Tabs, new(history));
+        }
+        History = AddressIndex.Of(history);
     }
 
     #endregion
@@ -83,19 +100,25 @@ internal sealed class PaletteContext {
     /// with nothing typed, as when the person narrowed the palette to a kind,
     /// every place matches with no text points.
     public PaletteEvidence? Evidence(PaletteQuery query, PaletteRow row, string title, string? url, DateTimeOffset? lastUsed = null,
-        bool isOpen = false, bool isKept = false, HistoryEntryState? entry = null, string? pageTitle = null) {
+        bool isOpen = false, bool isKept = false, string? pageTitle = null) {
         string address = url is null ? "" : PaletteMemory.Place(url) ?? "";
+        if (Match(query, title, address, pageTitle) is not { } match) return null;
+        bool prefixesName = (isOpen || isKept)
+            && (query.PrefixesSiteName(title) || pageTitle is not null && (query.Prefixes(pageTitle) || query.PrefixesSiteName(pageTitle)));
+        var entry = url is not null && new WebAddress(url).Normalized is { } normalized ? History?.Entry(normalized) : null;
+        double frecency = url is null ? 0 : Memory.Frecency(url, entry, Now);
+        return new(match.Score, match.Prefixes, match.PrefixesTitle, prefixesName, frecency, lastUsed, isOpen, isKept, Learned(query, row));
+    }
+
+    /// Match before making a row or looking up its usage and icon.
+    internal static (int Score, bool Prefixes, bool PrefixesTitle)? Match(PaletteQuery query, string title, string address,
+        string? pageTitle = null) {
         bool prefixesTitle = query.Prefixes(title);
         bool prefixes = prefixesTitle || address.Length > 0 && query.Prefixes(address);
         int? score = query.IsEmpty ? 0 : query.Score(title, address);
         if (!query.IsEmpty && pageTitle is not null && query.Score(pageTitle, address) is { } page) score = Math.Max(score ?? 0, page);
         if (prefixes) score = Math.Max(score ?? 0, TextMatch.TextStart.Points);
-        if (score is not { } matched) return null;
-        bool prefixesName = (isOpen || isKept)
-            && (query.PrefixesSiteName(title) || pageTitle is not null && (query.Prefixes(pageTitle) || query.PrefixesSiteName(pageTitle)));
-        entry ??= url is not null && new WebAddress(url).Normalized is { } normalized ? History?.Entry(normalized) : null;
-        double frecency = url is null ? 0 : Memory.Frecency(url, entry, Now);
-        return new(matched, prefixes, prefixesTitle, prefixesName, frecency, lastUsed, isOpen, isKept, Learned(query, row));
+        return score is { } matched ? (matched, prefixes, prefixesTitle) : null;
     }
 
     /// What ranking reads of a row that matched with `score` and is no

@@ -33,6 +33,7 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
     var canFind: Bool { commandPageSupports(.find) }
     var canFindAgain: Bool { commandPageSupports(.find) && commandPage?.canFindAgain == true }
     var hasCommandPage: Bool { commandPage?.live.documentURL != nil }
+    var defaultZoom: CGFloat { CGFloat(browser.core.state.pagePreferences.defaultZoom) }
     var canZoom: Bool { commandPageSupports(.zoom) }
     var numberedSelections: [ShortcutCommand: NumberedSelection] {
         browser.core.numberedSelections(windowID: browser.windowID)
@@ -83,6 +84,24 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
 
     // MARK: - Actions - Capabilities
 
+    var pictureInPicture: (any BrowserPagePictureInPictureController)? {
+        guard browser.core.state.setupCompleted != false, let space = shownPageSpace, !spaceAccess.isLocked(space)
+        else {
+            return nil
+        }
+        return shownPage?.pictureInPicture
+    }
+
+    func togglePictureInPicture() {
+        guard let controller = pictureInPicture, controller.canTogglePictureInPicture else { return }
+        chrome.dismissCommandPalette()
+        if controller.isPictureInPictureActive {
+            controller.exitPictureInPicture()
+        } else {
+            controller.enterPictureInPicture()
+        }
+    }
+
     func presentFind() { commandPage?.presentFind() }
     func commandPageSupports(_ capability: EngineCapability) -> Bool { supports(capability, on: commandPage) }
     func supportsPageCapability(_ capability: EngineCapability) -> Bool { supports(capability, on: shownPage) }
@@ -100,6 +119,7 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
 
     func openNewTab() { chrome.openNewTab(in: browser, pages: pages, spaceAccess: spaceAccess) }
     func openNewWindow() { windows?.openNewWindow(beside: targetWindowID) }
+    func openQuickWindow() { windows?.openNewQuickWindow(beside: targetWindowID) }
     func openPrivateWindow() { windows?.openPrivateWindow() }
     func closeKeyWindow() { NSApp.keyWindow?.performClose(nil) }
 
@@ -118,18 +138,13 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
             if !inline { return }
         }
         if pages.closePeek() { return }
-        guard let selectedTab = browser.shownTab, let space = browser.shownSpace,
-            !browser.closingLeavesOnlyTheWindow(selectedTab.id, in: space.id)
-        else { return closeKeyWindow() }
-        if selectedTab.placement.isDurable {
+        guard let space = browser.shownSpace, let tab = browser.tabToClose else { return closeKeyWindow() }
+        if tab.placement.isDurable {
             selectPages(
                 BrowserDurableTabCloseAction(browser: browser, spaceAccess: spaceAccess).perform(
-                    BrowserTabRuntimeAssignment(tabID: selectedTab.id, spaceID: space.id, profileID: space.profileID)))
-        } else if selectedTab.surface == .startPage {
-            browser.closeTab(selectedTab.id)
-            reconcileAndSelect(true)
+                    BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)))
         } else {
-            archiveSelectedTab()
+            reconcileAndSelect(browser.closeTab(tab.id, in: space.id))
         }
     }
 
@@ -149,7 +164,10 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
     // MARK: - Actions - Chrome
 
     func toggleSidebar() { chrome.toggleSidebar() }
-    func openLocation() { chrome.openLocation(browser.shownTab?.url ?? "") }
+    func openLocation() {
+        guard quickWindowPage == nil else { return }
+        chrome.openLocation(browser.shownTab?.url ?? "")
+    }
     func copy(_ text: String) { chrome.copy(text) }
 
     /// Opens local documents as ordinary tabs using the active engine's supported archive format.
@@ -240,8 +258,13 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
     }
 
     private func changeZoom(_ apply: (BrowserPage) -> Bool) {
-        guard let page = commandPage, apply(page) else { return }
-        chrome.showPageZoomFeedback(page.pageZoom.pageZoomPercentage)
+        guard let page = commandPage else { return }
+        _ = apply(page)
+        let url = page.live.documentURL
+        chrome.showPageZoomFeedback(page.pageZoom, defaultZoom: defaultZoom) { [weak page] in
+            guard let page, commandPage === page, page.live.documentURL == url else { return }
+            resetZoom()
+        }
     }
 
     // MARK: - Actions - Tabs
@@ -266,7 +289,11 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
         else { return }
         browser.selectTab(assignment.tabID)
         pages.select()
-        pages.activePage(matching: assignment)?.load(savedURL)
+        if let page = pages.activePage(matching: assignment) {
+            page.load(savedURL)
+        } else {
+            _ = pages.load(savedURL)
+        }
     }
 
     func duplicateSelectedTab() { reconcileAndSelect(browser.duplicateSelectedTab() != nil) }

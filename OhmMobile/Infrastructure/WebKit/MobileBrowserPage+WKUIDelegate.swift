@@ -68,6 +68,30 @@ extension MobileBrowserPage: WKUIDelegate {
         }
     }
 
+    private func sanitizedLinkActions(
+        _ suggested: [UIMenuElement],
+        url: URL,
+        link: BrowserCopiedLink?,
+        isCurrent: @escaping () -> Bool
+    ) -> [UIMenuElement] {
+        Self.superCopyLinkActions(
+            suggested,
+            link: link,
+            onCopy: { [weak self] _ in
+                guard let self, isCurrent() else { return }
+                let fresh = self.downloadCenter.core.linkToCopy(url)
+                if BrowserPageLinkClipboard.copy(fresh) { self.host?.notices.show(.urlCopied) }
+            },
+            onShare: { [weak self] _ in
+                guard let self, isCurrent(), let cleanedURL = self.downloadCenter.core.linkToCopy(url).url else {
+                    return
+                }
+                MobileBrowserDialogPresenter.present(
+                    UIActivityViewController(activityItems: [cleanedURL], applicationActivities: nil))
+            }
+        )
+    }
+
     private func answerContextMenu(
         for elementInfo: WKContextMenuElementInfo,
         in webView: WKWebView,
@@ -75,29 +99,32 @@ extension MobileBrowserPage: WKUIDelegate {
     ) {
         guard let url = elementInfo.linkURL, ExternalWebLink.accepts(url) else { return completionHandler(nil) }
         let copiedLink = downloadCenter.core.linkToCopy(url)
-        let sanitized: ([UIMenuElement]) -> [UIMenuElement] = { [weak self] suggested in
-            Self.superCopyLinkActions(
-                suggested,
-                link: copiedLink,
-                onCopy: { link in
-                    if BrowserPageLinkClipboard.copy(link) { self?.host?.notices.show(.urlCopied) }
-                },
-                onShare: { cleanedURL in
-                    MobileBrowserDialogPresenter.present(
-                        UIActivityViewController(activityItems: [cleanedURL], applicationActivities: nil))
-                }
-            )
+        let generation = committedNavigationCount
+        weak var originWindow = webView.window
+        let isDocumentCurrent: () -> Bool = { [weak self, weak webView, weak originWindow] in
+            guard let self, let webView else { return false }
+            return self.webView === webView
+                && self.webView.window === originWindow
+                && self.committedNavigationCount == generation
         }
         guard webView === self.webView, let context = linkNavigationContext, let window = webView.window else {
             return completionHandler(
-                UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { UIMenu(children: sanitized($0)) }
+                UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] suggested in
+                    guard let self, isDocumentCurrent() else {
+                        return UIMenu(
+                            children: Self.superCopyLinkActions(
+                                suggested, link: nil, onCopy: { _ in }, onShare: { _ in }))
+                    }
+                    return UIMenu(
+                        children: self.sanitizedLinkActions(
+                            suggested, url: url, link: copiedLink, isCurrent: isDocumentCurrent))
+                }
             )
         }
         let source = BrowserTabRuntimeAssignment(
             tabID: context.tabID, spaceID: context.spaceID, profileID: context.assignment.profileID
         )
         let currentSpace = BrowserSpaceRuntimeAssignment(spaceID: source.spaceID, profileID: source.profileID)
-        let generation = committedNavigationCount
         let isCurrent: () -> Bool = { [weak self, weak window] in
             guard let self, let window else { return false }
             return self.webView.window === window
@@ -121,14 +148,57 @@ extension MobileBrowserPage: WKUIDelegate {
             ) { [weak self] suggested in
                 if self?.linkPeekPressCoordinator.phase == .committed { return UIMenu(children: []) }
                 guard let self, isCurrent(), let space = linkDestinationHost.browser?.spaceModel(source.spaceID) else {
-                    return UIMenu(children: sanitized(suggested))
+                    return UIMenu(
+                        children: Self.superCopyLinkActions(
+                            suggested, link: nil, onCopy: { _ in }, onShare: { _ in }))
                 }
                 var actions: [UIMenuElement] = [
                     UIAction(
                         title: String(localized: "Open in Current Space"),
                         image: UIImage(systemName: space.settings.symbol)
-                    ) { _ in open(currentSpace) }
+                    ) { _ in open(currentSpace) },
+                    UIAction(
+                        title: String(localized: "Open in Background Tab"),
+                        image: UIImage(systemName: "plus.square.on.square")
+                    ) { [weak self] _ in
+                        guard let self, isCurrent(), let browser = self.linkDestinationHost.browser else { return }
+                        if browser.openBackgroundTab(url: url, in: currentSpace.spaceID) != nil {
+                            self.host?.notices.show(
+                                BrowserNotice(
+                                    message: String(localized: "Opened in Background Tab"),
+                                    systemImage: "plus.square.on.square"))
+                        }
+                    },
                 ]
+                if UIDevice.current.userInterfaceIdiom == .pad {
+                    if host?.transientBrowsing != nil {
+                        actions.append(
+                            UIAction(
+                                title: String(localized: "Open Link in Peek"),
+                                image: UIImage(systemName: "rectangle.on.rectangle")
+                            ) { [weak self] _ in
+                                guard let self, isCurrent() else { return }
+                                self.openPeek(
+                                    BrowserPeekRequest(
+                                        url: url, sourceTabID: source.tabID, sourceTitle: context.title,
+                                        spaceAssignment: currentSpace, trigger: .contextMenu))
+                            })
+                    }
+                    if let browser = linkDestinationHost.browser,
+                        browser.canOpenLinkInSplit(joining: source.tabID, matching: currentSpace)
+                    {
+                        actions.append(
+                            UIAction(
+                                title: String(localized: "Open Link in Split View"),
+                                image: UIImage(systemName: "rectangle.split.2x1")
+                            ) { [weak self] _ in
+                                guard let self, isCurrent(), let browser = self.linkDestinationHost.browser else {
+                                    return
+                                }
+                                _ = browser.openLinkInSplit(url: url, joining: source.tabID, matching: currentSpace)
+                            })
+                    }
+                }
                 let spaces = linkDestinationHost.otherSpaces(from: source)
                 if !spaces.isEmpty {
                     actions.append(
@@ -142,7 +212,9 @@ extension MobileBrowserPage: WKUIDelegate {
                             }
                         ))
                 }
-                return UIMenu(children: [UIMenu(options: .displayInline, children: actions)] + sanitized(suggested))
+                return UIMenu(
+                    children: [UIMenu(options: .displayInline, children: actions)]
+                        + self.sanitizedLinkActions(suggested, url: url, link: copiedLink, isCurrent: isCurrent))
             })
     }
 

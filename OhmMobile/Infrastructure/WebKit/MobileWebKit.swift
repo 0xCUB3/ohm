@@ -21,24 +21,11 @@ enum MobileWebKit {
                 if (!video.hasAttribute('webkit-playsinline')) video.setAttribute('webkit-playsinline', '');
               };
 
-              const markAll = () => {
-                document.querySelectorAll?.('video').forEach(mark);
-              };
-
               const onMediaEvent = (event) => {
                 mark(event.target instanceof HTMLVideoElement ? event.target : event.composedPath?.()[0]);
               };
               for (const type of ['loadstart', 'play', 'loadedmetadata']) {
                 document.addEventListener(type, onMediaEvent, { capture: true, passive: true });
-              }
-
-              if (document.readyState === 'loading') {
-                document.addEventListener('DOMContentLoaded', markAll, { once: true });
-              } else {
-                markAll();
-              }
-              if (document.readyState !== 'complete') {
-                globalThis.addEventListener('load', markAll, { once: true });
               }
             })();
             """,

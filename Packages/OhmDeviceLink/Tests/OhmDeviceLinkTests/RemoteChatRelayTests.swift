@@ -27,6 +27,42 @@ struct RemoteChatRelayTests {
         return (host, clientSession, sPipe)
     }
 
+    @Test("Presence and notification receipts travel on the authenticated chat reader session")
+    func notificationRouting() async throws {
+        let report = DevicePresenceReport(
+            awake: true, unlocked: true, foreground: true, idleAge: 0, viewedSessions: [UUID(), UUID()], sequence: 2)
+        let seen = LockedBox<DevicePresenceReport?>(nil)
+        let receipt = LockedBox<AgentNotificationReceipt?>(nil)
+        let relay = AgentRelayCapability(
+            onListChatSessions: {
+                var list = RemoteChatList([])
+                list.notificationRoutingVersion = 1
+                return list
+            },
+            onPresence: { value, _ in seen.mutate { $0 = value } },
+            onReceipt: { value, _ in receipt.mutate { $0 = value } },
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "", summary: "") })
+        let (host, session, _) = try await connect(scope: .tabsOnly, relay)
+        let client = DeviceLinkClient(session: session)
+        #expect(try await client.listChatSessions().notificationRoutingVersion == 1)
+        try await client.reportPresence(report)
+        #expect(seen.value == report)
+        let events = await session.subscribeEvents(capability: AgentNotificationEvent.capability)
+        var iterator = events.makeAsyncIterator()
+        for kind in [AgentNotificationEvent.notify, .dismiss] {
+            let event = LinkStreamEvent(
+                capability: AgentNotificationEvent.capability, sessionID: UUID(), kind: kind.rawValue)
+            try await host.emit(event: event, requiredScope: AgentNotificationEvent.scope)
+            let received = await iterator.next()
+            #expect(received?.eventID == event.eventID)
+            let ack = AgentNotificationReceipt(eventID: event.eventID, accepted: true)
+            try await client.acknowledge(ack)
+            #expect(receipt.value == ack)
+        }
+        await session.close()
+        await host.close()
+    }
+
     @Test("A folder's settings go to its Mac with the right to run agents, and a list from an older Mac has none")
     func folders() async throws {
         let kept = LockedBox<[String: ChatFolderSettings]>([:])
@@ -62,7 +98,20 @@ struct RemoteChatRelayTests {
         await readerSession.close()
         await reader.close()
         let older = Data(#"{"chats":[],"isComplete":true,"spaceIDs":[]}"#.utf8)
-        #expect(try JSONDecoder().decode(RemoteChatList.self, from: older).folders == nil)
+        let decodedOlder = try JSONDecoder().decode(RemoteChatList.self, from: older)
+        #expect(decodedOlder.folders == nil)
+        #expect(decodedOlder.hostLoad == nil)
+        #expect(decodedOlder.notificationRoutingVersion == nil)
+
+        var listA = RemoteChatList([], isComplete: true)
+        listA.hostLoad = DeviceHostLoad(
+            loadRatio: 0.2, memoryPressure: .normal, activeTurns: 1, maxConcurrentTurns: 4,
+            sampledAt: Date(timeIntervalSince1970: 10))
+        var listB = RemoteChatList([], isComplete: true)
+        listB.hostLoad = DeviceHostLoad(
+            loadRatio: 0.6, memoryPressure: .normal, activeTurns: 1, maxConcurrentTurns: 4,
+            sampledAt: Date(timeIntervalSince1970: 20))
+        #expect(listA.normalizedForChangeBroadcast() == listB.normalizedForChangeBroadcast())
     }
 
     @Test("A device looks through a Mac's folders with the right to run agents, and hears no from it as a refusal")
@@ -223,7 +272,8 @@ struct RemoteChatRelayTests {
             sessionID: sessionID, prompt: "Summarize", steer: true, activeTabURL: "https://stripe.com",
             activeTabTitle: "Stripe", clearWorkspace: true,
             providerID: "claude", modelID: "claude-opus-4-6", effortID: "high",
-            takenOutPages: ["ab12"])
+            takenOutPages: ["ab12"],
+            trustDial: .look, delegatedDepth: 1, isOffloaded: true, compactLimit: 400_000)
         let reply = try await client.sendChatMessage(req)
         #expect(reply.messages.first?.text == "iPhone: Summarize")
         #expect(reply.messages.last?.isStreaming == true)
@@ -232,12 +282,18 @@ struct RemoteChatRelayTests {
         #expect(sent.value.first?.providerID == "claude")
         #expect(sent.value.first?.modelID == "claude-opus-4-6")
         #expect(sent.value.first?.effortID == "high")
+        #expect(sent.value.first?.trustDial == .look)
+        #expect(sent.value.first?.delegatedDepth == 1)
+        #expect(sent.value.first?.isOffloaded == true)
+        #expect(sent.value.first?.compactLimit == 400_000)
 
-        // Legacy payload without provider/model/effort still decodes cleanly.
+        // Legacy payload without provider/model/effort or offload ceiling fields still decodes cleanly.
         let legacySend = #"{"prompt":"Legacy","steer":false}"#
         let decodedLegacy = try JSONDecoder().decode(RemoteChatSendRequest.self, from: Data(legacySend.utf8))
         #expect(decodedLegacy.prompt == "Legacy")
         #expect(decodedLegacy.providerID == nil && decodedLegacy.modelID == nil && decodedLegacy.effortID == nil)
+        #expect(
+            decodedLegacy.trustDial == nil && decodedLegacy.delegatedDepth == nil && decodedLegacy.isOffloaded == nil)
 
         #expect(try await client.stopChatSession(sessionID))
         await #expect(throws: (any Error).self) { try await client.stopChatSession(UUID()) }
@@ -276,6 +332,36 @@ struct RemoteChatRelayTests {
         let message = try JSONDecoder().decode(RemoteChatMessage.self, from: Data(legacy.utf8))
         #expect(message.text == "Hi" && message.errorMessage == nil && message.wasStopped == nil)
         #expect(message.memoryReceipts == nil)
+    }
+
+    @Test("A delegated chat keeps its ID and where it came from, and a peer that knows of neither still decodes")
+    func delegationRoundTrip() throws {
+        let origin = RemoteChatOrigin(deviceID: UUID(), threadID: UUID(), title: "Plan the trip")
+        let delegation = RemoteChatDelegation(
+            from: origin, taskID: UUID(), title: "Fares", role: "Reviewer", usesWorktree: true)
+        let childID = UUID()
+        let request = RemoteChatSendRequest(
+            sessionID: childID, prompt: "Compare", workspacePath: "/work/trip", delegatedDepth: 1,
+            delegation: delegation)
+        let sent = try DeviceLinkCodec.decode(
+            RemoteChatSendRequest.self, from: DeviceLinkCodec.encode(request))
+        #expect(sent == request)
+        #expect(sent.sessionID == childID)
+        #expect(sent.delegation?.parentThreadID == origin.threadID)
+
+        var summary = RemoteChatSessionSummary(id: childID, title: "Fares", spaceName: "", preview: "")
+        summary.parentThreadID = origin.threadID
+        summary.delegatedFrom = origin
+        summary.delegatedTaskID = delegation.delegatedTaskID
+        var list = RemoteChatList([summary])
+        list.delegationVersion = RemoteChatDelegation.version
+        #expect(try DeviceLinkCodec.decode(RemoteChatList.self, from: DeviceLinkCodec.encode(list)) == list)
+
+        let older = try DeviceLinkCodec.decode(RemoteChatSendRequest.self, from: Data(#"{"prompt":"Hi"}"#.utf8))
+        #expect(older.delegation == nil)
+        let olderList = try DeviceLinkCodec.decode(
+            RemoteChatList.self, from: Data(#"{"chats":[],"isComplete":true,"spaceIDs":[]}"#.utf8))
+        #expect(olderList.delegationVersion == nil)
     }
 
     @Test("Tabs Only can list and read chats but cannot send, stop, or run; Approve can send and stop")
@@ -783,31 +869,66 @@ struct RemoteChatRelayTests {
         #expect(legacyDecoded.sequence == nil)
     }
 
-    @Test("AgentStreamTurnFilter ignores delayed old-turn completions and duplicate sequences after steer")
-    func turnFilterIgnoresDelayedCompletionAfterSteer() {
-        let sessionID = UUID()
-        var filter = AgentStreamTurnFilter(activeTurnID: "turn-1")
+    @Test("A turn's feed ignores other turns and repeats, and shows nothing past a lost frame until a snapshot has it")
+    func turnFeedMakesUpForLostFrames() {
+        func frame(_ sequence: Int?, _ text: String, turn: String? = "turn-2") -> RemoteAgentStreamFrame {
+            RemoteAgentStreamFrame(sessionID: UUID(), turnID: turn, sequence: sequence, event: .textDelta(text))
+        }
+        var feed = AgentTurnFeed(turnID: "turn-2")
+        let (first, second) = (frame(1, "a"), frame(2, "b"))
+        #expect(feed.take(frame(99, "stale", turn: "turn-1")).isEmpty)
+        #expect(feed.take(first) == [first])
+        #expect(feed.take(first).isEmpty)
+        #expect(feed.take(second) == [second])
+        #expect(!feed.hasGap)
 
-        let accepted1 = filter.accepts(
-            RemoteAgentStreamFrame(sessionID: sessionID, turnID: "turn-1", sequence: 1, event: .textDelta("a")))
-        #expect(accepted1)
-        let acceptedDup = filter.accepts(
-            RemoteAgentStreamFrame(sessionID: sessionID, turnID: "turn-1", sequence: 1, event: .textDelta("dup")))
-        #expect(!acceptedDup)
+        // Frame 3 is lost. A snapshot from before it doesn't help, and one from after it tells the rest.
+        let (fourth, fifth, sixth) = (frame(4, "d"), frame(5, "e"), frame(6, "f"))
+        #expect(feed.take(fourth).isEmpty)
+        #expect(feed.take(fifth).isEmpty)
+        #expect(feed.hasGap)
+        let behind = feed.take(snapshotAt: 2)
+        #expect(!behind.isNews && behind.frames.isEmpty && feed.hasGap)
+        let ahead = feed.take(snapshotAt: 4)
+        #expect(ahead.isNews && ahead.frames == [fifth])
+        #expect(!feed.hasGap)
+        #expect(feed.take(sixth) == [sixth])
 
-        // Steer to turn-2.
-        filter.reset(to: "turn-2")
-        let acceptedStale = filter.accepts(
-            RemoteAgentStreamFrame(
-                sessionID: sessionID, turnID: "turn-1", sequence: 99, event: .completed(finalText: "stale")))
-        #expect(!acceptedStale)
-        let acceptedNew1 = filter.accepts(
-            RemoteAgentStreamFrame(sessionID: sessionID, turnID: "turn-2", sequence: 1, event: .textDelta("new")))
-        #expect(acceptedNew1)
-        let acceptedNew2 = filter.accepts(
-            RemoteAgentStreamFrame(
-                sessionID: sessionID, turnID: "turn-2", sequence: 2, event: .completed(finalText: "done")))
-        #expect(acceptedNew2)
+        // One lost with nothing after it shows in the next snapshot, and coming late isn't said twice.
+        #expect(feed.take(snapshotAt: 7).isNews)
+        #expect(feed.take(frame(7, "g")).isEmpty)
+
+        // Older hosts don't say how far a snapshot goes.
+        let ninth = frame(9, "i")
+        #expect(feed.take(ninth).isEmpty)
+        let older = feed.take(snapshotAt: nil)
+        #expect(!older.isNews && older.frames == [ninth])
+        #expect(!feed.hasGap)
+        #expect(feed.take(frame(nil, "loose")).count == 1)
+    }
+
+    @Test("A snapshot says which live frame it goes up to and names its turns, also once cut to size")
+    func snapshotPlacesItselfInTheStream() async throws {
+        let turnID = UUID()
+        var session = RemoteChatSessionSummary(id: UUID(), title: "Chat", spaceName: "", preview: "", isRunning: true)
+        session.streamSequence = 7
+        var earlier = RemoteChatMessage(role: "assistant", text: String(repeating: "a", count: 4_000))
+        earlier.record = Data("{}".utf8)
+        var reply = RemoteChatMessage(id: turnID, role: "assistant", text: "On it", isStreaming: true)
+        reply.record = Data("{}".utf8)
+        let ask = RemoteChatMessage(role: "user", text: "please merge")
+        let detail = RemoteChatSessionDetail(session: session, messages: [ask, earlier, ask, reply])
+        let relay = AgentRelayCapability(
+            onFetchChatSession: { _ in detail.boundedForTransport(maxEncodedBytes: 2_500) },
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "", summary: "") })
+        let (host, clientSession, _) = try await connect(scope: .tabsOnly, relay)
+        let read = try await DeviceLinkClient(session: clientSession).fetchChatSession(session.id)
+        #expect(read.session.streamSequence == 7)
+        #expect(read.messages.map(\.id).contains(turnID) && !read.messages.map(\.id).contains(earlier.id))
+        #expect(read.namesTurns)
+        #expect(!RemoteChatSessionDetail(session: session, messages: [ask]).namesTurns)
+        await clientSession.close()
+        await host.close()
     }
 
     @Test("subscribeAgentFrames preserves turnID/sequence and ApprovalsLinkCapability surfaces stale approval errors")
@@ -1404,7 +1525,7 @@ struct RemoteChatRelayTests {
         await clientSession.start()
         let client = DeviceLinkClient(session: clientSession)
 
-        await #expect(throws: DeviceLinkError.handshakeFailed("Response exceeded transport frame limit.")) {
+        await #expect(throws: DeviceLinkError.requestFailed("Response exceeded transport frame limit.")) {
             try await client.fetchChatSession(UUID())
         }
 

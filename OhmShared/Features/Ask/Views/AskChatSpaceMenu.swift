@@ -11,7 +11,7 @@ struct AskChatSpaceMenu: View {
     // MARK: - Body
 
     var body: some View {
-        let others = browser.spaceModels.filter { $0.id != ask.spaceID(of: chat) && ask.areUnlocked([$0.id]) }
+        let others = browser.availableSpaces.filter { $0.id != ask.spaceID(of: chat) && ask.areUnlocked([$0.id]) }
         if !others.isEmpty {
             Menu("Move to Space", systemImage: "arrow.right.square") {
                 ForEach(others) { space in

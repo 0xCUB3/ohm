@@ -1,3 +1,8 @@
+import AppKit
+import OhmAgentRuntime
+import OhmDeviceLink
+import ScreenCaptureKit
+import Synchronization
 import WebKit
 import XCTest
 
@@ -206,6 +211,728 @@ final class WebKitAgentStageTests: XCTestCase {
             try await webView.callAsyncJavaScript("return console.log === window.origConsoleLog;", contentWorld: .page)
             as? Bool
         XCTAssertEqual(consoleUnpatched, true)
+    }
+
+    func testTakeoverScrollTargetsThePanelUnderTheViewerWithoutAPointerMove() async throws {
+        let app = try BrowserMacApplication()
+        let bridge = OhmOhmBrowserBridge(application: app)
+        defer { bridge.release() }
+        let server = try await OhmHiddenCopyTests.Server(
+            html: """
+                <!doctype html>
+                <style>
+                  body { margin: 0; display: flex }
+                  section { width: 50vw; height: 100vh; overflow: auto }
+                  div { height: 300vh }
+                </style>
+                <section id="left"><div></div></section><section id="right"><div></div></section>
+                """)
+        defer { server.listener.cancel() }
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let id = try XCTUnwrap(app.browser.openNewTab(url: server.url, in: space.id, selecting: true))
+        let page = try bridge.page(id, reading: true)
+        await bridge.settle(page)
+        // Wait for WebKit to render the scrollable regions before sending the first wheel event.
+        _ = try await page.webView.callAsyncJavaScript(
+            "await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame);", contentWorld: .page)
+        let input = OhmTakeoverInput()
+        let target = OhmTakeoverInput.Target.browserPage(page)
+        await input.apply([.init(kind: .scroll, u: 0.75, v: 0.25, deltaY: -120)], to: target)
+        func rightOffset(after previous: Double) async throws -> Double {
+            let positions =
+                try await page.webView.callAsyncJavaScript(
+                    """
+                    for (let i = 0; i < 60 && right.scrollTop <= previous; i++)
+                      await new Promise(requestAnimationFrame);
+                    return [left.scrollTop, right.scrollTop];
+                    """, arguments: ["previous": previous], contentWorld: .page) as? [Double]
+            XCTAssertEqual(positions?.first, 0)
+            return try XCTUnwrap(positions?.last)
+        }
+        let first = try await rightOffset(after: 0)
+        XCTAssertGreaterThan(first, 0)
+
+        bridge.releaseRenderingHolds()
+        XCTAssertNil(page.nativeView.window)
+        await input.apply([.init(kind: .scroll, deltaY: -120)], to: target)
+        let second = try await rightOffset(after: first)
+        XCTAssertGreaterThan(second, first)
+    }
+
+    /// What a viewer does to another Mac's simulator arrives as whole gestures, in order, and only while it may.
+    func testSimulatorTakesGesturesInOrderAndNothingOnceTheViewerMayNot() async {
+        var acted: [OhmDeviceAction] = []
+        let input = OhmTakeoverInput(actOnDevice: { _, action in acted.append(action) })
+        let info = OhmDeviceInfo(
+            id: "emulator-0", name: "Pixel", platform: .android, state: .booted,
+            screenSize: CGSize(width: 1200, height: 2400))
+        let target = OhmTakeoverInput.Target.device(OhmTakeoverDevice(info, viewer: "viewer"))
+        let applied = await input.apply(
+            [
+                .init(kind: .pointerDown, u: 0.5, v: 0.5), .init(kind: .pointerUp, u: 0.5, v: 0.5),
+                .init(kind: .pointerDown, u: 0.5, v: 0.75), .init(kind: .pointerMove, u: 0.5, v: 0.5),
+                .init(kind: .pointerUp, u: 0.5, v: 0.25), .init(kind: .text, text: "hi\nyou"),
+                .init(kind: .keyDown, keyCode: 51), .init(kind: .keyDown, keyCode: 115),
+                .init(kind: .keyDown, keyCode: 51, modifiers: .command),
+            ], to: target)
+        XCTAssertTrue(applied)
+        XCTAssertEqual(
+            acted,
+            [
+                .tap(xNorm: 0.5, yNorm: 0.5),
+                .swipe(durationMs: 80, xNorm: 0.5, yNorm: 0.75, endXNorm: 0.5, endYNorm: 0.25),
+                .type(text: "hi"), .key(code: "return"), .type(text: "you"), .key(code: "delete"), .button(.home),
+                .button(.back),
+            ])
+
+        acted = []
+        let secret = await input.apply(
+            [.init(kind: .text, text: "hunter2!", secretOrigin: "https://example.com")], to: target)
+        XCTAssertFalse(secret)
+        // Permission that goes while a long text is typed stops the rest of it.
+        let long = String(repeating: "a", count: 400)
+        await input.apply([.init(kind: .text, text: long)], to: target) { acted.count < 3 }
+        XCTAssertEqual(acted.count, 3)
+        input.releaseHeldInputs(on: target)
+        let late = await input.apply([.init(kind: .keyDown, keyCode: 115)], to: target)
+        XCTAssertFalse(late)
+        XCTAssertEqual(acted.count, 3)
+    }
+
+    /// A person signing in from afar types into a page no window shows. It goes in at once and in order, and a saved
+    /// password only while the page is where it was chosen for.
+    func testLiveSignInTypesInOrderWithoutPausesAndKeepsSecretsToTheirSite() async throws {
+        let app = try BrowserMacApplication()
+        let bridge = OhmOhmBrowserBridge(application: app)
+        defer { bridge.release() }
+        let server = try await OhmHiddenCopyTests.Server(
+            html: """
+                <!doctype html>
+                <style>body { margin: 0 } input { position: absolute; left: 0; width: 50vw; height: 20vh }</style>
+                <input id=name style="top: 0"><input id=pass type=password style="top: 50vh">
+                """)
+        defer { server.listener.cancel() }
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let id = try XCTUnwrap(app.browser.openNewTab(url: server.url, in: space.id, selecting: false))
+        let page = try bridge.page(id, reading: true)
+        await bridge.settle(page)
+        bridge.releaseRenderingHolds()
+        XCTAssertNil(page.nativeView.window)
+        let input = OhmTakeoverInput()
+        let target = OhmTakeoverInput.Target.browserPage(page)
+        func click(_ v: Double) async {
+            await input.apply(
+                [.init(kind: .pointerDown, u: 0.2, v: v), .init(kind: .pointerUp, u: 0.2, v: v)], to: target)
+        }
+        func value(_ field: String, is expected: String) async throws -> String? {
+            var found: String?
+            for _ in 0..<60 where found != expected {
+                try await Task.sleep(for: .milliseconds(20))
+                found =
+                    try await page.webView.callAsyncJavaScript(
+                        "return document.getElementById(field).value", arguments: ["field": field],
+                        contentWorld: .page) as? String
+            }
+            return found
+        }
+        await click(0.1)
+        for _ in 0..<60 {
+            if await input.isTextInputFocused(on: target) { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let place = await input.focusedField(on: target)
+        XCTAssertEqual(try XCTUnwrap(place).point.v, 0.1, accuracy: 0.05)
+
+        var events: [TakeoverInputEvent] = []
+        for letter in "aB3@'zażółć漢🙂mnopqr" {
+            events += [
+                .init(kind: .text, text: "\(letter)x"), .init(kind: .keyDown, keyCode: 51),
+                .init(kind: .keyUp, keyCode: 51),
+            ]
+        }
+        let started = ContinuousClock.now
+        await input.apply(events, to: target)
+        // As many presses with an agent's pauses take at least 280 ms.
+        XCTAssertLessThan(ContinuousClock.now - started, .milliseconds(250))
+        let typed = try await value("name", is: "aB3@'zażółć漢🙂mnopqr")
+        XCTAssertEqual(typed, "aB3@'zażółć漢🙂mnopqr")
+
+        let origin = try XCTUnwrap(CredentialOrigin(url: server.url)).description
+        await click(0.6)
+        let password = TakeoverInputEvent(kind: .text, text: "hunter2!", secretOrigin: origin)
+        var accepted = false
+        for _ in 0..<60 where !accepted { accepted = await input.apply([password], to: target) }
+        XCTAssertTrue(accepted)
+        let elsewhere = await input.apply(
+            [.init(kind: .text, text: "leak", secretOrigin: "https://example.com")], to: target)
+        XCTAssertFalse(elsewhere)
+        let filled = try await value("pass", is: "hunter2!")
+        XCTAssertEqual(filled, "hunter2!")
+        _ = try await page.webView.callAsyncJavaScript("document.activeElement.blur()", contentWorld: .page)
+        let blind = await input.apply([password], to: target)
+        XCTAssertFalse(blind)
+    }
+
+    func testCoveredPicturesKeepEveryPixelAndCoverCardsFromThePersonSigningInToo() async throws {
+        let app = try BrowserMacApplication()
+        let bridge = OhmOhmBrowserBridge(application: app)
+        defer { bridge.release() }
+        let server = try await OhmHiddenCopyTests.Server(
+            html: """
+                <!doctype html>
+                <style>
+                  body { margin: 0; background: rgb(200, 30, 60) }
+                  input { position: absolute; left: 0; width: 100vw; height: 40vh; border: 0; background: #0f0 }
+                </style>
+                <input type=password value=secret style="top: 0">
+                <input autocomplete=cc-number value=4242424242424242 style="top: 50vh">
+                """)
+        defer { server.listener.cancel() }
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let id = try XCTUnwrap(app.browser.openNewTab(url: server.url, in: space.id, selecting: false))
+        let page = try bridge.page(id)
+        await bridge.settle(page)
+        _ = try await page.webView.callAsyncJavaScript(
+            "await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame);", contentWorld: .page)
+        func colors(_ picture: CoveredPicture) -> [[Int]] {
+            let bitmap = NSBitmapImageRep(cgImage: picture.image)
+            return [0.35, 0.45, 0.85].map { v in
+                var pixel = [0, 0, 0, 0]
+                let (x, y) = (bitmap.pixelsWide - 20, Int(Double(bitmap.pixelsHigh) * v))
+                bitmap.getPixel(&pixel, atX: x, y: y)
+                return pixel
+            }
+        }
+        let uncovered = await withCheckedContinuation { done in
+            page.takePicture(area: nil, width: 600) { done.resume(returning: $0) }
+        }
+        let native = try XCTUnwrap(uncovered?.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        let anyone = await page.coveredPicture(width: 600, for: .anyone, fingerprints: true)
+        let person = await page.coveredPicture(width: 600, for: .personSigningIn, fingerprints: true)
+        let (all, own) = (try XCTUnwrap(anyone), try XCTUnwrap(person))
+        for picture in [all, own] {
+            XCTAssertEqual([picture.image.width, picture.image.height], [native.width, native.height])
+            XCTAssertEqual(picture.image.colorSpace, native.colorSpace)
+        }
+        let seen = colors(CoveredPicture(image: native, size: all.size, fingerprint: nil))
+        XCTAssertEqual(colors(all)[1], seen[1], "What isn't covered keeps its color")
+        XCTAssertNotEqual(colors(all)[0], seen[0])
+        XCTAssertNotEqual(colors(all)[2], seen[2])
+        XCTAssertEqual(colors(own)[0], seen[0])
+        XCTAssertNotEqual(colors(own)[2], seen[2])
+        XCTAssertNotNil(all.fingerprint)
+        XCTAssertEqual(all.fingerprint, own.fingerprint)
+        let still = await page.pictureFingerprint(width: 600)
+        XCTAssertEqual(still, all.fingerprint)
+        _ = try await page.webView.callAsyncJavaScript(
+            """
+            document.body.style.background = 'blue';
+            await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame);
+            """, contentWorld: .page)
+        let changed = await page.pictureFingerprint(width: 600)
+        XCTAssertNotEqual(changed, all.fingerprint)
+    }
+
+    func testDisplayScrollRejectsMalformedPointsAndPreservesTheHeldButton() async {
+        var posted = [CGEvent]()
+        let input = OhmTakeoverInput(desktop: .init(isTrusted: { true }, post: { event, _ in posted.append(event) }))
+        input.permitsDesktopEvent = { _, _ in true }
+        let display = CGMainDisplayID()
+        let target = OhmTakeoverInput.Target.display(display)
+        await input.apply([.init(kind: .pointerDown, u: 0.25, v: 0.5)], to: target)
+        await input.apply(
+            [
+                .init(kind: .scroll, u: 0.75, v: 0.25, deltaY: 10),
+                .init(kind: .scroll, u: 0.2, deltaY: 10),
+                .init(kind: .scroll, v: 0.4, deltaY: 10),
+                .init(kind: .scroll, u: .nan, v: 0.5, deltaY: 10),
+                .init(kind: .scroll, u: 0.5, v: 1.1, deltaY: 10),
+                .init(kind: .scroll, deltaY: 10),
+            ], to: target)
+        input.releaseHeldInputs(on: target)
+        let bounds = CGDisplayBounds(display)
+        let point = CGPoint(x: bounds.width * 0.75, y: bounds.height * 0.25)
+        XCTAssertEqual(posted.map(\.type), [.leftMouseDown, .scrollWheel, .scrollWheel, .leftMouseUp])
+        XCTAssertEqual(posted.dropFirst().map(\.location), [point, point, point])
+    }
+
+    func testSuspendedLiveInputRechecksSessionLockPermissionAndOwnership() async {
+        let window = OhmMacComputerWindow(
+            id: .max, pid: -1, layer: 0, bounds: CGRect(x: 20, y: 30, width: 200, height: 100),
+            title: nil, isOnScreen: true)
+        enum Loss: CaseIterable { case replacement, revocation, lock, ownership }
+        for loss in Loss.allCases {
+            var posted: [CGEventType] = []
+            let input = OhmTakeoverInput(
+                desktop: .init(windowQuiet: { true }, post: { event, _ in posted.append(event.type) }))
+            let target = OhmTakeoverInput.Target.appWindow(window)
+            var active = UUID()
+            let original = active
+            var permitted = true
+            var unlocked = true
+            var owned = true
+            let applied = await input.apply(
+                [.init(kind: .keyDown, keyCode: 4), .init(kind: .keyDown, keyCode: 5)], to: target
+            ) {
+                if !posted.isEmpty {
+                    await withCheckedContinuation { continuation in
+                        Task { @MainActor in
+                            switch loss {
+                            case .replacement: active = UUID()
+                            case .revocation: permitted = false
+                            case .lock: unlocked = false
+                            case .ownership: owned = false
+                            }
+                            continuation.resume()
+                        }
+                    }
+                }
+                return OhmTakeoverHost.permitsAccess(
+                    sameSession: active == original, permitted: permitted, shareable: unlocked, owned: owned)
+            }
+            XCTAssertFalse(applied)
+            input.releaseHeldInputs(on: target)
+            XCTAssertEqual(posted, [.keyDown, .keyUp])
+        }
+    }
+
+    func testWindowScrollAndHeldReleasesDuringLocalInput() async throws {
+        var quiet = true
+        var posted: [CGEvent] = []
+        let input = OhmTakeoverInput(
+            desktop: .init(windowQuiet: { quiet }, post: { event, _ in posted.append(event) }))
+        let window = OhmMacComputerWindow(
+            id: .max, pid: -1, layer: 0, bounds: CGRect(x: 20, y: 30, width: 200, height: 100),
+            title: nil, isOnScreen: true)
+        let target = OhmTakeoverInput.Target.appWindow(window)
+        await input.apply(
+            [
+                .init(kind: .pointerDown, u: 0.25, v: 0.5),
+                .init(kind: .scroll, deltaY: 10, modifiers: [.shift, .option]),
+                .init(kind: .keyDown, keyCode: 4),
+            ], to: target)
+        let scroll = try XCTUnwrap(posted.first { $0.type == .scrollWheel })
+        XCTAssertEqual(scroll.location, CGPoint(x: 70, y: 80))
+        XCTAssertTrue(scroll.flags.contains([.maskShift, .maskAlternate]))
+        quiet = false
+        await input.apply(
+            [
+                .init(kind: .keyDown, keyCode: 5), .init(kind: .keyUp, keyCode: 5),
+                .init(kind: .keyUp, keyCode: 4), .init(kind: .pointerUp),
+            ], to: target)
+        XCTAssertEqual(posted.map(\.type), [.leftMouseDown, .scrollWheel, .keyDown, .keyUp, .leftMouseUp])
+        input.releaseHeldInputs(on: target)
+        XCTAssertEqual(posted.count, 5)
+    }
+
+    func testProtectedPageWaitsForCreditAndRefreshesAnUnchangedPicture() async throws {
+        let app = try BrowserMacApplication()
+        let bridge = OhmOhmBrowserBridge(application: app)
+        defer { bridge.release() }
+        let server = try await OhmHiddenCopyTests.Server(
+            html: "<title>Static</title><input type=password value=secret>")
+        defer { server.listener.cancel() }
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let id = try XCTUnwrap(app.browser.openNewTab(url: server.url, in: space.id, selecting: true))
+        let page = try bridge.page(id, reading: true)
+        await bridge.settle(page)
+        let capture = OhmTakeoverCapture(source: .browserPage(page), maxWidth: 640, prefersH264: true)
+        defer { capture.stop() }
+        var (credit, keepsCredit) = (false, false)
+        var checks = 0
+        var frames = [OhmTakeoverEncoder.EncodedFrame]()
+        capture.start(
+            hasCredit: {
+                checks += 1
+                return credit
+            },
+            onFrame: { frame, _ in
+                frames.append(frame)
+                credit = keepsCredit
+                return true
+            })
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(checks, 1)
+        for count in 1...2 {
+            if count == 2 { capture.requestKeyFrame() }
+            credit = true
+            capture.creditAvailable()
+            let deadline = ContinuousClock.now + .seconds(5)
+            while frames.count < count && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertEqual(frames.count, count)
+            XCTAssertTrue(try XCTUnwrap(frames.last).isKeyFrame)
+        }
+        // A page at rest goes out sharper a few times and then sends nothing more. What changes afterwards still goes out.
+        keepsCredit = true
+        credit = true
+        capture.creditAvailable()
+        try await Task.sleep(for: .milliseconds(600))
+        let settled = frames.count
+        XCTAssertLessThanOrEqual(settled, 5)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(frames.count, settled)
+        _ = try await page.webView.callAsyncJavaScript(
+            "document.body.style.background = 'blue'", contentWorld: .page)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while frames.count == settled && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertGreaterThan(frames.count, settled)
+    }
+
+    func testEventLocationFlipsAgainstPrimaryScreenHeight() {
+        let local = OhmMacComputerWindow.eventLocation(for: CGPoint(x: 42, y: 120), primaryScreenHeight: 1080)
+        XCTAssertEqual(local.x, 42)
+        XCTAssertEqual(local.y, 960)
+    }
+
+    func testWindowLeasesIsolateWindowsAndKeepMultipleAppsActive() {
+        let usedApps = OhmUsedApps.shared
+        let agentA = UUID()
+        let agentB = UUID()
+        let appOne = ComputerApp(name: "TestNotes", bundleID: "test.ohm.notes")
+        let appTwo = ComputerApp(name: "TestMail", bundleID: "test.ohm.mail")
+        let window1: CGWindowID = 9_900_001
+        let window2: CGWindowID = 9_900_002
+        defer {
+            usedApps.rest(agentA)
+            usedApps.rest(agentB)
+            for used in usedApps.apps(of: agentA) { usedApps.remove(used) }
+            for used in usedApps.apps(of: agentB) { usedApps.remove(used) }
+        }
+
+        // Same window rejected across two agents.
+        XCTAssertTrue(usedApps.claim(windowID: window1, by: agentA, bundleID: appOne.bundleID, pid: 101))
+        XCTAssertFalse(usedApps.claim(windowID: window1, by: agentB, bundleID: appOne.bundleID, pid: 101))
+        XCTAssertTrue(usedApps.inUse(window1, excluding: agentB))
+        XCTAssertFalse(usedApps.inUse(window1, excluding: agentA))
+
+        // Distinct window (same bundleID/PID) succeeds concurrently.
+        XCTAssertTrue(usedApps.claim(windowID: window2, by: agentB, bundleID: appOne.bundleID, pid: 101))
+        usedApps.release(by: agentA, windowID: window1)
+        XCTAssertFalse(usedApps.inUse(window1))
+        XCTAssertTrue(usedApps.inUse(window2, excluding: agentA))
+
+        // Multiple apps used by one agent stay `.working` together (no `other.rest()`).
+        usedApps.use(appOne, by: agentA) {}
+        usedApps.use(appTwo, by: agentA) {}
+        let phases = usedApps.apps(of: agentA).map(\.phase)
+        XCTAssertEqual(phases.count, 2)
+        XCTAssertTrue(phases.allSatisfy { $0 == .working })
+    }
+
+    func testResponderRestorationProtectsVisibleSiblingInputAndSkipsHiddenStage() {
+        let visible = NSWindow(
+            contentRect: CGRect(x: 120, y: 140, width: 500, height: 400), styleMask: .titled, backing: .buffered,
+            defer: false)
+        visible.isReleasedWhenClosed = false
+        defer { visible.close() }
+        let webView = BrowserDesktopWebView(frame: CGRect(x: 0, y: 0, width: 300, height: 400))
+        let composer = NSTextField(frame: CGRect(x: 310, y: 20, width: 170, height: 24))
+        visible.contentView?.addSubview(webView)
+        visible.contentView?.addSubview(composer)
+        visible.orderFront(nil)
+        visible.makeFirstResponder(composer)
+
+        XCTAssertTrue(WebKitPageAgents.shouldRestoreResponder(composer, for: webView, in: visible))
+        XCTAssertFalse(WebKitPageAgents.shouldRestoreResponder(webView, for: webView, in: visible))
+
+        let hidden = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 300, height: 200), styleMask: .titled, backing: .buffered,
+            defer: false)
+        hidden.isReleasedWhenClosed = false
+        defer { hidden.close() }
+        let hiddenComposer = NSTextField(frame: CGRect(x: 0, y: 0, width: 100, height: 24))
+        hidden.contentView?.addSubview(hiddenComposer)
+        hidden.makeFirstResponder(hiddenComposer)
+        XCTAssertFalse(WebKitPageAgents.shouldRestoreResponder(hiddenComposer, for: webView, in: hidden))
+    }
+
+    func testAdHocStageEndsAfterIdleTimeout() async throws {
+        let binding = WebKitEngineBinding()
+        let webView = BrowserDesktopWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let page = WebKitEnginePage(
+            id: UUID(), profileID: UUID(), webView: webView, contentRuleLists: [], ownsUserContentController: true)
+        binding.pages[page.id] = .init(value: page)
+        let agents = binding.enginePages.agents
+        agents.adHocStageIdleTimeout = .milliseconds(80)
+        defer { agents.leave(page) }
+
+        XCTAssertTrue(agents.hover(HoverPage(pageID: page.id, inputID: UUID(), point: PagePoint(x: 10, y: 10))))
+        XCTAssertTrue(agents.hasStage(for: page.id))
+        XCTAssertNotNil(webView.window)
+
+        // Wait for the 1s acting window plus the 80ms ad-hoc idle timeout.
+        for _ in 0..<120 where agents.hasStage(for: page.id) {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertFalse(agents.hasStage(for: page.id))
+        XCTAssertNil(webView.window)
+
+        // Subsequent input transparently re-stages the detached web view.
+        XCTAssertTrue(agents.hover(HoverPage(pageID: page.id, inputID: UUID(), point: PagePoint(x: 12, y: 12))))
+        XCTAssertTrue(agents.hasStage(for: page.id))
+        XCTAssertNotNil(webView.window)
+    }
+
+    func testExplicitHoldSurvivesAdHocIdleTimeoutUntilReleased() async throws {
+        let binding = WebKitEngineBinding()
+        let webView = BrowserDesktopWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let page = WebKitEnginePage(
+            id: UUID(), profileID: UUID(), webView: webView, contentRuleLists: [], ownsUserContentController: true)
+        binding.pages[page.id] = .init(value: page)
+        let agents = binding.enginePages.agents
+        agents.adHocStageIdleTimeout = .milliseconds(80)
+        defer { agents.leave(page) }
+
+        // Start with an ad-hoc stage, then promote it to an explicit rendering hold.
+        XCTAssertTrue(agents.hover(HoverPage(pageID: page.id, inputID: UUID(), point: PagePoint(x: 10, y: 10))))
+        XCTAssertTrue(agents.hold(HoldPageRendering(pageID: page.id, held: true, width: 800, height: 600)))
+
+        try await Task.sleep(for: .milliseconds(1200))
+        for _ in 0..<120 where agents.isActing(in: page.id) { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertTrue(agents.hasStage(for: page.id))
+        XCTAssertNotNil(webView.window)
+
+        XCTAssertTrue(agents.hold(HoldPageRendering(pageID: page.id, held: false, width: 0, height: 0)))
+        XCTAssertFalse(agents.hasStage(for: page.id))
+        XCTAssertNil(webView.window)
+    }
+
+    func testBridgeRenderingHoldReleasesAfterIdleAndReacquires() async throws {
+        let app = try BrowserMacApplication()
+        let bridge = OhmOhmBrowserBridge(application: app)
+        bridge.renderingHoldIdleTimeout = .milliseconds(80)
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let url = try XCTUnwrap(URL(string: "https://example.com/"))
+        let tabID = try XCTUnwrap(app.browser.openNewTab(url: url, in: space.id, selecting: false))
+        defer { bridge.release() }
+
+        _ = try bridge.page(tabID)
+        XCTAssertTrue(bridge.hasRenderingHold(for: tabID))
+        XCTAssertTrue(bridge.hasResidencyHold(for: tabID))
+
+        // While a script is executing, the idle timer must keep both holds alive.
+        bridge.isRunningScript = true
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(bridge.hasRenderingHold(for: tabID))
+        XCTAssertTrue(bridge.hasResidencyHold(for: tabID))
+
+        // Once the script ends and idle timers refresh, both holds release cleanly.
+        bridge.isRunningScript = false
+        bridge.refreshHoldIdleTimers()
+        for _ in 0..<80 where bridge.hasRenderingHold(for: tabID) || bridge.hasResidencyHold(for: tabID) {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertFalse(bridge.hasRenderingHold(for: tabID))
+        XCTAssertFalse(bridge.hasResidencyHold(for: tabID))
+
+        // Subsequent tool access transparently re-acquires both holds.
+        _ = try bridge.page(tabID)
+        XCTAssertTrue(bridge.hasRenderingHold(for: tabID))
+        XCTAssertTrue(bridge.hasResidencyHold(for: tabID))
+    }
+
+    func testAHoldLetGoDuringInputKeepsTheStageUntilTheInputEnds() async throws {
+        let binding = WebKitEngineBinding()
+        let webView = BrowserDesktopWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let page = WebKitEnginePage(
+            id: UUID(), profileID: UUID(), webView: webView, contentRuleLists: [], ownsUserContentController: true)
+        binding.pages[page.id] = .init(value: page)
+        let agents = binding.enginePages.agents
+        defer { agents.leave(page) }
+
+        XCTAssertTrue(agents.hold(HoldPageRendering(pageID: page.id, held: true, width: 800, height: 600)))
+        XCTAssertTrue(agents.hover(HoverPage(pageID: page.id, inputID: UUID(), point: PagePoint(x: 10, y: 10))))
+        XCTAssertTrue(agents.isActing(in: page.id))
+        XCTAssertTrue(agents.hold(HoldPageRendering(pageID: page.id, held: false, width: 0, height: 0)))
+        XCTAssertTrue(agents.hasStage(for: page.id))
+        XCTAssertNotNil(webView.window)
+
+        // The stage goes with the input, well before the ten seconds one of its own would have.
+        for _ in 0..<160 where agents.isActing(in: page.id) { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertFalse(agents.isActing(in: page.id))
+        XCTAssertFalse(agents.hasStage(for: page.id))
+        XCTAssertNil(webView.window)
+    }
+
+    func testALongScriptKeepsItsPageRenderingUntilItEnds() async throws {
+        let app = try BrowserMacApplication()
+        let bridge = OhmOhmBrowserBridge(application: app)
+        bridge.renderingHoldIdleTimeout = .milliseconds(80)
+        defer { bridge.release() }
+        let server = try await OhmHiddenCopyTests.Server(html: "<title>Slow</title><p>Slow</p>")
+        defer { server.listener.cancel() }
+        let tabID = try await bridge.openTab(url: server.url, background: true).id
+
+        let running = Task {
+            try await bridge.evaluateScript(
+                tabID: tabID, expression: "await new Promise((done) => setTimeout(() => done('over'), 900))")
+        }
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertTrue(bridge.hasRenderingHold(for: tabID))
+        let result = try await running.value
+        XCTAssertEqual(result, "over")
+        for _ in 0..<80 where bridge.hasRenderingHold(for: tabID) { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertFalse(bridge.hasRenderingHold(for: tabID))
+    }
+
+    func testALocalPagesWatchKeepsToItsDocumentAndEndsWhenThePageLeaves() async throws {
+        let app = try BrowserMacApplication()
+        // Local dev pages are watched for Ask alone.
+        app.ohm.activate()
+        let bridge = OhmOhmBrowserBridge(application: app)
+        defer { bridge.release() }
+        let server = try await OhmHiddenCopyTests.Server(html: "<p>Local</p>")
+        defer { server.listener.cancel() }
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let tabID = try XCTUnwrap(app.browser.openNewTab(url: server.url, in: space.id, selecting: true))
+        let page = try bridge.page(tabID)
+        func fail(_ message: String) async throws {
+            _ = try await page.webView.evaluateJavaScript("setTimeout(() => { throw new Error('\(message)') }); 1")
+        }
+        func isKept(_ message: String) -> Bool {
+            page.enginePage.console(after: 0).messages.contains { $0.text.contains(message) }
+        }
+        try await waitUntil("the local page commits") { page.committedNavigationCount == 1 && !page.live.isLoading }
+        XCTAssertTrue(bridge.shouldKeepTelemetryAlive(for: tabID))
+
+        // An error the first document met is never told of the second.
+        try await fail("first-document")
+        try await waitUntil("the first error is kept") { isKept("first-document") }
+        page.webView.load(URLRequest(url: server.url))
+        try await waitUntil("the second document commits") {
+            page.committedNavigationCount == 2 && !page.live.isLoading
+        }
+        try await fail("second-document")
+        try await waitUntil("the second error is kept") { isKept("second-document") }
+        let told = await bridge.newDevErrors(for: tabID)
+        XCTAssertTrue(told.contains { $0.contains("second-document") }, "\(told)")
+        XCTAssertFalse(told.contains { $0.contains("first-document") }, "\(told)")
+        let again = await bridge.newDevErrors(for: tabID)
+        XCTAssertEqual(again, [])
+
+        // The turn ends, the page goes on being watched for being local, and stops once it goes elsewhere.
+        bridge.release()
+        XCTAssertNil(page.agentDesk)
+        XCTAssertTrue(isKept("second-document"))
+        page.webView.loadHTMLString("<p>Outside</p>", baseURL: URL(string: "https://outside.example/"))
+        try await waitUntil("the outside page commits") {
+            page.committedNavigationCount == 3 && !page.live.isLoading
+        }
+        try await fail("outside-unwatched")
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(page.enginePage.console(after: 0).messages.map(\.text), [])
+        let outside = await bridge.newDevErrors(for: tabID)
+        XCTAssertEqual(outside, [])
+
+        // An agent that comes back watches again.
+        bridge.begin()
+        _ = try bridge.page(tabID)
+        try await fail("outside-watched")
+        try await waitUntil("the agent's own watch starts again") { isKept("outside-watched") }
+    }
+
+    func testNumbersAPageMakesUpAreKeptWithinWhatFits() throws {
+        func kept(_ numbers: String) throws -> PageNetworkRequest {
+            let posted = Data(#"{"kind":"network","url":"http://localhost/a",\#(numbers)}"#.utf8)
+            let message = try JSONDecoder().decode(WebKitAgentActivityMessage.self, from: posted)
+            var activity = WebKitPageAgents.Activity()
+            message.kind.keep(message, in: &activity)
+            return try XCTUnwrap(activity.network.filter { _ in true }.first)
+        }
+        for number in ["1e300", "-1e300", "9223372036854775808"] {
+            let request = try kept(#""bytes":\#(number),"start":\#(number),"duration":-1"#)
+            XCTAssertEqual(request.bytes, 0, number)
+            XCTAssertEqual(request.duration, 0, number)
+            XCTAssertLessThan(abs(request.started.timeIntervalSinceNow), 60, number)
+        }
+        let plain = try kept(#""bytes":12.4,"start":1000,"duration":3"#)
+        XCTAssertEqual(plain.bytes, 12)
+        XCTAssertEqual(plain.duration, 3)
+        XCTAssertEqual(plain.started, Date(timeIntervalSince1970: 1))
+    }
+
+    func testEvaluateSanitizesNonFiniteNumbersWithoutCrashing() async throws {
+        let binding = WebKitEngineBinding()
+        let webView = BrowserDesktopWebView(frame: CGRect(x: 0, y: 0, width: 400, height: 300))
+        let loaded = NavigationWait()
+        webView.navigationDelegate = loaded
+        webView.loadHTMLString("<!doctype html><p>ok</p>", baseURL: URL(string: "https://example.com"))
+        await loaded.value()
+        let page = WebKitEnginePage(
+            id: UUID(), profileID: UUID(), webView: webView, contentRuleLists: [], ownsUserContentController: true)
+        binding.pages[page.id] = .init(value: page)
+        var results: [UUID: PageScriptEvaluated] = [:]
+        let agents = WebKitPageAgents(pages: binding.enginePages) { presentation in
+            if case .pageScriptEvaluated(let answer) = presentation { results[answer.evaluationID] = answer }
+        }
+        defer { agents.leave(page) }
+
+        func eval(_ source: String) async throws -> PageScriptEvaluated {
+            let id = UUID()
+            XCTAssertTrue(
+                agents.evaluate(
+                    EvaluatePageScript(pageID: page.id, evaluationID: id, source: source, world: .page)))
+            for _ in 0..<80 where results[id] == nil { try await Task.sleep(for: .milliseconds(25)) }
+            return try XCTUnwrap(results[id])
+        }
+
+        let topNaN = try await eval("return NaN;")
+        XCTAssertNil(topNaN.error)
+        XCTAssertEqual(topNaN.json, "null")
+
+        let nested = try await eval("return { bad: NaN, inf: Infinity, ok: 42 };")
+        XCTAssertNil(nested.error)
+        let data = try XCTUnwrap(nested.json?.data(using: .utf8))
+        let parsed = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(parsed["ok"] as? Int, 42)
+        XCTAssertTrue(parsed["bad"] is NSNull)
+        XCTAssertTrue(parsed["inf"] is NSNull)
+    }
+
+    func testStageConfigureUpdatesSizeAndAppearanceAndResetsOnEnd() async throws {
+        let webView = BrowserDesktopWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let originalAppearance = webView.appearance
+        let stage = WebKitAgentStage(for: webView, size: CGSize(width: 1200, height: 800))
+        let loaded = NavigationWait()
+        webView.navigationDelegate = loaded
+        webView.loadHTMLString("<!doctype html><p>responsive</p>", baseURL: URL(string: "https://stage.example/"))
+        await loaded.value()
+
+        let dark = try XCTUnwrap(NSAppearance(named: .darkAqua))
+        XCTAssertTrue(
+            WebKitPageAgents.configureStage(for: webView, size: CGSize(width: 390, height: 844), appearance: dark))
+        XCTAssertEqual(webView.frame.size, CGSize(width: 390, height: 844))
+        XCTAssertEqual(webView.window?.contentLayoutRect.size, CGSize(width: 390, height: 844))
+        XCTAssertEqual(webView.appearance?.name, .darkAqua)
+        XCTAssertEqual(webView.window?.appearance?.name, .darkAqua)
+
+        let darkProbe =
+            try await webView.callAsyncJavaScript(
+                "await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); return [innerWidth, innerHeight, matchMedia('(prefers-color-scheme: dark)').matches];",
+                contentWorld: .page) as? [Any]
+        XCTAssertEqual(darkProbe?[0] as? Int, 390)
+        XCTAssertEqual(darkProbe?[1] as? Int, 844)
+        XCTAssertEqual(darkProbe?[2] as? Bool, true)
+
+        let light = try XCTUnwrap(NSAppearance(named: .aqua))
+        stage.configure(size: nil, appearance: light)
+        XCTAssertEqual(webView.appearance?.name, .aqua)
+        XCTAssertEqual(webView.window?.appearance?.name, .aqua)
+        let lightMatches =
+            try await webView.callAsyncJavaScript(
+                "await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); return matchMedia('(prefers-color-scheme: light)').matches;",
+                contentWorld: .page) as? Bool
+        XCTAssertEqual(lightMatches, true)
+
+        stage.end()
+        XCTAssertNil(webView.window)
+        XCTAssertEqual(webView.appearance?.name, originalAppearance?.name)
+        XCTAssertFalse(
+            WebKitPageAgents.configureStage(for: webView, size: CGSize(width: 500, height: 500), appearance: dark))
     }
 
     private func answer(_ webView: WKWebView) async throws -> [Any] {

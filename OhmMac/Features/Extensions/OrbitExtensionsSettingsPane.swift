@@ -20,7 +20,7 @@ struct OrbitExtensionsSettingsPane: View {
                 if spaceAccess.isLocked(space) {
                     List {}
                 } else {
-                    ExtensionList(space: space, extensions: extensions, selectedID: $selectedExtensionID)
+                    ExtensionList(space: space, extensions: extensions, selectedID: $selectedExtensionID).id(space.id)
                 }
             } detail: {
                 if spaceAccess.isLocked(space) {
@@ -30,7 +30,7 @@ struct OrbitExtensionsSettingsPane: View {
                             description: "Unlock \(space.settings.name) to see its extensions.")
                     }
                 } else if let item = extensions.installed(in: space).first(where: { $0.id == selectedExtensionID }) {
-                    ExtensionDetail(browser: browser, space: space, extensions: extensions, item: item)
+                    ExtensionDetail(browser: browser, space: space, extensions: extensions, item: item).id(item.id)
                 } else {
                     AddExtensions(extensions: extensions)
                 }
@@ -63,26 +63,40 @@ private struct ExtensionList: View {
     let space: SpaceModel
     let extensions: BrowserExtensions
     @Binding var selectedID: String
+    @State private var search = ""
 
     var body: some View {
         let installed = extensions.installed(in: space)
-        List(selection: Binding(get: { selectedID }, set: { selectedID = $0 ?? "" })) {
-            Label("Add Extensions", systemImage: "puzzlepiece.extension.fill")
-                .listItemTint(.monochrome)
-                .frame(maxWidth: .infinity, minHeight: Self.rowHeight)
-                .listRowSeparator(.hidden)
-                .tag("")
-            if !installed.isEmpty {
-                Section("Installed") {
-                    ForEach(installed) { row($0) }
-                        .onMove { source, destination in
-                            guard let index = source.first else { return }
-                            let before = installed.indices.contains(destination) ? installed[destination].id : nil
-                            extensions.move(installed[index].id, before: before, in: space)
+        let canSearch = installed.count > 6
+        let query = canSearch ? search.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        VStack(spacing: 0) {
+            if canSearch {
+                OrbitSettingsSearchField(text: $search).padding(8)
+            }
+            List(selection: Binding(get: { selectedID }, set: { selectedID = $0 ?? "" })) {
+                Label("Add Extensions", systemImage: "puzzlepiece.extension.fill")
+                    .listItemTint(.monochrome)
+                    .frame(maxWidth: .infinity, minHeight: Self.rowHeight)
+                    .listRowSeparator(.hidden)
+                    .tag("")
+                if !installed.isEmpty {
+                    Section("Installed") {
+                        if query.isEmpty {
+                            ForEach(installed) { row($0) }
+                                .onMove { source, destination in
+                                    guard let index = source.first else { return }
+                                    let before =
+                                        installed.indices.contains(destination) ? installed[destination].id : nil
+                                    extensions.move(installed[index].id, before: before, in: space)
+                                }
+                        } else {
+                            ForEach(installed.filter { $0.name.localizedCaseInsensitiveContains(query) }) { row($0) }
                         }
+                    }
                 }
             }
         }
+        .onChange(of: canSearch) { search = "" }
         .task(id: space.id) { extensions.list(space) }
     }
 
@@ -164,9 +178,11 @@ private struct ExtensionDetail: View {
                     .foregroundStyle(.secondary)
                 }
                 if !item.permissions.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Permissions").font(.headline)
-                        ForEach(item.permissions, id: \.self) { Text(verbatim: $0) }
+                    GroupBox("Permissions") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ExtensionPermissionRows(permissions: item.permissions)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
                 if let access = item.siteAccess {
@@ -219,7 +235,7 @@ private struct ExtensionDetail: View {
                 Button("Update…") { Task { await extensions.install(item.id, in: space.id) } }
             }
             copyMenu
-            Button("Uninstall…") { isRemoving = true }.disabled(!item.changeable)
+            Button("Uninstall…", role: .destructive) { isRemoving = true }.disabled(!item.changeable)
         }
     }
 
@@ -230,7 +246,7 @@ private struct ExtensionDetail: View {
         if !spaces.isEmpty {
             Menu("Add to Space") {
                 ForEach(spaces) { other in
-                    Button(other.settings.name, systemImage: "square.on.square") {
+                    Button(other.settings.name, systemImage: other.settings.symbol.nilIfEmpty ?? "circle.grid.2x2") {
                         Task { await extensions.install(item.id, in: other.id) }
                     }
                     .labelStyle(.titleAndIcon)
@@ -260,6 +276,9 @@ private struct ExtensionSites: View {
                 Text("Only websites I allow").tag(true)
             }
             .fixedSize()
+            if access.onlyOnSites {
+                ExtensionSiteEntry(access: access, choose: choose)
+            }
             ForEach(access.sites, id: \.self) { site in
                 HStack(spacing: 6) {
                     Text(verbatim: site).lineLimit(1).truncationMode(.middle)
@@ -268,6 +287,7 @@ private struct ExtensionSites: View {
                     }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
+                    .accessibilityLabel("Stop Allowing \(site)")
                     .help("Stop allowing on \(site)")
                 }
             }

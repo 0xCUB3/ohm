@@ -88,7 +88,7 @@ struct BrowserBlockingPopover: View {
                 Text(verbatim: target.url.host() ?? "").bold().lineLimit(1).truncationMode(.middle)
                 Group {
                     if failed {
-                        Text("Couldn’t update blocking on this page").foregroundStyle(.red)
+                        Text("Couldn’t update blocking on this page").foregroundStyle(OhmStatusTone.danger.color)
                     } else if action == nil {
                         Text("Blocking is off or unavailable on this page")
                     } else {
@@ -270,8 +270,11 @@ struct BrowserBlockingRow: View {
                 }
             }
             .padding(.horizontal, 6)
-            .frame(height: 28)
-            .background(.primary.opacity(isHovered && isEnabled ? 0.08 : 0), in: .rect(cornerRadius: 6))
+            .frame(height: OrbitFlyout.rowHeight)
+            .background(
+                isHovered && isEnabled ? OrbitFlyout.hoverFill : .clear,
+                in: RoundedRectangle(cornerRadius: OrbitFlyout.rowRadius, style: .continuous)
+            )
             .contentShape(.rect)
         }
         .buttonStyle(.plain)

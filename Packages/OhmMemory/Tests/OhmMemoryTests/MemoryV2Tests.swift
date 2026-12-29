@@ -415,10 +415,13 @@ struct MemoryV2FormatTests {
         #expect(note.metadata.tags == ["editor", "source-view"])
         #expect(note.extraField("x-custom") == #"{keep: "exactly", spacing: true}"#)
 
-        // Render -> parse is an identity on metadata, and the digest ignores `source`, pin, mute, and counters.
+        // Legacy counters move to SQLite on import. The digest ignores `source`, pin, mute, and counters.
         let rendered = MemoryNoteFile(
             path: path, data: MemoryNoteFile.render(metadata: note.metadata, owner: path.owner, body: note.body))
-        #expect(rendered.metadata == note.metadata)
+        var migrated = note.metadata
+        migrated.hitCount = 0
+        #expect(rendered.metadata == migrated)
+        #expect(migrated.category == .workflow && migrated.sourceKind == .chat)
         #expect(rendered.approvalDigest == note.approvalDigest)
         var relabeled = note.metadata
         relabeled.source = .user

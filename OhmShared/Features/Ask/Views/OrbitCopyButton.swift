@@ -34,6 +34,10 @@ struct OrbitCopyButton: View {
         .accessibilityLabel(copied ? "Copied" : "Copy")
         #if os(macOS)
             .onHover { isHovering = $0 }
+            .help(copied ? String(localized: "Copied") : String(localized: "Copy"))
+        #endif
+        #if os(iOS)
+            .sensoryFeedback(.impact(weight: .light), trigger: copied) { _, isCopied in isCopied }
         #endif
         .task(id: copied) {
             guard copied, (try? await Task.sleep(for: .seconds(1.5))) != nil else { return }

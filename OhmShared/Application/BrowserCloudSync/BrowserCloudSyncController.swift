@@ -1,6 +1,13 @@
 import Foundation
 import Observation
 
+/// What attempting to restore a fresh session from iCloud returned.
+enum BrowserCloudRestoreOutcome: Equatable, Sendable {
+    case restored
+    case empty
+    case unavailable
+}
+
 /// Executes the iCloud sync steps chosen by the core and publishes its status.
 @Observable
 @MainActor
@@ -8,6 +15,7 @@ final class BrowserCloudSyncController {
     // MARK: - Static Variables
 
     static let launchDelay: Duration = .seconds(2)
+    static let defaultRefreshCooldown: Duration = .seconds(10)
 
     // MARK: - Variables
 
@@ -39,11 +47,14 @@ final class BrowserCloudSyncController {
     @ObservationIgnored private let remoteService: (any BrowserCloudSyncRemoteService)?
     @ObservationIgnored private let transportFactory: (any BrowserCloudSyncTransportFactory)?
     @ObservationIgnored private let retryDelay: Duration
+    @ObservationIgnored private let refreshCooldown: Duration
     @ObservationIgnored private let accountCheckDeadline: Duration
     @ObservationIgnored private var transport: (any BrowserCloudSyncTransport)?
     @ObservationIgnored private var comparedRecords: [SyncRecord] = []
     @ObservationIgnored private var comparedGeneration = 0
+    @ObservationIgnored private var startTask: Task<Void, Never>?
     @ObservationIgnored private var retryTask: Task<Void, Never>?
+    @ObservationIgnored private var lastRefreshAt: ContinuousClock.Instant?
     @ObservationIgnored private var retryCount = 0
     @ObservationIgnored private var accountObservation: (any NSObjectProtocol)?
     @ObservationIgnored private var isTransportStateOpen = false
@@ -57,6 +68,7 @@ final class BrowserCloudSyncController {
         core: OhmKernel, configuration: BrowserCloudSyncConfiguration?,
         legacyState: BrowserLegacyCloudSyncState? = nil, remoteService: (any BrowserCloudSyncRemoteService)?,
         transportFactory: (any BrowserCloudSyncTransportFactory)?, retryDelay: Duration = .seconds(30),
+        refreshCooldown: Duration = BrowserCloudSyncController.defaultRefreshCooldown,
         accountCheckDeadline: Duration = .seconds(10)
     ) {
         self.core = core
@@ -64,6 +76,7 @@ final class BrowserCloudSyncController {
         self.remoteService = remoteService
         self.transportFactory = transportFactory
         self.retryDelay = retryDelay
+        self.refreshCooldown = refreshCooldown
         self.accountCheckDeadline = accountCheckDeadline
         containerIdentifier = configuration?.containerIdentifier
         let configure = ConfigureCloudSync(
@@ -77,8 +90,49 @@ final class BrowserCloudSyncController {
 
     // MARK: - Actions - Requests
 
-    func start() async { await resetAndRun(StartCloudSync()) }
-    func refresh() async { await resetAndRun(RequestCloudSync()) }
+    func start() async {
+        if let startTask {
+            await startTask.value
+            return
+        }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.resetAndRun(StartCloudSync())
+        }
+        startTask = task
+        await task.value
+        startTask = nil
+    }
+
+    /// Waits for the active `StartCloudSync` cycle (or runs one if idle and not
+    /// ready) and reports whether iCloud restored data, was empty, or was out of
+    /// reach.
+    func restoreFromCloud() async -> BrowserCloudRestoreOutcome {
+        guard status.isEnabled, status.problem != .notConfigured, status.problem != .entitlementMissing else {
+            return .unavailable
+        }
+        if let startTask {
+            await startTask.value
+        } else if status.phase != .ready {
+            await start()
+        }
+        guard status.isEnabled, status.account == .available,
+            status.problem != .notConfigured, status.problem != .entitlementMissing,
+            status.failureMessage == nil,
+            status.phase != .failed, status.phase != .waitingForAccount
+        else { return .unavailable }
+        let seedGone = core.state.workspaces.values.first { $0.kind == .persistent }?.isDisposableSeed == false
+        let sawCloudRecords = (status.observedCloudRecords ?? 0) > 0 || status.lastFetchedRecords > 0
+        if seedGone || sawCloudRecords || status.phase == .needsReconciliation { return .restored }
+        return .empty
+    }
+
+    /// Looks for changes, unless it just did, since a window that comes and goes asks each time.
+    func refresh() async {
+        if let lastRefreshAt, lastRefreshAt.duration(to: .now) < refreshCooldown { return }
+        lastRefreshAt = .now
+        await resetAndRun(RequestCloudSync())
+    }
     func localChangesDidStage() async { await resetAndRun(NotifyCloudLocalChanges()) }
     func resolveUsingThisDevice(matching token: UUID? = nil) async { await resolve(usesCloud: false, matching: token) }
     func resolveUsingICloud(matching token: UUID? = nil) async { await resolve(usesCloud: true, matching: token) }
@@ -120,6 +174,7 @@ final class BrowserCloudSyncController {
         do { return advance(try await work(&observed)) } catch { return failed(step, error, observed: observed) }
     }
     private func failed(_ step: CloudSyncStep, _ error: any Error, observed: Int?) -> [CloudSyncStep] {
+        lastRefreshAt = nil
         let message = remoteService?.message(for: error) ?? error.localizedDescription
         return advance(
             CloudStepFailed(attempt: step.attempt, step: step.kind, message: message, observedCloudRecords: observed))
@@ -308,7 +363,8 @@ extension BrowserCloudSyncController: CloudSyncStepPerformer {
         return []
     }
     func syncTransport(_ step: CloudSyncStep) async -> [CloudSyncStep] {
-        await reporting(step) { _ in
+        lastRefreshAt = .now
+        return await reporting(step) { _ in
             try await self.transport?.syncNow()
             return CloudTransportSynced(attempt: step.attempt, localChangesUnsaved: self.localErrorDescription != nil)
         }

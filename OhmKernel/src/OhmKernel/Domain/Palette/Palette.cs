@@ -127,9 +127,9 @@ public sealed partial class Palette {
     /// Typed text: the best match, the address or search, the offers Tab
     /// enters, and every kind ranked, with a completion and suggestions.
     /// Text that names no address runs its search unless it is one word that
-    /// names a place: a phrase, a single letter or a word followed by a space
-    /// completes nothing, so only a calculation may lead above the search,
-    /// and Return does what the field shows.
+    /// names a place, for which a single letter is enough: a phrase or a word
+    /// followed by a space completes nothing, so only a calculation may lead
+    /// above the search, and Return does what the field shows.
     private PaletteAnswer Typed(PaletteQuery query, PaletteRankingInput question) {
         var found = Intents(query);
         bool searches = found.FirstOrDefault()?.Kind == PaletteRowKind.Search;

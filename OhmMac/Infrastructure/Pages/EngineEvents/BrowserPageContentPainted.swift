@@ -7,5 +7,6 @@ struct BrowserPageContentPainted: BrowserPageEngineEvent {
     func apply(to page: BrowserPage) {
         page.hasPaintedContent = true
         page.topColor.painted()
+        OhmPagePreviewCoordinator.shared.markPageDirty(page.enginePage.id)
     }
 }

@@ -30,19 +30,15 @@ struct OrbitAskHandoffRow: View {
         !isDeviceMove && Self.normalizedID(from.providerID) == Self.normalizedID(to.providerID)
     }
     private var handoffLabel: LocalizedStringKey {
-        if isDeviceMove { return isPending ? "Moving chat" : "Chat moved" }
-        return isPending ? "Switching agents" : "Switched agents"
+        isDeviceMove ? (isPending ? "Moving chat" : "Chat moved") : (isPending ? "Switching agents" : "Switched agents")
     }
 
     // MARK: - Body
 
     var body: some View {
-        Group {
-            if isModelOnlyChange { modelChangeNote } else { handoffRow }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .opacity(isPending ? 0.78 : 1)
-        .help(Text(verbatim: "\(from.label) → \(to.label)"))
+        Group { if isModelOnlyChange { modelChangeNote } else { handoffRow } }
+            .frame(maxWidth: .infinity, alignment: .leading).opacity(isPending ? 0.78 : 1)
+            .help(Text(verbatim: "\(from.label) → \(to.label)"))
     }
 
     // MARK: - Actions - Transitions
@@ -61,8 +57,7 @@ struct OrbitAskHandoffRow: View {
         guard !thread.turns.isEmpty, !thread.isRunning, let lastTurn = thread.turns.last else { return nil }
         let (providerID, modelID, _) = ask.selection(of: thread)
         let provider = ask.provider(providerID, for: thread.hostDeviceID)
-        let modelTitle =
-            provider?.models.first(where: { $0.id == modelID })?.title ?? provider?.defaultModel?.title
+        let modelTitle = provider?.models.first(where: { $0.id == modelID })?.title ?? provider?.defaultModel?.title
         var row = transition(
             from: lastTurn, toProviderID: providerID, modelID: modelID, modelTitle: modelTitle,
             host: .init(deviceID: thread.hostDeviceID), fallbackProviderID: providerID, ask: ask)
@@ -76,8 +71,8 @@ struct OrbitAskHandoffRow: View {
         host: BrowserAskTurn.Host?, fallbackProviderID: String?, ask: AskSessionStore
     ) -> Self? {
         let (prevPID, nextPID) = (normalizedID(prevTurn.providerID), normalizedID(toProviderID))
-        let providerChanged = prevPID != nil && nextPID != nil && prevPID != nextPID
         let (prevMID, nextMID) = (normalizedID(prevTurn.modelID), normalizedID(modelID))
+        let providerChanged = prevPID != nil && nextPID != nil && prevPID != nextPID
         let modelChanged = prevMID != nil && nextMID != nil && prevMID != nextMID
         if let previous = prevTurn.host, let next = host, previous != next {
             let showModel = providerChanged || modelChanged
@@ -88,11 +83,11 @@ struct OrbitAskHandoffRow: View {
         guard providerChanged || modelChanged else { return nil }
         return Self(
             from: endpoint(
-                providerID: prevTurn.providerID ?? fallbackProviderID,
-                modelID: prevMID, modelTitle: prevTurn.modelTitle, ask: ask),
+                providerID: prevTurn.providerID ?? fallbackProviderID, modelID: prevMID,
+                modelTitle: prevTurn.modelTitle,
+                ask: ask),
             to: endpoint(
-                providerID: toProviderID ?? fallbackProviderID,
-                modelID: nextMID, modelTitle: modelTitle, ask: ask))
+                providerID: toProviderID ?? fallbackProviderID, modelID: nextMID, modelTitle: modelTitle, ask: ask))
     }
 
     @MainActor
@@ -185,16 +180,44 @@ struct OrbitAskHandoffRow: View {
     }
 }
 
-// MARK: - Steer Eyebrow
+// MARK: - Event Divider
 
-/// Quiet right-aligned indicator shown above user bubbles that steered an active turn.
-struct OrbitAskSteerEyebrow: View {
+/// Something that happened to the chat itself, such as a compaction or a wake, between two full-width hairlines.
+struct OrbitAskEventDivider: View {
+    // MARK: - Variables
+
+    let label: String
+    var symbol: String?
+    var isActive = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    // MARK: - Body
+
     var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: "arrow.turn.down.right").font(.orbitAsk(10, weight: .medium, iOS: .caption2))
-            Text("Steer").font(.orbitAsk(11, weight: .medium, iOS: .caption2))
+        HStack(spacing: 8) {
+            line
+            HStack(spacing: 5) {
+                if let symbol { Image(systemName: symbol).imageScale(.small) }
+                if isActive {
+                    OrbitActivityShimmer(reduceMotion: reduceMotion) { Text(verbatim: label) }
+                } else {
+                    Text(verbatim: label)
+                }
+            }
+            .font(.orbitAsk(11, weight: .medium, iOS: .caption2))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .layoutPriority(1)
+            line
         }
-        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+
+    // MARK: - Actions - Subviews
+
+    private var line: some View {
+        VStack { Divider() }.frame(minWidth: 16).accessibilityHidden(true)
     }
 }
 
@@ -202,10 +225,6 @@ struct OrbitAskSteerEyebrow: View {
 
 /// Left-to-right foreground highlight shimmer for active thinking and tool rows.
 struct OrbitActivityShimmer<Content: View>: View {
-    // MARK: - Static Variables
-
-    fileprivate static var way: (from: CGFloat, to: CGFloat, seconds: Double) { (-0.45, 1.15, 2) }
-
     // MARK: - Variables
 
     let reduceMotion: Bool
@@ -218,92 +237,95 @@ struct OrbitActivityShimmer<Content: View>: View {
             content().foregroundStyle(Color.primary.opacity(0.82))
         } else {
             content().foregroundStyle(.secondary).overlay {
-                OrbitActivityBand(content: content().foregroundStyle(.primary))
-                    .accessibilityHidden(true)
+                OrbitActivityBand(content: content().foregroundStyle(.primary)).accessibilityHidden(true)
             }
         }
     }
+}
 
-    fileprivate static func width(in room: CGFloat) -> CGFloat { max(48, room * 0.38) }
+/// Shared Core Animation sweep backing both AppKit and UIKit shimmer hosts.
+private struct OrbitActivityBandRoot<Content: View>: View {
+    let content: Content
+    let environment: EnvironmentValues
+
+    var body: some View {
+        content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading).environment(\.self, environment)
+    }
+
+    static func sweep(band: CAGradientLayer, on layer: CALayer?, size: CGSize, keepOnCompletion: Bool) {
+        guard size.width > 0 else { return }
+        if band.colors == nil {
+            let clear = CGColor(gray: 0, alpha: 0)
+            let opaque = CGColor(gray: 0, alpha: 1)
+            band.colors = [clear, opaque, clear]
+            (band.startPoint, band.endPoint) = (CGPoint(x: 0, y: 0.5), CGPoint(x: 1, y: 0.5))
+        }
+        let width = max(48, size.width * 0.38)
+        band.frame = CGRect(x: -width, y: 0, width: width, height: size.height)
+        if layer?.mask !== band { layer?.mask = band }
+        let move = CABasicAnimation(keyPath: "position.x")
+        (move.fromValue, move.toValue) = (-0.45 * (size.width + width), 1.15 * (size.width + width))
+        (move.duration, move.repeatCount) = (2, .infinity)
+        if keepOnCompletion { move.isRemovedOnCompletion = false }
+        band.add(move, forKey: "sweep")
+    }
 }
 
 #if os(macOS)
-    /// Core Animation-driven sweep so long-running thoughts take none of SwiftUI's frame budget.
     private struct OrbitActivityBand<Content: View>: NSViewRepresentable {
         let content: Content
 
-        struct Root: View {
-            let content: Content
-            let environment: EnvironmentValues
-
-            var body: some View {
-                content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                    .environment(\.self, environment)
-            }
-        }
-
-        final class Host: NSHostingView<Root> {
+        final class Host: NSHostingView<OrbitActivityBandRoot<Content>> {
             private let band = CAGradientLayer()
-
             override func hitTest(_ point: NSPoint) -> NSView? { nil }
             override func viewDidMoveToWindow() {
                 super.viewDidMoveToWindow()
+                NotificationCenter.default.removeObserver(
+                    self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+                guard let window else {
+                    band.removeAnimation(forKey: "sweep")
+                    return
+                }
+                NotificationCenter.default.addObserver(
+                    self, selector: #selector(occlusionChanged), name: NSWindow.didChangeOcclusionStateNotification,
+                    object: window)
                 sweep()
             }
-
             override func setFrameSize(_ size: NSSize) {
                 let isNew = size != frame.size
                 super.setFrameSize(size)
                 if isNew { sweep() }
             }
-
+            @objc private func occlusionChanged() { sweep() }
             private func sweep() {
-                guard window != nil, bounds.width > 0 else { return }
-                wantsLayer = true
-                if band.colors == nil {
-                    band.colors = [CGColor.clear, CGColor.black, CGColor.clear]
-                    (band.startPoint, band.endPoint) = (CGPoint(x: 0, y: 0.5), CGPoint(x: 1, y: 0.5))
+                guard let window, window.occlusionState.contains(.visible), !window.isMiniaturized, bounds.width > 0
+                else {
+                    band.removeAnimation(forKey: "sweep")
+                    return
                 }
-                let (width, way) = (
-                    OrbitActivityShimmer<Content>.width(in: bounds.width), OrbitActivityShimmer<Content>.way
-                )
-                band.frame = CGRect(x: -width, y: 0, width: width, height: bounds.height)
-                if layer?.mask !== band { layer?.mask = band }
-                let move = CABasicAnimation(keyPath: "position.x")
-                (move.fromValue, move.toValue) = (way.from * (bounds.width + width), way.to * (bounds.width + width))
-                (move.duration, move.repeatCount) = (way.seconds, .infinity)
-                band.add(move, forKey: "sweep")
+                guard band.animation(forKey: "sweep") == nil || band.frame.height != bounds.height else { return }
+                wantsLayer = true
+                OrbitActivityBandRoot<Content>.sweep(band: band, on: layer, size: bounds.size, keepOnCompletion: false)
             }
         }
 
         func makeNSView(context: Context) -> Host {
-            Host(rootView: Root(content: content, environment: context.environment))
+            Host(rootView: OrbitActivityBandRoot(content: content, environment: context.environment))
         }
         func updateNSView(_ view: Host, context: Context) {
-            view.rootView = Root(content: content, environment: context.environment)
+            view.rootView = OrbitActivityBandRoot(content: content, environment: context.environment)
         }
     }
 #else
-    /// Core Animation-driven sweep so long-running thoughts take none of SwiftUI's frame budget.
     private struct OrbitActivityBand<Content: View>: UIViewRepresentable {
         let content: Content
 
-        struct Root: View {
-            let content: Content
-            let environment: EnvironmentValues
-
-            var body: some View {
-                content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                    .environment(\.self, environment)
-            }
-        }
-
         final class Host: UIView {
-            private let hosting: UIHostingController<Root>
+            private let hosting: UIHostingController<OrbitActivityBandRoot<Content>>
             private let band = CAGradientLayer()
             private var lastWidth: CGFloat = 0
 
-            init(rootView: Root) {
+            init(rootView: OrbitActivityBandRoot<Content>) {
                 hosting = UIHostingController(rootView: rootView)
                 hosting.safeAreaRegions = []
                 super.init(frame: .zero)
@@ -317,7 +339,7 @@ struct OrbitActivityShimmer<Content: View>: View {
             @available(*, unavailable)
             required init?(coder: NSCoder) { nil }
 
-            func update(_ rootView: Root) { hosting.rootView = rootView }
+            func update(_ rootView: OrbitActivityBandRoot<Content>) { hosting.rootView = rootView }
 
             override func didMoveToWindow() {
                 super.didMoveToWindow()
@@ -334,28 +356,16 @@ struct OrbitActivityShimmer<Content: View>: View {
             }
 
             private func sweep() {
-                guard window != nil, bounds.width > 0 else { return }
-                if band.colors == nil {
-                    band.colors = [UIColor.clear.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
-                    (band.startPoint, band.endPoint) = (CGPoint(x: 0, y: 0.5), CGPoint(x: 1, y: 0.5))
-                }
-                let (width, way) = (
-                    OrbitActivityShimmer<Content>.width(in: bounds.width), OrbitActivityShimmer<Content>.way
-                )
-                band.frame = CGRect(x: -width, y: 0, width: width, height: bounds.height)
-                if layer.mask !== band { layer.mask = band }
-                let move = CABasicAnimation(keyPath: "position.x")
-                (move.fromValue, move.toValue) = (way.from * (bounds.width + width), way.to * (bounds.width + width))
-                (move.duration, move.repeatCount, move.isRemovedOnCompletion) = (way.seconds, .infinity, false)
-                band.add(move, forKey: "sweep")
+                guard window != nil else { return }
+                OrbitActivityBandRoot<Content>.sweep(band: band, on: layer, size: bounds.size, keepOnCompletion: true)
             }
         }
 
         func makeUIView(context: Context) -> Host {
-            Host(rootView: Root(content: content, environment: context.environment))
+            Host(rootView: OrbitActivityBandRoot(content: content, environment: context.environment))
         }
         func updateUIView(_ view: Host, context: Context) {
-            view.update(Root(content: content, environment: context.environment))
+            view.update(OrbitActivityBandRoot(content: content, environment: context.environment))
         }
     }
 #endif
@@ -366,19 +376,21 @@ struct OrbitActivityShimmer<Content: View>: View {
 struct OrbitAskUserBubbleWidthLayout: Layout {
     private let fraction: CGFloat = 0.8
 
+    private func childProposal(for width: CGFloat?) -> ProposedViewSize {
+        ProposedViewSize(width: width.map { max(0, $0 * fraction) }, height: nil)
+    }
+
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard let subview = subviews.first else { return .zero }
-        let childSize = subview.sizeThatFits(
-            ProposedViewSize(width: proposal.width.map { max(0, $0 * fraction) }, height: proposal.height))
+        let childSize = subview.sizeThatFits(childProposal(for: proposal.width))
         return CGSize(width: proposal.width ?? childSize.width, height: childSize.height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard let subview = subviews.first else { return }
-        let childSize = subview.sizeThatFits(ProposedViewSize(width: max(0, bounds.width * fraction), height: nil))
         subview.place(
-            at: CGPoint(x: bounds.maxX - childSize.width, y: bounds.minY), anchor: .topLeading,
-            proposal: ProposedViewSize(width: childSize.width, height: childSize.height))
+            at: CGPoint(x: bounds.maxX, y: bounds.minY), anchor: .topTrailing,
+            proposal: childProposal(for: bounds.width))
     }
 }
 
@@ -473,8 +485,7 @@ struct OrbitAskQueuedFollowUpsStrip: View {
     }
 
     private func move(_ id: UUID, to targetID: UUID) {
-        guard canInteract() else { return }
-        animate { ask.moveQueuedFollowUp(id, to: targetID, in: threadID) }
+        if canInteract() { animate { ask.moveQueuedFollowUp(id, to: targetID, in: threadID) } }
     }
 
     private func landing(in items: [QueuedAskFollowUp]) -> (from: Int, to: Int)? {
@@ -512,6 +523,7 @@ private struct QueuedFollowUpRow: View {
     let moveUp: (() -> Void)?
     let moveDown: (() -> Void)?
     @State private var edit: String?
+    @State private var isHovered = false
     @FocusState private var isEditing: Bool
 
     // MARK: - Body
@@ -519,12 +531,6 @@ private struct QueuedFollowUpRow: View {
     var body: some View {
         OrbitAskUserBubbleWidthLayout {
             VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 2) {
-                    Label("Queued", systemImage: "arrow.turn.down.right")
-                        .font(.orbitAsk(11, weight: .medium, iOS: .caption2)).foregroundStyle(.tertiary).fixedSize()
-                    Spacer(minLength: 12)
-                    if edit == nil { actions }
-                }
                 ForEach(item.page?.names ?? [], id: \.self) { contextLabel($0, symbol: "doc.text") }
                 ForEach(item.page?.quotes ?? []) { contextLabel($0.label, symbol: "text.quote") }
                 ForEach(item.attachments) { contextLabel($0.filename, symbol: $0.symbolName) }
@@ -539,7 +545,7 @@ private struct QueuedFollowUpRow: View {
                         Spacer(minLength: 0)
                         Button("Cancel") { edit = nil }
                         Button("Save", action: save).disabled(
-                            item.page?.quotes == nil
+                            item.page?.quotes == nil && item.attachments.isEmpty
                                 && (edit ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                     .controlSize(.small)
@@ -547,13 +553,18 @@ private struct QueuedFollowUpRow: View {
                     Text(verbatim: item.prompt).font(.orbitAsk(14, iOS: .subheadline))
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
+                if edit == nil { HStack(spacing: 2) { actions } }
             }
             .padding(12)
             .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .contentShape(Rectangle())
+            .onHover { isHovered = $0 }
             .contextMenu {
                 if edit == nil {
                     Group {
+                        Button("Edit", systemImage: "pencil", action: startEditing)
+                        Button("Remove", systemImage: "xmark", action: remove)
+                        if moveUp != nil || moveDown != nil { Divider() }
                         if let moveUp { Button("Move Up", systemImage: "arrow.up", action: moveUp) }
                         if let moveDown { Button("Move Down", systemImage: "arrow.down", action: moveDown) }
                     }
@@ -566,14 +577,18 @@ private struct QueuedFollowUpRow: View {
 
     // MARK: - Actions
 
+    private func startEditing() { if canInteract() { edit = item.prompt } }
+
+    private func remove() { if canInteract() { ask.removeQueuedFollowUp(item.id, in: threadID) } }
+
     private func save() {
-        guard let edit, canInteract(), ask.editQueuedFollowUp(item.id, in: threadID, prompt: edit) else { return }
-        self.edit = nil
+        if let edit, canInteract(), ask.editQueuedFollowUp(item.id, in: threadID, prompt: edit) { self.edit = nil }
     }
 
     private func sendNow() {
-        guard canInteract(), ask.sendBlocker(in: ask.thread(threadID)) == nil else { return }
-        _ = ask.sendQueuedFollowUp(item.id, in: threadID)
+        if canInteract(), ask.sendBlocker(in: ask.thread(threadID)) == nil {
+            _ = ask.sendQueuedFollowUp(item.id, in: threadID)
+        }
     }
 
     // MARK: - Actions - Subviews
@@ -600,8 +615,11 @@ private struct QueuedFollowUpRow: View {
             isFirst
                 ? (isRunning ? "Send now and redirect the reply (⌃↩ or ⌘⇧↩)" : "Send now (⌃↩ or ⌘⇧↩)")
                 : (isRunning ? "Send now and redirect the reply" : "Send now"))
-        iconButton("Edit", symbol: "pencil") { edit = item.prompt }
-        iconButton("Remove", symbol: "xmark") { ask.removeQueuedFollowUp(item.id, in: threadID) }
+        Group {
+            iconButton("Edit", symbol: "pencil", action: startEditing)
+            iconButton("Remove", symbol: "xmark", action: remove)
+        }
+        .orbitAskShownOnHover(isHovered)
     }
 
     private func iconButton(_ title: LocalizedStringKey, symbol: String, action: @escaping () -> Void) -> some View {
@@ -610,9 +628,7 @@ private struct QueuedFollowUpRow: View {
         #else
             let size: CGFloat = 24
         #endif
-        return Button {
-            if canInteract() { action() }
-        } label: {
+        return Button(action: action) {
             Label(title, systemImage: symbol).labelStyle(.iconOnly).frame(width: size, height: size)
                 .contentShape(Rectangle())
         }
@@ -627,6 +643,20 @@ private struct QueuedFollowUpRow: View {
         }
         .font(.orbitAsk(11.5, iOS: .caption)).foregroundStyle(.secondary)
         .padding(.horizontal, 8).padding(.vertical, 3).background(.quaternary, in: Capsule())
+    }
+}
+
+// MARK: - Hover
+
+extension View {
+    /// Shows a message's or card's buttons on the Mac only while the pointer is over it, keeping their place.
+    /// VoiceOver finds them either way, and touch always shows them.
+    func orbitAskShownOnHover(_ isHovered: Bool) -> some View {
+        #if os(macOS)
+            opacity(isHovered ? 1 : 0.001).animation(OhmMotion.hoverFade, value: isHovered)
+        #else
+            self
+        #endif
     }
 }
 

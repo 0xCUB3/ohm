@@ -1,13 +1,10 @@
 import SwiftUI
 
 struct OrbitSearchSettingsPane: View {
-    // MARK: - Static Variables
-
-    private static let popUpWidth: CGFloat = 160
-
     // MARK: - Variables
 
     let searchCatalog: BrowserSearchCatalog
+    @Bindable private var preferences = BrowserAppPreferenceStore.shared
 
     var body: some View {
         OrbitSettingsForm {
@@ -17,13 +14,19 @@ struct OrbitSearchSettingsPane: View {
                 choose: searchCatalog.setPrivateDefault)
 
             OrbitSettingsRow("Command bar") {
-                Toggle(
-                    "Include search engine suggestions",
-                    isOn: Binding(
-                        get: { searchCatalog.suggestionsEnabled },
-                        set: { searchCatalog.setSuggestionsEnabled($0) }
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle(
+                        "Include search engine suggestions",
+                        isOn: Binding(
+                            get: { searchCatalog.suggestionsEnabled },
+                            set: { searchCatalog.setSuggestionsEnabled($0) }
+                        )
                     )
-                )
+                    Toggle("Show Top Hit", isOn: $preferences.palette.showsTopHit)
+                    Toggle("Prefer visited sites over search", isOn: $preferences.palette.prefersSitesOverSearch)
+                    Toggle("Prefer open tabs", isOn: $preferences.palette.prefersOpenTabs)
+                    Toggle("Autocomplete visited addresses", isOn: $preferences.palette.completesInline)
+                }
             }
             .orbitSettingsGroup()
         }
@@ -45,7 +48,7 @@ struct OrbitSearchSettingsPane: View {
                     }
                 }
             ),
-            width: Self.popUpWidth
+            width: OrbitSettingsMetrics.popUpWidth
         ) {
             ForEach(searchCatalog.defaultChoices, id: \.name) { Text(verbatim: $0.title).tag($0.name) }
         }

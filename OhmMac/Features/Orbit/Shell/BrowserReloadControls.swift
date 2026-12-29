@@ -8,30 +8,52 @@ struct BrowserFieldButtonStyle: ButtonStyle {
     private struct Face: View {
         let configuration: Configuration
         let size: CGSize
+        let isQuiet: Bool
+        @Environment(\.colorScheme) private var colorScheme
         @Environment(\.isEnabled) private var isEnabled
         @State private var isHovered = false
 
         var body: some View {
             let isLit = isEnabled && (isHovered || configuration.isPressed)
             configuration.label
-                .foregroundStyle(isLit ? .primary : .secondary)
+                .foregroundStyle(isLit || !isQuiet ? .primary : .secondary)
                 .opacity(isEnabled ? 1 : 0.4)
                 .frame(width: size.width, height: size.height)
-                .background(.primary.opacity(isLit ? configuration.isPressed ? 0.16 : 0.08 : 0), in: .capsule)
+                .background {
+                    if isQuiet {
+                        Capsule().fill(.primary.opacity(isLit ? configuration.isPressed ? 0.16 : 0.08 : 0))
+                    } else if isLit {
+                        // Inside the edge of its glass, which lights up itself for a press.
+                        Capsule().fill(OrbitTokens.hoverFill(for: colorScheme))
+                            .padding(.horizontal, 3).padding(.vertical, 4)
+                    }
+                }
                 .contentShape(.capsule)
                 .onHover { isHovered = $0 }
         }
+    }
+
+    // MARK: - Static Variables
+
+    /// A button beside the window's own, which `OrbitTabStripSurface` puts in glass as the window toolbar does. Before
+    /// macOS 26 it has no glass, and is as quiet as the field's.
+    static var titlebar: Self {
+        let size = CGSize(width: OrbitTokens.titlebarControlSize, height: OrbitTokens.titlebarControlSize)
+        if #available(macOS 26, *) { return Self(symbolSize: 17, size: size, isQuiet: false) }
+        return Self(symbolSize: 14, size: size)
     }
 
     // MARK: - Variables
 
     var symbolSize: CGFloat = 13
     var size = CGSize(width: 24, height: 24)
+    var isQuiet = true
 
     // MARK: - Body
 
     func makeBody(configuration: Configuration) -> some View {
-        Face(configuration: configuration, size: size).font(.system(size: symbolSize, weight: .medium))
+        Face(configuration: configuration, size: size, isQuiet: isQuiet)
+            .font(.system(size: symbolSize, weight: .medium))
     }
 }
 
@@ -42,8 +64,7 @@ struct BrowserReloadButton: View {
     // MARK: - Variables
 
     let model: BrowserRootModel
-    let symbolSize: CGFloat
-    let frameSize: CGSize
+    var style = BrowserFieldButtonStyle()
 
     private var page: BrowserPage? { model.selectedSpaceIsLocked ? nil : model.pages.activePage }
 
@@ -61,7 +82,7 @@ struct BrowserReloadButton: View {
         .labelStyle(.iconOnly)
         .menuIndicator(.hidden)
         .menuStyle(.button)
-        .buttonStyle(BrowserFieldButtonStyle(symbolSize: symbolSize, size: frameSize))
+        .buttonStyle(style)
         .contextMenu { BrowserReloadMenuContent(model: model) }
         .disabled(page == nil)
         .help(loading ? "Stop Loading" : "Reload")

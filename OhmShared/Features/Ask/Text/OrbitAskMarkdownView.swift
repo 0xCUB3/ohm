@@ -25,14 +25,17 @@ struct OrbitAskMarkdownView: View, Equatable {
     // MARK: - Body
 
     var body: some View {
-        let pieces = OrbitAskMarkdown.pieces(of: text, about: page)
-        let offsets = found.current == nil ? [] : pieceOffsets(for: pieces)
+        let pieces = OrbitAskMarkdown.rendered(of: text, about: page)
+        let offsets = found.current == nil ? [] : pieceOffsets(for: pieces.pieces)
         VStack(alignment: .leading, spacing: metrics.blockSpacing) {
-            ForEach(Array(pieces.enumerated()), id: \.offset) { index, piece in
-                switch piece {
+            ForEach(pieces.indices, id: \.self) { index in
+                switch pieces[index] {
                 case .blocks(let blocks):
-                    OrbitAskBlocksView(blocks: blocks, metrics: metrics, isMuted: isMuted)
-                        .environment(\.orbitAskFound, found.current == nil ? found : found.after(offsets[index]))
+                    OrbitAskBlocksView(
+                        preceding: pieces.precedingText(at: index), blocks: blocks, metrics: metrics, isMuted: isMuted
+                    )
+                    .equatable()
+                    .environment(\.orbitAskFound, found.current == nil ? found : found.after(offsets[index]))
                 case .visual(let block):
                     OrbitAskVisualView(block: block, fontSize: fontSize).modifier(OrbitAskEaseIn())
                 }
@@ -100,10 +103,12 @@ struct OrbitAskMarkdownView: View, Equatable {
 private struct OrbitAskBlocksView: View, Equatable {
     // MARK: - Variables
 
+    let preceding: [BrowserAskMathParser.Block]
     let blocks: [BrowserAskMathParser.Block]
     let metrics: OrbitAskTextMetrics
     let isMuted: Bool
 
+    @State private var prefix = OrbitAskProse.Prefix()
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.orbitAskFound) private var found
     @Environment(\.orbitAskLinks) private var links
@@ -111,7 +116,8 @@ private struct OrbitAskBlocksView: View, Equatable {
     @Environment(\.orbitAskHostFiles) private var hostFiles
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.blocks == rhs.blocks && lhs.metrics == rhs.metrics && lhs.isMuted == rhs.isMuted
+        lhs.preceding == rhs.preceding && lhs.blocks == rhs.blocks && lhs.metrics == rhs.metrics
+            && lhs.isMuted == rhs.isMuted
     }
 
     private var prose: OrbitAskProse {
@@ -122,12 +128,13 @@ private struct OrbitAskBlocksView: View, Equatable {
     // MARK: - Body
 
     var body: some View {
-        let sections = prose.sections(of: blocks, filesApart: fileOpener != nil && hostFiles != nil)
+        let sections = prose.sections(
+            of: blocks, filesApart: fileOpener != nil && hostFiles != nil, preceding: preceding, cache: prefix)
         let offsets = found.current == nil ? [] : sectionOffsets(for: sections)
         VStack(alignment: .leading, spacing: metrics.blockSpacing) {
-            ForEach(Array(sections.enumerated()), id: \.offset) { index, section in
+            ForEach(sections.indices, id: \.self) { index in
                 let found = found.current == nil ? found : found.after(offsets[index])
-                switch section {
+                switch sections[index] {
                 case .file(let title, let link):
                     OrbitAskFileRow(title: title, link: link).modifier(OrbitAskEaseIn())
                 case .text(let parts):
@@ -188,6 +195,7 @@ private struct OrbitAskDetailsView: View {
     @Environment(\.orbitAskQuoting) private var quoting
     @Environment(\.orbitAskSource) private var source
     @Environment(\.orbitAskPlaces) private var places
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isOpen: Bool { places?.isOpen(summary, of: source?.turnID) == true }
 
@@ -197,7 +205,9 @@ private struct OrbitAskDetailsView: View {
         VStack(alignment: .leading, spacing: metrics.paragraphSpacing) {
             Button {
                 holdPlace()
-                withAnimation(.smooth(duration: 0.22)) { places?.toggle(summary, of: source?.turnID) }
+                withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) {
+                    places?.toggle(summary, of: source?.turnID)
+                }
             } label: {
                 HStack(spacing: 6) {
                     OrbitAskChevron(isOpen: isOpen)

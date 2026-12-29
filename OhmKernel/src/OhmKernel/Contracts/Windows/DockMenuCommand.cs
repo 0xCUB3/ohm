@@ -10,7 +10,7 @@ public sealed class DockMenuCommand {
 
     public static readonly DockMenuCommand NewWindow = new(name: "newWindow", ShortcutCommand.NewWindow, title: "New Window");
     public static readonly DockMenuCommand NewQuickWindow = new(name: "newQuickWindow", ShortcutCommand.NewQuickWindow,
-        title: "New Quick Window");
+        title: "New Mini Window");
     public static readonly DockMenuCommand NewPrivateWindow = new(name: "newPrivateWindow", ShortcutCommand.NewPrivateWindow,
         title: "New Private Window");
 

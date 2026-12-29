@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "ask-pictures-kept-and-shown",
+      "category": "fixed",
+      "platforms": [
+        "mac",
+        "ios"
+      ],
+      "message": "Pictures an agent reads from a temporary folder stay with the chat after the original is removed, and pictures an agent looks at, makes, attaches, or links now show as a tidy row of rounded thumbnails that open together in Quick Look."
+    },
+    {
+      "id": "ask-missing-picture-label",
+      "category": "improved",
+      "platforms": [
+        "mac",
+        "ios"
+      ],
+      "message": "A chat picture that is no longer on disk now says it isn’t available instead of showing only its filename."
+    }
+  ]
+}

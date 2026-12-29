@@ -14,8 +14,34 @@ final class FaviconAssets {
 
     /// Whose the icons of pages that haven't opened are, which no Space's data clears.
     private static let unopened = UUID()
+    private static let batchSize = 32
 
     // MARK: - Types
+
+    /// A read belongs to one placement. Removing and reinserting the same
+    /// ID never lets an old read replace the new tab's image.
+    final class Restoration: Sendable {
+        // MARK: - Variables
+
+        let assignment: BrowserTabRuntimeAssignment
+        let sourceID: UUID
+        let includesSaved: Bool
+
+        // MARK: - Initializers
+
+        @MainActor
+        init(tab: TabStateModel, in space: BrowserSpaceRuntimeAssignment, sourceID: UUID?) {
+            assignment = BrowserTabRuntimeAssignment(tabID: tab.id, in: space)
+            self.sourceID = sourceID ?? tab.id
+            includesSaved = tab.savedURL != nil || sourceID != nil
+        }
+    }
+
+    struct Restored: Sendable {
+        let request: Restoration
+        let image: Image?
+        let saved: BrowserSavedFavicon?
+    }
 
     /// The images the issuer of a command holds: `assigned` for the tab the
     /// core tells to adopt the image its page reported, `placed`, by tab, for
@@ -30,9 +56,13 @@ final class FaviconAssets {
 
     /// An image a tab wears, with the fingerprint of its bytes, taken once
     /// when the image is set so a view compares images without reading them.
-    struct Image: Equatable {
+    struct Image: Equatable, Sendable {
+        // MARK: - Variables
+
         let data: Data
         let identity: BrowserFaviconPayloadIdentity
+
+        // MARK: - Initializers
 
         init(_ data: Data) {
             self.init(data: data, identity: BrowserFaviconPayloadIdentity(hashing: data))
@@ -44,6 +74,8 @@ final class FaviconAssets {
             self.identity = identity
         }
 
+        // MARK: - Actions - Comparison
+
         static func == (lhs: Image, rhs: Image) -> Bool {
             lhs.identity == rhs.identity
         }
@@ -53,6 +85,8 @@ final class FaviconAssets {
     @MainActor
     @Observable
     fileprivate final class Slot: BrowserStoreFirstObservable {
+        // MARK: - Variables
+
         var image: Image? {
             get { observed(\.imageStorage, as: \.image) }
             set { publish(newValue, into: \.imageStorage, as: \.image) }
@@ -60,6 +94,8 @@ final class FaviconAssets {
         @ObservationIgnored private var imageStorage: Image?
 
         var data: Data? { image?.data }
+
+        // MARK: - Initializers
 
         init(data: Data?) {
             imageStorage = data.map(Image.init)
@@ -69,6 +105,13 @@ final class FaviconAssets {
     // MARK: - Variables
 
     @ObservationIgnored private var slots: [UUID: Slot] = [:]
+    /// A missing image is unknown until its read completes. These tabs still
+    /// count as kept for pruning, but have no bytes to reconcile yet.
+    @ObservationIgnored private var unloaded: [UUID: Restoration] = [:]
+    @ObservationIgnored private weak var restoringWorkspace: WorkspaceModel?
+    @ObservationIgnored private var source: (any BrowserFaviconStoring)?
+    @ObservationIgnored private var loading: Task<Void, Never>?
+    @ObservationIgnored private var repairSources: Set<UUID> = []
     /// The image each saved or pinned tab keeps for the page at its saved
     /// address, which it wears again when it returns there. Read only then,
     /// so nothing observes it.
@@ -104,11 +147,102 @@ final class FaviconAssets {
     /// Tabs whose membership or image may have changed since the last save.
     @ObservationIgnored private var pending: Set<UUID> = []
 
+    // MARK: - Initializers
+
+    deinit { loading?.cancel() }
+
+    // MARK: - Actions - Restoration
+
+    func restore(
+        _ workspace: WorkspaceModel, from store: any BrowserFaviconStoring, copies: [TabCopied], in state: CoreState
+    ) {
+        guard restoringWorkspace !== workspace else { return }
+        loading?.cancel()
+        restoringWorkspace = workspace
+        source = store
+        unloaded.removeAll()
+        let origins = Dictionary(uniqueKeysWithValues: copies.map { ($0.copyTabID, $0.sourceTabID) })
+        repairSources = Set(origins.values)
+        var requests: [Restoration] = []
+        for space in workspace.spaces.models {
+            let assignment = BrowserSpaceRuntimeAssignment(space: space)
+            for tab in space.tabs.models where slots[tab.id]?.data == nil {
+                let request = Restoration(tab: tab, in: assignment, sourceID: origins[tab.id])
+                unloaded[tab.id] = request
+                requests.append(request)
+            }
+        }
+        // Windows open after the workspace, before this main-actor turn ends.
+        loading = Task(priority: .utility) { [weak self, weak state, weak workspace, requests] in
+            guard let workspace, state?.workspaces[workspace.id] === workspace, let windows = state?.windows else {
+                return
+            }
+            var visible: Set<UUID> = []
+            for window in windows.values where window.workspaceID == workspace.id {
+                if let tabID = window.shownTabID(in: window.shownSpaceID) { visible.insert(tabID) }
+                if let cards = window.cards(in: window.shownSpaceID) { visible.formUnion(cards.tabIDs) }
+            }
+            var ordered = requests
+            let background = ordered.partition { !visible.contains($0.assignment.tabID) }
+            for var remaining in [ordered[..<background], ordered[background...]] {
+                while !remaining.isEmpty {
+                    guard !Task.isCancelled, state?.workspaces[workspace.id] === workspace else { return }
+                    let batch = remaining.prefix(Self.batchSize)
+                    remaining = remaining.dropFirst(batch.count)
+                    let needed = batch.filter { self?.unloaded[$0.assignment.tabID] === $0 }
+                    for result in await store.readFavicons(needed) { self?.apply(result) }
+                }
+            }
+            guard let self, !Task.isCancelled else { return }
+            source = nil
+            repairSources.removeAll()
+            if keeper?.workspaceID == workspace.id { store.pruneFavicons(keeping: Set(kept.keys)) }
+        }
+    }
+
+    /// Only an explicit request for the bytes (a resident page, a copy or a
+    /// saved-page edit) needs to finish one read ahead of the background task.
+    private func resolve(_ tabID: UUID) {
+        guard let request = unloaded[tabID], let source else { return }
+        apply(source.readFavicon(request))
+    }
+
+    private func apply(_ result: Restored) {
+        let assignment = result.request.assignment
+        let tabID = assignment.tabID
+        guard unloaded[tabID] === result.request else { return }
+        unloaded[tabID] = nil
+        guard let workspace = restoringWorkspace, let slot = slots[tabID] else { return }
+        // The tab may have moved within its profile while the disk read ran.
+        let original = workspace.spaces.model(assignment.spaceID)
+        let owner =
+            original?.holds(tabID: tabID) == true
+            ? original : workspace.spaces.models.first { $0.holds(tabID: tabID) }
+        guard owner?.profileID == assignment.profileID else { return }
+        let repaired = result.request.sourceID != tabID
+        if kept.index(forKey: tabID) != nil {
+            kept.updateValue(result.image?.identity, forKey: tabID)
+            if repaired { keeper?.store.reconcile(result.image?.data, tabID: tabID) }
+        }
+        if let saved = result.saved {
+            savedImages[tabID] = saved
+            if repaired {
+                if kept.index(forKey: tabID) != nil {
+                    keeper?.store.keepSavedFavicon(saved, tabID: tabID)
+                } else {
+                    savedChanges.insert(tabID)
+                }
+            }
+        }
+        slot.image = result.image
+    }
+
     // MARK: - Actions - Reading
 
     /// The image the tab wears, or nil when it wears none.
     func image(of tabID: UUID) -> Data? {
-        icon(of: tabID)?.data
+        resolve(tabID)
+        return icon(of: tabID)?.data
     }
 
     /// The image the tab wears with its fingerprint, or nil when it wears
@@ -126,8 +260,14 @@ final class FaviconAssets {
     /// Gives a tab that wears none the icon its site keeps at the usual address, for a page that hasn't opened here, such
     /// as one an agent pinned or another device sent.
     func fetchIcon(of tabID: UUID, at page: URL) async {
-        guard let data = await BrowserFaviconFallbackLoader.shared.data(for: page, profileID: Self.unopened),
-            slots[tabID]?.data == nil
+        guard let slot = slots[tabID], slot.data == nil else { return }
+        if let request = unloaded[tabID], let source {
+            guard let result = await source.readFavicons([request]).first else { return }
+            apply(result)
+        }
+        guard slots[tabID] === slot, slot.data == nil,
+            let data = await BrowserFaviconFallbackLoader.shared.data(for: page, profileID: Self.unopened),
+            slots[tabID] === slot, slot.data == nil
         else { return }
         setImage(data, of: tabID)
     }
@@ -148,10 +288,16 @@ final class FaviconAssets {
     /// after every move, archive and restore in the batch has landed.
     func keepImages(of workspace: WorkspaceModel, pruning: Bool = false) {
         guard let keeper, keeper.workspaceID == workspace.id else { return }
-        var prune = pruning
+        // Keep the launch directory sweep behind the visible reads. A later
+        // deletion still prunes immediately, retaining any repair sources.
+        var prune = pruning && source == nil
         for tabID in pending {
             guard pruning || workspace.holdsOpen(tabID: tabID) else {
                 if kept.removeValue(forKey: tabID) != nil { prune = true }
+                continue
+            }
+            if unloaded[tabID] != nil {
+                kept.updateValue(nil, forKey: tabID)
                 continue
             }
             let icon = slots[tabID]?.image
@@ -168,7 +314,7 @@ final class FaviconAssets {
             keeper.store.keepSavedFavicon(savedImages[tabID], tabID: tabID)
         }
         savedChanges.removeAll()
-        if prune { keeper.store.pruneFavicons(keeping: Set(kept.keys)) }
+        if prune { keeper.store.pruneFavicons(keeping: Set(kept.keys).union(repairSources)) }
     }
 
     // MARK: - Actions - Offers
@@ -194,7 +340,9 @@ final class FaviconAssets {
             detached.remove(tabID)
             if keeper?.workspaceID == workspaceID { pending.insert(tabID) }
             guard slots[tabID]?.data == nil else { continue }
-            setImage(offer?.placed[tabID], of: tabID)
+            if slots[tabID] == nil || offer?.placed[tabID] != nil {
+                setImage(offer?.placed[tabID], of: tabID)
+            }
         }
     }
 
@@ -225,6 +373,7 @@ final class FaviconAssets {
     /// and the image it wears now is that page's; without an address or an
     /// image it keeps none.
     func keepSavedImage(of tabID: UUID, for address: String?) {
+        resolve(tabID)
         let image = address.flatMap { address in
             slots[tabID]?.data.map { BrowserSavedFavicon(address: address, data: $0) }
         }
@@ -237,6 +386,7 @@ final class FaviconAssets {
     /// page whose favicon address is `address`, or none, and never the image
     /// of the page it left.
     func wearSavedImage(of tabID: UUID, for address: String?) {
+        resolve(tabID)
         setImage(savedImages[tabID].flatMap { $0.address == address ? $0.data : nil }, of: tabID)
     }
 
@@ -250,7 +400,7 @@ final class FaviconAssets {
 
     /// A copy shows the image its source wears, or the one offered for it.
     func copy(_ sourceTabID: UUID, to copyTabID: UUID, in workspaceID: UUID) {
-        setImage(slots[sourceTabID]?.data ?? offers[workspaceID]?.placed[sourceTabID], of: copyTabID)
+        setImage(image(of: sourceTabID) ?? offers[workspaceID]?.placed[sourceTabID], of: copyTabID)
     }
 
     /// Each tab an import placed wears the image its issuer offered for the
@@ -283,13 +433,17 @@ final class FaviconAssets {
     /// any longer loses its image.
     func finishBatch(holding holds: (UUID) -> Bool) {
         for tabID in detached where !holds(tabID) {
+            unloaded[tabID] = nil
             slots.removeValue(forKey: tabID)?.image = nil
             savedImages[tabID] = nil
         }
         detached.removeAll()
     }
 
+    // MARK: - Mutators
+
     private func setImage(_ data: Data?, of tabID: UUID) {
+        resolve(tabID)
         if let slot = slots[tabID] {
             guard slot.data != data else { return }
             if kept.index(forKey: tabID) != nil { pending.insert(tabID) }

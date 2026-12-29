@@ -40,6 +40,19 @@ public sealed partial class BrowserContractsTests {
     }
 
     [Fact]
+    public void RestartingSyncAfterCloudRemovalClearsTheWarningWithoutRelaunching() {
+        using var app = SyncingApp();
+        long start = StartTransport(app);
+        var report = new CloudTransportReported(start, CloudTransportReport.CloudDataRemoved, null, 0, false);
+        Assert.True(Advance(app, report).Status.CloudDataRemoved);
+
+        Assert.False(Advance(app, new SetCloudSyncEnabled(false)).Status.CloudDataRemoved);
+        var (status, steps) = Advance(app, new SetCloudSyncEnabled(true));
+        Assert.False(status.CloudDataRemoved);
+        Assert.Equal([CloudSyncStepKind.CheckEntitlement], Kinds(steps));
+    }
+
+    [Fact]
     public void ALaunchThatFailedTransientlyRetriesAndReachesTheTransport() {
         using var app = SyncingApp();
         long start = Advance(app, new StartCloudSync()).Steps[0].Attempt;

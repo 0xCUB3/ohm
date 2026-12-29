@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import OhmCore
 import OhmMemory
@@ -132,12 +133,25 @@ struct ExternalCLISetupAndScriptTests {
 
         try fm.createSymbolicLink(atPath: link, withDestinationPath: "/Volumes/Old/Ohm.app/Contents/Helpers/ohm")
         #expect(
+            setup.cliSymlinkHealth(expectedTarget: bundled)
+                == .linkedElsewhere(target: "/Volumes/Old/Ohm.app/Contents/Helpers/ohm", isBroken: true))
+        #expect(
             setup.cliSymlinkStatus(expectedTarget: bundled)
                 == .linkedElsewhere("/Volumes/Old/Ohm.app/Contents/Helpers/ohm"))
         #expect(try setup.installCLISymlink(from: bundled) == .linked)
         #expect(try fm.contentsOfDirectory(atPath: home.appendingPathComponent(".local/bin").path) == ["ohm"])
         #expect(try setup.removeCLISymlink(from: bundled))
         #expect(setup.cliSymlinkStatus(expectedTarget: bundled) == .missing)
+
+        // Distinguish a live alternate Ohm link from a broken one.
+        let other = home.appendingPathComponent("Ohm-2.app/Contents/Helpers/ohm")
+        try fm.createDirectory(at: other.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/bin/sh\n".utf8).write(to: other)
+        try fm.createSymbolicLink(atPath: link, withDestinationPath: other.path)
+        #expect(
+            setup.cliSymlinkHealth(expectedTarget: bundled)
+                == .linkedElsewhere(target: other.path, isBroken: false))
+        try fm.removeItem(atPath: link)
     }
 
     @Test("The skill installs and updates Ohm's copy, and never touches an edited or deleted one")
@@ -156,11 +170,18 @@ struct ExternalCLISetupAndScriptTests {
         #expect(
             try install() == [
                 "agents": .installed, "claude": .installed, "codex": .installed, "antigravity": .agentNotDetected,
+                "cursor": .agentNotDetected, "opencode": .agentNotDetected, "pi": .agentNotDetected,
             ])
         #expect(FileManager.default.fileExists(atPath: shared.path))
         let skill = try String(contentsOf: claude, encoding: .utf8)
         #expect(skill.hasPrefix("---\nname: ohm\ndescription: "))
-        #expect(skill.contains("ohm browse script") && skill.contains("ohm computer") && skill.contains("ohm snapshot"))
+        let descriptionLine = try #require(skill.components(separatedBy: "\n").first { $0.hasPrefix("description: ") })
+        #expect(descriptionLine.dropFirst("description: ".count).count < 300)
+        #expect(!skill.contains("ohm-chart") && !skill.contains("ohm-visual"))
+        #expect(
+            skill.contains("browser_snapshot") && !skill.contains("tool_search") && !skill.contains("tool_call")
+                && skill.contains("ohm browse script") && skill.contains("ohm snapshot"))
+        #expect(skill.utf8.count < 850)
 
         // An older copy Ohm wrote: its recorded digest matches the file, but not today's skill.
         let older = Data("older skill".utf8)
@@ -171,7 +192,7 @@ struct ExternalCLISetupAndScriptTests {
         try record.replacingOccurrences(of: current, with: digest).write(
             to: manifest, atomically: true, encoding: .utf8)
         let before = ExternalAgentSetup.skillsStatus(homeDirectory: home, detectedAgents: agents)
-        #expect(states(before)["claude"] == .stale)
+        #expect(states(before)["claude"] == .stale && states(before)["claude"]?.isOutdated == true)
         #expect(try install()["claude"] == .installed)
         #expect(try String(contentsOf: claude, encoding: .utf8) == skill)
 
@@ -180,13 +201,21 @@ struct ExternalCLISetupAndScriptTests {
         #expect(
             try install() == [
                 "agents": .installed, "claude": .edited, "codex": .removedByUser, "antigravity": .agentNotDetected,
+                "cursor": .agentNotDetected, "opencode": .agentNotDetected, "pi": .agentNotDetected,
             ])
         #expect(
             try install() == [
                 "agents": .installed, "claude": .edited, "codex": .removedByUser, "antigravity": .agentNotDetected,
+                "cursor": .agentNotDetected, "opencode": .agentNotDetected, "pi": .agentNotDetected,
             ])
         #expect(try String(contentsOf: claude, encoding: .utf8) == "my own notes")
         #expect(!FileManager.default.fileExists(atPath: codex.path))
+
+        // Uninstalling skills removes Ohm-owned files and never deletes edited or foreign files.
+        let afterUninstall = states(try ExternalAgentSetup.uninstallSkills(homeDirectory: home))
+        #expect(afterUninstall["claude"] == .edited)
+        #expect(try String(contentsOf: claude, encoding: .utf8) == "my own notes")
+        #expect(!FileManager.default.fileExists(atPath: shared.path))
 
         // Without a readable record, a deleted copy can't be told from a new one, so nothing is written.
         try Data("{".utf8).write(to: manifest)
@@ -212,9 +241,14 @@ struct ExternalCLISetupAndScriptTests {
         #expect(
             states(result) == [
                 "agents": .installed, "claude": .foreign, "codex": .foreign, "antigravity": .agentNotDetected,
+                "cursor": .agentNotDetected, "opencode": .agentNotDetected, "pi": .agentNotDetected,
             ])
         #expect(try fm.contentsOfDirectory(atPath: own.path) == ["notes.md"])
         #expect(try fm.contentsOfDirectory(atPath: dotfiles.path).isEmpty)
+
+        // Foreign skill files survive uninstallSkills untouched.
+        _ = try ExternalAgentSetup.uninstallSkills(homeDirectory: home)
+        #expect(try fm.contentsOfDirectory(atPath: own.path) == ["notes.md"])
     }
 
     @Test("skillsStatus writes nothing and skips agents that aren't installed")
@@ -225,9 +259,158 @@ struct ExternalCLISetupAndScriptTests {
         #expect(
             states(statuses) == [
                 "agents": .notInstalled, "claude": .notInstalled, "codex": .agentNotDetected,
-                "antigravity": .agentNotDetected,
+                "antigravity": .agentNotDetected, "cursor": .agentNotDetected, "opencode": .agentNotDetected,
+                "pi": .agentNotDetected,
             ])
         #expect(try FileManager.default.contentsOfDirectory(atPath: home.path).isEmpty)
+    }
+
+    @Test("Antigravity skill detects via .gemini/config or agy provider ID and installs under .gemini/config/skills")
+    func antigravitySkillDetectionAndInstall() throws {
+        let home = try temporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        try FileManager.default.createDirectory(
+            at: home.appendingPathComponent(".gemini/config"), withIntermediateDirectories: true)
+        #expect(ExternalAgentClient(argument: "antigravity") == .antigravity)
+        #expect(ExternalAgentClient(argument: "agy") == .antigravity)
+
+        let before = ExternalAgentSetup.skillsStatus(homeDirectory: home, detectedAgents: [.antigravity])
+        let agyBefore = try #require(before.first { $0.id == "antigravity" })
+        #expect(agyBefore.state == .notInstalled)
+        #expect(agyBefore.destinationPath.hasSuffix("/.gemini/config/skills/ohm/SKILL.md"))
+
+        let after = try ExternalAgentSetup.installSkillsAuto(homeDirectory: home, detectedAgents: [.antigravity])
+        let agyAfter = try #require(after.first { $0.id == "antigravity" })
+        #expect(agyAfter.state == .installed)
+        #expect(FileManager.default.fileExists(atPath: agyAfter.destinationPath))
+    }
+
+    @Test("All 8 harnesses install, detect legacy Antigravity and nested Zed, and uninstall cleanly")
+    func allEightHarnesses() throws {
+        let home = try temporaryHome()
+        let project = try temporaryHome()
+        defer {
+            try? FileManager.default.removeItem(at: home)
+            try? FileManager.default.removeItem(at: project)
+        }
+        let binary = "/Users/test/.local/bin/ohm"
+        let setup = ExternalAgentSetup(homeDirectory: home, projectDirectory: project, searchPaths: [])
+        #expect(ExternalAgentClient.allCases.count == 8)
+
+        // Seed legacy Antigravity and nested Zed configs before install.
+        let legacyAgy = home.appendingPathComponent(".gemini/antigravity/mcp_config.json")
+        try FileManager.default.createDirectory(
+            at: legacyAgy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try #"{"mcpServers":{"ohm":{"command":"/old/ohm","args":["mcp"]}}}"#.write(
+            to: legacyAgy, atomically: true, encoding: .utf8)
+
+        let zedConfig = home.appendingPathComponent(".config/zed/settings.json")
+        try FileManager.default.createDirectory(
+            at: zedConfig.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let zedSeed =
+            #"{"context_servers":{"ohm":{"command":{"path":"/old/ohm","args":["mcp"]}},"other":{"command":"x","args":[]}}}"#
+        try zedSeed.write(to: zedConfig, atomically: true, encoding: .utf8)
+
+        #expect(setup.status(for: .antigravity).registeredCommand == ["/old/ohm", "mcp"])
+        #expect(setup.status(for: .zed).registeredCommand == ["/old/ohm", "mcp"])
+
+        for client in ExternalAgentClient.allCases {
+            #expect(try setup.install(client: client, binaryPath: binary) != .alreadyInstalled)
+            #expect(try setup.install(client: client, binaryPath: binary) == .alreadyInstalled)
+            #expect(setup.status(for: client).isCurrent(binaryPath: binary))
+        }
+
+        // Legacy Antigravity kept in sync; Zed keeps sibling context_servers; Pi supports project scope.
+        let legacyRoot = try #require(OhmJSON.parseObject(try String(contentsOf: legacyAgy, encoding: .utf8)))
+        let legacyOhm = (legacyRoot["mcpServers"] as? [String: Any])?["ohm"] as? [String: Any]
+        #expect(legacyOhm?["command"] as? String == binary)
+
+        let zedRoot = try #require(OhmJSON.parseObject(try String(contentsOf: zedConfig, encoding: .utf8)))
+        let zedServers = try #require(zedRoot["context_servers"] as? [String: Any])
+        #expect(zedServers["other"] != nil && (zedServers["ohm"] as? [String: Any])?["command"] as? String == binary)
+
+        #expect(try setup.install(client: .pi, scope: .project, binaryPath: binary) == .installed)
+        #expect(FileManager.default.fileExists(atPath: project.appendingPathComponent(".pi/mcp.json").path))
+
+        for client in ExternalAgentClient.allCases {
+            #expect(try setup.uninstall(client: client))
+            #expect(!setup.status(for: client).isRegistered)
+        }
+        #expect(
+            ((try OhmJSON.parseObject(try String(contentsOf: legacyAgy, encoding: .utf8)))?["mcpServers"]
+                as? [String: Any])?["ohm"] == nil)
+    }
+
+    @Test("connect, doctor, and disconnect manage CLI link, MCP config, skill, and socket health atomically")
+    func connectDoctorDisconnect() throws {
+        let home = try temporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let fm = FileManager.default
+        let bundled = home.appendingPathComponent("Ohm.app/Contents/Helpers/ohm")
+        try fm.createDirectory(at: bundled.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/bin/sh\n".utf8).write(to: bundled)
+        let link = home.appendingPathComponent(".local/bin/ohm").path
+        let setup = ExternalAgentSetup(homeDirectory: home, searchPaths: [])
+
+        // Create a broken Ohm link first to verify connect auto-heals it.
+        try fm.createDirectory(
+            atPath: home.appendingPathComponent(".local/bin").path, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: link, withDestinationPath: "/Volumes/Gone/Ohm.app/Contents/Helpers/ohm")
+
+        let connected = try setup.connect(
+            target: .client(.antigravity), bundledBinaryPath: bundled.path, linkDestination: link)
+        #expect(connected.cliLink == .linked(target: bundled.path, isBroken: false))
+        #expect(connected.clients.first?.result == "installed")
+        #expect(fm.fileExists(atPath: home.appendingPathComponent(".gemini/config/mcp_config.json").path))
+        #expect(fm.fileExists(atPath: home.appendingPathComponent(".gemini/config/skills/ohm/SKILL.md").path))
+        #expect(fm.fileExists(atPath: home.appendingPathComponent(".agents/skills/ohm/SKILL.md").path))
+
+        // Live Unix domain socket probe.
+        let sockURL = home.appendingPathComponent("mcp.sock")
+        let serverFD = socket(AF_UNIX, SOCK_STREAM, 0)
+        try #require(serverFD >= 0)
+        defer { close(serverFD) }
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let pathBytes = Array(sockURL.path.utf8)
+        withUnsafeMutableBytes(of: &addr.sun_path) { raw in
+            for (i, b) in pathBytes.enumerated() { raw[i] = b }
+            raw[pathBytes.count] = 0
+        }
+        let len = socklen_t(MemoryLayout<sockaddr_un>.size)
+        let bound = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(serverFD, $0, len) }
+        }
+        try #require(bound == 0 && listen(serverFD, 1) == 0)
+
+        let healthy = setup.doctor(
+            expectedBinaryPath: bundled.path, linkDestination: link, socketURL: sockURL,
+            environmentPath: "\(home.appendingPathComponent(".local/bin").path):/usr/bin")
+        #expect(healthy.isHealthy && healthy.cliOnPath && healthy.socketExists && healthy.socketReachable)
+
+        let unhealthy = setup.doctor(
+            expectedBinaryPath: bundled.path, linkDestination: link,
+            socketURL: home.appendingPathComponent("nope.sock"),
+            environmentPath: "/usr/bin")
+        #expect(!unhealthy.isHealthy && !unhealthy.cliOnPath && !unhealthy.socketExists && !unhealthy.socketReachable)
+
+        // Disconnect removes config, managed skills, and unlinks CLI when no clients remain.
+        let disconnected = try setup.disconnect(
+            target: .client(.antigravity), bundledBinaryPath: bundled.path, linkDestination: link)
+        #expect(disconnected.clients.first?.result == "removed")
+        #expect(disconnected.cliLink == .missing)
+        #expect(!fm.fileExists(atPath: home.appendingPathComponent(".gemini/config/skills/ohm/SKILL.md").path))
+        #expect(!fm.fileExists(atPath: home.appendingPathComponent(".agents/skills/ohm/SKILL.md").path))
+
+        // Broken target config prevents connect from leaving a dangling CLI link behind.
+        let cursorConfig = home.appendingPathComponent(".cursor/mcp.json")
+        try fm.createDirectory(at: cursorConfig.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "{ broken".write(to: cursorConfig, atomically: true, encoding: .utf8)
+        #expect(throws: ExternalAgentSetupError.self) {
+            try setup.connect(target: .client(.cursor), bundledBinaryPath: bundled.path, linkDestination: link)
+        }
+        #expect(setup.cliSymlinkHealth(at: link, expectedTarget: bundled.path) == .missing)
+        #expect(try String(contentsOf: cursorConfig, encoding: .utf8) == "{ broken")
     }
 
     // MARK: - Parsing
@@ -248,20 +431,21 @@ struct ExternalCLISetupAndScriptTests {
         #expect(OhmCLIBrowseScript.splitReply("a\nb\n[1]").valueJSON == "[1]")
 
         let click = try OhmCLIArgParser.parseComputer(
-            ["click", "--app", "Notes", "--x", "-12.5", "--y", "40", "--modifiers", "cmd,shift"])
-        #expect(click.action == .click)
+            ["act", "--do", "click", "--app", "Notes", "--x", "-12.5", "--y", "40", "--modifiers", "cmd,shift"])
+        #expect(click.action == .act)
         #expect(
             click.arguments == [
-                "app": .string("Notes"), "x": .number(-12.5), "y": .number(40),
+                "do": .string("click"), "app": .string("Notes"), "x": .number(-12.5), "y": .number(40),
                 "modifiers": .array([.string("command"), .string("shift")]),
             ])
-        #expect(click.toolArguments["action"] as? String == "click")
+        #expect(click.toolArguments["action"] as? String == "act")
         #expect(
-            try OhmCLIArgParser.parseComputer(["tree", "--bundle-id", "com.apple.Notes", "--max-nodes", "9999"])
-                .arguments["maxNodes"] == .number(9_999))
+            try OhmCLIArgParser.parseComputer(["state", "--bundle-id", "com.apple.Notes", "--open", "true"])
+                .arguments["open"] == .bool(true))
         for bad in [
-            [], ["drag"], ["tree"], ["click", "--app", "Notes", "--x", "1"], ["type", "--app", "Notes"],
-            ["tree", "--app", "Notes", "--pid", "x"], ["apps", "--all", "1"], ["key", "--app", "Notes", "--key"],
+            [], ["act"], ["state"], ["act", "--do", "click", "--app", "Notes", "--x", "1"],
+            ["act", "--do", "type", "--app", "Notes"], ["state", "--app", "Notes", "--pid", "x"],
+            ["windows", "--all", "1"], ["act", "--do", "key", "--app", "Notes", "--key"],
         ] {
             #expect(throws: (any Error).self, "\(bad)") { try OhmCLIArgParser.parseComputer(bad) }
         }
@@ -356,6 +540,33 @@ struct ScriptOwnedTabTests {
         }
     }
 
+    @Test("ohm repl --keep-tab leaves every tab a script opened or used, withTab's too, even when it fails")
+    func keepTabsOnExit() async throws {
+        #expect(try OhmCLIArgParser.parseREPL(["1", "+", "1"]) == OhmCLIREPLScript(code: "1 + 1", keepsTabs: false))
+        #expect(throws: AgentSessionRegistryError.self) { try OhmCLIArgParser.parseREPL(["--keep-tab"]) }
+        let code = """
+            const own = await withTab('https://a.example.com/', (p) => p.title())
+            await openBackgroundTab('https://b.example.com/')
+            await (await attachBrowserTab('SEEN')).title()
+            closeTabsOnExit()
+            throw new Error(own)
+            """
+        for (arguments, keeps) in [([code], false), (["--keep-tab", code], true), ([code, "--keep-tab"], true)] {
+            let bridge = ScriptBridge()
+            let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: bridge), timeoutSeconds: 5)
+            let script = try OhmCLIArgParser.parseREPL(arguments)
+            #expect(script.keepsTabs == keeps)
+            let wrapped = script.wrapped.replacing("SEEN", with: bridge.visible.id.uuidString)
+            await #expect(throws: OhmJSREPLError.jsException("Error: a.example.com")) {
+                try await repl.evaluate(wrapped)
+            }
+            let opened = await Set(bridge.opened.map(\.id))
+            #expect(opened.count == 2)
+            #expect(await bridge.leaked == (keeps ? 2 : 1))
+            #expect(repl.keptTabs == (keeps ? opened.union([bridge.visible.id]) : []))
+        }
+    }
+
     @Test("A script's tab stays open while a person is driving")
     func humanTakeoverKeepsTab() async throws {
         let bridge = ScriptBridge()
@@ -419,24 +630,24 @@ struct ComputerToolGateTests {
                 })
         }
         let repl = OhmJSREPL(dispatcher: dispatcher, timeoutSeconds: 5)
-        #expect(try await repl.evaluate("(await computer('apps')).ok", context: context(false)).valueJSON == "true")
+        #expect(try await repl.evaluate("(await computer('windows')).ok", context: context(false)).valueJSON == "true")
         #expect(asked.withLock { $0.isEmpty })
 
-        let type = call(["action": "type", "app": "Notes", "bundleId": "com.apple.Notes", "text": "hello"])
+        let type = call(["action": "act", "do": "type", "app": "Notes", "bundleId": "com.apple.Notes", "text": "hello"])
         #expect(await dispatcher.dispatch(type, context: context(false)).isError)
-        #expect(await bridge.computerCalls.map(\.action) == ["apps"])
+        #expect(await bridge.computerCalls.map(\.action) == ["windows"])
         // A no holds until the person asks for something new.
         #expect(await dispatcher.dispatch(type, context: context(true)).isError)
         await dispatcher.resetScopeForNewRun()
         #expect(await !dispatcher.dispatch(type, context: context(true)).isError)
-        #expect(await bridge.computerActions == ["apps", "type"])
+        #expect(await bridge.computerActions == ["windows", "act"])
         let request = try #require(asked.withLock { $0.last })
         #expect(request.computer?.app == ComputerApp(name: "Notes", bundleID: "com.apple.Notes"))
         #expect(request.domain.isEmpty)
 
         // Stop ends computer use too.
         await dispatcher.stopComputerUse()
-        #expect(await dispatcher.dispatch(call(["action": "tree", "app": "Notes"]), context: context(true)).isError)
+        #expect(await dispatcher.dispatch(call(["action": "state", "app": "Notes"]), context: context(true)).isError)
         #expect(await bridge.computerActions.count == 2)
     }
 
@@ -449,18 +660,18 @@ struct ComputerToolGateTests {
             ["app": "Ohm"], ["bundleId": "app.ohm.browser"], ["app": "/System/Applications/Passwords.app"],
             ["app": "Notes", "bundleId": "com.1password.1password"], ["app": "com.apple.keychainaccess"],
         ] {
-            let result = await dispatcher.dispatch(call(target.merging(["action": "tree"]) { $1 }), context: handsFree)
+            let result = await dispatcher.dispatch(call(target.merging(["action": "state"]) { $1 }), context: handsFree)
             #expect(
                 result.isError && result.contentJSON.contains("Computer use never reaches Ohm itself"), "\(target)")
         }
         for target in [["app": "Terminal"], ["app": "Notes", "bundleId": "com.googlecode.iterm2"]] {
             let result = await dispatcher.dispatch(
-                call(target.merging(["action": "type", "text": "ls"]) { $1 }), context: handsFree)
+                call(target.merging(["action": "act", "do": "type", "text": "ls"]) { $1 }), context: handsFree)
             #expect(result.isError && result.contentJSON.contains("Approval required"), "\(target)")
         }
         #expect(await bridge.computerCalls.isEmpty)
         // An app is used only once someone who can answer allows it, whatever the mode.
-        let click = call(["action": "click", "app": "Notes", "ref": "e5"])
+        let click = call(["action": "act", "do": "click", "app": "Notes", "ref": "e5"])
         #expect(await dispatcher.dispatch(click, context: handsFree).isError)
         #expect(await bridge.computerCalls.isEmpty)
     }
@@ -481,10 +692,10 @@ struct ComputerToolGateTests {
         }
         let list: [[String: Any]] = [
             ["action": "click", "ref": "c1", "bundleId": "com.apple.Terminal"], ["action": "type", "text": "hello"],
-            ["action": "tree"],
+            ["action": "state"],
         ]
         #expect(await !dispatcher.dispatch(steps(list), context: context).isError)
-        #expect(await bridge.computerActions == ["click", "type"])
+        #expect(await bridge.computerActions == ["act", "act", "state"])
         #expect(await bridge.computerCalls.allSatisfy { $0.arguments["app"] == .string("Notes") })
         #expect(await bridge.computerCalls.allSatisfy { $0.arguments["bundleId"] == nil })
         let requests = asked.withLock { $0 }
@@ -494,16 +705,16 @@ struct ComputerToolGateTests {
         for bad: [[String: Any]] in [[], [["action": "steps"]], [["action": "apps"]], [["action": "click"]]] {
             #expect(await dispatcher.dispatch(steps(bad), context: context).isError)
         }
-        #expect(await bridge.computerActions.count == 2)
+        #expect(await bridge.computerActions.count == 3)
 
-        await bridge.setOnComputer { if $0 == "type" { throw BrowserBridgeError.scriptError("gone") } }
+        await bridge.setOnComputer { if $0 == "act" { throw BrowserBridgeError.scriptError("gone") } }
         let failed = await dispatcher.dispatch(steps(list + [["action": "key", "key": "Tab"]]), context: context)
-        #expect(failed.contentJSON.contains("Step 2 of 4"))
+        #expect(failed.contentJSON.contains("Step 1 of 4"))
         #expect(await bridge.computerActions.count == 4)
 
         await bridge.setOnComputer { _ in await dispatcher.stopComputerUse() }
         #expect(await dispatcher.dispatch(steps(Array(list.reversed())), context: context).isError)
-        #expect(await bridge.computerActions.count == 4)
+        #expect(await bridge.computerActions.count == 5)
     }
 
     @Test("A screenshot is saved as a private file, and its image never enters the reply")
@@ -515,7 +726,7 @@ struct ComputerToolGateTests {
             computerReply: OhmJSON.string(["base64PNG": image.base64EncodedString(), "width": 10]))
         let dispatcher = AgentToolDispatcher(bridge: bridge, artifactsDirectory: directory)
         let result = await dispatcher.dispatch(
-            call(["action": "screenshot", "app": "Notes", "picture": true]),
+            call(["action": "state", "app": "Notes", "picture": true]),
             context: AgentPolicyContext(computerUseEnabled: true, approvalHandler: { _ in true }))
         let reply = try #require(OhmJSON.parseObject(result.contentJSON))
         #expect(reply["base64PNG"] == nil && reply["width"] as? Int == 10)

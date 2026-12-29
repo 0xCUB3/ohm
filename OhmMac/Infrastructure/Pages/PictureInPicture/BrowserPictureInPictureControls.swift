@@ -53,9 +53,8 @@ enum BrowserPictureInPictureControls {
                 control(
                     playTitle,
                     symbol: playback.isPlaying ? "pause.fill" : "play.fill",
-                    diameter: Self.playDiameter, action: actions.playPause
+                    diameter: Self.playDiameter, symbolSize: 22, action: actions.playPause
                 )
-                .font(.title2)
                 if playback.offersSeeking {
                     control(
                         "Skip Forward 10 Seconds", symbol: "goforward.10",
@@ -90,8 +89,16 @@ enum BrowserPictureInPictureControls {
         }
 
         var body: some View {
-            TimelineView(.periodic(from: .now, by: 0.25)) { context in
-                content(elapsed: scrubbed ?? playback.elapsed(at: context.date))
+            Group {
+                if playback.isLive {
+                    content(elapsed: 0)
+                } else if !playback.isPlaying {
+                    content(elapsed: scrubbed ?? playback.elapsed(at: Date()))
+                } else {
+                    TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                        content(elapsed: scrubbed ?? playback.elapsed(at: context.date))
+                    }
+                }
             }
             .padding(.horizontal, 8)
             .frame(height: Self.height)
@@ -166,6 +173,7 @@ enum BrowserPictureInPictureControls {
         _ title: LocalizedStringResource,
         symbol: String,
         diameter: CGFloat = 28,
+        symbolSize: CGFloat = 13,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -174,7 +182,11 @@ enum BrowserPictureInPictureControls {
                 .contentShape(Circle())
                 .accessibilityLabel(Text(title))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(
+            BrowserFieldButtonStyle(
+                symbolSize: symbolSize,
+                size: CGSize(width: diameter, height: diameter))
+        )
         .help(String(localized: title))
     }
 }
@@ -192,6 +204,7 @@ private struct BrowserPictureInPictureScrubber: View {
     /// The drag is over, released or cancelled, or the bar went.
     let onEnd: () -> Void
 
+    @State private var isHovered = false
     @GestureState private var isDragging = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -207,11 +220,12 @@ private struct BrowserPictureInPictureScrubber: View {
                 Circle()
                     .fill(.white)
                     .frame(width: Self.handle, height: Self.handle)
-                    .scaleEffect(isDragging ? 1.25 : 1)
+                    .scaleEffect(isDragging ? 1.25 : isHovered ? 1.1 : 1)
                     .position(x: shown * width, y: geometry.size.height / 2)
             }
             .frame(maxHeight: .infinity)
             .contentShape(.rect)
+            .onHover { isHovered = $0 }
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .updating($isDragging) { _, dragging, _ in dragging = true }

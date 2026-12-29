@@ -1,142 +1,596 @@
 import Foundation
 import OhmCore
+import OhmDeviceLink
+
+// MARK: - Types
+
+/// A task an agent gave another chat, kept with the chat that gave it until long after it is over.
+struct DelegatedTask: Identifiable, Hashable, Sendable, Codable {
+    struct Result: Hashable, Sendable, Codable {
+        let status: String
+        let summary: String
+        /// The turn whose reply is the result.
+        var turnID: UUID?
+        var finishedAt = Date()
+
+        static func cancelled() -> Self {
+            .init(
+                status: BrowserAskStep.DelegatedSummary.State.cancelled.id, summary: String(localized: "Cancelled."))
+        }
+
+        static func failed(_ reason: String) -> Self {
+            .init(status: BrowserAskStep.DelegatedSummary.State.failed.id, summary: reason)
+        }
+    }
+
+    let id: UUID
+    let childThreadID: UUID
+    let parentTurnID: UUID
+    let title: String
+    let providerID: String?
+    let modelID: String?
+    /// The other Mac it runs on.
+    let hostDeviceID: UUID?
+    let macName: String?
+    let worktreePath: String?
+    var startedAt = Date()
+    private(set) var result: Result?
+    var delivery = AskCompletionDelivery()
+    /// Whether the other Mac said that it stopped the chat, once it was asked to.
+    var stoppedThere: Bool?
+
+    var isOpen: Bool { result == nil }
+    /// Whether the chat that gave it still has something to do with its result.
+    var holdsCompletion: Bool { isOpen || [.pending, .claimed].contains(delivery.state) }
+
+    mutating func finish(_ result: Result) {
+        if isOpen { self.result = result }
+    }
+
+    func step(status: String, summary: String) -> BrowserAskStep.DelegatedSummary {
+        .init(
+            taskID: id, childThreadID: childThreadID, providerID: providerID, title: title, summary: summary,
+            status: status, macName: macName)
+    }
+}
+
+/// A wake for something other than a task, kept with the chat it is for until the chat takes it.
+struct AskWake: Identifiable, Hashable, Sendable, Codable {
+    var id = UUID()
+    let notification: AskWakeNotification
+    let prompt: String
+    var state = AskCompletionDeliveryState.pending
+}
+
+enum DelegatedTaskProgress: String, Sendable {
+    case working
+    case waitingForChildren = "waiting_for_children"
+    case resultAvailable = "result_available"
+}
+
+extension BrowserAskThread {
+    /// Whether another chat gave this one its task, on this device or another.
+    var isDelegatedChild: Bool { parentThreadID != nil || delegatedFrom != nil }
+    var isSideChat: Bool { activeColdSummary.map { $0.isSideChat == true } ?? (sideOriginID != nil) }
+    var isListedChat: Bool {
+        ListedChat().permits(hasParent: parentThreadID != nil, hasOrigin: delegatedFrom != nil, isSide: isSideChat)
+    }
+    var owesWake: Bool {
+        wakes.contains { $0.state == .pending }
+            || delegatedTasks.contains { !$0.isOpen && $0.delivery.state == .pending }
+    }
+    /// Whether it asks the person for something other than a yes or a no.
+    var asksQuestion: Bool {
+        pendingApproval.map { $0.kind == .workspaceMissing } ?? hasPendingPrompt
+    }
+    var needsPersonsInput: Bool { pendingApproval != nil || hasPendingPrompt || remoteHasChildPendingApproval }
+}
 
 /// The tasks agents gave to other chats, and how the turn that gave one away says how it stands.
 extension AskSessionStore {
     // MARK: - Types
 
-    struct DelegatedTaskRecord: Sendable {
-        let taskID: UUID
-        let parentThreadID: UUID
-        let parentTurnID: UUID
+    struct AskSubagentItem: Identifiable, Hashable, Sendable {
         let childThreadID: UUID
-        let title: String
+        let taskID: UUID?
         let providerID: String?
-        let modelID: String?
+        let title: String
+        let summary: String
+        let state: BrowserAskStep.DelegatedSummary.State
+        let startedAt: Date?
+        let finishedAt: Date?
         let macName: String?
-        let worktreePath: String?
-        let parentGeneration: UInt64
-        var didNotifyTerminal = false
-        var wasCancelled = false
-        var waiters: [CheckedContinuation<Void, Never>] = []
+        let isActive: Bool
+
+        var id: UUID { childThreadID }
+        var needsApproval: Bool { state == .needsInput }
+        var status: String { state.id }
+
+        var displayTitle: String {
+            let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmedTitle.isEmpty ? String(localized: "Subagent") : trimmedTitle
+        }
+
+        /// The same child as a step of its parent's turn tells of it, so both show one row.
+        var delegated: BrowserAskStep.DelegatedSummary {
+            BrowserAskStep.DelegatedSummary(
+                taskID: taskID ?? childThreadID, childThreadID: childThreadID, providerID: providerID,
+                title: displayTitle, summary: summary, status: state.id, macName: macName)
+        }
     }
 
-    struct PendingWake: Sendable {
-        let id: UUID
-        var notification: AskWakeNotification
-        var prompts: [String]
-        var state: AskCompletionDeliveryState = .pending
-        var generation: UInt64 = 1
+    struct AskSubagentSummary: Equatable, Sendable {
+        var activeCount: Int = 0
+        var totalCount: Int = 0
+        var backgroundTaskCount: Int = 0
+        var hasChildPendingApproval: Bool = false
+        var waitingSince: Date? = nil
+        var isWaitingForBackground: Bool { waitingSince != nil }
+        /// Whether the quiet Waiting line below the last turn should appear — even while a turn runs.
+        var showsPanel: Bool {
+            isWaitingForBackground || hasChildPendingApproval || backgroundTaskCount > 0 || activeCount > 0
+        }
     }
 
+    /// A live source of pending background work (process watches, PR watches, schedules, timers, etc.)
+    /// that keeps a thread in the Waiting state and supports cancellation without special-casing per tool.
+    struct PendingWorkProvider {
+        let id: String
+        let tasks: @MainActor (_ threadID: UUID) -> [AskPendingBackgroundTask]
+        let cancelTask: @MainActor (_ threadID: UUID, _ taskID: String) -> Bool
+        let cancelAll: @MainActor (_ threadID: UUID) -> Void
+    }
+
+    /// What only means something while this process runs. Tasks and wakes are with their chats.
     struct OrchestrationState {
-        var tasks: [UUID: DelegatedTaskRecord] = [:]
-        var taskIDByChildThread: [UUID: UUID] = [:]
-        var pendingWakesByThread: [UUID: [PendingWake]] = [:]
-        var wakeDeliveryStates: [UUID: AskCompletionDeliveryState] = [:]
+        var waiters: [UUID: [@MainActor () -> Void]] = [:]
         var wakeFlushTasks: [UUID: Task<Void, Never>] = [:]
         var stoppedTasksNoteByThread: [UUID: String] = [:]
-        var nonAwaitedTaskIDsByThread: [UUID: Set<String>] = [:]
+        var pendingWorkProviders: [PendingWorkProvider] = []
+        var onCancelBackgroundTask: (@MainActor (_ threadID: UUID, _ taskID: String) -> Void)?
+        var onCancelAllBackgroundTasks: (@MainActor (_ threadID: UUID) -> Void)?
     }
 
-    // MARK: - Actions - Reactive Wakeups
+    // MARK: - Actions - Tasks
 
-    /// Current live work state for `threadID`, including active delegated children and registered background tasks.
-    func delegatedWorkState(for threadID: UUID) -> AskDelegatedWorkState {
-        _ = backgroundWorkRevision
-        if threadMetadata(threadID)?.isRunning == true { return .working }
-        let hasActiveChild = orchestration.tasks.values.contains {
-            $0.parentThreadID == threadID && !$0.didNotifyTerminal && !$0.wasCancelled
+    func delegatedTask(_ id: UUID) -> (parentID: UUID, task: DelegatedTask)? {
+        for parent in threads {
+            if let task = parent.delegatedTasks.first(where: { $0.id == id }) { return (parent.id, task) }
         }
-        let nonAwaited = orchestration.nonAwaitedTaskIDsByThread[threadID] ?? []
-        let hasBackground = (pendingBackgroundTasksByThread[threadID] ?? []).contains { !nonAwaited.contains($0.id) }
-        return (hasActiveChild || hasBackground) ? .waitingForBackground : .idle
+        return nil
     }
 
-    func registerBackgroundTask(_ task: AskPendingBackgroundTask, in threadID: UUID, awaited: Bool = true) {
-        let currentGen = currentCancellationGeneration(for: threadID)
-        var stamped = task
-        if stamped.generation == 0 {
-            stamped.generation = currentGen
-        } else if stamped.generation != currentGen {
+    /// The task chat `childID` was given, when the chat that gave it runs on this Mac.
+    func delegatedTask(of childID: UUID) -> (parentID: UUID, task: DelegatedTask)? {
+        guard let parentID = threadMetadata(childID)?.parentThreadID,
+            let task = threadMetadata(parentID)?.delegatedTasks.first(where: { $0.childThreadID == childID })
+        else { return nil }
+        return (parentID, task)
+    }
+
+    func childThreads(of parentID: UUID) -> [BrowserAskThread] {
+        access(keyPath: \.threads)
+        return childThreadIndices(of: parentID).map { threads[$0] }
+    }
+
+    func childThreadsSnapshot(of parentID: UUID) -> [BrowserAskThread] {
+        childThreadIndices(of: parentID).map { threads[$0] }
+    }
+
+    /// Whether `chat` runs on another Mac for one of this Mac's own, whose linked devices then find it here.
+    func passesOn(_ chat: BrowserAskThread) -> Bool {
+        guard chat.hostDeviceID != nil else { return false }
+        var (seen, next) = (Set([chat.id]), chat.parentThreadID)
+        while let id = next, seen.insert(id).inserted, let parent = threadMetadata(id), parent.hostDeviceID != nil {
+            next = parent.parentThreadID
+        }
+        let root = next.flatMap { threadMetadata($0) }
+        return RelayedChat().permits(
+            isDelegated: chat.isDelegatedChild, startedHere: root.map { $0.hostDeviceID == nil } == true)
+    }
+
+    func changeTask(_ id: UUID, in parentID: UUID, _ change: (inout DelegatedTask) -> Void) {
+        update(parentID, touch: false, content: false) { parent in
+            guard let index = parent.delegatedTasks.firstIndex(where: { $0.id == id }) else { return }
+            change(&parent.delegatedTasks[index])
+        }
+        backgroundWorkRevision &+= 1
+    }
+
+    /// How far the work chat `childID` was given is. One whose own turn ended goes on while its subagents and the jobs
+    /// it waits for do.
+    func delegatedTaskProgress(of childID: UUID) -> DelegatedTaskProgress {
+        guard let child = threadMetadata(childID) else { return .resultAvailable }
+        let isWorking =
+            child.turns.last?.state.isRunning == true || child.remoteIsWorking || child.hasPendingPrompt
+            || pendingRestarts.contains(childID) || !child.queue.isEmpty && !child.isQueuePaused
+        let isOwed = child.owesWake && sendBlocker(in: child) == nil
+        let waits =
+            isOwed || child.delegatedTasks.contains(where: \.isOpen)
+            || childThreads(of: childID).contains(where: \.isRunning)
+            || awaitedBackgroundTasks(for: childID).contains { $0.source != .scheduledTask }
+            || child.remoteIsWaitingForBackgroundWork && child.remotePendingBackgroundTasks.isEmpty
+        if DelegatedResult().permits(hasStarted: child.hasTurns, isWorking: isWorking, waits: waits) {
+            return .resultAvailable
+        }
+        return isWorking || !child.hasTurns ? .working : .waitingForChildren
+    }
+
+    /// Brings the task chat `childID` was given up to how that chat stands now. Its result is written down before the
+    /// chat that gave it hears of it, and only the first one counts.
+    func syncDelegatedTask(of childID: UUID, as outcome: DelegatedTask.Result? = nil) {
+        guard let (parentID, task) = delegatedTask(of: childID) else { return }
+        sync(task, in: parentID, as: outcome)
+    }
+
+    /// The same for every open task whose chat runs on `mac`, one it no longer has included.
+    func syncDelegatedTasks(on mac: UUID) {
+        for parent in threads {
+            for task in parent.delegatedTasks where task.isOpen && task.hostDeviceID == mac {
+                sync(task, in: parent.id)
+            }
+        }
+    }
+
+    func sync(_ task: DelegatedTask, in parentID: UUID, as outcome: DelegatedTask.Result? = nil) {
+        guard task.isOpen else { return }
+        let child = threadMetadata(task.childThreadID)
+        let standing = child.map(standing(of:))
+        guard outcome != nil || delegatedTaskProgress(of: task.childThreadID) == .resultAvailable else {
+            guard let standing else { return }
+            let line = Self.cleanPlainSummary(from: standing.summary, fallback: task.title)
+            applyDelegatedSummary(
+                task.step(status: standing.state.id, summary: line), to: task.parentTurnID, in: parentID)
+            if standing.state == .needsInput { resumeWaiters(for: task.id) }
             return
         }
-        var tasks = pendingBackgroundTasksByThread[threadID] ?? []
-        if let idx = tasks.firstIndex(where: { $0.id == stamped.id }) {
-            tasks[idx] = stamped
+        let result =
+            outcome
+            ?? standing.map {
+                .init(
+                    status: $0.state.id,
+                    summary: Self.cleanPlainSummary(from: $0.summary, fallback: "\(task.title) finished"),
+                    turnID: child?.turns.last?.id)
+            } ?? .failed(String(localized: "Its chat is no longer there."))
+        changeTask(task.id, in: parentID) { $0.finish(result) }
+        applyDelegatedSummary(
+            task.step(status: result.status, summary: result.summary), to: task.parentTurnID, in: parentID)
+        resumeWaiters(for: task.id)
+        if threadMetadata(parentID)?.delegatedTasks.contains(where: \.isOpen) == true {
+            scheduleWakeFlush(in: parentID)
         } else {
-            tasks.append(stamped)
+            flushPendingWakes(in: parentID)
         }
-        if awaited {
-            orchestration.nonAwaitedTaskIDsByThread[threadID]?.remove(stamped.id)
-            if orchestration.nonAwaitedTaskIDsByThread[threadID]?.isEmpty == true {
-                orchestration.nonAwaitedTaskIDsByThread.removeValue(forKey: threadID)
+        syncDelegatedTask(of: parentID)
+    }
+
+    /// What the result of `task` says in full, which its own chat has.
+    func fullSummary(of task: DelegatedTask) -> String {
+        guard let result = task.result else { return "" }
+        guard let turnID = result.turnID, let child = thread(task.childThreadID),
+            let turn = child.turns.first(where: { $0.id == turnID })
+        else { return result.summary }
+        return Self.standing(of: turn, in: child).summary
+    }
+
+    func resumeWaiters(for taskID: UUID) {
+        for waiter in orchestration.waiters.removeValue(forKey: taskID) ?? [] { waiter() }
+    }
+
+    /// How chat `child` stands to whoever gave it its task.
+    func standing(of child: BrowserAskThread) -> (state: BrowserAskStep.DelegatedSummary.State, summary: String) {
+        if let approval = child.pendingApproval { return (.needsInput, approval.summary) }
+        guard let turn = child.turns.last else { return (.running, String(localized: "Starting…")) }
+        let ended = Self.standing(of: turn, in: child)
+        if child.needsPersonsInput { return (.needsInput, ended.summary) }
+        let isOver = !ended.state.hasEnded || delegatedTaskProgress(of: child.id) == .resultAvailable
+        return isOver ? ended : (.running, ended.summary)
+    }
+
+    private static func standing(
+        of turn: BrowserAskTurn, in child: BrowserAskThread
+    ) -> (state: BrowserAskStep.DelegatedSummary.State, summary: String) {
+        func clipped(_ text: String, to limit: Int) -> String {
+            clipText(text.trimmingCharacters(in: .whitespacesAndNewlines), maxLength: limit)
+        }
+        switch turn.state {
+        case .running: return (.running, child.shortLiveSummary)
+        case .done:
+            let reply = clipped(turn.reply, to: 12_000)
+            return (.done, reply.isEmpty ? String(localized: "Finished.") : reply)
+        case .failed(let message): return (.failed, clipped(message, to: 2_000))
+        case .stopped where turn.endedByQuit: return (.failed, String(localized: "Interrupted when Ohm quit"))
+        case .stopped, .redirected: return (.cancelled, String(localized: "Cancelled."))
+        }
+    }
+
+    // MARK: - Actions - Stopping
+
+    /// Stops chat `id` and every task it gave away, each chat once, and turns away what would still have woken one of
+    /// them. Returns how many were at work.
+    @discardableResult
+    func stopDelegatedTasks(from id: UUID, seen: inout Set<UUID>) -> Int {
+        guard seen.insert(id).inserted, let chat = threadMetadata(id) else { return 0 }
+        disposePendingWakes(in: id)
+        endRun(of: id)
+        var stopped = chat.isRunning ? 1 : 0
+        // Cancel this task and dispose its wake before its own children so cancelling them can't finish it or wake its
+        // parent.
+        if let (parentID, task) = delegatedTask(of: id) {
+            changeTask(task.id, in: parentID) { $0.delivery.dispose() }
+            if let mac = task.hostDeviceID,
+                task.isOpen || chat.isRunning || chat.remoteIsWaitingForBackgroundWork
+            {
+                changeTask(task.id, in: parentID) { $0.stoppedThere = false }
+                Task { [weak self] in await self?.confirmStops(on: mac) }
             }
+            sync(task, in: parentID, as: .cancelled())
+        }
+        for task in chat.delegatedTasks { stopped += stopDelegatedTasks(from: task.childThreadID, seen: &seen) }
+        return stopped
+    }
+
+    /// Asks `mac` to stop each chat that was stopped here, until it says that it did.
+    func confirmStops(on mac: UUID) async {
+        for parent in threads {
+            for task in parent.delegatedTasks where task.hostDeviceID == mac && task.stoppedThere == false {
+                let last = threadMetadata(task.childThreadID)?.turns.last
+                // Someone went on with it there since.
+                if let last, !last.isSystemWake, let ended = task.result?.finishedAt, last.startedAt > ended {
+                    changeTask(task.id, in: parent.id) { $0.stoppedThere = nil }
+                    continue
+                }
+                guard let isStopped = await remote.stopSession(task.childThreadID, on: mac) else { return }
+                // One its Mac never listed never began there.
+                guard isStopped || threadMetadata(task.childThreadID)?.remoteVersion == nil else { continue }
+                changeTask(task.id, in: parent.id) { $0.stoppedThere = true }
+            }
+        }
+    }
+
+    /// Cancels a single delegated subagent.
+    func cancelSubagent(childThreadID: UUID) {
+        guard let child = threadMetadata(childThreadID) else { return }
+        if child.isRunning || delegatedTask(of: childThreadID)?.task.isOpen == true {
+            stop(childThreadID)
         } else {
-            orchestration.nonAwaitedTaskIDsByThread[threadID, default: []].insert(stamped.id)
+            cancelAllPendingWork(in: childThreadID)
         }
-        pendingBackgroundTasksByThread[threadID] = tasks
         backgroundWorkRevision &+= 1
     }
 
-    func completeBackgroundTask(
-        id taskID: String,
-        in threadID: UUID,
-        outcome: String,
-        summary: String,
-        wakePrompt: String? = nil,
-        mode: AskWakeDeliveryMode = .immediate,
-        generation: UInt64? = nil
-    ) {
-        let currentGen = currentCancellationGeneration(for: threadID)
-        if let generation, generation != currentGen { return }
-        guard var tasks = pendingBackgroundTasksByThread[threadID],
-            let idx = tasks.firstIndex(where: { $0.id == taskID })
-        else { return }
-        let removed = tasks.remove(at: idx)
-        pendingBackgroundTasksByThread[threadID] = tasks.isEmpty ? nil : tasks
-        orchestration.nonAwaitedTaskIDsByThread[threadID]?.remove(taskID)
-        if orchestration.nonAwaitedTaskIDsByThread[threadID]?.isEmpty == true {
-            orchestration.nonAwaitedTaskIDsByThread.removeValue(forKey: threadID)
+    /// Cancels every active subagent, pending wake, and background task for `threadID`, on the Mac that runs it.
+    func cancelAllPendingWork(in threadID: UUID) {
+        stopPendingWorkOnMac(of: threadID)
+        disposePendingWakes(in: threadID)
+        var seen: Set<UUID> = [threadID]
+        for task in threadMetadata(threadID)?.delegatedTasks ?? [] {
+            stopDelegatedTasks(from: task.childThreadID, seen: &seen)
         }
+        for provider in orchestration.pendingWorkProviders { provider.cancelAll(threadID) }
         backgroundWorkRevision &+= 1
-        guard removed.generation == currentGen else { return }
-        let notification = AskWakeNotification(
-            source: removed.source,
-            outcome: outcome,
-            summary: summary,
-            taskIDs: [taskID])
-        let prompt = wakePrompt ?? "Background task \"\(removed.title)\" [\(outcome)]: \(summary)"
-        enqueueWake(notification, prompt: prompt, in: threadID, mode: mode, generation: removed.generation)
+        syncDelegatedTask(of: threadID)
     }
 
-    /// Enqueues a structured system wake turn, coalescing simultaneous sibling completions into one wake turn.
+    /// Whether pending background work for `thread` can actually be stopped from this device: its Mac stops its own,
+    /// while it can be reached.
+    func canCancelPendingWork(in thread: BrowserAskThread) -> Bool {
+        if let mac = thread.hostDeviceID, !canReach(mac) { return false }
+        return isWaitingForBackgroundWork(for: thread.id)
+            || !awaitedBackgroundTasks(for: thread.id).isEmpty
+            || subagents(of: thread.id).contains(where: \.isActive)
+    }
+
+    // MARK: - Actions - Standing
+
+    /// Snapshot of subagent activity, child approvals, and deterministic `waitingSince` for `threadID`.
+    func subagentSummary(for threadID: UUID) -> AskSubagentSummary {
+        _ = backgroundWorkRevision
+        access(keyPath: \.threads)
+        guard let index = threadIndex(threadID) else { return .init() }
+        let parent = threads[index]
+        let children = childThreadIndices(of: threadID).map { threads[$0] }
+        let given = Dictionary(parent.delegatedTasks.map { ($0.childThreadID, $0) }, uniquingKeysWith: { $1 })
+        var starts: [UUID: Date] = given.filter { $0.value.isOpen }.mapValues(\.startedAt)
+        // A chat whose Mac is another one has its subagents here, but not the tasks it gave them.
+        for child in children
+        where child.needsPersonsInput || given[child.id] == nil && (child.isRunning || child.remoteIsWorking) {
+            starts[child.id] = starts[child.id] ?? child.runningTurn?.startedAt ?? child.updatedAt
+        }
+        let jobs = awaitedBackgroundTasks(for: threadID)
+        var waitingSince: Date?
+        if !parent.isRunning {
+            if let earliest = (starts.values + jobs.map(\.startedAt)).min() {
+                waitingSince = earliest
+                if let last = parent.turns.last, let finishedAt = last.finishedAt, earliest >= last.startedAt {
+                    waitingSince = max(earliest, finishedAt)
+                }
+            } else if parent.hostDeviceID != nil, parent.remoteIsWaitingForBackgroundWork {
+                waitingSince = parent.remoteWaitingSince ?? parent.turns.last?.finishedAt ?? parent.updatedAt
+            }
+        }
+        return AskSubagentSummary(
+            activeCount: starts.count, totalCount: Set(children.map(\.id)).union(given.keys).count,
+            backgroundTaskCount: jobs.count,
+            hasChildPendingApproval: parent.remoteHasChildPendingApproval
+                || children.contains(where: \.needsPersonsInput),
+            waitingSince: waitingSince)
+    }
+
+    func waitingSince(for threadID: UUID) -> Date? { subagentSummary(for: threadID).waitingSince }
+
+    func hasChildPendingApproval(for threadID: UUID) -> Bool {
+        subagentSummary(for: threadID).hasChildPendingApproval
+    }
+
+    func isWaitingForBackgroundWork(for threadID: UUID) -> Bool {
+        subagentSummary(for: threadID).isWaitingForBackground
+    }
+
+    /// Authoritative lifecycle state combining the thread's own turn state with live subagent
+    /// approvals and background waiting state.
+    func effectiveLifecycleState(of thread: BrowserAskThread) -> BrowserAskLifecycleState {
+        effectiveLifecycleState(of: thread, subagents: subagentSummary(for: thread.id))
+    }
+
+    func effectiveLifecycleState(
+        of thread: BrowserAskThread, subagents summary: AskSubagentSummary
+    ) -> BrowserAskLifecycleState {
+        if thread.hostDeviceID != nil, thread.runningTurn?.isReconnecting == true { return .unreachable }
+        if thread.pendingApproval != nil || thread.hasPendingPrompt || summary.hasChildPendingApproval {
+            return .needsInput
+        }
+        if thread.isRunning { return .working }
+        if summary.isWaitingForBackground { return .waiting }
+        return thread.lifecycleState
+    }
+
+    func canSettle(_ thread: BrowserAskThread) -> Bool {
+        !thread.isSettled && effectiveLifecycleState(of: thread).settleBlocker == nil
+    }
+
+    /// The subagents of `threadID`, those that need the person first and then those at work.
+    func subagents(of threadID: UUID) -> [AskSubagentItem] {
+        _ = backgroundWorkRevision
+        let given = threadMetadata(threadID)?.delegatedTasks ?? []
+        return childThreads(of: threadID).map { child in
+            let task = given.first { $0.childThreadID == child.id }
+            let standing = standing(of: child)
+            let last = child.turns.last
+            let isActive = !standing.state.hasEnded
+            return AskSubagentItem(
+                childThreadID: child.id, taskID: child.delegatedTaskID,
+                providerID: child.providerID ?? last?.providerID,
+                title: child.title,
+                summary: Self.cleanPlainSummary(
+                    from: standing.summary,
+                    fallback: isActive ? String(localized: "Working…") : "\(child.title) finished"),
+                state: standing.state, startedAt: child.runningTurn?.startedAt ?? task?.startedAt ?? last?.startedAt,
+                finishedAt: isActive ? nil : last?.finishedAt ?? child.updatedAt,
+                macName: host(of: child).flatMap { $0.isLocal ? nil : $0.name }, isActive: isActive)
+        }.sorted { lhs, rhs in
+            let ranks = [lhs, rhs].map { $0.needsApproval ? 0 : $0.isActive ? 1 : 2 }
+            if ranks[0] != ranks[1] { return ranks[0] < ranks[1] }
+            let dates = [lhs, rhs].map { $0.startedAt ?? .distantPast }
+            return dates[0] != dates[1] ? dates[0] < dates[1] : lhs.title < rhs.title
+        }
+    }
+
+    /// `summary` as its chat stands now, which goes on after an answer or another message from the person.
+    func latest(_ summary: BrowserAskStep.DelegatedSummary) -> BrowserAskStep.DelegatedSummary {
+        guard let child = visibleThread(summary.childThreadID), !child.turns.isEmpty else { return summary }
+        if let result = delegatedTask(summary.taskID)?.task.result, result.status == "cancelled",
+            let last = child.turns.last, !last.state.isRunning, last.startedAt <= result.finishedAt
+        {
+            var latest = summary
+            latest.status = result.status
+            latest.summary = result.summary
+            return latest
+        }
+        var latest = summary
+        let standing = standing(of: child)
+        latest.status = standing.state.id
+        latest.summary = Self.cleanPlainSummary(from: standing.summary, fallback: "\(summary.title) finished")
+        return latest
+    }
+
+    /// The model that answers in `chat`, or else its provider.
+    func modelTitle(of chat: BrowserAskThread) -> String? {
+        let last = chat.turns.last
+        let provider = provider(chat.providerID ?? last?.providerID, for: chat.hostDeviceID)
+        let model = provider?.models.first { $0.id == chat.modelID ?? last?.modelID }
+        return model?.title ?? last?.modelTitle ?? provider?.title
+    }
+
+    /// The folder `chat` works in and the Mac it runs on, where that is another one.
+    func place(of chat: BrowserAskThread) -> String? {
+        let folder = chat.workspacePath.map { name(of: AskFolder(hostID: chat.hostDeviceID, path: $0)) }
+        let host = chat.hostDeviceID == nil ? nil : host(of: chat).flatMap { $0.isLocal ? nil : $0.name }
+        let names = [folder, host].compactMap(\.self)
+        return names.isEmpty ? nil : names.joined(separator: " · ")
+    }
+
+    /// The chat an agent named `id`, which a paired device may keep under an ID of its own.
+    func namedChat(_ id: UUID) -> BrowserAskThread? {
+        let found = thread(id) ?? threads.first { $0.remoteSessionID == id }.flatMap { thread($0.id) }
+        return found.flatMap { isVisible($0) ? $0 : nil }
+    }
+
+    // MARK: - Actions - Background Work
+
+    func registerPendingWorkProvider(_ provider: PendingWorkProvider) {
+        if let idx = orchestration.pendingWorkProviders.firstIndex(where: { $0.id == provider.id }) {
+            orchestration.pendingWorkProviders[idx] = provider
+        } else {
+            orchestration.pendingWorkProviders.append(provider)
+        }
+        backgroundWorkRevision &+= 1
+    }
+
+    /// Takes note that a job of some chat came or went. One that ended without a wake may have been all that a subagent
+    /// still waited for, so it is looked at again once a wake had the time to come.
+    func notifyBackgroundWorkChanged() {
+        backgroundWorkRevision &+= 1
+        guard threads.contains(where: { $0.delegatedTasks.contains(where: \.isOpen) }) else { return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard let self else { return }
+            for parent in threads {
+                for task in parent.delegatedTasks
+                where task.isOpen && threadMetadata(task.childThreadID)?.turns.last?.state == .done {
+                    sync(task, in: parent.id)
+                }
+            }
+        }
+    }
+
+    /// Awaited background jobs currently keeping `threadID` alive across explicit registrations and live providers.
+    func awaitedBackgroundTasks(for threadID: UUID) -> [AskPendingBackgroundTask] {
+        _ = backgroundWorkRevision
+        let registered = pendingBackgroundTasksByThread[threadID] ?? []
+        var seen = Set<String>()
+        let remote = threadMetadata(threadID).flatMap { $0.hostDeviceID == nil ? nil : $0.remotePendingBackgroundTasks }
+        let all = registered + orchestration.pendingWorkProviders.flatMap { $0.tasks(threadID) } + (remote ?? [])
+        return all.filter { seen.insert($0.id).inserted }
+    }
+
+    func registerBackgroundTask(_ task: AskPendingBackgroundTask, in threadID: UUID) {
+        pendingBackgroundTasksByThread[threadID, default: []].removeAll { $0.id == task.id }
+        pendingBackgroundTasksByThread[threadID, default: []].append(task)
+        backgroundWorkRevision &+= 1
+    }
+
+    /// Cancels a single tracked background job, stopping its underlying watcher and disposing its pending wakes.
+    func cancelBackgroundTask(id taskID: String, in threadID: UUID) {
+        let title = awaitedBackgroundTasks(for: threadID).first { $0.id == taskID }?.title
+        let isRegistered = pendingBackgroundTasksByThread[threadID]?.contains { $0.id == taskID } == true
+        pendingBackgroundTasksByThread[threadID]?.removeAll { $0.id == taskID }
+        if isRegistered { orchestration.onCancelBackgroundTask?(threadID, taskID) }
+        let isWatched = orchestration.pendingWorkProviders.map { $0.cancelTask(threadID, taskID) }.contains(true)
+        let hadWake = disposeWakes(in: threadID) { $0.notification.taskIDs.contains(taskID) }.isEmpty == false
+        guard isRegistered || isWatched || hadWake else { return }
+        noteStopped([isRegistered || isWatched ? title : nil].compactMap(\.self), in: threadID)
+        backgroundWorkRevision &+= 1
+        syncDelegatedTask(of: threadID)
+    }
+
+    // MARK: - Actions - Wakes
+
+    /// Wakes chat `threadID` once it is idle. What else came for it meanwhile goes along in the same turn.
     @discardableResult
     func enqueueWake(
-        _ notification: AskWakeNotification,
-        prompt: String,
-        in threadID: UUID,
-        mode: AskWakeDeliveryMode = .immediate,
-        generation: UInt64? = nil
+        _ notification: AskWakeNotification, prompt: String, in threadID: UUID,
+        mode: AskWakeDeliveryMode = .immediate, generation: UInt64? = nil
     ) -> UUID? {
-        let currentGen = currentCancellationGeneration(for: threadID)
-        if let generation, generation != currentGen { return nil }
-        guard let target = thread(threadID), isVisible(target) else { return nil }
-        let wakeID = UUID()
-        let entry = PendingWake(
-            id: wakeID, notification: notification, prompts: [prompt], state: .pending,
-            generation: generation ?? currentGen)
-        orchestration.pendingWakesByThread[threadID, default: []].append(entry)
-        orchestration.wakeDeliveryStates[wakeID] = .pending
-
-        if target.isRunning { return wakeID }
-        switch mode {
-        case .coalesce:
-            scheduleWakeFlush(in: threadID)
-        case .immediate, .queue:
-            flushPendingWakes(in: threadID)
+        guard generation == nil || generation == currentCancellationGeneration(for: threadID),
+            let target = threadMetadata(threadID), isVisible(target)
+        else { return nil }
+        let wake = AskWake(notification: notification, prompt: prompt)
+        update(threadID, touch: false, content: false) {
+            $0.wakes = $0.wakes.filter { $0.state == .pending } + [wake]
         }
-        return wakeID
+        if mode == .coalesce { scheduleWakeFlush(in: threadID) } else { flushPendingWakes(in: threadID) }
+        return wake.id
     }
 
     private func scheduleWakeFlush(in threadID: UUID) {
@@ -144,186 +598,152 @@ extension AskSessionStore {
         let delay = wakeCoalesceDelay
         orchestration.wakeFlushTasks[threadID] = Task { @MainActor [weak self] in
             if delay > .zero { try? await Task.sleep(for: delay) }
-            guard !Task.isCancelled, let self else { return }
-            self.orchestration.wakeFlushTasks.removeValue(forKey: threadID)
-            self.flushPendingWakes(in: threadID)
+            guard !Task.isCancelled else { return }
+            self?.flushPendingWakes(in: threadID)
         }
     }
 
+    /// Gives chat `threadID` every result and wake that is there for it, in one turn. While it can't take one they
+    /// stay with it, and what comes during the turn makes up the next.
     func flushPendingWakes(in threadID: UUID) {
         orchestration.wakeFlushTasks.removeValue(forKey: threadID)?.cancel()
-        guard let rawPending = orchestration.pendingWakesByThread.removeValue(forKey: threadID), !rawPending.isEmpty
-        else {
-            return
-        }
-        let currentGen = currentCancellationGeneration(for: threadID)
-        var pending: [PendingWake] = []
-        for item in rawPending {
-            if item.generation == currentGen {
-                pending.append(item)
-            } else {
-                orchestration.wakeDeliveryStates[item.id] = .disposed
+        // A turn a restart cut short goes on first, and takes the wakes that came meanwhile when it ends.
+        guard let target = threadMetadata(threadID), target.owesWake, !target.isRunning, !isSuspended,
+            !pendingRestarts.contains(threadID), isVisible(target), sendBlocker(in: target) == nil
+        else { return }
+        hydrateInPlace(threadID, evict: false, waitForPendingWrite: true)
+        guard let parent = threadMetadata(threadID), !parent.isCold else { return }
+        // A crash may have come between a wake and the note that it was given, but the turn itself names its tasks.
+        let told = Set(parent.turns.flatMap { $0.wakeNotification?.taskIDs ?? [] })
+        let batch = 1 + (parent.delegatedTasks.map(\.delivery.generation).max() ?? 0)
+        var results: [DelegatedTask] = []
+        var others: [AskWake] = []
+        update(threadID, touch: false, content: false) { chat in
+            for index in chat.delegatedTasks.indices {
+                let task = chat.delegatedTasks[index]
+                if told.contains(task.id.uuidString) {
+                    chat.delegatedTasks[index].delivery.acknowledge(isFinished: !task.isOpen)
+                } else if chat.delegatedTasks[index].delivery.claim(
+                    isFinished: !task.isOpen, isParentIdle: true, batch: batch)
+                {
+                    results.append(task)
+                }
+            }
+            for index in chat.wakes.indices where chat.wakes[index].state == .pending {
+                others.append(chat.wakes[index])
+                chat.wakes[index].state = .claimed
             }
         }
-        guard !pending.isEmpty else { return }
-        guard let target = thread(threadID), isVisible(target) else {
-            for item in pending { orchestration.wakeDeliveryStates[item.id] = .disposed }
-            return
-        }
-        if target.isRunning {
-            orchestration.pendingWakesByThread[threadID] =
-                pending + (orchestration.pendingWakesByThread[threadID] ?? [])
-            return
-        }
-        guard sendBlocker(in: target) == nil else {
-            for item in pending { orchestration.wakeDeliveryStates[item.id] = .disposed }
-            return
-        }
-        for item in pending { orchestration.wakeDeliveryStates[item.id] = .claimed }
-        let coalesced = Self.coalesceWakes(pending)
+        let items = results.map(wake(for:)) + others
+        guard !items.isEmpty else { return }
+        let (turnID, claimed) = (UUID(), Set(results.map(\.id)))
+        let (notification, prompt) = Self.coalesced(items)
         send(
-            coalesced.prompt,
-            in: threadID,
-            clearsPendingAttachments: false,
-            wakeNotification: coalesced.notification)
-        for item in pending { orchestration.wakeDeliveryStates[item.id] = .delivered }
+            claimed.isEmpty ? prompt : prompt + stillRunningNote(for: parent), in: threadID, turnID: turnID,
+            clearsPendingAttachments: false, wakeNotification: notification)
+        let isGiven = threadMetadata(threadID)?.turns.last?.id == turnID
+        update(threadID, touch: false, content: false) { chat in
+            for index in chat.delegatedTasks.indices where claimed.contains(chat.delegatedTasks[index].id) {
+                if isGiven {
+                    chat.delegatedTasks[index].delivery.deliver()
+                } else {
+                    chat.delegatedTasks[index].delivery.release()
+                }
+            }
+            for index in chat.wakes.indices where chat.wakes[index].state == .claimed {
+                chat.wakes[index].state = isGiven ? .delivered : .pending
+            }
+        }
     }
 
-    /// Disposes pending wake deliveries on user Stop and records a note so the next turn knows stopped children won't auto-report.
-    /// When `turnID` is supplied, validates it matches the running turn before disposing any pending wakes.
-    func disposePendingWakes(in threadID: UUID, turnID: UUID? = nil) {
-        if let turnID {
-            guard let runningTurn = threadMetadata(threadID)?.runningTurn, runningTurn.id == turnID else { return }
+    private func wake(for task: DelegatedTask) -> AskWake {
+        let status = task.result?.status ?? ""
+        // The divider says only this much; the agent reads the whole summary in its prompt.
+        let line = Self.clipText("\(task.title) \(status == "done" ? "finished" : status)", maxLength: 140)
+        return AskWake(
+            notification: .init(
+                source: .delegatedTask, outcome: status, summary: line, taskIDs: [task.id.uuidString]),
+            prompt: "Delegated task \"\(task.title)\" [\(status)]: \(fullSummary(of: task))")
+    }
+
+    private func stillRunningNote(for parent: BrowserAskThread) -> String {
+        let open = parent.delegatedTasks.filter(\.isOpen)
+        guard !open.isEmpty else { return "" }
+        let noun = open.count == 1 ? "sibling subagent" : "sibling subagents"
+        let listed = open.prefix(3).map { "\"\($0.title)\" (\(Self.elapsedClock(since: $0.startedAt)))" }
+            .joined(separator: ", ")
+        let extra = open.count > 3 ? ", +\(open.count - 3) more" : ""
+        return "\n\n[Still running: \(open.count) \(noun), \(listed)\(extra). "
+            + "If you need all results before acting, you can end your turn and wait for the remaining wake.]"
+    }
+
+    @discardableResult
+    private func disposeWakes(in threadID: UUID, where matches: (AskWake) -> Bool) -> [AskWake] {
+        let gone = threadMetadata(threadID)?.wakes.filter { $0.state == .pending && matches($0) } ?? []
+        guard !gone.isEmpty else { return [] }
+        update(threadID, touch: false, content: false) { chat in
+            for index in chat.wakes.indices where gone.contains(chat.wakes[index]) {
+                chat.wakes[index].state = .disposed
+            }
         }
+        return gone
+    }
+
+    /// Turns away everything that would still wake chat `threadID`, and notes it so the next turn knows what won't
+    /// report.
+    func disposePendingWakes(in threadID: UUID) {
         orchestration.wakeFlushTasks.removeValue(forKey: threadID)?.cancel()
-        let disposed = orchestration.pendingWakesByThread.removeValue(forKey: threadID) ?? []
-        for item in disposed { orchestration.wakeDeliveryStates[item.id] = .disposed }
+        var names = disposeWakes(in: threadID) { _ in true }.map(\.notification.summary)
+        let owed = threadMetadata(threadID)?.delegatedTasks.filter { $0.delivery.state == .pending } ?? []
+        names += owed.map(\.title)
+        if !owed.isEmpty {
+            update(threadID, touch: false, content: false) { chat in
+                for index in chat.delegatedTasks.indices { chat.delegatedTasks[index].delivery.dispose() }
+            }
+        }
+        let removed = pendingBackgroundTasksByThread.removeValue(forKey: threadID) ?? []
+        for task in removed { orchestration.onCancelBackgroundTask?(threadID, task.id) }
+        let watched = awaitedBackgroundTasks(for: threadID)
+        orchestration.onCancelAllBackgroundTasks?(threadID)
+        let kept = Set(awaitedBackgroundTasks(for: threadID).map(\.id))
+        names += (removed + watched.filter { !kept.contains($0.id) }).map(\.title)
+        guard !names.isEmpty else { return }
+        backgroundWorkRevision &+= 1
+        noteStopped(names, in: threadID)
+    }
 
-        let removedTasks = pendingBackgroundTasksByThread.removeValue(forKey: threadID) ?? []
-        orchestration.nonAwaitedTaskIDsByThread.removeValue(forKey: threadID)
-        if !removedTasks.isEmpty { backgroundWorkRevision &+= 1 }
-
-        var affectedNames: [String] = []
-        for item in disposed {
-            let summary = item.notification.summary.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !summary.isEmpty { affectedNames.append(summary) }
-        }
-        for record in orchestration.tasks.values
-        where record.parentThreadID == threadID && !record.didNotifyTerminal && !record.wasCancelled {
-            affectedNames.append(record.title)
-        }
-        for task in removedTasks {
-            affectedNames.append(task.title)
-        }
-        guard !disposed.isEmpty || !affectedNames.isEmpty else { return }
-        let uniqueNames = affectedNames.reduce(into: [String]()) { acc, name in
-            if !acc.contains(name) { acc.append(name) }
-        }
-        let note =
-            uniqueNames.isEmpty
+    private func noteStopped(_ names: [String], in threadID: UUID) {
+        var seen = Set<String>()
+        let names = names.filter { !$0.allSatisfy(\.isWhitespace) && seen.insert($0).inserted }
+        orchestration.stoppedTasksNoteByThread[threadID] =
+            names.isEmpty
             ? "Pending background wakeups were stopped and will not auto-report."
-            : "Stopped tasks will not auto-report: \(uniqueNames.joined(separator: ", "))."
-        orchestration.stoppedTasksNoteByThread[threadID] = note
+            : "Stopped tasks will not auto-report: \(names.joined(separator: ", "))."
     }
 
     func wakeDeliveryState(for wakeID: UUID) -> AskCompletionDeliveryState? {
-        orchestration.wakeDeliveryStates[wakeID]
+        threads.lazy.flatMap(\.wakes).first { $0.id == wakeID }?.state
     }
 
-    func stoppedTasksNote(for threadID: UUID) -> String? {
-        orchestration.stoppedTasksNoteByThread[threadID]
-    }
+    func stoppedTasksNote(for threadID: UUID) -> String? { orchestration.stoppedTasksNoteByThread[threadID] }
 
-    private static func coalesceWakes(_ items: [PendingWake]) -> (notification: AskWakeNotification, prompt: String) {
-        if items.count == 1 {
-            return (items[0].notification, items[0].prompts.joined(separator: "\n"))
-        }
-        let firstSource = items[0].notification.source
-        let source: AskWakeSource = items.allSatisfy { $0.notification.source == firstSource } ? firstSource : .system
-        let firstOutcome = items[0].notification.outcome
-        let outcome = items.allSatisfy { $0.notification.outcome == firstOutcome } ? firstOutcome : "coalesced"
-        var taskIDs: [String] = []
-        for item in items {
-            for id in item.notification.taskIDs where !taskIDs.contains(id) { taskIDs.append(id) }
-        }
-        let summary = items.map(\.notification.summary).joined(separator: " | ")
-        let prompt = items.flatMap(\.prompts).joined(separator: "\n")
+    private static func coalesced(_ items: [AskWake]) -> (notification: AskWakeNotification, prompt: String) {
+        guard items.count > 1 else { return (items[0].notification, items[0].prompt) }
+        let (sources, outcomes) = (Set(items.map(\.notification.source)), Set(items.map(\.notification.outcome)))
+        let source = sources.count == 1 ? items[0].notification.source : .system
+        var seen = Set<String>()
         return (
-            AskWakeNotification(source: source, outcome: outcome, summary: summary, taskIDs: taskIDs),
-            prompt
+            .init(
+                source: source, outcome: outcomes.count == 1 ? items[0].notification.outcome : "coalesced",
+                summary: source == .delegatedTask
+                    ? String(localized: "\(items.count) subagents finished")
+                    : items.map(\.notification.summary).joined(separator: " | "),
+                taskIDs: items.flatMap(\.notification.taskIDs).filter { seen.insert($0).inserted }),
+            items.map(\.prompt).joined(separator: "\n")
         )
     }
 
     // MARK: - Actions - Parent
-
-    func notifyParentOfDelegatedChange(
-        childThreadID: UUID,
-        pausedForApproval: Bool = false,
-        forceTerminalStatus: String? = nil
-    ) {
-        guard let taskID = orchestration.taskIDByChildThread[childThreadID],
-            let record = orchestration.tasks[taskID]
-        else { return }
-        let child = thread(childThreadID)
-        let projected: (workState: String, status: String, summary: String)
-        if let forceTerminalStatus {
-            projected = ("result_available", forceTerminalStatus, forceTerminalStatus.capitalized)
-        } else if let child {
-            projected = Self.delegatedProjection(for: child, wasCancelled: record.wasCancelled)
-        } else {
-            projected = ("result_available", record.wasCancelled ? "cancelled" : "failed", "Ended")
-        }
-
-        let isTerminal = projected.workState == "result_available"
-        let status = pausedForApproval ? "waiting_for_approval" : projected.status
-        let summaryStep = BrowserAskStep.DelegatedSummary(
-            taskID: taskID,
-            childThreadID: childThreadID,
-            providerID: record.providerID,
-            title: record.title,
-            summary: projected.summary,
-            status: status,
-            macName: record.macName)
-        applyDelegatedSummary(summaryStep, to: record.parentTurnID, in: record.parentThreadID)
-
-        if pausedForApproval || isTerminal {
-            let waiters = orchestration.tasks[taskID]?.waiters ?? []
-            orchestration.tasks[taskID]?.waiters.removeAll()
-            for waiter in waiters { waiter.resume() }
-        }
-
-        guard isTerminal, orchestration.tasks[taskID]?.didNotifyTerminal == false else { return }
-        orchestration.tasks[taskID]?.didNotifyTerminal = true
-        backgroundWorkRevision &+= 1
-
-        guard let parent = thread(record.parentThreadID), isVisible(parent) else { return }
-        let notification = AskWakeNotification(
-            source: .delegatedTask,
-            outcome: status,
-            summary: projected.summary,
-            taskIDs: [taskID.uuidString])
-        let message = "Delegated task \"\(record.title)\" [\(status)]: \(projected.summary)"
-        let hasOtherActiveSibling = orchestration.tasks.values.contains {
-            $0.parentThreadID == parent.id && $0.taskID != taskID && !$0.didNotifyTerminal && !$0.wasCancelled
-        }
-        let mode: AskWakeDeliveryMode =
-            parent.isRunning ? .queue : (hasOtherActiveSibling ? .coalesce : .immediate)
-        enqueueWake(notification, prompt: message, in: parent.id, mode: mode, generation: record.parentGeneration)
-    }
-
-    /// `summary` as its chat stands now, which goes on after an answer or another message from the person.
-    func latest(_ summary: BrowserAskStep.DelegatedSummary) -> BrowserAskStep.DelegatedSummary {
-        guard let child = visibleThread(summary.childThreadID), !child.turns.isEmpty else { return summary }
-        var latest = summary
-        (_, latest.status, latest.summary) = Self.delegatedProjection(for: child, wasCancelled: false)
-        return latest
-    }
-
-    /// The chat an agent named `id`, which a paired device keeps under an ID of its own.
-    func namedChat(_ id: UUID) -> BrowserAskThread? {
-        let found = thread(id) ?? threads.first { $0.remoteSessionID == id }.flatMap { thread($0.id) }
-        return found.flatMap { isVisible($0) ? $0 : nil }
-    }
 
     func applyDelegatedSummary(
         _ summary: BrowserAskStep.DelegatedSummary,
@@ -336,7 +756,10 @@ extension AskSessionStore {
         let targetTurnID =
             thread(parentThreadID)?.turns.contains(where: { $0.id == turnID }) == true
             ? turnID : thread(parentThreadID)?.turns.last?.id
-        guard let targetTurnID else { return }
+        guard let targetTurnID,
+            threadMetadata(parentThreadID)?.turns.contains(where: { $0.steps.contains { $0.delegated == summary } })
+                != true
+        else { return }
         setTurn(targetTurnID, in: parentThreadID) { turn in
             if let idx = turn.steps.firstIndex(where: { $0.id == stepID }) {
                 turn.steps[idx].delegated = summary
@@ -345,7 +768,14 @@ extension AskSessionStore {
                 turn.steps[idx].isError = isError
                 if isFinished { turn.steps[idx].finishedAt = .now }
             } else {
-                let offset = turn.reasoning.count
+                let bareIndex = turn.steps.firstIndex(where: { step in
+                    step.id != stepID
+                        && step.delegated == nil
+                        && !step.isError
+                        && OrbitAskWorkSummary.normalizedToolName(step.toolName) == "delegate_task"
+                        && (step.detail?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                })
+                let bare = bareIndex.map { turn.steps[$0] }
                 var step = BrowserAskStep(
                     id: stepID,
                     toolName: "delegate_task",
@@ -353,38 +783,167 @@ extension AskSessionStore {
                     kind: .agent,
                     isFinished: isFinished,
                     isError: isError,
-                    reasoningOffset: offset,
-                    startedAt: .now,
+                    reasoningOffset: bare?.reasoningOffset ?? turn.reasoning.count,
+                    narrationStart: bare?.narrationStart,
+                    startedAt: bare?.startedAt ?? .now,
                     finishedAt: isFinished ? .now : nil)
                 step.delegated = summary
-                turn.steps.append(step)
+                // In the bare step's place, so what was said before it and after it stays in order.
+                if let bareIndex { turn.steps[bareIndex] = step } else { turn.steps.append(step) }
             }
         }
         save()
     }
 
-    static func delegatedProjection(
-        for child: BrowserAskThread,
-        wasCancelled: Bool
-    ) -> (workState: String, status: String, summary: String) {
-        if let approval = child.pendingApproval {
-            return ("waiting_for_approval", "waiting_for_approval", approval.summary)
+    /// Formats a live elapsed duration such as `45s`, `3m 12s`, or `1h 2m`.
+    static func elapsedClock(since start: Date, relativeTo now: Date = Date()) -> String {
+        let totalSeconds = max(0, Int(now.timeIntervalSince(start)))
+        if totalSeconds < 60 { return "\(totalSeconds)s" }
+        let minutes = totalSeconds / 60
+        let seconds = totalSeconds % 60
+        if minutes < 60 {
+            return "\(minutes)m \(seconds)s"
         }
-        guard let last = child.turns.last else {
-            return ("working", "running", String(localized: "Starting…"))
+        let hours = minutes / 60
+        let remainingMinutes = minutes % 60
+        return "\(hours)h \(remainingMinutes)m"
+    }
+
+    /// Strips raw Markdown syntax and skips generic heading-only opening lines (for example `## Finding`).
+    static func cleanPlainSummary(from raw: String, fallback: String, maxLength: Int = 140) -> String {
+        let genericHeadings: Set<String> = [
+            "finding", "findings", "diagnosis", "summary", "result", "results",
+            "overview", "analysis", "conclusion", "answer", "notes", "update",
+            "status", "details", "report", "root cause", "key findings",
+            "final summary", "tldr", "tl dr", "next steps", "fix", "issue",
+            "cause", "response",
+        ]
+        var candidates: [(text: String, isHeading: Bool)] = []
+        var inCodeFence = false
+        for rawLine in raw.components(separatedBy: .newlines) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                inCodeFence.toggle()
+                continue
+            }
+            if inCodeFence || trimmed.isEmpty { continue }
+            if Self.isMarkdownRuleOrSeparator(trimmed) { continue }
+            let isHeading = trimmed.range(of: #"^#{1,6}\s+"#, options: .regularExpression) != nil
+            let cleaned = Self.stripMarkdownSyntax(from: trimmed)
+            guard !cleaned.isEmpty else { continue }
+            candidates.append((cleaned, isHeading))
         }
-        switch last.state {
-        case .running:
-            return ("working", "running", child.shortLiveSummary)
-        case .done:
-            let reply = last.reply.trimmingCharacters(in: .whitespacesAndNewlines)
-            let clipped = reply.count > 400 ? String(reply.prefix(399)) + "…" : reply
-            return ("result_available", "done", clipped.isEmpty ? String(localized: "Finished.") : clipped)
-        case .failed(let message):
-            let clipped = message.count > 300 ? String(message.prefix(299)) + "…" : message
-            return ("result_available", "failed", clipped)
-        case .stopped, .redirected:
-            return ("result_available", wasCancelled ? "cancelled" : "cancelled", String(localized: "Cancelled."))
+        guard !candidates.isEmpty else { return clipText(fallback, maxLength: maxLength) }
+
+        var chosenIndex = 0
+        while chosenIndex < candidates.count {
+            let current = candidates[chosenIndex]
+            let normalized = current.text
+                .lowercased()
+                .trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines))
+                .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            let wordCount = normalized.split(separator: " ").count
+            let isGeneric = wordCount <= 2 && genericHeadings.contains(normalized)
+            let isShortHeadingFollowedByMore =
+                current.isHeading && wordCount <= 2 && chosenIndex + 1 < candidates.count
+            if (isGeneric || isShortHeadingFollowedByMore) && chosenIndex + 1 < candidates.count {
+                chosenIndex += 1
+                continue
+            }
+            if isGeneric {
+                return clipText(fallback, maxLength: maxLength)
+            }
+            break
+        }
+        return clipText(candidates[chosenIndex].text, maxLength: maxLength)
+    }
+
+    private static func isMarkdownRuleOrSeparator(_ line: String) -> Bool {
+        let stripped = line.replacingOccurrences(of: " ", with: "")
+        guard !stripped.isEmpty else { return true }
+        let ruleChars = CharacterSet(charactersIn: "-*_|:")
+        return stripped.unicodeScalars.allSatisfy { ruleChars.contains($0) } && stripped.count >= 3
+    }
+
+    private static func stripMarkdownSyntax(from line: String) -> String {
+        var text = line
+        // Strip leading blockquote markers, heading hashes, and list bullets.
+        while let range = text.range(of: #"^>\s*"#, options: .regularExpression) {
+            text.removeSubrange(range)
+        }
+        if let range = text.range(of: #"^#{1,6}\s*"#, options: .regularExpression) {
+            text.removeSubrange(range)
+        }
+        if let range = text.range(of: #"^([-*+•]|\d+[.)])\s+"#, options: .regularExpression) {
+            text.removeSubrange(range)
+        }
+        // Images ![alt](url) -> alt, Links [label](url) -> label.
+        text = text.replacingOccurrences(
+            of: #"!\[([^\]]*)\]\([^)]+\)"#, with: "$1", options: .regularExpression)
+        text = text.replacingOccurrences(
+            of: #"\[([^\]]+)\]\([^)]+\)"#, with: "$1", options: .regularExpression)
+        // Code ticks, strong, strikethrough, and emphasis markers (preserving snake_case underscores).
+        text = text.replacingOccurrences(of: "`", with: "")
+        text = text.replacingOccurrences(of: "**", with: "")
+        text = text.replacingOccurrences(of: "__", with: "")
+        text = text.replacingOccurrences(of: "~~", with: "")
+        text = text.replacingOccurrences(of: "*", with: "")
+        text = text.replacingOccurrences(
+            of: #"(?<!\w)_|_(?!\w)"#, with: "", options: .regularExpression)
+        // Collapse pipe table rows into readable middot separators.
+        if text.hasPrefix("|") || text.hasSuffix("|") {
+            let cells = text.split(separator: "|", omittingEmptySubsequences: true)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            text = cells.joined(separator: " · ")
+        }
+        return
+            text
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func clipText(_ text: String, maxLength: Int) -> String {
+        guard maxLength > 1, text.count > maxLength else { return text }
+        let limitIndex = text.index(text.startIndex, offsetBy: maxLength - 1)
+        let prefix = String(text[..<limitIndex])
+        if maxLength <= 200, let spaceIndex = prefix.lastIndex(of: " "),
+            prefix.distance(from: spaceIndex, to: prefix.endIndex) <= 24
+        {
+            return String(prefix[..<spaceIndex]).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+        }
+        return prefix.trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+    }
+}
+
+extension AskWakeSource {
+    /// What stands for the source in the Waiting bar and on a wake's divider.
+    var symbol: String {
+        switch self {
+        case .delegatedTask: "person.2"
+        case .backgroundTask: "terminal"
+        case .monitor: "waveform.path.ecg"
+        case .download: "arrow.down.circle"
+        case .scheduledTask: "clock"
+        case .system: "bolt.fill"
+        }
+    }
+
+    /// The Waiting bar's words for `count` tasks that are all of this source.
+    func waitingTitle(count: Int) -> String {
+        switch self {
+        case .backgroundTask:
+            count == 1 ? String(localized: "Waiting on 1 command") : String(localized: "Waiting on \(count) commands")
+        case .monitor:
+            count == 1 ? String(localized: "Waiting on 1 monitor") : String(localized: "Waiting on \(count) monitors")
+        case .download:
+            count == 1 ? String(localized: "Waiting on 1 download") : String(localized: "Waiting on \(count) downloads")
+        case .scheduledTask:
+            count == 1
+                ? String(localized: "Waiting on 1 timer")
+                : String(localized: "Waiting on \(count) timers")
+        case .delegatedTask, .system:
+            count == 1 ? String(localized: "Waiting on 1 task") : String(localized: "Waiting on \(count) tasks")
         }
     }
 }

@@ -312,7 +312,7 @@ public struct AskPermissions: Codable, Sendable, Equatable {
 
     /// Whether agents work in a chat's folder without asking.
     public var worksFreely: Bool {
-        AgentPermissions(mode: dial, editsFreely: editsFiles).folder(true, isPrivateSpace: false).changes
+        AgentPermissions(mode: dial).folder(true, isPrivateSpace: false).changes
     }
 
     public init(dial: TrustDialMode, editsFiles: Bool) {
@@ -334,6 +334,8 @@ public struct RemoteProviderSettingsSnapshot: Codable, Sendable, Equatable {
     public let titleChoice: ChatTitleChoice?
     /// How far the Mac lets its agents go; nil from older Macs or when Ohm is closed.
     public private(set) var permissions: AskPermissions?
+    /// Live host load telemetry; nil from older Macs.
+    public private(set) var hostLoad: DeviceHostLoad?
 
     public init(
         checkedAt: Date = Date(), defaultProviderID: String? = nil, providers: [RemoteProviderStatus] = [],
@@ -355,11 +357,18 @@ public struct RemoteProviderSettingsSnapshot: Codable, Sendable, Equatable {
         titleModels = try c.decodeIfPresent([ChatTitleModel].self, forKey: .titleModels)
         titleChoice = (try? c.decodeIfPresent(ChatTitleChoice.self, forKey: .titleChoice)) ?? nil
         permissions = (try? c.decodeIfPresent(AskPermissions.self, forKey: .permissions)) ?? nil
+        hostLoad = (try? c.decodeIfPresent(DeviceHostLoad.self, forKey: .hostLoad)) ?? nil
     }
 
     public func with(_ permissions: AskPermissions?) -> RemoteProviderSettingsSnapshot {
         var snapshot = self
         snapshot.permissions = permissions
+        return snapshot
+    }
+
+    public func with(hostLoad: DeviceHostLoad?) -> RemoteProviderSettingsSnapshot {
+        var snapshot = self
+        snapshot.hostLoad = hostLoad
         return snapshot
     }
 
@@ -403,7 +412,7 @@ public struct RemoteProviderSettingsSnapshot: Codable, Sendable, Equatable {
                 + known.providers.filter { !found.contains($0.id) },
             catalog: catalog, isRefreshing: true,
             titleModels: titleModels?.isEmpty == false ? titleModels : known.titleModels, titleChoice: titleChoice
-        ).with(permissions)
+        ).with(permissions).with(hostLoad: hostLoad ?? known.hostLoad)
     }
 
     /// Copy safe to send over Device Link without leaking host paths, auth details, or cloud project IDs.
@@ -412,7 +421,7 @@ public struct RemoteProviderSettingsSnapshot: Codable, Sendable, Equatable {
             checkedAt: checkedAt, defaultProviderID: defaultProviderID,
             providers: providers.map { $0.redactedForRemote() }, catalog: catalog,
             isRefreshing: isRefreshing, titleModels: titleModels, titleChoice: titleChoice
-        ).with(permissions)
+        ).with(permissions).with(hostLoad: hostLoad)
     }
 }
 

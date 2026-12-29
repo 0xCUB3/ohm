@@ -1,1 +1,1 @@
-Web search returning hits and auto-fetched top excerpts (optional `grep`).
+Search the live web and return ranked hits with top excerpts (optional `grep`).

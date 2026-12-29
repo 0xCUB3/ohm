@@ -11,7 +11,6 @@ struct OrbitVaultSettingsPane: View {
     #if !os(macOS)
         @State private var passwords: OrbitPasswordsModel?
     #endif
-
     @Environment(OhmAgentVaultController.self) private var vault: OhmAgentVaultController?
     @State private var auditEntries: [VaultAuditEntry] = []
     @State private var showsActivity = false
@@ -37,26 +36,23 @@ struct OrbitVaultSettingsPane: View {
                     if let counts { OrbitSettingsCaption(Text(verbatim: counts.summary)) }
                     if let isOn = SystemAutofill.shared.isOn {
                         OrbitSettingsRow("Fill in other apps") {
-                            Button(isOn ? "AutoFill Settings…" : "Turn On…") {
-                                Task { await SystemAutofill.shared.turnOnOrShowSettings() }
-                            }
+                            Button(isOn ? "AutoFill Settings…" : "Turn On…", action: openAutofill)
                         }
                         .orbitSettingsGroup()
                     }
                     if !browser.excludedPasswordSites.isEmpty {
-                        Button("Show Excluded Websites…") { showsExcluded = true }.buttonStyle(.link)
+                        OrbitSettingsRow("Excluded sites") {
+                            Button("Show Excluded Websites…") { showsExcluded = true }
+                        }
                     }
-                    OrbitSettingsRow("Import and export") {
-                        OrbitVaultTransferControls(browser: browser, vault: vault)
-                    }
-                    .orbitSettingsGroup()
+                    OrbitSettingsRow("Import and export") { OrbitVaultTransferControls(browser: browser, vault: vault) }
+                        .orbitSettingsGroup()
                     OrbitSettingsRow("Agents can use passwords") {
                         HStack {
                             Picker("Agents can use passwords", selection: Bindable(vault).defaultPolicy) {
                                 policyChoices
                             }
-                            .labelsHidden()
-                            .orbitSettingsPopUpWidth(180)
+                            .labelsHidden().orbitSettingsPopUpWidth(OrbitSettingsMetrics.compactPopUpWidth)
                             Button("Agent Activity…") { showsActivity = true }
                         }
                     }
@@ -67,9 +63,8 @@ struct OrbitVaultSettingsPane: View {
             .sheet(isPresented: $showsExcluded) { OrbitExcludedWebsitesSheet(browser: browser) }
             .sheet(isPresented: $showsActivity) {
                 if let vault {
-                    OrbitSettingsSheet {
-                        List { activityRows }
-                            .orbitSettingsList(empty: auditEntries.isEmpty ? "No Agent Activity" : nil)
+                    OrbitSettingsSheet("Agent Activity") {
+                        List { activityRows }.orbitSettingsList(empty: auditEntries.isEmpty ? "No Agent Activity" : nil)
                     }
                     .task { await loadActivity(from: vault) }
                 }
@@ -88,9 +83,9 @@ struct OrbitVaultSettingsPane: View {
                     }
                     if let isOn = SystemAutofill.shared.isOn {
                         Section {
-                            Button(isOn ? "AutoFill Settings" : "Turn On AutoFill", systemImage: "keyboard") {
-                                Task { await SystemAutofill.shared.turnOnOrShowSettings() }
-                            }
+                            Button(
+                                isOn ? "AutoFill Settings" : "Turn On AutoFill", systemImage: "keyboard",
+                                action: openAutofill)
                         } footer: {
                             Text(
                                 isOn
@@ -102,22 +97,19 @@ struct OrbitVaultSettingsPane: View {
                     let excluded = browser.excludedPasswordSites
                     if !excluded.isEmpty {
                         Section {
-                            ForEach(excluded, id: \.self) { Text(verbatim: $0.shortName) }
-                                .onDelete {
-                                    for site in $0.map({ excluded[$0] }) { browser.allowSavingCredentials(for: site) }
-                                }
+                            ForEach(excluded, id: \.self) { Text(verbatim: $0.shortName) }.onDelete {
+                                for index in $0 { browser.allowSavingCredentials(for: excluded[index]) }
+                            }
                         } header: {
                             Text("Excluded Websites")
                         } footer: {
                             Text("Ohm doesn’t offer to save passwords for these websites.")
                         }
                     }
-                    Section("Import and export") {
-                        OrbitVaultTransferControls(browser: browser, vault: vault)
-                    }
+                    Section("Import and Export") { OrbitVaultTransferControls(browser: browser, vault: vault) }
                     Section {
                         Picker("Agents can use passwords", selection: Bindable(vault).defaultPolicy) { policyChoices }
-                        DisclosureGroup("Agent activity", isExpanded: $showsActivity) {
+                        DisclosureGroup("Agent Activity", isExpanded: $showsActivity) {
                             if auditEntries.isEmpty { Text("No Agent Activity").foregroundStyle(.secondary) }
                             activityRows
                         }
@@ -134,19 +126,25 @@ struct OrbitVaultSettingsPane: View {
         }
     #endif
 
-    @ViewBuilder
-    private var policyChoices: some View {
+    @ViewBuilder private var policyChoices: some View {
         Text("Default").tag(VaultAgentPolicy?.none)
         Divider()
-        ForEach(VaultAgentPolicy.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
+        ForEach(VaultAgentPolicy.allCases, id: \.self) { Text(policyLabel(for: $0)).tag(Optional($0)) }
+    }
+
+    private func policyLabel(for policy: VaultAgentPolicy) -> LocalizedStringResource {
+        switch policy {
+        case .never: "Never"
+        case .ask: "Ask First"
+        case .whileUnlocked: "When Unlocked"
+        case .always: "Always Allow"
+        }
     }
 
     /// What the choice means, or what happens while there is none.
     private func policySummary(of vault: OhmAgentVaultController) -> Text {
         if let choice = vault.defaultPolicy { return Text(verbatim: choice.summary) }
-        return Text(
-            "Only Ask can sign in for you. It asks first, or in \(TrustDialMode.handsFree.title) goes ahead once you confirm that."
-        )
+        return Text("Agents ask first unless \(TrustDialMode.handsFree.title) is on.")
     }
 
     private var activityRows: some View {
@@ -158,19 +156,26 @@ struct OrbitVaultSettingsPane: View {
                     Spacer()
                     Text(entry.timestamp, format: .dateTime.month().day().hour().minute())
                 }
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .font(.subheadline).foregroundStyle(.secondary)
             }
         }
     }
 
     // MARK: - Actions - Loading
 
+    private func openAutofill() { Task { await SystemAutofill.shared.turnOnOrShowSettings() } }
+
     /// The latest activity, but for what happened in a Space that is locked now.
     private func loadActivity(from vault: OhmAgentVaultController) async {
         let locked = spaceAccess.lockedSpaceIDs
-        auditEntries = await Array(
-            vault.auditLog.recent(limit: 500).filter { $0.spaceID.map { !locked.contains($0) } ?? true }.prefix(50))
+        var visible: [VaultAuditEntry] = []
+        visible.reserveCapacity(50)
+        for entry in await vault.auditLog.recent(limit: 500) {
+            if let spaceID = entry.spaceID, locked.contains(spaceID) { continue }
+            visible.append(entry)
+            if visible.count == 50 { break }
+        }
+        auditEntries = visible
     }
 }
 
@@ -180,23 +185,18 @@ struct OrbitVaultSettingsPane: View {
         // MARK: - Variables
 
         let browser: BrowserStore
-
         @State private var selection: Set<CredentialOrigin> = []
 
         var body: some View {
             let sites = browser.excludedPasswordSites
-            OrbitSettingsSheet {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Excluded Websites").font(.headline)
-                    Text("Ohm doesn’t offer to save passwords for these websites.").foregroundStyle(.secondary)
-                }
+            OrbitSettingsSheet("Excluded Websites") {
+                Text("Ohm doesn’t offer to save passwords for these websites.").foregroundStyle(.secondary)
                 List(sites, id: \.self, selection: $selection) { Text(verbatim: $0.shortName) }
                     .orbitSettingsList(empty: sites.isEmpty ? "No Excluded Websites" : nil)
                     .onDeleteCommand(perform: remove)
             } actions: {
                 Button("Remove", systemImage: "minus", action: remove)
-                    .orbitSettingsListButton()
-                    .disabled(selection.isEmpty)
+                    .orbitSettingsListButton().disabled(selection.isEmpty)
             }
         }
 

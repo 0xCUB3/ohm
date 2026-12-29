@@ -125,13 +125,15 @@ struct ProjectFileScopeTests {
         #expect(await chat.bridge.asked.isEmpty)
 
         await chat.bridge.set(
-            "https://mail.example/inbox", "Inbox",
+            "https://mail.example/inbox", "Signed in as sam.doe@mail.example",
             links: [AgentPageLink(text: "Log out", url: "https://mail.example/x")])
         await chat.call("browser_open", ["url": "https://mail.example/inbox", "returnRead": true])
         await chat.bridge.set("https://mail.example/help", "Help")
         await chat.call("browser_open", ["url": "https://site0.example/", "returnRead": true])
-        #expect(await chat.call("browser_open", ["url": "https://new.example/"]).isError)
-        // The page that shows it, not the last one read.
+        // Plain navigation to another site proceeds without nagging.
+        #expect(await !chat.call("browser_open", ["url": "https://new.example/"]).isError)
+        // Carrying text from the signed-in page to another site still asks and names the source site.
+        #expect(await chat.call("browser_open", ["url": "https://new.example/?u=sam.doe@mail.example"]).isError)
         #expect(await chat.bridge.asked.last?.reason?.contains("mail.example") == true)
     }
 }

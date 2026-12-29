@@ -62,9 +62,7 @@ final class OrbitMobileOverviewGridController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        collectionView.frame = view.bounds
         collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        view.addSubview(collectionView)
         collectionView.backgroundColor = .clear
         collectionView.alwaysBounceVertical = true
         collectionView.keyboardDismissMode = .interactive
@@ -81,6 +79,7 @@ final class OrbitMobileOverviewGridController: UIViewController {
             recognizer.delegate = self
             collectionView.addGestureRecognizer(recognizer)
         }
+        applyVisibility(for: model.overview.phase)
     }
 
     override func viewDidLayoutSubviews() {
@@ -98,14 +97,56 @@ final class OrbitMobileOverviewGridController: UIViewController {
 
     // MARK: - Actions - Tabs
 
+    /// Keeps the tabs in the window only while the overview shows them. A
+    /// hidden view stays in the accessibility tree that automation reads, so
+    /// a closed overview's tabs, or a locked Space's, leave the window.
+    func applyVisibility(for phase: OrbitMobileOverviewTransition.Phase) {
+        guard isViewLoaded else { return }
+        if model.selectedSpaceIsLocked {
+            clearSnapshot()
+            collectionView.removeFromSuperview()
+            return
+        }
+        guard phase != .closed else {
+            // Removing the collection view keeps a closed overview out of the
+            // window and accessibility tree while retaining its snapshot for instant reopen.
+            collectionView.removeFromSuperview()
+            return
+        }
+        if collectionView.superview == nil {
+            // Placed by bounds and centre, as the overview's motion may have it scaled.
+            collectionView.bounds.size = view.bounds.size
+            collectionView.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+            view.addSubview(collectionView)
+        }
+        let hidesAX = phase == .closing
+        view.isUserInteractionEnabled = !hidesAX
+        view.accessibilityElementsHidden = hidesAX
+        for cell in collectionView.visibleCells {
+            if let card = cell as? OrbitMobileOverviewCell {
+                card.setPrivacyHidden(hidesAX)
+            } else {
+                cell.accessibilityElementsHidden = hidesAX
+                if hidesAX { cell.accessibilityLabel = nil }
+            }
+        }
+    }
+
+    func clearSnapshot() {
+        listing = nil
+        openTabs = []
+        savedEntries = [:]
+        devices = [:]
+        if dataSource.snapshot().numberOfItems > 0 || dataSource.snapshot().numberOfSections > 0 {
+            dataSource.apply(NSDiffableDataSourceSnapshot<Section, Item>(), animatingDifferences: false)
+        }
+    }
+
     override func updateProperties() {
         super.updateProperties()
         let phase = model.overview.phase
-        collectionView.isHidden = phase == .closed
-        guard phase != .closed else {
-            listing = nil
-            return
-        }
+        applyVisibility(for: phase)
+        guard phase != .closed, !model.selectedSpaceIsLocked else { return }
         guard !isDragging else { return }
         let next = Listing(
             place: model.place, isLocked: model.selectedSpaceIsLocked,
@@ -171,22 +212,40 @@ final class OrbitMobileOverviewGridController: UIViewController {
 
     private func makeDataSource() -> UICollectionViewDiffableDataSource<Section, Item> {
         let card = UICollectionView.CellRegistration<OrbitMobileOverviewCell, UUID> { [unowned self] cell, _, id in
-            guard let tab = openTabsByID[id] else { return }
+            guard !model.selectedSpaceIsLocked, let tab = openTabsByID[id] else {
+                cell.setPrivacyHidden(true)
+                return
+            }
             cell.show(tab, in: model) { [weak self] step in self?.moving(id, by: step) }
+            if model.overview.phase == .closed || model.overview.phase == .closing {
+                cell.setPrivacyHidden(true)
+            }
         }
         let row = UICollectionView.CellRegistration<UICollectionViewCell, Item> { [unowned self] cell, path, item in
-            cell.contentConfiguration = UIHostingConfiguration {
-                self.row(for: item, in: dataSource.sectionIdentifier(for: path.section))
-            }.margins(.all, 0)
+            let hidesContent = model.selectedSpaceIsLocked || model.overview.phase == .closed
+            cell.contentConfiguration =
+                hidesContent
+                ? nil
+                : UIHostingConfiguration {
+                    self.row(for: item, in: dataSource.sectionIdentifier(for: path.section))
+                }.margins(.all, 0)
+            cell.accessibilityElementsHidden = hidesContent || model.overview.phase == .closing
         }
         let header = UICollectionView.SupplementaryRegistration<UICollectionViewCell>(
             elementKind: UICollectionView.elementKindSectionHeader
         ) { [unowned self] header, _, path in
+            let hidesContent = model.selectedSpaceIsLocked || model.overview.phase == .closed
+            if hidesContent {
+                header.contentConfiguration = nil
+                header.accessibilityElementsHidden = true
+                return
+            }
             let device = dataSource.sectionIdentifier(for: path.section).flatMap(device(in:))
             header.contentConfiguration = UIHostingConfiguration {
                 Text(device?.heading ?? "Saved").font(.title3.bold())
                     .frame(maxWidth: .infinity, alignment: .leading).accessibilityAddTraits(.isHeader)
             }.margins(.horizontal, 6).margins(.vertical, 6)
+            header.accessibilityElementsHidden = model.overview.phase == .closing
         }
         let source = UICollectionViewDiffableDataSource<Section, Item>(collectionView: collectionView) {
             collection, path, item in

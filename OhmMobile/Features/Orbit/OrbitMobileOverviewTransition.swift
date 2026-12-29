@@ -66,6 +66,7 @@ final class OrbitMobileOverviewTransition {
             if model.browser.shownTab?.surface != .webPage { heldPicture = pagePicture() }
             phase = .interactive
             hiddenTabID = model.browser.shownTab?.id
+            grid?.applyVisibility(for: .interactive)
             hiddenTabID.map { grid?.reveal($0) }
         }
         guard phase == .interactive else { return }
@@ -101,6 +102,7 @@ final class OrbitMobileOverviewTransition {
         let wasRevealed = isHeld && tab?.id == hiddenTabID
         phase = .opening
         hiddenTabID = tab?.id
+        grid?.applyVisibility(for: .opening)
         if model.presentation.surface != .overview { model.send(.showOverview) }
         if let page = model.selectedPage { model.tabPictures.capture(page) }
         if !wasRevealed { tab.map { grid?.reveal($0.id) } }
@@ -145,6 +147,7 @@ final class OrbitMobileOverviewTransition {
         let isClosable = targetID.flatMap { model.browser.shownSpace?.shownTab($0) }?.placement.isDurable == false
         phase = .closing
         hiddenTabID = targetID
+        grid?.applyVisibility(for: .closing)
         if let tabID, tabID != shownID { model.selectTab(tabID) }
         if model.presentation.surface == .overview { model.send(.close) }
         guard case .browsing = model.presentation.surface else { return rest(.closed) }
@@ -208,6 +211,7 @@ final class OrbitMobileOverviewTransition {
         heldPicture = nil
         (pageBarOpacity, overviewBarOpacity) = end == .open ? (0, 1) : (1, 0)
         focus?.clear()
+        grid?.applyVisibility(for: end)
         placeGrid(isBack: false, alpha: 1)
     }
 

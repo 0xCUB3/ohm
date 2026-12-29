@@ -67,7 +67,9 @@ public enum PageEditors {
     public static let mayAskScript = """
         (() => {
         \(listJSHelper)
-        return window.__ohmVaultDocumentFilled !== true && !document.querySelector('[data-ohm-vault-filled]') && editorsIn(document).length > 0;
+        if (window.__ohmVaultDocumentFilled === true || document.querySelector('[data-ohm-vault-filled]')) return false;
+        for (const el of document.querySelectorAll(EDITORS)) if (isEditorRoot(el)) return true;
+        return editorsIn(document).length > 0;
         })()
         """
 

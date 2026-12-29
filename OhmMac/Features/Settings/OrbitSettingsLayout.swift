@@ -6,14 +6,17 @@ enum OrbitSettingsMetrics {
 
     static let paneWidth: CGFloat = 836
     static let margin: CGFloat = 20
-    static let popUpWidth: CGFloat = 299
+    static let popUpWidth: CGFloat = 280
+    static let compactPopUpWidth: CGFloat = 136
     static let fieldWidth: CGFloat = 260
     static let groupSpacing: CGFloat = 14
     static let captionWidth: CGFloat = 356
-    static let checkboxIndent: CGFloat = 18
+    static let checkboxIndent: CGFloat = 21
     static let listWidth: CGFloat = 205
     static let listSpacing: CGFloat = 10
     static let listHeight: CGFloat = 443
+    static let borderRadius: CGFloat = 6
+    static let sheetWidth: CGFloat = 560
 }
 
 // MARK: - Form
@@ -22,7 +25,11 @@ struct OrbitSettingsForm<Content: View>: View {
     var margin = OrbitSettingsMetrics.margin
     @ViewBuilder let content: Content
     var body: some View {
-        Form { content }.formStyle(.columns).fixedSize().padding(margin).frame(maxWidth: .infinity)
+        Form { content }
+            .formStyle(.columns)
+            .fixedSize()
+            .padding(margin)
+            .frame(maxWidth: .infinity, alignment: .center)
     }
 }
 
@@ -135,10 +142,13 @@ extension View {
     }
     func orbitSettingsGroup() -> some View { padding(.top, OrbitSettingsMetrics.groupSpacing) }
     func orbitSettingsBorder() -> some View {
-        scrollContentBackground(.hidden)
+        let shape = RoundedRectangle(cornerRadius: OrbitSettingsMetrics.borderRadius, style: .continuous)
+        return scrollContentBackground(.hidden)
             .background(Color(nsColor: .controlBackgroundColor))
-            .border(Color(nsColor: .controlBackgroundColor))
-            .border(Color(nsColor: .tertiaryLabelColor))
+            .clipShape(shape)
+            // A bordered list draws a square line of its own, which lies under the background here.
+            .overlay { shape.strokeBorder(Color(nsColor: .controlBackgroundColor)).allowsHitTesting(false) }
+            .overlay { shape.strokeBorder(.separator).allowsHitTesting(false) }
     }
     func orbitSettingsTableRow() -> some View {
         frame(height: 22).listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
@@ -146,7 +156,7 @@ extension View {
     func orbitSettingsListButton() -> some View { labelStyle(OrbitSettingsListButtonLabel()) }
     func orbitSettingsList(empty message: LocalizedStringResource?) -> some View {
         orbitSettingsBorder().overlay {
-            if let message { Text(message).font(.title3).foregroundStyle(.tertiary) }
+            if let message { Text(message).font(.title3).foregroundStyle(.secondary) }
         }
     }
 }
@@ -200,9 +210,22 @@ struct OrbitSettingsTable<Rows: View, Footer: View>: View {
     }
 }
 
-/// System search field that invokes `onExit` on Escape when empty.
+/// System search field that takes the keyboard on ⌘F, invokes `onExit` on Escape when empty, and hands ↓ to
+/// `onMoveDown`.
 struct OrbitSettingsSearchField: NSViewRepresentable {
     // MARK: - Types
+
+    final class Field: NSSearchField {
+        var takesFind = true
+
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            guard takesFind, event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+                event.charactersIgnoringModifiers?.lowercased() == "f", !isHiddenOrHasHiddenAncestor, isEnabled,
+                let window, window.isKeyWindow, window.attachedSheet == nil
+            else { return super.performKeyEquivalent(with: event) }
+            return window.makeFirstResponder(self)
+        }
+    }
 
     final class Coordinator: NSObject, NSSearchFieldDelegate {
         var parent: OrbitSettingsSearchField
@@ -211,6 +234,10 @@ struct OrbitSettingsSearchField: NSViewRepresentable {
             if let field = notification.object as? NSSearchField { parent.text = field.stringValue }
         }
         func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            if selector == #selector(NSResponder.moveDown(_:)), let onMoveDown = parent.onMoveDown {
+                onMoveDown()
+                return true
+            }
             guard selector == #selector(NSResponder.cancelOperation(_:)), parent.text.isEmpty,
                 let onExit = parent.onExit
             else { return false }
@@ -223,20 +250,24 @@ struct OrbitSettingsSearchField: NSViewRepresentable {
 
     @Binding var text: String
     var accessibilityLabel: String?
+    /// Whether ⌘F goes to the field. Off beside something else that finds.
+    var takesFind = true
     var onExit: (() -> Void)?
+    var onMoveDown: (() -> Void)?
 
     // MARK: - Actions - Representing
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
-    func makeNSView(context: Context) -> NSSearchField {
-        let field = NSSearchField()
+    func makeNSView(context: Context) -> Field {
+        let field = Field()
         field.delegate = context.coordinator
         if let accessibilityLabel { field.setAccessibilityLabel(accessibilityLabel) }
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         return field
     }
-    func updateNSView(_ field: NSSearchField, context: Context) {
+    func updateNSView(_ field: Field, context: Context) {
         context.coordinator.parent = self
+        field.takesFind = takesFind
         if field.stringValue != text { field.stringValue = text }
     }
 }
@@ -244,34 +275,43 @@ struct OrbitSettingsSearchField: NSViewRepresentable {
 struct OrbitSettingsSheet<Content: View, Actions: View>: View {
     // MARK: - Variables
 
+    let title: LocalizedStringResource?
     /// Nil lets content determine sheet height.
     let height: CGFloat?
+    /// Whether Return closes the sheet. A sheet with an action of its own gives Return to that, and Escape closes it.
+    let closesOnReturn: Bool
     @ViewBuilder let content: Content
     @ViewBuilder let actions: Actions
     @Environment(\.dismiss) private var dismiss
 
     // MARK: - Initializers
 
-    init(height: CGFloat? = 420, @ViewBuilder content: () -> Content, @ViewBuilder actions: () -> Actions) {
-        (self.height, self.content, self.actions) = (height, content(), actions())
+    init(
+        _ title: LocalizedStringResource? = nil, height: CGFloat? = 420, closesOnReturn: Bool = true,
+        @ViewBuilder content: () -> Content, @ViewBuilder actions: () -> Actions
+    ) {
+        (self.title, self.height, self.closesOnReturn, self.content, self.actions) = (
+            title, height, closesOnReturn, content(), actions()
+        )
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if let title { Text(title).font(.headline) }
             content.listStyle(.bordered)
             HStack {
                 actions
                 Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+                Button("Done") { dismiss() }.keyboardShortcut(closesOnReturn ? .defaultAction : .cancelAction)
             }
         }
         .padding(OrbitSettingsMetrics.margin)
-        .frame(width: 560, height: height)
+        .frame(width: OrbitSettingsMetrics.sheetWidth, height: height)
     }
 }
 
 extension OrbitSettingsSheet where Actions == EmptyView {
-    init(height: CGFloat? = 420, @ViewBuilder content: () -> Content) {
-        self.init(height: height, content: content) {}
+    init(_ title: LocalizedStringResource? = nil, height: CGFloat? = 420, @ViewBuilder content: () -> Content) {
+        self.init(title, height: height, content: content) {}
     }
 }
 

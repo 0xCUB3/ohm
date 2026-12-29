@@ -7,13 +7,14 @@ struct BrowserMacCommand {
     // MARK: - Static Variables
 
     static let newWindow = cmd(
-        .newWindow, withoutWindow: .always { $0.open(.normal(sourceWindowID: nil), activation: .key) }
+        .newWindow, withoutWindow: .always { $0.openNewWindow(beside: nil) }
     ) { $0.openNewWindow() }
     static let newBlankWindow = cmd(.newBlankWindow) { $0.openBlankWindow() }
-    static let newTab = cmd(.newTab, palette: true) { $0.openNewTab() }
-    static let openLocation = page(.openLocation, withoutWindow: .opensLocationInKeyQuickWindow, palette: true) {
-        $0.openLocation()
+    static let newQuickWindow = cmd(.newQuickWindow, withoutWindow: .always { $0.openNewQuickWindow() }) {
+        $0.openQuickWindow()
     }
+    static let newTab = cmd(.newTab, palette: true) { $0.openNewTab() }
+    static let openLocation = cmd(.openLocation, palette: true) { $0.openLocation() }
     static let toggleCommandBar = cmd(.toggleCommandBar, palette: true) { $0.chrome.toggleCommandBar() }
     static let openFile = cmd(.openFile, { $0.supportsEngineCapability(.localFiles) }, { $0.openFile() })
     static let newPrivateWindow = cmd(.newPrivateWindow, withoutWindow: .always { $0.openPrivateWindow() }) {
@@ -103,8 +104,7 @@ struct BrowserMacCommand {
     static let clearSiteCache = page(
         .clearSiteCache, { $0.commandPageShowsSite }, { $0.clearCommandPageSiteData(.cache) })
     static let toggleSidebar = cmd(
-        .toggleSidebar, title: { $0.chrome.columnVisibility == .detailOnly ? "Show Sidebar" : "Hide Sidebar" },
-        { $0.toggleSidebar() })
+        .toggleSidebar, { $0.showsSidebar != nil }, title: { $0.sidebarTitle }, { $0.toggleSidebar() })
     static let toggleReaderFocus = cmd(.toggleReaderFocus) {
         NotificationCenter.default.post(name: .orbitToggleReaderFocus, object: $0.browser.windowID)
     }
@@ -131,11 +131,12 @@ struct BrowserMacCommand {
     static let openNextExtension = page(
         .openNextExtension, { $0.canOpenNextExtension }, withoutWindow: .opensNextExtensionOverKeyPopup,
         { $0.openNextExtension() })
-    /// Opens Ask in the Companion Ask Drawer (or Space's Ask tab), outside private, locked, or Quick Windows.
+    /// Opens Ask in the Companion Ask Drawer (or Space's Ask tab), outside private, locked, or Mini Windows.
     static let toggleAskPanel = cmd(
         .toggleAskPanel,
         { $0.offersAsk && $0.browser.shownTab?.nativeView != .ask && !$0.chrome.isCommandPalettePresented },
-        title: { $0.chrome.isAskDrawerPresented ? "Hide Ask" : "Show Ask" }, { $0.chrome.askDrawerRequest = .toggle })
+        title: { $0.chrome.isAskDrawerPresented ? "Hide Agents" : "Show Agents" },
+        { $0.chrome.askDrawerRequest = .toggle })
     static let openAsk = cmd(.openAsk, { $0.offersAsk }, { $0.browser.openAsk() })
     static let askAboutPage = page(
         .askAboutPage, { $0.offersAsk && BrowserAskPageContext(page: $0.commandPage) != nil }, palette: true,
@@ -147,7 +148,7 @@ struct BrowserMacCommand {
         run: { if let selection = $0.numberedSelections[$1] { $0.select(selection) } },
         withoutWindow: nil, actsOnPage: false, managesPalette: false, isOfferedInMenuBar: true)
     static let all = [
-        newWindow, newBlankWindow, newTab, openLocation, toggleCommandBar, openFile, newPrivateWindow,
+        newWindow, newBlankWindow, newQuickWindow, newTab, openLocation, toggleCommandBar, openFile, newPrivateWindow,
         closeTabOrWindow, closeWindow, back, forward, reloadPage, stopLoading, reloadFromOrigin,
         toggleSelectedTabPinned, toggleSelectedTabSaved, returnToSavedAddress, duplicateTab, reopenClosedTab,
         clearOtherTabs, clearAllTabs, archiveTab, previousTab, nextTab, mostRecentTab, mostRecentTabBackward,
@@ -215,7 +216,6 @@ struct BrowserMacWindowlessCommand {
     static let opensNextExtensionOverKeyPopup = Self(
         isAvailable: { $0.keyChildParentPageActions?.canOpenNextExtension == true },
         run: { $0.keyChildParentPageActions?.openNextExtension() })
-    static let opensLocationInKeyQuickWindow = Self(isAvailable: { _ in false }, run: { _ in })
 
     // MARK: - Variables
 
@@ -231,7 +231,20 @@ struct BrowserMacWindowlessCommand {
 
 extension BrowserCommandActions {
     fileprivate var offersAsk: Bool {
-        quickWindowPage == nil && !browser.isPrivateBrowsing
+        OhmAIFeatures.shared.isEnabled && quickWindowPage == nil && !browser.isPrivateBrowsing
             && !(browser.shownSpace.map(spaceAccess.isLocked) ?? false)
+    }
+
+    private var isOnAgents: Bool { offersAsk && browser.shownTab?.nativeView == .ask }
+
+    /// Whether the sidebar the window has now is open, or nil where it has none.
+    fileprivate var showsSidebar: Bool? { chrome.showsSidebar(in: .preferred, onAgents: isOnAgents) }
+
+    fileprivate var sidebarTitle: LocalizedStringResource {
+        let isShown = showsSidebar == true
+        guard isOnAgents, !BrowserTabLayout.preferred.showsSidebar else {
+            return isShown ? "Hide Sidebar" : "Show Sidebar"
+        }
+        return isShown ? "Hide Chat List" : "Show Chat List"
     }
 }

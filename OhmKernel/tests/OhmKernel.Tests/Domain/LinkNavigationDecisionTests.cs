@@ -36,6 +36,16 @@ public sealed class LinkNavigationDecisionTests {
         Assert.Equal(LinkNavigationDecision.Named(expectedName), Decide(peek: peek, newTab: newTab, shift: shift, automatic: false));
     }
 
+    [Theory]
+    [InlineData("option", ShortcutModifiers.Shift, false, "peekModifier")]
+    [InlineData("command", ShortcutModifiers.Shift, false, "peekModifier")]
+    [InlineData("option", ShortcutModifiers.Shift | ShortcutModifiers.Command, false, "foregroundTab")]
+    [InlineData("option", ShortcutModifiers.Shift, true, "foregroundTab")]
+    public void ShiftAloneOpensPeekUnderEveryChoice(string preferenceName, ShortcutModifiers held, bool middle, string expectedName) {
+        var (peek, newTab) = LinkPeekModifier.Named(preferenceName)!.Intent(held, middle);
+        Assert.Equal(LinkNavigationDecision.Named(expectedName), Decide(peek: peek, newTab: newTab, shift: true, automatic: false));
+    }
+
     [Fact]
     public void EngineNavigationsAndMissingSavedContextNeverBecomeAutomaticPeek() {
         Assert.Equal(LinkNavigationDecision.Navigate, Decide(userLink: false));

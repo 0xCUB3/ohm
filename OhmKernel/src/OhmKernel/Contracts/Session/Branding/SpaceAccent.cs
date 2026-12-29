@@ -12,18 +12,45 @@ public sealed class SpaceAccent {
 
     /// Ohm, the look a first Space wears.
     public static readonly SpaceAccent Indigo = new(name: "indigo",
-        legacyColors: [Tincture.Ink, Tincture.Ocean, Tincture.Gold], house: SpaceHouse.Ohm.Look, swatch: Tincture.Indigo);
+        legacyColors: [Tincture.Ink, Tincture.Ocean, Tincture.Gold], house: SpaceHouse.Ohm.Look, swatch: Tincture.Indigo.Color);
     /// Sun.
     public static readonly SpaceAccent Orange = new(name: "orange",
-        legacyColors: [Tincture.Ember, Tincture.Gold, Tincture.Ocean], house: SpaceHouse.Sun.Look, swatch: Tincture.Ember);
+        legacyColors: [Tincture.Ember, Tincture.Gold, Tincture.Ocean], house: SpaceHouse.Sun.Look, swatch: Tincture.Ember.Color);
     /// Meadow.
     public static readonly SpaceAccent Teal = new(name: "teal",
-        legacyColors: [Tincture.Teal, Tincture.Ocean, Tincture.Sand], house: SpaceHouse.Meadow.Look, swatch: Tincture.Teal);
+        legacyColors: [Tincture.Teal, Tincture.Ocean, Tincture.Sand], house: SpaceHouse.Meadow.Look, swatch: Tincture.Teal.Color);
     /// Lion.
     public static readonly SpaceAccent Rose = new(name: "rose",
-        legacyColors: [Tincture.Rose, Tincture.Indigo, Tincture.Sand], house: SpaceHouse.Lion.Look, swatch: Tincture.Rose);
+        legacyColors: [Tincture.Rose, Tincture.Indigo, Tincture.Sand], house: SpaceHouse.Lion.Look, swatch: Tincture.Rose.Color);
+    /// River.
+    public static readonly SpaceAccent Blue = new(name: "blue",
+        legacyColors: [Tincture.RiverNavy, Tincture.RiverAzure, Tincture.RiverArgent], house: SpaceHouse.River.Look,
+        swatch: Tincture.RiverAzure.Color);
+    /// Grove.
+    public static readonly SpaceAccent Green = new(name: "green",
+        legacyColors: [Tincture.GroveDeep, Tincture.GroveMoss, Tincture.OhmSage], house: SpaceHouse.Grove.Look,
+        swatch: Tincture.MeadowVert.Color);
+    /// Spark, pink accent.
+    public static readonly SpaceAccent Pink = new(name: "pink",
+        legacyColors: [Tincture.Rose, Tincture.OhmCoral, Tincture.OhmCream], house: SpaceHouse.Spark.Look,
+        swatch: new(0.84, 0.33, 0.57));
+    /// Spark, purple accent.
+    public static readonly SpaceAccent Purple = new(name: "purple",
+        legacyColors: [Tincture.SparkTwilight, Tincture.SparkMulberry, Tincture.OhmButter], house: SpaceHouse.Spark.Look,
+        swatch: new(0.54, 0.30, 0.74));
+    /// Vigil.
+    public static readonly SpaceAccent Graphite = new(name: "graphite",
+        legacyColors: [Tincture.VigilOnyx, Tincture.VigilCharcoal, Tincture.VigilAsh], house: SpaceHouse.Vigil.Look,
+        swatch: new(0.44, 0.46, 0.50));
+    /// Follows the device's system accent color.
+    public static readonly SpaceAccent System = new(name: "system",
+        legacyColors: [Tincture.Ink, Tincture.Ocean, Tincture.Gold], house: SpaceHouse.Ohm.Look,
+        swatch: Tincture.Ocean.Color, followsSystemAccent: true);
 
-    public static IReadOnlyList<SpaceAccent> All { get; } = [Indigo, Orange, Teal, Rose];
+    public static IReadOnlyList<SpaceAccent> All { get; } =
+        [Indigo, Orange, Teal, Rose, Blue, Green, Pink, Purple, Graphite, System];
+
+    private static readonly IReadOnlyList<SpaceAccent> Fixed = [.. All.Where(accent => !accent.FollowsSystemAccent)];
 
     #endregion
 
@@ -45,15 +72,21 @@ public sealed class SpaceAccent {
     /// such as another browser's Space, is matched against.
     public BrandColor Swatch { get; }
 
+    /// Whether this accent follows the device's system accent color instead of
+    /// its fixed swatch.
+    public bool FollowsSystemAccent { get; }
+
     #endregion
 
     #region Constructors
 
-    private SpaceAccent(string name, IReadOnlyList<Tincture> legacyColors, SpaceBranding house, Tincture swatch) {
+    private SpaceAccent(string name, IReadOnlyList<Tincture> legacyColors, SpaceBranding house, BrandColor swatch,
+        bool followsSystemAccent = false) {
         Name = name;
         LegacyColors = [.. legacyColors.Select(tincture => tincture.Color)];
         House = house;
-        Swatch = swatch.Color;
+        Swatch = swatch;
+        FollowsSystemAccent = followsSystemAccent;
     }
 
     #endregion
@@ -62,11 +95,19 @@ public sealed class SpaceAccent {
 
     public static SpaceAccent? Named(string? name) => All.FirstOrDefault(accent => accent.Name == name);
 
-    /// The accent whose swatch lies nearest `color` in red, green and blue,
-    /// the first in `All` on a tie.
+    /// The default accent for the `number`th Space, counting from one: the
+    /// first Space follows the system accent, and later ones cycle through the
+    /// fixed house accents.
+    public static SpaceAccent DefaultFor(int number) {
+        ArgumentOutOfRangeException.ThrowIfLessThan(number, 1);
+        return number == 1 ? System : Fixed[(number - 2) % Fixed.Count];
+    }
+
+    /// The fixed accent whose swatch lies nearest `color` in red, green and
+    /// blue, the first in `All` on a tie.
     public static SpaceAccent Nearest(BrandColor color) {
         ArgumentNullException.ThrowIfNull(color);
-        return All.MinBy(accent => Math.Pow(color.Red - accent.Swatch.Red, 2) + Math.Pow(color.Green - accent.Swatch.Green, 2)
+        return Fixed.MinBy(accent => Math.Pow(color.Red - accent.Swatch.Red, 2) + Math.Pow(color.Green - accent.Swatch.Green, 2)
             + Math.Pow(color.Blue - accent.Swatch.Blue, 2))!;
     }
 

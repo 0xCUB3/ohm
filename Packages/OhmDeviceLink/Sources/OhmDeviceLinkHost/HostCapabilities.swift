@@ -25,13 +25,170 @@ public final class TabsLinkCapability: LinkCapability, @unchecked Sendable {
 
     public func serve(_ call: LinkCall, peer: PeerContext) async throws -> LinkReply {
         switch call.method {
-        case "list":
-            return try DeviceLinkCodec.reply(call, await fetchShareableTabs())
+        case "list": return try DeviceLinkCodec.reply(call, await fetchShareableTabs())
         case "send":
             let ok = await onReceiveSharedTab(try DeviceLinkCodec.decode(SendTabRequest.self, from: call), peer)
             return LinkReply(callID: call.callID, ok: ok, errorMessage: ok ? nil : "Rejected non-web URL")
-        default:
-            return .failure(callID: call.callID, message: "Unknown tabs method '\(call.method)'")
+        default: return .failure(callID: call.callID, message: "Unknown tabs method '\(call.method)'")
+        }
+    }
+}
+
+/// Typed request sent over the `"browser"` Device Link capability.
+public struct BrowserToolRequest: Codable, Sendable, Equatable {
+    // MARK: - Variables
+
+    public let tool: String
+    public let arguments: [String: JSONValue]
+
+    public var argumentsJSON: String {
+        guard let data = try? JSONEncoder().encode(arguments), let text = String(data: data, encoding: .utf8) else {
+            return "{}"
+        }
+        return text
+    }
+
+    /// Every tab the arguments name, by ID or the start of one, under each name the tools take.
+    public var targetTabIDs: [String] {
+        ["tabID", "tabId", "tab_id"].compactMap { arguments[$0]?.stringValue }
+            + (arguments["tabIDs"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+    }
+
+    // MARK: - Initializers
+
+    public init(tool: String, arguments: [String: JSONValue] = [:]) {
+        (self.tool, self.arguments) = (tool, arguments)
+    }
+}
+
+/// Typed reply returned by the `"browser"` Device Link capability.
+public struct BrowserToolReply: Codable, Sendable, Equatable {
+    // MARK: - Variables
+
+    public let isError: Bool
+    public let contentJSON: String
+
+    // MARK: - Initializers
+
+    public init(isError: Bool, contentJSON: String) {
+        (self.isError, self.contentJSON) = (isError, contentJSON)
+    }
+}
+
+extension DeviceLinkClient {
+    /// Runs one browser tool on the linked Mac, waiting longer than that Mac works on one call.
+    public func runBrowserTool(_ request: BrowserToolRequest) async throws -> BrowserToolReply {
+        try await call(BrowserToolsLinkCapability.capabilityID, request.tool, request, timeout: 60)
+    }
+}
+
+/// Remote CLI browser tool capability registered only in the interactive Mac app (never `ohmd`).
+/// Allowlists only the 10 CLI browser tools, lists tabs at `.tabsOnly` and does all else at `.approve`, refuses Private
+/// or locked Spaces, and bounds how many pages, how long and how large one call may be.
+public final class BrowserToolsLinkCapability: LinkCapability {
+    // MARK: - Static Variables
+
+    public static let capabilityID = "browser"
+    public static let restrictedSpaceMessage = "Private and locked Spaces can’t be driven remotely."
+    public static let readOnlyTools: Set<String> = [
+        "browser_tabs", "browser_snapshot", "browser_read", "browser_screenshot",
+        "browser_console", "browser_network", "browser_inspect",
+    ]
+    public static let mutatingTools: Set<String> = [
+        "browser_open", "browser_navigate", "browser_act",
+    ]
+    public static let allowedTools: Set<String> = readOnlyTools.union(mutatingTools)
+    public static let maxBatchItems = 8
+    /// What fits in one frame of the link once encoded for it.
+    private static let maxReplyBytes = 3_000_000
+
+    public static func minimumScope(for method: String) -> DeviceLinkScope {
+        method == "browser_tabs" ? .tabsOnly : .approve
+    }
+
+    // MARK: - Variables
+
+    public let id = BrowserToolsLinkCapability.capabilityID
+    private let deadline: Duration
+    private let isTargetRestricted: @Sendable (BrowserToolRequest) async -> Bool
+    private let onInvoke: @Sendable (BrowserToolRequest, PeerContext) async throws -> BrowserToolReply
+
+    // MARK: - Initializers
+
+    /// `deadline` ends before the calling device stops waiting, so nothing happens here after it gave up.
+    public init(
+        deadline: Duration = .seconds(50),
+        isTargetRestricted: @escaping @Sendable (BrowserToolRequest) async -> Bool = { _ in false },
+        onInvoke: @escaping @Sendable (BrowserToolRequest, PeerContext) async throws -> BrowserToolReply
+    ) {
+        self.deadline = deadline
+        self.isTargetRestricted = isTargetRestricted
+        self.onInvoke = onInvoke
+    }
+
+    // MARK: - Actions
+
+    public func minimumScope(for method: String) -> DeviceLinkScope { Self.minimumScope(for: method) }
+
+    public func serve(_ call: LinkCall, peer: PeerContext) async throws -> LinkReply {
+        guard Self.allowedTools.contains(call.method) else {
+            return .failure(
+                callID: call.callID, message: "Tool '\(call.method)' is not allowed over Device Link.")
+        }
+        let required = Self.minimumScope(for: call.method)
+        guard peer.effectiveScope >= required else {
+            return .failure(
+                callID: call.callID,
+                message: DeviceLinkError.unauthorizedScope(required: required, granted: peer.effectiveScope)
+                    .localizedDescription)
+        }
+        let request: BrowserToolRequest
+        if call.payload.isEmpty {
+            request = BrowserToolRequest(tool: call.method)
+        } else {
+            request = try DeviceLinkCodec.decode(BrowserToolRequest.self, from: call)
+        }
+        guard request.tool == call.method else {
+            return .failure(
+                callID: call.callID,
+                message: "Tool mismatch between method '\(call.method)' and request '\(request.tool)'.")
+        }
+        for name in ["tabIDs", "urls"] where (request.arguments[name]?.arrayValue?.count ?? 0) > Self.maxBatchItems {
+            return .failure(
+                callID: call.callID, message: "Pass at most \(Self.maxBatchItems) `\(name)` in one call.")
+        }
+        if request.tool == "browser_act",
+            let rawAction = request.arguments["action"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+            rawAction.lowercased() == "upload"
+        {
+            return .failure(
+                callID: call.callID,
+                message: "Uploading local files from this Mac isn’t allowed over Device Link.")
+        }
+        guard !(await isTargetRestricted(request)) else {
+            return .failure(callID: call.callID, message: Self.restrictedSpaceMessage)
+        }
+        guard let answer = try await answer(to: request, for: peer) else {
+            return .failure(callID: call.callID, message: "'\(request.tool)' took too long, so it was stopped.")
+        }
+        let reply = try DeviceLinkCodec.reply(call, answer)
+        guard reply.payload.count <= Self.maxReplyBytes else {
+            return .failure(
+                callID: call.callID, message: "The answer is too large to send. Ask for fewer pages or a smaller part.")
+        }
+        return reply
+    }
+
+    /// The tool's answer, or nil when the deadline stopped it first.
+    private func answer(to request: BrowserToolRequest, for peer: PeerContext) async throws -> BrowserToolReply? {
+        try await withThrowingTaskGroup(of: BrowserToolReply?.self) { [deadline, onInvoke] group in
+            group.addTask { try await onInvoke(request, peer) }
+            group.addTask {
+                try await Task.sleep(for: deadline)
+                return nil
+            }
+            defer { group.cancelAll() }
+            return try await group.next() ?? nil
         }
     }
 }
@@ -64,6 +221,8 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         onTakeChat: @escaping @Sendable (ChatMoveArrival) async -> ChatMoveAnswer? = { _ in nil },
         onHearRoutes: @escaping @Sendable ([LinkRoute], PeerContext) async -> Void = { _, _ in },
         onProvideRoutes: @escaping @Sendable () async -> [LinkRoute] = { [] },
+        onPresence: @escaping @Sendable (DevicePresenceReport, PeerContext) async -> Void = { _, _ in },
+        onReceipt: @escaping @Sendable (AgentNotificationReceipt, PeerContext) async -> Void = { _, _ in },
         onViewChat: @escaping @Sendable (UUID?, PeerContext) async -> Void = { _, _ in },
         onFetchProviderSettings: @escaping @Sendable (Bool) async -> RemoteProviderSettingsSnapshot? = { _ in nil },
         onUpdateProviderSettings:
@@ -73,9 +232,9 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         onWriteTitle: @escaping @Sendable (ChatTitleRequest) async -> String? = { _ in nil },
         onRequestAskAccess: @escaping @Sendable (PeerContext) async -> RemoteAccessUpgradeResponse = { peer in
             RemoteAccessUpgradeResponse(
-                approved: peer.effectiveScope >= .approve,
-                grantedScope: peer.effectiveScope,
-                message: peer.effectiveScope >= .approve ? nil : "Ask access requests aren’t supported on this host.")
+                approved: peer.effectiveScope >= .approve, grantedScope: peer.effectiveScope,
+                message: peer.effectiveScope >= .approve
+                    ? nil : "Agents access requests aren’t supported on this host.")
         },
         onRunRemoteAsk: @escaping @Sendable (RemoteAskRequest, PeerContext) async -> RemoteAskResponse
     ) {
@@ -85,7 +244,10 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
                 let response = await onRunRemoteAsk(try DeviceLinkCodec.decode(RemoteAskRequest.self, from: call), peer)
                 return LinkReply(
                     callID: call.callID, ok: response.accepted, payload: try DeviceLinkCodec.encode(response))
-            case "sessions": return try DeviceLinkCodec.reply(call, await onListChatSessions())
+            case "sessions":
+                var list = await onListChatSessions()
+                list.allowsRemoteTakeover = peer.allowsRemoteTakeover
+                return try DeviceLinkCodec.reply(call, list)
             case "session":
                 return try await Self.optional(call, RemoteChatSessionRequest.self) {
                     await onFetchChatSession($0.sessionID)
@@ -106,21 +268,24 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
                     await onChangeFolder($0.path, $0.settings)
                 }
             case "browseFolders": return try await Self.optional(call, FolderBrowseRequest.self, onBrowseFolders)
-            case "moveChat":
-                return try await Self.optional(call, ChatMoveRequest.self) { await onMoveChat($0, peer) }
+            case "moveChat": return try await Self.optional(call, ChatMoveRequest.self) { await onMoveChat($0, peer) }
             case "movePiece": return try await Self.ack(call, ChatMovePiece.self, onTakePiece)
             case "takeChat": return try await Self.optional(call, ChatMoveArrival.self, onTakeChat)
             case "routes":
                 let safe = Self.safeRoutes(try DeviceLinkCodec.decode([LinkRoute].self, from: call))
                 if !safe.isEmpty { await onHearRoutes(safe, peer) }
                 return try DeviceLinkCodec.reply(call, Self.safeRoutes(await onProvideRoutes()))
+            case AgentNotificationEvent.presenceMethod:
+                await onPresence(try DeviceLinkCodec.decode(DevicePresenceReport.self, from: call), peer)
+                return LinkReply(callID: call.callID)
+            case AgentNotificationEvent.receiptMethod:
+                await onReceipt(try DeviceLinkCodec.decode(AgentNotificationReceipt.self, from: call), peer)
+                return LinkReply(callID: call.callID)
             case "view":
                 await onViewChat(try DeviceLinkCodec.decode(UUID?.self, from: call), peer)
                 return LinkReply(callID: call.callID)
             case "settings":
-                let req =
-                    (try? DeviceLinkCodec.decode(RemoteProviderSettingsRequest.self, from: call))
-                    ?? RemoteProviderSettingsRequest()
+                let req = (try? DeviceLinkCodec.decode(RemoteProviderSettingsRequest.self, from: call)) ?? .init()
                 return try DeviceLinkCodec.optionalReply(
                     call, await onFetchProviderSettings(req.forceRefresh)?.redactedForRemote(),
                     unavailable: Self.settingsUnavailable)
@@ -128,15 +293,16 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
                 let patch = try DeviceLinkCodec.decode(RemoteProviderSettingsPatch.self, from: call)
                 let localOnly = patch.localOnlyRemoteFields
                 guard localOnly.isEmpty else {
-                    let msg = "Modifying \(localOnly.joined(separator: ", ")) can only be changed on that Mac."
-                    return .failure(callID: call.callID, message: msg)
+                    return .failure(
+                        callID: call.callID,
+                        message: "Modifying \(localOnly.joined(separator: ", ")) can only be changed on that Mac.")
                 }
                 return try DeviceLinkCodec.optionalReply(
                     call, await onUpdateProviderSettings(patch, peer)?.redactedForRemote(),
                     unavailable: Self.settingsUnavailable)
             case "title":
-                return try DeviceLinkCodec.reply(
-                    call, await onWriteTitle(try DeviceLinkCodec.decode(ChatTitleRequest.self, from: call)))
+                let req = try DeviceLinkCodec.decode(ChatTitleRequest.self, from: call)
+                return try DeviceLinkCodec.reply(call, await onWriteTitle(req))
             case "requestAccess":
                 let response =
                     peer.effectiveScope >= .approve
@@ -154,7 +320,9 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         case "send", "stop", "revokeLease", "restoreLease", "change", "changeFolder", "browseFolders", "moveChat",
             "movePiece", "takeChat", "updateSettings", "title":
             .approve
-        default: .fullControl
+        case AgentNotificationEvent.presenceMethod, AgentNotificationEvent.receiptMethod: AgentNotificationEvent.scope
+        case "run": .fullControl
+        default: .tabsOnly  // The handler rejects unknown methods at every scope.
         }
     }
 
@@ -167,8 +335,8 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
     private static func optional<Req: Decodable, Res: Encodable>(
         _ call: LinkCall, _ type: Req.Type, _ body: (Req) async -> Res?
     ) async throws -> LinkReply {
-        try DeviceLinkCodec.optionalReply(
-            call, await body(DeviceLinkCodec.decode(type, from: call)), unavailable: unavailable)
+        let value = await body(try DeviceLinkCodec.decode(type, from: call))
+        return try DeviceLinkCodec.optionalReply(call, value, unavailable: unavailable)
     }
 
     private static func ack<Req: Decodable>(
@@ -192,7 +360,6 @@ public final class SyncLinkCapability: LinkCapability {
     private let engine: PeerSyncEngine
 
     public init(engine: PeerSyncEngine) { self.engine = engine }
-
     public func minimumScope(for method: String) -> DeviceLinkScope { .tabsOnly }
 
     public func serve(_ call: LinkCall, peer: PeerContext) async throws -> LinkReply {
@@ -203,29 +370,33 @@ public final class SyncLinkCapability: LinkCapability {
                 ? PeerSyncManifestRequest() : try DeviceLinkCodec.decode(PeerSyncManifestRequest.self, from: call)
             return try DeviceLinkCodec.reply(call, try await engine.serveManifest(request, for: peer))
         case "pull":
-            let request = try DeviceLinkCodec.decode(PeerSyncPullRequest.self, from: call)
-            return try DeviceLinkCodec.reply(call, try await engine.servePull(request, for: peer))
+            let req = try DeviceLinkCodec.decode(PeerSyncPullRequest.self, from: call)
+            return try DeviceLinkCodec.reply(call, try await engine.servePull(req, for: peer))
         case "stop":
             await engine.serveStop(for: peer)
             return LinkReply(callID: call.callID)
         case "push":
-            let request = try DeviceLinkCodec.decode(PeerSyncPushRequest.self, from: call)
-            return try DeviceLinkCodec.reply(call, try await engine.servePush(request, for: peer))
+            let req = try DeviceLinkCodec.decode(PeerSyncPushRequest.self, from: call)
+            return try DeviceLinkCodec.reply(call, try await engine.servePush(req, for: peer))
         default: return .failure(callID: call.callID, message: "Unknown sync method '\(call.method)'")
         }
     }
 }
 
-/// Remote Approval capability letting a paired iPhone (with Face ID) or Mac approve/deny commit gates.
+/// Remote Approval capability letting a paired iPhone (with Face ID) or Mac approve/deny commit gates and answer
+/// an agent's questions.
 /// Requires `.approve` scope.
 public final class ApprovalsLinkCapability: LinkCapability, @unchecked Sendable {
     public let id = "approvals"
     private let onDecision: @Sendable (RemoteApprovalDecisionRequest, PeerContext) async -> Bool
+    private let onAnswer: @Sendable (RemoteQuestionAnswerRequest) async -> Bool
 
-    public init(onDecision: @escaping @Sendable (RemoteApprovalDecisionRequest, PeerContext) async -> Bool) {
-        self.onDecision = onDecision
+    public init(
+        onDecision: @escaping @Sendable (RemoteApprovalDecisionRequest, PeerContext) async -> Bool,
+        onAnswer: @escaping @Sendable (RemoteQuestionAnswerRequest) async -> Bool = { _ in false }
+    ) {
+        (self.onDecision, self.onAnswer) = (onDecision, onAnswer)
     }
-
     public func minimumScope(for method: String) -> DeviceLinkScope { .approve }
 
     public func serve(_ call: LinkCall, peer: PeerContext) async throws -> LinkReply {
@@ -233,17 +404,17 @@ public final class ApprovalsLinkCapability: LinkCapability, @unchecked Sendable 
         case "respond":
             let ok = await onDecision(try DeviceLinkCodec.decode(RemoteApprovalDecisionRequest.self, from: call), peer)
             return LinkReply(callID: call.callID, ok: ok, errorMessage: ok ? nil : "Approval no longer pending")
+        case "answer":
+            let ok = await onAnswer(try DeviceLinkCodec.decode(RemoteQuestionAnswerRequest.self, from: call))
+            return LinkReply(callID: call.callID, ok: ok, errorMessage: ok ? nil : "Question no longer pending")
         default: return .failure(callID: call.callID, message: "Unknown approvals method '\(call.method)'")
         }
     }
 }
 
-/// Tracks pending remote tool approvals synchronously inside a single owning actor
-/// (zero cross-actor suspension windows), guaranteeing every registered continuation
-/// resumes exactly once and bounded timeouts fire cleanly.
+/// Tracks pending remote tool approvals synchronously inside one owning actor.
 public final class RemoteApprovalLedger {
     // MARK: - Types
-
     private struct Entry {
         let sessionID: UUID
         let turnID: UUID
@@ -251,22 +422,15 @@ public final class RemoteApprovalLedger {
         let continuation: CheckedContinuation<Bool, Never>
         var timeoutTask: Task<Void, Never>?
     }
-
     // MARK: - Variables
-
     public let timeout: Duration
     private var entries: [UUID: Entry] = [:]
-
     // MARK: - Initializers
-
     public init(timeout: Duration = .seconds(180)) { self.timeout = timeout }
-
     // MARK: - Actions
-
     public func register(
         approvalID: UUID, sessionID: UUID, turnID: UUID, messageID: UUID,
-        continuation: CheckedContinuation<Bool, Never>,
-        onTimeout: @escaping @Sendable (UUID) async -> Void
+        continuation: CheckedContinuation<Bool, Never>, onTimeout: @escaping @Sendable (UUID) async -> Void
     ) {
         if let displaced = entries.removeValue(forKey: approvalID) { finish(displaced, returning: false) }
         let timeoutDuration = timeout
@@ -279,35 +443,31 @@ public final class RemoteApprovalLedger {
             sessionID: sessionID, turnID: turnID, messageID: messageID,
             continuation: continuation, timeoutTask: timeoutTask)
     }
-
     public func isPending(_ approvalID: UUID) -> Bool { entries[approvalID] != nil }
-
     public func resolve(
         approvalID: UUID, approved: Bool, isTurnActive: (UUID, UUID) -> Bool = { _, _ in true }
     ) -> (answered: Bool, sessionID: UUID, messageID: UUID)? {
         guard let entry = entries.removeValue(forKey: approvalID) else { return nil }
         let active = isTurnActive(entry.sessionID, entry.turnID)
         finish(entry, returning: active ? approved : false)
-        return (answered: active, sessionID: entry.sessionID, messageID: entry.messageID)
+        return (active, entry.sessionID, entry.messageID)
     }
-
     public func cancel(approvalID: UUID) -> (sessionID: UUID, messageID: UUID)? {
         guard let entry = entries.removeValue(forKey: approvalID) else { return nil }
         finish(entry, returning: false)
-        return (sessionID: entry.sessionID, messageID: entry.messageID)
+        return (entry.sessionID, entry.messageID)
     }
-
     public func denyAll(sessionID: UUID, turnID: UUID?) -> [(approvalID: UUID, sessionID: UUID, messageID: UUID)] {
-        var cleared: [(approvalID: UUID, sessionID: UUID, messageID: UUID)] = []
-        for (id, entry) in entries where entry.sessionID == sessionID && (turnID == nil || entry.turnID == turnID) {
-            cleared.append((approvalID: id, sessionID: entry.sessionID, messageID: entry.messageID))
+        guard !entries.isEmpty else { return [] }
+        let cleared = entries.compactMap { id, entry -> (approvalID: UUID, sessionID: UUID, messageID: UUID)? in
+            entry.sessionID == sessionID && (turnID == nil || entry.turnID == turnID)
+                ? (id, entry.sessionID, entry.messageID) : nil
         }
         for item in cleared {
             if let entry = entries.removeValue(forKey: item.approvalID) { finish(entry, returning: false) }
         }
         return cleared
     }
-
     private func finish(_ entry: Entry, returning value: Bool) {
         entry.timeoutTask?.cancel()
         entry.continuation.resume(returning: value)
@@ -317,10 +477,14 @@ public final class RemoteApprovalLedger {
 // MARK: - Opt-In Mac Host Server (Zero Sockets Unless Hosting Is Explicitly Enabled)
 
 public actor DeviceLinkHostServer {
+    // MARK: - Static Variables
+
     private static let maxPendingHandshakes = 8
     private static let handshakeTimeout: Duration = .seconds(10)
     private static let broadcastTimeout: Duration = .seconds(5)
     private static let lifecycleEventCapability = "__session_lifecycle__"
+
+    // MARK: - Types
 
     private struct ActivePeerSession {
         let sessionID: UUID
@@ -328,15 +492,11 @@ public actor DeviceLinkHostServer {
         let fingerprint: String
         let session: LinkSession
     }
-
     private struct AuthorizingLinkCapability: LinkCapability {
         let inner: any LinkCapability
         let authorize: @Sendable (DeviceLinkScope) async -> Result<PeerContext, DeviceLinkError>
-
         var id: String { inner.id }
-
         func minimumScope(for method: String) -> DeviceLinkScope { inner.minimumScope(for: method) }
-
         func serve(_ call: LinkCall, peer: PeerContext) async throws -> LinkReply {
             switch await authorize(inner.minimumScope(for: call.method)) {
             case .failure(let error): .failure(callID: call.callID, message: error.localizedDescription)
@@ -345,18 +505,17 @@ public actor DeviceLinkHostServer {
         }
     }
 
+    // MARK: - Variables
+
     public let identity: DeviceIdentity
     private let transport: any LinkListenerTransport
     private let onConnectionsChange: (@Sendable (Set<UUID>) async -> Void)?
     private let lookupPeer: @Sendable (String) async -> LinkedDevice?
     private let onPeerPaired: @Sendable (LinkedDevice) async -> Void
-    /// Told when a device that was connected no longer is.
     private let onPeerLeft: (@Sendable (UUID) async -> Void)?
-    /// Told whenever a specific authenticated session ends, is displaced, or is revoked.
+    private let onTakeoverRevoked: (@Sendable (String, UUID, UUID) async -> Void)?
     private let onSessionEnded: (@Sendable (_ fingerprint: String, _ sessionID: UUID, _ peerID: UUID) async -> Void)?
-    /// Shows a device's request to link, or, with none, takes the one with that ID off the screen.
     private let onLinkRequest: (@Sendable (UUID, DeviceLinkRequest?) async -> Void)?
-
     private var capabilities: [any LinkCapability] = []
     private var activeSessions: [String: ActivePeerSession] = [:] {
         didSet {
@@ -370,39 +529,38 @@ public actor DeviceLinkHostServer {
     private var activePairing: ActivePairingCeremony?
     private var activePairingID: UUID?
     private var desk = LinkRequestDesk()
-    /// The device this Mac asks about, the access the question names, and the
-    /// record it keeps once both screens agreed.
     private var asking: (id: UUID, channel: SecureChannel, scope: DeviceLinkScope, linked: LinkedDevice?)?
     private var listenerTask: Task<Void, Never>?
     private var listenerTaskID: UUID?
     private var hostingGeneration: UInt64 = 0
     private var authorizationGeneration: UInt64 = 0
+    public var isHosting: Bool { listenerTask != nil }
+    public var listeningPort: UInt16? { transport.listeningPort }
+    public var connectedPeerCount: Int { activeSessions.count }
+    public var connectedPeers: Set<UUID> { Set(activeSessions.values.map(\.peerID)) }
+
+    // MARK: - Initializers
 
     public init(
         identity: DeviceIdentity, transport: any LinkListenerTransport,
         lookupPeer: @escaping @Sendable (String) async -> LinkedDevice?,
         onPeerPaired: @escaping @Sendable (LinkedDevice) async -> Void,
         onPeerLeft: (@Sendable (UUID) async -> Void)? = nil,
+        onTakeoverRevoked: (@Sendable (String, UUID, UUID) async -> Void)? = nil,
         onSessionEnded: (@Sendable (_ fingerprint: String, _ sessionID: UUID, _ peerID: UUID) async -> Void)? = nil,
         onLinkRequest: (@Sendable (UUID, DeviceLinkRequest?) async -> Void)? = nil,
         onConnectionsChange: (@Sendable (Set<UUID>) async -> Void)? = nil
     ) {
-        self.identity = identity
-        self.transport = transport
-        self.lookupPeer = lookupPeer
-        self.onPeerPaired = onPeerPaired
-        self.onPeerLeft = onPeerLeft
-        self.onSessionEnded = onSessionEnded
-        self.onLinkRequest = onLinkRequest
-        self.onConnectionsChange = onConnectionsChange
+        (self.identity, self.transport, self.lookupPeer, self.onPeerPaired) = (
+            identity, transport, lookupPeer, onPeerPaired
+        )
+        self.onTakeoverRevoked = onTakeoverRevoked ?? onSessionEnded
+        (self.onPeerLeft, self.onSessionEnded, self.onLinkRequest, self.onConnectionsChange) = (
+            onPeerLeft, onSessionEnded, onLinkRequest, onConnectionsChange
+        )
     }
 
-    public var isHosting: Bool { listenerTask != nil }
-    public var listeningPort: UInt16? { transport.listeningPort }
-    /// Number of currently connected, authenticated peers.
-    public var connectedPeerCount: Int { activeSessions.count }
-    /// The paired devices with a link open now.
-    public var connectedPeers: Set<UUID> { Set(activeSessions.values.map(\.peerID)) }
+    // MARK: - Actions - Lifecycle
 
     public func waitUntilListeningPortReady(timeout: Duration = .seconds(2)) async -> UInt16? {
         await transport.waitUntilListeningPortReady(timeout: timeout)
@@ -410,7 +568,7 @@ public actor DeviceLinkHostServer {
 
     public func broadcastSyncChanged() async {
         await broadcastEvent(
-            LinkStreamEvent(capability: "sync", sessionID: identity.deviceID, kind: "sync.changed", payload: Data()),
+            LinkStreamEvent(capability: "sync", sessionID: identity.deviceID, kind: "sync.changed"),
             requiredScope: .tabsOnly)
     }
 
@@ -425,12 +583,11 @@ public actor DeviceLinkHostServer {
 
     public func register(_ capability: any LinkCapability) { capabilities.append(capability) }
 
-    public func startPairingCeremony(routes: [LinkRoute], grantedScope: DeviceLinkScope = .approve)
-        -> DeviceInvitePayload
-    {
+    public func startPairingCeremony(
+        routes: [LinkRoute], grantedScope: DeviceLinkScope = .approve
+    ) -> DeviceInvitePayload {
         let ceremony = ActivePairingCeremony(identity: identity, routes: routes, grantedScope: grantedScope)
-        activePairing = ceremony
-        activePairingID = UUID()
+        (activePairing, activePairingID) = (ceremony, UUID())
         return ceremony.invite
     }
 
@@ -448,16 +605,15 @@ public actor DeviceLinkHostServer {
                     guard let self else { return await pipe.close() }
                     await self.enqueueIncoming(pipe: pipe)
                 }
-            } catch {}  // Listener stopped or cancelled cleanly.
+            } catch {}
             await self?.clearListenerTask(id: id)
         }
     }
 
     public func stopHosting() async {
         hostingGeneration &+= 1
-        listenerTaskID = nil
         listenerTask?.cancel()
-        listenerTask = nil
+        (listenerTaskID, listenerTask) = (nil, nil)
         let asked = asking?.id
         for task in pendingHandshakes.values { task.cancel() }
         pendingHandshakes.removeAll()
@@ -470,8 +626,7 @@ public actor DeviceLinkHostServer {
 
     public func revokePeer(id: UUID) async {
         authorizationGeneration &+= 1
-        let snapshot = activeSessions
-        for entry in snapshot.values where entry.peerID == id {
+        for entry in activeSessions.values where entry.peerID == id {
             await revokeSession(fingerprint: entry.fingerprint, sessionID: entry.sessionID, notify: true)
         }
     }
@@ -485,8 +640,7 @@ public actor DeviceLinkHostServer {
 
     public func updatePeerScope(id: UUID, scope: DeviceLinkScope) async {
         authorizationGeneration &+= 1
-        let snapshot = activeSessions
-        for entry in snapshot.values where entry.peerID == id {
+        for entry in activeSessions.values where entry.peerID == id {
             await entry.session.updateScope(scope)
             if scope < .approve { await onSessionEnded?(entry.fingerprint, entry.sessionID, entry.peerID) }
         }
@@ -496,55 +650,80 @@ public actor DeviceLinkHostServer {
     public func updatePeerTakeoverPermission(id: UUID, allowed: Bool) async {
         authorizationGeneration &+= 1
         guard !allowed else { return }
-        let snapshot = activeSessions
-        for entry in snapshot.values where entry.peerID == id {
-            await onSessionEnded?(entry.fingerprint, entry.sessionID, entry.peerID)
+        for entry in activeSessions.values where entry.peerID == id {
+            await onTakeoverRevoked?(entry.fingerprint, entry.sessionID, entry.peerID)
         }
     }
 
-    /// Whether `sessionID` is still the active authenticated session for `fingerprint`.
     public func isSessionCurrent(fingerprint: String, sessionID: UUID) -> Bool {
         activeSessions[fingerprint]?.sessionID == sessionID
     }
 
-    /// Strict unicast event emission to ONE authenticated connection session (`fingerprint` + `sessionID`).
-    /// Revalidates live pairing, scope, and (when requested) `allowsRemoteTakeover` before sending.
-    /// NEVER broadcasts to other peers or replaced sessions.
+    public enum UnicastPermission: Sendable {
+        case scopeOnly, takeover, screenShare
+
+        func allows(_ event: LinkStreamEvent, for peer: LinkedDevice) -> Bool {
+            if event.capability == ScreenShareWire.capabilityID {
+                guard peer.grantedScope >= .approve else { return false }
+                if event.kind == ScreenShareWire.endedKind {
+                    guard case .ended = ScreenShareWire.decode(event) else { return false }
+                    return true
+                }
+                return self == .screenShare && peer.allowsScreenSharing && event.kind == ScreenShareWire.frameKind
+            }
+            if event.capability == TakeoverWire.capabilityID && event.kind == TakeoverWire.frameKind {
+                return self == .takeover && peer.allowsRemoteTakeover && peer.grantedScope >= .approve
+            }
+            switch self {
+            case .scopeOnly: return true
+            case .takeover: return peer.allowsRemoteTakeover
+            case .screenShare: return false
+            }
+        }
+    }
+
+    /// Compatibility for existing Live Page and notification senders.
     @discardableResult
     public func emitUnicastEvent(
         _ event: LinkStreamEvent, toPeerFingerprint fingerprint: String, sessionID: UUID,
         requiredScope: DeviceLinkScope = .approve, requiresRemoteTakeover: Bool = true
     ) async -> Bool {
+        await emitUnicastEvent(
+            event, toPeerFingerprint: fingerprint, sessionID: sessionID,
+            requiredScope: requiredScope, permission: requiresRemoteTakeover ? .takeover : .scopeOnly)
+    }
+
+    @discardableResult
+    public func emitUnicastEvent(
+        _ event: LinkStreamEvent, toPeerFingerprint fingerprint: String, sessionID: UUID,
+        requiredScope: DeviceLinkScope = .approve, permission: UnicastPermission
+    ) async -> Bool {
         guard
             let (current, peer) = await revalidateSession(
                 fingerprint: fingerprint, sessionID: sessionID, notifyOnRevoke: true),
-            requiredScope <= peer.grantedScope,
-            !requiresRemoteTakeover || peer.allowsRemoteTakeover
+            !Task.isCancelled, requiredScope <= peer.grantedScope, permission.allows(event, for: peer)
         else { return false }
         return await Self.deliver(
             event, session: current.session, requiredScope: requiredScope, timeout: Self.broadcastTimeout
-        ) { [weak self] in
-            await self?.closeSessionIfCurrent(fingerprint: fingerprint, sessionID: sessionID)
-        }
+        ) { [weak self] in await self?.closeSessionIfCurrent(fingerprint: fingerprint, sessionID: sessionID) }
     }
 
-    /// Reads every connected device's record again, as when another program changed what is kept.
+    /// Re-reads every connected device's persisted record (e.g., when another process updated it).
     public func refreshPeers() async {
         authorizationGeneration &+= 1
-        let snapshot = activeSessions
-        for entry in snapshot.values {
+        for entry in activeSessions.values {
             _ = await revalidateSession(fingerprint: entry.fingerprint, sessionID: entry.sessionID)
         }
     }
 
-    /// Pushes a live streaming event frame to all connected peers whose live paired record
-    /// still authorizes `requiredScope`.
+    /// Pushes a streaming event to all connected peers whose live record authorizes `requiredScope`.
     public func broadcastEvent(_ event: LinkStreamEvent, requiredScope: DeviceLinkScope = .approve) async {
-        let snapshot = activeSessions
-        guard !snapshot.isEmpty else { return }
+        guard !activeSessions.isEmpty, event.capability != ScreenShareWire.capabilityID,
+            event.capability != TakeoverWire.capabilityID
+        else { return }
         var authorized: [ActivePeerSession] = []
-        authorized.reserveCapacity(snapshot.count)
-        for entry in snapshot.values {
+        authorized.reserveCapacity(activeSessions.count)
+        for entry in activeSessions.values {
             guard
                 let (current, peer) = await revalidateSession(
                     fingerprint: entry.fingerprint, sessionID: entry.sessionID),
@@ -560,16 +739,12 @@ public actor DeviceLinkHostServer {
                 await self?.closeSessionIfCurrent(fingerprint: entry.fingerprint, sessionID: entry.sessionID)
             }
         }
-        if authorized.count == 1, let entry = authorized.first {
-            await send(entry)
-            return
-        }
+        if authorized.count == 1, let entry = authorized.first { return await send(entry) }
         await withTaskGroup(of: Void.self) { group in
             for entry in authorized { group.addTask { await send(entry) } }
         }
     }
 
-    /// Convenience helper to broadcast a live `RemoteAgentStreamEvent` for `sessionID` only to `.approve`+ peers.
     public func broadcastAgentEvent(_ event: RemoteAgentStreamEvent, sessionID: UUID) async {
         guard let wire = try? event.toLinkEvent(sessionID: sessionID) else { return }
         await broadcastEvent(wire, requiredScope: .approve)
@@ -580,9 +755,7 @@ public actor DeviceLinkHostServer {
     }
 
     private func clearListenerTask(id: UUID) {
-        guard listenerTaskID == id else { return }
-        listenerTaskID = nil
-        listenerTask = nil
+        if listenerTaskID == id { (listenerTaskID, listenerTask) = (nil, nil) }
     }
 
     private func removeSessionIfCurrent(fingerprint: String, sessionID: UUID) -> ActivePeerSession? {
@@ -599,16 +772,24 @@ public actor DeviceLinkHostServer {
         fingerprint: String, sessionID: UUID, notifyOnRevoke: Bool = false
     ) async -> (ActivePeerSession, LinkedDevice)? {
         guard activeSessions[fingerprint]?.sessionID == sessionID else { return nil }
+        let generation = authorizationGeneration
         guard let peer = await lookupPeer(fingerprint) else {
             await revokeSession(fingerprint: fingerprint, sessionID: sessionID, notify: notifyOnRevoke)
             return nil
         }
         guard let current = activeSessions[fingerprint], current.sessionID == sessionID else { return nil }
         await current.session.updateScope(peer.grantedScope)
+        guard activeSessions[fingerprint]?.sessionID == sessionID, current.peerID == peer.id,
+            peer.publicKeyFingerprint == fingerprint
+        else { return nil }
+        // A concurrent permission edit may concern a different peer. Read again before delivering.
+        if generation != authorizationGeneration {
+            return await revalidateSession(
+                fingerprint: fingerprint, sessionID: sessionID, notifyOnRevoke: notifyOnRevoke)
+        }
         return (current, peer)
     }
 
-    /// Lets go of a session that closed, and says its device left unless another session took its place.
     private func sessionEnded(_ entry: ActivePeerSession) async {
         _ = removeSessionIfCurrent(fingerprint: entry.fingerprint, sessionID: entry.sessionID)
         await onSessionEnded?(entry.fingerprint, entry.sessionID, entry.peerID)
@@ -634,7 +815,9 @@ public actor DeviceLinkHostServer {
             PeerContext(
                 peerID: existing.id, peerName: existing.name, peerKind: existing.kind,
                 publicKeyFingerprint: fingerprint, effectiveScope: existing.grantedScope,
-                sessionID: sessionID, allowsRemoteTakeover: existing.allowsRemoteTakeover))
+                sessionID: sessionID, allowsRemoteTakeover: existing.allowsRemoteTakeover,
+                allowsScreenSharing: existing.allowsScreenSharing,
+                allowsScreenControl: existing.allowsScreenControl))
     }
 
     private func enqueueIncoming(pipe: any LinkPipe) async {
@@ -648,21 +831,17 @@ public actor DeviceLinkHostServer {
 
     private func acceptIncoming(pipe: any LinkPipe, handshakeID: UUID) async {
         defer { pendingHandshakes.removeValue(forKey: handshakeID) }
-
         let expectedGeneration = hostingGeneration
         let activeInvite = activePairing?.invite.isExpired() == false ? activePairing?.invite : nil
         let pairingSecret = activeInvite?.preSharedSecretData
         let pairingID = activeInvite == nil ? nil : activePairingID
         let lookupPeerFn = lookupPeer
         do {
-            // Resolve empty PSK for already-paired peers so they can reconnect even while a pairing invite is active.
+            // Empty PSK lets already-paired peers reconnect even while a pairing invite is active.
             let channel = try await SecureChannel.establish(
                 over: pipe, localIdentity: identity, isInitiator: false, preSharedSecret: pairingSecret,
                 timeout: Self.handshakeTimeout,
-                resolvePSK: { peerFingerprint in
-                    await lookupPeerFn(peerFingerprint) != nil ? Data() : (pairingSecret ?? Data())
-                })
-
+                resolvePSK: { await lookupPeerFn($0) != nil ? Data() : (pairingSecret ?? Data()) })
             guard isListening(generation: expectedGeneration) else { return await channel.close() }
 
             let peer = channel.peer
@@ -675,20 +854,17 @@ public actor DeviceLinkHostServer {
             } else if channel.usesSecret, let pairingID, activePairingID == pairingID,
                 activePairing?.invite.isExpired() == false, isListening(generation: expectedGeneration)
             {
-                // Consume the single-use invite before suspending on persistence so concurrent handshakes cannot reuse it.
+                // Consume the single-use invite before suspending on persistence.
                 let defaultScope = activePairing?.grantedScope ?? .approve
-                activePairing = nil
-                activePairingID = nil
+                (activePairing, activePairingID) = (nil, nil)
                 await onPeerPaired(Self.makeLinkedDevice(from: peer, scope: defaultScope))
                 grantedScope = defaultScope
             } else {
                 return await channel.close()
             }
-
             guard isListening(generation: expectedGeneration) else { return await channel.close() }
 
-            let sessionID = UUID()
-            let session = LinkSession(channel: channel, grantedScope: grantedScope)
+            let (sessionID, session) = (UUID(), LinkSession(channel: channel, grantedScope: grantedScope))
             for cap in capabilities {
                 await session.register(
                     AuthorizingLinkCapability(inner: cap) { [weak self] required in
@@ -699,22 +875,17 @@ public actor DeviceLinkHostServer {
             }
             let watchStream = await session.subscribeEvents(capability: Self.lifecycleEventCapability)
 
-            // Re-verify persisted pairing, and live scope for both new pairings
-            // (guarding failed `onPeerPaired` persistence) and reconnects before admitting the session.
-            // Any concurrent revoke or scope update increments `authorizationGeneration`,
-            // invalidating this pending admission before installation.
+            // Re-verify persisted pairing and scope; concurrent revokes/scope edits bump authorizationGeneration.
             let expectedAuthGeneration = authorizationGeneration
             let recheckedPeer = await lookupPeer(peer.fingerprint)
             if let currentPeer = recheckedPeer { await session.updateScope(currentPeer.grantedScope) }
-
             guard isListening(generation: expectedGeneration), authorizationGeneration == expectedAuthGeneration,
                 let currentPeer = recheckedPeer
             else { return await session.close() }
 
             let entry = ActivePeerSession(
                 sessionID: sessionID, peerID: currentPeer.id, fingerprint: peer.fingerprint, session: session)
-            // Atomically replace any existing session before awaiting displaced teardown so no await
-            // can interleave between validation, map installation, and replacement.
+            // Atomically install before awaiting displaced teardown.
             let displaced = activeSessions.updateValue(entry, forKey: peer.fingerprint)
             Task { [weak self] in
                 for await _ in watchStream {}
@@ -732,7 +903,6 @@ public actor DeviceLinkHostServer {
 
     // MARK: - Actions - Requests to Link
 
-    /// Notes that the person confirmed the number of the request `id`, or canceled it.
     public func answerLinkRequest(_ id: UUID, connects: Bool) async {
         guard let asking, asking.id == id, asking.linked == nil else { return }
         guard connects else {
@@ -742,11 +912,8 @@ public actor DeviceLinkHostServer {
         do { try await agree(.person, to: id) } catch { await closeLinkRequest(id) }
     }
 
-    /// Asks the person about the device on `channel`, and answers its record
-    /// once both screens agreed and it said it is ready. Nothing is kept before.
     private func askPerson(about channel: SecureChannel) async -> LinkedDevice? {
-        let id = UUID()
-        let peer = channel.peer
+        let (id, peer) = (UUID(), channel.peer)
         guard let onLinkRequest else { return await refuse(channel, .inviteOnly) }
         let scope = await lookupPeer(peer.fingerprint)?.grantedScope ?? .approve
         if let refusal = desk.open(id, for: peer.fingerprint) { return await refuse(channel, refusal) }
@@ -766,7 +933,6 @@ public actor DeviceLinkHostServer {
                 DeviceLinkRequest(
                     id: id, deviceName: peer.displayName, deviceKind: peer.kind, scope: scope, number: number,
                     expiresAt: expiresAt))
-            // Closing the request takes a question off the screen that wasn't there yet.
             guard asking?.id == id else {
                 await onLinkRequest(id, nil)
                 return nil
@@ -784,8 +950,6 @@ public actor DeviceLinkHostServer {
         }
     }
 
-    /// Keeps the device once both screens agreed, and tells it so. The question
-    /// goes first, so nobody can cancel a device that is already kept.
     private func agree(_ party: LinkRequestDesk.Party, to id: UUID) async throws {
         guard desk.agree(id, party) else { return }
         await onLinkRequest?(id, nil)
@@ -803,9 +967,6 @@ public actor DeviceLinkHostServer {
         return nil
     }
 
-    /// Ends the request `id` without going on, telling a device that isn't kept
-    /// why. It stops counting before anything waits, so no answer still on its
-    /// way links the device.
     private func closeLinkRequest(_ id: UUID, _ refusal: LinkRefusal? = nil) async {
         guard let asked = asking, asked.id == id else { return }
         asking = nil
@@ -826,17 +987,18 @@ public actor DeviceLinkHostServer {
         timeout: Duration, onTimeout: @escaping @Sendable () async -> Void
     ) async -> Bool {
         let state = Mutex(false)
+        let markDone: @Sendable () -> Void = { state.withLock { $0 = true } }
         return await withTaskGroup(of: Bool.self) { group in
             group.addTask {
                 do {
                     try await session.emit(event: event, requiredScope: requiredScope)
-                    state.withLock { $0 = true }
+                    markDone()
                     return true
                 } catch DeviceLinkError.frameTooLarge {
-                    state.withLock { $0 = true }
+                    markDone()
                     return false
                 } catch {
-                    state.withLock { $0 = true }
+                    markDone()
                     await onTimeout()
                     return false
                 }

@@ -10,10 +10,19 @@ struct OrbitAskStepActions {
     var openPage: (AgentStepWork.Page) -> Void = { _ in }
     var openLink: (URL) -> Void = { _ in }
     var revealPath: ((String) -> Void)?
+    var revealMemoryPath: ((String) -> Void)?
+    var forgetMemory: ((String) -> Void)?
     var ask: AskSessionStore?
     var openChat: ((UUID) -> Void)?
 
     // MARK: - Actions
+
+    /// Opens the chat an agent named `id`, if it is here and may show.
+    @MainActor
+    func opening(_ id: UUID?) -> (() -> Void)? {
+        guard let openChat, let chat = id.flatMap({ ask?.namedChat($0) }) else { return nil }
+        return { openChat(chat.id) }
+    }
 
     /// `path` shortened relative to `folder` when possible, otherwise its filename.
     func name(ofFile path: String) -> String {
@@ -68,10 +77,20 @@ struct OrbitAskStepRow<Icon: View>: View {
     var duration: TimeInterval?
     var isActive = false
     var isOpen: Bool?
+    /// What the row says of itself under the pointer, above when it was.
+    var hint: String?
     var press: (() -> Void)?
     @ViewBuilder let icon: Icon
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.orbitAskStepsAreNarrow) private var isNarrow
+
+    private var showsTime: Bool {
+        #if os(macOS)
+            isOpen == true
+        #else
+            !isNarrow || isOpen == true
+        #endif
+    }
 
     // MARK: - Body
 
@@ -79,6 +98,7 @@ struct OrbitAskStepRow<Icon: View>: View {
         Group {
             if let press { Button(action: press) { line }.buttonStyle(.plain) } else { line }
         }
+        .help([hint ?? "", moment].filter { !$0.isEmpty }.joined(separator: "\n"))
         .accessibilityElement(children: .combine)
         .accessibilityValue(isOpen.map { Text($0 ? "Expanded" : "Collapsed") } ?? Text(verbatim: ""))
     }
@@ -89,17 +109,20 @@ struct OrbitAskStepRow<Icon: View>: View {
         HStack(spacing: 6) {
             icon.font(.orbitAsk(14, iOS: .subheadline))
                 .foregroundStyle(OrbitAskStepMetrics.quiet).frame(width: OrbitAskStepMetrics.iconWidth)
-            if isActive {
-                OrbitActivityShimmer(reduceMotion: reduceMotion) { words }
-            } else {
-                words.foregroundStyle(OrbitAskStepMetrics.quiet)
+            ZStack(alignment: .leading) {
+                if isActive {
+                    OrbitActivityShimmer(reduceMotion: reduceMotion) { words }.transition(.opacity)
+                } else {
+                    words.foregroundStyle(OrbitAskStepMetrics.quiet).transition(.opacity)
+                }
             }
+            .animation(reduceMotion ? nil : OrbitAskWorkTimelineView.motion, value: isActive)
             if let lines { OrbitAskLineCounts(lines: lines) }
             Spacer(minLength: 8)
             Group {
                 if let ending { Text(verbatim: ending) }
-                if let time, !isNarrow || isOpen == true {
-                    Text(verbatim: time.formatted(date: .omitted, time: .shortened)).monospacedDigit().help(moment)
+                if let time, showsTime {
+                    Text(verbatim: time.formatted(date: .omitted, time: .shortened)).monospacedDigit()
                 }
             }
             .font(.orbitAsk(11.5, iOS: .caption)).foregroundStyle(.tertiary).lineLimit(1).fixedSize()
@@ -162,6 +185,7 @@ struct OrbitAskThoughtView: View {
     let text: String
     let toggle: (() -> Void) -> Void
     @ScaledMetric(relativeTo: .subheadline) private var size = OrbitAskStepMetrics.thoughtSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.orbitAskQuoting) private var quoting
     @Environment(\.orbitAskSource) private var source
     @Environment(\.orbitAskPlaces) private var places
@@ -178,7 +202,12 @@ struct OrbitAskThoughtView: View {
             ) { toggle { places?.toggle(id, of: source?.turnID) } }
             if isOpen {
                 OrbitAskMarkdownView(text: text, fontSize: size, isMuted: true)
-                    .padding(.leading, OrbitAskStepMetrics.iconWidth + 6).padding(.bottom, 6).transition(.opacity)
+                    .padding(.leading, OrbitAskStepMetrics.iconWidth + 6).padding(.bottom, 6)
+                    .transformEnvironment(\.orbitAskWidth) {
+                        $0 = $0.map { max(0, $0 - OrbitAskStepMetrics.iconWidth - 6) }
+                    }
+                    .clipped()
+                    .transition(OrbitAskWorkTimelineView.reveal(reduceMotion: reduceMotion))
             }
         }
         .onChange(of: quoting?.leads(to: source) == true, initial: true) {
@@ -204,6 +233,7 @@ struct OrbitAskStepView: View {
     let turn: BrowserAskTurn
     let actions: OrbitAskStepActions
     let toggle: (() -> Void) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.orbitAskQuoting) private var quoting
     @Environment(\.orbitAskPlaces) private var places
     @State private var read: AgentStepWork?
@@ -226,14 +256,15 @@ struct OrbitAskStepView: View {
     private var ending: String? {
         if step.wasInterrupted == true { return String(localized: "Interrupted") }
         if let code = step.exitCode, code != 0 { return String(localized: "Exit \(code)") }
-        return step.isError ? String(localized: "Failed") : nil
+        guard step.isError else { return nil }
+        return category == .question ? String(localized: "No answer") : String(localized: "Failed")
     }
 
     // MARK: - Body
 
     var body: some View {
         if step.delegated != nil || step.chatID != nil {
-            OrbitAskChatRow(step: step, actions: actions)
+            OrbitAskChatRow(step, actions: actions)
         } else {
             let object = object
             VStack(alignment: .leading, spacing: 4) {
@@ -242,7 +273,8 @@ struct OrbitAskStepView: View {
                     isCode: category == .command && step.page == nil,
                     isAside: OrbitAskWorkSummary.intent(of: step) != nil, lines: .init(of: [step]), ending: ending,
                     time: step.startedAt, duration: step.startedAt.flatMap { step.finishedAt?.timeIntervalSince($0) },
-                    isActive: step.isActive, isOpen: opens ? isOpen : nil, press: press
+                    isActive: step.isActive, isOpen: opens ? isOpen : nil,
+                    hint: step.page?.address ?? detail, press: press
                 ) {
                     if let address = step.page?.address {
                         OrbitAskSiteIcon(address: address)
@@ -250,10 +282,12 @@ struct OrbitAskStepView: View {
                         Image(systemName: OrbitAskWorkSummary.symbol(for: step.toolName, kind: step.kind))
                     }
                 }
-                .help(step.page?.address ?? detail ?? "").contextMenu { items }
+                .contextMenu { items }
                 if isOpen {
                     OrbitAskStepDetail(step: step, work: work, picture: picture, actions: actions)
-                        .padding(.bottom, 6).transition(.opacity)
+                        .padding(.bottom, 6)
+                        .clipped()
+                        .transition(OrbitAskWorkTimelineView.reveal(reduceMotion: reduceMotion))
                         .environment(\.orbitAskSource, OrbitAskSource(.step(step.id), of: turn))
                 }
             }

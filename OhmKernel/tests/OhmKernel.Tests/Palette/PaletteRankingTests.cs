@@ -74,16 +74,17 @@ public sealed partial class BrowserContractsTests {
 
     /// The row Return runs for each text typed into `RankingSpace`, with what
     /// the field completes: a word that names a site the field completes
-    /// leads from two letters, as the tab on that site, an open one before a
-    /// saved one however much more the saved one was used, and a word that
-    /// starts a tab's title, the site name its title ends with, or the page
-    /// title behind a name the person gave it, from three. Every other text
-    /// that names no address searches first: a single letter, a word followed
-    /// by a space, a match inside a word or with its letters out of order, a
-    /// phrase, a word further into a title, a page history knows only by its
-    /// title, and a site visited too little to complete. An address, a
-    /// partial one and a calculation lead as before.
+    /// leads from its first letter, as the tab on that site, an open one
+    /// before a saved one however much more the saved one was used, and a word
+    /// that starts a tab's title, the site name its title ends with, or the
+    /// page title behind a name the person gave it, from three. Every other
+    /// text that names no address searches first: a letter no site starts
+    /// with, a word followed by a space, a match inside a word or with its
+    /// letters out of order, a phrase, a word further into a title, a page
+    /// history knows only by its title, and a site visited too little to
+    /// complete. An address, a partial one and a calculation lead as before.
     private static readonly Dictionary<string, (PaletteRowKind Kind, string? Title, string? Completes)> LeadingCases = new() {
+        ["p"] = (PaletteRowKind.Tab, "#general - Parlor", "parlor.example"),
         ["pa"] = (PaletteRowKind.Tab, "#general - Parlor", "parlor.example"),
         ["parl"] = (PaletteRowKind.Tab, "#general - Parlor", "parlor.example"),
         ["forge"] = (PaletteRowKind.Tab, "Pull requests · ohm · Forge", "forge.example"),
@@ -96,7 +97,7 @@ public sealed partial class BrowserContractsTests {
         ["meeting"] = (PaletteRowKind.SavedTab, "Meeting notes | Pages", null),
         ["news"] = (PaletteRowKind.OpenAddress, "Open news.example", "news.example"),
         ["ohm"] = (PaletteRowKind.OpenAddress, "Open ohm.example", "ohm.example"),
-        ["p"] = (PaletteRowKind.Search, null, null),
+        ["x"] = (PaletteRowKind.Search, null, null),
         ["pu"] = (PaletteRowKind.Search, null, null),
         ["po"] = (PaletteRowKind.Search, null, null),
         ["parl "] = (PaletteRowKind.Search, null, null),
@@ -106,7 +107,7 @@ public sealed partial class BrowserContractsTests {
         ["requests"] = (PaletteRowKind.Search, null, null),
         ["notes"] = (PaletteRowKind.Search, null, null),
         ["tech"] = (PaletteRowKind.Search, null, null),
-        ["weather"] = (PaletteRowKind.Search, null, null),
+        ["weather"] = (PaletteRowKind.OpenAddress, "Open weather.example", "weather.example"),
         ["ohm browser"] = (PaletteRowKind.Search, null, null),
         ["ohm.ex"] = (PaletteRowKind.OpenAddress, "Open ohm.example", "ohm.example"),
         ["localhost:3000"] = (PaletteRowKind.OpenAddress, "Open localhost", null),
@@ -167,6 +168,33 @@ public sealed partial class BrowserContractsTests {
         Assert.Equal(preferences, StoredSessionCodec.DecodePalettePreferences(StoredSessionCodec.Encode(preferences)));
     }
 
+    [Fact]
+    public void ArchivedTabsAreFoundByDefaultBelowOpenTabsAndHiddenInPrivateSpaces() {
+        var shownTab = OpenTab(Guid.NewGuid(), "Home", "https://home.example/");
+        var openTab = OpenTab(Guid.NewGuid(), "Flight Status", "https://airline.example/status");
+        var closedTab = OpenTab(Guid.NewGuid(), "Flight Receipt", "https://airline.example/receipt");
+        var (session, space) = PaletteSession([shownTab, openTab]);
+        double now = (DateTimeOffset.UtcNow - StoredSessionCodec.ReferenceEpoch).TotalSeconds;
+        session["spaces"]![0]!["archivedTabs"] = new JsonArray(new JsonObject {
+            ["archivedAt"] = now - 60,
+            ["reason"] = "closed",
+            ["tab"] = closedTab
+        });
+
+        using (var device = new TestDevice(session)) {
+            var window = device.Open(space);
+            var rows = device.Query(Asking(device, window, "flight")).Groups.SelectMany(group => group.Rows).ToList();
+            int openIndex = rows.FindIndex(row => row.Row.Kind == PaletteRowKind.Tab && row.Row.Title == "Flight Status");
+            int closedIndex = rows.FindIndex(row => row.Row.Kind == PaletteRowKind.ArchivedTab && row.Row.Title == "Flight Receipt");
+            Assert.True(openIndex >= 0 && closedIndex > openIndex);
+        }
+        using (var privateDevice = new TestDevice(session, WorkspaceKind.Named("private"))) {
+            var window = privateDevice.Open(space);
+            var rows = privateDevice.Query(Asking(privateDevice, window, "flight")).Groups.SelectMany(group => group.Rows).ToList();
+            Assert.DoesNotContain(rows, row => row.Row.Kind == PaletteRowKind.ArchivedTab);
+        }
+    }
+
     /// A saved session with only `tabs` and `history` in its one Space, each
     /// history entry first and last visited that many days ago.
     private static (JsonNode Session, Guid Space) PaletteSession(JsonNode[] tabs,
@@ -200,6 +228,25 @@ public sealed partial class BrowserContractsTests {
     /// tab it names still leads, and a space after the word, a phrase, or a
     /// word that names nothing searches first. The choice is kept, and a store
     /// from before it reads it as off.
+    /// A single untyped visit (for example clicking a search result or opening
+    /// an external link) recorded after memory started completes inline in a
+    /// persistent Space so returning to the site works like Safari.
+    [Fact]
+    public void UntypedLinkVisitsCompleteInlineInAPersistentSpace() {
+        var (session, space) = PaletteSession([]);
+        using var device = new TestDevice(session);
+        var window = device.Open(space);
+
+        device.Authority.Apply(new NavigationRecord(Guid.NewGuid(), space, device.Clock.Now, null,
+            "https://docs.stripe.com/api/charges", "Stripe API", null, Guid.NewGuid()));
+
+        var answer = device.Query(Asking(device, window, "docs.str"));
+        Assert.Equal("docs.stripe.com", answer.Continuation?.Completion.Accepted);
+        var first = answer.Groups.SelectMany(group => group.Rows).First().Row;
+        Assert.Equal(PaletteRowKind.OpenAddress, first.Kind);
+        Assert.Equal("https://docs.stripe.com/", first.Address);
+    }
+
     [Fact]
     public void SitesBeforeSearchLetAWordLeadWithAPlaceItNamesUntilASpaceFollowsIt() {
         var (session, space, shown) = RankingSpace();
@@ -208,10 +255,10 @@ public sealed partial class BrowserContractsTests {
         var window = device.Open(space, (space, shown));
         IReadOnlyList<PaletteRow> Rows(string text) => [.. device.Query(Asking(device, window, text)).Groups.SelectMany(group => group.Rows.Select(ranked => ranked.Row))];
 
-        var word = Rows("weather");
-        Assert.Equal((PaletteRowKind.History, "Weather Forecast"), (word[0].Kind, word[0].Title));
+        var word = Rows("tech");
+        Assert.Equal((PaletteRowKind.History, "Tech Digest"), (word[0].Kind, word[0].Title));
         Assert.Equal(PaletteRowKind.Search, word[1].Kind);
-        Assert.Equal((PaletteRowKind.History, "Tech Digest"), (Rows("tech")[0].Kind, Rows("tech")[0].Title));
+        Assert.Equal((PaletteRowKind.OpenAddress, "Open weather.example"), (Rows("weather")[0].Kind, Rows("weather")[0].Title));
         Assert.Equal((PaletteRowKind.Tab, "#general - Parlor"), (Rows("parl")[0].Kind, Rows("parl")[0].Title));
         Assert.All(["weather ", "ohm browser", "pralor"], text => Assert.Equal(PaletteRowKind.Search, Rows(text)[0].Kind));
 

@@ -6,7 +6,7 @@ public sealed record CredentialPendingCandidate(CredentialOrigin Origin, double 
     #region Static Variables
 
     /// Seconds a submitted credential waits for the page to show it signed in.
-    internal const double Lifetime = 45;
+    internal const double Lifetime = 120;
 
     #endregion
 

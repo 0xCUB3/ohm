@@ -52,28 +52,19 @@ public struct ChatTitleWriter: Sendable {
         let turn = HarnessRequest(
             prompt: Self.prompt(for: request), systemPrompt: AskPack.current[.chatTitle], model: model,
             reasoningEffort: .off, policyContext: AgentPolicyContext(trustDialMode: .look), forbidsTools: true)
-        let answer = Task { () -> String? in
-            for await event in await transport.start(request: turn) {
-                switch event {
-                case .completed(let text): return text
-                case .failed, .toolCallStarted, .approvalRequired: return nil
-                case .textDelta, .reasoningDelta, .modelResolved, .toolCallDetail, .toolCallFinished, .toolCallWork,
-                    .toolCallOutput, .usage:
-                    continue
+        let text =
+            (try? await Self.attemptLimit.wait { () async -> String? in
+                for await event in await transport.start(request: turn) {
+                    switch event {
+                    case .completed(let text): return text
+                    case .failed, .toolCallStarted, .approvalRequired: return nil
+                    case .textDelta, .reasoningDelta, .modelResolved, .toolCallDetail, .toolCallFinished, .toolCallWork,
+                        .toolCallOutput, .usage:
+                        continue
+                    }
                 }
-            }
-            return nil
-        }
-        let limit = Task {
-            try await Task.sleep(for: Self.attemptLimit)
-            answer.cancel()
-        }
-        let text = await withTaskCancellationHandler {
-            await answer.value
-        } onCancel: {
-            answer.cancel()
-        }
-        limit.cancel()
+                return nil
+            }) ?? nil
         await transport.stop()
         return text
     }

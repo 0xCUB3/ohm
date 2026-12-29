@@ -9,14 +9,14 @@ enum BrowserDeviceLinkAccess: String, CaseIterable, Identifiable, Hashable, Send
 
     /// What connecting two devices means for both, said before either one agrees to it.
     static let linkingGrants = String(
-        localized: "Both sync and get full access to tabs and Ask.")
+        localized: "Both sync and get full access to tabs and Agents.")
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .tabsOnly: String(localized: "Tabs & Read Ask")
-        case .askAndTabs: String(localized: "Run Ask & Tabs")
+        case .tabsOnly: String(localized: "Tabs & Read Agents")
+        case .askAndTabs: String(localized: "Run Agents & Tabs")
         }
     }
 
@@ -38,6 +38,8 @@ struct BrowserLinkedDevice: Identifiable, Hashable, Sendable {
     var access: BrowserDeviceLinkAccess
     /// Whether this host explicitly allows this device to view and drive live pages or app windows.
     var allowsRemoteTakeover = false
+    var allowsScreenSharing = false
+    var allowsScreenControl = false
     var pairedAt: Date
     var lastSeenAt: Date
     /// Whether the last call to it went through, or none was made.

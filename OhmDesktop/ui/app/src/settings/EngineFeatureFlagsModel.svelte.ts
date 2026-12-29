@@ -166,6 +166,7 @@ export class EngineFeatureFlagsModel {
                 windowId: this.session.windowId,
                 transient: TransientPresentation.settings,
                 openerPageId: null,
+                openerTabId: null,
             }),
         );
     }

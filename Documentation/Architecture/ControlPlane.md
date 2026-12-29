@@ -581,7 +581,9 @@ engine.
   `target=_blank` link or form, a popup, a link the person follows into a new
   tab with a modifier or the context menu, and the Peek or split a link opens.
   `OpenPage` names such a page's opener (`OpenerPageId`), and a page an engine
-  opened by itself (`PageOffered`) stays on that engine. The site's choice and
+  opened by itself (`PageOffered`) stays on that engine. A link followed from
+  a chat names the Ask tab instead (`OpenerTabId`), which has no engine to
+  keep; going back past the new tab's first page returns to it. The site's choice and
   the default engine apply to pages the person opens: typed addresses,
   bookmarks and links from other apps.
 - **Moving a page.** `RehostPage(page, engine, remembersSite)` checks the page's

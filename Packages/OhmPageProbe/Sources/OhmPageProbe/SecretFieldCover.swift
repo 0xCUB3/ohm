@@ -4,13 +4,33 @@ import Foundation
 /// Where a picture of a page has to be covered so it shows no card number, security code or password. A frame of
 /// another site can't be looked into, so on a page that takes a card it is covered whole.
 public struct SecretFieldCover: Decodable, Equatable, Sendable {
+    // MARK: - Types
+
+    /// Who a picture is for, which decides whether the fields a person signs in with show as the page draws them.
+    public struct Audience: Sendable {
+        /// Agents, thumbnails and shared screens, which see no secret at all.
+        public static let anyone = Audience(signsIn: false)
+        /// The person signing in to the page themselves. A password stays the dots the page draws, and a one-time code
+        /// shows, while card numbers, security codes and payment frames stay covered.
+        public static let personSigningIn = Audience(signsIn: true)
+
+        /// Reads the viewport's size and the secrets in it, as `[x, y, width, height]` in CSS pixels.
+        public let script: String
+
+        private init(signsIn: Bool) {
+            script = "(() => {\nconst signsIn = \(signsIn);\n" + SecretFieldCover.body
+        }
+    }
+
     // MARK: - Static Variables
 
-    /// Reads the viewport's size and the secrets in it, as `[x, y, width, height]` in CSS pixels.
-    public static let script = """
-        (() => {
+    /// The script for a picture anyone may see.
+    public static var script: String { Audience.anyone.script }
+
+    private static let body = """
         const number = /cc-?number|card.?(number|num|no\\b|[1-4]\\b)|\\bpan\\b|kartennummer|num[eé]ro de (la )?carte|n[uú]mero de (la )?tarjeta/i;
         const code = /cc-?csc|cvv|cvc|\\bcsc\\b|\\bcid\\b|security.?code|card.?code|verification.?(value|code)|pr[uü]fnummer/i;
+        const secret = /(?:current|new)-password|password|passcode|passphrase|\\b(?:passwd|pwd)\\b/i;
         const provider = /stripe|braintree|adyen|checkout|paypal|square|worldpay|cybersource|authorize\\.net|spreedly|recurly|mollie|klarna|hosted.?field|payment|card/i;
         const boxes = [];
         const names = (el) => ['autocomplete', 'name', 'id', 'placeholder', 'aria-label', 'title', 'data-testid']
@@ -35,7 +55,9 @@ public struct SecretFieldCover: Decodable, Equatable, Sendable {
         const read = (root, doc, at) => {
         for (const el of root.querySelectorAll('input, textarea, select')) {
         if (el.type === 'hidden' || !el.value) continue;
-        if (el.type === 'password' || number.test(names(el)) || code.test(names(el)) || isCard(el.value)) {
+        if (signsIn && /one-time-code/.test(el.autocomplete) && !isCard(el.value)) continue;
+        const isSecret = el.type === 'password' || secret.test(names(el));
+        if ((isSecret && (!signsIn || el.type !== 'password')) || number.test(names(el)) || code.test(names(el)) || isCard(el.value)) {
         add(el.getBoundingClientRect(), at);
         }
         }

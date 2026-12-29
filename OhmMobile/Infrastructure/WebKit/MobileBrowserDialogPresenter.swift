@@ -20,7 +20,7 @@ enum MobileBrowserDialogPresenter {
     /// because its question no longer waits.
     static func ask<Answer: Sendable>(
         _ title: String, message: String, fields: [(UITextField) -> Void] = [], choices: [Choice<Answer>],
-        otherwise: Answer, dismissal: BrowserPromptDismissal? = nil,
+        otherwise: Answer, dismissal: BrowserPromptDismissal? = nil, in window: UIWindow? = nil,
         answer: @escaping @MainActor (Answer) -> Void
     ) {
         var waiting: (@MainActor (Answer) -> Void)? = answer
@@ -36,7 +36,11 @@ enum MobileBrowserDialogPresenter {
                     settle(choice.answer(alert?.textFields?.map { $0.text ?? "" } ?? []))
                 })
         }
-        guard let presenter = topViewController() else {
+        guard dismissal?.isDismissed != true, let presenter = topViewController(in: window),
+            !presenter.isBeingPresented, !presenter.isBeingDismissed,
+            !(presenter is UIAlertController), presenter.presentedViewController == nil,
+            let attached = presenter.viewIfLoaded?.window, window == nil || attached === window
+        else {
             settle(otherwise)
             return
         }
@@ -45,15 +49,17 @@ enum MobileBrowserDialogPresenter {
             alert?.presentingViewController?.dismiss(animated: true)
         }
         presenter.present(alert, animated: true)
+        if alert.presentingViewController == nil { settle(otherwise) }
     }
 
     static func ask<Answer: Sendable>(
         _ title: String, message: String, fields: [(UITextField) -> Void] = [], choices: [Choice<Answer>],
-        otherwise: Answer, dismissal: BrowserPromptDismissal? = nil
+        otherwise: Answer, dismissal: BrowserPromptDismissal? = nil, in window: UIWindow? = nil
     ) async -> Answer {
         await withCheckedContinuation { continuation in
             ask(
-                title, message: message, fields: fields, choices: choices, otherwise: otherwise, dismissal: dismissal
+                title, message: message, fields: fields, choices: choices, otherwise: otherwise,
+                dismissal: dismissal, in: window
             ) { continuation.resume(returning: $0) }
         }
     }
@@ -61,13 +67,19 @@ enum MobileBrowserDialogPresenter {
     /// Keeps the originating web request alive while the person repairs the
     /// app-level permission in Settings, then lets the coordinator recheck it.
     static func recoverGeolocationSystemAuthorization() async {
-        guard let settingsURL = URL(string: UIApplication.openSettingsURLString) else { return }
+        await recover(for: .location)
+    }
+
+    static func recoverCapture(_ device: SitePermission) async {
+        await recover(for: device == .camera ? .camera : .microphone)
+    }
+
+    private static func recover(for permission: BrowserSystemPermission) async {
+        guard let settingsURL = permission.settingsURL else { return }
+        let title = String(localized: "\(permission.title) Access Is Off for Ohm")
+        let message = String(localized: "Allow Ohm in \(permission.settingsPath), then return to continue.")
         let shouldOpen = await ask(
-            String(localized: "Location Access Is Off for Ohm"),
-            message: String(
-                localized:
-                    "iOS is blocking Ohm from receiving a location, even when this site is allowed. Turn on Location for Ohm in Settings. This request will continue when you return."
-            ),
+            title, message: message,
             choices: [
                 Choice(title: String(localized: "Not Now"), style: .cancel) { _ in false },
                 Choice(title: String(localized: "Open Settings")) { _ in true },
@@ -75,13 +87,35 @@ enum MobileBrowserDialogPresenter {
         guard shouldOpen, await UIApplication.shared.open(settingsURL) else { return }
         // Waits for Ohm to step aside for Settings, then to come back.
         if UIApplication.shared.applicationState == .active {
-            for await _ in NotificationCenter.default.notifications(named: UIApplication.willResignActiveNotification) {
-                break
-            }
+            let resigned = await waitForNotification(UIApplication.willResignActiveNotification, timeout: .seconds(2))
+            guard resigned else { return }
         }
         if UIApplication.shared.applicationState != .active {
-            for await _ in NotificationCenter.default.notifications(named: UIApplication.didBecomeActiveNotification) {
-                break
+            _ = await waitForNotification(UIApplication.didBecomeActiveNotification, timeout: nil)
+        }
+    }
+
+    private static func waitForNotification(_ name: Notification.Name, timeout: Duration?) async -> Bool {
+        await withCheckedContinuation { continuation in
+            var done = false
+            var observer: NSObjectProtocol?
+            var timer: Task<Void, Never>?
+            let finish: @MainActor (Bool) -> Void = { matched in
+                guard !done else { return }
+                done = true
+                timer?.cancel()
+                if let observer { NotificationCenter.default.removeObserver(observer) }
+                observer = nil
+                continuation.resume(returning: matched)
+            }
+            observer = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { finish(true) }
+            }
+            if let timeout {
+                timer = Task { @MainActor in
+                    try? await Task.sleep(for: timeout)
+                    finish(false)
+                }
             }
         }
     }
@@ -186,7 +220,10 @@ enum MobileBrowserDialogPresenter {
     /// Presents `viewController` over the top view controller. Where it shows
     /// as a popover, it floats at the bottom of the window.
     static func present(_ viewController: UIViewController) {
-        guard let presenter = topViewController() else { return }
+        guard let presenter = topViewController(), !presenter.isBeingPresented, !presenter.isBeingDismissed,
+            !(presenter is UIAlertController), presenter.presentedViewController == nil,
+            presenter.viewIfLoaded?.window != nil
+        else { return }
         if let popover = viewController.popoverPresentationController {
             popover.sourceView = presenter.view
             popover.sourceRect = CGRect(
@@ -196,12 +233,14 @@ enum MobileBrowserDialogPresenter {
         presenter.present(viewController, animated: true)
     }
 
-    private static func topViewController() -> UIViewController? {
-        var current = UIApplication.shared.connectedScenes
+    private static func topViewController(in window: UIWindow? = nil) -> UIViewController? {
+        let target =
+            window
+            ?? UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .flatMap(\.windows)
-            .first(where: \.isKeyWindow)?
-            .rootViewController
+            .first(where: \.isKeyWindow)
+        var current = target?.rootViewController
         while let presented = current?.presentedViewController {
             current = presented
         }

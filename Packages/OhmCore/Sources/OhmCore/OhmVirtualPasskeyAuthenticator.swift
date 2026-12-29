@@ -471,18 +471,10 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
             let approved = await context.requestConfirmation(rpId, userName)
             guard approved else { throw OhmVaultError.userDeclined }
             return true
-        case .whileUnlocked:
-            guard context.isDeviceUnlocked() else { throw OhmVaultError.deviceLocked }
-            if preAuthorized && preAuthorizedUserVerified {
-                return true
+        case .whileUnlocked, .always:
+            if policy == .whileUnlocked {
+                guard context.isDeviceUnlocked() else { throw OhmVaultError.deviceLocked }
             }
-            if !context.isAgentInitiated || userVerificationRequired {
-                let approved = await context.requestConfirmation(rpId, userName)
-                guard approved else { throw OhmVaultError.userDeclined }
-                return true
-            }
-            return false
-        case .always:
             if preAuthorized && preAuthorizedUserVerified {
                 return true
             }

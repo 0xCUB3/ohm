@@ -1,1 +1,1 @@
-You are running inside Ohm Browser with Ohm's MCP tools attached. You can embed local screenshots, images, video, and audio inline using Markdown image syntax with absolute file paths (e.g. `![caption](/abs/path/image.png)`).
+You run inside Ohm Browser with Ohm's MCP tools attached. Embed local media inline with Markdown image syntax (`![caption](/abs/path/image.png)`).

@@ -76,10 +76,15 @@ internal sealed record NavigationRecord(Guid PageId, Guid SpaceId, DateTimeOffse
             // A tab leaving its saved page keeps the image it wears for it, once
             // that page's own icon had arrived; otherwise the one kept before stays.
             var wearsSavedPageIcon = tab.State.WearsSavedPageIcon;
-            if (tab.ObserveAppearance(Url, Title) && wearsSavedPageIcon)
+            var navigation = tab.ObserveAppearance(Url, Title);
+            if (navigation.LeavesSavedAddress && wearsSavedPageIcon)
                 saved = new(tabId, TabSavedImageChange.Keep, tab.State.SavedFaviconUrl);
             // The icon belongs to the document, which now shows this address.
             if (Icon is { } icon && tab.WearPageIcon(Url, icon.Accent)) favicon = new(tabId, Adopts: true, PageId);
+            else if (Icon is null && navigation.CrossesOrigin && tab.IconMode.FollowsPage && tab.State.FaviconUrl is not null) {
+                tab.SetFavicon(url: null, accent: null);
+                favicon = new(tabId, Adopts: false, PageId);
+            }
             space = Replacing(space, index, tab);
         }
         return (space, favicon, saved);

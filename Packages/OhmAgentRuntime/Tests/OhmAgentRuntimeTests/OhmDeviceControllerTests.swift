@@ -2,6 +2,7 @@ import CoreGraphics
 import Darwin
 import Foundation
 import ImageIO
+import Synchronization
 import Testing
 
 @testable import OhmAgentRuntime
@@ -964,28 +965,28 @@ struct OhmDeviceControllerTests {
                 return self.output()
             })
         let dispatcher = AgentToolDispatcher(artifactsDirectory: dir, deviceController: devices)
-        await dispatcher.setReactiveWatcherProviders(
-            threadID: threadID, processWatcher: nil, pullRequestWatcher: nil)
+        await dispatcher.setReactiveWatcherProviders(threadID: threadID, pullRequestWatcher: nil)
 
         let opened = await dispatcher.dispatch(
             AgentToolCall(
-                id: "o1", name: "device_open",
-                argumentsJSON: #"{"deviceId":"emulator-5554","owner":"spoofed-owner"}"#))
+                id: "o1", name: "device",
+                argumentsJSON: #"{"action":"open","deviceId":"emulator-5554","owner":"spoofed-owner"}"#))
         #expect(!opened.isError && opened.contentJSON.contains(expectedOwner))
 
         let acted = await dispatcher.dispatch(
             AgentToolCall(
-                id: "a1", name: "device_act",
+                id: "a1", name: "device",
                 argumentsJSON: #"{"deviceId":"emulator-5554","action":"tap","x":0.5,"y":0.5,"owner":"spoofed-owner"}"#
             ))
         #expect(!acted.isError)
 
-        // Even when the caller passes a spoofed owner, device_close uses the thread's deterministic owner
+        // Even when the caller passes a spoofed owner, device close uses the thread's deterministic owner
         // and reports the actual shutdown outcome (false for a device Ohm did not boot).
         let closed = await dispatcher.dispatch(
             AgentToolCall(
-                id: "c1", name: "device_close",
-                argumentsJSON: #"{"deviceId":"emulator-5554","owner":"spoofed-owner","shutdown":true}"#))
+                id: "c1", name: "device",
+                argumentsJSON: #"{"action":"close","deviceId":"emulator-5554","owner":"spoofed-owner","shutdown":true}"#
+            ))
         #expect(!closed.isError && closed.contentJSON.contains("\"shutdown\":false"))
         #expect(await !devices.hasActiveLease(for: "emulator-5554"))
     }
@@ -1162,50 +1163,307 @@ struct OhmDeviceControllerTests {
             artifactsDirectory: dir,
             deviceController: makeController(dir: dir, runner: { _, _, _ in self.output(exitCode: 1) }),
             scheduledTaskStore: OhmScheduledTaskStore(storeURL: dir.appendingPathComponent("tasks.json")))
-        await dispatcher.setReactiveWatcherProviders(threadID: UUID(), processWatcher: nil, pullRequestWatcher: nil)
+        await dispatcher.setReactiveWatcherProviders(threadID: UUID(), pullRequestWatcher: nil)
 
-        let devList = await dispatcher.dispatch(AgentToolCall(id: "d1", name: "device_list", argumentsJSON: "{}"))
+        let devList = await dispatcher.dispatch(
+            AgentToolCall(id: "d1", name: "device", argumentsJSON: #"{"action":"list"}"#))
         #expect(!devList.isError && devList.contentJSON.contains("\"devices\""))
 
+        let needsApproval = await dispatcher.dispatch(
+            AgentToolCall(
+                id: "s0", name: "schedule_task",
+                argumentsJSON:
+                    #"{"action":"create","title":"Check","prompt":"ping","scheduleType":"interval","everySeconds":60}"#
+            ))
+        #expect(needsApproval.isError)
         let created = await dispatcher.dispatch(
             AgentToolCall(
                 id: "s1", name: "schedule_task",
                 argumentsJSON:
                     #"{"action":"create","title":"Check","prompt":"ping","scheduleType":"interval","everySeconds":60}"#
-            ))
+            ),
+            context: AgentPolicyContext(trustDialMode: .handsFree))
         #expect(!created.isError)
         let listed = await dispatcher.dispatch(
             AgentToolCall(id: "s2", name: "schedule_task", argumentsJSON: #"{"action":"list"}"#))
         #expect(listed.contentJSON.contains("Check"))
 
+        // Updating a one-shot task to recurring must request Auto approval and refuse if declined.
+        let onceCreated = await dispatcher.dispatch(
+            AgentToolCall(
+                id: "s3", name: "schedule_task",
+                argumentsJSON:
+                    #"{"action":"create","title":"Once","prompt":"ping once","scheduleType":"once","runAt":"2030-01-01T00:00:00Z"}"#
+            ),
+            context: AgentPolicyContext(trustDialMode: .ask))
+        #expect(!onceCreated.isError)
+        let onceID = try #require(OhmJSON.parseObject(onceCreated.contentJSON)?["id"] as? String)
+        let askedUpgrade = Mutex<[AgentApprovalRequest]>([])
+        let decliningAuto = AgentPolicyContext(
+            trustDialMode: .ask,
+            approvalHandler: { request in
+                askedUpgrade.withLock { $0.append(request) }
+                return false
+            })
+        for recurringArgs in [
+            #"{"action":"update","id":"\#(onceID)","scheduleType":"interval","everySeconds":60}"#,
+            #"{"action":"update","id":"\#(onceID)","scheduleType":"fixed_time","hour":9,"minute":0}"#,
+        ] {
+            let declined = await dispatcher.dispatch(
+                AgentToolCall(id: "s4", name: "schedule_task", argumentsJSON: recurringArgs),
+                context: decliningAuto)
+            #expect(declined.isError)
+        }
+        #expect(askedUpgrade.withLock { $0 }.count == 2)
+        let afterDecline = await dispatcher.dispatch(
+            AgentToolCall(id: "s5", name: "schedule_task", argumentsJSON: #"{"action":"list"}"#))
+        #expect(afterDecline.contentJSON.contains("\"once\""))
+        let approvedUpgrade = await dispatcher.dispatch(
+            AgentToolCall(
+                id: "s6", name: "schedule_task",
+                argumentsJSON:
+                    #"{"action":"update","id":"\#(onceID)","scheduleType":"interval","everySeconds":120}"#),
+            context: AgentPolicyContext(trustDialMode: .ask, approvalHandler: { _ in true }))
+        #expect(!approvedUpgrade.isError)
+        #expect(approvedUpgrade.contentJSON.contains("\"interval\""))
+        let declinedPromptEdit = await dispatcher.dispatch(
+            AgentToolCall(
+                id: "s7", name: "schedule_task",
+                argumentsJSON: #"{"action":"update","id":"\#(onceID)","prompt":"changed"}"#),
+            context: decliningAuto)
+        #expect(declinedPromptEdit.isError)
+        #expect(askedUpgrade.withLock { $0 }.count == 3)
+
         let blockedAct = await dispatcher.dispatch(
             AgentToolCall(
-                id: "d2", name: "device_act",
+                id: "d2", name: "device",
                 argumentsJSON: #"{"deviceId":"X","action":"tap","x":0.5,"y":0.5}"#),
             context: AgentPolicyContext(trustDialMode: .look))
         #expect(blockedAct.isError)
 
-        let lookSearch = await dispatcher.dispatch(
-            AgentToolCall(id: "d3", name: "tool_search", argumentsJSON: #"{"query":"*"}"#),
+        // Merged `device` keeps read-only actions allowed in Look mode and mutating ones blocked.
+        let lookList = await dispatcher.dispatch(
+            AgentToolCall(id: "d3", name: "device", argumentsJSON: #"{"action":"list"}"#),
             context: AgentPolicyContext(trustDialMode: .look))
-        for ro in ["device_snapshot", "activity_recent", "activity_search"] {
-            #expect(lookSearch.contentJSON.contains("\"\(ro)\""))
-        }
+        #expect(!lookList.isError)
+        let blockedOpen = await dispatcher.dispatch(
+            AgentToolCall(id: "d3b", name: "device", argumentsJSON: #"{"deviceId":"X","action":"open"}"#),
+            context: AgentPolicyContext(trustDialMode: .look))
+        #expect(blockedOpen.isError)
+
         let privateCtx = AgentPolicyContext(isPrivateSpace: true)
         #expect(
             await dispatcher.dispatch(
-                AgentToolCall(id: "d4", name: "device_snapshot", argumentsJSON: #"{"deviceId":"X"}"#),
+                AgentToolCall(id: "d4", name: "device", argumentsJSON: #"{"deviceId":"X","action":"snapshot"}"#),
                 context: privateCtx
             ).isError)
-        let privateSearch = await dispatcher.dispatch(
-            AgentToolCall(id: "d5", name: "tool_search", argumentsJSON: #"{"query":"*"}"#), context: privateCtx)
-        for ro in ["device_snapshot", "activity_recent", "activity_search"] {
-            #expect(!privateSearch.contentJSON.contains("\"\(ro)\""))
-        }
+        #expect(
+            await dispatcher.dispatch(
+                AgentToolCall(id: "d5", name: "device", argumentsJSON: #"{"action":"list"}"#),
+                context: privateCtx
+            ).isError)
 
         for cmd in ["device", "schedule"] {
             #expect(OhmCLIArgParser.routeTopLevel([cmd, "list"]) == .subcommand(cmd, ["list"]))
         }
+    }
+
+    @Test("Coalesces concurrent forceRefresh discovery calls and caches verified AVD bindings briefly")
+    func coalescedDiscoveryAndAVDCache() async throws {
+        let dir = tempDir()
+        let probeCount = TestCounter()
+        let avdNameCount = TestCounter()
+        let clock = TestClock()
+        let isBooted = TestFlag()
+        let failTap = TestFlag()
+        let runner: @Sendable (String, [String], Data?) async throws -> OhmCommandOutput = { _, args, _ in
+            if args == ["simctl", "list", "devices", "available", "-j"] {
+                _ = await probeCount.next()
+                try? await Task.sleep(for: .milliseconds(40))
+                return self.output(#"{"devices":{}}"#)
+            }
+            if args == ["devices", "-l"] {
+                let body =
+                    isBooted.value
+                    ? "List of devices attached\nemulator-5554 device model:Alpha\n"
+                    : "List of devices attached\n"
+                return self.output(body)
+            }
+            if args == ["-list-avds"] { return self.output("Alpha\n") }
+            if args == ["-s", "emulator-5554", "emu", "avd", "name"] {
+                _ = await avdNameCount.next()
+                return self.output("Alpha\nOK\n")
+            }
+            if args == ["-s", "emulator-5554", "shell", "getprop", "sys.boot_completed"] { return self.output("1\n") }
+            if args.contains("tap") && failTap.value {
+                return OhmCommandOutput(stdout: Data(), stderr: Data("adb offline".utf8), exitCode: 1)
+            }
+            return self.output()
+        }
+        let controller = OhmDeviceController(
+            runDirectoryURL: dir, commandRunner: runner,
+            detachedLauncher: { _, _ in isBooted.set(true) },
+            fileExists: { $0.hasSuffix("/adb") || $0.hasSuffix("/emulator") },
+            now: { clock.current }, isProcessAlive: { _ in true }, currentPID: getpid())
+
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<10 {
+                group.addTask { _ = await controller.listDevices(forceRefresh: true, includePhysical: false) }
+            }
+        }
+        #expect(await probeCount.current == 1)
+
+        let opened = try await controller.openDevice(id: "avd:Alpha", owner: "owner-a")
+        #expect(opened.device.id == "emulator-5554")
+        let beforeActs = await avdNameCount.current
+        _ = try await controller.act(deviceID: "emulator-5554", action: .tap(x: 10, y: 20), owner: "owner-a")
+        _ = try await controller.act(deviceID: "emulator-5554", action: .tap(x: 10, y: 20), owner: "owner-a")
+        #expect(await avdNameCount.current == beforeActs + 1)
+
+        // An adb error invalidates the cached AVD binding so the next act re-verifies fresh.
+        failTap.set(true)
+        await #expect(throws: OhmDeviceError.self) {
+            _ = try await controller.act(deviceID: "emulator-5554", action: .tap(x: 10, y: 20), owner: "owner-a")
+        }
+        failTap.set(false)
+        _ = try await controller.act(deviceID: "emulator-5554", action: .tap(x: 10, y: 20), owner: "owner-a")
+        #expect(await avdNameCount.current == beforeActs + 2)
+    }
+
+    @Test("Rejects non-ASCII text on Android without calling adb input text or tap")
+    func androidRejectsNonASCIIWithoutNPE() async throws {
+        let tracker = CommandTracker()
+        let xml = """
+            <?xml version='1.0' encoding='UTF-8' ?>
+            <hierarchy rotation="0"><node text="Search" class="android.widget.EditText" clickable="true" bounds="[100,100][500,200]" /></hierarchy>
+            """
+        let controller = makeAdbController(tracker: tracker) { args in
+            args.contains("uiautomator") ? self.output(xml) : nil
+        }
+        _ = try await controller.snapshot(deviceID: "emulator-5554")
+
+        for text in ["héllo", "Ohm 👋", "日本語"] {
+            await #expect(throws: OhmDeviceError.self) {
+                try await controller.act(deviceID: "emulator-5554", action: .type(text: text))
+            }
+            await #expect(throws: OhmDeviceError.self) {
+                try await controller.act(deviceID: "emulator-5554", action: .fill(ref: "e1", text: text))
+            }
+        }
+        let cmds = await tracker.commands
+        #expect(!cmds.contains { $0.contains("input") && $0.contains("text") })
+        #expect(!cmds.contains { $0.contains("input") && $0.contains("tap") })
+    }
+
+    @Test("iOS Simulator Unicode type and fill use pbcopy plus HID paste with fallback")
+    func iosSimulatorUnicodePasteAndFallback() async throws {
+        let tracker = CommandTracker()
+        let hidOps = HIDOpTracker()
+        let pasteSucceeds = TestFlag()
+        pasteSucceeds.set(true)
+        let simJSON = """
+            {"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-18-2":[
+              {"udid":"UNI-SIM","name":"Unicode Sim","state":"Booted","isAvailable":true}
+            ]}}
+            """
+        let controller = OhmDeviceController(
+            runDirectoryURL: tempDir(),
+            commandRunner: { exe, args, input in
+                await tracker.record([exe] + args + [input.map { String(decoding: $0, as: UTF8.self) } ?? ""])
+                return args.contains("list") ? self.output(simJSON) : self.output()
+            },
+            simulatorHIDOverride: { _, op in
+                await hidOps.record(op)
+                switch op {
+                case .paste:
+                    return OhmDeviceActionResult(
+                        ok: pasteSucceeds.value,
+                        method: pasteSucceeds.value ? "simulatorKit-hid" : "hid-unavailable")
+                case .tap:
+                    return OhmDeviceActionResult(ok: true, method: "simulatorKit-hid")
+                case .typeText:
+                    return OhmDeviceActionResult(ok: true, method: "simulatorKit-hid")
+                }
+            })
+
+        let typed = try await controller.act(deviceID: "UNI-SIM", action: .type(text: "café 👋"))
+        #expect(typed.ok && typed.method == "simulatorKit-paste")
+        #expect(await tracker.commands.contains { $0.contains("pbcopy") && $0.last == "café 👋" })
+        #expect(await hidOps.ops == [.paste])
+
+        pasteSucceeds.set(false)
+        let fallback = try await controller.act(deviceID: "UNI-SIM", action: .type(text: "日本語"))
+        #expect(!fallback.ok && fallback.method == "simctl-pbcopy-only")
+        #expect(await tracker.commands.contains { $0.contains("pbcopy") && $0.last == "日本語" })
+    }
+
+    @Test("closeDevice marks lease closing before awaiting shutdown so concurrent attaches are rejected")
+    func closeDeviceRejectsConcurrentAttachDuringShutdown() async throws {
+        let gate = AsyncGate()
+        let shutdownEntered = AsyncGate()
+        let simJSON = """
+            {"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-18-2":[
+              {"udid":"RACE-SIM","name":"Race Sim","state":"Shutdown","isAvailable":true}
+            ]}}
+            """
+        let controller = makeController(runner: { _, args, _ in
+            if args.contains("list") { return self.output(simJSON) }
+            if args.contains("shutdown") {
+                await shutdownEntered.open()
+                await gate.wait()
+            }
+            return self.output()
+        })
+
+        _ = try await controller.openDevice(id: "RACE-SIM", owner: "owner-a")
+        let closingTask = Task {
+            try await controller.closeDevice(id: "RACE-SIM", owner: "owner-a", forceShutdown: true)
+        }
+        await shutdownEntered.wait()
+
+        // Concurrent viewer attach, primary open, and act must all be rejected while shutdown is in flight.
+        await #expect(throws: OhmDeviceError.self) {
+            try await controller.openOrAttach(id: "RACE-SIM", owner: "orbit-device-dock", asViewer: true)
+        }
+        await #expect(throws: OhmDeviceError.self) {
+            try await controller.openDevice(id: "RACE-SIM", owner: "owner-b")
+        }
+        await #expect(throws: OhmDeviceError.self) {
+            try await controller.act(deviceID: "RACE-SIM", action: .openURL("https://example.com"), owner: "owner-a")
+        }
+        #expect(await !controller.canShutDown(deviceID: "RACE-SIM", owner: "owner-a"))
+
+        // Second closeDevice while closing is a no-op returning false.
+        let duplicateClose = try await controller.closeDevice(id: "RACE-SIM", owner: "owner-a", forceShutdown: true)
+        #expect(!duplicateClose)
+
+        await gate.open()
+        #expect(try await closingTask.value)
+        #expect(await !controller.hasActiveLease(for: "RACE-SIM"))
+
+        // Once shutdown completes, reopening succeeds cleanly.
+        let reopened = try await controller.openDevice(id: "RACE-SIM", owner: "owner-b")
+        #expect(reopened.leaseOwner == "owner-b")
+    }
+}
+
+private actor HIDOpTracker {
+    var ops: [SimulatorHIDOperation] = []
+    func record(_ op: SimulatorHIDOperation) { ops.append(op) }
+}
+
+private actor AsyncGate {
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    func wait() async {
+        if isOpen { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+    func open() {
+        isOpen = true
+        let pending = waiters
+        waiters.removeAll()
+        for w in pending { w.resume() }
     }
 }
 
@@ -1221,6 +1479,7 @@ private final class TestClock: @unchecked Sendable {
 
 private actor TestCounter {
     private var value = 0
+    var current: Int { value }
     func next() -> Int {
         value += 1
         return value

@@ -23,6 +23,7 @@ remain the base contract.
    open at a time (see "Who can contribute code" in `CONTRIBUTING.md`). Keep
    their work in that one pull request.
 
+
 ## Code style
 
 The full style guide for C#, Swift and TypeScript is in
@@ -106,9 +107,10 @@ type you touch. The rules that matter most:
   cards. Every interactive control has hover and pressed states from the
   system. Search `OhmShared/DesignSystem` before writing any new fill or
   control.
-- **Dark backgrounds are black, not blue.** In dark mode a page or window
-  ground is `OhmBrandTheme.canvas`, the warm near-black Settings uses, and
-  a raised card or panel on it is `surface` or `flyout`, charcoal. Never fill
+- **Dark backgrounds are neutral, not blue or brown.** In dark mode a page or
+  window ground is a neutral charcoal, `#1E1E1E` on the Mac and the system's
+  grouped background on iPhone and iPad, and a raised card or panel on it is
+  `OrbitGround.raised` or `OrbitGround.popover`, a lighter one. Never fill
   a dark background with Ohm's blues (`ink`, `slate`) or a navy of one's
   own; the blues are for text, marks and the accent. Onboarding is the one
   exception: it lies on `BrowserSetupPaper`, ink in the light and the dark,

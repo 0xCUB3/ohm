@@ -1,1 +1,0 @@
-Sign a tab in using saved passwords/2FA, passkeys, or SSO from any page on the site. Prompts the user automatically for human-only steps (codes, CAPTCHA, consent) and waits until done. Always call instead of asking in prose. `account` selects a named account.

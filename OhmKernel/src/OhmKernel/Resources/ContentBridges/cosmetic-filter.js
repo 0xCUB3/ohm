@@ -10,14 +10,19 @@
   // this many asks about names in a row, with nothing hidden for this
   // long. It looks sooner and gathers its asks for less time while the
   // page brings things to hide.
-  const sliceBudget = 4, maximumFruitless = 64, fruitlessAfter = 60000;
+  const sliceBudget = 4, maximumFruitless = 16, fruitlessAfter = 12000;
+  const fastSlowedFruitless = 32;
   const prompt = { look: 100, gather: 60 }, slowed = { look: 1000, gather: 500 };
+  // Backoff between consecutive trailing sweeps that collapse nothing, and
+  // how long mutations must settle before scanning all text nodes.
+  const sweepBackoff = [2000, 8000, 30000];
+  const textSweepQuietMs = 1000;
   // A page that changes this much of its document within this long, as
   // a script rebuilding a list does, is no longer recorded: the whole
   // document is looked at again after a rest. What it added and took
   // away meanwhile is never looked at. A page changing a little at a
   // time, such as a ticking clock, is looked at as promptly as ever.
-  const burstLimit = { records: 100, within: 250 };
+  const burstLimit = { records: 8, within: 250 };
   // The sweep a changing page keeps asking for runs this long after the
   // first ask at the latest.
   const maximumSweepWait = 2000;
@@ -29,21 +34,26 @@
   // that rebuilds its document over and over costs the page more than
   // looking at the whole document now and then. A page that has stayed
   // calm this long starts again from the shortest rest.
-  const rest = { first: 1000, limit: 4000, calm: 8000 };
+  // A page whose changes bring things to hide, as a feed with ads in it
+  // does, never rests longer than the first time. While a page rests,
+  // what it may have undone is still put right this often.
+  const rest = { first: 1500, limit: 8000, calm: 8000, upkeep: 500 };
   const watched = { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "id", "src", "data"] };
   // Elements that never carry anything the lists hide.
   const quiet = new Set(["SCRIPT", "STYLE", "LINK", "META", "NOSCRIPT", "TEMPLATE", "BR", "HEAD", "TITLE", "BASE"]);
   const kinds = { IFRAME: "frame", FRAME: "frame", IMG: "image", EMBED: "object", OBJECT: "object" };
   const loading = "iframe,frame,img,embed,object";
-  // What the survey lists: looking at an element that names nothing and loads
-  // nothing would only build an object for it.
-  const telling = "[class],[id]," + loading;
   const seenClasses = new Set(), seenIds = new Set(), seenResources = new Set(), collapsed = new Set();
   const seenStyle = new Set(), seenProcedural = new Set();
   const pending = { classes: [], ids: [], resources: [] };
   const procedural = [];
   const isTop = globalThis.top === globalThis;
+  const sameOriginSubframe = (() => {
+    if (isTop) return false;
+    try { return globalThis.top.location.origin === location.origin; } catch (_) { return false; }
+  })();
   let stopped = false, first = true, blocking = false, surveying = false;
+  let matchedAny = false, bringsAds = false, followsRoutes = false;
   // Until when the page opens: what it shows first is asked about at once, so
   // it is hidden before it is seen, and later names are gathered for a moment.
   const openingTime = 1000;
@@ -62,15 +72,15 @@
   // What the survey still has to look at: the observer's batches of
   // records, the subtrees that appeared, the elements of the current
   // one, and the elements whose names or sources changed.
-  let batches = [], batchHead = 0, recordHead = 0, roots = [], listed = null, listedHead = 0;
+  let batches = [], batchHead = 0, recordHead = 0, nextRoot = null, walk = null, walked = 0;
   // How far the survey got through the current record's added and
   // removed nodes, and whether text other than an ad label arrived.
   let nodeHead = 0, removedHead = 0, textArrived = false;
-  const changed = new Set();
+  const roots = new Set(), changed = new Set();
   // Asks about names since something was last hidden, and when that was.
   let fruitless = 0, lastHidden = performance.now();
-  // The survey's next turn: an idle callback, a frame or a timer.
-  let turn = 0, turnKind = "", fallbackTurn = 0;
+  // The survey's next turn: an idle callback or a timer.
+  let turn = 0, turnKind = "";
   // When the latest burst of changes started, and how many records it
   // brought so far.
   let burstStart = -Infinity, burst = 0;
@@ -84,6 +94,8 @@
   // asked for; whether only the survey asked for it, and whether it is
   // already waiting for the page to be idle.
   let sweepAt = 0, sweepArmedAt = 0, sweepFirstAsk = 0, sweepTrailing = false, sweepQueued = false;
+  let emptySweeps = 0, loaded = document.readyState === "complete", pendingTextSweep = true;
+  let lastMutationAt = 0;
   const idle = globalThis.requestIdleCallback?.bind(globalThis) ?? null;
   // An element is read through the prototypes: a page's named form
   // controls shadow a form's own properties, so a form holding an
@@ -92,17 +104,27 @@
   const tagOf = Object.getOwnPropertyDescriptor(Element.prototype, "tagName").get;
   const parentOf = Object.getOwnPropertyDescriptor(Node.prototype, "parentElement").get;
   const connected = Object.getOwnPropertyDescriptor(Node.prototype, "isConnected").get;
-  // A subtree's elements are listed once and looked at a slice at a
-  // time. A walk through the live tree would lose its place when the
-  // page replaced part of it between two slices.
-  const selectAll = Element.prototype.querySelectorAll;
+  // An iterator adjusts its cursor when nodes are removed between slices.
+  // Added subtrees also arrive through the observer, even behind the cursor.
+  const matches = Element.prototype.matches;
+  const telling = "[class],[id]," + loading;
   const styleRules = [];
   // Chromium's renderer gives this world alone a way to add user style
   // sheets; WebKit has none.
   const userSheet = globalThis.__ohmUserSheet ?? null;
   let scratch = null;
 
-  const post = (message) => { try { handler.postMessage(message); } catch (_) {} };
+  // WebKit may hand the host a different frame object for every message.
+  const documentID = Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
+  const post = (message) => { try { handler.postMessage({ ...message, documentID }); } catch (_) {} };
+  addEventListener("pagehide", (event) => {
+    if (event.isTrusted && !event.persisted) post({ url: location.href, retired: true });
+  }, { passive: true });
+  // The app forgot this document once another took its place, along with
+  // any filter that arrived and any answer under way meanwhile.
+  addEventListener("pageshow", (event) => {
+    if (event.isTrusted && event.persisted) refresh();
+  }, { passive: true });
   const hide = (element) => { try { element.style.setProperty("display", "none", "important"); } catch (_) {} };
 
   function sourceOf(element) {
@@ -113,22 +135,25 @@
   function note(element) {
     const tag = tagOf.call(element);
     if (quiet.has(tag)) return;
-    sweepDue = true;
-    if (seenClasses.size + seenIds.size < maximumSeen) {
+    const needNames = seenClasses.size + seenIds.size < maximumSeen;
+    const names = needNames || !sweepDue ? attribute.call(element, "class") : null;
+    const id = needNames || !sweepDue ? attribute.call(element, "id") : null;
+    if (!sweepDue && ((id && slotWordPattern.test(id)) || (names && slotWordPattern.test(names)))) {
+      sweepDue = true;
+    }
+    if (needNames) {
       // The attribute's text, which costs less to read than the class list.
-      const names = attribute.call(element, "class");
       if (names) {
         for (const name of names.split(/\s+/)) {
           if (name && !seenClasses.has(name)) { seenClasses.add(name); pending.classes.push(name); }
         }
       }
-      const id = attribute.call(element, "id");
       if (id && !seenIds.has(id)) { seenIds.add(id); pending.ids.push(id); }
     }
     const kind = kinds[tag];
     const url = kind ? sourceOf(element) : null;
     if (!url) return;
-    if (collapsed.has(url)) { hide(element); sawHidden(); return; }
+    if (collapsed.has(url)) { hide(element); sawHidden(); sweepDue = true; return; }
     if (!seenResources.has(kind + " " + url) && seenResources.size < maximumSeen) {
       seenResources.add(kind + " " + url);
       pending.resources.push({ kind, url });
@@ -141,36 +166,78 @@
   }
 
   function sawHidden() {
+    matchedAny = true;
     fruitless = 0;
+    emptySweeps = 0;
     lastHidden = performance.now();
+    // A real match ends the initial wait in a same-origin frame, but
+    // never interrupts a rest caused by a burst of mutations.
+    if (resurvey && lastOutrun === -Infinity) {
+      resumeAt = lastHidden;
+      cancelWake();
+      wake();
+    }
+  }
+
+  // A full pass supersedes unfinished walks. Changes behind its cursor
+  // arrive in later observer batches, including attribute-only changes.
+  function queueDocument() {
+    roots.clear();
+    walk = null;
+    const root = document.documentElement;
+    if (root) roots.add(root);
+    nextRoot = roots.values();
+  }
+
+  // Keep the whole batch until traversal ends, even when a parent was
+  // visited before its children or was added after them.
+  function covered(root) {
+    if (roots.size < 2) return false;
+    for (let parent = parentOf.call(root); parent; parent = parentOf.call(parent)) {
+      if (roots.has(parent)) return true;
+    }
+    return false;
   }
 
   function pace() {
-    return fruitless >= maximumFruitless && performance.now() - lastHidden > fruitlessAfter ? slowed : prompt;
+    return fruitless >= fastSlowedFruitless
+      || (fruitless >= maximumFruitless && performance.now() - lastHidden > fruitlessAfter) ? slowed : prompt;
+  }
+
+  function sweepDelay() {
+    if (emptySweeps > 0) return sweepBackoff[Math.min(emptySweeps - 1, sweepBackoff.length - 1)];
+    return pace() === slowed ? 2000 : 500;
   }
 
   // The survey. The page's own work comes first: the observer only
   // queues what changed, and the elements are looked at once the page
   // is idle, a few milliseconds at a time, so a page that changes its
-  // document never waits for the survey. Where the engine has no idle
-  // callbacks, the survey runs just after the next frame: a frame
-  // callback of a frame's document runs in the middle of the frame,
-  // after the top document's, which may still be working on it. A page
-  // that has slowed down is looked at a while later, and one that
-  // outran the observer once its rest is over.
+  // document never waits for the survey. A short timer stands in for
+  // idle callbacks where unavailable. A page that outran the observer
+  // gets a full survey once its rest is over.
   function wake() {
     if (turn || !surveying) return;
-    const resting = resurvey && !listed && !roots.length && batchHead >= batches.length && !changed.size
+    const resting = resurvey && !walk && !roots.size && batchHead >= batches.length && !changed.size
       ? resumeAt - performance.now() : 0;
     if (resting > 0) {
       turnKind = "timer";
-      turn = setTimeout(() => { turn = 0; begin(); }, resting);
+      turn = setTimeout(() => {
+        turn = 0;
+        if (resumeAt > performance.now()) { upkeep(); wake(); } else begin();
+      }, Math.min(resting, rest.upkeep));
     } else if (pace() === slowed) {
       turnKind = "timer";
       turn = setTimeout(() => { turn = 0; begin(); }, slowed.look);
     } else {
       begin();
     }
+  }
+
+  // What can't wait for a page to calm down: WebKit's sheet, which the
+  // page may have taken away unseen, and the procedural filters.
+  function upkeep() {
+    adopt();
+    if (procedural.length) rerunProcedural();
   }
 
   function begin() {
@@ -181,11 +248,9 @@
     } else if (document.visibilityState === "hidden") {
       turnKind = "timer";
       turn = setTimeout(survey, 200);
-    } else if (performance.now() < openUntil) {
-      turnKind = "frame";
-      turn = requestAnimationFrame(() => { turnKind = "timer"; turn = setTimeout(survey, 0); });
-      // A window that is covered may get no frames for a while.
-      fallbackTurn = setTimeout(survey, 1000);
+    } else if (isTop && performance.now() < openUntil) {
+      turnKind = "timer";
+      turn = setTimeout(survey, 50);
     } else {
       turnKind = "timer";
       turn = setTimeout(survey, prompt.look);
@@ -194,11 +259,8 @@
 
   function cancelWake() {
     if (turnKind === "idle") cancelIdleCallback(turn);
-    else if (turnKind === "frame") cancelAnimationFrame(turn);
     else clearTimeout(turn);
-    clearTimeout(fallbackTurn);
     turn = 0;
-    fallbackTurn = 0;
   }
 
   // Runs `task` when the page is idle, or at once where the engine
@@ -214,38 +276,46 @@
     const end = performance.now() + Math.max(1, Math.min(sliceBudget, spare));
     const late = () => performance.now() >= end;
     let count = 0;
-    if (resurvey && performance.now() >= resumeAt) {
+    if (resurvey && performance.now() >= resumeAt && walk?.root !== document.documentElement) {
       resurvey = false;
       queued = 0;
       observer.observe(document, watched);
-      // What went no longer shows, so a slot may be empty.
-      sweepDue = true;
-      const root = document.documentElement;
-      if (root) { look(root); roots.push(root); }
+      queueDocument();
     }
     slice: while (true) {
-      if (listed) {
-        if (listedHead < listed.length) {
-          // An element the page removed meanwhile is passed over; put
-          // back, it comes again as a record.
-          const element = listed[listedHead++];
-          try { if (connected.call(element)) look(element); } catch (_) {}
+      if (walk) {
+        const element = walk.nextNode();
+        if (element && connected.call(element)) {
+          if (matches.call(element, telling)) { look(element); walked++; }
           if (++count % 32 === 0 && late()) break;
           continue;
         }
-        listed = null;
-        listedHead = 0;
+        if (walk.root === document.documentElement) documentSize = walked;
+        walk = null;
       }
-      if (roots.length) {
-        const root = roots.pop();
-        try { listed = selectAll.call(root, telling); } catch (_) {}
-        if (listed && root === document.documentElement) documentSize = listed.length;
+      if (nextRoot) {
+        const root = nextRoot.next().value;
+        if (!root) {
+          roots.clear();
+          nextRoot = null;
+        } else if (connected.call(root) && !covered(root)) {
+          if (root.firstElementChild) {
+            walk = document.createNodeIterator(root, NodeFilter.SHOW_ELEMENT);
+            walked = 0;
+          } else {
+            look(root);
+          }
+        }
       } else if (batchHead < batches.length) {
         const batch = batches[batchHead];
         if (!take(batch[recordHead], end)) break;
         nodeHead = 0; removedHead = 0; textArrived = false;
         queued--;
-        if (++recordHead >= batch.length) { batchHead++; recordHead = 0; }
+        if (++recordHead >= batch.length) {
+          batchHead++;
+          recordHead = 0;
+          if (roots.size) nextRoot = roots.values();
+        }
       } else if (changed.size) {
         for (const element of changed) {
           changed.delete(element);
@@ -260,13 +330,11 @@
     if (batchHead === batches.length) { batches = []; batchHead = 0; recordHead = 0; queued = 0; }
     if (pending.classes.length || pending.ids.length || pending.resources.length) schedule();
     if (procedural.length) rerunProcedural();
-    // Only a turn that looked at an element, saw one or text go, or saw
-    // an ad label arrive may have left a slot empty: text replaced in
-    // place and script churn, such as a ticking clock, never sweep the
-    // whole document.
-    if (sweepDue) { sweepDue = false; scheduleSweep(pace() === slowed ? 2000 : 500, true); }
+    // Only a turn that saw an ad-slot candidate, a removed carrier or
+    // slot child, or an ad label may have left a slot empty.
+    if (sweepDue) { sweepDue = false; scheduleSweep(sweepDelay(), true); }
     adopt();
-    if (listed || roots.length || batchHead < batches.length || changed.size || resurvey) wake();
+    if (walk || roots.size || batchHead < batches.length || changed.size || resurvey) wake();
   }
 
   // One of the observer's records: an element that appeared is looked
@@ -291,13 +359,12 @@
         try {
           if (node.nodeType === 1) {
             if (node.isConnected && !quiet.has(tagOf.call(node))) {
-              look(node);
-              if (node.firstElementChild) roots.push(node);
+              roots.add(node);
             }
           } else if (node.nodeType === 3) {
             if (node.data.length <= 120) {
               const text = node.data.trim();
-              if (text) { if (adLabel.test(text)) sweepDue = true; else textArrived = true; }
+              if (text) { if (adLabel.test(text)) { sweepDue = true; pendingTextSweep = true; } else textArrived = true; }
             } else {
               textArrived = true;
             }
@@ -306,10 +373,14 @@
         if (nodeHead % 32 === 0 && performance.now() >= end) return false;
       }
       // Once a sweep is due, what went no longer matters.
+      if (!sweepDue && removed.length && target.nodeType === 1 && insideSlot(target)) sweepDue = true;
       while (!sweepDue && removedHead < removed.length) {
         const node = removed[removedHead++];
         try {
-          if (node.nodeType === 1 ? !quiet.has(tagOf.call(node)) : node.nodeType === 3 && !textArrived && node.data.trim()) sweepDue = true;
+          if (node.nodeType === 1) {
+            const tag = tagOf.call(node);
+            if (kinds[tag] || namedAsSlot(node)) sweepDue = true;
+          }
         } catch (_) {}
         if (removedHead % 32 === 0 && performance.now() >= end) return false;
       }
@@ -330,54 +401,96 @@
   // a page that rebuilds its document over and over did meanwhile.
   function observed(records) {
     const now = performance.now();
+    lastMutationAt = now;
     if (now - burstStart > burstLimit.within) { burstStart = now; burst = 0; }
     burst += records.length;
     queued += records.length;
     if (burst >= burstLimit.records || queued > Math.max(minimumResurvey, documentSize)) {
       observer.disconnect();
       resurvey = true;
-      restFor = now - lastOutrun > rest.calm ? rest.first : Math.min(restFor * 2, rest.limit);
+      restFor = bringsAds || now - lastOutrun > rest.calm ? rest.first : Math.min(restFor * 2, rest.limit);
       lastOutrun = now;
       resumeAt = now + restFor;
       burstStart = -Infinity;
       batches = []; batchHead = 0; recordHead = 0; nodeHead = 0; removedHead = 0; textArrived = false;
       changed.clear();
+      roots.clear();
+      nextRoot = null;
+      // Let an active document pass finish so repeated bursts cannot
+      // starve the tail of a large page. Discard stale subtree walks.
+      if (walk?.root !== document.documentElement) walk = null;
     } else {
       batches.push(records);
     }
     if (inserted > 0) adopt();
-    if (hidden.size) keepHidden();
+    elementPicker?.restoreHidden();
     wake();
   }
 
   // The survey starts once the first answer says the page blocks, from
-  // the document as it stands; a page that blocks nothing never runs
-  // it. It runs as long as the document does.
-  function startSurvey() {
+  // the parsed document as it stands; site-level CSS from the first
+  // answer is already applied before DOMContentLoaded, so deferring the
+  // observer until parsing finishes avoids recording every parsed node.
+  let waitingForDOM = false;
+  function beginSurvey() {
+    waitingForDOM = false;
     if (surveying || stopped) return;
     surveying = true;
-    const root = document.documentElement;
-    if (root) { look(root); roots.push(root); }
+    queueDocument();
     observer = new MutationObserver(observed);
-    observer.observe(document, watched);
-    // A page that moves within itself starts afresh; coalesce back-to-back
-    // popstate and currententrychange events into one survey.
+    if (sameOriginSubframe && !matchedAny) {
+      // Defer attaching the observer in same-origin subframes until either a
+      // cosmetic rule matches or the document settles, avoiding MutationRecord
+      // overhead during rapid DOM churn while keeping the trailing resurvey.
+      resurvey = true;
+      resumeAt = performance.now() + rest.first;
+    } else {
+      observer.observe(document, watched);
+    }
+    followRoutes();
+    if (isTop) openUntil = performance.now() + openingTime;
+    if (matchedAny) survey(); else wake();
+  }
+
+  // currententrychange covers pushState and replaceState. A route
+  // change can expose new candidates without hiding anything.
+  function followRoutes() {
+    if (followsRoutes) return;
+    followsRoutes = true;
     const fresh = () => {
-      if (freshTimer || stopped) return;
+      if (freshTimer || stopped || !surveying) return;
       freshTimer = setTimeout(() => {
         freshTimer = 0;
-        if (!stopped) { sawHidden(); wake(); }
+        if (stopped) return;
+        pendingTextSweep = true;
+        scheduleSweep(textSweepQuietMs);
+        if (!resurvey && walk?.root !== document.documentElement) queueDocument();
+        wake();
       }, 50);
     };
     addEventListener("popstate", fresh);
+    addEventListener("hashchange", fresh);
     try { globalThis.navigation?.addEventListener("currententrychange", fresh); } catch (_) {}
-    openUntil = performance.now() + openingTime;
-    survey();
+  }
+
+  function startSurvey() {
+    if (surveying || waitingForDOM || stopped) return;
+    if (document.readyState === "loading") {
+      waitingForDOM = true;
+      document.addEventListener("DOMContentLoaded", beginSurvey, { once: true });
+      return;
+    }
+    beginSurvey();
   }
 
   function schedule() {
     if (sendTimer || stopped) return;
-    if (performance.now() < openUntil) { send(); return; }
+    // Gather opening slices until the next task, including overflow
+    // from a full message. Resource requests use the same short delay.
+    if (pending.resources.length || (performance.now() < openUntil && fruitless < maximumFruitless)) {
+      sendTimer = setTimeout(send, 0);
+      return;
+    }
     const gather = pace().gather;
     sendTimer = setTimeout(() => whenIdle(send, gather), gather);
   }
@@ -400,7 +513,11 @@
       clearTimeout(firstRetry);
       const delay = firstRetryDelays[Math.min(firstAsks, firstRetryDelays.length - 1)];
       firstRetry = setTimeout(() => {
-        if (!blocking && !stopped) { firstAsks++; first = true; send(); }
+        if (!blocking && !stopped) {
+          firstAsks++;
+          first = true;
+          send();
+        }
       }, delay);
     }
     first = false;
@@ -431,17 +548,21 @@
       // back, so a malformed one can't swallow the rules after it.
       try {
         scratch ??= new CSSStyleSheet();
-        const rules = [];
+        const rules = new Map();
         for (const rule of text.split("\n")) {
           if (!rule || seenStyle.has(rule)) continue;
           try {
             scratch.insertRule(rule, 0);
-            seenStyle.add(rule);
-            rules.push(scratch.cssRules[0].cssText);
+            rules.set(rule, scratch.cssRules[0].cssText);
             scratch.deleteRule(0);
           } catch (_) {}
         }
-        if (rules.length) { userSheet.insert(rules.join("\n")); added = true; }
+        if (rules.size) {
+          userSheet.insert([...rules.values()].join("\n"));
+          // Only rules the document has are never added again.
+          for (const rule of rules.keys()) seenStyle.add(rule);
+          added = true;
+        }
       } catch (_) {}
       return added;
     }
@@ -600,12 +721,15 @@
   function runProcedural() {
     let acted = false;
     for (const filter of procedural) {
-      let elements = null;
-      for (const operator of filter.selector ?? []) {
-        elements = step(operator, elements);
-        if (!elements.length) break;
-      }
-      for (const element of elements ?? []) { try { act(filter, element); acted = true; } catch (_) {} }
+      // A filter that can't run costs only itself.
+      try {
+        let elements = null;
+        for (const operator of filter.selector ?? []) {
+          elements = step(operator, elements);
+          if (!elements.length) break;
+        }
+        for (const element of elements ?? []) { try { act(filter, element); acted = true; } catch (_) {} }
+      } catch (_) {}
     }
     if (acted) sawHidden();
   }
@@ -653,6 +777,13 @@
     return !!cls && slotWordPattern.test(cls);
   }
 
+  function insideSlot(element) {
+    for (let node = element, level = 0; node && node.nodeType === 1 && node !== document.body && level < 4; node = parentOf.call(node), level++) {
+      if (namedAsSlot(node)) return true;
+    }
+    return false;
+  }
+
   function paints(element) {
     const box = element.getBoundingClientRect();
     return box.width > 2 && box.height > 2 && getComputedStyle(element).backgroundImage !== "none";
@@ -662,7 +793,6 @@
   // image, video, frame or control with a box, no image still to
   // load, and no background image, such as a banner drawn in CSS.
   function showsNothing(element) {
-    if (element.querySelector(lazy)) return false;
     const text = (element.innerText || "").trim();
     if (text && !adLabel.test(text)) return false;
     for (const inner of element.querySelectorAll(shown)) {
@@ -670,7 +800,7 @@
       const box = inner.getBoundingClientRect();
       if (box.width > 2 && box.height > 2) return false;
     }
-    if (paints(element)) return false;
+    if (getComputedStyle(element).backgroundImage !== "none") return false;
     const inner = element.getElementsByTagName("*");
     for (let index = 0; index < inner.length && index < 200; index++) {
       if (paints(inner[index])) return false;
@@ -679,15 +809,21 @@
   }
 
   function collapseIfEmpty(element) {
-    if (!element || swept.has(element) || element === document.body || element === document.documentElement) return;
-    if ((restores.get(element) ?? 0) >= maximumRestores) return;
+    if (!element || swept.has(element) || element === document.body || element === document.documentElement) return false;
+    if ((restores.get(element) ?? 0) >= maximumRestores) return false;
+    if (element.childElementCount === 0) {
+      const text = (element.textContent || "").trim();
+      if (text && !adLabel.test(text)) return false;
+    }
+    if (element.querySelector(lazy)) return false;
     const box = element.getBoundingClientRect();
-    if (box.height < 40 || box.width < 100 || !showsNothing(element)) return;
+    if (box.height < 40 || box.width < 100 || !showsNothing(element)) return false;
     swept.set(element, [element.style.getPropertyValue("display"), element.style.getPropertyPriority("display")]);
     sweptSlots.add(new WeakRef(element));
     slotObserver ??= new MutationObserver(slotsChanged);
     slotObserver.observe(element, slotWatch);
     hide(element);
+    return true;
   }
 
   // Shows a collapsed slot again once something it may show arrives
@@ -719,6 +855,7 @@
       if (other && swept.has(other)) slotObserver.observe(other, slotWatch); else sweptSlots.delete(reference);
     }
     restores.set(slot, (restores.get(slot) ?? 0) + 1);
+    emptySweeps = 0;
     try { slot.style.setProperty("display", kept[0], kept[1]); } catch (_) {}
     scheduleSweep(500);
   }
@@ -726,19 +863,40 @@
   function sweep() {
     sweepQueued = false;
     if (stopped || !blocking || !document.body) return;
+    if (!loaded && document.readyState === "complete") loaded = true;
+    let collapsedCount = 0;
     for (const element of document.body.querySelectorAll("[id],[class]")) {
-      try { if (namedAsSlot(element)) collapseIfEmpty(element); } catch (_) {}
+      try { if (namedAsSlot(element) && collapseIfEmpty(element)) collapsedCount++; } catch (_) {}
     }
-    const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    while (texts.nextNode()) {
-      try {
-        const raw = texts.currentNode.data;
-        if (raw.length > 400 || !adLabel.test(raw.trim())) continue;
-        let holder = parentOf.call(texts.currentNode);
-        for (let level = 0; holder && level < 3; level++, holder = parentOf.call(holder)) {
-          if (holder.getBoundingClientRect().height >= 40) { collapseIfEmpty(holder); break; }
-        }
-      } catch (_) {}
+    const busy = resurvey || walk || roots.size || batchHead < batches.length;
+    const quiet = performance.now() - lastMutationAt >= textSweepQuietMs;
+    if (loaded && pendingTextSweep && !busy && quiet) {
+      pendingTextSweep = false;
+      const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      while (texts.nextNode()) {
+        try {
+          const raw = texts.currentNode.data;
+          if (raw.length > 400 || !adLabel.test(raw.trim())) continue;
+          let holder = parentOf.call(texts.currentNode);
+          for (let level = 0; holder && holder !== document.body && holder !== document.documentElement && level < 3; level++, holder = parentOf.call(holder)) {
+            if (swept.has(holder)) break;
+            if (holder.childElementCount === 0) {
+              const text = (holder.textContent || "").trim();
+              if (text && !adLabel.test(text)) continue;
+            }
+            if (holder.getBoundingClientRect().height >= 40) {
+              if (collapseIfEmpty(holder)) collapsedCount++;
+              break;
+            }
+          }
+        } catch (_) {}
+      }
+    }
+    if (collapsedCount > 0) {
+      sawHidden();
+    } else {
+      emptySweeps = Math.min(emptySweeps + 1, sweepBackoff.length);
+      if (loaded && pendingTextSweep) scheduleSweep(Math.max(textSweepQuietMs, sweepDelay()), true);
     }
   }
 
@@ -772,7 +930,7 @@
     sweepQueued = true;
     if (idle) idle(sweep, { timeout: 1000 });
     else if (document.visibilityState === "hidden") sweep();
-    else requestAnimationFrame(() => setTimeout(sweep, 0));
+    else setTimeout(sweep, 16);
   }
 
   function collapseKnown() {
@@ -785,11 +943,15 @@
   function stop() {
     stopped = true;
     surveying = false;
+    if (waitingForDOM) {
+      waitingForDOM = false;
+      document.removeEventListener("DOMContentLoaded", beginSurvey);
+    }
     observer?.disconnect();
     observer = null;
     contextTarget = null;
     cancelWake();
-    batches = []; batchHead = 0; recordHead = 0; roots = []; listed = null; listedHead = 0;
+    batches = []; batchHead = 0; recordHead = 0; roots.clear(); nextRoot = null; walk = null; walked = 0;
     nodeHead = 0; removedHead = 0; textArrived = false; queued = 0; resurvey = false;
     changed.clear();
     slotObserver?.disconnect();
@@ -799,7 +961,8 @@
     clearTimeout(proceduralTimer);
     clearTimeout(sweepTimer);
     clearTimeout(freshTimer);
-    freshTimer = 0;
+    sendTimer = firstRetry = pendingRetry = proceduralTimer = sweepTimer = freshTimer = 0;
+    sweepQueued = false;
   }
 
   // Looks at the whole live document again, in budgeted slices, so every
@@ -808,15 +971,15 @@
     seenClasses.clear();
     seenIds.clear();
     seenResources.clear();
-    const root = document.documentElement;
-    if (root) { look(root); roots.push(root); }
+    queueDocument();
     wake();
   }
 
   // The app has a new filter, as after a list arrived: the document asks
   // for its site's rules and about everything it shows again.
+  // One that stopped, as while blocking was off, asks whether it starts again.
   function refresh() {
-    if (stopped) return;
+    if (stopped) { stopped = false; blocking = false; }
     first = true;
     firstAsks = Math.max(firstAsks, 1);
     send();
@@ -864,139 +1027,30 @@
       collapseKnown();
       hides = true;
     }
-    if (hides) { sawHidden(); scheduleSweep(200); }
+    if (hides) {
+      bringsAds ||= !firstAnswer;
+      pendingTextSweep = true;
+      sawHidden();
+      scheduleSweep(200);
+    }
     if (firstAnswer) {
       clearTimeout(firstRetry);
       scheduleSweep(600);
-      if (document.readyState !== "complete") {
-        addEventListener("load", () => setTimeout(() => scheduleSweep(0), 1500), { once: true });
+      if (!loaded && document.readyState === "complete") loaded = true;
+      if (!loaded) {
+        addEventListener("load", () => {
+          loaded = true;
+          pendingTextSweep = true;
+          emptySweeps = 0;
+          setTimeout(() => scheduleSweep(0), 1500);
+        }, { once: true });
       }
       startSurvey();
     }
   }
 
-  // What the person hid in this document, by the selector of its rule. It
-  // stays apart from the lists' styles, which nothing takes back, so
-  // undoing one shows it again at once. The rule itself is the app's to
-  // keep, and hides the element from the next document on.
-  const hidden = new Map();
-  let hiddenSheet = null;
-  const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const gone = { opacity: 0, filter: "blur(10px)", transform: "scale(0.97)" };
-  const there = { opacity: 1, filter: "blur(0)", transform: "scale(1)" };
-
-  function fade(element, from, to) {
-    return element.animate(still() ? [{ opacity: from.opacity }, { opacity: to.opacity }] : [from, to],
-      { duration: still() ? 150 : 320, easing: "ease-out", fill: "forwards" });
-  }
-
-  // Puts the sheet back if the page dropped it, turned it off or emptied it.
-  function keepHidden() {
-    try {
-      hiddenSheet ??= new CSSStyleSheet();
-      if (hiddenSheet.disabled) hiddenSheet.disabled = false;
-      const settled = [...hidden].filter(([, entry]) => entry.settled).map(([selector]) => selector);
-      if (hiddenSheet.cssRules.length !== settled.length || hiddenSheet.holds !== settled.join()) {
-        hiddenSheet.replaceSync(settled.map((selector) => selector + "{display:none!important}").join("\n"));
-        hiddenSheet.holds = settled.join();
-      }
-      if (!document.adoptedStyleSheets.includes(hiddenSheet)) {
-        document.adoptedStyleSheets = [...document.adoptedStyleSheets, hiddenSheet];
-      }
-    } catch (_) {}
-  }
-
-  // What `selector` matches dissolves, then stays hidden.
-  function conceal(selector) {
-    const entry = { settled: false, inline: [], fades: [] };
-    hidden.set(selector, entry);
-    const targets = matching(selector);
-    const settle = () => {
-      if (entry.settled || hidden.get(selector) !== entry) return;
-      entry.settled = true;
-      for (const element of targets) {
-        entry.inline.push([element, element.style.getPropertyValue("display"), element.style.getPropertyPriority("display")]);
-        hide(element);
-      }
-      for (const fade of entry.fades) fade.cancel();
-      keepHidden();
-    };
-    for (const element of targets) { try { entry.fades.push(fade(element, there, gone)); } catch (_) {} }
-    Promise.all(entry.fades.map((fade) => fade.finished)).then(settle, settle);
-    // A page that draws no frames for a while, busy or out of sight, never
-    // ends its fades.
-    setTimeout(settle, 500);
-  }
-
-  // Shows what `selector` matches again. Answers whether it shows now,
-  // which it cannot while a style this document loaded with still hides
-  // it; the app then loads the page again.
-  function reveal(selector) {
-    const entry = hidden.get(selector);
-    hidden.delete(selector);
-    if (entry) {
-      for (const fade of entry.fades) fade.cancel();
-      for (const [element, value, priority] of entry.inline) {
-        try { element.style.setProperty("display", value, priority); } catch (_) {}
-      }
-      keepHidden();
-    }
-    const targets = matching(selector);
-    if (targets.some((element) => getComputedStyle(element).display === "none")) return false;
-    for (const element of targets) {
-      try { fade(element, gone, there).finished.then((shown) => shown.cancel(), () => {}); } catch (_) {}
-    }
-    return true;
-  }
-
-  // What each of `selectors` hides here, for the app to name it: what kind
-  // of thing it is and the words it shows, or null for one not in this
-  // document.
-  const things = { IMG: "image", PICTURE: "image", SVG: "image", CANVAS: "image", VIDEO: "video", AUDIO: "video",
-    IFRAME: "frame", EMBED: "frame", OBJECT: "frame", BUTTON: "button", A: "link", FORM: "form", NAV: "menu",
-    HEADER: "header", FOOTER: "footer", ASIDE: "sidebar", DIALOG: "dialog" };
-  const maximumWords = 80;
-
-  function wordsOf(element) {
-    const named = (from) => ["aria-label", "alt", "title"].map((name) => attribute.call(from, name)?.trim()).find(Boolean);
-    const own = named(element);
-    if (own) return own;
-    const texts = document.createTreeWalker(element, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, (node) =>
-      node.nodeType === 1 && carriers.has(tagOf.call(node)) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT);
-    let words = "";
-    while (words.length < maximumWords && texts.nextNode()) {
-      if (texts.currentNode.nodeType === 3) words = (words + " " + texts.currentNode.data).replace(/\s+/g, " ").trim();
-    }
-    if (words) return words;
-    for (const inner of element.querySelectorAll("[aria-label],[alt],[title]")) {
-      const name = named(inner);
-      if (name) return name;
-    }
-    const frame = element.matches("iframe") ? element : element.querySelector("iframe");
-    try { return frame ? new URL(frame.src).hostname : ""; } catch (_) { return ""; }
-  }
-
-  function describe(selectors) {
-    return JSON.stringify(selectors.map((selector) => {
-      const element = matching(selector)[0];
-      if (!element) return null;
-      let only = element;
-      while (!things[tagOf.call(only).toUpperCase()] && only.children.length === 1) only = only.firstElementChild;
-      return { kind: things[tagOf.call(element).toUpperCase()] ?? things[tagOf.call(only).toUpperCase()] ?? "section",
-        words: wordsOf(element).slice(0, maximumWords) };
-    }));
-  }
-
-  // The element picker, in the top document alone. A click hides the item
-  // under the pointer at once. Pressing and dragging away from it takes in
-  // the blocks around it, one after the other, dragging back lets them go,
-  // and letting go hides what is outlined. Each hide can be undone and
-  // redone; the app's own bar shows the buttons, and the app keeps the
-  // rules. A pane over the page, in a closed shadow root, takes the
-  // person's input, so nothing in the page selects, drags or follows a link.
-  // The longest selector the core keeps in a rule.
-  const maximumSelector = 1024;
-  let picker = null, contextTarget = null;
+  // Hide Element starts from a right-click that precedes the first picker request.
+  let contextTarget = null, elementPicker = null;
   if (isTop) {
     addEventListener("contextmenu", (event) => {
       contextTarget = event.target instanceof Element ? event.target : null;
@@ -1004,351 +1058,20 @@
     addEventListener("pagehide", () => { contextTarget = null; }, { passive: true });
   }
 
-  function stableName(value) {
-    return value.length <= 40 && !/\d{3,}/.test(value) && !/^(css|sc|jsx|emotion|svelte)-/.test(value);
-  }
+  // The desktop shell installs the picker with the bridge. Other hosts can
+  // supply it with each request without replacing this document's state.
+  globalThis.__ohmCosmetics = Object.freeze({
+    apply, refresh,
+    installPicker(create) {
+      if (isTop) elementPicker ??= create({ post, hide, attribute, tagOf, carriers });
+    },
+    pick: (options) => elementPicker?.pick(options, contextTarget) ?? false,
+    command: (name, selector) => elementPicker?.command(name, selector),
+    reveal: (selector) => elementPicker?.reveal(selector) ?? true,
+    describe: (selectors) => elementPicker?.describe(selectors) ?? "[]",
+  });
 
-  // The element's id, or its tag and up to three classes, numbered
-  // among its kind when a sibling shares them.
-  function selectorPart(element) {
-    if (element.id && stableName(element.id)) return "#" + CSS.escape(element.id);
-    const classes = [...element.classList].filter(stableName).slice(0, 3)
-      .map((value) => "." + CSS.escape(value)).join("");
-    let part = element.localName + classes;
-    const parent = element.parentElement;
-    if (parent) {
-      const alike = [...parent.children].filter((child) => {
-        try { return child.matches(part); } catch (_) { return false; }
-      });
-      if (alike.length > 1) {
-        const same = [...parent.children].filter((child) => child.localName === element.localName);
-        part += ":nth-of-type(" + (same.indexOf(element) + 1) + ")";
-      }
-    }
-    return part;
-  }
-
-  function matching(selector) {
-    try { return [...document.querySelectorAll(selector)]; } catch (_) { return []; }
-  }
-
-  // The element's unique id, or its tag and place among its parent's
-  // children.
-  function anchoredPart(element) {
-    if (element.id && stableName(element.id) && matching("#" + CSS.escape(element.id)).length === 1) {
-      return "#" + CSS.escape(element.id);
-    }
-    const parent = element.parentElement;
-    return element.localName + (parent ? ":nth-child(" + ([...parent.children].indexOf(element) + 1) + ")" : "");
-  }
-
-  // The shortest chain of `partOf` parts, up to `limit`, that matches
-  // the element alone, or null.
-  function chainFor(element, partOf, limit) {
-    const parts = [];
-    for (let node = element; node && node.nodeType === 1 && parts.length < limit; node = node.parentElement) {
-      if (node === document.documentElement) break;
-      parts.unshift(node === document.body ? "body" : partOf(node));
-      const chain = parts.join(" > "), found = matching(chain);
-      if (found.length === 1 && found[0] === element) return chain;
-      if (node === document.body) break;
-    }
-    return null;
-  }
-
-  // A selector that matches the element alone and that a rule can
-  // hold: its names where they are unique, otherwise its place in
-  // the page. Nothing else is blocked, since the rule hides every
-  // element its selector matches on the site.
-  function selectorFor(element) {
-    if (element === document.body || element === document.documentElement) return null;
-    const chain = chainFor(element, selectorPart, 6) ?? chainFor(element, anchoredPart, 40);
-    return chain && chain.length <= maximumSelector ? chain : null;
-  }
-
-  // The element under the pointer that the picker offers: the first,
-  // from the innermost, big enough to be an item rather than a word,
-  // short of the page itself unless it floats over the page, as a
-  // pop-up does.
-  function itemAt(x, y, host) {
-    let element = document.elementFromPoint(x, y);
-    if (!element || element === host) return null;
-    for (let node = element; node && node !== document.body && node !== document.documentElement;
-         node = node.parentElement) {
-      const box = node.getBoundingClientRect();
-      const style = getComputedStyle(node);
-      const floats = style.position === "fixed" || style.position === "sticky";
-      if (!floats && isPage(node)) return element === node ? null : element;
-      if (style.display !== "inline" && box.width >= 48 && box.height >= 28) return node;
-    }
-    return element === document.body || element === document.documentElement ? null : element;
-  }
-
-  function make(className) {
-    const element = document.createElement("div");
-    element.className = className;
-    return element;
-  }
-
-  // Whether hiding `element` would take the page's own content along: the
-  // main part of the page or what holds it, most of the window, or most of
-  // the page's `words`, when given how many it has.
-  function isPage(element, words = Infinity) {
-    if (element.matches("main,[role=main]") || element.querySelector("main,[role=main]")) return true;
-    const box = element.getBoundingClientRect();
-    const wide = Math.min(box.right, innerWidth) - Math.max(box.left, 0);
-    const high = Math.min(box.bottom, innerHeight) - Math.max(box.top, 0);
-    return Math.max(wide, 0) * Math.max(high, 0) > innerWidth * innerHeight * 0.85
-      || element.textContent.length > words / 2;
-  }
-
-  // `element` and the blocks around it that a drag takes in: each clearly
-  // bigger than the one before, up to the page's own content. What floats
-  // over the page, as a pop-up does, may cover it all.
-  function blocksAround(element) {
-    const blocks = [element], words = document.body.textContent.length;
-    const area = (box) => box.width * box.height;
-    let size = area(element.getBoundingClientRect()), overlay = null;
-    for (let node = element; node && node !== document.body; node = node.parentElement) {
-      if (/^(fixed|sticky)$/.test(getComputedStyle(node).position)) overlay = node;
-    }
-    for (let node = element.parentElement; node && node !== document.body && node !== document.documentElement;
-         node = node.parentElement) {
-      if (!overlay?.contains(node) && isPage(node, words)) break;
-      const bigger = area(node.getBoundingClientRect());
-      if (bigger < size * 1.1 || !selectorFor(node)) continue;
-      size = bigger;
-      blocks.push(node);
-    }
-    return blocks;
-  }
-
-  // How far the pointer moves before a press is a drag, how far each block
-  // around takes, and how far back it goes before letting one go. A finger
-  // that holds still this long drags; one that moves sooner scrolls.
-  const drag = { start: 10, step: 44, slack: 8, hold: 250 };
-
-  function pick(options) {
-    if (!isTop || picker || !document.documentElement || !options) return false;
-    const host = document.createElement("ohm-element-picker");
-    host.style.cssText = "all:initial;position:fixed;inset:0;z-index:2147483647;cursor:crosshair;";
-    const root = host.attachShadow({ mode: "closed" });
-    try {
-      const style = new CSSStyleSheet();
-      style.replaceSync(":host{all:initial}" +
-        ".mark{position:fixed;box-sizing:border-box;border:2px solid " + options.accent + ";border-radius:6px;" +
-        "background:color-mix(in srgb," + options.accent + " 12%,transparent);pointer-events:none;" +
-        "transition:left .12s,top .12s,width .12s,height .12s}" +
-        "@media (prefers-reduced-motion:reduce){.mark{transition:none}}");
-      root.adoptedStyleSheets = [style];
-    } catch (_) {}
-    const mark = make("mark");
-
-    // The selectors hidden since the picker started, and those undone.
-    const zapped = [], undone = [];
-    let marked = null, press = null, frame = 0;
-
-    // Reads what lies under the pane.
-    function under(read) {
-      host.style.setProperty("pointer-events", "none");
-      try { return read(); } finally { host.style.removeProperty("pointer-events"); }
-    }
-
-    function draw() {
-      frame = 0;
-      if (!marked?.isConnected) { mark.remove(); return; }
-      const box = marked.getBoundingClientRect();
-      mark.style.left = box.left - 2 + "px";
-      mark.style.top = box.top - 2 + "px";
-      mark.style.width = box.width + 4 + "px";
-      mark.style.height = box.height + 4 + "px";
-      if (!mark.isConnected) root.append(mark);
-    }
-    const redraw = () => { if (!frame) frame = requestAnimationFrame(draw); };
-    function outline(element) {
-      if (element === marked) return;
-      marked = element;
-      redraw();
-    }
-
-    // The bar the app shows follows what can be undone and redone.
-    function report() {
-      post({ url: location.href, picker: { active: true, hidden: zapped.length, canRedo: undone.length > 0 } });
-    }
-
-    function zap(element) {
-      const selector = element?.isConnected ? selectorFor(element) : null;
-      outline(null);
-      if (!selector) return;
-      zapped.push(selector);
-      undone.length = 0;
-      conceal(selector);
-      post({ url: location.href, block: selector });
-      report();
-    }
-
-    // Only the person's own input picks: an event the page makes up passes
-    // through as if the picker were not there.
-    function swallow(event) {
-      if (!event.isTrusted) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-    }
-
-    function drop() {
-      clearTimeout(press?.holding);
-      press = null;
-      outline(null);
-    }
-
-    // Takes in as many blocks as the pointer went away from where the
-    // press began.
-    function stretch(x, y) {
-      press.at = { x, y };
-      const away = Math.hypot(x - press.x, y - press.y);
-      if (away >= drag.start) press.blocks ??= blocksAround(press.blocks0);
-      if (!press.blocks) return;
-      const edge = (level) => drag.start + (level - 1) * drag.step;
-      while (press.level < press.blocks.length - 1 && away >= edge(press.level + 1)) press.level++;
-      while (press.level > 0 && away < edge(press.level) - drag.slack) press.level--;
-      outline(press.blocks[press.level]);
-    }
-
-    const listeners = {
-      pointerdown: (event) => {
-        if (!event.isTrusted) return;
-        swallow(event);
-        if (event.button !== 0 || !event.isPrimary) return;
-        const item = under(() => itemAt(event.clientX, event.clientY, host));
-        if (!item) return;
-        const touch = event.pointerType === "touch";
-        press = { id: event.pointerId, x: event.clientX, y: event.clientY, at: null, blocks0: item, blocks: null, level: 0,
-          held: !touch, holding: 0 };
-        if (touch) press.holding = setTimeout(() => { if (press) { press.held = true; outline(item); } }, drag.hold);
-        else outline(item);
-        try { host.setPointerCapture(event.pointerId); } catch (_) {}
-      },
-      pointermove: (event) => {
-        if (!event.isTrusted) return;
-        event.stopImmediatePropagation();
-        if (press?.id === event.pointerId) {
-          if (press.held) stretch(event.clientX, event.clientY);
-          else if (Math.hypot(event.clientX - press.x, event.clientY - press.y) >= drag.start) drop();
-        } else if (!press && event.pointerType === "mouse") {
-          outline(under(() => itemAt(event.clientX, event.clientY, host)));
-        }
-      },
-      pointerup: (event) => {
-        if (!event.isTrusted) return;
-        swallow(event);
-        if (press?.id !== event.pointerId) return;
-        const element = press.blocks?.[press.level] ?? press.blocks0;
-        drop();
-        zap(element);
-      },
-      pointercancel: (event) => { if (event.isTrusted && press?.id === event.pointerId) drop(); },
-      touchmove: (event) => { if (event.isTrusted && press?.held) swallow(event); },
-      mousedown: swallow, mouseup: swallow, click: swallow, auxclick: swallow, dblclick: swallow, contextmenu: swallow,
-      selectstart: swallow, dragstart: swallow,
-      // The pane keeps the wheel from what scrolls inside the page.
-      wheel: (event) => {
-        if (!event.isTrusted || event.ctrlKey) return;
-        let node = under(() => document.elementFromPoint(event.clientX, event.clientY));
-        for (; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
-          const style = getComputedStyle(node), before = [node.scrollLeft, node.scrollTop];
-          if (!/auto|scroll/.test(style.overflowX + style.overflowY)) continue;
-          node.scrollBy({ left: event.deltaX, top: event.deltaY, behavior: "instant" });
-          if (node.scrollLeft !== before[0] || node.scrollTop !== before[1]) { swallow(event); return; }
-        }
-      },
-      keydown: (event) => {
-        if (!event.isTrusted) return;
-        const undoes = (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z";
-        if (event.key === "Escape") { swallow(event); commands.escape(); }
-        else if (undoes) { swallow(event); if (event.shiftKey) commands.redo(); else commands.undo(); }
-      },
-      scroll: redraw, resize: redraw,
-    };
-
-    function close() {
-      if (picker === null) return;
-      globalThis.navigation?.removeEventListener("currententrychange", close);
-      for (const [name, listener] of Object.entries(listeners)) removeEventListener(name, listener, true);
-      drop();
-      cancelAnimationFrame(frame);
-      host.remove();
-      picker = null;
-      post({ url: location.href, picker: { active: false } });
-    }
-
-    function takeBack() {
-      const selector = zapped.pop();
-      if (!selector) return null;
-      reveal(selector);
-      post({ url: location.href, unblock: selector });
-      return selector;
-    }
-
-    const commands = {
-      undo() {
-        const selector = takeBack();
-        if (selector) { undone.push(selector); report(); }
-      },
-      redo() {
-        const selector = undone.pop();
-        if (!selector) return;
-        zapped.push(selector);
-        conceal(selector);
-        post({ url: location.href, block: selector });
-        report();
-      },
-      // Goes back to the item the drag began on, then lets it go, then stops.
-      escape() {
-        if (!press) { close(); return; }
-        if (press.level === 0) { drop(); return; }
-        Object.assign(press, press.at, { level: 0 });
-        outline(press.blocks0);
-      },
-      // Takes back all that was hidden since the picker started.
-      cancel() {
-        while (takeBack());
-        close();
-      },
-      // The app could not keep what `selector` hides, or the newest hide
-      // when it names none, so it shows again. More may be hidden since.
-      refuse(selector = zapped.at(-1)) {
-        const at = zapped.lastIndexOf(selector);
-        if (at < 0) return;
-        zapped.splice(at, 1);
-        reveal(selector);
-        report();
-      },
-      done: close,
-    };
-
-    // The page leaving, into the back-forward cache or to another
-    // entry of its history, ends the pick: what it outlined is gone.
-    const ends = { pagehide: close, popstate: close, hashchange: close };
-    Object.assign(listeners, ends);
-    globalThis.navigation?.addEventListener("currententrychange", close);
-    for (const [name, listener] of Object.entries(listeners)) {
-      addEventListener(name, listener, { capture: true, passive: false });
-    }
-    document.documentElement.append(host);
-    picker = { command: (name, selector) => commands[name]?.(selector) };
-    // From the context menu, the item right-clicked is outlined first.
-    if (options.fromContextMenu && contextTarget?.isConnected && contextTarget !== document.body
-      && contextTarget !== document.documentElement) outline(contextTarget);
-    report();
-    return true;
-  }
-
-  function command(name, selector) { picker?.command(name, selector ?? undefined); }
-
-  globalThis.__ohmCosmetics = Object.freeze({ apply, refresh, pick, command, reveal, describe });
-
-  // The first ask names only the document, so the site's filters can
-  // apply before it renders; the survey of what it shows starts with
-  // the answer, if the page blocks anything.
+  // Ask for the site's rules immediately. Once they arrive, even an already
+  // parsed document gets the same observed, time-sliced survey as a new one.
   send();
 })();

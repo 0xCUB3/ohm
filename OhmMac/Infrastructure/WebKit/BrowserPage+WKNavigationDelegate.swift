@@ -22,13 +22,14 @@ extension BrowserPage: WKNavigationDelegate {
         mediaSessionCoordinator?.prepareForNavigation()
         pictureInPicture?.invalidate()
         elementPicker.finish()
+        cancelElementPicking()
+        devNavigationDidStart(to: webView.url)
         isAwaitingPopupNavigation = false
         beginBlockedPopupNavigation()
         beginGeolocationNavigation()
         beginHostedWebNotificationNavigation()
         // WebKit accepted the navigation Ohm asked for, so the authorization
         // that came with it is spent.
-        webKitAdapter?.webKitPage.engine.bindAppInitiatedNavigation(navigation)
         consumeAppInitiatedURL()
         pendingServerTrustIdentity = nil
         credentialState.didStartNavigation()
@@ -46,6 +47,7 @@ extension BrowserPage: WKNavigationDelegate {
         }
         blockedRequests.send()
         if let url = webView.url { webKitAdapter?.reporter?.committed(url) }
+        prepareStorefront(for: webView.url)
         topColor.committed()
         blockedRequests.startDocument()
         zoomSession.committed(webView.url)
@@ -56,7 +58,7 @@ extension BrowserPage: WKNavigationDelegate {
         committedNavigationCount += 1
         // A new document drops the supplements that described the old one; a
         // return to history keeps the entries the person may go forward to.
-        webKitAdapter?.webKitPage.engine.documentDidCommit(for: navigation)
+        webKitAdapter?.webKitPage.engine.documentDidCommit()
         navigationHistory.documentDidCommit(in: webView.backForwardList)
         if !pageEngine.reportsNavigationState {
             webKitAdapter?.reporter?.stateChanged()
@@ -88,7 +90,7 @@ extension BrowserPage: WKNavigationDelegate {
         guard isCurrentNavigation(navigation),
             let redirectedURL = webView.url
         else { return }
-        webKitAdapter?.webKitPage.engine.recordAppInitiatedRedirect(redirectedURL, for: navigation)
+        prepareStorefront(for: redirectedURL)
         navigationHistory.redirectLink(to: redirectedURL)
         webKitAdapter?.reporter?.redirected(to: redirectedURL)
     }
@@ -100,30 +102,14 @@ extension BrowserPage: WKNavigationDelegate {
     ) {
         if navigationAction.targetFrame?.isMainFrame == true {
             webKitAdapter?.webKitPage.engine.noteRestoredRequest(navigationAction.request)
-            if let url = navigationAction.request.url {
-                if url.isFileURL, webKitAdapter?.ownsUserContentController == true {
-                    Self.installNoteBridge(in: webView.configuration.userContentController)
-                }
-                if #available(macOS 15.4, *), let webKitPage = webKitAdapter?.webKitPage {
-                    webKitPage.binding?.extensions?.prepareStorefront(for: url, on: webKitPage)
-                }
+            if let url = navigationAction.request.url, url.isFileURL,
+                webKitAdapter?.ownsUserContentController == true
+            {
+                Self.installNoteBridge(in: webView.configuration.userContentController)
             }
         }
-        let isApp = isAppInitiated(navigationAction)
-        if navigationAction.targetFrame?.isMainFrame == true, isApp, let url = navigationAction.request.url {
-            webKitAdapter?.webKitPage.engine.recordAppInitiatedWebNavigation(url)
-        }
-        let decision =
-            !isApp && isAppInitiatedRedirect(navigationAction)
-            ? BrowserNavigationDecision.classify(
-                url: navigationAction.request.url,
-                hasTargetFrame: navigationAction.targetFrame != nil,
-                shouldPerformDownload: navigationAction.shouldPerformDownload,
-                isAppInitiated: false,
-                navigationType: navigationAction.navigationType,
-                isAppInitiatedRedirect: true
-            )
-            : navigationDecider.decision(for: navigationAction, isAppInitiated: isApp)
+        let decision = navigationDecider.decision(
+            for: navigationAction, isAppInitiated: isAppInitiated(navigationAction))
         decision.apply(to: self, for: navigationAction, in: webView, decisionHandler: decisionHandler)
     }
 
@@ -137,8 +123,8 @@ extension BrowserPage: WKNavigationDelegate {
     }
 
     /// Opens a modified click's link in a new tab of the page's Space.
-    func routeModifiedLink(_ request: URLRequest, selecting: Bool) {
-        openModifiedLink(request, linkNavigationContext?.spaceID ?? spaceID, selecting)
+    func routeModifiedLink(_ request: URLRequest, in spaceID: UUID, selecting: Bool) {
+        openModifiedLink(request, spaceID, selecting)
     }
 
     private func peekSourcePresentation(
@@ -261,7 +247,8 @@ extension BrowserPage: WKNavigationDelegate {
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         webKitAdapter?.webKitPage.engine.cancelPendingRestoreReload()
-        webKitAdapter?.webKitPage.engine.clearAppInitiatedRedirect()
+        sitePermissionSession.resetMediaGrants()
+        sitePermissionRequests.cancelAll()
         faviconSession?.invalidate()
         invalidateFindDocument()
         translation.reset()
@@ -339,11 +326,11 @@ extension BrowserPage: WKNavigationDelegate {
         withError error: any Error
     ) {
         webKitAdapter?.webKitPage.engine.cancelPendingRestoreReload()
-        webKitAdapter?.webKitPage.engine.clearAppInitiatedRedirect(for: navigation)
         if isCurrentNavigation(navigation) {
             navigationHistory.clearPendingLink()
             linkHover?.didFailNavigation()
             linkDrag?.didFinishNavigation()
+            devNavigationDidFail()
         }
         httpAuthenticationSession.authenticationFailed()
         recordNavigationFailure(
@@ -359,11 +346,11 @@ extension BrowserPage: WKNavigationDelegate {
         withError error: any Error
     ) {
         webKitAdapter?.webKitPage.engine.cancelPendingRestoreReload()
-        webKitAdapter?.webKitPage.engine.clearAppInitiatedRedirect(for: navigation)
         if isCurrentNavigation(navigation) {
             navigationHistory.clearPendingLink()
             linkHover?.didFailNavigation()
             linkDrag?.didFinishNavigation()
+            devNavigationDidFail()
         }
         httpAuthenticationSession.authenticationFailed()
         recordNavigationFailure(

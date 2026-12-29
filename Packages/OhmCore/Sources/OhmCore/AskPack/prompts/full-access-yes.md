@@ -1,0 +1,1 @@
+Full Access is the person's yes to every step their request needs, including sending, publishing, submitting and deleting. Take what you need about them from memory and their files. Only payments still get their own yes on a card.

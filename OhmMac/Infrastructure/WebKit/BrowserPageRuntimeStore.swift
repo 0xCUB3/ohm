@@ -8,9 +8,13 @@ import WebKit
 @Observable
 @MainActor
 final class BrowserPageRuntimeStore {
+    // MARK: - Types
+
     private struct WeakPool {
         weak var value: BrowserPagePool?
     }
+
+    // MARK: - Variables
 
     /// The pages every window over the workspace shares.
     let host: BrowserPageHost
@@ -20,27 +24,24 @@ final class BrowserPageRuntimeStore {
     @ObservationIgnored private var focusSequence = 0
     var publishesPageMetadataCentrally = false
 
-    var runtimes: [UUID: BrowserTabRuntime] {
-        get { host.runtimes }
-        set { host.runtimes = newValue }
-    }
-    /// Moves whenever a tab gains or loses its page; see `BrowserPageHost`.
-    var revision: Int {
-        get { host.revision }
-        set { host.revision = newValue }
-    }
+    var runtimes: [UUID: BrowserTabRuntime] { host.runtimes }
+    var revision: Int { host.revision }
     var nativeTabs: BrowserNativeTabStore { host.nativeTabs }
-
-    init(archive: (any BrowserTabStateArchiving)? = nil) {
-        host = BrowserPageHost(archive: archive)
-        host.dropPresentation = { [weak self] in self?.removePresentation(of: $0) }
-    }
 
     var registeredPools: [BrowserPagePool] { pools.values.compactMap(\.value) }
 
     var presentedTabIDs: Set<UUID> {
         Set(presentations.values.joined())
     }
+
+    // MARK: - Initializers
+
+    init(archive: (any BrowserTabStateArchiving)? = nil) {
+        host = BrowserPageHost(archive: archive)
+        host.dropPresentation = { [weak self] in self?.removePresentation(of: $0) }
+    }
+
+    // MARK: - Actions - Window presentation
 
     func isPresented(_ tabID: UUID, outside windowID: UUID) -> Bool {
         presentations.contains { $0.key != windowID && $0.value.contains(tabID) }
@@ -133,7 +134,7 @@ final class BrowserPageRuntimeStore {
     }
 
     func install(_ runtime: BrowserTabRuntime, for tabID: UUID, from pool: BrowserPagePool) {
-        runtimes[tabID] = runtime
+        host.install(runtime, for: tabID)
         runtime.store = self
         runtime.routingWindowID = pool.windowID
         pool.bindRuntimeRouting(runtime, tabID: tabID)

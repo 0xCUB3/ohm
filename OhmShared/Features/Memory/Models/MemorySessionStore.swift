@@ -1,7 +1,56 @@
 import Foundation
 import Observation
+import OhmDeviceLink
+import OhmMemory
 
 // MARK: - Types
+
+/// A listing never sends file paths, conversation identifiers or source quotes to a paired device.
+struct ManagedMemoryNote: Codable, Identifiable, Sendable {
+    let id: String
+    let body: String
+    let category: MemoryCategory
+    let source: MemorySourceKind
+    let updated: Date
+    let shared: Bool
+    let pinned: Bool
+    let locked: Bool
+    let muted: Bool
+    let replaces: String?
+    let superseded: Bool
+
+    init(_ note: MemoryNoteRecord) {
+        let metadata = note.metadata
+        id = note.id
+        body = note.body
+        category = metadata.category
+        source = metadata.sourceKind
+        updated = metadata.updatedAt
+        shared = note.owner == .shared
+        pinned = metadata.pinned
+        locked = metadata.locked
+        muted = metadata.muted
+        replaces = metadata.replacesID
+        superseded = metadata.status == .superseded
+    }
+}
+
+struct MemoryLearningOptions: Codable, Sendable {
+    var chats: Bool
+    var activity: Bool
+    var separate: Bool
+    var categories: Set<MemoryCategory>
+    var model: MemoryDistillationModel
+    var cadence: MemoryLearningCadence
+    let activityEnabled: Bool
+}
+
+enum MemoryManagementReply: Codable, Sendable {
+    case notes([ManagedMemoryNote], separate: Bool)
+    case changes([MemoryChangeEntry])
+    case options(MemoryLearningOptions)
+    case saved
+}
 
 /// Whose memory Settings › Memory shows and changes: the shared notes, and
 /// the notes of the Space `spaceID` when it names one. A private Space sees
@@ -11,6 +60,9 @@ struct BrowserMemoryAccess: Hashable, Sendable {
 
     var spaceID: UUID?
     var isPrivate: Bool
+    /// Other unlocked Spaces whose waiting notes are reviewed here too, so none waits unseen.
+    var reviewedSpaceIDs: Set<UUID> = []
+    var isRemote = false
 }
 
 /// Which notes a listing holds: the shared ones, or the Space's own.
@@ -20,7 +72,7 @@ enum BrowserMemoryScope: Hashable, Sendable {
 }
 
 /// One note in the vault, as a listing shows it.
-struct BrowserMemoryBlockRow: Identifiable, Hashable, Sendable {
+struct BrowserMemoryBlockRow: Codable, Identifiable, Hashable, Sendable {
     /// The note's block ID.
     let id: String
     let title: String
@@ -42,11 +94,13 @@ struct BrowserMemoryBlockRow: Identifiable, Hashable, Sendable {
     /// Whether the note waits for the person's review, so Ask can't use it
     /// yet.
     var isPendingApproval = false
+    /// Whether the note lies in a folder the person added, which Ohm only reads.
+    var isExternal = false
 }
 
 /// A note waiting for the person's review: one an agent proposed, an
 /// imported rule, or a note edited outside Ohm.
-struct BrowserMemoryProposal: Identifiable, Hashable, Sendable {
+struct BrowserMemoryProposal: Codable, Identifiable, Hashable, Sendable {
     /// The note's block ID.
     let id: String
     let title: String
@@ -62,10 +116,12 @@ struct BrowserMemoryProposal: Identifiable, Hashable, Sendable {
     let updatedAt: Date
     /// Why to read it twice before approving it, in one line, or nil for nothing.
     let warning: String?
+    /// The Space the note belongs to, or nil for a shared one.
+    var spaceID: UUID?
 }
 
 /// One change the vault can still undo.
-struct BrowserMemoryJournalEntry: Identifiable, Hashable, Sendable {
+struct BrowserMemoryJournalEntry: Codable, Identifiable, Hashable, Sendable {
     let id: String
     let label: String
     let createdAt: Date
@@ -73,9 +129,12 @@ struct BrowserMemoryJournalEntry: Identifiable, Hashable, Sendable {
 }
 
 /// The vault at a glance, as Settings › Memory shows it.
-struct BrowserMemorySummary: Hashable, Sendable {
+struct BrowserMemorySummary: Codable, Hashable, Sendable {
     static let empty = BrowserMemorySummary()
 
+    var proactiveEnabled = false
+    var enabled = false
+    var spaces: [UUID: String] = [:]
     var vaultURL: URL?
     var sharedNotes = 0
     var spaceNotes = 0
@@ -99,9 +158,12 @@ struct BrowserMemoryFailure: LocalizedError, Hashable, Sendable {
 /// takes the access it acts for, and a private one reads and writes nothing.
 @MainActor
 protocol BrowserMemoryBackend: AnyObject {
+    func setProactive(_ enabled: Bool, for access: BrowserMemoryAccess) async throws
     func summary(for access: BrowserMemoryAccess) async throws -> BrowserMemorySummary
     func blocks(matching query: String, scope: BrowserMemoryScope?, for access: BrowserMemoryAccess) async throws
         -> [BrowserMemoryBlockRow]
+    /// Keeps the person's own words, for every Space or for the access's own.
+    func remember(_ text: String, scope: BrowserMemoryScope, for access: BrowserMemoryAccess) async throws
     /// Removes the note; returns the change that undoes it.
     func forget(_ blockID: String, for access: BrowserMemoryAccess) async throws -> String?
     func approve(_ blockID: String, expectedDigest: String, for access: BrowserMemoryAccess) async throws
@@ -109,6 +171,16 @@ protocol BrowserMemoryBackend: AnyObject {
     func undo(_ transactionID: String, for access: BrowserMemoryAccess) async throws
     /// Closes the index and drops every cache.
     func relieveMemoryPressure() async
+}
+
+extension BrowserMemoryBackend {
+    func setProactive(_: Bool, for _: BrowserMemoryAccess) async throws {
+        throw BrowserMemoryFailure(errorDescription: String(localized: "Memory isn’t available right now."))
+    }
+
+    func remember(_: String, scope _: BrowserMemoryScope, for _: BrowserMemoryAccess) async throws {
+        throw BrowserMemoryFailure(errorDescription: String(localized: "Memory isn’t available right now."))
+    }
 }
 
 // MARK: - Store
@@ -129,12 +201,18 @@ final class MemorySessionStore {
             guard access != oldValue else { return }
             accessGeneration &+= 1
             summary = nil
+            managedNotes = []
+            separateSpace = nil
             failure = nil
         }
     }
 
-    /// The vault at a glance, once `refresh()` read it.
+    /// Nil until the host has resolved which scopes the current Space may use.
+    private(set) var separateSpace: Bool?
+    private(set) var managedNotes: [ManagedMemoryNote] = []
+    var onLearnPastChats: (@MainActor (BrowserMemoryAccess) async throws -> [PastChatMemoryCandidate])?
     private(set) var summary: BrowserMemorySummary?
+    var revision: UInt64 = 0
     /// Why the last action didn't happen, or nil when it did.
     private(set) var failure: String?
 
@@ -143,16 +221,27 @@ final class MemorySessionStore {
     @ObservationIgnored var onForget: (@MainActor (String) -> Void)?
     @ObservationIgnored var onBringBack: (@MainActor (String) -> Void)?
 
+    @ObservationIgnored private let linkedBridge: OhmDeviceLinkBridge?
     @ObservationIgnored private let backend: any BrowserMemoryBackend
     @ObservationIgnored private var accessGeneration: UInt64 = 0
 
     // MARK: - Initializers
 
-    init(backend: any BrowserMemoryBackend) {
+    init(backend: any BrowserMemoryBackend, linkedBridge: OhmDeviceLinkBridge? = nil) {
+        self.linkedBridge = linkedBridge
         self.backend = backend
     }
 
     // MARK: - Actions - Reading
+
+    /// An event may signal a newly locked Space. Hide cached proposals immediately.
+    func invalidateRemoteSummary() {
+        guard access.isRemote else { return }
+        accessGeneration &+= 1
+        summary = nil
+        managedNotes = []
+        separateSpace = nil
+    }
 
     /// Reads the vault's counts, sizes, review queue and undoable changes.
     func refresh() async {
@@ -175,7 +264,113 @@ final class MemorySessionStore {
         return rows
     }
 
+    // MARK: - Actions - Management
+
+    private func request(_ action: MemoryManagementRequest.Action, access: BrowserMemoryAccess)
+        async throws -> MemoryManagementReply
+    {
+        guard !access.isPrivate else { throw CancellationError() }
+        let generation = accessGeneration
+        let result: MemoryManagementReply
+        if let local = backend as? OhmLocalMemoryBackend, !access.isRemote {
+            result = try await local.manageMemory(action, for: access) {
+                guard generation == self.accessGeneration else { throw CancellationError() }
+            }
+        } else if let linked = backend as? OhmLinkedMemoryBackend, let linkedBridge, access.isRemote {
+            let request = MemoryManagementRequest(spaceID: access.spaceID, action: action)
+            result = try await linkedBridge.call(linked.host, retryOnTransportError: action.isRead) {
+                try await $0.manageMemory(request)
+            }
+        } else {
+            throw MemoryNoteError.indexUnavailable
+        }
+        // Host change events invalidate reads immediately, including events sent for our own writes.
+        guard !Task.isCancelled, self.access == access, generation == accessGeneration || !action.isRead
+        else { throw CancellationError() }
+        return result
+    }
+
+    func loadManagedNotes() async {
+        await perform(refreshing: false) { access, _ in
+            guard case .notes(let notes, let separate) = try await request(.managedNotes, access: access)
+            else { throw MemoryNoteError.indexUnavailable }
+            managedNotes = notes
+            separateSpace = separate
+        }
+    }
+
+    func learningOptions() async throws -> MemoryLearningOptions {
+        guard case .options(let options) = try await request(.learningOptions, access: access)
+        else { throw MemoryNoteError.indexUnavailable }
+        return options
+    }
+
+    func recentChanges() async throws -> [MemoryChangeEntry] {
+        guard case .changes(let changes) = try await request(.recentChanges, access: access)
+        else { throw MemoryNoteError.indexUnavailable }
+        return changes
+    }
+
+    func manage(_ action: MemoryManagementRequest.Action) async throws {
+        guard case .saved = try await request(action, access: access) else { throw MemoryNoteError.indexUnavailable }
+        revision &+= 1
+    }
+
+    func learnPastChats() async throws -> [PastChatMemoryCandidate] {
+        guard !access.isPrivate, !access.isRemote, let onLearnPastChats else { throw CancellationError() }
+        let generation = accessGeneration
+        let candidates = try await onLearnPastChats(access)
+        guard generation == accessGeneration, !Task.isCancelled else { throw CancellationError() }
+        return candidates.filter { $0.change.sourceKind == .chat }
+    }
+
+    func saveReviewed(_ candidates: [PastChatMemoryCandidate]) async throws {
+        guard let local = backend as? OhmLocalMemoryBackend, !access.isPrivate, !access.isRemote
+        else { throw CancellationError() }
+        let generation = accessGeneration
+        let eligible = candidates.filter { $0.change.sourceKind == .chat }
+        guard generation == accessGeneration, !Task.isCancelled else { throw CancellationError() }
+        if let distiller = local.distiller {
+            _ = await distiller.approve(eligible)
+        } else {
+            for candidate in eligible {
+                guard generation == accessGeneration, !Task.isCancelled else { throw CancellationError() }
+                let report = try await local.vault.applyDistilledChanges(
+                    [candidate.change], verifiedAgainstUserText: candidate.change.quote, spaceID: access.spaceID,
+                    isPrivateSpace: access.isPrivate, isLockedSpace: false, preferences: .load())
+                guard report.rejected == 0 else { throw MemoryNoteError.refusedContent }
+            }
+        }
+        revision &+= 1
+    }
+
+    func clearNotes(_ notes: [ManagedMemoryNote]) async throws {
+        let expected = access
+        defer { revision &+= 1 }
+        for note in notes {
+            guard !access.isPrivate, access == expected, !Task.isCancelled else {
+                throw CancellationError()
+            }
+            _ = try await backend.forget(note.id, for: access)
+            onForget?(note.id)
+        }
+    }
+
     // MARK: - Actions - Notes
+
+    func setProactive(_ enabled: Bool) async {
+        await perform { access, _ in try await backend.setProactive(enabled, for: access) }
+    }
+
+    /// Keeps what the person wrote, which needs no review. Answers whether it was kept.
+    func remember(_ text: String, scope: BrowserMemoryScope) async -> Bool {
+        var isKept = false
+        await perform { capturedAccess, _ in
+            try await backend.remember(text, scope: scope, for: capturedAccess)
+            isKept = true
+        }
+        return isKept
+    }
 
     /// Forgets a note, and answers the way back.
     @discardableResult
@@ -238,8 +433,107 @@ final class MemorySessionStore {
                 summary = updated
             }
         } catch {
-            guard !Task.isCancelled, !(error is CancellationError), generation == accessGeneration else { return }
+            guard !Task.isCancelled, generation == accessGeneration else { return }
+            if capturedAccess.isRemote {
+                summary = nil
+                managedNotes = []
+                separateSpace = nil
+            }
+            guard !(error is CancellationError) else { return }
             failure = error.localizedDescription
         }
+    }
+}
+
+// MARK: - Local and paired memory management
+
+extension OhmLocalMemoryBackend {
+    /// Check ownership before calling the vault's ID-only editing methods. Recheck the session after
+    /// suspending for disk access, before making an edit or returning any data to a device.
+    func manageMemory(
+        _ action: MemoryManagementRequest.Action, for access: BrowserMemoryAccess,
+        authorize: @MainActor () async throws -> Void
+    ) async throws -> MemoryManagementReply {
+        guard !access.isPrivate else { throw CancellationError() }
+        let context = MemoryAccessContext(spaceID: access.spaceID?.uuidString, isPrivateSpace: false)
+        let owners = context.visibleOwners
+        func authorizeNote(_ id: String) async throws {
+            guard let note = try await vault.readNote(blockID: id, context: context),
+                owners.contains(note.owner), note.isApproved, note.metadata.status == .current
+            else { throw CancellationError() }
+            try await authorize()
+        }
+        switch action {
+        case .managedNotes:
+            let notes = try await vault.listManagedNotes(spaceID: access.spaceID, includeSuperseded: true)
+            return .notes(
+                notes.filter {
+                    $0.isApproved && ($0.metadata.status == .current || $0.metadata.status == .superseded)
+                }.map(ManagedMemoryNote.init), separate: !owners.contains(.shared))
+        case .edit(let id, let text, let rawCategory):
+            guard let category = MemoryCategory(rawValue: rawCategory) else { throw MemoryNoteError.refusedContent }
+            try await authorizeNote(id)
+            try await vault.editNote(id: id, newText: text, category: category)
+        case .pin(let id, let enabled):
+            try await authorizeNote(id)
+            try await vault.setPinned(enabled, id: id)
+        case .lock(let id, let enabled):
+            try await authorizeNote(id)
+            try await vault.setLocked(enabled, id: id)
+        case .mute(let id, let enabled):
+            try await authorizeNote(id)
+            try await vault.setMuted(enabled, id: id)
+        case .setScope(let id, let shared):
+            guard let space = access.spaceID else { throw CancellationError() }
+            let target = shared ? MemoryOwner.shared : .space(space)
+            guard owners.contains(target) else { throw CancellationError() }
+            try await authorizeNote(id)
+            try await vault.setScope(target, id: id)
+        case .recentChanges:
+            let changes = try await vault.recentChanges(limit: 256)
+            return .changes(changes.filter { owners.contains($0.owner) })
+        case .undoChange(let id):
+            guard let entry = try await vault.recentChanges(limit: 256).first(where: { $0.id == id }),
+                owners.contains(entry.owner)
+            else { throw CancellationError() }
+            try await authorize()
+            try await vault.undoChange(id: id)
+            if entry.kind != .confirm { ask?.concealMemory(entry.noteID) }
+            if let restored = entry.replacedID { ask?.revealMemory(restored) }
+        case .learningOptions:
+            let prefs = MemoryLearningPreferences.load()
+            let summary = try await summary(for: access)
+            return .options(
+                MemoryLearningOptions(
+                    chats: prefs.learnFromChats && summary.proactiveEnabled, activity: prefs.learnFromActivity,
+                    separate: access.spaceID.map { prefs.separateMemorySpaceIDs.contains($0) } ?? false,
+                    categories: prefs.enabledCategories, model: prefs.distillationModel, cadence: prefs.cadence,
+                    activityEnabled: ActivityWatcherPreferences.load().isEnabled))
+        case .configure(let data):
+            let options = try DeviceLinkCodec.decode(MemoryLearningOptions.self, from: data)
+            let summary = try await summary(for: access)
+            try await authorize()
+            var prefs = MemoryLearningPreferences.load()
+            guard !options.activity || prefs.learnFromActivity || ActivityWatcherPreferences.load().isEnabled
+            else { throw MemoryNoteError.refusedContent }
+            if summary.proactiveEnabled != options.chats {
+                try await setProactive(options.chats, for: access)
+            }
+            prefs.learnFromChats = options.chats
+            prefs.learnFromActivity = options.activity
+            prefs.enabledCategories = options.categories
+            prefs.distillationModel = options.model
+            prefs.cadence = options.cadence
+            if let space = access.spaceID {
+                if options.separate {
+                    prefs.separateMemorySpaceIDs.insert(space)
+                } else {
+                    prefs.separateMemorySpaceIDs.remove(space)
+                }
+            }
+            prefs.save()
+            onChange?()
+        }
+        return .saved
     }
 }

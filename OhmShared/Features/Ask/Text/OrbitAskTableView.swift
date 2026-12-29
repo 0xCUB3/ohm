@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Rows with lines between them, as wide as the reply. Cells wrap, a table with many columns scrolls, and it is copied
-/// as a table wherever it goes.
+/// Rows with lines between them, as wide as the reply. Cells wrap, a table with more columns than fit scrolls, and it is
+/// copied as a table wherever it goes.
 struct OrbitAskTableView: View {
     // MARK: - Static Variables
 
@@ -17,7 +17,7 @@ struct OrbitAskTableView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.orbitAskFound) private var found
     @Environment(\.orbitAskLinks) private var links
-    @State private var width: CGFloat = 0
+    @Environment(\.orbitAskWidth) private var contentWidth
     @State private var isHovered = false
 
     private var prose: OrbitAskProse { OrbitAskProse(metrics: metrics, colorScheme: colorScheme, links: links) }
@@ -25,29 +25,37 @@ struct OrbitAskTableView: View {
     // MARK: - Body
 
     var body: some View {
-        ScrollView(.horizontal) { grid(width: width) }
-            .defaultScrollAnchor(.leading)
-            .scrollIndicators(.automatic)
-            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-            .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
-            .overlay(alignment: .topTrailing) {
-                #if os(macOS)
-                    copyMenu.opacity(isHovered ? 1 : 0).animation(.easeOut(duration: 0.14), value: isHovered)
-                #endif
+        let minimumWidth = CGFloat(headers.count) * Self.minimumColumnWidth
+        let scrolls = contentWidth.map { $0 > 0 && minimumWidth > $0 } ?? false
+        Group {
+            if scrolls {
+                ScrollView(.horizontal) { grid(width: minimumWidth) }
+                    .defaultScrollAnchor(.leading)
+                    .scrollIndicators(.automatic)
+                    .scrollIndicatorsFlash(onAppear: true)
+                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            } else {
+                grid().frame(maxWidth: .infinity, alignment: .leading)
             }
-            .contentShape(Rectangle())
-            .onHover { isHovered = $0 }
-            .contextMenu { copies }
-            .environment(
-                \.orbitAskTextActions,
-                [
-                    OrbitAskTextAction(title: String(localized: "Copy Table"), symbol: "tablecells", perform: copyTable)
-                ])
+        }
+        .overlay(alignment: .topTrailing) {
+            #if os(macOS)
+                copyMenu.opacity(isHovered ? 1 : 0).animation(OhmMotion.hoverFade, value: isHovered)
+            #endif
+        }
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
+        .contextMenu { copies }
+        .environment(
+            \.orbitAskTextActions,
+            [
+                OrbitAskTextAction(title: String(localized: "Copy Table"), symbol: "tablecells", perform: copyTable)
+            ])
     }
 
     // MARK: - Actions - Subviews
 
-    private func grid(width: CGFloat, isPicture: Bool = false) -> some View {
+    private func grid(width: CGFloat? = nil, isPicture: Bool = false) -> some View {
         Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
             GridRow {
                 ForEach(Array(headers.enumerated()), id: \.offset) { column, header in
@@ -66,7 +74,7 @@ struct OrbitAskTableView: View {
                 }
             }
         }
-        .frame(width: max(width, CGFloat(headers.count) * Self.minimumColumnWidth), alignment: .leading)
+        .frame(width: width, alignment: .leading)
     }
 
     private func cell(
@@ -198,7 +206,8 @@ struct OrbitAskTableView: View {
     private func copyImage() {
         let look = OrbitAskVisualTheme(
             colorScheme: colorScheme, environment: EnvironmentValues(), fontSize: metrics.size)
-        let picture = grid(width: max(width, 320), isPicture: true).padding(20).background(look.ground)
+        let pictureWidth = max(contentWidth ?? 0, 320, CGFloat(headers.count) * Self.minimumColumnWidth)
+        let picture = grid(width: pictureWidth, isPicture: true).padding(20).background(look.ground)
         let renderer = ImageRenderer(content: picture.environment(\.colorScheme, colorScheme))
         renderer.scale = 2
         if let png = renderer.cgImage?.ohmPNG { OrbitAskMarkdownView.copyImage(png) }

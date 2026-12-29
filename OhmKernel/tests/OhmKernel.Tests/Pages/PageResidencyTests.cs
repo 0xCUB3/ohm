@@ -12,6 +12,8 @@ namespace OhmKernel.Tests;
 /// and a tab whose page was unloaded restores it only while the tab is still
 /// open.
 public sealed partial class BrowserContractsTests {
+    #region Actions - Page residency
+
     /// A host on `platform`, the desktop by default, whose clock the test
     /// moves, on an engine that can bring pages back, with one window open
     /// over a saved session whose one tab keeps its page loaded.
@@ -49,6 +51,58 @@ public sealed partial class BrowserContractsTests {
     /// The pages the core asked the engine to close keeping their state.
     private static HashSet<Guid> UnloadedPages(RecordingEngine binding) =>
         [.. binding.Commands.OfType<ClosePage>().Where(closing => closing.KeepsState).Select(closing => closing.PageId)];
+
+    [Fact]
+    public void OrdinaryTabStaysResidentAfterHidingUntilItsLastConsumerLeaves() {
+        var (app, engine, binding, clock, workspace, window, space, _) = ResidentHost();
+        using var disposal = app;
+        var (_, page) = ShowNewTab(app, engine, clock, workspace, window, space, "https://shared.example/");
+        var (share, agent) = (Guid.NewGuid(), Guid.NewGuid());
+        app.Send(new AcquirePageResidency(page, share));
+        app.Send(new AcquirePageResidency(page, share));
+        ShowNewTab(app, engine, clock, workspace, window, space, "https://shown.example/");
+        app.Send(new AcquirePageResidency(page, agent));
+        clock.Now += TimeSpan.FromMinutes(30);
+        Assert.Empty(Unloaded(app.Drain()));
+        app.Send(new ReleasePageResidency(page, share));
+        app.Send(new ReleasePageResidency(page, share));
+        app.Send(new ReportMemoryPressure(MemoryPressureLevel.Critical));
+        Assert.Empty(UnloadedPages(binding));
+        Assert.Equal([page], Unloaded(app.Send(new ReleasePageResidency(page, agent))));
+        Assert.Equal(new ClosePage(page, KeepsState: true), binding.Commands[^1]);
+    }
+
+    [Fact]
+    public void LastReleasePaysBackBudgetOverflowBeforeTheIdleDeadline() {
+        var (app, engine, binding, clock, workspace, window, space, _) = ResidentHost();
+        using var disposal = app;
+        var (_, first) = ShowNewTab(app, engine, clock, workspace, window, space, "https://first.example/");
+        var token = Guid.NewGuid();
+        app.Send(new AcquirePageResidency(first, token));
+        int budget = DevicePlatform.Desktop.Tabs.LivePageBudget!.Value;
+        for (int index = 0; index < budget; index++) {
+            var (_, page) = ShowNewTab(app, engine, clock, workspace, window, space, $"https://page{index}.example/");
+            app.Send(new AcquirePageResidency(page, Guid.NewGuid()));
+        }
+        Assert.Empty(UnloadedPages(binding));
+        Assert.Equal([first], Unloaded(app.Send(new ReleasePageResidency(first, token))));
+    }
+
+    [Fact]
+    public void ClosingAHeldTabDiscardsItsHoldsAndRejectsLateConsumers() {
+        var (app, engine, binding, clock, workspace, window, space, _) = ResidentHost();
+        using var disposal = app;
+        var (tab, page) = ShowNewTab(app, engine, clock, workspace, window, space, "https://shared.example/");
+        var token = Guid.NewGuid();
+        app.Send(new AcquirePageResidency(page, token));
+        app.Send(new CloseTab(workspace, window, space, tab));
+        Assert.DoesNotContain(app.Workspace(workspace).Current.KnownSpace(space).Tabs, item => item.Id == tab);
+        // On the Mac the page pool releases the archived tab's page.
+        app.Send(new ReleasePage(page, KeepsState: true));
+        Assert.Equal(new ClosePage(page, KeepsState: true), binding.Commands[^1]);
+        Assert.Equal(new UnknownPage(page), Refusal(app, new ReleasePageResidency(page, token)));
+        Assert.Equal(new UnknownPage(page), Refusal(app, new AcquirePageResidency(page, token)));
+    }
 
     [Fact]
     public void PressureLeavesAnAgentsOwnPagesUntilThePersonTakesThem() {
@@ -140,6 +194,32 @@ public sealed partial class BrowserContractsTests {
     }
 
     [Fact]
+    public void ASharedPinLosesItsKeptPageWhenItsOwnerStopsSharingIt() {
+        const string address = "https://shared.example/";
+        var (owner, client, profile, pin) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        var session = SessionOf(
+            SpaceOf(owner, profile, "Work", tabs: [TabOf(pin, url: address, placement: "pinned")]),
+            Joined(SpaceOf(client, Guid.NewGuid(), "Client"), owner, profile, at: 100));
+        var (app, engine, binding, workspace, window) = PageHost(session);
+        using var disposal = app;
+        app.Send(new ShowSpace(window, client));
+        var page = Guid.NewGuid();
+        app.Send(new OpenPage(page, workspace, client, pin, window));
+        app.Report(engine, new PageCreated(page));
+        app.Report(engine, new PageHistoryReported(page, [new PageHistoryEntry(Guid.NewGuid(), address, "")], 0));
+        app.Send(new ReleasePage(page, KeepsState: true));
+        app.Report(engine, new PageClosed(page, new PageRestoreState(address, [1])));
+        app.Send(new ShowSpace(window, owner));
+        Assert.NotNull(app.Query(new ArchivedPageHistory(page)).Archive);
+
+        app.Send(new TogglePin(workspace, owner, pin));
+        Assert.Null(app.Query(new ArchivedPageHistory(page)).Archive);
+        app.Send(new TogglePin(workspace, owner, pin));
+        app.Send(new OpenPage(Guid.NewGuid(), workspace, client, pin, window));
+        Assert.Null(Assert.IsType<CreatePage>(binding.Commands[^1]).RestoreState);
+    }
+
+    [Fact]
     public void TheLivePageBudgetUnloadsThePagesOffScreenLongestAndNeverOneItMayNotTake() {
         var (app, engine, binding, clock, workspace, window, space, keptTab) = ResidentHost();
         using var disposal = app;
@@ -149,9 +229,11 @@ public sealed partial class BrowserContractsTests {
         var (_, blank) = ShowNewTab(app, engine, clock, workspace, window, space, "https://blank.example/", blank: true);
         var (_, playing) = ShowNewTab(app, engine, clock, workspace, window, space, "https://playing.example/");
         app.Report(engine, new PageStateChanged(playing, Showing("https://playing.example/") with { Media = PageMediaActivity.Playing }));
-        var protectedPages = new[] { kept, blank, playing };
+        var (_, shared) = ShowNewTab(app, engine, clock, workspace, window, space, "https://shared.example/");
+        app.Send(new AcquirePageResidency(shared, Guid.NewGuid()));
+        var protectedPages = new[] { kept, blank, playing, shared };
 
-        // However many tabs open, the desktop keeps to its budget: the three
+        // However many tabs open, the desktop keeps to its budget: the four
         // pages it may not take, the one on screen, and those off screen the
         // shortest.
         int budget = DevicePlatform.Desktop.Tabs.LivePageBudget!.Value;
@@ -172,6 +254,87 @@ public sealed partial class BrowserContractsTests {
     [InlineData(128, 64)]
     public void AComputerWithMoreMemoryKeepsMorePagesLoaded(long gigabytes, int pages) =>
         Assert.Equal(pages, TabRules.LivePagesFor(gigabytes << 30));
+
+    [Theory]
+    [InlineData(false, 30)]
+    [InlineData(true, 10)]
+    public void IdlePagesExpireInOrderWithoutOpeningAnotherPage(bool mobile, int minutes) {
+        var (app, engine, binding, clock, workspace, window, space, _) = ResidentHost(mobile ? DevicePlatform.Mobile : DevicePlatform.Desktop);
+        using var disposal = app;
+        var (_, first) = ShowNewTab(app, engine, clock, workspace, window, space, "https://first.example/");
+        var (_, second) = ShowNewTab(app, engine, clock, workspace, window, space, "https://second.example/");
+        ShowNewTab(app, engine, clock, workspace, window, space, "https://shown.example/");
+        clock.Now += TimeSpan.FromMinutes(minutes - 1) - TimeSpan.FromTicks(1);
+        Assert.Empty(Unloaded(app.Drain()));
+        clock.Now += TimeSpan.FromTicks(1);
+        Assert.Equal([first], Unloaded(app.Drain()));
+        Assert.Equal(new ClosePage(first, KeepsState: true), binding.Commands[^1]);
+        clock.Now += TimeSpan.FromMinutes(1);
+        Assert.Equal([second], Unloaded(app.Drain()));
+        Assert.Empty(Unloaded(app.Drain()));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EndingPlaybackOrTheLastHoldRearmsTheHostWakeForTheRemainingIdleTime(bool held) {
+        var (app, engine, binding, clock, workspace, window, space, _) = ResidentHost();
+        using var disposal = app;
+        var snapshot = Showing("https://playing.example/");
+        var (_, playing) = ShowNewTab(app, engine, clock, workspace, window, space, snapshot.Url!);
+        var token = Guid.NewGuid();
+        if (held) app.Send(new AcquirePageResidency(playing, token));
+        else app.Report(engine, new PageStateChanged(playing, snapshot with { Media = PageMediaActivity.Playing }));
+        ShowNewTab(app, engine, clock, workspace, window, space, "https://shown.example/");
+        var remaining = TimeSpan.FromMilliseconds(50);
+        clock.Now += TimeSpan.FromMinutes(30) - remaining;
+        if (held) app.Send(new ReleasePageResidency(playing, token));
+        else app.Report(engine, new PageStateChanged(playing, snapshot));
+        app.Drain();
+        var woke = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        app.SetWake(() => woke.TrySetResult());
+        clock.Now += remaining;
+        await woke.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Empty(UnloadedPages(binding));
+        Assert.Equal([playing], Unloaded(app.Drain()));
+    }
+
+    [Fact]
+    public void IdleExpiryProtectsTheVisibleSplitKeptTabsAgentsAndMediaUntilPlaybackEnds() {
+        var (app, engine, binding, clock, workspace, window, space, keptTab) = ResidentHost();
+        using var disposal = app;
+        app.Send(new TogglePin(workspace, space, keptTab));
+        var kept = Guid.NewGuid();
+        app.Send(new OpenPage(kept, workspace, space, keptTab, window));
+        app.Report(engine, new PageCreated(kept));
+        app.Report(engine, new PageStateChanged(kept, Showing("https://example.com/article#one")));
+        var (tab, agent) = (Guid.NewGuid(), Guid.NewGuid());
+        app.Send(new OpenAgentTab(workspace, space, tab, Guid.NewGuid(), "https://agent.example/"));
+        app.Send(new OpenPage(agent, workspace, space, tab, window));
+        app.Report(engine, new PageCreated(agent));
+        app.Report(engine, new PageStateChanged(agent, Showing("https://agent.example/")));
+
+        Guid Playing(string address, PageMediaActivity media) {
+            var (_, page) = ShowNewTab(app, engine, clock, workspace, window, space, address);
+            app.Report(engine, new PageStateChanged(page, Showing(address) with { Media = media }));
+            return page;
+        }
+
+        var playing = Playing("https://playing.example/", PageMediaActivity.Playing);
+        Playing("https://floating.example/", PageMediaActivity.PictureInPicture);
+        Playing("https://sharing.example/", PageMediaActivity.Capturing);
+        var (_, idle) = ShowNewTab(app, engine, clock, workspace, window, space, "https://idle.example/");
+        var (left, _) = ShowNewTab(app, engine, clock, workspace, window, space, "https://left.example/");
+        var (right, _) = ShowNewTab(app, engine, clock, workspace, window, space, "https://right.example/");
+        app.Send(new JoinSplit(workspace, window, space, right, left, null));
+        clock.Now += TimeSpan.FromMinutes(30);
+        Assert.Equal([idle], Unloaded(app.Drain()));
+        Assert.Equal([idle], UnloadedPages(binding));
+
+        app.Report(engine, new PageStateChanged(playing, Showing("https://playing.example/")));
+        Assert.Equal([playing], Unloaded(app.Drain()));
+        Assert.Equal(new ClosePage(playing, KeepsState: true), binding.Commands[^1]);
+    }
 
     [Fact]
     public void APageOffScreenPastTheIdleLimitUnloadsWhenAnotherBecomesLive() {
@@ -204,4 +367,6 @@ public sealed partial class BrowserContractsTests {
         Assert.Equal([second, third], critical);
         Assert.DoesNotContain(shown, critical);
     }
+
+    #endregion
 }

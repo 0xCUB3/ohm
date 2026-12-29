@@ -15,12 +15,15 @@ public unsafe struct OhmBuffer {
 }
 
 public static unsafe partial class Exports {
-    #region Variables
+    #region Static Variables
 
     private static readonly ConcurrentDictionary<ulong, OhmApp> Apps = new();
     private static readonly ConcurrentDictionary<ulong, byte> DestroyingApps = new();
+    private static readonly ConcurrentDictionary<nint, byte> SensitiveBuffers = new();
     /// Answers the queries that read no state, which need no app.
     private static readonly StandaloneAnswers Standalone = new();
+
+    private static int sensitiveBufferCount;
 
     #endregion
 
@@ -87,17 +90,20 @@ public static unsafe partial class Exports {
         *output = default;
         if (window == null) return CoreStatus.InvalidArgument;
         if (!Apps.TryGetValue(app, out var ohm)) return CoreStatus.InvalidHandle;
-        var writer = new WireWriter();
+        var writer = WireWriter.Rent();
+        bool sensitive = false;
         try {
             if (!Guid.TryParseExact(Marshal.PtrToStringUTF8((nint)window), "D", out var windowId))
                 return CoreStatus.InvalidArgument;
-            WriteChanges(writer, ohm.TransientFrameRemoved(windowId));
-            *output = Allocate(writer.WrittenSpan);
+            var changes = ohm.TransientFrameRemoved(windowId);
+            sensitive = HasSensitiveChange(changes);
+            WriteChanges(writer, changes);
+            *output = Allocate(writer.WrittenSpan, sensitive);
             return CoreStatus.Ok;
         } catch {
             return CoreStatus.InternalError;
         } finally {
-            writer.Clear();
+            writer.Return(sensitive);
         }
     }
 
@@ -108,6 +114,8 @@ public static unsafe partial class Exports {
         if (output == null) return CoreStatus.InvalidArgument;
         *output = default;
         if (!Apps.TryGetValue(app, out var ohm)) return CoreStatus.InvalidHandle;
+        WireWriter? writer = null;
+        bool sensitive = false;
         try {
             if (!Guid.TryParseExact(Marshal.PtrToStringUTF8((nint)page), "D", out var pageId)
                 || !Guid.TryParseExact(Marshal.PtrToStringUTF8((nint)source), "D", out var sourceId)
@@ -117,17 +125,24 @@ public static unsafe partial class Exports {
                 ohm.CheckShownPageHandoff(pageId, sourceId, destinationId);
                 return CoreStatus.Ok;
             }
-            var writer = new WireWriter();
-            WriteChanges(writer, ohm.CommitShownPageHandoff(pageId, sourceId, destinationId));
-            *output = Allocate(writer.WrittenSpan);
+            writer = WireWriter.Rent();
+            var changes = ohm.CommitShownPageHandoff(pageId, sourceId, destinationId);
+            sensitive = HasSensitiveChange(changes);
+            WriteChanges(writer, changes);
+            *output = Allocate(writer.WrittenSpan, sensitive);
             return CoreStatus.Ok;
         } catch (Rejected rejected) {
-            var writer = new WireWriter();
+            writer ??= WireWriter.Rent();
+            if (sensitive) writer.Clear();
+            else writer.Reset();
+            sensitive = true;
             ContractCodec.WriteRejection(writer, rejected.Rejection);
-            *output = Allocate(writer.WrittenSpan);
+            *output = Allocate(writer.WrittenSpan, sensitive: true);
             return CoreStatus.Rejected;
         } catch {
             return CoreStatus.InternalError;
+        } finally {
+            writer?.Return(sensitive);
         }
     }
 
@@ -166,22 +181,33 @@ public static unsafe partial class Exports {
         try {
             if (!Apps.TryGetValue(app, out var ohm)) return CoreStatus.InvalidHandle;
             var changes = ohm.Drain();
-            var writer = new WireWriter();
-            WriteChanges(writer, changes);
-            *output = Allocate(writer.WrittenSpan);
-            return CoreStatus.Ok;
+            bool sensitive = HasSensitiveChange(changes);
+            var writer = WireWriter.Rent();
+            try {
+                WriteChanges(writer, changes);
+                *output = Allocate(writer.WrittenSpan, sensitive);
+                return CoreStatus.Ok;
+            } finally {
+                writer.Return(sensitive);
+            }
         } catch { return CoreStatus.InternalError; }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "ohm_app_dispatch", CallConvs = [typeof(CallConvCdecl)])]
-    public static int AppDispatch(ulong app, byte* intent, nuint length, OhmBuffer* output) =>
-        Call(app, intent, length, output, ContractCodec.MaximumIntentBytes, (ohm, reader, writer) =>
-            WriteChanges(writer, ohm.Send(Finished(ContractCodec.ReadIntent(reader), reader))));
+    public static int AppDispatch(ulong app, byte* intent, nuint length, OhmBuffer* output) {
+        if (output == null) return CoreStatus.InvalidArgument;
+        *output = default;
+        if (!Apps.TryGetValue(app, out var ohm)) return CoreStatus.InvalidHandle;
+        return Run(intent, length, output, dispatchTarget: ohm, queryTarget: null);
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "ohm_app_query", CallConvs = [typeof(CallConvCdecl)])]
-    public static int AppQuery(ulong app, byte* query, nuint length, OhmBuffer* output) =>
-        Call(app, query, length, output, ContractCodec.MaximumQueryBytes, (ohm, reader, writer) =>
-            ContractCodec.WriteAnswer(writer, ohm, Finished(ContractCodec.ReadQuery(reader), reader)));
+    public static int AppQuery(ulong app, byte* query, nuint length, OhmBuffer* output) {
+        if (output == null) return CoreStatus.InvalidArgument;
+        *output = default;
+        if (!Apps.TryGetValue(app, out var ohm)) return CoreStatus.InvalidHandle;
+        return Run(query, length, output, dispatchTarget: null, queryTarget: ohm);
+    }
 
     /// The address of the app's content filter slot, for an engine binding that
     /// checks each request itself with `ohm_content_filter_slot_check`, which
@@ -210,17 +236,21 @@ public static unsafe partial class Exports {
         if (fingerprintLength != (nuint)ContractCodec.Fingerprint.Length
             || !new ReadOnlySpan<byte>(fingerprint, (int)fingerprintLength).SequenceEqual(ContractCodec.Fingerprint))
             return CoreStatus.VersionMismatch;
-        return Run(query, length, output, ContractCodec.MaximumQueryBytes, (reader, writer) =>
-            ContractCodec.WriteAnswer(writer, Standalone, Finished(ContractCodec.ReadQuery(reader), reader)));
+        return Run(query, length, output, dispatchTarget: null, queryTarget: Standalone);
     }
 
-    /// Clears the buffer's bytes before it releases them, since an answer may
-    /// hold passwords the core read or wrote for the caller.
+    /// Clears a sensitive buffer's bytes before it releases them, since an
+    /// answer may hold passwords the core read or wrote for the caller.
     [UnmanagedCallersOnly(EntryPoint = "ohm_buffer_free", CallConvs = [typeof(CallConvCdecl)])]
     public static void BufferFree(OhmBuffer* buffer) {
         if (buffer == null) return;
-        if (buffer->Bytes != null) NativeMemory.Clear(buffer->Bytes, buffer->Length);
-        NativeMemory.Free(buffer->Bytes);
+        if (buffer->Bytes != null) {
+            if (Volatile.Read(ref sensitiveBufferCount) != 0 && SensitiveBuffers.TryRemove((nint)buffer->Bytes, out _)) {
+                Interlocked.Decrement(ref sensitiveBufferCount);
+                NativeMemory.Clear(buffer->Bytes, buffer->Length);
+            }
+            NativeMemory.Free(buffer->Bytes);
+        }
         *buffer = default;
     }
 
@@ -240,15 +270,24 @@ public static unsafe partial class Exports {
             if (length != (nuint)ContractCodec.Fingerprint.Length
                 || !new ReadOnlySpan<byte>(fingerprint, (int)length).SequenceEqual(ContractCodec.Fingerprint))
                 return CoreStatus.VersionMismatch;
-            var reader = new WireReader(new ReadOnlySpan<byte>(configuration, (int)configurationLength).ToArray());
-            var settings = Finished(ContractCodec.ReadAppConfiguration(reader), reader);
+            AppConfiguration settings;
+            var reader = WireReader.Rent(configuration, (int)configurationLength);
+            try {
+                settings = Finished(ContractCodec.ReadAppConfiguration(reader), reader);
+            } finally {
+                reader.Return();
+            }
             try {
                 return body(settings);
             } catch (Rejected refused) {
-                var writer = new WireWriter();
-                ContractCodec.WriteRejection(writer, refused.Rejection);
-                *rejection = Allocate(writer.WrittenSpan);
-                return CoreStatus.Rejected;
+                var writer = WireWriter.Rent();
+                try {
+                    ContractCodec.WriteRejection(writer, refused.Rejection);
+                    *rejection = Allocate(writer.WrittenSpan, sensitive: true);
+                    return CoreStatus.Rejected;
+                } finally {
+                    writer.Return(clear: true);
+                }
             }
         } catch (WireFormatException) {
             return CoreStatus.InvalidMessage;
@@ -265,38 +304,150 @@ public static unsafe partial class Exports {
         if (output == null) return CoreStatus.InvalidArgument;
         *output = default;
         if (!Apps.TryGetValue(app, out var ohm)) return CoreStatus.InvalidHandle;
-        return Run(input, length, output, maximumBytes, (reader, writer) => run(ohm, reader, writer));
-    }
-
-    /// Decodes one message and runs it, as `Call` does, without an app. The
-    /// core's copies of the message and its answer are cleared once the
-    /// caller holds the answer, since either may hold passwords.
-    private static int Run(byte* input, nuint length, OhmBuffer* output, Func<int, int> maximumBytes, Action<WireReader, WireWriter> run) {
         if (input == null && length != 0) return CoreStatus.InvalidArgument;
         int tag = WireReader.PeekTag(new ReadOnlySpan<byte>(input, (int)Math.Min(length, (nuint)WireReader.MaximumTagBytes)));
         if (length > (nuint)maximumBytes(tag)) return CoreStatus.LimitExceeded;
-        byte[] message = new ReadOnlySpan<byte>(input, (int)length).ToArray();
-        var writer = new WireWriter();
+        var reader = WireReader.Rent(input, (int)length);
+        var writer = WireWriter.Rent();
+        bool sensitive = false;
         try {
-            var reader = new WireReader(message);
             try {
-                run(reader, writer);
+                run(ohm, reader, writer);
             } catch (Rejected rejected) {
-                var rejection = new WireWriter();
-                ContractCodec.WriteRejection(rejection, rejected.Rejection);
-                *output = Allocate(rejection.WrittenSpan);
+                writer.Reset();
+                sensitive = true;
+                ContractCodec.WriteRejection(writer, rejected.Rejection);
+                *output = Allocate(writer.WrittenSpan, sensitive: true);
                 return CoreStatus.Rejected;
             }
-            *output = Allocate(writer.WrittenSpan);
+            *output = Allocate(writer.WrittenSpan, sensitive: false);
             return CoreStatus.Ok;
         } catch (WireFormatException) {
             return CoreStatus.InvalidMessage;
         } catch {
             return CoreStatus.InternalError;
         } finally {
-            Array.Clear(message);
-            writer.Clear();
+            reader.Return();
+            writer.Return(sensitive);
         }
+    }
+
+    /// Decodes one message directly from caller memory and runs it. The
+    /// pooled writer is zeroed before reuse whenever the message or answer may
+    /// carry secrets, and returned buffers carrying secrets are cleared on free.
+    private static int Run(byte* input, nuint length, OhmBuffer* output, OhmApp? dispatchTarget, IQueryAnswers? queryTarget) {
+        if (input == null && length != 0) return CoreStatus.InvalidArgument;
+        int tag = WireReader.PeekTag(new ReadOnlySpan<byte>(input, (int)Math.Min(length, (nuint)WireReader.MaximumTagBytes)));
+        int maximumBytes = dispatchTarget is not null
+            ? ContractCodec.MaximumIntentBytes(tag)
+            : ContractCodec.MaximumQueryBytes(tag);
+        if (length > (nuint)maximumBytes) return CoreStatus.LimitExceeded;
+        var reader = WireReader.Rent(input, (int)length);
+        var writer = WireWriter.Rent();
+        bool sensitive = false;
+        try {
+            try {
+                if (dispatchTarget is not null) {
+                    var message = Finished(ContractCodec.ReadIntent(reader), reader);
+                    sensitive = IsSensitiveIntent(message);
+                    var changes = dispatchTarget.Send(message);
+                    sensitive |= HasSensitiveChange(changes);
+                    WriteChanges(writer, changes);
+                } else {
+                    var message = Finished(ContractCodec.ReadQuery(reader), reader);
+                    sensitive = IsSensitiveQuery(message);
+                    ContractCodec.WriteAnswer(writer, queryTarget!, message);
+                }
+            } catch (Rejected rejected) {
+                if (sensitive) writer.Clear();
+                else writer.Reset();
+                sensitive = true;
+                ContractCodec.WriteRejection(writer, rejected.Rejection);
+                *output = Allocate(writer.WrittenSpan, sensitive: true);
+                return CoreStatus.Rejected;
+            }
+            *output = Allocate(writer.WrittenSpan, sensitive);
+            return CoreStatus.Ok;
+        } catch (WireFormatException) {
+            return CoreStatus.InvalidMessage;
+        } catch {
+            return CoreStatus.InternalError;
+        } finally {
+            reader.Return();
+            writer.Return(sensitive);
+        }
+    }
+
+    /// Whether an intent or its response may carry passwords, authentication
+    /// answers, vault data, sync secrets or private prompt input.
+    internal static bool IsSensitiveIntent(Intent intent) => intent is
+        AdoptLegacySession
+        or AnswerAuthentication
+        or AnswerDownloadDestination
+        or AnswerScriptDialog
+        or AnswerWindowPrompt
+        or BeginUnlockingSpace
+        or ConfigureCloudSync
+        or FinishUnlockingSpace
+        or ImportFilterBackup
+        or ImportReviewedSpaces
+        or ImportSpaces
+        or IncludeImportPasswords
+        or MergePeerSyncRecords
+        or MergeSyncRecords
+        or ReviewImport
+        or SetCredentialPreferences
+        or SetSyncPart
+        or SettleCloudOverwrite;
+
+    /// Whether a query or its answer may carry passwords, vault entries,
+    /// one-time codes, autofill secrets, card details, sync secrets or
+    /// prompt state.
+    internal static bool IsSensitiveQuery(object query) => query is
+        AddressFill
+        or AuthenticationSource
+        or AutofillCapture
+        or CardDetails
+        or CardFill
+        or CredentialAccess
+        or CredentialCapture
+        or CredentialExport
+        or CredentialFill
+        or CredentialImportPreview
+        or CredentialSave
+        or CredentialSaveCheck
+        or CredentialSaveMatch
+        or CredentialsFillingPage
+        or ExportFilterBackup
+        or ExportWorkspace
+        or HttpAuthenticationChallengePlan
+        or HttpAuthenticationSavePlan
+        or ImportPasswordDestinations
+        or ImportPreview
+        or MostRecentCredential
+        or OneTimeCode
+        or ParseCodeSetup
+        or PasskeyAccess
+        or PasswordHealth
+        or PasswordImportPreview
+        or PreparedPagePrompt
+        or SpreadOneTimeCode
+        or StrongPassword
+        or SyncJournalManifest
+        or SyncPartsKeptHere
+        or WindowPromptQueue;
+
+    /// Whether any change in a batch wraps a sensitive intent.
+    internal static bool HasSensitiveChange(IReadOnlyList<Change> changes) {
+        for (int index = 0; index < changes.Count; index++) {
+            if (changes[index] is PlatformActionRequested { Action: BeginSpaceLockRemoval { Intent: var removal } }
+                && IsSensitiveIntent(removal))
+                return true;
+            if (changes[index] is PlatformActionRequested { Action: VerifySpaceProtection { Intent: var protection } }
+                && IsSensitiveIntent(protection))
+                return true;
+        }
+        return false;
     }
 
     private static void Wake(nint callback, nint context) => ((delegate* unmanaged[Cdecl]<nint, void>)callback)(context);
@@ -312,9 +463,13 @@ public static unsafe partial class Exports {
         return message;
     }
 
-    private static OhmBuffer Allocate(ReadOnlySpan<byte> bytes) {
+    private static OhmBuffer Allocate(ReadOnlySpan<byte> bytes, bool sensitive = true) {
         var memory = (byte*)NativeMemory.Alloc((nuint)Math.Max(bytes.Length, 1));
         bytes.CopyTo(new Span<byte>(memory, bytes.Length));
+        if (sensitive && bytes.Length > 0) {
+            Interlocked.Increment(ref sensitiveBufferCount);
+            if (!SensitiveBuffers.TryAdd((nint)memory, 0)) Interlocked.Decrement(ref sensitiveBufferCount);
+        }
         return new OhmBuffer { Bytes = memory, Length = (nuint)bytes.Length };
     }
 

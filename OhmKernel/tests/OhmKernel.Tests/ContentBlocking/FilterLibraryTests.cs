@@ -60,7 +60,7 @@ public sealed partial class FilterLibraryTests {
     private static unsafe partial int ohm_content_filter_slot_check(nint slot,
         ContentFilterLibrary.Request* request, ContentFilterLibrary.Decision* decision);
 
-    private static unsafe bool SlotBlocks(nint slot, string url, string page) {
+    internal static unsafe bool SlotBlocks(nint slot, string url, string page) {
         byte[] urlBytes = Encoding.UTF8.GetBytes(url), pageBytes = Encoding.UTF8.GetBytes(page);
         ContentFilterLibrary.Decision decision = default;
         fixed (byte* urlPointer = urlBytes)
@@ -586,6 +586,107 @@ public sealed partial class FilterLibraryTests {
         Assert.Contains("removeNodeText(", isolated.Isolated);
     }
 
+    /// XHR response scriptlets must not cache `null` when a page reads
+    /// `xhr.response` before `readyState` reaches 4 for non-string types such
+    /// as `json` and `arraybuffer`, while still pruning promoted entries once
+    /// the response completes.
+    [Fact]
+    public void XhrResponseScriptletDoesNotCacheNullBeforeReadyStateFour() {
+        const string jsc = "/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc";
+        const string scriptlet = """
+            function jsonPruneXhrResponse(rawPrunePaths = '') {
+            if (scriptletWorld !== 'page') { return; }
+            const xhrInstances = new WeakMap();
+            self.XMLHttpRequest = class extends self.XMLHttpRequest {
+                open(method, url, ...args) {
+                    xhrInstances.set(this, { method, url });
+                    return super.open(method, url, ...args);
+                }
+                get response() {
+                    const innerResponse = super.response;
+                    const xhrDetails = xhrInstances.get(this);
+                    if (xhrDetails === undefined) { return innerResponse; }
+                    const responseLength = typeof innerResponse === 'string'
+                        ? innerResponse.length
+                        : undefined;
+                    if (xhrDetails.lastResponseLength !== responseLength) {
+                        xhrDetails.response = undefined;
+                        xhrDetails.lastResponseLength = responseLength;
+                    }
+                    if (xhrDetails.response !== undefined) { return xhrDetails.response; }
+                    if (innerResponse?.data?.entries && rawPrunePaths === 'data.entries[-].promoted') {
+                        innerResponse.data.entries = innerResponse.data.entries.filter(entry => !entry.promoted);
+                    }
+                    return (xhrDetails.response = innerResponse);
+                }
+            };
+            }
+            """;
+        string resources = new JsonArray(new JsonObject {
+            ["name"] = "json-prune-xhr-response.js",
+            ["aliases"] = new JsonArray(),
+            ["kind"] = new JsonObject { ["mime"] = "application/javascript" },
+            ["content"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(scriptlet))
+        }).ToJsonString();
+        var library = new Library(resourcesDigest: DigestOf(resources));
+        library.Filters.Fetched(FilterLibrary.IdOf(FilterList.EasyList),
+            "x.com##+js(json-prune-xhr-response, data.entries[-].promoted)", null, null);
+        library.Filters.Fetched(FilterLibrary.ResourcesId, resources, null, null);
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+        while (library.Filters.Scriptlets("https://x.com/NASA/status/1").Page.Length == 0) {
+            Assert.True(DateTime.UtcNow < deadline, "The scriptlets never came with the resources.");
+            Thread.Sleep(20);
+        }
+        string pageScript = library.Filters.Scriptlets("https://x.com/NASA/status/1").Page;
+        Assert.Contains("if ( this.readyState !== 4 ) { return innerResponse; }", pageScript, StringComparison.Ordinal);
+
+        if (!File.Exists(jsc)) return;
+        string harness = """
+            const self = globalThis;
+            class NativeXHR {
+                constructor() { this.readyState = 0; this.responseType = ''; }
+                open(m, u) { this.readyState = 1; }
+                get response() {
+                    if (this.responseType === 'json') {
+                        return this.readyState < 4 ? null : { data: { entries: [{ id: 1 }, { id: 2, promoted: true }] } };
+                    }
+                    if (this.responseType === 'arraybuffer') {
+                        return this.readyState < 4 ? null : new ArrayBuffer(4);
+                    }
+                    return '';
+                }
+            }
+            globalThis.XMLHttpRequest = NativeXHR;
+            """ + pageScript + """
+            const x = new XMLHttpRequest();
+            x.responseType = 'json';
+            x.open('GET', 'https://x.com/i/api/graphql/abc/TweetDetail');
+            x.readyState = 3;
+            const early = x.response;
+            x.readyState = 4;
+            const done = x.response;
+            const b = new XMLHttpRequest();
+            b.responseType = 'arraybuffer';
+            b.open('GET', 'https://x.com/i/api/graphql/abc/UserTweets');
+            b.readyState = 3;
+            const earlyBuf = b.response;
+            b.readyState = 4;
+            const doneBuf = b.response;
+            print(JSON.stringify({ early, ids: done?.data?.entries?.map(e => e.id), earlyBuf, bufLen: doneBuf?.byteLength }));
+            """;
+        var start = new System.Diagnostics.ProcessStartInfo(jsc) {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        start.ArgumentList.Add("-e");
+        start.ArgumentList.Add(harness);
+        using var process = System.Diagnostics.Process.Start(start)!;
+        string output = process.StandardOutput.ReadToEnd().Trim();
+        string error = process.StandardError.ReadToEnd().Trim();
+        Assert.True(process.WaitForExit(10_000) && process.ExitCode == 0, $"jsc failed: {output} {error}");
+        Assert.Equal("""{"early":null,"ids":[1],"earlyBuf":null,"bufLen":4}""", output);
+    }
+
     /// Scriptlets run code in pages, so the core loads resources only with the
     /// digest it pins, and a copy with any other is refused and fetched again.
     [Fact]
@@ -759,6 +860,41 @@ public sealed partial class FilterLibraryTests {
             Assert.Contains(".ad-banner", filters.Cosmetics("https://news.example/", first: true, ["ad-banner"], [], []).Style);
         } finally {
             filters.Stop();
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    /// A device that can neither read back nor save the compiled filter, as
+    /// with a damaged file or a full disk, still blocks and hides by its lists.
+    [Fact]
+    public void ACompiledFilterThatCannotBeKeptStillApplies() {
+        const string page = "https://news.example/";
+        string folder = Directory.CreateTempSubdirectory("ohm-filters-").FullName;
+        var saved = Path.Combine(folder, "ContentFilter", "engine");
+        FilterLibrary Launched() => new(folder, DevicePlatform.Desktop, ["en-US"], () => Chosen(), _ => { }, new TestClock(Start));
+        try {
+            Directory.CreateDirectory(Path.GetDirectoryName(saved)!);
+            File.WriteAllText(saved, "A file where the folder of saved filters goes.");
+            var filters = Launched();
+            filters.Fetched(FilterLibrary.IdOf(FilterList.EasyList), "news.example##.site-ad\n||ads.example^", null, null);
+            CompiledEngine(filters);
+            Assert.Contains(".site-ad", filters.Cosmetics(page, first: true, [], [], []).Style, StringComparison.Ordinal);
+            Assert.True(SlotBlocks(filters.SlotAddress(), "https://ads.example/tag.js", page));
+            filters.Stop();
+
+            File.Delete(saved);
+            filters = Launched();
+            CompiledEngine(filters);
+            filters.Stop();
+            var file = Assert.Single(Directory.EnumerateFiles(saved, "*.dat"));
+            var bytes = File.ReadAllBytes(file);
+            Random.Shared.NextBytes(bytes.AsSpan(bytes.Length / 4));
+            File.WriteAllBytes(file, bytes);
+            filters = Launched();
+            CompiledEngine(filters);
+            Assert.Contains(".site-ad", filters.Cosmetics(page, first: true, [], [], []).Style, StringComparison.Ordinal);
+            filters.Stop();
+        } finally {
             Directory.Delete(folder, recursive: true);
         }
     }

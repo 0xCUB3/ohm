@@ -323,9 +323,15 @@ public struct OhmLiveTarget: Sendable, Equatable {
     public var nonce: String?
     public var chatID: UUID?
     public var spaceID: UUID?
+    public var device: String?
 
-    public init(socketPath: String? = nil, nonce: String? = nil, chatID: UUID? = nil, spaceID: UUID? = nil) {
-        (self.socketPath, self.nonce, self.chatID, self.spaceID) = (socketPath, nonce, chatID, spaceID)
+    public init(
+        socketPath: String? = nil, nonce: String? = nil, chatID: UUID? = nil, spaceID: UUID? = nil,
+        device: String? = nil
+    ) {
+        (self.socketPath, self.nonce, self.chatID, self.spaceID, self.device) = (
+            socketPath, nonce, chatID, spaceID, device
+        )
     }
 
     public var isSpecified: Bool { socketPath != nil || nonce != nil }
@@ -352,6 +358,8 @@ public struct OhmCLIExecOptions: Sendable, Equatable {
 
 public enum OhmCLISkillsCommand: Sendable, Equatable {
     case installAuto
+    case install(target: String?, force: Bool)
+    case uninstall(target: String?)
     case status(asJSON: Bool)
 }
 
@@ -377,6 +385,14 @@ public struct OhmCLIBrowseScript: Sendable, Equatable {
     }
 }
 
+public struct OhmCLIREPLScript: Sendable, Equatable {
+    public var code: String
+    public var keepsTabs: Bool
+
+    /// What runs in Ohm, which reads the option as the script's first call.
+    public var wrapped: String { keepsTabs ? "keepTabsOnExit(); " + code : code }
+}
+
 public struct OhmCLIComputerCommand: Sendable, Equatable {
     public let action: BrowserComputerAction
     public let arguments: [String: JSONValue]
@@ -388,8 +404,6 @@ public struct OhmCLIComputerCommand: Sendable, Equatable {
     public var toolArguments: [String: Any] {
         var out = (OhmJSON.object(arguments) as? [String: Any]) ?? [:]
         out["action"] = action.rawValue
-        if action == .tree { out["nodes"] = true }
-        if action == .screenshot { out["picture"] = true }
         return out
     }
 }
@@ -400,16 +414,18 @@ public enum OhmCLIArgParser {
     private static let jsonDecoder = JSONDecoder()
     public static let knownSubcommands: Set<String> = [
         "guide", "skills", "memory", "activity", "doctor", "session", "repl", "mcp", "connect", "exec", "status",
-        "tabs", "open", "browse", "snapshot", "act", "screenshot", "devices", "sync", "adblock", "service", "computer",
-        "sign-in", "space", "device", "schedule",
+        "console", "network", "inspect", "tabs", "open", "close", "eval", "read", "navigate", "ask", "thread", "browse",
+        "snapshot", "act", "screenshot",
+        "devices", "sync", "adblock", "service", "computer", "sign-in", "space", "device", "schedule",
     ]
     private static let execValueFlags: Set<String> = [
         "--model", "--harness", "--effort", "--speed", "--timeout", "--permission", "--cwd", "--folder", "--space",
     ]
     private static let execSwitchFlags: Set<String> = ["--json", "--incognito"]
-    private static let liveTargetFlags: Set<String> = ["--socket", "--nonce", "--chat", "--home-space"]
+    private static let liveTargetFlags: Set<String> = ["--socket", "--nonce", "--chat", "--home-space", "--device"]
     private static let computerStringFlags: [String: String] = [
-        "--app": "app", "--bundle-id": "bundleId", "--ref": "ref", "--text": "text", "--key": "key",
+        "--app": "app", "--bundle-id": "bundleId", "--do": "do", "--state": "state", "--query": "query",
+        "--ref": "ref", "--text": "text", "--key": "key",
         "--to-ref": "toRef", "--button": "button", "--direction": "direction", "--path": "path",
     ]
     private static let computerNumberFlags: [String: String] = [
@@ -419,6 +435,7 @@ public enum OhmCLIArgParser {
     ]
     private static let computerSwitchFlags: [String: String] = [
         "--front": "front", "--replace": "replace", "--gone": "gone", "--picture": "picture", "--full": "full",
+        "--open": "open",
     ]
     private static let effortMap: [String: (HarnessReasoningEffort, ModelTier)] = [
         "off": (.off, .fast), "none": (.off, .fast), "minimal": (.minimal, .fast), "low": (.low, .fast),
@@ -441,6 +458,7 @@ public enum OhmCLIArgParser {
                 case "--socket": target.socketPath = args[i + 1]
                 case "--chat": target.chatID = UUID(uuidString: args[i + 1])
                 case "--home-space": target.spaceID = UUID(uuidString: args[i + 1])
+                case "--device": target.device = args[i + 1]
                 default: target.nonce = args[i + 1]
                 }
                 i += 2
@@ -489,11 +507,45 @@ public enum OhmCLIArgParser {
     }
 
     public static func parseSkills(_ args: [String]) throws -> OhmCLISkillsCommand {
-        switch (args.first, Array(args.dropFirst())) {
-        case ("install", []), ("install", ["--auto"]): return .installAuto
-        case ("status", []): return .status(asJSON: false)
-        case ("status", ["--json"]): return .status(asJSON: true)
-        default: throw invalid("Usage: ohm skills install [--auto] | status [--json]")
+        let usage = invalid(
+            "Usage: ohm skills install [--auto] [--target <name>] [--force] | uninstall [--target <name>] | status [--json]"
+        )
+        guard let sub = args.first else { throw usage }
+        let rest = Array(args.dropFirst())
+        switch sub {
+        case "install":
+            if rest.isEmpty || rest == ["--auto"] { return .installAuto }
+            var target: String?
+            var force = false
+            var i = 0
+            while i < rest.count {
+                switch rest[i] {
+                case "--auto":
+                    i += 1
+                case "--force":
+                    force = true
+                    i += 1
+                case "--target":
+                    guard i + 1 < rest.count, !rest[i + 1].hasPrefix("-") else { throw usage }
+                    target = rest[i + 1]
+                    i += 2
+                default:
+                    throw usage
+                }
+            }
+            return .install(target: target, force: force)
+        case "uninstall":
+            if rest.isEmpty { return .uninstall(target: nil) }
+            if rest.count == 2, rest[0] == "--target", !rest[1].hasPrefix("-") {
+                return .uninstall(target: rest[1])
+            }
+            throw usage
+        case "status":
+            if rest.isEmpty { return .status(asJSON: false) }
+            if rest == ["--json"] { return .status(asJSON: true) }
+            throw usage
+        default:
+            throw usage
         }
     }
 
@@ -549,6 +601,13 @@ public enum OhmCLIArgParser {
         if !pages.isEmpty { setup["pages"] = pages }
         if let chat { setup["chat"] = chat }
         return setup
+    }
+
+    public static func parseREPL(_ args: [String]) throws -> OhmCLIREPLScript {
+        let code = args.filter { $0 != "--keep-tab" }
+        let script = OhmCLIREPLScript(code: code.joined(separator: " "), keepsTabs: code.count < args.count)
+        guard !script.code.isEmpty else { throw invalid("Usage: ohm repl [--keep-tab] <js-code>") }
+        return script
     }
 
     public static func parseBrowse(_ args: [String]) throws -> OhmCLIBrowseScript {
@@ -614,6 +673,7 @@ public enum OhmCLIArgParser {
         var opts = OhmCLIExecOptions()
         var promptParts: [String] = []
         var usesCurrentFolder = false
+        var endOfFlags = false
         var i = 0
         func requireValue(_ flag: String) throws -> String {
             guard i + 1 < args.count else { throw invalid("Missing value for \(flag)") }
@@ -622,7 +682,15 @@ public enum OhmCLIArgParser {
         }
         while i < args.count {
             let arg = args[i]
+            if endOfFlags {
+                promptParts.append(arg)
+                i += 1
+                continue
+            }
             switch arg {
+            case "--":
+                endOfFlags = true
+                i += 1
             case "--model": opts.model = try requireValue(arg)
             case "--harness": opts.harness = try harnessKind(forFlag: try requireValue(arg))
             case "--effort":
@@ -664,13 +732,16 @@ public enum OhmCLIArgParser {
                 opts.isPrivate = true
                 i += 1
             default:
+                if arg.hasPrefix("-"), arg != "-" {
+                    throw invalid("Unknown option '\(arg)'")
+                }
                 promptParts.append(arg)
                 i += 1
             }
         }
         if usesCurrentFolder, opts.workingDirectoryPath == nil { opts.workingDirectoryPath = "." }
         opts.permissionMode = HarnessPermissionMode(
-            AgentPermissions(mode: opts.trustDialMode, editsFreely: true).folder(
+            AgentPermissions(mode: opts.trustDialMode).folder(
                 opts.workingDirectoryPath != nil, isPrivateSpace: opts.isPrivate))
         opts.prompt = promptParts.joined(separator: " ")
         return opts

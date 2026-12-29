@@ -72,7 +72,7 @@ struct OrbitAskFolderSettings: View {
                     Text(
                         verbatim: [AskFolder.short(entry.path), ask.hosts.count > 1 ? host?.name : nil]
                             .compactMap(\.self).joined(separator: " · "))
-                    if let failure { Text(verbatim: failure).foregroundStyle(.red) }
+                    if let failure { Text(verbatim: failure).foregroundStyle(OhmStatusTone.danger.color) }
                 }
             }
             Section("New Chats") {
@@ -80,17 +80,7 @@ struct OrbitAskFolderSettings: View {
                     Button(model?.title ?? provider?.title ?? String(localized: "Same as Other Chats")) {
                         showsModels = true
                     }
-                    .popover(isPresented: $showsModels) {
-                        OrbitAskModelPicker(
-                            providers: ask.providers(for: folder.hostID), selectedProviderID: settings.providerID,
-                            selectedModelID: settings.modelID
-                        ) { provider, model in
-                            settings.providerID = provider.id
-                            settings.modelID = model.id
-                            settings.effortID = model.defaultEffortID
-                        }
-                        .presentationCompactAdaptation(.popover)
-                    }
+                    .ohmPopover(isPresented: $showsModels, arrowEdge: .bottom) { modelPicker }
                     if settings.providerID != nil {
                         Button("Same as Other Chats", systemImage: "xmark.circle.fill") {
                             (settings.providerID, settings.modelID, settings.effortID) = (nil, nil, nil)
@@ -101,8 +91,11 @@ struct OrbitAskFolderSettings: View {
                 }
                 if let model, model.efforts.count > 1 {
                     Picker("Effort", selection: $settings.effortID) {
-                        ForEach(model.efforts) { Text(verbatim: $0.title).tag(Optional($0.id)) }
+                        ForEach(model.efforts) { effort in
+                            Label(effort.title, systemImage: effort.gauge(in: model.efforts)).tag(Optional(effort.id))
+                        }
                     }
+                    .labelStyle(.titleAndIcon)
                 }
             }
             Section {
@@ -150,6 +143,19 @@ struct OrbitAskFolderSettings: View {
 
     // MARK: - Actions
 
+    private var modelPicker: some View {
+        OrbitAskModelPicker(
+            providers: ask.providers(for: folder.hostID), selectedProviderID: settings.providerID,
+            selectedModelID: settings.modelID,
+            onSelect: { provider, model in
+                (settings.providerID, settings.modelID, settings.effortID) = (
+                    provider.id, model.id, ask.effort(for: model, of: provider.id, on: folder.hostID)
+                )
+            },
+            onDismiss: { showsModels = false }
+        )
+    }
+
     private func save() {
         isSaving = true
         let name = settings.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -158,8 +164,9 @@ struct OrbitAskFolderSettings: View {
             if await ask.change(settings, of: folder) { return dismiss() }
             isSaving = false
             settings.isRemoved = entry.settings.isRemoved
+            let target = host?.name ?? String(localized: "The host Mac")
             failure = String(
-                localized: "\(host?.name ?? "") couldn’t save this. Check that it’s online and has the latest Ohm.")
+                localized: "\(target) couldn’t save this. Check that it’s online and has the latest Ohm.")
         }
     }
 }

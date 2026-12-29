@@ -8,6 +8,9 @@ struct OrbitPasswordsList: View {
 
     @AppStorage("orbit.passwords.order") private var orderID = OrbitPasswordOrder.title.id
     @AppStorage("orbit.passwords.isReversed") private var isReversed = false
+    #if os(macOS)
+        @FocusState private var isListFocused: Bool
+    #endif
 
     var body: some View {
         let listed = model.listed(in: .named(orderID), reversed: isReversed)
@@ -20,7 +23,14 @@ struct OrbitPasswordsList: View {
             #if os(macOS)
                 .navigationSubtitle("\(categoryCount) Items")
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    OrbitSettingsSearchField(text: $model.query)
+                    OrbitSettingsSearchField(
+                        text: $model.query,
+                        onMoveDown: {
+                            guard let first = listed.first else { return }
+                            model.selection = [first.id]
+                            isListFocused = true
+                        }
+                    )
                     .accessibilityLabel("Search passwords")
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
@@ -34,7 +44,9 @@ struct OrbitPasswordsList: View {
             .toolbar {
                 ToolbarItem { orderMenu }
                 ToolbarItem {
-                    Button("New Password", systemImage: "plus") { model.draft = .new() }.help("New Password")
+                    Button("New Password", systemImage: "plus") { model.draft = .new() }
+                        .keyboardShortcut("n")
+                        .help("New Password")
                 }
             }
     }
@@ -47,6 +59,7 @@ struct OrbitPasswordsList: View {
                 .listStyle(.inset)
                 .scrollContentBackground(.hidden)
                 .onDeleteCommand { model.deleting = model.selected }
+                .focused($isListFocused)
         }
     #else
         private func list(of items: [VaultListItem]) -> some View {
@@ -55,11 +68,23 @@ struct OrbitPasswordsList: View {
                 selection: Binding(
                     get: { model.selection.first }, set: { model.selection = Set([$0].compactMap { $0 }) })
             ) { item in
-                row(item).swipeActions {
-                    Button("Delete", systemImage: "trash", role: .destructive) { model.deleting = [item] }
-                }
+                row(item)
+                    .swipeActions {
+                        Button("Delete", systemImage: "trash", role: .destructive) { model.deleting = [item] }
+                    }
+                    .modifier(OrbitPasswordCopySwipe { copyAction(for: item) })
             }
             .listStyle(.plain)
+        }
+
+        /// Copies the code among codes, and for an account that has no password.
+        @ViewBuilder
+        private func copyAction(for item: VaultListItem) -> some View {
+            if item.hasCode, model.category == .codes || !item.hasPassword {
+                Button("Copy Code", systemImage: "lock.badge.clock") { model.copyCode(of: item) }
+            } else if item.hasPassword {
+                Button("Copy Password", systemImage: "key") { model.copyPassword(of: item) }
+            }
         }
     #endif
 
@@ -82,21 +107,31 @@ struct OrbitPasswordsList: View {
         } else if !model.query.isEmpty {
             ContentUnavailableView.search(text: model.query)
         } else {
-            Text("No Items").font(.title3).foregroundStyle(.tertiary)
+            ContentUnavailableView("No Items", systemImage: model.category.symbol)
         }
     }
 
     private var orderMenu: some View {
         Menu("Sort", systemImage: "arrow.up.arrow.down") {
-            Picker("Sort By", selection: $orderID) {
-                ForEach(OrbitPasswordOrder.offered) { Text($0.title).tag($0.id) }
+            Group {
+                Picker("Sort By", selection: $orderID) {
+                    ForEach(OrbitPasswordOrder.offered) { order in
+                        Label {
+                            Text(order.title)
+                        } icon: {
+                            Image(systemName: order.symbol)
+                        }
+                        .tag(order.id)
+                    }
+                }
+                .pickerStyle(.inline)
+                Picker("Order", selection: $isReversed) {
+                    Label("Forward", systemImage: "arrow.up").tag(false)
+                    Label("Reverse", systemImage: "arrow.down").tag(true)
+                }
+                .pickerStyle(.inline)
             }
-            .pickerStyle(.inline)
-            Picker("Order", selection: $isReversed) {
-                Text("Forward").tag(false)
-                Text("Reverse").tag(true)
-            }
-            .pickerStyle(.inline)
+            .labelStyle(.titleAndIcon)
         }
         .help("Sort")
     }
@@ -149,32 +184,47 @@ private struct OrbitPasswordItemMenu: View {
     let item: VaultListItem
 
     var body: some View {
-        if !item.username.isEmpty {
-            Button("Copy User Name", systemImage: "person") { OrbitSettingsPlatform.copyToPasteboard(item.username) }
-        }
-        if item.hasPassword {
-            Button("Copy Password", systemImage: "key") { copy(\.password) }
-        }
-        if item.hasCode {
-            Button("Copy Verification Code", systemImage: "lock.badge.clock") { copy { $0.code?.generateCode() } }
-        }
-        Divider()
-        #if os(macOS)
-            if let site = item.sites.first, let url = URL(string: site.description) {
-                Button("Open Website", systemImage: "safari") { OrbitSettingsPlatform.openInOhm(url) }
+        Group {
+            if !item.username.isEmpty {
+                Button("Copy User Name", systemImage: "person") {
+                    OrbitSettingsPlatform.copyToPasteboard(item.username)
+                }
             }
-        #endif
-        if item.hasPassword {
-            Button("Edit…", systemImage: "pencil") { Task { await model.edit(item) } }
+            if item.hasPassword {
+                Button("Copy Password", systemImage: "key") { model.copyPassword(of: item) }
+            }
+            if item.hasCode {
+                Button("Copy Verification Code", systemImage: "lock.badge.clock") { model.copyCode(of: item) }
+            }
+            Divider()
+            #if os(macOS)
+                if let site = item.sites.first, let url = URL(string: site.description) {
+                    Button("Open Website", systemImage: "safari") { OrbitSettingsPlatform.openInOhm(url) }
+                }
+            #endif
+            if item.hasPassword {
+                Button("Edit…", systemImage: "pencil") { Task { await model.edit(item) } }
+            }
+            Button("Delete…", systemImage: "trash", role: .destructive) {
+                model.deleting = model.selection.contains(item.id) ? model.selected : [item]
+            }
         }
-        Button("Delete…", systemImage: "trash", role: .destructive) {
-            model.deleting = model.selection.contains(item.id) ? model.selected : [item]
-        }
-    }
-
-    private func copy(_ value: @escaping (VaultSecret) -> String?) {
-        Task {
-            if let secret = await model.reveal(item).flatMap(value) { OrbitSettingsPlatform.copySecret(secret) }
-        }
+        .labelStyle(.titleAndIcon)
     }
 }
+
+#if !os(macOS)
+    /// Copies from a row with a swipe, in the accent the person chose.
+    private struct OrbitPasswordCopySwipe<Actions: View>: ViewModifier {
+        // MARK: - Variables
+
+        @ViewBuilder let actions: () -> Actions
+        @Environment(\.ohmAccent) private var ohmAccent
+
+        // MARK: - Body
+
+        func body(content: Content) -> some View {
+            content.swipeActions(edge: .leading) { actions().tint(ohmAccent) }
+        }
+    }
+#endif

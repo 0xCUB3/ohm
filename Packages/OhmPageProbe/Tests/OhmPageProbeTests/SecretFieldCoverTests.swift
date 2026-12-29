@@ -37,6 +37,24 @@
             #expect(SecretFieldCover(answer: nil) == nil)
         }
 
+        @Test("A person signing in sees their password's dots and one-time code, and still no card")
+        func showsSignIn() async throws {
+            let page = try await WatchedPage(
+                html: Self.checkout + """
+                    <input style="top: 550px" autocomplete="one-time-code" aria-label="Verification code" value="123456">
+                    <input style="top: 600px" type="password" name="cvc" value="123">
+                    <input style="top: 650px" type="text" autocomplete="current-password" value="hunter2">
+                    <input style="top: 700px" type="text" name="user_password" value="hunter2">
+                    """)
+            func tops(_ audience: SecretFieldCover.Audience) async throws -> Set<Double> {
+                let cover = try #require(SecretFieldCover(answer: try await page.agent(audience.script) as? String))
+                return Set(cover.boxes.map { ($0[1] / 50).rounded() * 50 })
+            }
+            let covered: Set<Double> = [50, 100, 150, 200, 250, 300, 350, 400, 550, 600, 650, 700]
+            #expect(try await tops(.anyone) == covered)
+            #expect(try await tops(.personSigningIn) == covered.subtracting([150, 550, 650, 700]))
+        }
+
         @Test("A picture's covers follow its size, and reach under a toolbar the page sits behind")
         func scales() throws {
             let cover = try #require(

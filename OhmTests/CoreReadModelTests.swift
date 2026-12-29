@@ -228,46 +228,6 @@ final class CoreReadModelTests: XCTestCase {
         for change in batch { change.apply(to: state) }
         state.finishBatch()
     }
-
-    /// The workspace's records and members, and every window's, as values.
-    private static func values(of state: CoreState, _ workspaceID: UUID) -> [String] {
-        guard let workspace = state.workspaces[workspaceID] else { return [] }
-        return [
-            String(describing: workspace.spaces.values), String(describing: workspace.defaultSpaceID),
-            String(describing: workspace.isDisposableSeed), String(describing: workspace.spaceDeletions),
-            String(describing: workspace.appPreferences),
-            String(describing: state.windows.values.map(\.value).sorted { $0.id.uuidString < $1.id.uuidString }),
-        ]
-    }
-
-    /// Whether `body` notifies any reader of everything `state` holds.
-    private func notifies(_ state: CoreState, _ body: () -> Void) -> Bool {
-        notifies(
-            {
-                for workspace in state.workspaces.values {
-                    _ = workspace.spaces.values
-                    _ = (workspace.defaultSpaceID, workspace.isDisposableSeed, workspace.spaceDeletions)
-                    _ = workspace.appPreferences
-                    for space in workspace.spaces.models {
-                        _ = (space.splitGroups, space.history.entries, space.archive.entries)
-                        for tab in space.tabs.models { _ = state.favicons.image(of: tab.id) }
-                    }
-                }
-                _ = state.windows.values.map(\.value)
-            }, body)
-    }
-
-    private func notifies(_ read: () -> Void, _ body: () -> Void) -> Bool {
-        let wire = tripwire(read)
-        body()
-        return wire.isTripped
-    }
-
-    private func tripwire(_ read: () -> Void) -> Tripwire {
-        let wire = Tripwire()
-        withObservationTracking(read) { wire.trip() }
-        return wire
-    }
 }
 
 /// What a reader read when it was told of a change, as SwiftUI reads when it
@@ -282,15 +242,5 @@ private final class Announcement<Value> {
         } onChange: { [self] in
             MainActor.assumeIsolated { seen = read() }
         }
-    }
-}
-
-/// Records that an observation fired. Observation calls it synchronously on
-/// the main actor, before the change it reports.
-private final class Tripwire: @unchecked Sendable {
-    private(set) var isTripped = false
-
-    func trip() {
-        isTripped = true
     }
 }

@@ -19,12 +19,19 @@ struct BrowserTranslationButton: View {
     var body: some View {
         if isShown {
             Menu {
-                Section("\(translation.sourceName) to \(translation.targetName)") {
+                Section {
                     BrowserTranslationMenuItem(translation: translation)
+                } header: {
+                    if translation.phase == .offered {
+                        Text("Page in \(translation.sourceName)")
+                    } else {
+                        Text("\(translation.sourceName) to \(translation.targetName)")
+                    }
                 }
                 .labelStyle(.titleAndIcon)
             } label: {
-                label
+                // One frame for the icon and the spinner, so the address never moves as one takes the other's place.
+                label.frame(width: 16, height: 16)
             }
             .menuStyle(.button)
             .buttonStyle(BrowserFieldButtonStyle())

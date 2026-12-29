@@ -13,7 +13,7 @@ extension MobileBrowserRootModel {
     /// What the address bar calls the shown tab.
     var addressTitle: String {
         if selectedSpaceIsLocked { return String(localized: "Locked Space") }
-        guard let tab = browser.shownTab else { return String(localized: "Search or Go") }
+        guard let tab = browser.shownTab else { return String(localized: "Search or enter website") }
         if tab.surface == .webPage, let page = selectedPage {
             if let host = OrbitMobileTokens.displayHost(for: page.live.displayURL) { return host }
             if !page.live.title.isEmpty { return page.live.title }
@@ -23,7 +23,7 @@ extension MobileBrowserRootModel {
 
     /// What the address bar calls `tab` before its page is the shown one.
     func addressTitle(for tab: TabStateModel) -> String {
-        if OrbitMobileTokens.isStartSurface(tab) { return String(localized: "Search or Go") }
+        if OrbitMobileTokens.isStartSurface(tab) { return String(localized: "Search or enter website") }
         if tab.nativeView != .ask, let host = OrbitMobileTokens.displayHost(for: tab.url.flatMap(URL.init(string:))) {
             return host
         }
@@ -41,25 +41,11 @@ extension MobileBrowserRootModel {
         send(.search(address: shownAddress, inNewTab: !opensInShownTab))
     }
 
-    func switchToSearch() {
-        send(.switchToSearch(address: shownAddress, inNewTab: !opensInShownTab))
-    }
-
-    /// Asks about the page when there is one: from the address field, or in a wide window beside the chats, with one
-    /// tap to any of them.
-    func startAsking() {
-        let page = attachesPageByDefault ? browser.shownTab : nil
-        send(.ask(attachingPage: page != nil))
-        guard isWide else { return }
-        openAskTab()
-        if let page { attachTab(page.id) }
-    }
-
     /// Asks `question` from the address field. With another prompt left unsent
-    /// both stay in the field, since sending would send that one too.
+    /// both stay in the message field, since sending would send that one too.
     func ask(_ question: String) {
         send(.typedSearch(question))
-        startAsking()
+        askOhm()
         if !question.isEmpty, presentation.draft == question { sendPrompt() }
     }
 

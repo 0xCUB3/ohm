@@ -11,8 +11,8 @@ keywords: [extension compatibility, known limitations, Chrome Web Store, Chromiu
 
 Ohm for Mac runs Chrome extensions from the Chrome Web Store in both WebKit and Chromium pages. The [extension compatibility](./api-compatibility-matrix.md) page lists which browser features Ohm connects to its interface. This page collects the limits.
 
-:::info Mac only
-Extensions run in Ohm for Mac. WebKit pages need macOS 15.4 or later for them. Ohm on iPhone and iPad runs none. Installations stay in one Space on one device.
+:::info Platform support
+WebKit pages run Chrome Web Store extensions through `WKWebExtension` on Mac (macOS 15.4 or later) and on iPhone and iPad (iOS/iPadOS 26.1 or later). Chromium-only features such as unpacked extensions, side panels, `chrome.debugger`, and native messaging companion apps remain Mac only. Installations stay in one Space on one device.
 :::
 
 ## Package formats

@@ -6,10 +6,11 @@ struct OrbitAdvancedSettingsPane: View {
 
     let browser: BrowserStore
     /// Why the running Ohm can't listen for the command line tool, if it can't.
-    let commandLineFailure: String?
 
     @AppStorage(OrbitSettingsView.SectionID.showsFeatureFlagsKey) private var showsFeatureFlags = false
+    @Bindable private var featureFlags = BrowserWebKitFeatureFlagStore.active
     @State private var showsSiteRules = false
+    @State private var showsBrowserImport = false
     @State private var engineFailure: String?
     @State private var newRuleDomain = ""
     @State private var newRuleEngine: EngineKind?
@@ -54,7 +55,7 @@ struct OrbitAdvancedSettingsPane: View {
                             ForEach(availableEngines, id: \.self) { Text($0.title).tag(Optional($0)) }
                         }
                         .labelsHidden()
-                        .orbitSettingsPopUpWidth(200)
+                        .orbitSettingsPopUpWidth(OrbitSettingsMetrics.compactPopUpWidth)
                         Button("Site Rules…") { showsSiteRules = true }
                     }
                 }
@@ -69,22 +70,52 @@ struct OrbitAdvancedSettingsPane: View {
             }
             if !showsSiteRules { OrbitSettingsCaption(failure: engineFailure) }
 
-            OrbitCommandLineSettings(failure: commandLineFailure)
+            OrbitSettingsPopUp(
+                "Background tabs",
+                selection: Binding(
+                    get: { browser.core.state.pagePreferences.backgroundActivity },
+                    set: { activity in change { try browser.core.send(SetBackgroundPageActivity(activity: activity)) } }
+                )
+            ) {
+                ForEach(BackgroundPageActivity.all, id: \.self) { Text($0.title).tag($0) }
+            }
+            .orbitSettingsGroup()
+            OrbitSettingsCaption(Text("Suspend saves more battery when tabs are out of view."))
+
+            if featureFlags.canConfigureAllow120FPS {
+                OrbitSettingsRow("Display") {
+                    Toggle("Allow 120 FPS in web pages", isOn: $featureFlags.allows120FPS)
+                }
+                OrbitSettingsCaption(
+                    Text(
+                        featureFlags.requiresRestart
+                            ? "Takes effect after restarting Ohm."
+                            : "Uses more battery on ProMotion displays."
+                    ),
+                    underCheckbox: true
+                )
+            }
+
+            OrbitSettingsRow("Import") {
+                Button("Import from Browser…") { showsBrowserImport = true }
+            }
+            .orbitSettingsGroup()
 
             Toggle("Show WebKit feature flags", isOn: $showsFeatureFlags)
                 .orbitSettingsGroup()
         }
         .sheet(isPresented: $showsSiteRules) { siteRulesSheet }
+        .sheet(isPresented: $showsBrowserImport) { OrbitBrowserImportSheet(browser: browser) }
     }
 
     private func enginePicker(_ selection: Binding<EngineKind>) -> some View {
         Picker("Engine", selection: selection) { ForEach(availableEngines, id: \.self) { Text($0.title).tag($0) } }
             .labelsHidden()
-            .orbitSettingsPopUpWidth(120)
+            .orbitSettingsPopUpWidth(OrbitSettingsMetrics.compactPopUpWidth)
     }
 
     private var siteRulesSheet: some View {
-        OrbitSettingsSheet {
+        OrbitSettingsSheet("Site Rules") {
             HStack {
                 TextField("Website", text: $newRuleDomain, prompt: Text(verbatim: "example.com"))
                     .labelsHidden()

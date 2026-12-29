@@ -1,38 +1,58 @@
 import Foundation
 import OhmAgentRuntime
 import OhmCore
+import OhmDeviceLink
 import XCTest
 
 @testable import Ohm
 
 @MainActor
 final class AskOrchestrationTests: XCTestCase {
+    private let effortKey = "ohm.ask.modelEfforts"
     private let dir = FileManager.default.temporaryDirectory.appending(path: "ohm-orch-\(UUID().uuidString)")
     private lazy var archive = OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
+    private var keptModelEfforts: Any?
+
+    override func setUp() async throws {
+        keptModelEfforts = UserDefaults.standard.object(forKey: effortKey)
+        UserDefaults.standard.removeObject(forKey: effortKey)
+    }
 
     override func tearDown() async throws {
+        if let keptModelEfforts {
+            UserDefaults.standard.set(keptModelEfforts, forKey: effortKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: effortKey)
+        }
         try? FileManager.default.removeItem(at: dir)
     }
 
-    private func makeBackend() -> StubOrchestrationBackend {
-        StubOrchestrationBackend(providers: [
-            BrowserAskProvider(
-                id: "claude", title: "Claude Code", symbol: "sparkles",
-                models: [
-                    BrowserAskModel(
-                        id: "claude-sonnet", title: "Sonnet",
-                        efforts: [BrowserAskEffort(id: "high", title: "High")],
-                        defaultEffortID: "high", isDefault: true)
-                ], isReady: true),
-            BrowserAskProvider(
-                id: "codex", title: "Codex", symbol: "terminal",
-                models: [
-                    BrowserAskModel(
-                        id: "gpt-6.2-sol", title: "GPT-6.2 Sol",
-                        efforts: [BrowserAskEffort(id: "medium", title: "Medium")],
-                        defaultEffortID: "medium", isDefault: true)
-                ], isReady: true),
-        ])
+    private func makeBackend(defaultProviderID: String? = nil) -> StubOrchestrationBackend {
+        StubOrchestrationBackend(
+            providers: [
+                BrowserAskProvider(
+                    id: "claude", title: "Claude Code", symbol: "sparkles",
+                    models: [
+                        BrowserAskModel(
+                            id: "claude-sonnet", title: "Sonnet",
+                            efforts: [BrowserAskEffort(id: "high", title: "High")],
+                            defaultEffortID: "high", isDefault: true)
+                    ], isReady: true),
+                BrowserAskProvider(
+                    id: "codex", title: "Codex", symbol: "terminal",
+                    models: [
+                        BrowserAskModel(
+                            id: "gpt-6.2-sol", title: "GPT-6.2 Sol",
+                            efforts: [BrowserAskEffort(id: "medium", title: "Medium")],
+                            defaultEffortID: "medium", isDefault: true),
+                        BrowserAskModel(
+                            id: "gpt-6.2-astra", title: "GPT-6.2 Astra",
+                            efforts: [
+                                BrowserAskEffort(id: "low", title: "Low"), BrowserAskEffort(id: "high", title: "High"),
+                            ],
+                            defaultEffortID: "low", isDefault: false),
+                    ], isReady: true),
+            ], defaultProviderID: defaultProviderID)
     }
 
     private func makeStore(local: StubOrchestrationBackend) -> AskSessionStore {
@@ -43,6 +63,190 @@ final class AskOrchestrationTests: XCTestCase {
             archive: archive)
         store.isSpaceLocked = { _ in false }
         return store
+    }
+
+    /// Ohm finds its agents once something asks for them, which after a restart may be the task itself.
+    func testAScheduledTaskRunsBeforeAnyoneOpenedAgents() async throws {
+        let backend = makeBackend(defaultProviderID: "codex")
+        let store = makeStore(local: backend)
+        XCTAssertTrue(store.providers.isEmpty)
+        let task = OhmScheduledTask(
+            title: "Daily digest", prompt: "Run digest", schedule: .fixedTime(hour: 17, minute: 0, weekdays: []),
+            ownerSpaceID: UUID(), freshSession: true)
+        let delivered = await store.deliverScheduledTask(task)
+        XCTAssertTrue(delivered)
+        let thread = try XCTUnwrap(store.threads.first)
+        await backend.waitForRun(threadID: thread.id)
+        XCTAssertFalse(store.providers.isEmpty)
+        XCTAssertEqual(backend.lastRequest(for: thread.id)?.providerID, "codex")
+        XCTAssertEqual(backend.lastRequest(for: thread.id)?.modelID, "gpt-6.2-sol")
+        XCTAssertEqual(store.thread(thread.id)?.turns.last?.prompt, "Run digest")
+    }
+
+    func testColdStartChatsAlwaysFindAndRecordProviders() async throws {
+        let spaceID = UUID()
+
+        // 1. Ask / startThread + send on a cold store picks the saved default (codex), not the first provider (claude).
+        let askBackend = makeBackend(defaultProviderID: "codex")
+        let askStore = makeStore(local: askBackend)
+        let chat = askStore.startThread(in: spaceID)
+        askStore.send("Hello", in: chat.id)
+        XCTAssertEqual(askStore.thread(chat.id)?.turns.count, 1, "Message appears at once without waiting on a scan.")
+        await askBackend.waitForRun(threadID: chat.id)
+        XCTAssertEqual(askBackend.lastRequest(for: chat.id)?.providerID, "codex")
+        XCTAssertEqual(askBackend.lastRequest(for: chat.id)?.modelID, "gpt-6.2-sol")
+        let read = try askStore.orchestratorThreadRead(threadID: chat.id, maxTurns: nil)
+        XCTAssertEqual(read.provider, "codex")
+        XCTAssertEqual(read.model, "gpt-6.2-sol")
+        XCTAssertEqual(read.turns.last?.provider, "codex")
+        XCTAssertEqual(read.turns.last?.model, "gpt-6.2-sol")
+
+        // 2. Paired device hostTurn on a cold store.
+        let remoteBackend = makeBackend(defaultProviderID: "codex")
+        let remoteStore = makeStore(local: remoteBackend)
+        let hosted = try XCTUnwrap(
+            remoteStore.hostTurn(
+                sessionID: nil, prompt: "From phone", steer: false, workspacePath: nil, clearWorkspace: false,
+                page: nil))
+        await remoteBackend.waitForRun(threadID: hosted.id)
+        XCTAssertEqual(remoteBackend.lastRequest(for: hosted.id)?.providerID, "codex")
+        XCTAssertEqual(remoteBackend.lastRequest(for: hosted.id)?.modelID, "gpt-6.2-sol")
+        let hostedRead = try remoteStore.orchestratorThreadRead(threadID: hosted.id, maxTurns: nil)
+        XCTAssertEqual(hostedRead.provider, "codex")
+        XCTAssertEqual(hostedRead.model, "gpt-6.2-sol")
+
+        // 3. Scheduled wake on a cold store is not dropped by `.checking`.
+        let wakeBackend = makeBackend(defaultProviderID: "codex")
+        let wakeStore = makeStore(local: wakeBackend)
+        let bound = wakeStore.startThread(in: spaceID)
+        let woke = wakeStore.deliverScheduledWake(
+            taskID: UUID().uuidString, title: "Ping", prompt: "Wake up", in: bound.id, steerIfRunning: false)
+        XCTAssertTrue(woke)
+        if woke {
+            await wakeBackend.waitForRun(threadID: bound.id)
+            XCTAssertEqual(wakeBackend.lastRequest(for: bound.id)?.providerID, "codex")
+            XCTAssertEqual(wakeBackend.lastRequest(for: bound.id)?.modelID, "gpt-6.2-sol")
+        }
+
+        // 4. orchestratorThreadLaunch on a cold store resolves and records the saved default.
+        let launchBackend = makeBackend(defaultProviderID: "codex")
+        let launchStore = makeStore(local: launchBackend)
+        let caller = launchStore.startThread(in: spaceID)
+        let launched = try await launchStore.orchestratorThreadLaunch(
+            AgentThreadLaunchRequest(message: "Start child", title: "Child"), from: caller.id)
+        let launchedID = try XCTUnwrap(UUID(uuidString: launched.threadId))
+        await launchBackend.waitForRun(threadID: launchedID)
+        XCTAssertEqual(launchBackend.lastRequest(for: launchedID)?.providerID, "codex")
+        XCTAssertEqual(launchBackend.lastRequest(for: launchedID)?.modelID, "gpt-6.2-sol")
+        let launchedRead = try launchStore.orchestratorThreadRead(threadID: launchedID, maxTurns: nil)
+        XCTAssertEqual(launchedRead.provider, "codex")
+        XCTAssertEqual(launchedRead.model, "gpt-6.2-sol")
+    }
+
+    func testScheduledTaskUsesItsOwnModelOverBoundChatAndNeverFallsBackSilently() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+
+        let spaceID = UUID()
+        let bound = store.startThread(in: spaceID)
+        store.setModel(providerID: "claude", modelID: "claude-sonnet", effortID: "high", for: bound.id)
+
+        // Fresh session uses task's model over bound chat's.
+        let freshTask = OhmScheduledTask(
+            title: "Audit", prompt: "Run audit", schedule: .interval(everySeconds: 3_600),
+            boundThreadID: bound.id, ownerSpaceID: spaceID, freshSession: true,
+            providerID: "codex", modelID: "gpt-6.2-astra", effortID: "low")
+        let freshDelivered = await store.deliverScheduledTask(freshTask)
+        XCTAssertTrue(freshDelivered)
+        let fresh = try XCTUnwrap(store.threads.first { $0.id != bound.id })
+        XCTAssertEqual([fresh.providerID, fresh.modelID, fresh.effortID], ["codex", "gpt-6.2-astra", "low"])
+        await backend.waitForRun(threadID: fresh.id)
+        let freshReq = try XCTUnwrap(backend.lastRequest(for: fresh.id))
+        XCTAssertEqual(freshReq.providerID, "codex")
+        XCTAssertEqual(freshReq.modelID, "gpt-6.2-astra")
+        XCTAssertEqual(freshReq.effortID, "low")
+
+        // Same-chat task sets the model on the bound chat before waking it.
+        let sameChatTask = OhmScheduledTask(
+            title: "Follow up", prompt: "Check again", schedule: .interval(everySeconds: 3_600),
+            boundThreadID: bound.id, ownerSpaceID: spaceID, freshSession: false,
+            providerID: "codex", modelID: "gpt-6.2-sol", effortID: "medium")
+        let sameDelivered = await store.deliverScheduledTask(sameChatTask)
+        XCTAssertTrue(sameDelivered)
+        let updatedBound = try XCTUnwrap(store.thread(bound.id))
+        XCTAssertEqual(
+            [updatedBound.providerID, updatedBound.modelID, updatedBound.effortID],
+            ["codex", "gpt-6.2-sol", "medium"])
+        await backend.waitForRun(threadID: bound.id)
+        let boundReq = try XCTUnwrap(backend.lastRequest(for: bound.id))
+        XCTAssertEqual(boundReq.providerID, "codex")
+        XCTAssertEqual(boundReq.modelID, "gpt-6.2-sol")
+
+        // A chosen provider that is gone still starts a chat with that provider instead of falling back silently.
+        let missingTask = OhmScheduledTask(
+            title: "Missing", prompt: "Run missing", schedule: .interval(everySeconds: 3_600),
+            ownerSpaceID: spaceID, freshSession: true,
+            providerID: "removed-provider", modelID: "removed-model")
+        let missingDelivered = await store.deliverScheduledTask(missingTask)
+        XCTAssertTrue(missingDelivered)
+        let missingThread = try XCTUnwrap(store.threads.first { $0.id != bound.id && $0.id != fresh.id })
+        XCTAssertEqual(missingThread.providerID, "removed-provider")
+        await backend.waitForRun(threadID: missingThread.id)
+        let missingReq = try XCTUnwrap(backend.lastRequest(for: missingThread.id))
+        XCTAssertEqual(missingReq.providerID, "removed-provider")
+        XCTAssertEqual(missingReq.modelID, "removed-model")
+    }
+
+    func testASubagentWorksOnTheChatsOwnModelUnlessAnotherIsNamed() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let parent = store.startThread(in: UUID())
+        store.setModel(providerID: "codex", modelID: "gpt-6.2-astra", effortID: "high", for: parent.id)
+        store.send("Compare two phones", in: parent.id)
+        await backend.waitForRun(threadID: parent.id)
+        let turnID = try XCTUnwrap(store.thread(parent.id)?.turns.first?.id)
+
+        let result = try await store.delegateTask(
+            AgentDelegateTaskRequest(
+                task: "Read about the first phone", target: nil, title: nil, role: nil, isolation: .shared,
+                mode: .async, callerTrustDial: .ask),
+            from: parent.id, turn: turnID)
+        let child = try XCTUnwrap(UUID(uuidString: result.childThreadId).flatMap(store.thread))
+        XCTAssertEqual([child.providerID, child.modelID, child.effortID], ["codex", "gpt-6.2-astra", "high"])
+
+        // Models are listed directly for root chats, the own provider's first, and omitted for children.
+        let modelList = try XCTUnwrap(store.subagentModels(for: parent.id))
+        XCTAssertTrue(modelList.contains("gpt-6.2-astra"))
+        XCTAssertTrue(modelList.contains("gpt-6.2-sol"))
+        XCTAssertTrue(modelList.contains("provider `claude`: Sonnet (`claude-sonnet`)"))
+        XCTAssertNil(store.subagentModels(for: child.id))
+
+        // Capabilities put the chat's current provider first.
+        let caps = store.orchestratorCapabilities(for: parent.id, search: nil)
+        XCTAssertEqual(caps.macs.first?.providers.first?.id, "codex")
+
+        // A child may do what the calling chat may.
+        XCTAssertEqual(child.delegatedTrustCeiling, .strictest(store.dial(of: parent.id), .ask))
+
+        // Enforces maxActiveSubagents = 8 open tasks per parent.
+        let remaining =
+            AgentDelegationLimits.maxActiveSubagents
+            - (store.thread(parent.id)?.delegatedTasks.filter(\.isOpen).count ?? 0)
+        for index in 0..<remaining {
+            _ = try await store.delegateTask(
+                AgentDelegateTaskRequest(task: "Task \(index)", callerTrustDial: .ask),
+                from: parent.id, turn: turnID)
+        }
+        do {
+            _ = try await store.delegateTask(
+                AgentDelegateTaskRequest(task: "One too many", callerTrustDial: .ask),
+                from: parent.id, turn: turnID)
+            XCTFail("Expected tooManyActive error")
+        } catch AgentDelegationError.tooManyActive(let max) {
+            XCTAssertEqual(max, AgentDelegationLimits.maxActiveSubagents)
+        }
     }
 
     func testCrossProviderDelegationFreshContextTrustCeilingAndParentWakeup() async throws {
@@ -196,6 +400,32 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertEqual(store.thread(grandID)?.turns.last?.state, .stopped)
     }
 
+    func testThreadForkEnforcesMaxDepth() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let root = store.startThread(in: UUID())
+        let rootTurnID = UUID()
+        let rootHost = store.orchestrationHost(for: root.id, turnID: rootTurnID) as! AgentThreadLifecycleHost
+
+        let fork1Raw = try await rootHost.forkThread(sourceThreadID: root.id, title: "F1")
+        let fork1ID = try XCTUnwrap(UUID(uuidString: fork1Raw))
+        XCTAssertEqual(store.thread(fork1ID)?.delegatedDepth, 1)
+
+        let fork1Host = store.orchestrationHost(for: fork1ID, turnID: UUID()) as! AgentThreadLifecycleHost
+        let fork2Raw = try await fork1Host.forkThread(sourceThreadID: fork1ID, title: "F2")
+        let fork2ID = try XCTUnwrap(UUID(uuidString: fork2Raw))
+        XCTAssertEqual(store.thread(fork2ID)?.delegatedDepth, AgentDelegationLimits.maxDepth)
+
+        let fork2Host = store.orchestrationHost(for: fork2ID, turnID: UUID()) as! AgentThreadLifecycleHost
+        do {
+            _ = try await fork2Host.forkThread(sourceThreadID: fork2ID, title: "F3")
+            XCTFail("Expected depthExceeded error")
+        } catch let error as AgentDelegationError {
+            XCTAssertEqual(error, .depthExceeded(maxDepth: AgentDelegationLimits.maxDepth))
+        }
+    }
+
     func testThreadToolsRespectLockedSpaces() throws {
         let backend = makeBackend()
         let store = makeStore(local: backend)
@@ -225,18 +455,1326 @@ final class AskOrchestrationTests: XCTestCase {
             URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent("Desktop/shot.png").path)
         XCTAssertNil(OrbitAskMarkdown.path(of: "https://example.com/a.png"))
     }
+
+    private func makeOffloadFixture(
+        local: StubOrchestrationBackend, remote: StubOrchestrationBackend
+    ) -> (store: AskSessionStore, peerID: UUID, spaceID: UUID) {
+        let pairedArchive = OhmLocalArchive<[LinkedDevice]>(url: dir.appending(path: "paired.json"))
+        let bridge = OhmDeviceLinkBridge(archive: pairedArchive)
+        let peer = DeviceIdentity(name: "Peer Mac", kind: .macDesktop)
+        bridge.remember(
+            LinkedDevice(
+                id: peer.deviceID, name: peer.name, kind: peer.kind,
+                publicKeyFingerprint: peer.fingerprint, publicKeyData: peer.publicKeyData,
+                grantedScope: .approve))
+        let deviceLink = DeviceLinkSessionStore(bridge: bridge, hosting: nil)
+        let store = AskSessionStore(local: local, remote: remote, deviceLink: deviceLink, archive: archive)
+        let spaceID = UUID()
+        store.isPrivateSpace = { _ in false }
+        store.isSpaceLocked = { _ in false }
+        store.localHostLoadProvider = {
+            DeviceHostLoad(loadRatio: 0.95, memoryPressure: .normal, activeTurns: 6, maxConcurrentTurns: 4)
+        }
+        let peerSnapshot = RemoteProviderSettingsSnapshot(
+            defaultProviderID: "claude",
+            providers: [
+                RemoteProviderStatus(
+                    id: "claude", title: "Claude Code", symbol: "sparkles",
+                    isInstalled: true, isEnabled: true, authStatus: "authenticated")
+            ]
+        ).with(
+            hostLoad: DeviceHostLoad(loadRatio: 0.1, memoryPressure: .normal, activeTurns: 0, maxConcurrentTurns: 4))
+        store.macModels[peer.deviceID] = .init(snapshot: peerSnapshot, spaceIDs: [spaceID])
+        return (store, peer.deviceID, spaceID)
+    }
+
+    func testOffloadPreservesTrustCeilingAndDelegationDepthAndNeverReOffloads() async throws {
+        let local = makeBackend()
+        let remote = StubOrchestrationBackend(providers: [])
+        let (store, peerID, spaceID) = makeOffloadFixture(local: local, remote: remote)
+        await store.refreshProviders()
+        store.trust.dial = .handsFree
+
+        // Outgoing offload carries dial(of:) and delegatedDepth plus isOffloaded.
+        let thread = store.startThread(in: spaceID)
+        store.update(thread.id, content: false) {
+            $0.delegatedTrustCeiling = .look
+            $0.delegatedDepth = 1
+        }
+        let limit = AskCompactionLimit(tokens: 400_000)
+        store.askedCompactLimits[thread.id] = limit
+        store.send("Offload me", in: thread.id)
+        await remote.waitForRun(threadID: thread.id)
+        let offloadedReq = try XCTUnwrap(remote.lastRequest(for: thread.id))
+        XCTAssertEqual(offloadedReq.hostDeviceID, peerID)
+        XCTAssertTrue(offloadedReq.isOffloaded)
+        XCTAssertEqual(offloadedReq.trustDial, .look)
+        XCTAssertEqual(offloadedReq.delegatedDepth, 1)
+        XCTAssertEqual(offloadedReq.compactLimit, limit)
+
+        // Receiving host clamps trustDial, propagates delegatedDepth, never substitutes startingFolder, and never re-offloads.
+        let hostLocal = makeBackend()
+        let hostRemote = StubOrchestrationBackend(providers: [])
+        let (hostStore, _, hostSpaceID) = makeOffloadFixture(local: hostLocal, remote: hostRemote)
+        await hostStore.refreshProviders()
+        hostStore.trust.dial = .handsFree
+        let defaultFolder = dir.appending(path: "default-folder").path
+        try FileManager.default.createDirectory(atPath: defaultFolder, withIntermediateDirectories: true)
+        hostStore.lastFolders[hostSpaceID] = defaultFolder
+
+        let hosted = try XCTUnwrap(
+            hostStore.hostTurn(
+                sessionID: UUID(), prompt: "Incoming read-only", steer: false, workspacePath: nil,
+                clearWorkspace: false, page: nil, spaceID: hostSpaceID,
+                trustDial: .look, delegatedDepth: 1, isOffloaded: true, compactLimit: limit))
+        await hostLocal.waitForRun(threadID: hosted.id)
+        XCTAssertNil(hostRemote.lastRequest(for: hosted.id))
+        XCTAssertEqual(hostStore.dial(of: hosted.id), .look)
+        XCTAssertEqual(hostStore.thread(hosted.id)?.delegatedDepth, 1)
+        XCTAssertNil(hostStore.thread(hosted.id)?.workspacePath)
+        XCTAssertEqual(hostLocal.lastRequest(for: hosted.id)?.compactLimit, limit)
+        // The subagents it starts on this host share it.
+        var child = BrowserAskThread(id: UUID(), title: "Child")
+        child.parentThreadID = hosted.id
+        hostStore.threads.insert(child, at: 0)
+        XCTAssertEqual(hostStore.compactLimit(of: child.id), limit)
+
+        // Follow-up turn on the same hosted thread cannot escalate trust or reset depth.
+        _ = hostStore.hostTurn(
+            sessionID: hosted.id, prompt: "Attempt escalate", steer: false, workspacePath: nil,
+            clearWorkspace: false, page: nil, spaceID: hostSpaceID,
+            trustDial: .handsFree, delegatedDepth: 0, isOffloaded: true)
+        XCTAssertEqual(hostStore.dial(of: hosted.id), .look)
+        XCTAssertEqual(hostStore.thread(hosted.id)?.delegatedDepth, 1)
+
+        // Offloaded turn missing trustDial fails closed to .look.
+        let missingDial = try XCTUnwrap(
+            hostStore.hostTurn(
+                sessionID: UUID(), prompt: "Missing dial", steer: false, workspacePath: nil,
+                clearWorkspace: false, page: nil, spaceID: hostSpaceID,
+                trustDial: nil, delegatedDepth: 0, isOffloaded: true))
+        XCTAssertEqual(hostStore.dial(of: missingDial.id), .look)
+
+        // Out-of-range delegatedDepth is rejected.
+        XCTAssertNil(
+            hostStore.hostTurn(
+                sessionID: UUID(), prompt: "Too deep", steer: false, workspacePath: nil,
+                clearWorkspace: false, page: nil, spaceID: hostSpaceID,
+                trustDial: .look, delegatedDepth: AgentDelegationLimits.maxDepth + 1, isOffloaded: true))
+        XCTAssertNil(
+            hostStore.hostTurn(
+                sessionID: UUID(), prompt: "Negative", steer: false, workspacePath: nil,
+                clearWorkspace: false, page: nil, spaceID: hostSpaceID,
+                trustDial: .look, delegatedDepth: -1, isOffloaded: true))
+    }
+
+    func testOffloadNeverReplaysAmbiguousFailureAndIgnoresPeerWorkspaceSync() async throws {
+        let local = makeBackend()
+        let remote = StubOrchestrationBackend(providers: [])
+        let (store, _, spaceID) = makeOffloadFixture(local: local, remote: remote)
+        await store.refreshProviders()
+
+        // Ambiguous .failed before .remoteSession must NOT replay locally.
+        let ambiguous = store.startThread(in: spaceID)
+        store.send("Mutating task", in: ambiguous.id)
+        await remote.waitForRun(threadID: ambiguous.id)
+        let ambiguousTurnID = try XCTUnwrap(store.thread(ambiguous.id)?.turns.first?.id)
+        remote.emit(.workspacePathSynced("/peer/should-ignore"), threadID: ambiguous.id)
+        remote.emit(.failed("connection dropped"), threadID: ambiguous.id)
+        remote.finish(threadID: ambiguous.id)
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertNil(local.lastRequest(for: ambiguous.id))
+        XCTAssertNil(store.thread(ambiguous.id)?.workspacePath)
+        XCTAssertEqual(
+            store.thread(ambiguous.id)?.turns.first { $0.id == ambiguousTurnID }?.state,
+            .failed("connection dropped"))
+
+        // Strictly pre-dispatch .offloadUnavailable falls back locally cleanly.
+        let fallback = store.startThread(in: spaceID)
+        store.send("Unreachable peer", in: fallback.id)
+        await remote.waitForRun(threadID: fallback.id)
+        remote.emit(.offloadUnavailable("peer unreachable"), threadID: fallback.id)
+        remote.finish(threadID: fallback.id)
+        await local.waitForRun(threadID: fallback.id)
+        XCTAssertEqual(local.lastRequest(for: fallback.id)?.hostDeviceID, nil)
+
+        // Error classification permits fallback only strictly before dispatch could start on the peer.
+        XCTAssertTrue(OhmRemoteAskBackend.isSafeToFallbackLocally(DeviceLinkError.timeout, enteredSend: false))
+        XCTAssertTrue(
+            OhmRemoteAskBackend.isSafeToFallbackLocally(
+                DeviceLinkError.frameTooLarge(size: 10, max: 5), enteredSend: true))
+        XCTAssertTrue(
+            OhmRemoteAskBackend.isSafeToFallbackLocally(
+                DeviceLinkError.unauthorizedScope(required: .approve, granted: .tabsOnly), enteredSend: true))
+        XCTAssertFalse(OhmRemoteAskBackend.isSafeToFallbackLocally(DeviceLinkError.timeout, enteredSend: true))
+        XCTAssertFalse(
+            OhmRemoteAskBackend.isSafeToFallbackLocally(DeviceLinkError.transportClosed, enteredSend: true))
+        XCTAssertFalse(
+            OhmRemoteAskBackend.isSafeToFallbackLocally(DeviceLinkError.handshakeFailed("post"), enteredSend: true))
+    }
+
+    func testOffloadFailsClosedOnUnresolvedSpaceOwnership() async throws {
+        let local = makeBackend()
+        let remote = StubOrchestrationBackend(providers: [])
+        let (store, _, spaceID) = makeOffloadFixture(local: local, remote: remote)
+        await store.refreshProviders()
+        store.spaceIDForTab = { _ in nil }
+
+        // Attached tab with unresolved spaceID must not offload.
+        let unresolvedTabThread = store.startThread(in: spaceID)
+        let unresolvedPage = BrowserAskPageContext(
+            link: nil, title: "Unknown tab", tabID: UUID(), spaceID: nil)
+        store.send("Check tab", in: unresolvedTabThread.id, page: unresolvedPage)
+        await local.waitForRun(threadID: unresolvedTabThread.id)
+        XCTAssertNil(remote.lastRequest(for: unresolvedTabThread.id))
+
+        // Unresolved boundTabID must not offload.
+        let boundThread = store.startThread(in: spaceID)
+        store.bindThread(boundThread.id, toTab: UUID())
+        store.send("Check bound tab", in: boundThread.id)
+        await local.waitForRun(threadID: boundThread.id)
+        XCTAssertNil(remote.lastRequest(for: boundThread.id))
+
+        // Page selection with no Space, tab, or source attribution must not offload.
+        let selectionThread = store.startThread(in: spaceID)
+        let selectionPage = BrowserAskPageContext(selection: "Secret snippet", link: nil, title: "Clip")
+        store.send("Explain clip", in: selectionThread.id, page: selectionPage)
+        await local.waitForRun(threadID: selectionThread.id)
+        XCTAssertNil(remote.lastRequest(for: selectionThread.id))
+
+        // Plain thread with nil Space ownership must fail closed and stay local.
+        let nilSpaceThread = store.startThread(in: nil)
+        store.send("No space", in: nilSpaceThread.id)
+        await local.waitForRun(threadID: nilSpaceThread.id)
+        XCTAssertNil(remote.lastRequest(for: nilSpaceThread.id))
+
+        // Control: a plain thread in the verified unlocked non-private Space does offload.
+        let verifiedThread = store.startThread(in: spaceID)
+        store.send("Safe offload", in: verifiedThread.id)
+        await remote.waitForRun(threadID: verifiedThread.id)
+        XCTAssertNotNil(remote.lastRequest(for: verifiedThread.id))
+    }
+
+    func testApprovalRouterPromptsInAutoForEscalatedFolderRequests() async {
+        let threadID = UUID()
+        let turnID = UUID()
+        var currentDial: TrustDialMode = .ask
+        let router = OhmAskApprovalRouter(
+            trust: { _ in OhmAskTrust(dial: currentDial) },
+            isRunning: { _, _ in true })
+        var folderRequest = AgentApprovalRequest(
+            toolName: "bash", domain: "", actionSummary: "Run shell command",
+            reversibility: .irreversible)
+        folderRequest.folder = "/tmp/project"
+
+        // Full Access approves without emitting a prompt; Read only denies without emitting a prompt.
+        var fullEvents: [BrowserAskEvent] = []
+        currentDial = .handsFree
+        let fullAllowed = await withCheckedContinuation { done in
+            let stream = AsyncStream<BrowserAskEvent> { cont in
+                Task { @MainActor in
+                    let result = await router.ask(folderRequest, threadID: threadID, turnID: turnID, events: cont)
+                    cont.finish()
+                    done.resume(returning: result)
+                }
+            }
+            Task { @MainActor in for await event in stream { fullEvents.append(event) } }
+        }
+        XCTAssertTrue(fullAllowed)
+        XCTAssertTrue(fullEvents.isEmpty)
+
+        var readOnlyEvents: [BrowserAskEvent] = []
+        currentDial = .look
+        let readOnlyAllowed = await withCheckedContinuation { done in
+            let stream = AsyncStream<BrowserAskEvent> { cont in
+                Task { @MainActor in
+                    let result = await router.ask(folderRequest, threadID: threadID, turnID: turnID, events: cont)
+                    cont.finish()
+                    done.resume(returning: result)
+                }
+            }
+            Task { @MainActor in for await event in stream { readOnlyEvents.append(event) } }
+        }
+        XCTAssertFalse(readOnlyAllowed)
+        XCTAssertTrue(readOnlyEvents.isEmpty)
+
+        // Auto falls through to emit a real .approval event and waits for the user's answer.
+        currentDial = .ask
+        var sawApproval = false
+        let autoAllowed = await withCheckedContinuation { done in
+            let stream = AsyncStream<BrowserAskEvent> { cont in
+                Task { @MainActor in
+                    let result = await router.ask(folderRequest, threadID: threadID, turnID: turnID, events: cont)
+                    cont.finish()
+                    done.resume(returning: result)
+                }
+            }
+            Task { @MainActor in
+                for await event in stream {
+                    if case .approval(let prompt) = event {
+                        sawApproval = true
+                        _ = router.answer(prompt.id, allowed: false, always: false)
+                    }
+                }
+            }
+        }
+        XCTAssertTrue(sawApproval)
+        XCTAssertFalse(autoAllowed)
+    }
+
+    func testSubagentsHiddenFromSidebarEvenWhenSearchingWhileLaunchedChatsStayVisible() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let spaceID = UUID()
+
+        let parent = store.startThread(in: spaceID)
+        store.renameThread(parent.id, to: "Parent Task")
+        store.send("Start parent", in: parent.id)
+        await backend.waitForRun(threadID: parent.id)
+        let parentTurnID = try XCTUnwrap(store.thread(parent.id)?.turns.first?.id)
+
+        // Delegated subagent must be hidden in both empty and non-empty sidebar queries.
+        let delegated = try await store.delegateTask(
+            AgentDelegateTaskRequest(
+                task: "Audit unique-needle-subagent", title: "Subagent unique-needle",
+                mode: .async, callerTrustDial: .look),
+            from: parent.id, turn: parentTurnID)
+        let childID = try XCTUnwrap(UUID(uuidString: delegated.childThreadId))
+        await backend.waitForRun(threadID: childID)
+
+        // Standalone chat launched via thread_launch (parentThreadID == nil) must stay visible.
+        let launched = try await store.orchestratorThreadLaunch(
+            AgentThreadLaunchRequest(message: "Standalone unique-needle", title: "Standalone unique-needle"),
+            from: parent.id)
+        let launchedID = try XCTUnwrap(UUID(uuidString: launched.threadId))
+        await backend.waitForRun(threadID: launchedID)
+        XCTAssertNil(store.thread(launchedID)?.parentThreadID)
+
+        let all = store.triageBuckets(in: spaceID, workingShelfEnabled: true)
+        let allIDs = Set(all.ids.flatMap(\.self))
+        XCTAssertTrue(allIDs.contains(parent.id))
+        XCTAssertTrue(allIDs.contains(launchedID))
+        XCTAssertFalse(allIDs.contains(childID))
+
+        let searched = store.triageBuckets(in: spaceID, workingShelfEnabled: true, query: "unique-needle")
+        let searchedIDs = Set(searched.ids.flatMap(\.self))
+        XCTAssertTrue(searchedIDs.contains(launchedID))
+        XCTAssertFalse(searchedIDs.contains(childID))
+
+        // Child remains inspectable directly via visibleThread / chats(in:) excludes it.
+        XCTAssertNotNil(store.visibleThread(childID))
+        XCTAssertFalse(store.chats(in: spaceID).contains { $0.id == childID })
+        XCTAssertTrue(store.chats(in: spaceID).contains { $0.id == launchedID })
+    }
+
+    func testWaitingStateShelfPlacementSettleBlockerAndCleanup() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let spaceID = UUID()
+
+        let parent = store.startThread(in: spaceID)
+        store.send("Start parent", in: parent.id)
+        await backend.waitForRun(threadID: parent.id)
+        let parentTurnID = try XCTUnwrap(store.thread(parent.id)?.turns.first?.id)
+
+        let delegated = try await store.delegateTask(
+            AgentDelegateTaskRequest(task: "Long research", title: "Researcher", mode: .async, callerTrustDial: .look),
+            from: parent.id, turn: parentTurnID)
+        let childID = try XCTUnwrap(UUID(uuidString: delegated.childThreadId))
+        await backend.waitForRun(threadID: childID)
+
+        // While parent itself is streaming, state is .working (not .waiting).
+        XCTAssertEqual(store.effectiveLifecycleState(of: try XCTUnwrap(store.thread(parent.id))), .working)
+        XCTAssertNil(store.waitingSince(for: parent.id))
+
+        // Once parent finishes its own turn while subagent is still running, parent enters .waiting.
+        backend.emit(.completed("Waiting on researcher."), threadID: parent.id)
+        backend.finish(threadID: parent.id)
+        while store.thread(parent.id)?.isRunning == true { await Task.yield() }
+
+        let waitingParent = try XCTUnwrap(store.thread(parent.id))
+        XCTAssertTrue(store.isWaitingForBackgroundWork(for: parent.id))
+        XCTAssertNotNil(store.waitingSince(for: parent.id))
+        XCTAssertEqual(store.effectiveLifecycleState(of: waitingParent), .waiting)
+        XCTAssertFalse(store.canSettle(waitingParent))
+        XCTAssertFalse(store.settleThread(parent.id))
+
+        let waitingBuckets = store.triageBuckets(in: spaceID, workingShelfEnabled: true)
+        XCTAssertTrue(waitingBuckets.working.contains { $0.id == parent.id })
+        XCTAssertFalse(waitingBuckets.settled.contains { $0.id == parent.id })
+
+        // Shell summary mirrors waiting state and subagent count.
+        let summary = try XCTUnwrap(store.shellSummary(for: parent.id))
+        XCTAssertEqual(summary.lifecycleState, .waiting)
+        XCTAssertTrue(summary.hasPendingBackgroundWork)
+        XCTAssertNotNil(summary.waitingSince)
+        XCTAssertEqual(summary.activeSubagentCount, 1)
+        XCTAssertFalse(summary.canSettle)
+
+        // Cancelling all pending work immediately clears Waiting state and allows settling.
+        store.cancelAllPendingWork(in: parent.id)
+        let clearedParent = try XCTUnwrap(store.thread(parent.id))
+        XCTAssertFalse(store.isWaitingForBackgroundWork(for: parent.id))
+        XCTAssertNil(store.waitingSince(for: parent.id))
+        XCTAssertTrue(store.canSettle(clearedParent))
+        XCTAssertTrue(store.settleThread(parent.id))
+        XCTAssertTrue(
+            store.triageBuckets(in: spaceID, workingShelfEnabled: true).settled.contains { $0.id == parent.id })
+    }
+
+    func testWaitingStateSurvivesWithoutOrchestrationRecordAndClearsOnBackgroundTaskCancel() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let spaceID = UUID()
+
+        let parent = store.startThread(in: spaceID)
+        store.send("Parent turn", in: parent.id)
+        await backend.waitForRun(threadID: parent.id)
+        backend.emit(.completed("Idle."), threadID: parent.id)
+        backend.finish(threadID: parent.id)
+        while store.thread(parent.id)?.isRunning == true { await Task.yield() }
+
+        // Background task with earlier start time puts parent into Waiting state with exact timestamp.
+        let started = Date().addingTimeInterval(-180)
+        store.registerBackgroundTask(
+            AskPendingBackgroundTask(id: "job-wait", source: .backgroundTask, title: "Build", startedAt: started),
+            in: parent.id)
+        XCTAssertTrue(store.isWaitingForBackgroundWork(for: parent.id))
+        XCTAssertEqual(store.waitingSince(for: parent.id), started)
+        XCTAssertEqual(store.effectiveLifecycleState(of: try XCTUnwrap(store.thread(parent.id))), .waiting)
+        store.cancelBackgroundTask(id: "job-wait", in: parent.id)
+        XCTAssertFalse(store.isWaitingForBackgroundWork(for: parent.id))
+        XCTAssertNil(store.waitingSince(for: parent.id))
+
+        // Live child thread with parentThreadID set but NO orchestration.tasks entry still triggers Waiting.
+        var orphanChild = BrowserAskThread(
+            id: UUID(), title: "Restored Child", spaceID: spaceID, awaitsTitle: false)
+        orphanChild.parentThreadID = parent.id
+        orphanChild.turns = [
+            BrowserAskTurn(id: UUID(), prompt: "Work", state: .running, startedAt: started)
+        ]
+        store.threads.insert(orphanChild, at: 0)
+        XCTAssertTrue(store.isWaitingForBackgroundWork(for: parent.id))
+        XCTAssertEqual(store.effectiveLifecycleState(of: try XCTUnwrap(store.thread(parent.id))), .waiting)
+
+        // Child pending approval surfaces on parent summary and lifecycle state.
+        let approval = BrowserAskApproval(id: UUID(), summary: "Run migration", site: "", toolName: "bash")
+        store.setTurn(orphanChild.turns[0].id, in: orphanChild.id) { $0.pendingApprovals = [approval] }
+        let parentAfterApproval = try XCTUnwrap(store.thread(parent.id))
+        XCTAssertTrue(store.hasChildPendingApproval(for: parent.id))
+        XCTAssertEqual(store.effectiveLifecycleState(of: parentAfterApproval), .needsInput)
+        XCTAssertFalse(store.canSettle(parentAfterApproval))
+        XCTAssertEqual(store.shellSummary(for: parent.id)?.hasChildPendingApproval, true)
+        XCTAssertEqual(store.shellSummary(for: parent.id)?.lifecycleState, .needsInput)
+        // Hidden child itself does not appear directly in shell status list.
+        XCTAssertFalse(store.shellStatusSummaries(in: spaceID).contains { $0.id == orphanChild.id })
+        XCTAssertTrue(store.shellStatusSummaries(in: spaceID).contains { $0.id == parent.id })
+
+        // Finishing the child clears both child approval and Waiting state.
+        store.setTurn(orphanChild.turns[0].id, in: orphanChild.id) {
+            $0.pendingApprovals = []
+            $0.state = .done
+            $0.finishedAt = Date()
+        }
+        XCTAssertFalse(store.hasChildPendingApproval(for: parent.id))
+        XCTAssertFalse(store.isWaitingForBackgroundWork(for: parent.id))
+        XCTAssertNil(store.waitingSince(for: parent.id))
+        XCTAssertTrue(store.canSettle(try XCTUnwrap(store.thread(parent.id))))
+    }
+
+    func testCoreToolsIncludeOrchestratorCapabilitiesAndTaskCancel() {
+        XCTAssertTrue(AgentToolCatalog.askMCPToolNames.contains("orchestrator_capabilities"))
+        XCTAssertTrue(AgentToolCatalog.askMCPToolNames.contains("task_cancel"))
+        XCTAssertTrue(AgentToolCatalog.askMCPToolNames.contains("delegate_task"))
+        XCTAssertTrue(AgentToolCatalog.askMCPToolNames.contains("task_status"))
+    }
+
+    func testFullSubagentReplyPreservedInStatusAndWakeWhileDividerSummaryIsPlainText() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let parent = store.startThread(in: UUID())
+        store.send("Start", in: parent.id)
+        await backend.waitForRun(threadID: parent.id)
+        let parentTurnID = try XCTUnwrap(store.thread(parent.id)?.turns.first?.id)
+
+        // Delegate two siblings so sibling-running footer is exercised when Astra finishes first.
+        let astraRes = try await store.delegateTask(
+            AgentDelegateTaskRequest(task: "Investigate YouTube", title: "Astra", mode: .async, callerTrustDial: .look),
+            from: parent.id, turn: parentTurnID)
+        let astraChildID = try XCTUnwrap(UUID(uuidString: astraRes.childThreadId))
+        let astraTaskID = try XCTUnwrap(UUID(uuidString: astraRes.taskId))
+        await backend.waitForRun(threadID: astraChildID)
+
+        let opusRes = try await store.delegateTask(
+            AgentDelegateTaskRequest(task: "Root cause analysis", title: "Opus", mode: .async, callerTrustDial: .look),
+            from: parent.id, turn: parentTurnID)
+        let opusChildID = try XCTUnwrap(UUID(uuidString: opusRes.childThreadId))
+        await backend.waitForRun(threadID: opusChildID)
+
+        // Parent finishes its turn so wake delivers immediately (after coalesce delay).
+        backend.emit(.completed("Waiting."), threadID: parent.id)
+        backend.finish(threadID: parent.id)
+        while store.thread(parent.id)?.isRunning == true { await Task.yield() }
+
+        let details =
+            "YouTube mobile `base.js` updated **signature** logic. " + String(repeating: "detail ", count: 320)
+        let fullReply = "## Finding\n\n\(details)"
+        XCTAssertGreaterThan(fullReply.count, 2_000)
+
+        backend.emit(.completed(fullReply), threadID: astraChildID)
+        backend.finish(threadID: astraChildID)
+        while store.thread(astraChildID)?.isRunning == true { await Task.yield() }
+
+        // task_status returns the full reply (> 400 chars, not clipped).
+        let status = try store.delegatedTaskStatus(taskID: astraTaskID)
+        XCTAssertEqual(status.status, "done")
+        let statusSummary = try XCTUnwrap(status.summary)
+        XCTAssertGreaterThan(statusSummary.count, 2_000)
+        XCTAssertTrue(statusSummary.contains("signature"))
+
+        // Flush coalesced wake and verify full prompt, sibling note, and status-only divider summary.
+        store.flushPendingWakes(in: parent.id)
+        let wokenTurn = try XCTUnwrap(store.thread(parent.id)?.turns.last)
+        let wake = try XCTUnwrap(wokenTurn.wakeNotification)
+        XCTAssertEqual(wake.summary, "Astra finished")
+
+        // The agent still reads the whole reply, as it was written.
+        XCTAssertTrue(wokenTurn.prompt.contains("YouTube mobile `base.js` updated **signature** logic."))
+        XCTAssertGreaterThan(wokenTurn.prompt.count, 2_000)
+        XCTAssertTrue(wokenTurn.prompt.contains("Still running: 1 sibling subagent"))
+        XCTAssertTrue(wokenTurn.prompt.contains("\"Opus\""))
+        XCTAssertFalse(wokenTurn.prompt.contains("—"))
+
+        // Clean plain summary skips generic heading-only legacy wake rows.
+        XCTAssertEqual(
+            AskSessionStore.cleanPlainSummary(from: "## Finding", fallback: "Delegated task finished"),
+            "Delegated task finished")
+        XCTAssertEqual(
+            AskSessionStore.cleanPlainSummary(
+                from: "## Finding\n\nActual details with [link](https://example.com) and `foo_bar`",
+                fallback: "Fallback"),
+            "Actual details with link and foo_bar")
+
+        // Cancel remaining sibling cleanly.
+        store.cancelAllPendingWork(in: parent.id)
+    }
+
+    func testApplyDelegatedSummaryRemovesDuplicateBareDelegateStep() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let parent = store.startThread(in: UUID())
+        store.send("Start", in: parent.id)
+        await backend.waitForRun(threadID: parent.id)
+        let parentTurnID = try XCTUnwrap(store.thread(parent.id)?.turns.first?.id)
+
+        // Simulate the bare MCP `delegate_task` step emitted before the delegated summary arrives.
+        store.setTurn(parentTurnID, in: parent.id) { turn in
+            turn.reasoning = "Let me delegate this."
+            turn.steps.append(
+                BrowserAskStep(
+                    id: "mcp-bare-1",
+                    toolName: "mcp__ohm__delegate_task",
+                    detail: "",
+                    kind: .agent,
+                    reasoningOffset: turn.reasoning.count,
+                    startedAt: Date(timeIntervalSince1970: 1_000)))
+        }
+
+        let taskID = UUID()
+        let childID = UUID()
+        store.applyDelegatedSummary(
+            BrowserAskStep.DelegatedSummary(
+                taskID: taskID, childThreadID: childID, providerID: "claude",
+                title: "Research", summary: "Working…", status: "running", macName: nil),
+            to: parentTurnID, in: parent.id)
+
+        let steps = try XCTUnwrap(store.thread(parent.id)?.turns.first?.steps)
+        XCTAssertEqual(steps.count, 1)
+        XCTAssertEqual(steps[0].delegated?.taskID, taskID)
+        XCTAssertEqual(steps[0].id, "delegated-\(taskID.uuidString.lowercased())")
+        XCTAssertEqual(steps[0].reasoningOffset, "Let me delegate this.".count)
+    }
+
+    /// A chat asked from a linked device stays so as it wakes and in what it starts, so none of them asks for a
+    /// password where nobody is. Someone who says yes to a sign-in at this Mac is here.
+    func testWhatAChatStartsIsFollowedFromWhereTheChatIs() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let parent = try XCTUnwrap(
+            store.hostTurn(
+                sessionID: nil, prompt: "Hi", steer: false, workspacePath: nil, clearWorkspace: false, page: nil,
+                providerID: "claude"))
+        store.send(
+            "Wake", in: parent.id,
+            wakeNotification: .init(source: .scheduledTask, outcome: "fired", summary: "Wake", taskIDs: []))
+        XCTAssertFalse(store.isPersonHere(for: parent.id))
+        let turnID = try XCTUnwrap(store.thread(parent.id)?.turns.last?.id)
+        let result = try await store.delegateTask(
+            AgentDelegateTaskRequest(
+                task: "Sign in", target: nil, title: "Child", role: nil, isolation: .shared, mode: .async,
+                callerTrustDial: .ask), from: parent.id, turn: turnID)
+        let child = try XCTUnwrap(UUID(uuidString: result.childThreadId))
+        XCTAssertFalse(store.isPersonHere(for: child))
+
+        for isFromLinkedDevice in [true, false] {
+            let approval = BrowserAskApproval(
+                id: UUID(), summary: "Sign in", site: "example.com", toolName: "browser_login")
+            let last = try XCTUnwrap(store.thread(child)?.turns.last?.id)
+            store.setTurn(last, in: child) { $0.pendingApprovals = [approval] }
+            store.answer(approval.id, allowed: true, isFromLinkedDevice: isFromLinkedDevice)
+            XCTAssertEqual(store.isPersonHere(for: child), !isFromLinkedDevice)
+        }
+        XCTAssertFalse(store.isPersonHere(for: parent.id))
+    }
+
+    /// What the agent says keeps its place between the work before and after it, a delegated task included.
+    func testWhatTheAgentSaysStaysInOrderUntilTheTurnEnds() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let chat = store.startThread(in: UUID())
+        store.send("Start", in: chat.id)
+        await backend.waitForRun(threadID: chat.id)
+        let turnID = try XCTUnwrap(store.thread(chat.id)?.turns.first?.id)
+        func told() throws -> [String] {
+            OrbitAskWorkTimelineView.sections(of: try XCTUnwrap(store.thread(chat.id)?.turns.first)).map {
+                switch $0 {
+                case .message(_, let text): "says \(text)"
+                case .work(let entries):
+                    entries.map {
+                        switch $0 {
+                        case .thought(_, let text): "thinks \(text)"
+                        case .step(let step): step.id
+                        }
+                    }.joined(separator: ", ")
+                case .chats: "chats"
+                case .compaction: "compaction"
+                }
+            }
+        }
+        func emit(_ events: [BrowserAskEvent]) { for event in events { backend.emit(event, threadID: chat.id) } }
+
+        emit([
+            .reasoningDelta("Plan it."), .stepStarted(id: "a", toolName: "browser_read"),
+            .stepStarted(id: "b", toolName: "browser_read"), .textDelta("Handing "),
+        ])
+        // The first chunk must reach the live reply before any later tool or terminal event.
+        try await waitUntil { store.thread(chat.id)?.turns.first?.reply == "Handing " }
+        emit([
+            .textDelta("it over."),
+            .stepStarted(id: "bare", toolName: "mcp__ohm__delegate_task"), .textDelta("Now the rest."),
+            .stepStarted(id: "c", toolName: "browser_read"), .reasoningDelta("\n\nAlmost there."),
+            .stepStarted(id: "d", toolName: "browser_read"),
+        ])
+        try await waitUntil { store.thread(chat.id)?.turns.first?.steps.count == 5 }
+        store.applyDelegatedSummary(
+            .init(
+                taskID: UUID(), childThreadID: UUID(), providerID: "claude", title: "Research", summary: "Working…",
+                status: "running", macName: nil), to: turnID, in: chat.id)
+        XCTAssertEqual(
+            try told(),
+            [
+                "thinks Plan it., a, b", "says Handing it over.", "chats", "says Now the rest.",
+                "c, thinks Almost there., d",
+            ])
+
+        // A step out of order takes no words with it.
+        store.setTurn(turnID, in: chat.id) { $0.steps.append($0.steps.remove(at: 2)) }
+        XCTAssertEqual(try told().filter { $0.hasPrefix("says") }, ["says Handing it over.", "says Now the rest."])
+
+        emit([.completed("Done.")])
+        try await waitUntil { store.thread(chat.id)?.turns.first?.state.isRunning == false }
+        XCTAssertEqual(try told().first, "thinks Plan it., a, b")
+    }
+
+    /// While a turn is at work, what is over folds into one group on each side of what the agent said, and only what
+    /// it is doing now stays in view. A group keeps its name as work comes in, so one that is open stays open.
+    func testFinishedWorkFoldsAroundWhatTheAgentSaysWhileTheTurnRuns() throws {
+        var turn = BrowserAskTurn(id: UUID(), prompt: "Start")
+        func think(_ text: String) { turn.reasoning += (turn.reasoning.isEmpty ? "" : "\n\n") + text }
+        func start(_ id: String, saying message: String? = nil) {
+            let start = message.map { _ in turn.reasoning.count }
+            turn.reasoning += message ?? ""
+            turn.steps.append(
+                BrowserAskStep(
+                    id: id, toolName: "bash", reasoningOffset: turn.reasoning.count, narrationStart: start))
+        }
+        func finish() { for index in turn.steps.indices { turn.steps[index].isFinished = true } }
+        func groups() -> [(id: String, entries: [String], live: [String])] {
+            OrbitAskWorkTimelineView.sections(of: turn).compactMap { section in
+                guard case .work(let entries) = section else { return nil }
+                func names(_ entries: [OrbitAskWorkTimelineView.Entry]) -> [String] {
+                    entries.map { $0.thought ?? $0.id }
+                }
+                return (
+                    section.id, names(entries), names(OrbitAskWorkTimelineView.live(in: entries, hasReply: false))
+                )
+            }
+        }
+
+        start("a")
+        finish()
+        think("One.")
+        let first = try XCTUnwrap(groups().first)
+        XCTAssertEqual(first.live, ["One."])
+        start("b")
+        XCTAssertEqual(groups().first?.live, ["b"])
+        finish()
+        think("Two.")
+        start("c", saying: "Running them together.")
+        finish()
+        let second = try XCTUnwrap(groups().last)
+        think("Three.")
+        XCTAssertEqual(groups().last?.live, ["Three."])
+        start("d")
+        finish()
+        think("Four.")
+        start("e")
+        start("f")
+
+        XCTAssertEqual(groups().first?.entries, ["a", "One.", "b", "Two."])
+        XCTAssertEqual(groups().last?.entries, ["c", "Three.", "d", "Four.", "e", "f"])
+        XCTAssertEqual(groups().last?.live, ["e", "f"])
+        XCTAssertEqual(groups().map(\.id), [first.id, second.id])
+
+        // What it was thinking is over once it says something, and the groups stay as they are once the turn ends.
+        XCTAssertTrue(OrbitAskWorkTimelineView.live(in: [.thought(id: "t", text: "Five.")], hasReply: true).isEmpty)
+        finish()
+        turn.state = .done
+        XCTAssertEqual(groups().map(\.id), [first.id, second.id])
+    }
+
+    /// While a paired Mac is only polled, its snapshot moves what was said to its step, and none older takes it back.
+    func testASnapshotNeverTakesBackStepsThatCameIn() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let chat = store.startThread(in: UUID())
+        store.send("Start", in: chat.id)
+        await backend.waitForRun(threadID: chat.id)
+        func step(_ id: String) -> BrowserAskStep {
+            BrowserAskStep(id: id, toolName: "browser_read", reasoningOffset: 8, narrationStart: 0, startedAt: .now)
+        }
+        backend.emit(.textDelta("Looking."), threadID: chat.id)
+        backend.emit(.workSynced(reasoning: "Looking.", steps: [step("a"), step("b")]), threadID: chat.id)
+        backend.emit(.reply("", messageID: nil), threadID: chat.id)
+        backend.emit(.workSynced(reasoning: "", steps: [step("a")]), threadID: chat.id)
+        backend.emit(.reply("Next", messageID: nil), threadID: chat.id)
+        try await waitUntil { store.thread(chat.id)?.turns.first?.reply == "Next" }
+        let turn = try XCTUnwrap(store.thread(chat.id)?.turns.first)
+        XCTAssertEqual(turn.steps.map(\.id), ["a", "b"])
+        XCTAssertEqual(turn.reasoning, "Looking.")
+    }
+
+    func testCancelBackgroundTaskInvokesWatcherHookAndDisposesMatchingWakes() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let spaceID = UUID()
+
+        let parent = store.startThread(in: spaceID)
+        store.send("Parent turn", in: parent.id)
+        await backend.waitForRun(threadID: parent.id)
+        backend.emit(.completed("Waiting on job."), threadID: parent.id)
+        backend.finish(threadID: parent.id)
+        while store.thread(parent.id)?.isRunning == true { await Task.yield() }
+
+        var cancelledPairs: [(UUID, String)] = []
+        var cancelledAllThreads: [UUID] = []
+        store.orchestration.onCancelBackgroundTask = { threadID, taskID in
+            cancelledPairs.append((threadID, taskID))
+        }
+        store.orchestration.onCancelAllBackgroundTasks = { threadID in
+            cancelledAllThreads.append(threadID)
+        }
+
+        store.registerBackgroundTask(
+            AskPendingBackgroundTask(id: "job-1", source: .backgroundTask, title: "Build"),
+            in: parent.id)
+        store.registerBackgroundTask(
+            AskPendingBackgroundTask(id: "job-2", source: .backgroundTask, title: "Lint"),
+            in: parent.id)
+        let wake1 = try XCTUnwrap(
+            store.enqueueWake(
+                AskWakeNotification(
+                    source: .backgroundTask, outcome: "done", summary: "Build done", taskIDs: ["job-1"]),
+                prompt: "Build done", in: parent.id, mode: .coalesce))
+        let wake2 = try XCTUnwrap(
+            store.enqueueWake(
+                AskWakeNotification(
+                    source: .backgroundTask, outcome: "done", summary: "Lint done", taskIDs: ["job-2"]),
+                prompt: "Lint done", in: parent.id, mode: .coalesce))
+
+        // Cancelling one job stops only that watcher and disposes only its wake.
+        store.cancelBackgroundTask(id: "job-1", in: parent.id)
+        XCTAssertEqual(cancelledPairs.count, 1)
+        XCTAssertEqual(cancelledPairs[0].0, parent.id)
+        XCTAssertEqual(cancelledPairs[0].1, "job-1")
+        XCTAssertEqual(store.wakeDeliveryState(for: wake1), .disposed)
+        XCTAssertEqual(store.wakeDeliveryState(for: wake2), .pending)
+        XCTAssertTrue(store.isWaitingForBackgroundWork(for: parent.id))
+        XCTAssertEqual(store.awaitedBackgroundTasks(for: parent.id).map(\.id), ["job-2"])
+
+        // Stopping all pending work cancels the remaining job, calls thread-wide cancel, and clears Waiting.
+        store.cancelAllPendingWork(in: parent.id)
+        XCTAssertEqual(cancelledPairs.map(\.1), ["job-1", "job-2"])
+        XCTAssertEqual(cancelledAllThreads, [parent.id])
+        XCTAssertEqual(store.wakeDeliveryState(for: wake2), .disposed)
+        XCTAssertFalse(store.isWaitingForBackgroundWork(for: parent.id))
+    }
+
+    func testStopOnDelegatedChildResolvesParentWaitingAndRemoteGuardHidesStop() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let spaceID = UUID()
+
+        let parent = store.startThread(in: spaceID)
+        store.send("Parent", in: parent.id)
+        await backend.waitForRun(threadID: parent.id)
+        let parentTurnID = try XCTUnwrap(store.thread(parent.id)?.turns.first?.id)
+        let delegated = try await store.delegateTask(
+            AgentDelegateTaskRequest(task: "Long task", title: "Worker", mode: .async, callerTrustDial: .look),
+            from: parent.id, turn: parentTurnID)
+        let childID = try XCTUnwrap(UUID(uuidString: delegated.childThreadId))
+        let taskID = try XCTUnwrap(UUID(uuidString: delegated.taskId))
+        await backend.waitForRun(threadID: childID)
+
+        backend.emit(.completed("Waiting."), threadID: parent.id)
+        backend.finish(threadID: parent.id)
+        while store.thread(parent.id)?.isRunning == true { await Task.yield() }
+        XCTAssertTrue(store.isWaitingForBackgroundWork(for: parent.id))
+        XCTAssertTrue(store.canCancelPendingWork(in: try XCTUnwrap(store.thread(parent.id))))
+
+        // Simulating a remote stop hitting the host's child thread directly resolves its task record immediately.
+        store.stop(childID)
+        XCTAssertEqual(store.delegatedTask(taskID)?.task.result?.status, "cancelled")
+        let step = try XCTUnwrap(store.thread(parent.id)?.turns.first?.steps.first { $0.delegated?.taskID == taskID })
+        XCTAssertEqual(step.delegated?.status, "cancelled")
+        XCTAssertFalse(store.isWaitingForBackgroundWork(for: parent.id))
+
+        // Remote-only waiting parent with no live local child or task must not advertise a broken Stop button.
+        var remoteParent = BrowserAskThread(
+            id: UUID(), title: "Remote Parent", spaceID: spaceID, awaitsTitle: false)
+        remoteParent.hostDeviceID = UUID()
+        remoteParent.remoteIsWaitingForBackgroundWork = true
+        remoteParent.turns = [
+            BrowserAskTurn(id: UUID(), prompt: "Go", reply: "Waiting.", state: .done, finishedAt: Date())
+        ]
+        store.threads.insert(remoteParent, at: 0)
+        XCTAssertTrue(store.isWaitingForBackgroundWork(for: remoteParent.id))
+        XCTAssertFalse(store.canCancelPendingWork(in: remoteParent))
+    }
+
+    func testPendingWorkProviderDrivesWaitingAndCancellationGenerically() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let parent = store.startThread(in: UUID())
+        store.send("Schedule work", in: parent.id)
+        await backend.waitForRun(threadID: parent.id)
+        backend.emit(.completed("Scheduled."), threadID: parent.id)
+        backend.finish(threadID: parent.id)
+        while store.thread(parent.id)?.isRunning == true { await Task.yield() }
+
+        var liveTasks: [AskPendingBackgroundTask] = [
+            AskPendingBackgroundTask(
+                id: "sched-1", source: .scheduledTask, title: "Check TestFlight", startedAt: Date()),
+            AskPendingBackgroundTask(
+                id: "custom-2", source: .monitor, title: "Watch deploy", startedAt: Date()),
+        ]
+        store.registerPendingWorkProvider(
+            AskSessionStore.PendingWorkProvider(
+                id: "test-provider",
+                tasks: { threadID in threadID == parent.id ? liveTasks : [] },
+                cancelTask: { threadID, taskID in
+                    guard threadID == parent.id else { return false }
+                    let before = liveTasks.count
+                    liveTasks.removeAll { $0.id == taskID }
+                    return liveTasks.count != before
+                },
+                cancelAll: { threadID in
+                    guard threadID == parent.id else { return }
+                    liveTasks.removeAll()
+                }))
+
+        XCTAssertTrue(store.isWaitingForBackgroundWork(for: parent.id))
+        XCTAssertEqual(store.awaitedBackgroundTasks(for: parent.id).map(\.id), ["sched-1", "custom-2"])
+        XCTAssertEqual(store.effectiveLifecycleState(of: try XCTUnwrap(store.thread(parent.id))), .waiting)
+
+        // A turn that runs meanwhile keeps the jobs in sight, and the chat waits again once it ends.
+        let firstTurnID = backend.lastRequest(for: parent.id)?.turnID
+        store.send("How is it going?", in: parent.id)
+        while backend.lastRequest(for: parent.id)?.turnID == firstTurnID { await Task.yield() }
+        XCTAssertEqual(store.effectiveLifecycleState(of: try XCTUnwrap(store.thread(parent.id))), .working)
+        XCTAssertFalse(store.isWaitingForBackgroundWork(for: parent.id))
+        XCTAssertTrue(store.subagentSummary(for: parent.id).showsPanel)
+        XCTAssertEqual(store.awaitedBackgroundTasks(for: parent.id).map(\.id), ["sched-1", "custom-2"])
+        backend.emit(.completed("Still going."), threadID: parent.id)
+        backend.finish(threadID: parent.id)
+        while store.thread(parent.id)?.isRunning == true { await Task.yield() }
+        XCTAssertEqual(store.effectiveLifecycleState(of: try XCTUnwrap(store.thread(parent.id))), .waiting)
+
+        store.cancelBackgroundTask(id: "sched-1", in: parent.id)
+        XCTAssertEqual(store.awaitedBackgroundTasks(for: parent.id).map(\.id), ["custom-2"])
+        XCTAssertTrue(store.isWaitingForBackgroundWork(for: parent.id))
+
+        store.cancelAllPendingWork(in: parent.id)
+        XCTAssertTrue(store.awaitedBackgroundTasks(for: parent.id).isEmpty)
+        XCTAssertFalse(store.isWaitingForBackgroundWork(for: parent.id))
+
+        // A Stop that ends a watch tells the agent which one won't report, and leaves what isn't its to end.
+        let watch = AskPendingBackgroundTask(id: "watch-3", source: .monitor, title: "wBlock #1298")
+        let schedule = AskPendingBackgroundTask(id: "sched-4", source: .scheduledTask, title: "Nightly check")
+        liveTasks = [watch, schedule]
+        store.orchestration.onCancelAllBackgroundTasks = { _ in liveTasks.removeAll { $0.source == .monitor } }
+        store.stop(parent.id)
+        XCTAssertEqual(store.awaitedBackgroundTasks(for: parent.id).map(\.id), ["sched-4"])
+        XCTAssertEqual(
+            store.stoppedTasksNote(for: parent.id), "Stopped tasks will not auto-report: wBlock #1298.")
+    }
+
+    // MARK: - Where a task runs
+
+    private typealias Linked = (
+        store: AskSessionStore, local: StubOrchestrationBackend, remote: StubOrchestrationBackend, peer: UUID,
+        space: UUID
+    )
+
+    /// A Mac linked to another one that has `folders`.
+    private func makeLinked(folders: [ChatFolder] = []) async -> Linked {
+        let (local, remote) = (makeBackend(), StubOrchestrationBackend(providers: []))
+        let (store, peer, space) = makeOffloadFixture(local: local, remote: remote)
+        remote.mac = .init(chats: [], folders: folders, delegationVersion: RemoteChatDelegation.version)
+        await store.refreshProviders()
+        return (store, local, remote, peer, space)
+    }
+
+    /// A folder that is a checkout of `origin`, as far as anyone who reads its settings can tell.
+    private func makeCheckout(_ name: String, of origin: String) throws -> String {
+        let git = dir.appending(path: "\(name)/.git")
+        try FileManager.default.createDirectory(at: git, withIntermediateDirectories: true)
+        try Data("[remote \"origin\"]\n\turl = \(origin)\n".utf8).write(to: git.appending(path: "config"))
+        return dir.appending(path: name).path
+    }
+
+    private func start(_ store: AskSessionStore, in space: UUID, folder: String? = nil) throws -> (UUID, UUID) {
+        let parent = store.startThread(in: space, workspacePath: folder)
+        store.send("Start", in: parent.id, allowOffload: false)
+        return (parent.id, try XCTUnwrap(store.thread(parent.id)?.runningTurn?.id))
+    }
+
+    private func give(
+        _ task: String = "Look", from parent: UUID, turn: UUID, in store: AskSessionStore, mac: String? = nil,
+        isolation: AgentDelegationIsolation = .shared, mode: AgentDelegationMode = .async, timeoutMs: Int? = nil
+    ) async throws -> (task: UUID, child: UUID, result: AgentDelegatedTaskStatus) {
+        let result = try await store.delegateTask(
+            AgentDelegateTaskRequest(
+                task: task, target: mac.map { .init(mac: $0) }, title: task, isolation: isolation, mode: mode,
+                timeoutMs: timeoutMs, callerTrustDial: .handsFree), from: parent, turn: turn)
+        return (
+            try XCTUnwrap(UUID(uuidString: result.taskId)), try XCTUnwrap(UUID(uuidString: result.childThreadId)),
+            result
+        )
+    }
+
+    private func complete(_ id: UUID, _ reply: String, on backend: StubOrchestrationBackend, in store: AskSessionStore)
+        async throws
+    {
+        backend.emit(.completed(reply), threadID: id)
+        backend.finish(threadID: id)
+        let turn = store.thread(id)?.runningTurn?.id
+        try await waitUntil { store.thread(id)?.runningTurn?.id != turn || turn == nil }
+    }
+
+    private func wakes(of id: UUID, in store: AskSessionStore) -> [BrowserAskTurn] {
+        store.thread(id)?.turns.filter(\.isSystemWake) ?? []
+    }
+
+    func testATaskStaysOnItsChatsMacAndFolderUnlessAnotherIsNamed() async throws {
+        let (store, local, remote, peer, space) = await makeLinked()
+        let folder = try makeCheckout("trip", of: "https://example.com/me/trip.git")
+        store.lastFolders[space] = dir.appending(path: "interview-prep").path
+        let (parent, turn) = try start(store, in: space, folder: folder)
+
+        // This Mac is overloaded and the other one idle, which makes no difference.
+        let here = try await give(from: parent, turn: turn, in: store)
+        await local.waitForRun(threadID: here.child)
+        XCTAssertEqual(store.thread(here.child)?.workspacePath, folder)
+        XCTAssertNil(store.thread(here.child)?.hostDeviceID)
+        XCTAssertNil(remote.lastRequest(for: here.child))
+
+        // Without a folder there is none, and nothing may be made a worktree of.
+        let (bare, bareTurn) = try start(store, in: space)
+        store.update(bare, content: false) { $0.workspacePath = nil }
+        let child = try await give(from: bare, turn: bareTurn, in: store)
+        XCTAssertNil(store.thread(child.child)?.workspacePath)
+
+        let count = store.threads.count
+        for (name, isolation, from) in [
+            ("auto", AgentDelegationIsolation.shared, parent), ("Nowhere", .shared, parent), (nil, .worktree, bare),
+        ] {
+            do {
+                _ = try await give(
+                    from: from, turn: from == parent ? turn : bareTurn, in: store, mac: name, isolation: isolation)
+                XCTFail("Expected \(name ?? "a worktree of nothing") to be refused")
+            } catch is AgentDelegationError {}
+        }
+        XCTAssertEqual(store.threads.count, count)
+        XCTAssertNotNil(peer)
+    }
+
+    func testATaskForAnotherMacFindsItsRepositoryThereOrIsRefused() async throws {
+        let folder = try makeCheckout("trip", of: "git@example.com:me/trip.git")
+        let other = try makeCheckout("prep", of: "https://example.com/me/interview-prep.git")
+        let repository = await WorkspaceFolderFacts.facts(of: folder).repository
+        let prep = ChatFolder(path: "/there/prep", repository: await WorkspaceFolderFacts.facts(of: other).repository)
+        let trip = ChatFolder(path: "/there/trip", repository: repository)
+        let copy = ChatFolder(path: "/there/copy", repository: repository)
+        XCTAssertNotNil(repository)
+        XCTAssertNotEqual(prep.repository, repository)
+
+        let (store, _, remote, peer, space) = await makeLinked()
+        let (parent, turn) = try start(store, in: space, folder: folder)
+        let count = store.threads.count
+        for (folders, version) in [([prep], 1), ([], 1), ([trip, copy], 1), ([trip], nil)] {
+            remote.mac = .init(chats: [], folders: folders, delegationVersion: version)
+            do {
+                _ = try await give(from: parent, turn: turn, in: store, mac: "Peer Mac")
+                XCTFail("Expected \(folders.map(\.path)) to be refused")
+            } catch let error as AgentDelegationError {
+                guard case .invalidTarget(let reason) = error else { return XCTFail("\(error)") }
+                XCTAssertTrue(reason.contains("Peer Mac"), reason)
+            }
+        }
+        XCTAssertEqual(store.threads.count, count, "Nothing begins for a task that was refused.")
+
+        remote.mac = .init(chats: [], folders: [prep, trip], delegationVersion: 1)
+        let given = try await give(from: parent, turn: turn, in: store, mac: "Peer Mac", isolation: .worktree)
+        await remote.waitForRun(threadID: given.child)
+        let request = try XCTUnwrap(remote.lastRequest(for: given.child))
+        XCTAssertEqual(request.workspacePath, "/there/trip")
+        XCTAssertEqual(request.hostDeviceID, peer)
+        XCTAssertEqual(request.remoteSessionID, given.child, "One ID on every device.")
+        let delegation = try XCTUnwrap(request.delegation)
+        XCTAssertEqual(delegation.parentThreadID, parent)
+        XCTAssertEqual(delegation.delegatedTaskID, given.task)
+        XCTAssertTrue(delegation.usesWorktree)
+        XCTAssertTrue(store.passesOn(try XCTUnwrap(store.thread(given.child))))
+    }
+
+    func testAHostedSubagentKeepsItsIDAndShowsNowhereByItself() async throws {
+        let (store, _, _, _, space) = await makeLinked()
+        let prep = dir.appending(path: "interview-prep").path
+        store.lastFolders[space] = prep
+        let origin = RemoteChatOrigin(deviceID: UUID(), threadID: UUID(), title: "Plan")
+        let delegation = RemoteChatDelegation(from: origin, taskID: UUID(), title: "Fares", role: "Reviewer")
+        let childID = UUID()
+        func host(_ prompt: String, path: String? = nil) -> BrowserAskThread? {
+            store.hostTurn(
+                sessionID: childID, prompt: prompt, steer: false, workspacePath: path, clearWorkspace: path == nil,
+                page: nil, spaceID: space, trustDial: .ask, delegatedDepth: 1, delegation: delegation)
+        }
+        let hosted = try XCTUnwrap(host("Compare"))
+        XCTAssertEqual(hosted.id, childID)
+        XCTAssertNil(hosted.workspacePath, "It never works in a folder of this Mac's choosing.")
+        XCTAssertEqual(store.lastFolders[space], prep)
+        XCTAssertEqual(hosted.title, "Fares")
+
+        // A later message moves it nowhere either.
+        store.update(childID, content: false) { $0.workspacePath = "/worktree" }
+        XCTAssertEqual(host("Go on")?.workspacePath, "/worktree")
+
+        store.update(childID, content: false) { $0.parentThreadID = nil }
+        let saved = try JSONDecoder().decode(
+            BrowserAskThread.self, from: JSONEncoder().encode(XCTUnwrap(store.thread(childID))))
+        XCTAssertEqual(saved.delegatedFrom, origin)
+        XCTAssertFalse(saved.isListedChat, "Where it came from is enough to keep it out of every list.")
+        XCTAssertNil(store.current(in: space))
+        XCTAssertNil(store.shellCurrentSummary(in: space))
+        XCTAssertTrue(store.chats(in: space).isEmpty)
+        XCTAssertTrue(store.shellStatusSummaries().isEmpty)
+        XCTAssertTrue(store.folderChoices(in: space).isEmpty)
+        for query in ["", "Fares"] {
+            XCTAssertTrue(store.triageBuckets(in: space, workingShelfEnabled: true, query: query).isEmpty)
+        }
+        XCTAssertNotNil(store.visibleThread(childID))
+        XCTAssertFalse(store.passesOn(saved), "Its own Mac runs it, and passes nothing on.")
+    }
+
+    // MARK: - How a result comes back
+
+    func testAWaitedForResultWakesNobodyAndALateOneWakesOnce() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let (parent, turn) = try start(store, in: UUID())
+
+        let answers = Task {
+            await backend.waitForRun(count: 2)
+            let child = try XCTUnwrap(store.threads.first { $0.parentThreadID == parent }?.id)
+            try await complete(child, "Quick answer", on: backend, in: store)
+        }
+        let quick = try await give("Quick", from: parent, turn: turn, in: store, mode: .wait)
+        try await answers.value
+        XCTAssertEqual(quick.result.workState, "result_available")
+        XCTAssertEqual(quick.result.summary, "Quick answer")
+        XCTAssertEqual(store.delegatedTask(quick.task)?.task.delivery.state, .acknowledged)
+
+        let slow = try await give("Slow", from: parent, turn: turn, in: store, mode: .wait, timeoutMs: 1)
+        XCTAssertEqual(slow.result.workState, "working")
+        XCTAssertEqual(store.delegatedTask(slow.task)?.task.delivery.wake, .always)
+        try await complete(slow.child, "Slow answer", on: backend, in: store)
+        XCTAssertTrue(wakes(of: parent, in: store).isEmpty, "A chat at work is never woken.")
+
+        try await complete(parent, "Waiting", on: backend, in: store)
+        try await waitUntil { store.thread(parent)?.isRunning == true }
+        store.flushPendingWakes(in: parent)
+        let woken = wakes(of: parent, in: store)
+        XCTAssertEqual(woken.map(\.wakeNotification?.taskIDs), [[slow.task.uuidString]])
+        XCTAssertTrue(try XCTUnwrap(woken.first).prompt.contains("Slow answer"))
+        XCTAssertEqual(store.delegatedTask(slow.task)?.task.delivery.state, .delivered)
+
+        try await complete(parent, "Done", on: backend, in: store)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(wakes(of: parent, in: store).count, 1)
+        XCTAssertEqual(store.thread(slow.child)?.hasUnread, false, "Its end is the parent's to hear, not the person's.")
+    }
+
+    func testResultsThatComeDuringAWakeMakeUpTheNextOne() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let (parent, turn) = try start(store, in: UUID())
+        var given: [(task: UUID, child: UUID, result: AgentDelegatedTaskStatus)] = []
+        for name in ["A", "B", "C", "D"] { given.append(try await give(name, from: parent, turn: turn, in: store)) }
+        for item in given.prefix(2) { try await complete(item.child, "Ok", on: backend, in: store) }
+        try await complete(parent, "Waiting", on: backend, in: store)
+        try await waitUntil { self.wakes(of: parent, in: store).count == 1 }
+        for item in given.suffix(2) { try await complete(item.child, "Ok", on: backend, in: store) }
+        XCTAssertEqual(wakes(of: parent, in: store).count, 1)
+        try await complete(parent, "Noted", on: backend, in: store)
+        try await waitUntil { self.wakes(of: parent, in: store).count == 2 }
+        XCTAssertEqual(
+            wakes(of: parent, in: store).map(\.wakeNotification?.taskIDs),
+            [given.prefix(2).map(\.task.uuidString), given.suffix(2).map(\.task.uuidString)])
+        XCTAssertEqual(store.thread(parent)?.delegatedTasks.map(\.delivery.generation), [1, 1, 2, 2])
+    }
+
+    func testASubagentThatWaitsForItsOwnHasNoResultYet() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let (parent, turn) = try start(store, in: UUID())
+        let child = try await give("Child", from: parent, turn: turn, in: store)
+        let childTurn = try XCTUnwrap(store.thread(child.child)?.runningTurn?.id)
+        let grandchild = try await give("Grandchild", from: child.child, turn: childTurn, in: store)
+        try await complete(parent, "Waiting", on: backend, in: store)
+        try await complete(child.child, "Waiting for mine", on: backend, in: store)
+
+        XCTAssertEqual(try store.delegatedTaskStatus(taskID: child.task).workState, "waiting_for_children")
+        XCTAssertEqual(store.subagents(of: parent).map(\.isActive), [true])
+        XCTAssertTrue(wakes(of: parent, in: store).isEmpty)
+
+        try await complete(grandchild.child, "Deep answer", on: backend, in: store)
+        try await waitUntil { self.wakes(of: child.child, in: store).count == 1 }
+        XCTAssertTrue(wakes(of: parent, in: store).isEmpty)
+        try await complete(child.child, "Final answer", on: backend, in: store)
+        try await waitUntil { self.wakes(of: parent, in: store).count == 1 }
+        XCTAssertTrue(try XCTUnwrap(wakes(of: parent, in: store).first).prompt.contains("Final answer"))
+    }
+
+    func testAResultOutlivesARestartAndWakesOnce() async throws {
+        let backend = makeBackend()
+        let first = makeStore(local: backend)
+        await first.refreshProviders()
+        let (parent, turn) = try start(first, in: UUID())
+        let done = try await give("Done", from: parent, turn: turn, in: first)
+        let waited = Task { try await give("Waited", from: parent, turn: turn, in: first, mode: .wait) }
+        try await waitUntil { first.thread(parent)?.delegatedTasks.count == 2 }
+        try await complete(parent, "Waiting", on: backend, in: first)
+        // While its Space is locked the chat takes nothing, and loses nothing.
+        first.isSpaceLocked = { _ in true }
+        try await complete(done.child, "Kept answer", on: backend, in: first)
+        XCTAssertTrue(wakes(of: parent, in: first).isEmpty)
+        first.suspendForRestart()
+
+        for launch in 1...2 {
+            let next = makeBackend()
+            let store = makeStore(local: next)
+            store.isPrivateSpace = { _ in false }
+            (store.restartSettleDelay, store.allowsRestartResume) = (.zero, { true })
+            store.restartLedger?.now = { Date().addingTimeInterval(Double(launch) * 30) }
+            store.resumeInterruptedTurns()
+            try await waitUntil { store.restartSettling == nil }
+            try await Task.sleep(for: .milliseconds(150))
+            let told = wakes(of: parent, in: store).flatMap { $0.wakeNotification?.taskIDs ?? [] }
+            XCTAssertEqual(told.filter { $0 == done.task.uuidString }.count, 1, "Launch \(launch)")
+            XCTAssertTrue(wakes(of: parent, in: store).contains { $0.prompt.contains("Kept answer") })
+            XCTAssertFalse(store.thread(parent)?.delegatedTasks.contains { $0.delivery.wake == .settledOnly } == true)
+            store.suspendForRestart()
+        }
+        // The call that waited ended with its process.
+        for waiter in first.orchestration.waiters.keys { first.resumeWaiters(for: waiter) }
+        _ = try? await waited.value
+    }
+
+    func testAPairedMacSaysWhenItsSubagentIsReallyDone() async throws {
+        let folder = try makeCheckout("trip", of: "https://example.com/me/trip.git")
+        let there = ChatFolder(path: "/there/trip", repository: await WorkspaceFolderFacts.facts(of: folder).repository)
+        let (store, local, remote, peer, space) = await makeLinked(folders: [there])
+        store.delegatedRetryDelays = [.milliseconds(5), .milliseconds(5), .milliseconds(5)]
+        let (parent, turn) = try start(store, in: space, folder: folder)
+        let given = try await give("Fares", from: parent, turn: turn, in: store, mac: "Peer Mac")
+        try await complete(parent, "Waiting", on: local, in: store)
+        await remote.waitForRun(threadID: given.child)
+
+        // Its own turn is over while one of its subagents there still works.
+        func hosted(waiting: Bool) -> BrowserAskHostedChat {
+            var chat = BrowserAskThread(
+                id: given.child, title: "Fares", hostDeviceID: peer, remoteSessionID: given.child)
+            chat.parentThreadID = parent
+            chat.remoteVersion = "\(waiting)"
+            chat.remoteIsWaitingForBackgroundWork = waiting
+            return .init(thread: chat)
+        }
+        remote.mac?.chats = [hosted(waiting: true)]
+        try await complete(given.child, "Cheapest is Tuesday", on: remote, in: store)
+        await store.syncChats(with: peer)
+        XCTAssertEqual(try store.delegatedTaskStatus(taskID: given.task).workState, "waiting_for_children")
+        XCTAssertTrue(wakes(of: parent, in: store).isEmpty)
+
+        remote.mac?.chats = [hosted(waiting: false)]
+        await store.syncChats(with: peer)
+        try await waitUntil { self.wakes(of: parent, in: store).count == 1 }
+        XCTAssertTrue(try XCTUnwrap(wakes(of: parent, in: store).first).prompt.contains("Cheapest is Tuesday"))
+        XCTAssertEqual(store.threads.filter { $0.title == "Fares" }.map(\.id), [given.child], "One chat, one ID.")
+
+        // One whose Mac falls silent fails after a few tries, instead of leaving the chat to wait forever.
+        let parentTurn = try XCTUnwrap(store.thread(parent)?.runningTurn?.id)
+        let lost = try await give("Lost", from: parent, turn: parentTurn, in: store, mac: "Peer Mac")
+        await remote.waitForRun(threadID: lost.child)
+        remote.mac = nil
+        remote.emit(.lost, threadID: lost.child)
+        try await waitUntil { store.delegatedTask(lost.task)?.task.isOpen == false }
+        let result = try store.delegatedTaskStatus(taskID: lost.task)
+        XCTAssertEqual(result.status, "failed")
+        XCTAssertTrue(try XCTUnwrap(result.summary).contains("may still run there"))
+    }
+
+    // MARK: - Stopping
+
+    func testStoppingAChatStopsItsSubagentsEverywhereUntilTheirMacSaysSo() async throws {
+        let folder = try makeCheckout("trip", of: "https://example.com/me/trip.git")
+        let there = ChatFolder(path: "/there/trip", repository: await WorkspaceFolderFacts.facts(of: folder).repository)
+        let (store, _, remote, peer, space) = await makeLinked(folders: [there])
+        let (parent, turn) = try start(store, in: space, folder: folder)
+        let here = try await give("Here", from: parent, turn: turn, in: store)
+        let deep = try await give(
+            "Deep", from: here.child, turn: XCTUnwrap(store.thread(here.child)?.runningTurn?.id), in: store)
+        let away = try await give("Away", from: parent, turn: turn, in: store, mac: "Peer Mac")
+        await remote.waitForRun(threadID: away.child)
+
+        let list = remote.mac
+        remote.mac = nil
+        store.stop(parent)
+        for item in [here, deep, away] {
+            XCTAssertEqual(store.thread(item.child)?.turns.last?.state, .stopped)
+            XCTAssertEqual(store.delegatedTask(item.task)?.task.result?.status, "cancelled")
+        }
+        XCTAssertEqual(store.delegatedTask(away.task)?.task.stoppedThere, false)
+        try await waitUntil { remote.stopsAsked == [away.child] }
+        XCTAssertEqual(store.delegatedTask(away.task)?.task.stoppedThere, false, "Its Mac gave no answer.")
+
+        remote.mac = list
+        await store.syncChats(with: peer)
+        XCTAssertEqual(store.delegatedTask(away.task)?.task.stoppedThere, true)
+        let asked = remote.stopsAsked.count
+        await store.syncChats(with: peer)
+        XCTAssertEqual(remote.stopsAsked.count, asked)
+        XCTAssertEqual(store.thread(parent)?.turns.count(where: \.isSystemWake), 0)
+        XCTAssertFalse(store.isWaitingForBackgroundWork(for: parent))
+
+        // Deleting the chat takes them along.
+        store.deleteThread(parent)
+        for item in [here, deep, away] { XCTAssertNil(store.thread(item.child)) }
+    }
+
+    func testAnAgentCannotStopWhatThePersonLetGoFurther() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        store.trust.dial = .handsFree
+        let (parent, turn) = try start(store, in: UUID())
+        store.update(parent, content: false) { $0.delegatedTrustCeiling = .ask }
+        let child = try await give("Child", from: parent, turn: turn, in: store)
+        let grandchild = try await give(
+            "Grandchild", from: child.child, turn: XCTUnwrap(store.thread(child.child)?.runningTurn?.id), in: store)
+        XCTAssertEqual(store.dial(of: grandchild.child), .ask)
+        XCTAssertFalse(store.mayMove(try XCTUnwrap(store.thread(child.child))))
+
+        store.update(grandchild.child, content: false) { $0.delegatedTrustCeiling = .handsFree }
+        XCTAssertThrowsError(try store.cancelDelegatedTask(taskID: child.task))
+        XCTAssertEqual(store.thread(child.child)?.isRunning, true)
+        XCTAssertEqual(store.thread(grandchild.child)?.isRunning, true)
+
+        store.update(grandchild.child, content: false) { $0.delegatedTrustCeiling = .look }
+        XCTAssertEqual(try store.cancelDelegatedTask(taskID: child.task).cancelledCount, 2)
+        XCTAssertEqual(store.delegatedTask(child.task)?.task.delivery.state, .disposed)
+        try await complete(parent, "Done", on: backend, in: store)
+        XCTAssertTrue(wakes(of: parent, in: store).isEmpty)
+    }
+
+    func testStoppingASubagentWaitingOnItsOwnSubagentCancelsWithoutWakingParent() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let (parent, turn) = try start(store, in: UUID())
+        let outer = try await give("Outer", from: parent, turn: turn, in: store)
+        let inner = try await give(
+            "Inner", from: outer.child, turn: XCTUnwrap(store.thread(outer.child)?.runningTurn?.id), in: store)
+
+        // Outer finishes its own turn while Inner is still running, so Outer is waiting on its child.
+        try await complete(parent, "Waiting on outer", on: backend, in: store)
+        try await complete(outer.child, "Waiting on inner", on: backend, in: store)
+        XCTAssertEqual(try store.delegatedTaskStatus(taskID: outer.task).workState, "waiting_for_children")
+        XCTAssertTrue(wakes(of: parent, in: store).isEmpty)
+
+        // Stopping Outer must cancel Outer and Inner without flipping Outer to done or waking Parent.
+        store.cancelSubagent(childThreadID: outer.child)
+        XCTAssertEqual(store.delegatedTask(outer.task)?.task.result?.status, "cancelled")
+        XCTAssertEqual(store.delegatedTask(outer.task)?.task.delivery.state, .disposed)
+        XCTAssertEqual(store.delegatedTask(inner.task)?.task.result?.status, "cancelled")
+        XCTAssertTrue(wakes(of: parent, in: store).isEmpty)
+        XCTAssertTrue(wakes(of: outer.child, in: store).isEmpty)
+    }
+
 }
 
 @MainActor
 private final class StubOrchestrationBackend: BrowserAskBackend {
     private let list: [BrowserAskProvider]
+    private let defaultProviderID: String?
     private var continuations: [UUID: AsyncStream<BrowserAskEvent>.Continuation] = [:]
     private var lastRequests: [UUID: BrowserAskTurnRequest] = [:]
     private var runWaiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
 
-    init(providers: [BrowserAskProvider]) { self.list = providers }
+    init(providers: [BrowserAskProvider], defaultProviderID: String? = nil) {
+        self.list = providers
+        self.defaultProviderID = defaultProviderID
+    }
 
     func providers() async -> [BrowserAskProvider] { list }
+    func providerCatalog() async -> (providers: [BrowserAskProvider], defaultProviderID: String?) {
+        (list, defaultProviderID)
+    }
 
     func run(_ request: BrowserAskTurnRequest) -> AsyncStream<BrowserAskEvent> {
         lastRequests[request.threadID] = request
@@ -254,6 +1792,8 @@ private final class StubOrchestrationBackend: BrowserAskBackend {
         }
     }
 
+    func waitForRun(count: Int) async { while lastRequests.count < count { await Task.yield() } }
+
     func lastRequest(for threadID: UUID) -> BrowserAskTurnRequest? { lastRequests[threadID] }
     func emit(_ event: BrowserAskEvent, threadID: UUID) { continuations[threadID]?.yield(event) }
     func finish(threadID: UUID) { continuations.removeValue(forKey: threadID)?.finish() }
@@ -261,6 +1801,173 @@ private final class StubOrchestrationBackend: BrowserAskBackend {
     func stop(threadID: UUID, turnID: UUID, remoteSessionID: UUID?, hostDeviceID: UUID?) async {
         finish(threadID: threadID)
     }
+
+    /// What a paired Mac says. It can't be reached while this is nil.
+    var mac: BrowserAskHostedChats?
+    private(set) var stopsAsked: [UUID] = []
+    func chats(on _: UUID) async throws -> BrowserAskHostedChats {
+        guard let mac else { throw DeviceLinkError.timeout }
+        return mac
+    }
+    func turns(of _: UUID, on _: UUID) async throws -> [BrowserAskTurn] { throw DeviceLinkError.timeout }
+    func stopSession(_ sessionID: UUID, on _: UUID) async -> Bool? {
+        stopsAsked.append(sessionID)
+        return mac == nil ? nil : true
+    }
     func answer(approvalID: UUID, allowed: Bool, always: Bool, hostDeviceID: UUID?) async -> Bool { false }
     func shutdown() async {}
+}
+
+@MainActor
+final class AskStreamingInvalidationTests: XCTestCase {
+    private let dir = FileManager.default.temporaryDirectory.appending(path: "ohm-stream-inv-\(UUID().uuidString)")
+    private lazy var archive = OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
+
+    override func tearDown() async throws {
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    /// A chat that streams text/reasoning deltas must invalidate only its own transcript signal — never the thread list
+    /// (sidebar rows, `triageBuckets`, shell summaries) and never another chat's transcript/finished messages.
+    func testStreamingDeltasDoNotInvalidateOtherChatsOrSidebar() async throws {
+        let backend = StubOrchestrationBackend(providers: [
+            BrowserAskProvider(
+                id: "claude", title: "Claude Code", symbol: "sparkles",
+                models: [
+                    BrowserAskModel(
+                        id: "claude-sonnet", title: "Sonnet",
+                        efforts: [BrowserAskEffort(id: "high", title: "High")],
+                        defaultEffortID: "high", isDefault: true)
+                ], isReady: true)
+        ])
+        let store = AskSessionStore(
+            local: backend,
+            remote: StubOrchestrationBackend(providers: []),
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
+            archive: archive)
+        store.threadsNewsPause = .seconds(600)
+        store.isSpaceLocked = { _ in false }
+        await store.refreshProviders()
+
+        let spaceID = UUID()
+        let streaming = store.startThread(in: spaceID)
+        let other = store.startThread(in: spaceID)
+        store.renameThread(other.id, to: "Other")
+        store.show(other.id)
+        store.send("first", in: other.id)
+        await backend.waitForRun(threadID: other.id)
+        backend.emit(.completed("Finished reply."), threadID: other.id)
+        backend.finish(threadID: other.id)
+        while store.threadMetadataSnapshot(other.id)?.isRunning == true { await Task.yield() }
+        // Let the finished turn's `finish` task complete before arming streaming invalidation checks.
+        await Task.yield()
+        await Task.yield()
+
+        store.renameThread(streaming.id, to: "Streaming")
+        store.show(streaming.id)
+        store.send("stream me", in: streaming.id)
+        await backend.waitForRun(threadID: streaming.id)
+        guard let turnID = store.threadMetadataSnapshot(streaming.id)?.runningTurn?.id else {
+            return XCTFail("Expected running turn")
+        }
+
+        // Track invalidations deterministically with Observation — zero timing thresholds.
+        var sidebarInvalidations = 0
+        var otherContentInvalidations = 0
+        var streamingContentInvalidations = 0
+        var shellInvalidations = 0
+        var finishedTurnInvalidations = 0
+
+        let otherFinishedTurn = store.threadContentSnapshot(other.id)?.turns.last
+
+        func armAll() {
+            withObservationTracking {
+                _ = store.triageBuckets(in: spaceID, workingShelfEnabled: true)
+            } onChange: {
+                MainActor.assumeIsolated { sidebarInvalidations += 1 }
+            }
+            withObservationTracking {
+                _ = store.shellStatusSummaries(in: spaceID)
+            } onChange: {
+                MainActor.assumeIsolated { shellInvalidations += 1 }
+            }
+            withObservationTracking {
+                store.observeContent(of: other.id)
+            } onChange: {
+                MainActor.assumeIsolated { otherContentInvalidations += 1 }
+            }
+            withObservationTracking {
+                store.observeContent(of: streaming.id)
+            } onChange: {
+                MainActor.assumeIsolated { streamingContentInvalidations += 1 }
+            }
+            withObservationTracking {
+                _ = store.threadMetadataSnapshot(other.id)?.turns.last
+            } onChange: {
+                MainActor.assumeIsolated { finishedTurnInvalidations += 1 }
+            }
+        }
+
+        armAll()
+        for step in 0..<8 {
+            backend.emit(.stepStarted(id: "call-\(step)", toolName: "Bash"), threadID: streaming.id)
+            backend.emit(
+                .stepDetail(id: "call-\(step)", detail: "echo \(step)", kind: .command), threadID: streaming.id)
+            backend.emit(.reasoningDelta("thinking \(step) "), threadID: streaming.id)
+            backend.emit(.textDelta("word\(step) "), threadID: streaming.id)
+            backend.emit(.stepFinished(id: "call-\(step)", isError: false), threadID: streaming.id)
+            while store.threadContentSnapshot(streaming.id)?.turns.last?.steps.last?.isFinished != true
+                || store.threadContentSnapshot(streaming.id)?.turns.last?.steps.count != step + 1
+            {
+                await Task.yield()
+            }
+        }
+        // Flush any buffered deltas synchronously without relying on timers.
+        store.setTurn(turnID, in: streaming.id, syncsShell: false, notifiesThreads: false) { turn in
+            turn.reply += "final-delta"
+        }
+
+        XCTAssertEqual(sidebarInvalidations, 0, "Streaming deltas and steps must not invalidate sidebar/triageBuckets")
+        XCTAssertEqual(shellInvalidations, 0, "Streaming deltas and steps must not invalidate shell status summaries")
+        XCTAssertEqual(otherContentInvalidations, 0, "Streaming deltas and steps must not invalidate another chat")
+        XCTAssertEqual(finishedTurnInvalidations, 0, "Streaming deltas and steps must not invalidate finished turns")
+        XCTAssertGreaterThan(streamingContentInvalidations, 0, "Streaming deltas must invalidate the streaming chat")
+        XCTAssertEqual(store.threadContentSnapshot(other.id)?.turns.last, otherFinishedTurn)
+
+        // Any screen that reads one chat, as the iPhone's does, hears every change to it.
+        var readerInvalidations = 0
+        withObservationTracking {
+            _ = store.thread(streaming.id)
+        } onChange: {
+            MainActor.assumeIsolated { readerInvalidations += 1 }
+        }
+        store.setTurn(turnID, in: streaming.id, syncsShell: false, notifiesThreads: false) { $0.reply += "more" }
+        XCTAssertEqual(readerInvalidations, 1, "A reader of one chat must hear what is written in it")
+
+        // Finishing the turn must notify list/shell observers once so status chrome updates.
+        backend.emit(.completed("Done."), threadID: streaming.id)
+        backend.finish(threadID: streaming.id)
+        while store.threadMetadataSnapshot(streaming.id)?.isRunning == true { await Task.yield() }
+        XCTAssertGreaterThan(sidebarInvalidations, 0, "Completing a turn must update sidebar status")
+    }
+
+    func testListsOfChatsHearOfAStreamingOneOnceInAWhile() async throws {
+        let store = AskSessionStore(
+            local: StubOrchestrationBackend(providers: []), remote: StubOrchestrationBackend(providers: []),
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
+            archive: OhmLocalArchive(url: FileManager.default.temporaryDirectory.appending(path: "\(UUID()).json")))
+        store.threadsNewsPause = .milliseconds(20)
+        store.isSpaceLocked = { _ in false }
+        let chat = store.startThread(in: UUID())
+        store.send("hello", in: chat.id)
+        let turnID = try XCTUnwrap(store.threadMetadataSnapshot(chat.id)?.turns.last?.id)
+        let told = expectation(description: "The list heard")
+        withObservationTracking {
+            _ = store.threads
+        } onChange: {
+            told.fulfill()
+        }
+        store.setTurn(turnID, in: chat.id, syncsShell: false, notifiesThreads: false) { $0.reply += "a word" }
+        await fulfillment(of: [told], timeout: 5)
+    }
 }

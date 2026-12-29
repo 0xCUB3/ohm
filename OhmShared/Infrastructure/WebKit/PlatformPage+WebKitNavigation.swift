@@ -10,6 +10,7 @@ extension BrowserPlatformPage {
     /// decides whether WebKit reloads it now, once a window shows it, or
     /// whether the page shows the failure.
     func reportWebContentProcessStopped() {
+        noteProcessStopped()
         corePage.report(
             PageCrashed(
                 pageID: corePage.id, domain: WKError.errorDomain,
@@ -43,15 +44,12 @@ extension BrowserPlatformPage {
         return UrlScheme.named(scheme) == .file
     }
 
-    /// True when `navigationAction` is a same-site main-frame `.other`
-    /// redirect following a recent app-initiated web navigation. Never grants
-    /// access to non-web schemes such as `file:`.
-    func isAppInitiatedRedirect(_ navigationAction: WKNavigationAction) -> Bool {
-        guard navigationAction.targetFrame?.isMainFrame == true,
-            navigationAction.navigationType == .other,
-            let url = navigationAction.request.url
-        else { return false }
-        return webKitEngine?.matchesAppInitiatedRedirect(url) == true
+    /// Attaches the Chrome Web Store bridge before a matching main-frame
+    /// navigation loads, redirects, or commits.
+    func prepareStorefront(for url: URL?) {
+        if #available(macOS 15.4, *), let webKitPage = webKitEnginePage {
+            webKitPage.binding?.extensions?.prepareStorefront(for: url, on: webKitPage)
+        }
     }
 
     /// Lets the core judge the link `navigationAction` follows, once WebKit may
@@ -86,7 +84,7 @@ extension BrowserPlatformPage {
         }
         if let engineNavigation { corePage.discardStagedLink(engineNavigation) }
         if decision.opensTab {
-            routeModifiedLink(navigationAction.request, selecting: decision.selectsTab)
+            openLinkInNewTab(navigationAction.request, selecting: decision.selectsTab)
             decisionHandler(.cancel)
             return
         }
@@ -95,6 +93,7 @@ extension BrowserPlatformPage {
                 navigationHistory.recordLink(to: navigationAction.request.url, in: webView.backForwardList)
             }
             let url = navigationAction.request.url
+            prepareStorefront(for: url)
             let isBackForward = navigationAction.navigationType == .backForward
             // `prepareToLoad` already prepared this exact app-initiated URL
             // right before calling `webView.load`, so avoid repeating it.
@@ -127,6 +126,14 @@ extension BrowserPlatformPage {
             scriptlets.navigatingFrame(to: url, in: webView.configuration.userContentController)
         }
         decisionHandler(.allow)
+    }
+
+    /// Opens a link's request in a new tab of the Space the page belongs to.
+    func openLinkInNewTab(_ request: URLRequest, selecting: Bool) {
+        let opener = linkNavigationContext
+        BrowserStore.$modifiedLinkOpenerID.withValue(opener?.tabID) {
+            routeModifiedLink(request, in: opener?.spaceID ?? spaceID, selecting: selecting)
+        }
     }
 
     /// Answers WebKit for a navigation's response: a media file the page opened

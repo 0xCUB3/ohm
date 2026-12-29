@@ -1,4 +1,5 @@
 import Foundation
+import OhmAgentRuntime
 
 /// Takes what a page asks while an agent works in it, such as a dialog or a file, so none of it comes up in front of the
 /// person. A page they use themselves asks them as always.
@@ -28,10 +29,12 @@ final class OhmPageDesk {
     private var waiting = Waiting.nothing
     /// What the page said or wanted since the agent last heard.
     private var notes: [String] = []
-    private var actions = 0
+    private var activeActions: Set<UUID> = []
     private var lastAction: ContinuousClock.Instant?
     /// The actions under way, each until it ends or a dialog holds it up.
     private var waits: [UUID: CheckedContinuation<Void, Never>] = [:]
+    /// Waiters for the chooser to take the agent's files.
+    private var fileWaits: [UUID: @MainActor () -> Void] = [:]
     /// Whether no window shows the page.
     private let isUnseen: () -> Bool
 
@@ -41,7 +44,7 @@ final class OhmPageDesk {
     var hasFiles: Bool { if case .files = waiting { true } else { false } }
 
     private var isAgents: Bool {
-        isUnseen() || actions > 0 || lastAction.map { $0 + Self.echo > .now } == true
+        isUnseen() || !activeActions.isEmpty || lastAction.map { $0 + Self.echo > .now } == true
     }
 
     // MARK: - Initializers
@@ -52,21 +55,32 @@ final class OhmPageDesk {
 
     /// Runs `work`, whose dialogs are the agent's. Nil when the page opened one, which `work` goes on behind.
     func whileActing<Value: Sendable>(_ work: @escaping @MainActor () async throws -> Value) async throws -> Value? {
-        actions += 1
         let id = UUID()
+        activeActions.insert(id)
         let task = Task { @MainActor in
             defer {
-                actions -= 1
+                activeActions.remove(id)
                 lastAction = .now
                 waits.removeValue(forKey: id)?.resume()
             }
             return try await work()
         }
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { waits[id] = $0 }
+        try await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if task.isCancelled {
+                    continuation.resume()
+                } else {
+                    waits[id] = continuation
+                }
+            }
         } onCancel: {
             task.cancel()
+            Task { @MainActor [weak self] in
+                self?.activeActions.remove(id)
+                self?.waits.removeValue(forKey: id)?.resume()
+            }
         }
+        try Task.checkCancellation()
         return question == nil ? try await task.value : nil
     }
 
@@ -74,7 +88,29 @@ final class OhmPageDesk {
 
     func give(_ files: [URL]) { waiting = .files(files) }
 
-    func takeBackFiles() { if hasFiles { waiting = .nothing } }
+    func takeBackFiles() {
+        guard hasFiles else { return }
+        waiting = .nothing
+        resumeFileWaits()
+    }
+
+    /// Waits until the page's file chooser takes the given files, `timeout` elapses, or the task is cancelled.
+    func waitForFilesTaken(timeout: Duration) async {
+        guard hasFiles else { return }
+        let id = UUID()
+        defer { fileWaits.removeValue(forKey: id) }
+        _ = await timeout.awaitAnswer { (finish: @escaping @MainActor (Bool?) -> Void) in
+            guard hasFiles else { return finish(true) }
+            fileWaits[id] = { finish(true) }
+        }
+    }
+
+    private func resumeFileWaits() {
+        guard !fileWaits.isEmpty else { return }
+        let waiting = fileWaits
+        fileWaits = [:]
+        for finish in waiting.values { finish() }
+    }
 
     /// Answers the page's dialog. False when it shows none.
     func answer(_ accepts: Bool, text: String?) -> Bool {
@@ -98,6 +134,7 @@ final class OhmPageDesk {
     func close() {
         _ = answer(false, text: nil)
         waiting = .nothing
+        resumeFileWaits()
     }
 
     // MARK: - Actions - The page
@@ -127,6 +164,7 @@ final class OhmPageDesk {
             return []
         }
         waiting = .nothing
+        resumeFileWaits()
         return files
     }
 }

@@ -18,6 +18,7 @@ struct OrbitMobileTabOverview: View {
 
     @Environment(BrowserSync.self) private var sync: BrowserSync?
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.ohmAccent) private var ohmAccent
     @State private var isSearching = false
     @State private var query = ""
     @FocusState private var isFieldFocused: Bool
@@ -35,6 +36,8 @@ struct OrbitMobileTabOverview: View {
             GeometryReader { proxy in
                 OrbitMobileOverviewGrid(model: model, sync: sync, query: query, insets: proxy.safeAreaInsets)
                     .ignoresSafeArea()
+                    .accessibilityHidden(
+                        overview.phase == .closed || overview.phase == .closing || model.selectedSpaceIsLocked)
             }
             OrbitMobileOverviewEmptyState(model: model, sync: sync, query: query)
             OrbitMobileOverviewFocusLayer(overview: overview).ignoresSafeArea()
@@ -50,8 +53,21 @@ struct OrbitMobileTabOverview: View {
         .opacity(overview.phase == .closed ? 0 : 1)
         .allowsHitTesting(overview.phase.isOpenOrOpening)
         .accessibilityElement(children: .contain)
+        .accessibilityHidden(overview.phase == .closed || overview.phase == .closing)
         .accessibilityAddTraits(overview.phase.isOpenOrOpening ? .isModal : [])
         .accessibilityAction(.escape) { if isSearching { endSearch() } else { overview.close() } }
+        .background {
+            if overview.phase.isOpenOrOpening {
+                Button("Close Tab Overview") {
+                    if isSearching { endSearch() } else { overview.close() }
+                }
+                .keyboardShortcut(.cancelAction)
+                .frame(width: 0, height: 0)
+                .opacity(0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
         .onChange(of: overview.phase) { _, phase in
             if phase == .closing { isFieldFocused = false }
             if phase == .closed { endSearch() }
@@ -160,10 +176,13 @@ struct OrbitMobileTabOverview: View {
         }
     }
 
-    private var newTabButton: some View { control("New Tab", "plus", action: model.openNewTabAndSearch) }
+    private var newTabButton: some View {
+        control("New Tab", "plus", action: model.openNewTabAndSearch)
+            .contextMenu { OrbitMobileRecentlyClosedMenu(model: model) }
+    }
 
     private var doneButton: some View {
-        control("Done", "checkmark", glass: .regular.tint(.accentColor)) { overview.close() }
+        control("Done", "checkmark", glass: .regular.tint(ohmAccent)) { overview.close() }
             .foregroundStyle(.white)
             .contextMenu {
                 if !model.selectedSpaceIsLocked {
@@ -179,10 +198,23 @@ struct OrbitMobileTabOverview: View {
                 Button("History", systemImage: "clock") { model.send(.present(.history)) }
                 Button("Archive", systemImage: "archivebox") { model.send(.present(.archive)) }
                 Button("Downloads", systemImage: "arrow.down.circle", action: model.presentDownloads)
+                Button("Passwords", systemImage: "key") { model.openSettings(section: .passwords) }
                 Divider()
+                if !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked {
+                    let macs = model.pairedMacs
+                    if macs.count == 1, let mac = macs.first, mac.isReachable {
+                        OrbitViewScreenButton(macID: mac.id, macName: mac.name, namesMac: true)
+                    } else if macs.count > 1, macs.contains(where: \.isReachable) {
+                        Menu("View Screen", systemImage: "display") {
+                            OrbitViewScreensMenu(macs: macs)
+                        }
+                        .labelStyle(.titleAndIcon)
+                    }
+                }
                 OrbitMobilePrivateBrowsingButton(
                     isPrivate: model.browser.isPrivateBrowsing, toggle: model.togglePrivateTabs)
                 Button("Settings", systemImage: "gearshape") { model.openSettings() }
+                Button("Report a Problem", systemImage: "exclamationmark.bubble") { model.reportProblem() }
             }
             .labelStyle(.titleAndIcon)
         } label: {
@@ -281,6 +313,7 @@ private struct OrbitMobileOverviewGrid: UIViewControllerRepresentable {
         controller.sync = sync
         controller.query = query
         controller.insets = insets
+        controller.applyVisibility(for: model.overview.phase)
         model.overview.grid = controller
     }
 }

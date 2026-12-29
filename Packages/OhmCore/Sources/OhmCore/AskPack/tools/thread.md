@@ -1,0 +1,1 @@
+Manage Ask chats. `action`: `list` (`mac`, `query`, `includeSubagents`, `limit`), `read` (`threadId`, `maxTurns`), `send` (`threadId`, `message`, `mode`), or `launch` (`message`, `title`, `folder`, `mac`, `provider`, `model`, `effort`, `isolation`).

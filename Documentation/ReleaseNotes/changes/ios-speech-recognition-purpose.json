@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "ios-speech-recognition-purpose",
+      "category": "internal",
+      "message": "The iPhone and iPad app declares its speech recognition purpose for App Store validation.",
+      "platforms": [
+        "ios"
+      ]
+    }
+  ]
+}

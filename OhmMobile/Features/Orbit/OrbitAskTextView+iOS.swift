@@ -51,12 +51,42 @@ extension OrbitAskTextView {
 
     override func copy(_ sender: Any?) {
         let range = selectedRange
-        let rich = try? storage.attributedSubstring(from: range).data(
-            from: NSRange(location: 0, length: range.length),
+        guard range.length > 0, NSMaxRange(range) <= storage.length else { return }
+        let sanitized = sanitizedSelection(in: range)
+        let rich = try? sanitized.data(
+            from: NSRange(location: 0, length: sanitized.length),
             documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
-        var item: [String: Any] = ["public.utf8-plain-text": plainText(in: range)]
+        var item: [String: Any] = ["public.utf8-plain-text": Self.plainText(of: sanitized)]
         item["public.rtf"] = rich
         UIPasteboard.general.setItems([item])
+    }
+
+    /// Builds the context menu for an HTTP(S) link in Ask prose. Open preserves the
+    /// original navigation target, while Copy Link and Share use Super Copy and are
+    /// omitted when link preparation fails.
+    static func webLinkMenu(
+        for url: URL,
+        copied: BrowserCopiedLink?,
+        onOpen: @escaping (URL) -> Void,
+        onCopy: @escaping (BrowserCopiedLink) -> Void,
+        onShare: @escaping (URL) -> Void
+    ) -> UIMenu {
+        var actions: [UIMenuElement] = [
+            UIAction(title: String(localized: "Open"), image: UIImage(systemName: "safari")) { _ in
+                onOpen(url)
+            }
+        ]
+        if let copied, let cleanedURL = copied.url {
+            actions.append(
+                UIAction(title: String(localized: "Copy Link"), image: UIImage(systemName: "doc.on.doc")) { _ in
+                    onCopy(copied)
+                })
+            actions.append(
+                UIAction(title: String(localized: "Share…"), image: UIImage(systemName: "square.and.arrow.up")) { _ in
+                    onShare(cleanedURL)
+                })
+        }
+        return UIMenu(children: actions)
     }
 
     private static func item(_ action: OrbitAskTextAction) -> UIAction {
@@ -157,16 +187,50 @@ extension OrbitAskTextView: UITextViewDelegate {
     func textView(_ textView: UITextView, menuConfigurationFor item: UITextItem, defaultMenu: UIMenu)
         -> UITextItem.MenuConfiguration?
     {
-        guard case .link(let url) = item.content, ChatFileLink(url: url) != nil else {
+        guard case .link(let url) = item.content else {
             return UITextItem.MenuConfiguration(menu: defaultMenu)
         }
-        let open = UIAction(title: String(localized: "Open"), image: UIImage(systemName: "doc")) { [weak self] _ in
-            self?.openURL?(url)
+        if let fileLink = ChatFileLink(url: url) {
+            var actions: [UIMenuElement] = [
+                UIAction(
+                    title: fileLink.opensInBrowserTab
+                        ? String(localized: "Open in New Tab") : String(localized: "Open"),
+                    image: UIImage(systemName: fileLink.opensInBrowserTab ? "plus.square" : "eye")
+                ) { [weak self] _ in
+                    self?.openURL?(url)
+                },
+                UIAction(title: String(localized: "Copy Path"), image: UIImage(systemName: "link")) { _ in
+                    UIPasteboard.general.string = fileLink.path + (fileLink.lineSuffix ?? "")
+                },
+                UIAction(title: String(localized: "Copy Name"), image: UIImage(systemName: "textformat")) { _ in
+                    UIPasteboard.general.string = fileLink.filename
+                },
+            ]
+            if fileLink.isPDF || fileLink.isImage {
+                actions.append(
+                    UIAction(title: String(localized: "Share…"), image: UIImage(systemName: "square.and.arrow.up")) {
+                        [weak self] _ in
+                        self?.openURL?(url)
+                    })
+            }
+            return UITextItem.MenuConfiguration(menu: UIMenu(children: actions))
         }
-        let copy = UIAction(title: String(localized: "Copy Link"), image: UIImage(systemName: "doc.on.doc")) { _ in
-            UIPasteboard.general.string = url.absoluteString
+        guard url.webScheme != nil else {
+            return UITextItem.MenuConfiguration(menu: defaultMenu)
         }
-        return UITextItem.MenuConfiguration(menu: UIMenu(children: [open, copy]))
+        let menu = Self.webLinkMenu(
+            for: url,
+            copied: links?.sites.linkToCopy(url),
+            onOpen: { [weak self] target in self?.openURL?(target) },
+            onCopy: { link in
+                if BrowserPageLinkClipboard.copy(link) { BrowserNoticeCenter.shared.post(.urlCopied) }
+            },
+            onShare: { cleanedURL in
+                MobileBrowserDialogPresenter.present(
+                    UIActivityViewController(activityItems: [cleanedURL], applicationActivities: nil))
+            }
+        )
+        return UITextItem.MenuConfiguration(menu: menu)
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) { tellCut() }

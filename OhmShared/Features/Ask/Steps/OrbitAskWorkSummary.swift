@@ -43,10 +43,11 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
             (["snapshot"], .init(.site, "Inspected page", "Inspecting page")),
             (["browser_read"], .init(.site, "Read page", "Reading page")),
             (["browser_transcript"], .init(.site, "Read captions", "Reading captions")),
+            (["browser_media"], .init(.site, "Inspected media", "Inspecting media")),
             (["browser_copy"], .init(.site, "Opened hidden copy", "Opening hidden copy")),
             (["browser_show"], .init(.site, "Showed place", "Showing place")),
             (["act", "batch"], .init(.act, "Interacted with page", "Interacting with page")),
-            (["repl", "evaluate"], .init(.site, "Ran page script", "Running page script")),
+            (["repl", "evaluate"], .init(.site, "Checked page", "Checking page", "Checked")),
             (["screenshot"], .init(.site, "Captured screenshot", "Capturing screenshot")),
             (["read", "read_file", "view_image", "workspace_read"], .init(.read, "Read file", "Reading", "Read")),
             (
@@ -60,7 +61,8 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
                 ["workspace_run", "curl", "bash", "shell", "run", "exec", "terminal"],
                 .init(.command, "Ran command", "Running", "Ran")
             ),
-            (["browser_sign_in"], .init(.login, "Signed in", "Signing in")),
+            (["visuals_guide"], .init(.read, "Read drawing guide", "Reading drawing guide")),
+            (["browser_login", "browser_sign_in"], .init(.login, "Filled login", "Filling login")),
             (["vault_new_password"], .init(.login, "Made password", "Making password")),
             (["vault_used"], .init(.login, "Used Passwords", "Using Passwords")),
             (["memory_recall"], .init(.memory, "Checked memory", "Checking memory")),
@@ -81,7 +83,8 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
             (["thread_send"], .init(.agent, "Messaged chat", "Messaging chat")),
             (["agent_wait"], .init(.agent, "Heard from an agent", "Waiting for an agent")),
             (["image_generation"], .init(.other, "Made a picture", "Making a picture")),
-            (["compact"], .init(.other, "Compacted the chat", "Compacting the chat")),
+            (["ask_question", "askuserquestion"], .init(.question, "Asked you", "Asking you")),
+            (["compact"], .init(.other, "Chat compacted", "Compacting chat")),
             (["todowrite", "todo_write"], .init(.reasoning, "Updated plan", "Updating plan")),
         ]
         return Dictionary(uniqueKeysWithValues: groups.flatMap { names, meta in names.map { ($0, meta) } })
@@ -103,6 +106,7 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         case memory
         case reasoning
         case tabs
+        case question
         case other
         var symbol: String {
             switch self {
@@ -117,6 +121,7 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
             case .tabs: "square.on.square"
             case .memory: "brain.head.profile"
             case .other: "wrench.and.screwdriver"
+            case .question: "questionmark.bubble"
             case .reasoning: "checklist"
             }
         }
@@ -143,6 +148,7 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
             case .tabs: return String(localized: "looked through tabs")
             case .memory: return String(localized: "checked memory")
             case .reasoning: return String(localized: "updated the plan")
+            case .question: return String(localized: "asked you")
             case .other: return OrbitAskWorkSummary.pick(n, "took 1 step", "took \(n) steps")
             }
         }
@@ -187,6 +193,21 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         }
         return trimmed
     }
+    /// Whether `step` made the chat shorter, which is something that happened to the chat rather than work on the task.
+    static func isCompaction(_ step: BrowserAskStep) -> Bool {
+        normalizedToolName(step.toolName) == "compact" && !step.isError && step.wasInterrupted != true
+    }
+    /// Whether `step` saves a memory, which goes without saying unless it fails.
+    static func isSilent(_ step: BrowserAskStep) -> Bool {
+        normalizedToolName(step.toolName) == "memory_remember" && !step.isError && step.wasInterrupted != true
+    }
+    /// `turn` with only the steps a chat shows.
+    static func withoutSilentSteps(_ turn: BrowserAskTurn) -> BrowserAskTurn {
+        guard turn.steps.contains(where: isSilent) else { return turn }
+        var shown = turn
+        shown.steps.removeAll(where: isSilent)
+        return shown
+    }
     static func category(for toolName: String, kind: BrowserAskStepKind? = nil) -> Category {
         resolveMeta(for: toolName, kind: kind).category
     }
@@ -218,6 +239,7 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         _ count: Int, _ one: LocalizedStringResource, _ many: LocalizedStringResource
     ) -> String { String(localized: count == 1 ? one : many) }
     static func liveStepSummary(for step: BrowserAskStep) -> String {
+        if isSilent(step) { return String(localized: "Thinking…") }
         if let intent = intent(of: step) { return intent }
         let label = activeActionLabel(for: step.toolName, kind: step.kind)
         guard let detail = scrubbedDetail(for: step) else { return "\(label)…" }
@@ -233,7 +255,8 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         guard !aliases.contains(lower), !runtimePathMarkers.contains(where: lower.contains) else { return nil }
         return raw
     }
-    static func describe(steps: [BrowserAskStep]) -> OrbitAskWorkSummary? {
+    static func describe(steps allSteps: [BrowserAskStep]) -> OrbitAskWorkSummary? {
+        let steps = allSteps.filter { !isSilent($0) }
         guard !steps.isEmpty else { return nil }
         let interrupted = steps.filter { $0.wasInterrupted == true }
         let failed = steps.filter { $0.isError && $0.wasInterrupted != true }

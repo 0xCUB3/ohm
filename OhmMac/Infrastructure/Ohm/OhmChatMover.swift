@@ -142,7 +142,7 @@ final class OhmChatMover {
     /// Makes the chat that came one of this Mac's.
     func take(_ arrival: ChatMoveArrival) async -> ChatMoveAnswer {
         guard let ask = ask(), let scratch = try? Self.scratch(for: arrival.moveID) else {
-            return .refused(String(localized: "Ask isn’t in use there."))
+            return .refused(String(localized: "Agents aren’t in use there."))
         }
         defer { try? FileManager.default.removeItem(at: scratch) }
         guard let data = try? Data(contentsOf: scratch.appending(path: Self.chatName)),
@@ -196,6 +196,8 @@ final class OhmChatMover {
         let here = [pictures.path, pictures.path(percentEncoded: true)]
         var chat = parcel.chat
         for turn in chat.turns.indices {
+            // The chat only claims where these are open. The person attaches them here again.
+            chat.turns[turn].attachedPage?.peerTabs = nil
             for (place, new) in zip(places, here) {
                 chat.turns[turn].reply = chat.turns[turn].reply.replacing(place, with: new)
             }
@@ -203,6 +205,13 @@ final class OhmChatMover {
                 let path = chat.turns[turn].attachments[index].path
                 guard let name = parcel.files.first(where: { $0.value == path })?.key else { continue }
                 chat.turns[turn].attachments[index].path = pictures.appending(path: name).path
+            }
+            for index in chat.turns[turn].steps.indices {
+                guard let kept = chat.turns[turn].steps[index].keptPicture else { continue }
+                for (place, new) in zip(places, here) where kept.hasPrefix(place + "/") {
+                    chat.turns[turn].steps[index].keptPicture = new + kept.dropFirst(place.count)
+                    break
+                }
             }
         }
         return chat

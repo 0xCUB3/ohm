@@ -219,6 +219,115 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         XCTAssertEqual(declined["refused"] as? String, "NotAllowedError")
     }
 
+    /// The person picks between several passkeys, last used first. What the page and its Space became while they
+    /// decided counts, not what it was when the page asked.
+    func testAPageThatTakesSeveralPasskeysSignsOnlyWithTheOneThePersonPicks() async throws {
+        let (controller, owner, spaceID) = passkeyFixture()
+        func save(_ id: UInt8, used: TimeInterval?) async throws -> VaultPasskeyMetadata {
+            var record = Self.passkey(for: "example.com", in: spaceID, credentialID: [id])
+            record.metadata.lastUsedAt = used.map { Date(timeIntervalSince1970: $0) }
+            try await controller.passkeyStore.savePasskey(record)
+            return record.metadata
+        }
+        let personal = try await save(1, used: 100)
+        let work = try await save(2, used: 200)
+        let page = AskingPage(origin: "https://example.com")
+        func ask(
+            naming ids: [Data] = [], from origin: String = "https://example.com", isPersonsOwn: Bool = true,
+            pick: @escaping @MainActor () -> UUID?
+        ) async -> [String: Any] {
+            page.reset(to: origin)
+            return await controller.handleWebAuthnMessage(
+                [
+                    "kind": "get", "rpId": "example.com", "challenge": VaultBase64URL.encode(Data("c".utf8)),
+                    "allowCredentials": ids.map(VaultBase64URL.encode),
+                ],
+                tabID: UUID(), tabOrigin: origin, spaceID: spaceID, isPrivate: false, isLocked: false,
+                isPersonsOwn: isPersonsOwn, answersAlone: true, chooser: page.chooser(pick))
+        }
+
+        let picked = await ask { personal.id }
+        XCTAssertEqual(page.offered, [work.id, personal.id])
+        XCTAssertEqual(picked["credentialID"] as? String, personal.credentialIDBase64URL)
+        XCTAssertEqual(owner.asked, 1)
+
+        // Nothing to pick between: one passkey the page takes, an agent's page, and a page of another site.
+        let single = await ask(naming: [work.credentialID, Data([9])]) { nil }
+        XCTAssertEqual(single["credentialID"] as? String, work.credentialIDBase64URL)
+        XCTAssertNil(page.offered)
+        XCTAssertEqual(owner.asked, 2)
+        _ = await ask(isPersonsOwn: false) { personal.id }
+        XCTAssertNil(page.offered)
+        let elsewhere = await ask(from: "https://other.test") { personal.id }
+        XCTAssertNil(page.offered, "Another site learned nothing, and the person was shown nothing.")
+        XCTAssertEqual(elsewhere["refused"] as? String, "NotAllowedError")
+
+        let refusals: [(name: String, pick: @MainActor () -> UUID?)] = [
+            ("cancelled", { nil }),
+            ("a passkey that wasn't offered", { UUID() }),
+            (
+                "another document",
+                {
+                    page.isSameDocument = false
+                    return personal.id
+                }
+            ),
+            (
+                "another origin",
+                {
+                    page.origin = "https://login.example.com"
+                    return personal.id
+                }
+            ),
+            (
+                "the page's Space locked",
+                {
+                    page.isLocked = true
+                    return personal.id
+                }
+            ),
+            (
+                "the vault's Space locked",
+                {
+                    controller.spaceLockChecker = { $0 == spaceID }
+                    return personal.id
+                }
+            ),
+        ]
+        for (name, pick) in refusals {
+            controller.spaceLockChecker = { _ in false }
+            let answer = await ask(pick: pick)
+            XCTAssertEqual(page.offered?.count, 2, name)
+            XCTAssertEqual(answer["refused"] as? String, "NotAllowedError", name)
+            XCTAssertNil(answer["signature"], name)
+        }
+        XCTAssertEqual(owner.asked, 2, "A choice that no longer stands never gets to verify the person.")
+    }
+
+    /// A page as it is when the person has picked a passkey for it.
+    @MainActor
+    private final class AskingPage {
+        var origin: String
+        var isSameDocument = true
+        var isLocked = false
+        private(set) var offered: [UUID]?
+
+        init(origin: String) { self.origin = origin }
+
+        func reset(to origin: String) {
+            (self.origin, isSameDocument, isLocked, offered) = (origin, true, false, nil)
+        }
+
+        func chooser(_ pick: @escaping @MainActor () -> UUID?) -> PasskeyChooser {
+            PasskeyChooser(
+                choose: {
+                    self.offered = $0.map(\.id)
+                    return pick()
+                },
+                isSameDocument: { self.isSameDocument }, origin: { self.origin }, isLocked: { self.isLocked })
+        }
+    }
+
     func testAPasskeyIsCreatedOnlyForThePersonAndOncePerAccount() async throws {
         let (controller, auth, spaceID) = passkeyFixture()
         func create(
@@ -592,70 +701,39 @@ final class OhmAgentVaultControllerTests: XCTestCase {
             try await browser.saveCredential(
                 username: username, password: "test-only", for: try XCTUnwrap(URL(string: address)), in: spaceID)
         }
-        let ada = try await save("ada", at: "https://login.shop.example")
+        let ada = try await save("ada", at: "https://shop.example")
         _ = try await save("ada", at: "https://shop.example.evil.test")
-        let page = try XCTUnwrap(URL(string: "https://www.shop.example/"))
-        func found(named account: String? = nil, asker: VaultAsker = .ask) async throws -> [UUID] {
-            try await controller.signIns(toSiteOf: page, named: account, asker: asker, browser: browser).map(\.id)
+        let page = try XCTUnwrap(URL(string: "https://shop.example/"))
+        func found(asker: VaultAsker = .ask) async throws -> [UUID] {
+            try await controller.loginOptions(forPage: page, frames: [], asker: asker, browser: browser)
+                .options.map(\.id)
         }
 
         let asks = try await found()
         XCTAssertEqual(asks, [ada.id])
-        XCTAssertTrue(controller.asksFirst(for: .login(ada), asker: .ask))
+        let asksOnce = await controller.asksFirst(for: ada.id, asker: .ask)
+        XCTAssertTrue(asksOnce)
         let others = try await found(asker: .agent)
         XCTAssertEqual(others, [], "Another agent can't ask.")
         controller.allow(ada.id)
-        XCTAssertFalse(controller.asksFirst(for: .login(ada), asker: .ask))
+        let asksAgain = await controller.asksFirst(for: ada.id, asker: .ask)
+        XCTAssertFalse(asksAgain)
 
         let bob = try await save("bob", at: "https://shop.example")
-        do {
-            _ = try await found()
-            XCTFail("Nothing says which account.")
-        } catch { XCTAssertEqual(error as? OhmVaultError, .severalAccounts(["ada", "bob"])) }
-        let named = try await found(named: "BOB")
-        XCTAssertEqual(named, [bob.id])
+        let both = try await found()
+        XCTAssertEqual(Set(both), [ada.id, bob.id])
 
         controller.setOwnPolicy(.never, of: ada.id)
         let kept = try await found()
         XCTAssertEqual(kept, [bob.id])
     }
 
-    func testOhmAskTrustFollowsThePermissionMode() {
-        var trust = OhmAskTrust(dial: .handsFree, trustedSites: ["bank.example"])
-        trust.trust("bank.example")
-        let readAction = ProposedBrowserAction(kind: .read, origin: "https://bank.example", targetSummary: "Read page")
-        let writeAction = ProposedBrowserAction(
-            kind: .submit, origin: "https://bank.example", targetSummary: "Submit transfer")
-
-        // Missing taint fails closed to `.ask`.
-        XCTAssertEqual(trust.decision(for: readAction, taint: nil, sourceOrigin: "https://bank.example"), .ask)
-
-        // Untainted read is allowed under hands-free / trusted site (including canonical URL origin).
-        var cleanTaint = ScopeTaintGate()
-        cleanTaint.configure(attachedTabs: 1, isPrivate: false)
-        XCTAssertEqual(trust.decision(for: readAction, taint: cleanTaint, sourceOrigin: "https://bank.example"), .allow)
-        var askTrusted = OhmAskTrust(dial: .ask, trustedSites: [])
-        askTrusted.trust("bank.example")
-        XCTAssertEqual(
-            askTrusted.decision(for: readAction, taint: cleanTaint, sourceOrigin: "https://bank.example"), .allow)
-
-        // A submit after a signed-in page runs in Full Access, and waits for the person even on a trusted site in Ask.
-        var tainted = ScopeTaintGate()
-        tainted.configure(attachedTabs: 1, isPrivate: false)
-        tainted.markReadUntrusted()
-        tainted.markReadCredentialed()
-        XCTAssertEqual(
-            trust.decision(for: writeAction, taint: tainted, sourceOrigin: "https://evil.example"), .allow)
-        XCTAssertEqual(
-            askTrusted.decision(for: writeAction, taint: tainted, sourceOrigin: "https://evil.example"), .ask)
-        let payment = ProposedBrowserAction(kind: .pay, origin: "https://bank.example", targetSummary: "Pay")
-        XCTAssertEqual(trust.decision(for: payment, taint: tainted, sourceOrigin: "https://bank.example"), .ask)
-    }
-
     func testAChatWithoutAFolderWorksFromHomeInFullAccessAlone() {
-        func folder(_ mode: TrustDialMode, chosen: URL? = nil, isPrivate: Bool = false) -> URL? {
+        func folder(
+            _ mode: TrustDialMode, chosen: URL? = nil, named path: String? = nil, isPrivate: Bool = false
+        ) -> URL? {
             OhmMacAskBackend.folder(
-                chosen: chosen, permissions: AgentPermissions(mode: mode), isPrivateSpace: isPrivate)
+                chosen: chosen, named: path, permissions: AgentPermissions(mode: mode), isPrivateSpace: isPrivate)
         }
         XCTAssertEqual(folder(.handsFree), .homeDirectory)
         XCTAssertNil(folder(.ask))
@@ -663,27 +741,20 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         XCTAssertNil(folder(.handsFree, isPrivate: true))
         let project = URL(filePath: "/tmp/project")
         XCTAssertEqual(folder(.handsFree, chosen: project), project)
+
+        // One the folder list refuses, such as the home folder, is open to Full Access alone.
+        XCTAssertEqual(folder(.handsFree, named: "~")?.path, URL.homeDirectory.resolvingSymlinksInPath().path)
+        XCTAssertNil(folder(.ask, named: "~"))
+        XCTAssertNil(folder(.handsFree, named: "~", isPrivate: true))
+        XCTAssertNil(folder(.handsFree, named: "/no/such/folder"), "Nothing stands in for a folder that is gone")
     }
 
-    func testAnAgentWorksFreelyInItsFolderOnlyAsThePersonSaid() {
+    func testAttachedFoldersAreWritableOutsideReadOnly() {
         for (dial, editsFiles, isFree) in [
-            (TrustDialMode.look, true, false), (.ask, false, false), (.ask, true, true), (.handsFree, false, true),
+            (TrustDialMode.look, true, false), (.ask, false, true), (.ask, true, true), (.handsFree, false, true),
         ] {
             XCTAssertEqual(AskPermissions(dial: dial, editsFiles: editsFiles).worksFreely, isFree)
         }
-    }
-
-    func testNoQuestionsHoldsOnlyInFullAccess() {
-        XCTAssertTrue(OhmAskTrust(dial: .handsFree, trustedSites: []).permissions(asking: .none).asksNothing)
-        XCTAssertFalse(OhmAskTrust(dial: .ask, trustedSites: []).permissions(asking: .none).asksNothing)
-        XCTAssertFalse(OhmAskTrust(dial: .handsFree, trustedSites: []).permissions(asking: .standard).asksNothing)
-    }
-
-    func testPaymentsAllowedBeforeStayExactlyThat() {
-        XCTAssertEqual(OhmAskQuestions.questions(storedAs: Data([1])), .exceptPayments)
-        XCTAssertEqual(OhmAskQuestions.questions(storedAs: Data("none".utf8)), .none)
-        XCTAssertEqual(OhmAskQuestions.questions(storedAs: nil), .standard)
-        XCTAssertEqual(OhmAskQuestions.questions(storedAs: Data("other".utf8)), .standard)
     }
 }
 

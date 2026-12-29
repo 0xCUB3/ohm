@@ -1,0 +1,15 @@
+{
+  "entries": [
+    {
+      "id": "full-access-works-in-any-folder",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "With Full Access, agents on any of your Macs can work in your home folder and in hidden folders."
+    },
+    {
+      "id": "agents-ask-less",
+      "category": "improved",
+      "message": "Agents no longer ask whether they may use another of your Macs. They ask when only you can decide."
+    }
+  ]
+}

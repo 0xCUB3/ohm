@@ -6,16 +6,14 @@ extension MobileBrowserRootModel {
     // MARK: - Actions - Links
 
     /// Opens `link`, from a reply about `page`: a place in a page this Space shows in its tab, and any other web page in
-    /// a new tab next to the one shown. False for what only the system opens.
+    /// a new tab next to the one shown, which goes back to the chat. False for what only the system opens.
     func openLink(_ link: URL, from page: BrowserAskReadPage?) -> Bool {
         if let reference = PageReference(link: link, in: page.flatMap { URL(string: $0.address) }),
             openPlace(reference, from: page)
         {
             return true
         }
-        guard link.webScheme != nil, !selectedSpaceIsLocked, browser.openNewTab(url: link) != nil else { return false }
-        pages.select()
-        return true
+        return link.webScheme != nil && !selectedSpaceIsLocked && pages.openFromAsk(link)
     }
 
     // MARK: - Actions - Places
@@ -36,9 +34,8 @@ extension MobileBrowserRootModel {
             selectTab(tab.id)
         } else {
             guard page.flatMap({ URL(string: $0.address) }).map(reference.isPage) == true,
-                browser.openNewTab(url: reference.page) != nil
+                pages.openFromAsk(reference.page)
             else { return false }
-            pages.select()
         }
         Task { await showPlace(reference) }
         return true

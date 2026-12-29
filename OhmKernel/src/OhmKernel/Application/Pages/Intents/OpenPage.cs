@@ -11,11 +11,14 @@ namespace OhmKernel.Contracts;
 /// to, which going back from its first entry returns to; any other page opens
 /// on the engine chosen for the site its tab shows (`ChooseSiteEngine`) when
 /// that engine is registered, and otherwise on the default engine. That
-/// engine is asked to create it. Refused when the workspace, Space or window
+/// engine is asked to create it. `OpenerTabId` names the tab instead when it
+/// has no page, as for a link the person followed from a chat in Ask: the new
+/// tab goes back to it the same way, while it is in the Space, and no page
+/// chooses its engine. Refused when the workspace, Space or window
 /// is not there, the Space is locked or being deleted, the window already
 /// hosts a page for the tab, or no engine is the default.
 public sealed record OpenPage(Guid PageId, Guid WorkspaceId, Guid SpaceId, Guid? TabId, Guid WindowId,
-    TransientPresentation? Transient = null, Guid? OpenerPageId = null) : PageIntent {
+    TransientPresentation? Transient = null, Guid? OpenerPageId = null, Guid? OpenerTabId = null) : PageIntent {
     #region Actions - Pages
 
     /// A tab's page restores what the tab's last page kept, when it closed
@@ -36,11 +39,12 @@ public sealed record OpenPage(Guid PageId, Guid WorkspaceId, Guid SpaceId, Guid?
         pages.RequireUnowned(WorkspaceId, WindowId, TabId, moving: null);
         var tab = space.Tabs.FirstOrDefault(held => held.Id == TabId);
         var opener = pages.Opener(OpenerPageId, WorkspaceId, space);
+        var openerTabId = opener?.TabId ?? space.Tabs.FirstOrDefault(held => held.Id == OpenerTabId && held.Id != TabId)?.Id;
         var history = TabId is { } kept && opener is null ? pages.KeptHistory(WorkspaceId, space, kept) : null;
         var engine = (history?.History.Engine is { } shown ? pages.Engines.Registered(shown) : null) ?? pages.Opening(space, tab, opener)
             ?? throw new Rejected(new EngineNotRegistered());
         var page = new Page(PageId, engine, space.ProfileId, WorkspaceId, space.Id, TabId, WindowId, Transient,
-            openedByPage: opener is not null, openerTabId: TabId is null ? null : opener?.TabId ?? history?.OpenerTabId);
+            openedByPage: opener is not null, openerTabId: TabId is null ? null : openerTabId ?? history?.OpenerTabId);
         page.QuickWindowFrameId = quickWindowFrameId;
         pages.Add(page);
         var restore = TabId is { } tabId ? pages.Restorable(WorkspaceId, space, tabId, engine.Kind) : null;

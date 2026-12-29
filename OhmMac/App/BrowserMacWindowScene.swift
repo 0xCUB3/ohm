@@ -73,7 +73,10 @@ struct BrowserMacWindowScene: View {
                 close: closeWindowRuntime)
         )
         .onAppear(perform: activateWindow)
-        .modifier(BrowserHandoff(browser: browser, access: spaceAccess, isActive: scenePhase == .active))
+        .modifier(
+            BrowserHandoff(
+                browser: browser, access: spaceAccess, isActive: scenePhase == .active && pages.isWindowFocused)
+        )
         .modifier(BrowserTemporaryWorkspaceReconciliation(coordinator: coordinator))
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
             spaceAccess.lockAll(sceneWentInactive: true)
@@ -120,9 +123,9 @@ struct BrowserMacWindowScene: View {
     private func flushPendingPersistence() {
         pages.archiveResidentTabStates()
         Task {
+            await browser.core.engines.flushPersistentData()
             await browser.flushPendingSyncPersistence()
             await pages.flushPendingTabStateWrites()
-            await browser.core.engines.flushPersistentData()
         }
     }
 }

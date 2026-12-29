@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "one-rule-for-asking",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "Full Access enables agents to take steps to fulfill your request without asking you again, though payments will still ask for permission."
+    }
+  ]
+}

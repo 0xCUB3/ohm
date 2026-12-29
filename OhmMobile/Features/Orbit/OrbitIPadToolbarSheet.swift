@@ -86,7 +86,7 @@ struct OrbitIPadToolbarSheet: View {
                     Button("Reset", action: reset)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done", systemImage: "checkmark", action: dismiss)
+                    Button("Done", systemImage: "checkmark", action: dismiss).keyboardShortcut(.cancelAction)
                 }
             }
             .task(id: space?.id) {
@@ -123,7 +123,7 @@ struct OrbitIPadToolbarSheet: View {
             HStack(spacing: 12) {
                 Image(systemName: "plus.circle.fill")
                     .font(.title3)
-                    .foregroundStyle(.green)
+                    .foregroundStyle(OhmStatusTone.success.color)
                 itemLabel(title: title, symbol: symbol, icon: icon)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -185,8 +185,5 @@ struct OrbitIPadToolbarSheet: View {
 
     private func reset() {
         arrangement.reset()
-        for item in unpinnedExtensions {
-            pin(item, true)
-        }
     }
 }

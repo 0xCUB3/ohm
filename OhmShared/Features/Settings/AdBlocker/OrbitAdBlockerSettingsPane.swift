@@ -116,7 +116,7 @@ struct OrbitAdBlockerSettingsPane: View {
 
         private func simple(_ lists: FilterLists, active: [OrbitFilterListEntry]) -> some View {
             OrbitSettingsForm {
-                OrbitSettingsRow("Ad Blocker") { Toggle("Enable Ad Blocker", isOn: isOn) }
+                Toggle("Enable Ad Blocker", isOn: isOn)
                 OrbitSettingsRow("Block") { switches(for: lists.kinds.filter { $0.kind.group != .annoyances }) }
                     .disabled(!lists.isOn).orbitSettingsGroup()
                 OrbitSettingsRow("Hide") {
@@ -175,7 +175,7 @@ struct OrbitAdBlockerSettingsPane: View {
         }
 
         private var pausedSitesSheet: some View {
-            OrbitSettingsSheet {
+            OrbitSettingsSheet("Paused Sites") {
                 HStack {
                     TextField("Website", text: $newExceptionDomain, prompt: Text(verbatim: "example.com"))
                         .labelsHidden().autocorrectionDisabled().onSubmit(addException)
@@ -223,7 +223,7 @@ struct OrbitAdBlockerSettingsPane: View {
                 }
                 .disabled(update == .running || !lists.isOn)
             } footer: {
-                let style = status.isFailure ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary)
+                let style = status.isFailure ? AnyShapeStyle(OhmStatusTone.danger.color) : AnyShapeStyle(.secondary)
                 Text(verbatim: status.text).foregroundStyle(style)
             }
         }
@@ -245,7 +245,7 @@ struct OrbitAdBlockerSettingsPane: View {
                 Button("Export Backup…", action: exportBackup)
                 Button("Import Backup…") { choosesBackup = true }
             } footer: {
-                if let backupFailure { Text(verbatim: backupFailure).foregroundStyle(.red) }
+                if let backupFailure { Text(verbatim: backupFailure).foregroundStyle(OhmStatusTone.danger.color) }
             }
         }
 
@@ -268,7 +268,7 @@ struct OrbitAdBlockerSettingsPane: View {
                         Button("Pause", action: addException).disabled(!hasExceptionInput)
                     }
                 } footer: {
-                    if let exceptionError { Text(exceptionError).foregroundStyle(.red) }
+                    if let exceptionError { Text(exceptionError).foregroundStyle(OhmStatusTone.danger.color) }
                 }
                 Section {
                     ForEach(blockingSites, id: \.origin) { Text($0.origin.displayName) }

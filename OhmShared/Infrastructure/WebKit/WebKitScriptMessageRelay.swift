@@ -257,14 +257,21 @@ struct WebKitScriptMessageRelay {
             : "if (pendingToRelay.length < \(pageQueueLimit)) pendingToRelay.push(payload);"
         return """
             \(setup)
+              // Bound before any page script runs: a relay may start long after, and
+              // a page that replaced `crypto` by then must not choose its channels.
+              const nativeCrypto = globalThis.crypto;
+              const nativeUUID = nativeCrypto.randomUUID?.bind(nativeCrypto);
+              const fillRandom = nativeUUID ? null : nativeCrypto.getRandomValues.bind(nativeCrypto);
+              const Bytes = Uint8Array;
               const randomName = () => {
-                if (typeof globalThis.crypto?.randomUUID === "function") return globalThis.crypto.randomUUID();
-                const bytes = new Uint8Array(16);
-                globalThis.crypto.getRandomValues(bytes);
-                return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+                if (nativeUUID) return nativeUUID();
+                const bytes = fillRandom(new Bytes(16)), digits = "0123456789abcdef";
+                let name = "";
+                for (let i = 0; i < 16; i++) name += digits[bytes[i] >> 4] + digits[bytes[i] & 15];
+                return name;
               };
-              const reqEvent = randomName();
-              const resEvent = randomName();
+              let reqEvent = null;
+              let resEvent = null;
               let relayReady = false;
               const pendingToRelay = [];
               const dispatchToRelay = (payload) => {
@@ -275,6 +282,8 @@ struct WebKitScriptMessageRelay {
                 dispatchToRelay(payload);
               };
               const startRelay = (onMessage) => {
+                reqEvent = randomName();
+                resEvent = randomName();
                 const sendHandshake = () => {
                   dispatch.call(document, new CE(HANDSHAKE_EVENT, { detail: stringify({ reqEvent, resEvent }) }));
                 };

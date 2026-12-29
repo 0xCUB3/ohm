@@ -1,4 +1,6 @@
 import AppKit
+import OhmCore
+import QuickLookUI
 import SwiftUI
 
 typealias OrbitAskPlatformTextView = NSTextView
@@ -13,7 +15,9 @@ extension OrbitAskText: NSViewRepresentable {
     }
 
     func updateNSView(_ view: NSView, context: Context) {
-        Self.text(in: view).map { update($0, in: context.environment) }
+        guard let text = Self.text(in: view) else { return }
+        update(text, in: context.environment)
+        text.takeHost(context.environment[BrowserRootModel.self])
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize? {
@@ -27,7 +31,37 @@ extension OrbitAskText: NSViewRepresentable {
 }
 
 extension OrbitAskTextView {
+    // MARK: - Types
+
+    private final class Host {
+        weak var model: BrowserRootModel?
+        init(_ model: BrowserRootModel?) { self.model = model }
+    }
+
+    // MARK: - Static Variables
+
+    private static var hostKey: UInt8 = 0
+
     // MARK: - Actions
+
+    /// Takes the window the text is in, beside whose tab its links can open.
+    func takeHost(_ model: BrowserRootModel?) {
+        guard model !== (objc_getAssociatedObject(self, &Self.hostKey) as? Host)?.model else { return }
+        objc_setAssociatedObject(self, &Self.hostKey, Host(model), .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    }
+
+    /// Opens `link` beside the tab shown, or nil where it can't.
+    private func splitAction(for link: URL) -> OrbitAskTextAction? {
+        guard ExternalWebLink.accepts(link),
+            let browser = (objc_getAssociatedObject(self, &Self.hostKey) as? Host)?.model?.browser,
+            let space = browser.shownSpace, let shown = browser.shownTab,
+            browser.canOpenLinkInSplit(joining: shown.id, matching: .init(space: space))
+        else { return nil }
+        return OrbitAskTextAction(title: String(localized: "Open in Split View"), symbol: "rectangle.split.2x1") {
+            [weak browser] in
+            browser?.openLinkInSplit(url: link, joining: shown.id, matching: .init(space: space))
+        }
+    }
 
     func configure() {
         isEditable = false
@@ -37,8 +71,9 @@ extension OrbitAskTextView {
         isRichText = true
         usesFontPanel = false
         writingToolsBehavior = .none
-        linkTextAttributes = [.foregroundColor: NSColor.controlAccentColor, .cursor: NSCursor.pointingHand]
+        linkTextAttributes = [.cursor: NSCursor.pointingHand]
         isAutomaticLinkDetectionEnabled = false
+        pressureConfiguration = NSPressureConfiguration(pressureBehavior: .primaryClick)
         delegate = self
         let isBox = shape.isBox
         container.widthTracksTextView = false
@@ -59,11 +94,71 @@ extension OrbitAskTextView {
     override var writablePasteboardTypes: [NSPasteboard.PasteboardType] { [.string, .rtf] }
 
     override func writeSelection(to pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
-        guard type == .string else { return super.writeSelection(to: pasteboard, type: type) }
-        return pasteboard.setString(quoting?.words(in: self) ?? plainText(in: selectedRange()), forType: .string)
+        let range = selectedRange()
+        guard range.length > 0, NSMaxRange(range) <= storage.length else { return false }
+        switch type {
+        case .string:
+            return pasteboard.setString(
+                quoting?.copiedWords(in: self) ?? sanitizedPlainText(in: range), forType: .string)
+        case .rtf:
+            let sanitized = sanitizedSelection(in: range)
+            guard
+                let data = try? sanitized.data(
+                    from: NSRange(location: 0, length: sanitized.length),
+                    documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
+            else { return false }
+            return pasteboard.setData(data, forType: .rtf)
+        default:
+            return super.writeSelection(to: pasteboard, type: type)
+        }
+    }
+
+    private func fileMenu(for mark: OrbitAskFileMark, url: URL, at point: NSPoint) -> NSMenu? {
+        let resolved =
+            mark.fileURL
+            ?? fileLinkActions?.workspacePath.flatMap { ChatFileLink.resolve(mark.link.path, in: $0) }.map {
+                URL(filePath: $0).standardizedFileURL
+            }
+            ?? URL(filePath: mark.link.path).standardizedFileURL
+        let isRemote = fileLinkActions?.isRemote ?? mark.isRemote
+        let workspacePath = fileLinkActions?.workspacePath
+        let actions = OrbitAskEditorStore.FileMenuActions(
+            openInTab: fileLinkActions?.openInTab.map { handler in { handler(mark.link, url) } },
+            quickLook: { [weak self] in
+                if let fileLinkActions = self?.fileLinkActions {
+                    fileLinkActions.quickLook(mark.link, url)
+                } else {
+                    self?.openURL?(url)
+                }
+            },
+            showChanges: nil,
+            share: { [weak self] shareURL in
+                guard let self else { return }
+                let rect = NSRect(origin: point, size: NSSize(width: 1, height: 1))
+                NSSharingServicePicker(items: [shareURL]).show(relativeTo: rect, of: self, preferredEdge: .minY)
+            })
+        return OrbitAskEditorStore.shared.fileContextMenu(
+            for: resolved, link: mark.link, workspacePath: workspacePath, isRemote: isRemote, actions: actions)
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if let (mark, url, _) = fileLink(at: point), let menu = fileMenu(for: mark, url: url, at: point) {
+            OrbitAskLinkCard.shared.hide()
+            quoting?.hideOffer()
+            NSMenu.popUpContextMenu(menu, with: event, for: self)
+            return
+        }
+        super.rightMouseDown(with: event)
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
+        let point = convert(event.locationInWindow, from: nil)
+        if let (mark, url, _) = fileLink(at: point), let menu = fileMenu(for: mark, url: url, at: point) {
+            OrbitAskLinkCard.shared.hide()
+            quoting?.hideOffer()
+            return menu
+        }
         let menu = super.menu(for: event)
         // Nothing here is edited, and the system's own Copy Link would hand out an address with its trackers.
         for item in menu?.items ?? [] where item.isForEditing || item.does("opyLink") { menu?.removeItem(item) }
@@ -71,7 +166,9 @@ extension OrbitAskTextView {
         let quote = OrbitAskTextAction(title: String(localized: "Quote"), symbol: "text.quote") { [weak self] in
             self.map { $0.quoting?.quote(from: $0) }
         }
-        let own = (quoting?.canQuote(in: self) == true ? [quote] : []) + actions
+        OrbitAskLinkCard.shared.hide()
+        let split = link(at: point).flatMap { splitAction(for: $0.url) }
+        let own = [split].compactMap(\.self) + (quoting?.canQuote(in: self) == true ? [quote] : []) + actions
         for (index, action) in own.enumerated() {
             let item = NSMenuItem(title: action.title, action: #selector(act), keyEquivalent: "")
             item.image = NSImage(systemSymbolName: action.symbol, accessibilityDescription: nil)
@@ -117,8 +214,88 @@ extension OrbitAskTextView {
         super.scrollWheel(with: event)
     }
 
+    override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { false }
+
+    override func quickLook(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if let (url, _) = link(at: point) {
+            OrbitAskLinkCard.shared.hide()
+            openURL?(url)
+            return
+        }
+        super.quickLook(with: event)
+    }
+
+    override func quickLookPreviewItems(_ sender: Any?) {
+        let range = selectedRange()
+        if range.length > 0, NSMaxRange(range) <= storage.length {
+            var hasLink = false
+            storage.enumerateAttribute(.link, in: range) { value, _, stop in
+                if value != nil {
+                    hasLink = true
+                    stop.pointee = true
+                }
+            }
+            if hasLink { return }
+        }
+        super.quickLookPreviewItems(sender)
+    }
+
     override func mouseDown(with event: NSEvent) {
         OrbitAskLinkCard.shared.hide()
+        let startPoint = convert(event.locationInWindow, from: nil)
+        if let (mark, url, _) = fileLink(at: startPoint) {
+            // Ctrl-click behaves as right-click without selecting text.
+            if event.modifierFlags.contains(.control), let menu = fileMenu(for: mark, url: url, at: startPoint) {
+                quoting?.hideOffer()
+                NSMenu.popUpContextMenu(menu, with: event, for: self)
+                return
+            }
+            let dragURL = mark.fileURL.flatMap {
+                !mark.isRemote && FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) ? $0 : nil
+            }
+            let isOptionClick = event.modifierFlags.contains(.option)
+            guard let window else {
+                openFile(mark.link, url: url, prefersQuickLook: isOptionClick)
+                return
+            }
+            var didDrag = false
+            window.trackEvents(
+                matching: [.leftMouseDragged, .leftMouseUp],
+                timeout: NSEvent.foreverDuration,
+                mode: .eventTracking
+            ) { next, stop in
+                guard let next else {
+                    stop.pointee = true
+                    return
+                }
+                switch next.type {
+                case .leftMouseDragged:
+                    let current = self.convert(next.locationInWindow, from: nil)
+                    if let dragURL, hypot(current.x - startPoint.x, current.y - startPoint.y) >= 4 {
+                        didDrag = true
+                        stop.pointee = true
+                        let item = NSDraggingItem(pasteboardWriter: dragURL as NSURL)
+                        let icon = OrbitAskEditorStore.shared.icon(
+                            forFileAt: dragURL.path(percentEncoded: false), size: 24)
+                        item.setDraggingFrame(
+                            NSRect(x: current.x - 12, y: current.y - 12, width: 24, height: 24),
+                            contents: icon)
+                        self.beginDraggingSession(with: [item], event: event, source: self)
+                    }
+                case .leftMouseUp:
+                    stop.pointee = true
+                    if !didDrag {
+                        self.openFile(
+                            mark.link, url: url,
+                            prefersQuickLook: isOptionClick || next.modifierFlags.contains(.option))
+                    }
+                default:
+                    break
+                }
+            }
+            return
+        }
         press = event.locationInWindow
         wasScrolled = true
         quoting?.begin(in: self)
@@ -129,6 +306,14 @@ extension OrbitAskTextView {
         self.press = nil
         let isLevel = abs(end.y - press.y) < 6
         quoting?.settle(in: self, isBackward: isLevel ? end.x < press.x : end.y > press.y)
+    }
+
+    private func openFile(_ link: ChatFileLink, url: URL, prefersQuickLook: Bool) {
+        if let fileLinkActions {
+            fileLinkActions.open(link, url, prefersQuickLook)
+        } else {
+            openURL?(url)
+        }
     }
 
     override func setSelectedRanges(
@@ -208,20 +393,38 @@ extension OrbitAskTextView {
         if followsEnd, isAtEnd { scrollToEndOfDocument(nil) } else if !wasScrolled { scroll(.zero) }
         tellCut()
     }
+
+    override func draggingSession(
+        _ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext
+    ) -> NSDragOperation {
+        if session.draggingPasteboard.canReadObject(forClasses: [NSURL.self], options: nil) {
+            return .copy
+        }
+        return super.draggingSession(session, sourceOperationMaskFor: context)
+    }
 }
 
 extension OrbitAskTextView: NSTextViewDelegate {
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at index: Int) -> Bool {
         guard let url = link as? URL ?? (link as? String).flatMap(URL.init(string:)) else { return false }
+        if index < storage.length,
+            let mark = storage.attribute(.orbitFile, at: index, effectiveRange: nil) as? OrbitAskFileMark
+        {
+            openFile(mark.link, url: url, prefersQuickLook: NSEvent.modifierFlags.contains(.option))
+            return true
+        }
         openURL?(url)
         return true
     }
 
-    /// The card says where a link goes.
+    /// Shows the full path on hover for file references; web links use the hover card instead.
     func textView(
         _ textView: NSTextView, willDisplayToolTip tooltip: String, forCharacterAt characterIndex: Int
     ) -> String? {
-        nil
+        guard characterIndex < storage.length,
+            let mark = storage.attribute(.orbitFile, at: characterIndex, effectiveRange: nil) as? OrbitAskFileMark
+        else { return nil }
+        return mark.tooltip
     }
 }
 
@@ -253,7 +456,7 @@ final class OrbitAskTextScroller: NSScrollView {
         super.init(frame: .zero)
         drawsBackground = false
         hasVerticalScroller = true
-        hasHorizontalScroller = true
+        hasHorizontalScroller = !text.shape.wraps
         autohidesScrollers = true
         scrollerStyle = .overlay
         verticalScrollElasticity = .none
