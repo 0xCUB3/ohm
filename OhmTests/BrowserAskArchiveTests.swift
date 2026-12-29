@@ -21,7 +21,8 @@ final class BrowserAskArchiveTests: XCTestCase {
 
     /// A store that keeps its chats in this test's own folder, as it finds them there.
     private func makeStore(
-        local: (any BrowserAskBackend)? = nil, remote: any BrowserAskBackend = StubRemoteAskBackend(receipts: [:]),
+        local: (any BrowserAskBackend)? = nil,
+        remote: any BrowserAskBackend = TestBrowserAskBackend(takesAnswers: true, receipts: [:]),
         deviceLink: DeviceLinkSessionStore = DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
         archive: OhmLocalArchive<[BrowserAskThread]>? = nil, lastFolders: AskLastFolders = .shared,
         reconnectDelays: [Duration] = AskSessionStore.reconnectDelays
@@ -141,7 +142,7 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     private func completeTurn(
-        _ prompt: String, in threadID: UUID, on store: AskSessionStore, via backend: StubEventStreamBackend,
+        _ prompt: String, in threadID: UUID, on store: AskSessionStore, via backend: TestBrowserAskBackend,
         events: [BrowserAskEvent] = [], reply: String = "Yes."
     ) async {
         store.send(prompt, in: threadID)
@@ -207,7 +208,7 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     func testABranchGoesOnFromOneReplyAndLeavesItsChatAlone() async throws {
-        let backend = StubEventStreamBackend()
+        let backend = TestBrowserAskBackend(takesAnswers: true)
         let store = makeStore(local: backend)
         store.isSpaceLocked = { _ in false }
         let spaceID = UUID()
@@ -277,7 +278,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertFalse(asked.personRequest.contains("Book the flight"))
 
         backend.emit(.completed("Booked."), for: running)
-        backend.finishStream(for: running)
+        backend.finish(for: running)
         while store.thread(chat.id)?.isRunning == true { await Task.yield() }
         XCTAssertEqual(store.thread(chat.id)?.turns.last?.reply, "Booked.")
         XCTAssertTrue(store.thread(side.id)?.isRunning == true)
@@ -916,7 +917,7 @@ final class BrowserAskArchiveTests: XCTestCase {
             turns: [makeTurn("Old local forget", reply: "", memoryReceipts: [forgottenLocalReceipt])])
         archive.write([remoteThread, titleOnlyThread, localForgottenThread])
 
-        let remote = StubRemoteAskBackend(receipts: [messageID: [receipt]])
+        let remote = TestBrowserAskBackend(takesAnswers: true, receipts: [messageID: [receipt]])
         let store = pairedStore(remote, macs: [hostID])
         let noteTitle = String(localized: "Memory note")
         let forgottenTitle = String(localized: "Forgotten memory")
@@ -1339,7 +1340,7 @@ final class BrowserAskArchiveTests: XCTestCase {
             let turnID = try XCTUnwrap(store.thread(id)?.turns.last?.id)
             await backend.waitForRun()
             backend.emit(event, for: turnID)
-            backend.finishStream(for: turnID)
+            backend.finish(for: turnID)
             await waitUntil { store.thread(id)?.turns.last?.id != turnID || store.thread(id)?.isRunning == false }
         }
         func lastPrompt() -> String? { store.thread(id)?.turns.last?.prompt }
@@ -1400,7 +1401,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         await backend.waitForRun()
         XCTAssertTrue(store.enqueue("Queued behind Turn 2", in: thread.id))
 
-        backend.finishStream(for: turn1ID)
+        backend.finish(for: turn1ID)
         for _ in 0..<20 { await Task.yield() }
 
         XCTAssertEqual(store.thread(thread.id)?.turns.count, 2)
@@ -1409,7 +1410,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(store.queuedFollowUps(in: thread.id).map(\.prompt), ["Queued behind Turn 2"])
 
         backend.emit(.completed("Turn 2 done"), for: turn2ID)
-        backend.finishStream(for: turn2ID)
+        backend.finish(for: turn2ID)
         await waitUntil { store.thread(thread.id)?.turns.count == 3 }
         XCTAssertEqual(store.thread(thread.id)?.turns.last?.prompt, "Queued behind Turn 2")
         await backend.waitForRun()
@@ -1437,7 +1438,7 @@ final class BrowserAskArchiveTests: XCTestCase {
             XCTAssertTrue(store.enqueue(followUp, in: thread.id, page: page))
             lock()
             backend.emit(.completed("done"), for: turnID)
-            backend.finishStream(for: turnID)
+            backend.finish(for: turnID)
             await waitUntil { store.thread(thread.id)?.isQueuePaused == true }
             XCTAssertEqual(store.thread(thread.id)?.turns.count, 1)
             XCTAssertEqual(store.queuedFollowUps(in: thread.id).count, 1)
@@ -1465,7 +1466,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(store.queuedFollowUps(in: globalThread.id).count, 1)
         XCTAssertTrue(store.visibleQueuedFollowUps(in: globalThread.id).isEmpty)
         backend.emit(.completed("done"), for: secondTurnID)
-        backend.finishStream(for: secondTurnID)
+        backend.finish(for: secondTurnID)
         await waitUntil { store.thread(globalThread.id)?.isQueuePaused == true }
         XCTAssertEqual(store.thread(globalThread.id)?.turns.count, 1)
         XCTAssertEqual(store.queuedFollowUps(in: globalThread.id).count, 1)
@@ -1604,10 +1605,11 @@ final class BrowserAskArchiveTests: XCTestCase {
         assertLockBlocks(sourceSpaceID, on: drawerThread.id, submitThread: drawerThread.id)
     }
 
-    private static func makeReadyEventStreamBackend() -> StubEventStreamBackend {
-        StubEventStreamBackend(providersList: [
-            BrowserAskProvider(id: "codex", title: "Codex", symbol: "terminal", models: [], isReady: true)
-        ])
+    private static func makeReadyEventStreamBackend() -> TestBrowserAskBackend {
+        TestBrowserAskBackend(
+            providers: [
+                BrowserAskProvider(id: "codex", title: "Codex", symbol: "terminal", models: [], isReady: true)
+            ], takesAnswers: true)
     }
 
     func testTurnProviderIDPersistsAndLegacyDecodesAsNil() throws {
@@ -1663,7 +1665,7 @@ final class BrowserAskArchiveTests: XCTestCase {
             id: "gpt-6.3-astra", title: "GPT-6.3 Astra", efforts: [], defaultEffortID: nil, isDefault: true)
         let provider = BrowserAskProvider(
             id: "codex", title: "Codex", symbol: "terminal", models: [model], isReady: true)
-        let store = makeStore(local: StubEventStreamBackend(providersList: [provider]))
+        let store = makeStore(local: TestBrowserAskBackend(providers: [provider], takesAnswers: true))
         await store.refreshProviders()
 
         let thread = store.startThread(in: nil)
@@ -1749,7 +1751,7 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     func testPreviewTabsStayInTheLocalThreadAndExpireOnDeletion() async throws {
-        let backend = StubEventStreamBackend()
+        let backend = TestBrowserAskBackend(takesAnswers: true)
         let store = makeStore(local: backend)
 
         let thread = store.startThread(in: nil)
@@ -1769,7 +1771,7 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     func testAStepLeftToThePersonCallsForThemOnEveryDeviceUntilTheySawIt() async throws {
-        let backend = StubEventStreamBackend()
+        let backend = TestBrowserAskBackend(takesAnswers: true)
         let store = makeStore(local: backend)
         let thread = store.startThread(in: nil, select: false)
         store.send("Find a flight", in: thread.id)
@@ -1789,7 +1791,7 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     func testWhatAStepRanIsKeptBesideTheChatsAndGoesWithTheLastOneThatShowsIt() async throws {
-        let backend = StubEventStreamBackend()
+        let backend = TestBrowserAskBackend(takesAnswers: true)
         let store = makeStore(local: backend)
         let thread = store.startThread(in: nil)
         store.send("Run it", in: thread.id)
@@ -1842,7 +1844,7 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     func testStepStartedIsIdempotentAndTerminalEventsSettleUnfinishedSteps() async throws {
-        let backend = StubEventStreamBackend()
+        let backend = TestBrowserAskBackend(takesAnswers: true)
         let store = makeStore(local: backend)
         let thread = store.startThread(in: nil)
 
@@ -1937,7 +1939,7 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     func testLiveSteerKeepsRedirectedStepsActiveAndSettlesOnFinishOrStop() async throws {
-        let backend = StubEventStreamBackend()
+        let backend = TestBrowserAskBackend(takesAnswers: true)
         let store = makeStore(local: backend)
         let thread = store.startThread(in: nil)
 
@@ -1992,7 +1994,7 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     func testPreToolNarrationMovesIntoReasoningAndBufferedDeltasFlushBeforeTerminalEvents() async throws {
-        let backend = StubEventStreamBackend()
+        let backend = TestBrowserAskBackend(takesAnswers: true)
         let store = makeStore(local: backend)
 
         let thread = store.startThread(in: nil)
@@ -2021,7 +2023,7 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     func testStopAndRedirectSynchronouslyFlushBufferedDeltasBeforeStateTransition() async throws {
-        let backend = StubEventStreamBackend()
+        let backend = TestBrowserAskBackend(takesAnswers: true)
         let store = makeStore(local: backend)
         var recordedEvents: [(UUID, BrowserAskEvent)] = []
         store.onTurnEvent = { _, turnID, event in recordedEvents.append((turnID, event)) }
@@ -2077,7 +2079,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         let approval = BrowserAskApproval(
             id: UUID(), summary: "Submit form", site: "example.com", toolName: "act"
         )
-        let backend = StubEventStreamBackend()
+        let backend = TestBrowserAskBackend(takesAnswers: true)
         let mac = UUID()
         let store = pairedStore(backend, macs: [mac])
 
@@ -2104,7 +2106,7 @@ final class BrowserAskArchiveTests: XCTestCase {
 
     // MARK: - Actions - Paired Macs
 
-    private func pairedStore(_ backend: StubEventStreamBackend) -> AskSessionStore {
+    private func pairedStore(_ backend: TestBrowserAskBackend) -> AskSessionStore {
         pairedStore(backend, macs: Array(backend.hosted.keys))
     }
 
@@ -2136,7 +2138,7 @@ final class BrowserAskArchiveTests: XCTestCase {
             chat.remoteIsWorking = true
             return .init(thread: chat)
         }
-        let backend = StubEventStreamBackend()
+        let backend = TestBrowserAskBackend(takesAnswers: true)
         backend.hosted = [mini: [parent, child(on: mini)], book: [child(on: book)]]
         let store = pairedStore(backend)
         for mac in [mini, book, mini] { await store.syncChats(with: mac) }
@@ -2163,7 +2165,7 @@ final class BrowserAskArchiveTests: XCTestCase {
 
     func testRevokingBeforeFirstListDiscardsChatsAndCachedChanges() async throws {
         let mac = UUID()
-        let backend = StubEventStreamBackend()
+        let backend = TestBrowserAskBackend(takesAnswers: true)
         backend.hosted = [mac: [hostedChat("Old", on: mac, at: 1)]]
         let store = pairedStore(backend)
         backend.delayList = true
@@ -2189,7 +2191,7 @@ final class BrowserAskArchiveTests: XCTestCase {
 
     func testOldListCannotReplaceChatsAfterPairingTheSameMacAgain() async throws {
         let mac = UUID()
-        let backend = StubEventStreamBackend()
+        let backend = TestBrowserAskBackend(takesAnswers: true)
         backend.hosted = [mac: [hostedChat("Old", on: mac, at: 1)]]
         let store = pairedStore(backend)
         backend.delayList = true
@@ -2216,7 +2218,7 @@ final class BrowserAskArchiveTests: XCTestCase {
 
     func testEveryMacsChatsAreOneListAndAnOfflineMacKeepsItsOwn() async throws {
         let (mini, book) = (UUID(), UUID())
-        let backend = StubEventStreamBackend()
+        let backend = TestBrowserAskBackend(takesAnswers: true)
         let older = hostedChat("Older", on: mini, at: 1)
         let newer = hostedChat("Newer", on: book, at: 2)
         backend.hosted = [mini: [older], book: [newer]]
@@ -2246,7 +2248,7 @@ final class BrowserAskArchiveTests: XCTestCase {
 
     func testWhatThePersonDidToAnOfflineMacsChatOutlastsItsListUntilTheMacHeard() async throws {
         let mac = UUID()
-        let backend = StubEventStreamBackend()
+        let backend = TestBrowserAskBackend(takesAnswers: true)
         let chat = hostedChat("Chat", on: mac, at: 1)
         let gone = hostedChat("Gone", on: mac, at: 2)
         backend.hosted = [mac: [chat, gone]]
@@ -2273,7 +2275,7 @@ final class BrowserAskArchiveTests: XCTestCase {
 
     func testARunItsMacDroppedOutOfIsOfflineUntilTheMacSaysHowItWent() async throws {
         let mac = UUID()
-        let backend = StubEventStreamBackend()
+        let backend = TestBrowserAskBackend(takesAnswers: true)
         var chat = hostedChat("Chat", on: mac, at: 1)
         backend.hosted = [mac: [chat]]
         backend.hostedState = .running
@@ -2311,7 +2313,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         let approval = BrowserAskApproval(
             id: UUID(), summary: "Submit form", site: "example.com", toolName: "act"
         )
-        let backend = StubEventStreamBackend()
+        let backend = TestBrowserAskBackend(takesAnswers: true)
         let store = makeStore(local: backend)
 
         let thread = store.startThread(in: nil)
@@ -2333,7 +2335,7 @@ final class BrowserAskArchiveTests: XCTestCase {
 
     func testWritingInsteadOfAnsweringDeclinesTheApprovalAndRedirectsTheChat() async throws {
         let approval = BrowserAskApproval(id: UUID(), summary: "Submit form", site: "example.com", toolName: "act")
-        let backend = StubEventStreamBackend()
+        let backend = TestBrowserAskBackend(takesAnswers: true)
         let store = makeStore(local: backend)
         let thread = store.startThread(in: nil)
         store.send("Submit", in: thread.id)
@@ -2384,7 +2386,7 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     func testHostTurnPreservesRequestedTurnIDInTurnAndEvents() async throws {
-        let backend = StubEventStreamBackend()
+        let backend = TestBrowserAskBackend(takesAnswers: true)
         let store = makeStore(local: backend)
         var emittedTurnIDs: [UUID] = []
         store.onTurnEvent = { _, turnID, _ in emittedTurnIDs.append(turnID) }
@@ -2419,7 +2421,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try Data(#"["\#(space)",{"path":"/tmp/gone-trip","note":"Tracker.md"}]"#.utf8).write(to: file)
         let folders = AskLastFolders(file: file)
-        let store = makeStore(local: StubEventStreamBackend(), lastFolders: folders)
+        let store = makeStore(local: TestBrowserAskBackend(takesAnswers: true), lastFolders: folders)
         store.isSpaceLocked = { _ in false }
         store.spaceIDForTab = { _ in nil }
         func started(in spaceID: UUID?, workspacePath: String? = nil) -> UUID {
@@ -2456,7 +2458,7 @@ final class BrowserAskArchiveTests: XCTestCase {
     /// Recall keyword extraction drops common stop words, and finished-turn recall skips the active chat itself.
     func testFinishedTurnsFiltersStopWordsAndExcludesCurrentChat() {
         let space = UUID()
-        let store = makeStore(local: StubEventStreamBackend())
+        let store = makeStore(local: TestBrowserAskBackend(takesAnswers: true))
         store.isSpaceLocked = { _ in false }
         let prior = store.startThread(in: space, select: false, adoptsUnsavedComposer: false).id
         store.update(prior, content: true) {
@@ -2486,8 +2488,8 @@ final class BrowserAskArchiveTests: XCTestCase {
     /// each once. A chat at work stays on its Mac.
     func testTheFoldersToChooseFromAreTheOnesChatsUsed() async throws {
         let mini = UUID()
-        let backend = StubEventStreamBackend()
-        let store = makeStore(local: StubEventStreamBackend(), remote: backend)
+        let backend = TestBrowserAskBackend(takesAnswers: true)
+        let store = makeStore(local: TestBrowserAskBackend(takesAnswers: true), remote: backend)
         let (open, locked) = (UUID(), UUID())
         store.isSpaceLocked = { $0 == locked }
         func use(_ path: String, in spaceID: UUID) throws -> UUID {
@@ -2524,10 +2526,10 @@ final class BrowserAskArchiveTests: XCTestCase {
     /// chats until one starts there again. A folder's own agent is what its next chat starts with.
     func testChatsGroupByFolderAndAFolderHasChoicesOfItsOwn() async {
         let mini = UUID()
-        let backend = StubEventStreamBackend()
+        let backend = TestBrowserAskBackend(takesAnswers: true)
         backend.hosted = [mini: [hostedChat("There", on: mini, at: 1, folder: "/Users/them/app")]]
         backend.hostedFolders = [ChatFolder(path: "/Users/them/app", repository: "same")]
-        let store = makeStore(local: StubEventStreamBackend(), remote: backend)
+        let store = makeStore(local: TestBrowserAskBackend(takesAnswers: true), remote: backend)
         store.isSpaceLocked = { _ in false }
         let space = UUID()
         func start(in path: String?) -> UUID {
@@ -2570,7 +2572,7 @@ final class BrowserAskArchiveTests: XCTestCase {
     /// A folder's own permissions hold for a chat the person put there. One an agent moved there keeps to the stricter of
     /// the folder's and this Mac's, whatever a linked device sends back.
     func testAFolderLetsAgentsDoMoreOnlyWhereThePersonChoseIt() async throws {
-        let backend = StubEventStreamBackend()
+        let backend = TestBrowserAskBackend(takesAnswers: true)
         let store = makeStore(local: backend)
         store.isSpaceLocked = { _ in false }
         let before = store.trust
@@ -2609,7 +2611,7 @@ final class BrowserAskArchiveTests: XCTestCase {
 
     /// A linked device may let agents do more, from Read only too, and nothing is then asked where nobody is.
     func testALinkedDeviceChangesPermissionsWithoutAQuestionHere() throws {
-        let store = makeStore(local: StubEventStreamBackend())
+        let store = makeStore(local: TestBrowserAskBackend(takesAnswers: true))
         let before = store.trust
         defer { store.trust = before }
         store.trust.dial = .look
@@ -2631,7 +2633,7 @@ final class BrowserAskArchiveTests: XCTestCase {
 
     /// An agent already working in its folder stops once its mode drops to Read only, and stays running in Auto.
     func testAnAgentThatWorksFreelyStopsOnceItMayNot() {
-        let store = makeStore(local: StubEventStreamBackend())
+        let store = makeStore(local: TestBrowserAskBackend(takesAnswers: true))
         let before = store.trust
         defer { store.trust = before }
         store.trust.dial = .handsFree
@@ -2655,7 +2657,7 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     func testDeleteThreadForgetsBackendAndClearsPerThreadState() {
-        let backend = StubEventStreamBackend()
+        let backend = TestBrowserAskBackend(takesAnswers: true)
         let store = makeStore(local: backend)
 
         let thread = store.startThread(in: nil)
@@ -3235,7 +3237,7 @@ final class BrowserAskArchiveTests: XCTestCase {
             id: "gemini-4", title: "Gemini 4", efforts: [], defaultEffortID: nil, isDefault: true)
         let antigravity = BrowserAskProvider(
             id: "antigravity", title: "Antigravity", symbol: "sparkles", models: [gemini], isReady: true)
-        let localBackend = StubEventStreamBackend(providersList: [antigravity])
+        let localBackend = TestBrowserAskBackend(providers: [antigravity], takesAnswers: true)
         let store = makeStore(local: localBackend)
         await store.refreshProviders()
         XCTAssertEqual(store.defaultProviderID, "antigravity")
@@ -3261,7 +3263,7 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     func testGeneratedTitleLandsOnceAndNeverOverTheTypedOneOrFromALockedSpace() async throws {
-        let backend = StubEventStreamBackend()
+        let backend = TestBrowserAskBackend(takesAnswers: true)
         let store = makeStore(local: backend)
         var lockedSpaces: Set<UUID> = []
         store.isSpaceLocked = { lockedSpaces.contains($0) }
@@ -3479,7 +3481,7 @@ final class BrowserAskArchiveTests: XCTestCase {
             id: "opus", title: "Opus", efforts: [], defaultEffortID: "high", isDefault: false)
         let claude = BrowserAskProvider(
             id: "claude", title: "Claude", symbol: "sparkles", models: [sonnet, opus], isReady: true)
-        let localBackend = StubEventStreamBackend(providersList: [claude])
+        let localBackend = TestBrowserAskBackend(providers: [claude], takesAnswers: true)
         let store = makeStore(local: localBackend)
         await store.refreshProviders()
         XCTAssertEqual(store.defaultProviderID, "claude")
@@ -3567,144 +3569,6 @@ private struct DeviceLinkHostFixture {
     let openWebTabID: UUID
     let lockedTabID: UUID
     let privateTabID: UUID
-}
-
-@MainActor
-private final class StubEventStreamBackend: BrowserAskBackend {
-    let providersList: [BrowserAskProvider]
-    private var continuations: [UUID: AsyncStream<BrowserAskEvent>.Continuation] = [:]
-    private(set) var requests: [BrowserAskTurnRequest] = []
-    private var lastTurnID: UUID?
-    private var runCount = 0
-    private var consumedRuns = 0
-    private var runWaiter: CheckedContinuation<Void, Never>?
-    private(set) var forgottenThreadIDs: [UUID] = []
-    var nextTitle: String?
-    var takesAnswers = true
-    private(set) var titleRequests: [ChatTitleRequest] = []
-    private var heldTitles: [CheckedContinuation<Void, Never>] = []
-
-    init(providersList: [BrowserAskProvider] = []) {
-        self.providersList = providersList
-    }
-
-    func title(for request: ChatTitleRequest, hostDeviceID _: UUID?) async -> String? {
-        titleRequests.append(request)
-        await withCheckedContinuation { heldTitles.append($0) }
-        return nextTitle
-    }
-
-    func answerTitle() async {
-        while heldTitles.isEmpty { await Task.yield() }
-        heldTitles.removeFirst().resume()
-    }
-
-    func providers() async -> [BrowserAskProvider] { providersList }
-    func run(_ request: BrowserAskTurnRequest) -> AsyncStream<BrowserAskEvent> {
-        AsyncStream { continuation in
-            self.continuations[request.turnID] = continuation
-            self.requests.append(request)
-            self.lastTurnID = request.turnID
-            self.runCount += 1
-            if let waiter = self.runWaiter {
-                self.runWaiter = nil
-                self.consumedRuns = self.runCount
-                waiter.resume()
-            }
-        }
-    }
-    func waitForRun() async {
-        if runCount > consumedRuns {
-            consumedRuns = runCount
-            return
-        }
-        await withCheckedContinuation { runWaiter = $0 }
-    }
-    func emit(_ event: BrowserAskEvent) {
-        guard let lastTurnID else { return }
-        emit(event, for: lastTurnID)
-    }
-    func emit(_ event: BrowserAskEvent, for turnID: UUID) {
-        continuations[turnID]?.yield(event)
-    }
-    func finishStream() {
-        guard let lastTurnID else { return }
-        finishStream(for: lastTurnID)
-    }
-    func finishStream(for turnID: UUID) {
-        continuations.removeValue(forKey: turnID)?.finish()
-    }
-    func stop(threadID _: UUID, turnID _: UUID, remoteSessionID _: UUID?, hostDeviceID _: UUID?) async {}
-    func answer(approvalID _: UUID, allowed _: Bool, always _: Bool, hostDeviceID _: UUID?) async -> Bool {
-        takesAnswers
-    }
-    func forget(threadID: UUID) { forgottenThreadIDs.append(threadID) }
-
-    /// What each paired Mac lists, and none for one out of reach.
-    var hosted: [UUID: [BrowserAskHostedChat]] = [:]
-    var delayList = false
-    var pendingList: CheckedContinuation<Void, Never>?
-    var hostedFolders: [ChatFolder] = []
-    var hostedState = BrowserAskTurnState.done
-    var takesChanges = true
-    private(set) var changes: [UUID: ChatChange] = [:]
-
-    func chats(on mac: UUID) async throws -> BrowserAskHostedChats {
-        guard let chats = hosted[mac] else { throw CancellationError() }
-        if delayList {
-            delayList = false
-            await withCheckedContinuation { pendingList = $0 }
-        }
-        return .init(chats: chats, folders: hostedFolders)
-    }
-    func turns(of sessionID: UUID, on mac: UUID) async throws -> [BrowserAskTurn] {
-        guard let chat = hosted[mac]?.first(where: { $0.thread.id == sessionID }) else { throw CancellationError() }
-        return [BrowserAskTurn(id: sessionID, prompt: "Go", reply: chat.thread.title, state: hostedState)]
-    }
-    func change(_ sessionID: UUID, _ change: ChatChange, on _: UUID) async -> Bool {
-        if takesChanges { changes[sessionID] = change }
-        return takesChanges
-    }
-    func shutdown() async {}
-}
-
-@MainActor
-private final class StubRemoteAskBackend: BrowserAskBackend {
-    var receipts: [UUID: [BrowserAskMemoryReceipt]]?
-    var holdNextFetch = false
-    private var didStartFetch = false
-    private var fetchStarted: CheckedContinuation<Void, Never>?
-    private var heldFetch: CheckedContinuation<Void, Never>?
-
-    init(receipts: [UUID: [BrowserAskMemoryReceipt]]?) { self.receipts = receipts }
-    func providers() async -> [BrowserAskProvider] { [] }
-    func run(_ _: BrowserAskTurnRequest) -> AsyncStream<BrowserAskEvent> {
-        AsyncStream { $0.finish() }
-    }
-    func stop(threadID _: UUID, turnID _: UUID, remoteSessionID _: UUID?, hostDeviceID _: UUID?) async {}
-    func answer(approvalID _: UUID, allowed _: Bool, always _: Bool, hostDeviceID _: UUID?) async -> Bool { true }
-
-    func waitForFetchStart() async {
-        if didStartFetch { return }
-        await withCheckedContinuation { fetchStarted = $0 }
-    }
-
-    func releaseHeldFetch() {
-        heldFetch?.resume()
-        heldFetch = nil
-    }
-
-    func memoryReceipts(sessionID _: UUID, hostDeviceID _: UUID) async -> [UUID: [BrowserAskMemoryReceipt]]? {
-        if holdNextFetch {
-            holdNextFetch = false
-            didStartFetch = true
-            fetchStarted?.resume()
-            fetchStarted = nil
-            await withCheckedContinuation { heldFetch = $0 }
-        }
-        return receipts
-    }
-    func shutdown() async {}
 }
 
 @MainActor

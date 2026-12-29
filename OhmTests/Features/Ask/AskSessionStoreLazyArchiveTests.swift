@@ -25,10 +25,23 @@ final class AskSessionStoreLazyArchiveTests: XCTestCase {
         }
     }
 
+    private func makeBackend(ready: Bool = false) -> TestBrowserAskBackend {
+        guard ready else { return TestBrowserAskBackend() }
+        return TestBrowserAskBackend(providers: [
+            BrowserAskProvider(
+                id: "stub", title: "Stub", symbol: "sparkles",
+                models: [
+                    BrowserAskModel(
+                        id: "default", title: "Default", efforts: [], defaultEffortID: nil, isDefault: true)
+                ],
+                isReady: true)
+        ])
+    }
+
     private func makeStore(local: (any BrowserAskBackend)? = nil) -> AskSessionStore {
         let store = AskSessionStore(
             local: local,
-            remote: LazyArchiveStubBackend(),
+            remote: TestBrowserAskBackend(),
             deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
             archive: archive)
         store.isSpaceLocked = { _ in false }
@@ -116,7 +129,7 @@ final class AskSessionStoreLazyArchiveTests: XCTestCase {
     }
 
     func testStaleStopDoesNotDiscardWorkAndCanceledGenerationRejectsLateWakes() async throws {
-        let backend = LazyArchiveStubBackend(ready: true)
+        let backend = makeBackend(ready: true)
         let store = makeStore(local: backend)
         await store.refreshProviders()
 
@@ -155,7 +168,7 @@ final class AskSessionStoreLazyArchiveTests: XCTestCase {
     }
 
     func testMergeBackThreadDoesNotClobberRunningDestinationTurn() async throws {
-        let backend = LazyArchiveStubBackend(ready: true)
+        let backend = makeBackend(ready: true)
         let store = makeStore(local: backend)
         await store.refreshProviders()
 
@@ -293,7 +306,7 @@ final class AskSessionStoreLazyArchiveTests: XCTestCase {
     }
 
     func testStopRejectsLateDelegatedChildWake() async throws {
-        let backend = LazyArchiveStubBackend(ready: true)
+        let backend = makeBackend(ready: true)
         let store = makeStore(local: backend)
         await store.refreshProviders()
 
@@ -326,7 +339,7 @@ final class AskSessionStoreLazyArchiveTests: XCTestCase {
     }
 
     func testDeliverScheduledTaskValidatesDestinationAndHonorsFreshSession() async throws {
-        let backend = LazyArchiveStubBackend(ready: true)
+        let backend = makeBackend(ready: true)
         let store = makeStore(local: backend)
         await store.refreshProviders()
 
@@ -388,7 +401,7 @@ final class AskSessionStoreLazyArchiveTests: XCTestCase {
     }
 
     func testPostYieldReplyAndPageReadApplyAfterCompletion() async throws {
-        let backend = LazyArchiveStubBackend(ready: true)
+        let backend = makeBackend(ready: true)
         let store = makeStore(local: backend)
         await store.refreshProviders()
 
@@ -430,62 +443,4 @@ final class AskSessionStoreLazyArchiveTests: XCTestCase {
             try FileManager.default.removeItem(at: store)
         }
     }
-}
-
-@MainActor
-private final class LazyArchiveStubBackend: BrowserAskBackend {
-    private let ready: Bool
-    private var runWaiters: [CheckedContinuation<Void, Never>] = []
-    private var continuations: [UUID: AsyncStream<BrowserAskEvent>.Continuation] = [:]
-    private var runCount = 0
-    private var consumedRuns = 0
-
-    init(ready: Bool = false) {
-        self.ready = ready
-    }
-
-    func providers() async -> [BrowserAskProvider] {
-        guard ready else { return [] }
-        return [
-            BrowserAskProvider(
-                id: "stub", title: "Stub", symbol: "sparkles",
-                models: [
-                    BrowserAskModel(
-                        id: "default", title: "Default", efforts: [], defaultEffortID: nil, isDefault: true)
-                ],
-                isReady: true)
-        ]
-    }
-
-    func run(_ request: BrowserAskTurnRequest) -> AsyncStream<BrowserAskEvent> {
-        AsyncStream { continuation in
-            self.continuations[request.threadID] = continuation
-            self.runCount += 1
-            if let waiter = self.runWaiters.first {
-                self.runWaiters.removeFirst()
-                self.consumedRuns = self.runCount
-                waiter.resume()
-            }
-        }
-    }
-
-    func emit(_ event: BrowserAskEvent, for threadID: UUID) {
-        continuations[threadID]?.yield(event)
-    }
-
-    func finish(for threadID: UUID) {
-        continuations.removeValue(forKey: threadID)?.finish()
-    }
-
-    func waitForRun() async {
-        if runCount > consumedRuns {
-            consumedRuns = runCount
-            return
-        }
-        await withCheckedContinuation { runWaiters.append($0) }
-    }
-
-    func stop(threadID _: UUID, turnID _: UUID, remoteSessionID _: UUID?, hostDeviceID _: UUID?) async {}
-    func answer(approvalID _: UUID, allowed _: Bool, always _: Bool, hostDeviceID _: UUID?) async -> Bool { false }
-    func shutdown() async {}
 }

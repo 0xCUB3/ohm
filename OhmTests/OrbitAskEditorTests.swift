@@ -40,10 +40,6 @@ final class OrbitAskEditorTests: XCTestCase {
             OrbitAskFileSafety.assess(path: "/tmp/dir", isRegularFile: false, isPackage: false, mode: 0o755),
             .notRegular)
 
-        XCTAssertTrue(OrbitAskFileSafety.executableScript.blocksDefaultApp)
-        XCTAssertTrue(OrbitAskFileSafety.executableScript.allowsEditor)
-        XCTAssertTrue(OrbitAskFileSafety.executableOrBundle.blocksDefaultApp)
-        XCTAssertFalse(OrbitAskFileSafety.executableOrBundle.allowsEditor)
         XCTAssertTrue(OrbitAskFileSafety.isRefusedDefaultApp(bundleIdentifier: "com.apple.Terminal"))
         XCTAssertTrue(OrbitAskFileSafety.isRefusedDefaultApp(bundleIdentifier: "com.mitchellh.ghostty"))
         XCTAssertTrue(OrbitAskFileSafety.isRefusedDefaultApp(bundleIdentifier: "com.apple.ScriptEditor2"))
@@ -116,7 +112,7 @@ final class OrbitAskEditorTests: XCTestCase {
             "nova://open/?path=/repo/a.py&line=9&column=3")
     }
 
-    func testChatFileLinkClassificationAndDisplayTitle() throws {
+    func testChatFileLinkClassification() throws {
         XCTAssertTrue(try XCTUnwrap(ChatFileLink(target: "/tmp/doc.pdf#page=2")).opensInBrowserTab)
         XCTAssertTrue(try XCTUnwrap(ChatFileLink(target: "/tmp/page.html")).opensInBrowserTab)
         XCTAssertTrue(try XCTUnwrap(ChatFileLink(target: "/tmp/chart.svg")).opensInBrowserTab)
@@ -128,9 +124,6 @@ final class OrbitAskEditorTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(ChatFileLink(target: "/tmp/lab06.py#L39")).opensInBrowserTab)
 
         let py = try XCTUnwrap(ChatFileLink(target: "/Users/skula/lab06.py#L39"))
-        XCTAssertEqual(py.displayTitle(for: "Open lab06.py"), "lab06.py")
-        XCTAssertEqual(py.displayTitle(for: "View lab06.py:39"), "lab06.py")
-        XCTAssertEqual(py.displayTitle(for: "See the bug in lab06.py"), "See the bug in lab06.py")
         XCTAssertEqual(py.lineSuffix, ":39")
     }
 }
