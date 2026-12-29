@@ -185,7 +185,9 @@ struct OrbitFlyoutShortcutLabel: View {
 
     var body: some View {
         #if os(macOS)
-            if index < 9 { Text(verbatim: "⌘\(index + 1)").font(.caption).foregroundStyle(.tertiary) }
+            if index < 9 {
+                Text(verbatim: "⌘\(index + 1)").font(.caption).foregroundStyle(Color.primary.opacity(0.66))
+            }
         #endif
     }
 

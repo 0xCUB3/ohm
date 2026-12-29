@@ -19,6 +19,7 @@ struct OrbitMobileTabOverview: View {
     @Environment(BrowserSync.self) private var sync: BrowserSync?
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.ohmAccent) private var ohmAccent
     @State private var isSearching = false
     @State private var query = ""
@@ -157,7 +158,7 @@ struct OrbitMobileTabOverview: View {
                 doneButton
             }
         }
-        .frame(maxWidth: OrbitMobileTokens.iphoneBarWidth + 24)
+        .frame(maxWidth: .infinity)
         .padding(.top, 6)
         .padding(.bottom, 4)
     }
@@ -238,7 +239,7 @@ struct OrbitMobileTabOverview: View {
 
     private var doneButton: some View {
         control("Done", "checkmark", glass: .regular.tint(ohmAccent)) { overview.close() }
-            .foregroundStyle(.white)
+            .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
             .contextMenu {
                 if !model.selectedSpaceIsLocked {
                     Button("Close All Tabs", systemImage: "xmark", role: .destructive, action: model.closeAllTabs)
@@ -315,6 +316,7 @@ private struct OrbitMobileSwitcherSideToggle: View {
     let height: CGFloat
     let select: (BrowserPresentation.Side) -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var selection
 
@@ -342,14 +344,17 @@ private struct OrbitMobileSwitcherSideToggle: View {
             }
             .labelStyle(.titleAndIcon)
             .font(.subheadline.weight(isSelected ? .semibold : .regular))
-            .foregroundStyle(isSelected ? .primary : .secondary)
+            .foregroundStyle(
+                isSelected ? Color.primary : Color.primary.opacity(colorScheme == .dark ? 0.78 : 0.70)
+            )
             .lineLimit(1)
             .fixedSize()
             .padding(.horizontal, 12)
-            .frame(height: height - 8)
+            .frame(height: height)
             .background {
                 if isSelected {
-                    Capsule().fill(.fill.secondary).matchedGeometryEffect(id: "side", in: selection)
+                    Capsule().fill(.fill.secondary).padding(.vertical, 4)
+                        .matchedGeometryEffect(id: "side", in: selection)
                 }
             }
             .contentShape(.capsule)

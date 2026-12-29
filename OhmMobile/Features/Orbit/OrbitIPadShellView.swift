@@ -225,6 +225,11 @@ struct OrbitIPadShellView: View {
             if !isIPad { spaceBar }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background {
+            if colorScheme == .dark {
+                OrbitGround.raised(for: .dark).ignoresSafeArea()
+            }
+        }
         .ignoresSafeArea(.keyboard, edges: .bottom)
     }
 

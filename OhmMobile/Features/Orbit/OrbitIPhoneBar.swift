@@ -395,14 +395,14 @@ private struct OrbitIPhoneAddressPillSlots<DragContent: Gesture>: View {
 /// bright webpage content softens before crossing the liquid glass edge.
 /// Isolated as its own view so scroll fraction updates skip shell layout.
 struct OrbitIPhoneBottomBarScrim: View {
-    private static let expandedHeight: CGFloat = OrbitMobileTokens.iphoneCapsuleHeight + 44
+    private static let expandedHeight: CGFloat = OrbitMobileTokens.iphoneCapsuleHeight + 88
     private static let collapsedScale: CGFloat = (expandedHeight - 48) / expandedHeight
     private static let gradient = LinearGradient(
         stops: [
             .init(color: .clear, location: 0),
-            .init(color: .black.opacity(0.16), location: 0.36),
-            .init(color: .black.opacity(0.42), location: 0.72),
-            .init(color: .black.opacity(0.68), location: 1),
+            .init(color: .black.opacity(0.14), location: 0.30),
+            .init(color: .black.opacity(0.36), location: 0.62),
+            .init(color: .black.opacity(0.56), location: 1),
         ],
         startPoint: .top,
         endPoint: .bottom
@@ -417,27 +417,25 @@ struct OrbitIPhoneBottomBarScrim: View {
         let tuck = scroll.effectiveTuck
         let scaleY = 1 - (1 - Self.collapsedScale) * tuck
         let hidesForDrag = model.overview.drag.hidesBar
-        Color.clear
+        Self.gradient
             .frame(maxWidth: .infinity)
             .frame(height: Self.expandedHeight, alignment: .bottom)
-            .background {
-                Self.gradient
-                    .scaleEffect(y: scaleY, anchor: .bottom)
-                    .ignoresSafeArea(edges: [.horizontal, .bottom])
-            }
-            .opacity(Double(1 - 0.55 * tuck))
+            .scaleEffect(y: scaleY, anchor: .bottom)
+            .opacity(Double(1 - 0.50 * tuck))
             .modifier(OrbitMobileFieldHandover(progress: bars == .field ? 1 : 0))
             .animation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion), value: bars == .field)
             .animation(OhmMotion.resolved(OrbitMobileTokens.contentMotion, reduceMotion: reduceMotion)) {
                 $0.opacity(hidesForDrag ? 0 : 1)
             }
+            .frame(maxHeight: .infinity, alignment: .bottom)
+            .ignoresSafeArea(.all)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
 }
 
 private func barIcon(
-    _ symbol: String, font: Font, width: CGFloat = 40, height: CGFloat, tint: Color = .primary
+    _ symbol: String, font: Font, width: CGFloat = 44, height: CGFloat, tint: Color = .primary
 ) -> some View {
     Image(systemName: symbol).font(font).foregroundStyle(tint).frame(width: width, height: height)
         .contentShape(.rect)
@@ -516,9 +514,11 @@ private struct OrbitIPhoneAddressLabel: View {
                     ? model.addressTitle
                     : tab.map(model.addressTitle(for:)) ?? String(localized: "Search or enter website name")
             )
-            .font(isPlaceholder ? .subheadline : .body).foregroundStyle(isPlaceholder ? .secondary : .primary)
+            .font(isPlaceholder ? .subheadline : .body)
+            .foregroundStyle(isPlaceholder ? Color.primary.opacity(0.68) : .primary)
             .lineLimit(1)
-            .minimumScaleFactor(isPlaceholder ? 0.9 : 1)
+            .truncationMode(isPlaceholder ? .tail : .middle)
+            .minimumScaleFactor(0.84)
         }
     }
 }
@@ -901,29 +901,15 @@ private struct OrbitIPhoneReloadButton: View {
     let model: MobileBrowserRootModel
     let canAsk: Bool
     let height: CGFloat
-    @State private var hapticCount = 0
 
     var body: some View {
-        Group {
-            if let page = model.selectedPage, model.browser.shownTab?.surface == .webPage {
-                if page.live.isLoading {
-                    button("Stop", symbol: "xmark", action: page.reloadOrStop)
-                } else if canAsk {
-                    button("Ask about Page", symbol: "sparkles") {
-                        hapticCount += 1
-                        model.askAboutPage()
-                    }
-                } else {
-                    button("Reload", symbol: "arrow.clockwise", action: page.reloadOrStop)
-                }
-            } else if canAsk {
-                button("Ask Ohm", symbol: "sparkles") {
-                    hapticCount += 1
-                    model.askOhm()
-                }
-            }
+        if let page = model.selectedPage, model.browser.shownTab?.surface == .webPage {
+            button(
+                page.live.isLoading ? "Stop" : "Reload",
+                symbol: page.live.isLoading ? "xmark" : "arrow.clockwise",
+                action: page.reloadOrStop
+            )
         }
-        .sensoryFeedback(.selection, trigger: hapticCount)
     }
 
     private func button(_ title: LocalizedStringKey, symbol: String, action: @escaping () -> Void) -> some View {

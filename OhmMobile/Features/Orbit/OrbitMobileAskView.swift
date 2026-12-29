@@ -89,7 +89,7 @@ struct OrbitMobileAskPane: View {
             .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
             // Around the room for the message field too, or the transcript ends in a cut above it.
             .clipped()
-            .background(Self.ground)
+            .background(Self.ground.ignoresSafeArea(.container, edges: .top))
             .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: model.canChat)
             // A tab restored at launch was opened by none of the actions that load them.
             .task(id: model.canAskLocally && !model.selectedSpaceIsLocked) { model.ensureLocalProvidersLoaded() }
@@ -111,15 +111,17 @@ struct OrbitMobileAskPane: View {
             OrbitMobileAgentStrip(model: model, edgeInset: horizontalInset)
         }
         .background {
-            LinearGradient(
-                stops: [
-                    .init(color: Self.ground, location: 0.7),
-                    .init(color: Self.ground.opacity(0), location: 1),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .padding(.bottom, -14)
+            VStack(spacing: 0) {
+                Self.ground
+                LinearGradient(
+                    colors: [Self.ground, Self.ground.opacity(0)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 18)
+            }
+            .padding(.bottom, -28)
+            .ignoresSafeArea(.container, edges: .top)
             .allowsHitTesting(false)
         }
     }

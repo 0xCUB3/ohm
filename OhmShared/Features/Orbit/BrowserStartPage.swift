@@ -156,11 +156,14 @@ struct BrowserStartPage<Favorites: View>: View {
             Label("Welcome to Ohm", systemImage: "globe")
         } description: {
             Text("Search or enter a website in the address field. Your pinned and recently closed tabs appear here.")
+                .foregroundStyle(Color.primary.opacity(0.70))
         } actions: {
-            if OhmAIFeatures.shared.isEnabled, ohm != nil {
-                Button("Ask", systemImage: "sparkles", action: openAsk)
-                    .buttonStyle(.bordered).buttonBorderShape(.capsule)
-            }
+            #if os(macOS)
+                if OhmAIFeatures.shared.isEnabled, ohm != nil {
+                    Button("Ask", systemImage: "sparkles", action: openAsk)
+                        .buttonStyle(.bordered).buttonBorderShape(.capsule)
+                }
+            #endif
         }
     }
 
@@ -185,7 +188,19 @@ struct BrowserStartPage<Favorites: View>: View {
     }
 
     private var editButton: some View {
-        let button = Button("Edit") { editing.toggle() }.buttonStyle(.bordered).buttonBorderShape(.capsule)
+        #if os(iOS)
+            let button = Button {
+                editing.toggle()
+            } label: {
+                Text("Edit")
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 44)
+                    .contentShape(.capsule)
+            }
+            .buttonStyle(.bordered).buttonBorderShape(.capsule)
+        #else
+            let button = Button("Edit") { editing.toggle() }.buttonStyle(.bordered).buttonBorderShape(.capsule)
+        #endif
         let content = VStack(alignment: .leading, spacing: 12) {
             Toggle("Favorites", systemImage: "star", isOn: showsFavoritesBinding)
             Toggle("Tabs from Other Devices", systemImage: "macbook.and.iphone", isOn: $showsDevices)
@@ -296,7 +311,13 @@ struct BrowserStartPage<Favorites: View>: View {
     }
 
     private func row(@ViewBuilder content: () -> some View, action: @escaping () -> Void) -> some View {
-        Button(action: action, label: content).buttonStyle(BrowserStartPageCardStyle())
+        #if os(iOS)
+            Button(action: action, label: content)
+                .buttonStyle(BrowserStartPageCardStyle())
+                .frame(minHeight: 44)
+        #else
+            Button(action: action, label: content).buttonStyle(BrowserStartPageCardStyle())
+        #endif
     }
 }
 

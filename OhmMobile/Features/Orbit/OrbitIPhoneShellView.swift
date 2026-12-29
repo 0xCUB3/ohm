@@ -97,7 +97,7 @@ struct OrbitIPhoneShellView: View {
                 bottomInset: pageBottomInset
             )
             .background { OrbitMobileOverviewAnchor { overview.pageView = $0 } }
-            .ignoresSafeArea(.container)
+            .ignoresSafeArea(.container, edges: [.horizontal, .bottom])
             .opacity(overview.phase.hidesPage || hidesStartPageForField ? 0 : 1)
             .allowsHitTesting(!overview.phase.hidesPage && !hidesStartPageForField)
             .accessibilityHidden(overview.phase.hidesPage || hidesStartPageForField)
@@ -105,14 +105,17 @@ struct OrbitIPhoneShellView: View {
             .environment(\.orbitPageIsCovered, overview.phase.hidesPage || bars == .field)
             .zIndex(2)
 
+            if showsBar, !barIsOnTop, colorScheme == .dark, !model.selectedSpaceIsLocked,
+                let page = activePage, page.live.failure == nil, browser.shownTab?.surface == .webPage
+            {
+                OrbitIPhoneBottomBarScrim(model: model, scroll: scrollObserver, bars: bars)
+                    .modifier(OrbitMobileOverviewFade(overview: overview, opacity: \.pageBarOpacity))
+                    .ignoresSafeArea(.all)
+                    .zIndex(9)
+            }
+
             if showsBar {
                 ZStack(alignment: barIsOnTop ? .top : .bottom) {
-                    if !barIsOnTop, colorScheme == .dark, !model.selectedSpaceIsLocked,
-                        let page = activePage, page.live.failure == nil, browser.shownTab?.surface == .webPage
-                    {
-                        OrbitIPhoneBottomBarScrim(model: model, scroll: scrollObserver, bars: bars)
-                            .modifier(OrbitMobileOverviewFade(overview: overview, opacity: \.pageBarOpacity))
-                    }
                     OrbitIPhoneBar(
                         model: model,
                         tabs: tabs,

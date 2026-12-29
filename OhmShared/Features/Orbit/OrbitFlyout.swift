@@ -6,7 +6,7 @@ enum OrbitFlyout {
 
     #if os(macOS)
         /// The corner macOS gives a popover, which the rows follow from inside it.
-        private static let popoverRadius: CGFloat = if #available(macOS 26, *) { 20 } else { 12 }
+        static let popoverRadius: CGFloat = if #available(macOS 26, *) { 20 } else { 12 }
         static let rowHeight: CGFloat = 28
         static let inset: CGFloat = if #available(macOS 26, *) { 8 } else { 6 }
         static let rowRadius: CGFloat = popoverRadius - inset
@@ -16,7 +16,7 @@ enum OrbitFlyout {
         static let railWidth: CGFloat = railTile.height + 2 * railInset
         /// Shared height for the rail's Favorites band and the search bar beside it so their dividers meet cleanly.
         static let headerHeight: CGFloat = railTile.height + 2 * railInset
-        static let pickerHeight: CGFloat = 340
+        static let pickerHeight: CGFloat = 292
         static let leadingIconWidth: CGFloat = 16
         static let starWidth: CGFloat = 16
     #else
@@ -69,6 +69,7 @@ struct OrbitFlyoutRailPicker<Rail: View, Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     @FocusState private var isSearching: Bool
+    @Environment(\.colorScheme) private var colorScheme
 
     // MARK: - Body
 
@@ -117,6 +118,15 @@ struct OrbitFlyoutRailPicker<Rail: View, Content: View>: View {
         .onChange(of: query) { onClearHighlight() }
         #if os(macOS)
             .frame(width: width, height: height)
+            .overlay {
+                RoundedRectangle(cornerRadius: OrbitFlyout.popoverRadius, style: .continuous)
+                .strokeBorder(
+                    colorScheme == .dark
+                        ? Color.white.opacity(0.14) : Color.black.opacity(0.10),
+                    lineWidth: 1
+                )
+                .allowsHitTesting(false)
+            }
             .onAppear { isSearching = true }
             .onExitCommand { onDismiss() }
         #else

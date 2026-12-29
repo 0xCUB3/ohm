@@ -293,7 +293,7 @@ struct OrbitAskTurnView: View, Equatable {
         let end = turn.finishedAt ?? turn.startedAt
         Text(verbatim: end.formatted(date: .omitted, time: .shortened))
             .font(.orbitAsk(11.5, iOS: .caption))
-            .foregroundStyle(.tertiary)
+            .foregroundStyle(Color.primary.opacity(0.64))
             .monospacedDigit()
             .help(
                 [turn.modelTitle, end.formatted(date: .abbreviated, time: .standard)].compactMap(\.self)
@@ -305,7 +305,7 @@ struct OrbitAskTurnView: View, Equatable {
             .font(.orbitAsk(11, weight: .medium, iOS: .caption2))
             .foregroundStyle(.secondary)
             #if os(iOS)
-                .frame(minWidth: 28, minHeight: 28)
+                .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
             #else
                 .padding(.horizontal, 4)

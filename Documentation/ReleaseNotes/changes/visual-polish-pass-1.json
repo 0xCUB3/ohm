@@ -1,0 +1,13 @@
+{
+  "entries": [
+    {
+      "id": "visual-polish-safe-area-centering-bar",
+      "category": "fixed",
+      "platforms": [
+        "mac",
+        "ios"
+      ],
+      "message": "Fixed iPhone Agents header overlapping the status bar, centered the Mac New Chat composer, removed the duplicate sparkle icon from the iPhone address bar, and tightened iPad Ask top fade."
+    }
+  ]
+}

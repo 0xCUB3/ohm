@@ -173,7 +173,7 @@ struct OrbitMobileAskChatList: View {
                 if !showsSettled, query.isEmpty {
                     Text(chats.count, format: .number)
                         .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.primary.opacity(0.68))
                 }
             }
         }
@@ -432,42 +432,45 @@ private struct OrbitMobileAskChatHeader: View {
     // MARK: - Body
 
     var body: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 8) {
-                titleControl
-                Spacer(minLength: 4)
-                GlassEffectContainer(spacing: 8) {
-                    HStack(spacing: 8) {
-                        if let ask = model.askStore,
-                            case let folders = ask.folderChoices(in: model.browser.shownSpace?.id), !folders.isEmpty
-                        {
-                            OrbitAskFolderFilter(ask: ask, choices: folders)
-                                .frame(width: 44, height: 44)
-                        }
-                        if showsNewChat {
-                            Button("New Chat", systemImage: "square.and.pencil") {
-                                onChoose()
-                                model.startNewChat()
+        let folders = model.askStore?.folderChoices(in: model.browser.shownSpace?.id) ?? []
+        let showsHeaderRow =
+            showsNewChat || hasChats || !query.isEmpty || model.pairedMacs.count > 1 || !folders.isEmpty
+        if showsHeaderRow {
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    titleControl
+                    Spacer(minLength: 4)
+                    GlassEffectContainer(spacing: 8) {
+                        HStack(spacing: 8) {
+                            if let ask = model.askStore, !folders.isEmpty {
+                                OrbitAskFolderFilter(ask: ask, choices: folders)
+                                    .frame(width: 44, height: 44)
                             }
-                            .labelStyle(.iconOnly)
-                            .frame(width: 44, height: 44)
-                            .contentShape(.circle)
-                            .buttonStyle(.plain)
-                            .glassEffect(.regular.interactive(), in: .circle)
+                            if showsNewChat {
+                                Button("New Chat", systemImage: "square.and.pencil") {
+                                    onChoose()
+                                    model.startNewChat()
+                                }
+                                .labelStyle(.iconOnly)
+                                .frame(width: 44, height: 44)
+                                .contentShape(.circle)
+                                .buttonStyle(.plain)
+                                .glassEffect(.regular.interactive(), in: .circle)
+                            }
                         }
                     }
                 }
+                .frame(minHeight: 44)
+                if hasChats || !query.isEmpty {
+                    OrbitMobileAskSearchField(
+                        query: $query,
+                        fill: AnyShapeStyle(OrbitMobileTokens.fieldFill(for: colorScheme))
+                    )
+                }
             }
-            .frame(minHeight: 44)
-            if hasChats || !query.isEmpty {
-                OrbitMobileAskSearchField(
-                    query: $query,
-                    fill: AnyShapeStyle(OrbitMobileTokens.fieldFill(for: colorScheme))
-                )
-            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
     }
 
     // MARK: - Actions - Subviews
@@ -519,15 +522,16 @@ private struct OrbitMobileAskSearchField: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("Search Chats", text: $query).autocorrectionDisabled()
+            Image(systemName: "magnifyingglass").foregroundStyle(Color.primary.opacity(0.68))
+            TextField("", text: $query, prompt: Text("Search Chats").foregroundStyle(Color.primary.opacity(0.64)))
+                .autocorrectionDisabled()
             if !query.isEmpty {
                 Button {
                     query = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.secondary)
-                        .frame(width: 38, height: 36)
+                        .frame(width: 44, height: 44)
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
@@ -536,7 +540,7 @@ private struct OrbitMobileAskSearchField: View {
         }
         .padding(.leading, 12)
         .padding(.trailing, query.isEmpty ? 12 : 0)
-        .frame(height: 36)
+        .frame(height: 44)
         .background(fill, in: .capsule)
     }
 }
