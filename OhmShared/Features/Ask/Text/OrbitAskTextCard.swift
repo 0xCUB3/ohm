@@ -40,7 +40,10 @@ struct OrbitAskCodeBlockView: View {
     @State private var contentWidth: CGFloat = 0
 
     private var title: String {
-        let named = fence?.firstMatch(of: /(?:title|file|filename)\s*=\s*"?([^"\s]+)"?/).map { String($0.1) }
+        // Few name one, and this is asked each time the card changes.
+        let named =
+            fence?.contains("=") == true
+            ? fence?.firstMatch(of: /(?:title|file|filename)\s*=\s*"?([^"\s]+)"?/).map { String($0.1) } : nil
         // `swift:Sources/App.swift` names a file too.
         let path = fence?.split(separator: ":", maxSplits: 1).dropFirst().first.map(String.init)
         return named ?? path ?? fence?.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""

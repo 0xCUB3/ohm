@@ -793,7 +793,8 @@ private struct OrbitAskHoverActions<Content: View, Actions: View>: View {
     /// Whether they stay without the pointer, as while one says it is done.
     let isKept: Bool
     @ViewBuilder let content: Content
-    @ViewBuilder let actions: Actions
+    /// Made only once the pointer has been there, since every message has some.
+    @ViewBuilder let actions: () -> Actions
 
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var isHovered = false
@@ -806,12 +807,12 @@ private struct OrbitAskHoverActions<Content: View, Actions: View>: View {
             content
             #if os(macOS)
                 // Most messages are only read, and never need them.
-                Group { if wasHovered || voiceOver { actions } else { Color.clear } }
+                Group { if wasHovered || voiceOver { actions() } else { Color.clear } }
                     .frame(height: height)
                     .opacity(isHovered || isKept ? 1 : 0.001)
                     .animation(.easeOut(duration: 0.14), value: isHovered || isKept)
             #else
-                actions
+                actions()
             #endif
         }
         .contentShape(Rectangle())
