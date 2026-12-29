@@ -28,7 +28,7 @@ struct OrbitMobilePromptField: View {
         let mentionSelection = OrbitMobileMentionSelection.state(for: model)
         let importer = OrbitMobileAskAttachmentImporter.state(for: model)
         OrbitMobilePromptEditor(
-            text: Binding(get: { model.presentation.draft }, set: { model.send(.typedPrompt($0)) }),
+            text: Binding(get: { model.askDraft }, set: { model.send(.typedPrompt($0)) }),
             placeholder: prompt,
             placeholderColor: promptColor,
             isFocused: $isFocused,
@@ -62,7 +62,7 @@ struct OrbitMobilePromptField: View {
             },
             onFocusTap: onFocusTap
         )
-        .onChange(of: model.presentation.draft) { _, draft in
+        .onChange(of: model.askDraft) { _, draft in
             mentionSelection.sync(with: draft)
         }
         .onChange(of: model.presentation.promptWantsFocus && !isFocused, initial: true) { _, wants in

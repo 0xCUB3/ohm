@@ -97,7 +97,7 @@ struct OrbitMobilePageStage: View {
     }
 
     private func neighbor(_ direction: Int) -> TabStateModel? {
-        OrbitMobilePageDrag.neighbor(direction, of: browser.shownTab, in: tabs)
+        drag.neighbor(direction, of: browser.shownTab, in: tabs)
     }
 }
 

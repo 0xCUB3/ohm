@@ -12,7 +12,6 @@ final class OrbitIPadToolbarArrangement {
 
     /// A built-in trailing toolbar item that can be shown, hidden or reordered.
     enum BuiltIn: String, CaseIterable, Identifiable {
-        case ask
         case newTab
         case spaces
         case share
@@ -24,7 +23,6 @@ final class OrbitIPadToolbarArrangement {
 
         var title: String {
             switch self {
-            case .ask: String(localized: "Agents")
             case .newTab: String(localized: "New Tab")
             case .spaces: String(localized: "Spaces")
             case .share: String(localized: "Share")
@@ -36,7 +34,6 @@ final class OrbitIPadToolbarArrangement {
 
         var symbol: String {
             switch self {
-            case .ask: "sparkles"
             case .newTab: "plus"
             case .spaces: "square.grid.2x2"
             case .share: "square.and.arrow.up"
@@ -64,7 +61,7 @@ final class OrbitIPadToolbarArrangement {
 
     static let extensionPrefix = "extension."
     static let defaultOrder: [String] = [
-        BuiltIn.share.rawValue, BuiltIn.ask.rawValue, BuiltIn.newTab.rawValue, BuiltIn.spaces.rawValue,
+        BuiltIn.share.rawValue, BuiltIn.newTab.rawValue, BuiltIn.spaces.rawValue,
     ]
     static let defaultHidden: Set<String> = [
         BuiltIn.downloads.rawValue, BuiltIn.adBlocker.rawValue, BuiltIn.reader.rawValue,
@@ -73,7 +70,7 @@ final class OrbitIPadToolbarArrangement {
     private static let hiddenKey = "orbit.ipad.toolbar.hiddenItems"
     private static let builtInIDs = Set(BuiltIn.allCases.map(\.rawValue))
     /// Trailing buttons that newly installed extensions appear in front of.
-    private static let closingIDs = Set([BuiltIn.ask.rawValue, BuiltIn.newTab.rawValue, BuiltIn.spaces.rawValue])
+    private static let closingIDs = Set([BuiltIn.newTab.rawValue, BuiltIn.spaces.rawValue])
 
     // MARK: - Variables
 

@@ -240,7 +240,7 @@ struct OrbitMobileTabMenu: View {
         }
         if !browser.isPrivateBrowsing, OhmAIFeatures.shared.isEnabled, page?.live.displayURL ?? savedURL != nil {
             Button("Ask about Page", systemImage: "sparkles") {
-                model.showAsk(attaching: tab.id, focus: true)
+                model.askAboutPage(tabID: tab.id)
             }
         }
         if page != nil, !isInList {
@@ -780,9 +780,9 @@ struct OrbitMobileTabListRow: View, Equatable {
 extension MobileBrowserRootModel {
     // MARK: - Variables
 
-    /// Whether an iPad's sidebar can show this Space's agents in place of its tabs. A wide iPhone keeps their tab.
+    /// Whether a regular-width sidebar can show this Space's agents in place of its tabs.
     var switchesToAgents: Bool {
-        UIDevice.current.userInterfaceIdiom == .pad && OhmAIFeatures.shared.isEnabled && !browser.isPrivateBrowsing
+        isWide && OhmAIFeatures.shared.isEnabled && !browser.isPrivateBrowsing
             && !selectedSpaceIsLocked
     }
 

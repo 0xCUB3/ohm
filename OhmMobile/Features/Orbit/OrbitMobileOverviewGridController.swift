@@ -313,7 +313,10 @@ final class OrbitMobileOverviewGridController: UIViewController {
     }
 
     private func slideIn(forward: Bool) {
-        guard !UIAccessibility.isReduceMotionEnabled else { return }
+        guard !UIAccessibility.isReduceMotionEnabled,
+            model.overview.phase == .open,
+            !model.overview.isTransitioning
+        else { return }
         collectionView.transform = CGAffineTransform(translationX: view.bounds.width * (forward ? 0.3 : -0.3), y: 0)
         collectionView.alpha = 0
         UIView.animate(springDuration: 0.3, options: .allowUserInteraction) {

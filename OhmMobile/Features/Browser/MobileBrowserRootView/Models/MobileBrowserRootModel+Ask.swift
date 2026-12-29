@@ -133,17 +133,25 @@ extension MobileBrowserRootModel {
         showAsk(urgentOrLastAgentPlace(), attaching: nil, focus: false)
     }
 
-    /// Attaches the current web page context. On regular-width iPad it sets `showsAgentsBeside = true` so the page
-    /// stays visible beside the agent; on compact iPhone it navigates to Agents with the page context attached.
+    /// Attaches the current web page as context. On regular-width iPad it sets `showsAgentsBeside = true`
+    /// so the page stays visible beside the agent; on compact iPhone it navigates to Agents with the page context
+    /// attached.
     func askAboutPage() {
+        askAboutPage(tabID: nil)
+    }
+
+    /// Attaches `tabID` (or the current web page) as context.
+    func askAboutPage(tabID: UUID?) {
         guard OhmAIFeatures.shared.isEnabled, !browser.isPrivateBrowsing else { return }
         _ = ohm?.activate()
         guard !selectedSpaceIsLocked else { return }
         let pageTabID =
-            browser.shownTab.flatMap { attachableTab($0.id)?.id }
+            tabID.flatMap { attachableTab($0)?.id }
+            ?? browser.shownTab.flatMap { attachableTab($0.id)?.id }
             ?? presentedSplitMembers.lazy.compactMap { self.attachableTab($0.id)?.id }.first
         guard let pageTabID else { return showAgents() }
         if isWide {
+            if browser.shownTab?.id != pageTabID { showInPlace(pageTabID) }
             let place = chatPlace(about: pageTabID)
             guard prepare(place) else { return }
             send(.ask(at: place, about: pageTabID, takesKeyboard: canChat))
