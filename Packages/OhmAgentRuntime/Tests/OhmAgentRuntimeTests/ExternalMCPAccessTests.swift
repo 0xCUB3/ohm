@@ -282,8 +282,8 @@ struct SmartStdioBridgeTests {
         let tools = try #require(
             (try await bridge.request(4, "tools/list")["result"] as? [String: Any])?["tools"] as? [[String: Any]])
         let names = Set(tools.compactMap { $0["name"] as? String })
-        #expect(names == AgentToolCatalog.mcpToolNames)
-        #expect(names.contains("browser_repl") && !names.contains("tool_search") && !names.contains("tool_call"))
+        #expect(names == AgentToolCatalog.eagerToolNames)
+        #expect(names.contains("browser_repl") && names.contains("tool_search") && names.contains("tool_call"))
         #expect(!names.contains("browser_evaluate") && !names.contains("browser_console"))
 
         let resources = try #require(
@@ -310,7 +310,7 @@ struct SmartStdioBridgeTests {
         let tools = try #require(
             (try await bridge.request(1, "tools/list")["result"] as? [String: Any])?["tools"] as? [[String: Any]])
         let names = Set(tools.compactMap { $0["name"] as? String })
-        #expect(names == AgentToolCatalog.mcpToolNames)
+        #expect(names == AgentToolCatalog.eagerToolNames)
         #expect(!names.contains("delegate_task") && !names.contains("browser_console"))
         #expect(await bridge.finish() == 0)
     }
@@ -913,10 +913,10 @@ struct NewMCPToolTests {
             let listReply = try await rawRPC(fd, ["jsonrpc": "2.0", "id": 1, "method": "tools/list"])
             let tools = try #require((listReply["result"] as? [String: Any])?["tools"] as? [[String: Any]])
             let names = Set(tools.compactMap { $0["name"] as? String })
-            #expect(names == AgentToolCatalog.mcpToolNames)
+            #expect(names == AgentToolCatalog.eagerToolNames)
             #expect(!names.contains("delegate_task") && !names.contains("browser_console"))
-            #expect(!names.contains("tool_search") && !names.contains("tool_call"))
-            #expect(names.contains("device") && names.contains("memory") && names.contains("activity"))
+            #expect(names.contains("tool_search") && names.contains("tool_call"))
+            #expect(!names.contains("device") && !names.contains("memory") && !names.contains("activity"))
             let openTool = try #require(tools.first { $0["name"] as? String == "browser_open" })
             let openAnnotations = try #require(openTool["annotations"] as? [String: Any])
             #expect(openAnnotations["readOnlyHint"] == nil)
@@ -927,7 +927,7 @@ struct NewMCPToolTests {
             #expect(tabsAnnotations["readOnlyHint"] as? Bool == true)
             #expect(tabsAnnotations["destructiveHint"] == nil && tabsAnnotations["openWorldHint"] == nil)
 
-            for refused in ["tool_search", "tool_call", "browser_console", "workspace_read", "device_act"] {
+            for refused in ["delegate_task", "browser_console", "workspace_read", "device_act"] {
                 let reply = try await rawRPC(
                     fd,
                     [
@@ -1199,6 +1199,80 @@ struct AgentShellAdmissionTests {
             #expect(filteredNames.isDisjoint(with: excluded))
             #expect(filteredNames.count == fullTools.count - excluded.count)
         }
+    }
+
+    @Test("Eager MCP tools/list stays under 5,500 bytes and deferred tools enforce policy through tool_call")
+    func eagerCatalogBudgetAndDeferredDispatch() async throws {
+        let payload = OhmMCPProtocol.toolsListResult()
+        let json = OhmJSON.string(payload)
+        let bytes = json.utf8.count
+        #expect(bytes < 5_500, "eager tools/list is \(bytes) bytes (budget: < 5500)")
+
+        let names = Set(((payload["tools"] as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String })
+        #expect(names == AgentToolCatalog.eagerToolNames)
+        #expect(names.count == 10)
+
+        let dispatcher = AgentToolDispatcher(allowedToolNames: AgentToolCatalog.mcpToolNames)
+
+        // Batch tool_search returns full schemas for exact deferred names and full REPL helper docs for "repl".
+        let search = await dispatcher.dispatch(
+            AgentToolCall(name: "tool_search", argumentsJSON: #"{"queries":["browser_close","repl","delegate_task"]}"#))
+        #expect(!search.isError)
+        let searchTools =
+            ((OhmJSON.parseObject(search.contentJSON)?["tools"] as? [[String: Any]]) ?? [])
+        let searchNames = Set(searchTools.compactMap { $0["name"] as? String })
+        #expect(searchNames == ["browser_close", "browser_repl"])
+        let replDesc = searchTools.first { $0["name"] as? String == "browser_repl" }?["description"] as? String ?? ""
+        #expect(replDesc.contains("vault.newPassword"))
+
+        // "*" summary listing returns eligible deferred tools without Ask-only orchestration names.
+        let star = await dispatcher.dispatch(
+            AgentToolCall(name: "tool_search", argumentsJSON: #"{"query":"*"}"#))
+        #expect(!star.isError)
+        let starNames = Set(
+            ((OhmJSON.parseObject(star.contentJSON)?["tools"] as? [[String: Any]]) ?? [])
+                .compactMap { $0["name"] as? String })
+        #expect(starNames.contains("browser_screenshot") && starNames.contains("memory"))
+        #expect(!starNames.contains("delegate_task") && !starNames.contains("ask_question"))
+
+        // tool_call rejects recursion, excluded tools, Ask-only tools, and mutating deferred tools in Look mode.
+        let recursive = await dispatcher.dispatch(
+            AgentToolCall(name: "tool_call", argumentsJSON: #"{"name":"tool_call","arguments":{}}"#))
+        #expect(recursive.isError && recursive.contentJSON.contains("Nested tool_call"))
+
+        let excluded = await dispatcher.dispatch(
+            AgentToolCall(name: "tool_call", argumentsJSON: #"{"name":"memory","arguments":{}}"#),
+            context: AgentPolicyContext(excludedToolNames: ["memory"]))
+        #expect(excluded.isError && excluded.contentJSON.contains("Unknown tool"))
+
+        let askOnly = await dispatcher.dispatch(
+            AgentToolCall(name: "tool_call", argumentsJSON: #"{"name":"delegate_task","arguments":{}}"#))
+        #expect(askOnly.isError && askOnly.contentJSON.contains("Unknown tool"))
+
+        let lookBlocked = await dispatcher.dispatch(
+            AgentToolCall(name: "tool_call", argumentsJSON: #"{"name":"browser_close","arguments":{}}"#),
+            context: AgentPolicyContext(trustDialMode: .look))
+        #expect(lookBlocked.isError && lookBlocked.contentJSON.contains("not allowed in"))
+
+        // browser_snapshot and browser_read use plain-text framing (header JSON + raw body) in MCP replies.
+        let snapResult = AgentToolResult(
+            callID: "s1", toolName: "browser_snapshot", isError: false,
+            contentJSON: OhmJSON.string([
+                "generation": 1, "refsCount": 2, "tree": "[e1] button \"OK\"\n[e2] link \"Hi\"",
+            ]))
+        let snapText =
+            ((OhmMCPProtocol.toolCallResult(snapResult)["content"] as? [[String: Any]])?.first?["text"] as? String)
+            ?? ""
+        #expect(snapText.contains("\n[e1] button \"OK\"\n[e2] link \"Hi\""))
+        #expect(!snapText.contains(#"\n[e1]"#))
+
+        let readResult = AgentToolResult(
+            callID: "r1", toolName: "browser_read", isError: false,
+            contentJSON: OhmJSON.string(["title": "Hello", "paragraphs": ["First line", "Second \"quoted\" line"]]))
+        let readText =
+            ((OhmMCPProtocol.toolCallResult(readResult)["content"] as? [[String: Any]])?.first?["text"] as? String)
+            ?? ""
+        #expect(readText.hasSuffix("\nFirst line\n\nSecond \"quoted\" line"))
     }
 
     @Test("32 simultaneous clients connect and authenticate through async auth without ECONNREFUSED")

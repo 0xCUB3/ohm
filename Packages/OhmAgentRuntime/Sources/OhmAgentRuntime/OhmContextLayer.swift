@@ -88,10 +88,11 @@ public enum OhmContextLayer {
         isPrivateSpace: Bool,
         supportsHandwriting: Bool = false,
         isSnapshotPage: Bool = false,
-        hostName: String? = nil
+        hostName: String? = nil,
+        includeHostLine: Bool = true
     ) -> String? {
         guard !isPrivateSpace else { return nil }
-        let cleanHost = hostName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanHost = includeHostLine ? hostName?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
         let hostLine = cleanHost.flatMap {
             $0.isEmpty
                 ? nil

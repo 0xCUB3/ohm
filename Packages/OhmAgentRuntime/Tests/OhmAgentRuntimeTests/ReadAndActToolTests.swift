@@ -348,9 +348,15 @@ struct ReadAndActToolTests {
     }
 
     @Test("browser_repl documents media and transcript helpers")
-    func mediaIsFound() {
-        let desc = AskPack.current.description(ofTool: "browser_repl")
+    func mediaIsFound() async {
+        let dispatcher = AgentToolDispatcher(allowedToolNames: AgentToolCatalog.mcpToolNames)
+        let search = await dispatcher.dispatch(
+            AgentToolCall(name: "tool_search", argumentsJSON: #"{"query":"repl"}"#))
+        let desc =
+            ((OhmJSON.parseObject(search.contentJSON)?["tools"] as? [[String: Any]])?
+                .first { $0["name"] as? String == "browser_repl" }?["description"] as? String) ?? ""
         #expect(desc.contains("media(") && desc.contains("transcript("))
+        #expect(OhmJSREPL.helperDocs.contains("media(") && OhmJSREPL.helperDocs.contains("transcript("))
     }
 
     @Test("Every tool that says it only reads leaves the person's tab alone")
