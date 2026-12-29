@@ -83,7 +83,7 @@ struct OrbitMobileAskConversation: View {
                 VStack(spacing: 0) {
                     // A stack has its own way back.
                     OrbitAskParentBar(
-                        ask: ask, chatID: chat.id, margin: margin, showsParent: horizontalSizeClass == .regular,
+                        ask: ask, chatID: chat.id, margin: margin, showsParent: true,
                         open: open)
                     transcript(of: chat, in: ask)
                 }
@@ -207,6 +207,7 @@ struct OrbitMobileAskConversation: View {
         .scrollDismissesKeyboard(.interactively)
         .contentShape(.rect)
         .onTapGesture {
+            guard model.presentation.isKeyboardShown else { return }
             UIApplication.shared.dismissKeyboard()
         }
     }
@@ -365,13 +366,15 @@ struct OrbitMobileAskConversation: View {
                 }
             )
         }
-        .onAppear {
+        .onChange(of: chat.id, initial: true) { _, currentChatID in
+            model.askQuoting.open(currentChatID, in: ask)
             fileOpener.present = { url, link in
                 if link.isCodeOrText {
-                    let mac = chat.hostDeviceID != nil ? ask.host(of: chat) : nil
+                    let current = ask.thread(currentChatID) ?? chat
+                    let mac = current.hostDeviceID != nil ? ask.host(of: current) : nil
                     previewedFile = OrbitAskPreviewedFile(
                         url: url, link: link, hostName: mac?.name, hostSymbol: mac?.symbol ?? "desktopcomputer",
-                        isRemote: chat.hostDeviceID != nil)
+                        isRemote: current.hostDeviceID != nil)
                 } else {
                     MobileBrowserFilePresenter().previewFile(url, page: link.page)
                 }
@@ -381,35 +384,8 @@ struct OrbitMobileAskConversation: View {
             }
         }
         .task(id: pollKey) {
-            guard pollKey.isActive, let hostID = pollKey.hostDeviceID, let sessionID = pollKey.remoteSessionID else {
-                return
-            }
-            let sessionKey = RemoteSurfaceSessionKey(
-                chatID: pollKey.chatID, hostDeviceID: hostID, remoteSessionID: sessionID)
-            guard
-                pollKey.isRunning || activeRunningChatIDs.contains(pollKey.chatID)
-                    || !fetchedSettledSessionKeys.contains(sessionKey)
-            else { return }
-            if pollKey.isRunning {
-                activeRunningChatIDs.insert(pollKey.chatID)
-                fetchedSettledSessionKeys.remove(sessionKey)
-            }
-            repeat {
-                let needsLegacy = !ask.takeover.supportsPreviewStream(on: hostID)
-                let refreshed = await ask.takeover.refreshSurfaces(
-                    for: pollKey.chatID, remoteSessionID: sessionID, hostDeviceID: hostID, includePreviews: needsLegacy)
-                guard !Task.isCancelled else { return }
-                if !pollKey.isRunning {
-                    if refreshed {
-                        activeRunningChatIDs.remove(pollKey.chatID)
-                        fetchedSettledSessionKeys.insert(sessionKey)
-                    }
-                    return
-                }
-                try? await Task.sleep(for: .milliseconds(needsLegacy ? 1_500 : 3_000))
-            } while !Task.isCancelled
+            await refreshRemoteSurfaces(for: pollKey, in: ask)
         }
-        .onChange(of: chat.id, initial: true) { model.askQuoting.open(chat.id, in: ask) }
         .onChange(of: model.askQuoting.losses) {
             model.pages.notices.show(
                 BrowserNotice(
@@ -420,6 +396,38 @@ struct OrbitMobileAskConversation: View {
         // The chat's name stands over what scrolls under it.
         .scrollEdgeEffectStyle(.soft, for: .top)
         .modifier(OrbitAskFinding(finder: model.askFinder, thread: chat, ask: ask))
+    }
+
+    // MARK: - Actions - Remote Surfaces
+
+    private func refreshRemoteSurfaces(for pollKey: RemoteSurfacePollKey, in ask: AskSessionStore) async {
+        guard pollKey.isActive, let hostID = pollKey.hostDeviceID, let sessionID = pollKey.remoteSessionID else {
+            return
+        }
+        let sessionKey = RemoteSurfaceSessionKey(
+            chatID: pollKey.chatID, hostDeviceID: hostID, remoteSessionID: sessionID)
+        guard
+            pollKey.isRunning || activeRunningChatIDs.contains(pollKey.chatID)
+                || !fetchedSettledSessionKeys.contains(sessionKey)
+        else { return }
+        if pollKey.isRunning {
+            activeRunningChatIDs.insert(pollKey.chatID)
+            fetchedSettledSessionKeys.remove(sessionKey)
+        }
+        let needsLegacy = !ask.takeover.supportsPreviewStream(on: hostID)
+        repeat {
+            let refreshed = await ask.takeover.refreshSurfaces(
+                for: pollKey.chatID, remoteSessionID: sessionID, hostDeviceID: hostID, includePreviews: needsLegacy)
+            guard !Task.isCancelled else { return }
+            if !pollKey.isRunning {
+                if refreshed {
+                    activeRunningChatIDs.remove(pollKey.chatID)
+                    fetchedSettledSessionKeys.insert(sessionKey)
+                }
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(needsLegacy ? 1_500 : 3_000))
+        } while !Task.isCancelled
     }
 }
 
