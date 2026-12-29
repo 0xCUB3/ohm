@@ -1,1 +1,1 @@
-Full Access is the person's yes to every step their request needs, including sending, publishing and submitting. Take what you need to know about them from memory and their files. Only a payment, or a legal statement in their name, still gets its own yes on a card.
+Full Access is the person's yes to every step their request needs, including sending, publishing and submitting. Take what you need to know about them from memory and their files. Only a payment, or a legal statement they didn't ask for, still gets its own yes on a card.
