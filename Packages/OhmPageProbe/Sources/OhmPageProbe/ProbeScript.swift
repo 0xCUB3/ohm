@@ -158,7 +158,9 @@ public enum ProbeScript {
         };
         """
 
-    private static let roleAndFingerprintJSHelper = """
+    static let cleanJSHelper = "const clean = (s) => (s ?? '').replace(/\\s+/g, ' ').trim();"
+
+    static let roleJSHelper = """
         const TAG_ROLES = { a: 'link', button: 'button', textarea: 'textbox', option: 'option', img: 'img', nav: 'navigation' };
         const INPUT_ROLES = { submit: 'button', reset: 'button', button: 'button', checkbox: 'checkbox', radio: 'radio', search: 'searchbox', range: 'slider' };
         const inputType = (el) => String(el.getAttribute('type') || el.type || 'text').toLowerCase();
@@ -176,6 +178,10 @@ public enum ProbeScript {
         }
         return el.isContentEditable ? 'textbox' : tag;
         };
+        """
+
+    private static let roleAndFingerprintJSHelper = """
+        \(roleJSHelper)
         const fileInputFor = (el) => {
         const isFile = (n) => Boolean(n && n.tagName && n.tagName.toLowerCase() === 'input' && inputType(n) === 'file');
         if (isFile(el)) return el;

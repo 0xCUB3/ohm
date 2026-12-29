@@ -57,11 +57,6 @@ final class WebKitPageAgents {
         var networkSequence: Int64 = 0
         var consoleDropped: Int64 = 0
         var networkDropped: Int64 = 0
-        var hydrationSequences: Set<Int64> = []
-        var consoleStacks: [Int64: String] = [:]
-        var sameOriginNetworkSequences: Set<Int64> = []
-        var webVitals: [String: Double] = [:]
-        var pageOrigin: String?
         private var recentErrors: [String: Date] = [:]
 
         func isDuplicateRecentError(_ text: String, at now: Date) -> Bool {
@@ -75,13 +70,6 @@ final class WebKitPageAgents {
                 if recentErrors.count >= 32 { recentErrors.removeAll(keepingCapacity: true) }
             }
             recentErrors[text] = now
-        }
-
-        func matchesPageOrigin(_ urlString: String) -> Bool {
-            guard let pageOrigin, let url = URL(string: urlString),
-                let origin = ProbeScript.originString(for: url)
-            else { return false }
-            return origin.lowercased() == pageOrigin.lowercased()
         }
     }
 
@@ -677,9 +665,7 @@ final class WebKitPageAgents {
         guard page.ownsUserContentController else { return false }
         let controller = page.webView.configuration.userContentController
         if activities[request.pageID] == nil {
-            var activity = Activity()
-            activity.pageOrigin = page.webView.url.flatMap(ProbeScript.originString(for:))
-            activities[request.pageID] = activity
+            activities[request.pageID] = Activity()
         }
         if handlers[request.pageID] == nil {
             let handler = WebKitAgentActivityHandler(pageID: request.pageID, webView: page.webView) {
@@ -703,7 +689,6 @@ final class WebKitPageAgents {
                 Task { @MainActor [weak self, weak page] in
                     // The page may have stopped being observed since its address changed.
                     guard let self, let page, self.urlObservations[pageID] != nil else { return }
-                    self.activities[pageID]?.pageOrigin = page.webView.url.flatMap(ProbeScript.originString(for:))
                     self.syncLoopbackTelemetry(for: page)
                 }
             }
@@ -722,11 +707,6 @@ final class WebKitPageAgents {
         let activity = activities[request.pageID] ?? Activity()
         return PageNetworkLog(
             requests: activity.network.filter { $0.sequence > request.after }, dropped: activity.networkDropped)
-    }
-
-    /// Passive LCP/CLS Web Vitals recorded on a loopback dev page.
-    func webVitals(for pageID: UUID) -> [String: Double] {
-        activities[pageID]?.webVitals ?? [:]
     }
 
     // MARK: - Actions - Rendering

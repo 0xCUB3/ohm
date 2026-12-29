@@ -16,24 +16,14 @@ struct WebKitAgentActivityKind: Decodable, Sendable {
         }
         activity.consoleSequence += 1
         let sequence = activity.consoleSequence
-        let isHydration = (message.isHydrationError ?? false) || PageDevToolsScript.isHydrationError(text)
-        if isHydration {
-            activity.hydrationSequences.insert(sequence)
-        }
-        if let stack = message.stack, !stack.isEmpty {
-            activity.consoleStacks[sequence] = PageDevToolsScript.truncateUTF8(
-                stack, maxBytes: WebKitPageAgents.maximumText)
-        }
         let entry = PageConsoleMessage(
             sequence: sequence, level: level, text: text,
             source: message.source.map {
                 PageDevToolsScript.truncateUTF8($0, maxBytes: WebKitPageAgents.maximumText)
             },
             line: max(0, message.line ?? 0), at: now)
-        if let evicted = activity.console.append(entry) {
+        if activity.console.append(entry) != nil {
             activity.consoleDropped += 1
-            activity.hydrationSequences.remove(evicted.sequence)
-            activity.consoleStacks.removeValue(forKey: evicted.sequence)
         }
         if level == .error, !text.isEmpty {
             activity.recordRecentError(text, at: now)
@@ -54,30 +44,17 @@ struct WebKitAgentActivityKind: Decodable, Sendable {
         }
         activity.networkSequence += 1
         let sequence = activity.networkSequence
-        let isSameOrigin = message.isSameOrigin ?? activity.matchesPageOrigin(urlString)
-        if isSameOrigin {
-            activity.sameOriginNetworkSequences.insert(sequence)
-        }
         let entry = PageNetworkRequest(
             sequence: sequence, url: urlString, method: method, resourceType: resourceType, status: status,
             mimeType: nil, requestHeaders: [], responseHeaders: [],
             started: started(at: message.start), duration: amount(message.duration),
             bytes: Int64(exactly: amount(message.bytes).rounded()) ?? 0, failure: failure)
-        if let evicted = activity.network.append(entry) {
+        if activity.network.append(entry) != nil {
             activity.networkDropped += 1
-            activity.sameOriginNetworkSequences.remove(evicted.sequence)
         }
     }
 
-    /// A passive Web Vitals observation (LCP or CLS) from a loopback dev page.
-    static let vital = Self(name: "vital") { message, activity in
-        guard let name = message.vitalName, name == "LCP" || name == "CLS",
-            let value = message.vitalValue, value.isFinite, value >= 0
-        else { return }
-        activity.webVitals[name] = value
-    }
-
-    static let all: [WebKitAgentActivityKind] = [console, network, vital]
+    static let all: [WebKitAgentActivityKind] = [console, network]
 
     /// The latest time a page may give, in milliseconds since 1970, the last a script's own `Date` can hold.
     private static let latestStart = 8.64e15

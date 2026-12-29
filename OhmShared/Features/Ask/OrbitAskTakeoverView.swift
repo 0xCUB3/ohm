@@ -460,12 +460,7 @@ struct OrbitAskTakeoverView: View {
                     }
                     deviceButtons(for: device)
                 } else if !session.isHandoff || horizontalSizeClass != .compact || !controller.isControlling {
-                    control(
-                        controller.isControlling ? "Only Watch" : "Take Control",
-                        symbol: controller.isControlling ? "cursorarrow.motionlines" : "eye",
-                        isOn: controller.isControlling, showsTitle: horizontalSizeClass != .compact
-                    ) { controller.setControlling(!controller.isControlling) }
-                    .accessibilityValue(controller.isControlling ? Text("Controlling") : Text("Watching"))
+                    controlToggle
                 }
                 if device == nil && !session.isHandoff && controller.isControlling {
                     control(
@@ -489,12 +484,7 @@ struct OrbitAskTakeoverView: View {
                 ) { wantsKeyboard.toggle() }
                 .disabled(!controller.acceptsInput)
             #else
-                control(
-                    controller.isControlling ? "Only Watch" : "Take Control",
-                    symbol: controller.isControlling ? "cursorarrow.motionlines" : "eye",
-                    isOn: controller.isControlling, showsTitle: horizontalSizeClass != .compact
-                ) { controller.setControlling(!controller.isControlling) }
-                .accessibilityValue(controller.isControlling ? Text("Controlling") : Text("Watching"))
+                controlToggle
                 sizeControl
                 control("Full Screen", symbol: "arrow.up.left.and.arrow.down.right") { fullScreenToggle &+= 1 }
                 control("Send Clipboard", symbol: "doc.on.clipboard") {
@@ -532,6 +522,15 @@ struct OrbitAskTakeoverView: View {
             .disabled(!controller.acceptsInput)
         }
     #endif
+
+    private var controlToggle: some View {
+        control(
+            controller.isControlling ? "Only Watch" : "Take Control",
+            symbol: controller.isControlling ? "cursorarrow.motionlines" : "eye",
+            isOn: controller.isControlling, showsTitle: horizontalSizeClass != .compact
+        ) { controller.setControlling(!controller.isControlling) }
+        .accessibilityValue(controller.isControlling ? Text("Controlling") : Text("Watching"))
+    }
 
     private var sizeControl: some View {
         control(

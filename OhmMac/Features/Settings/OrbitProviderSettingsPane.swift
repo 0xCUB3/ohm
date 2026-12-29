@@ -41,7 +41,28 @@ private enum ProviderField: Hashable {
 }
 
 extension RemoteProviderStatus {
-    fileprivate var dotColor: Color {
+    static let inAppAuthKinds: Set<String> = ["antigravity", "codex", "claude"]
+
+    var supportsInAppAuth: Bool { Self.inAppAuthKinds.contains(baseKindID) }
+
+    var executablePath: String? {
+        HarnessDiscovery.expandTildePath(customBinaryPath) ?? detectedBinaryPath
+    }
+
+    var defaultAuthMethod: String {
+        switch baseKindID {
+        case "antigravity": authMethod ?? AntigravityAuthMethod.oauthPersonal.rawValue
+        case "codex":
+            authMethod.flatMap(ProviderAuthController.CodexAuthMethod.init(rawValue:))?.rawValue
+                ?? ProviderAuthController.CodexAuthMethod.chatgpt.rawValue
+        case "claude":
+            authMethod.flatMap(ProviderAuthController.ClaudeAuthMethod.init(rawValue:))?.rawValue
+                ?? ProviderAuthController.ClaudeAuthMethod.claudeai.rawValue
+        default: ""
+        }
+    }
+
+    var dotColor: Color {
         if isInstalled, !isEnabled { return .secondary.opacity(0.55) }
         return switch state {
         case .authenticated: OhmStatusTone.success.color
@@ -52,10 +73,74 @@ extension RemoteProviderStatus {
     }
 }
 
+/// Shared inline input and feedback views for interactive provider sign-in.
+struct OrbitProviderAuthInputRow: View {
+    let authController: ProviderAuthController
+    @Binding var text: String
+    var width: CGFloat? = nil
+    var prominentTextColor: Color? = nil
+    let onSubmit: () -> Void
+
+    var body: some View {
+        let placeholder =
+            authController.inputPrompt
+            ?? String(localized: authController.inputKind == .apiKey ? "API key" : "Paste code")
+        HStack(spacing: prominentTextColor == nil ? 8 : 6) {
+            Group {
+                if authController.inputKind == .apiKey {
+                    SecureField(placeholder, text: $text, prompt: Text(verbatim: placeholder))
+                } else {
+                    TextField(placeholder, text: $text, prompt: Text(verbatim: placeholder))
+                }
+            }
+            .modifier(AuthInputStyle(width: width))
+            .onSubmit(onSubmit)
+            Button(action: onSubmit) {
+                if let prominentTextColor {
+                    Text("Connect").foregroundStyle(prominentTextColor)
+                } else {
+                    Text("Connect")
+                }
+            }
+            .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+    }
+
+    private struct AuthInputStyle: ViewModifier {
+        let width: CGFloat?
+        func body(content: Content) -> some View {
+            if let width {
+                content.labelsHidden().frame(width: width)
+            } else {
+                content.textFieldStyle(.roundedBorder)
+            }
+        }
+    }
+}
+
+/// Shared error or success status line shown after a provider sign-in attempt.
+struct OrbitProviderAuthFeedbackRow: View {
+    let errorMessage: String?
+    let isSucceeded: Bool
+    let statusMessage: String?
+    var font: Font = .callout
+
+    var body: some View {
+        if let errorMessage {
+            Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                .font(font)
+                .foregroundStyle(OhmStatusTone.danger.color)
+        } else if isSucceeded, let statusMessage {
+            Label(statusMessage, systemImage: "checkmark.circle.fill")
+                .font(font)
+                .foregroundStyle(OhmStatusTone.success.color)
+        }
+    }
+}
+
 private struct ProviderDraft {
     // MARK: - Static Variables
 
-    static let inAppAuthKinds: Set<String> = ["antigravity", "codex", "claude"]
     static let homePathKinds: Set<String> = ["codex", "claude"]
 
     // MARK: - Variables
@@ -81,17 +166,7 @@ private struct ProviderDraft {
             .gcpLocation: provider.gcpLocation ?? "",
         ]
         authCode = ""
-        authMethod =
-            switch provider.baseKindID {
-            case "antigravity": provider.authMethod ?? AntigravityAuthMethod.oauthPersonal.rawValue
-            case "codex":
-                provider.authMethod.flatMap(ProviderAuthController.CodexAuthMethod.init(rawValue:))?.rawValue
-                    ?? ProviderAuthController.CodexAuthMethod.chatgpt.rawValue
-            case "claude":
-                provider.authMethod.flatMap(ProviderAuthController.ClaudeAuthMethod.init(rawValue:))?.rawValue
-                    ?? ProviderAuthController.ClaudeAuthMethod.claudeai.rawValue
-            default: ""
-            }
+        authMethod = provider.defaultAuthMethod
     }
 
     mutating func clear() {
@@ -333,7 +408,7 @@ struct OrbitProviderSettingsPane<General: View>: View {
                 }
             Text(verbatim: hint).foregroundStyle(.secondary).textSelection(.enabled)
         }
-        if isThisMac && ProviderDraft.inAppAuthKinds.contains(provider.baseKindID) {
+        if isThisMac && provider.supportsInAppAuth {
             providerAuthRows(provider)
         } else if provider.state == .unauthenticated, let command = provider.signInHint {
             if let remoteTargetName {
@@ -535,24 +610,16 @@ struct OrbitProviderSettingsPane<General: View>: View {
                 }
             }
             if isBusyHere && authController.acceptsInput {
-                HStack(spacing: 8) {
-                    let placeholder =
-                        authController.inputPrompt
-                        ?? String(localized: authController.inputKind == .apiKey ? "API key" : "Paste code")
-                    Group {
-                        if authController.inputKind == .apiKey {
-                            SecureField(placeholder, text: $draft.authCode, prompt: Text(placeholder))
-                        } else {
-                            TextField(placeholder, text: $draft.authCode, prompt: Text(placeholder))
-                        }
-                    }
-                    .labelsHidden().frame(width: OrbitSettingsMetrics.fieldWidth)
-                    .onSubmit { authController.submitInput(draft.takeAuthCode()) }
-                    Button("Connect") { authController.submitInput(draft.takeAuthCode()) }
-                        .disabled(draft.authCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                OrbitProviderAuthInputRow(
+                    authController: authController, text: $draft.authCode, width: OrbitSettingsMetrics.fieldWidth
+                ) {
+                    authController.submitInput(draft.takeAuthCode())
                 }
             }
-            authFeedback(isActiveHere: isActiveHere, isBusyHere: isBusyHere)
+            OrbitProviderAuthFeedbackRow(
+                errorMessage: credentialSaveError ?? (isActiveHere ? authController.errorMessage : nil),
+                isSucceeded: isActiveHere && !isBusyHere && authController.phase == .succeeded,
+                statusMessage: authController.statusMessage)
         }
     }
 
@@ -581,31 +648,12 @@ struct OrbitProviderSettingsPane<General: View>: View {
         .disabled(disabled)
     }
 
-    @ViewBuilder
-    private func authFeedback(isActiveHere: Bool, isBusyHere: Bool) -> some View {
-        if let message = credentialSaveError ?? (isActiveHere ? authController.errorMessage : nil) {
-            Label(message, systemImage: "exclamationmark.triangle.fill")
-                .font(.callout).foregroundStyle(OhmStatusTone.danger.color)
-        } else if isActiveHere, !isBusyHere, authController.phase == .succeeded, let msg = authController.statusMessage
-        {
-            HStack(spacing: 6) {
-                Image(systemName: "checkmark.circle.fill").font(.system(size: 11))
-                    .foregroundStyle(OhmStatusTone.success.color)
-                Text(msg).font(.callout).foregroundStyle(.secondary)
-            }
-        }
-    }
-
     private func requestSignOut(for provider: RemoteProviderStatus) {
         guard !isAuthBusy else { return }
         let isSharedCLI =
             ProviderDraft.homePathKinds.contains(provider.baseKindID)
             && HarnessDiscovery.expandTildePath(provider.homePath) == nil
         if isSharedCLI { question = .signOut(provider) } else { performSignOut(for: provider) }
-    }
-
-    private func executablePath(for provider: RemoteProviderStatus) -> String? {
-        HarnessDiscovery.expandTildePath(provider.customBinaryPath) ?? provider.detectedBinaryPath
     }
 
     private func refreshAfterAuth() async {
@@ -620,12 +668,12 @@ struct OrbitProviderSettingsPane<General: View>: View {
             return updateAPIKey("", for: provider, failureMessage: String(localized: "Couldn’t sign out. Try again."))
         }
         authController.signOut(
-            providerID: provider.id, baseKindID: provider.baseKindID, executablePath: executablePath(for: provider),
+            providerID: provider.id, baseKindID: provider.baseKindID, executablePath: provider.executablePath,
             method: method, homePath: HarnessDiscovery.expandTildePath(provider.homePath), onComplete: refreshAfterAuth)
     }
 
     private func startSignIn(for provider: RemoteProviderStatus) {
-        guard !isAuthBusy, let executablePath = executablePath(for: provider) else { return }
+        guard !isAuthBusy, let executablePath = provider.executablePath else { return }
         (isPreparingAuth, draft.authCode, credentialSaveError) = (true, "", nil)
         let (method, pendingAPIKey, pendingProject, pendingLocation) = (
             draft.authMethod, draft.trimmed(.apiKey), draft.trimmed(.gcpProject), draft.trimmed(.gcpLocation)

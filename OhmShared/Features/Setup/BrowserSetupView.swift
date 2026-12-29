@@ -93,28 +93,24 @@ struct BrowserSetupView: View {
         let spaceCount: Int
         let sourceTitle: String
 
-        var label: String {
-            if spaceCount > 1 {
-                return tabCount == 1
-                    ? String(localized: "Imported 1 tab in \(spaceCount) Spaces from \(sourceTitle)")
-                    : String(localized: "Imported \(tabCount) tabs in \(spaceCount) Spaces from \(sourceTitle)")
+        #if os(macOS)
+            var label: String {
+                OrbitBrowserImportSheet.importSummaryTitle(
+                    tabCount: tabCount, spaceCount: spaceCount, sourceTitle: sourceTitle)
             }
-            return tabCount == 1
-                ? String(localized: "Imported 1 tab from \(sourceTitle)")
-                : String(localized: "Imported \(tabCount) tabs from \(sourceTitle)")
-        }
+        #endif
     }
 
     // MARK: - Static Variables
 
     private static let ohmMark = OhmIconBackground.ember.image(side: 192)
-    #if os(macOS)
-        private static let cardWidth: CGFloat = 480
-        private static let agenticSourceNames: Set<String> = ["aside", "dia", "comet"]
-        private static let inAppAuthKinds: Set<String> = ["antigravity", "codex", "claude"]
-    #else
-        private static let cardWidth: CGFloat = 420
-    #endif
+    private static let cardWidth: CGFloat = {
+        #if os(macOS)
+            480
+        #else
+            420
+        #endif
+    }()
 
     private static let cardShape = RoundedRectangle(cornerRadius: 20, style: .continuous)
 
@@ -462,23 +458,18 @@ struct BrowserSetupView: View {
                     let overflowCount = max(0, detectedImportSources.count - previewSources.count)
                     HStack(spacing: 6) {
                         ForEach(previewSources, id: \.tag) { source in
+                            let isAgentic = OrbitBrowserImportSheet.isAgentic(source)
                             HStack(spacing: 4) {
                                 Image(systemName: source.symbol)
                                     .font(.caption2)
                                 Text(verbatim: source.title)
                                     .font(.caption2.weight(.medium))
                             }
-                            .foregroundStyle(
-                                Self.agenticSourceNames.contains(source.name) ? Color.white : Color.secondary
-                            )
+                            .foregroundStyle(isAgentic ? Color.white : Color.secondary)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
                             .background {
-                                Capsule().fill(
-                                    Self.agenticSourceNames.contains(source.name)
-                                        ? Color.white.opacity(0.20)
-                                        : Color.white.opacity(0.08)
-                                )
+                                Capsule().fill(Color.white.opacity(isAgentic ? 0.20 : 0.08))
                             }
                         }
                         if overflowCount > 0 {
@@ -676,7 +667,7 @@ struct BrowserSetupView: View {
                             .lineLimit(1)
                         HStack(spacing: 5) {
                             Circle()
-                                .fill(Self.providerDotColor(for: provider))
+                                .fill(provider.dotColor)
                                 .frame(width: 6, height: 6)
                             Text(verbatim: isReady ? String(localized: "Ready") : provider.compactStatusLine)
                                 .font(.caption)
@@ -709,8 +700,8 @@ struct BrowserSetupView: View {
                 Button("Cancel") { authController.cancel() }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-            } else if provider.isInstalled, Self.inAppAuthKinds.contains(provider.baseKindID),
-                let executablePath = Self.executablePath(for: provider)
+            } else if provider.isInstalled, provider.supportsInAppAuth,
+                let executablePath = provider.executablePath
             {
                 Button("Sign In") {
                     startProviderSignIn(provider, executablePath: executablePath)
@@ -751,37 +742,19 @@ struct BrowserSetupView: View {
                         }
                     }
                     if authController.acceptsInput {
-                        HStack(spacing: 6) {
-                            let placeholder =
-                                authController.inputPrompt
-                                ?? String(localized: authController.inputKind == .apiKey ? "API key" : "Paste code")
-                            Group {
-                                if authController.inputKind == .apiKey {
-                                    SecureField(placeholder, text: $authInputCode, prompt: Text(verbatim: placeholder))
-                                } else {
-                                    TextField(placeholder, text: $authInputCode, prompt: Text(verbatim: placeholder))
-                                }
-                            }
-                            .textFieldStyle(.roundedBorder)
-                            .onSubmit { submitAuthInput() }
-                            Button {
-                                submitAuthInput()
-                            } label: {
-                                Text("Connect").foregroundStyle(BrowserSetupPaper.ink)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                            .disabled(authInputCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        }
+                        OrbitProviderAuthInputRow(
+                            authController: authController, text: $authInputCode,
+                            prominentTextColor: BrowserSetupPaper.ink, onSubmit: submitAuthInput
+                        )
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
                     }
-                } else if let error = authController.errorMessage {
-                    Label(error, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundStyle(OhmStatusTone.danger.color)
-                } else if authController.phase == .succeeded, let status = authController.statusMessage {
-                    Label(status, systemImage: "checkmark.circle.fill")
-                        .font(.caption)
-                        .foregroundStyle(OhmStatusTone.success.color)
+                } else {
+                    OrbitProviderAuthFeedbackRow(
+                        errorMessage: authController.errorMessage,
+                        isSucceeded: authController.phase == .succeeded,
+                        statusMessage: authController.statusMessage,
+                        font: .caption)
                 }
             }
             .padding(.leading, 34)
@@ -1193,23 +1166,13 @@ struct BrowserSetupView: View {
 
         private func startProviderSignIn(_ provider: RemoteProviderStatus, executablePath: String) {
             guard !isIsolated else { return }
-            let method =
-                switch provider.baseKindID {
-                case "antigravity": provider.authMethod ?? AntigravityAuthMethod.oauthPersonal.rawValue
-                case "codex":
-                    provider.authMethod.flatMap(ProviderAuthController.CodexAuthMethod.init(rawValue:))?.rawValue
-                        ?? ProviderAuthController.CodexAuthMethod.chatgpt.rawValue
-                default:
-                    provider.authMethod.flatMap(ProviderAuthController.ClaudeAuthMethod.init(rawValue:))?.rawValue
-                        ?? ProviderAuthController.ClaudeAuthMethod.claudeai.rawValue
-                }
             authInputCode = ""
             authController.startSignIn(
                 ProviderAuthController.SignInRequest(
                     providerID: provider.id,
                     baseKindID: provider.baseKindID,
                     executablePath: executablePath,
-                    method: method,
+                    method: provider.defaultAuthMethod,
                     homePath: HarnessDiscovery.expandTildePath(provider.homePath),
                     gcpProject: provider.gcpProject,
                     gcpLocation: provider.gcpLocation,
@@ -1293,20 +1256,6 @@ struct BrowserSetupView: View {
             let url = URL(fileURLWithPath: path)
             if path.contains("iCloud~md~obsidian") { return "Obsidian (iCloud)" }
             return url.lastPathComponent
-        }
-
-        private static func executablePath(for provider: RemoteProviderStatus) -> String? {
-            HarnessDiscovery.expandTildePath(provider.customBinaryPath) ?? provider.detectedBinaryPath
-        }
-
-        private static func providerDotColor(for provider: RemoteProviderStatus) -> Color {
-            if provider.isInstalled, !provider.isEnabled { return .secondary.opacity(0.55) }
-            return switch provider.state {
-            case .authenticated: OhmStatusTone.success.color
-            case .configured, .unauthenticated: OhmStatusTone.warning.color
-            case .unavailable, .broken: OhmStatusTone.danger.color.opacity(0.85)
-            case .unknown, .timedOut: .secondary.opacity(0.65)
-            }
         }
     #endif
 

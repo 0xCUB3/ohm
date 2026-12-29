@@ -357,13 +357,6 @@
         /// How many entries are read at once.
         private static let batch = 200
 
-        private static let timeFormatter: DateFormatter = {
-            let formatter = DateFormatter()
-            formatter.dateStyle = .none
-            formatter.timeStyle = .short
-            return formatter
-        }()
-
         // MARK: - Variables
 
         let watcher: OhmMenuBarWatcher
@@ -519,7 +512,7 @@
 
         private func row(for entry: ContextEntry, at date: Date) -> some View {
             OrbitActivityRow(
-                watcher: watcher, entry: entry, timeLabel: Self.timeFormatter.string(from: date),
+                watcher: watcher, entry: entry, timeLabel: ContextEpisodeRow.timeFormatter.string(from: date),
                 isExpanded: openEntries.contains(entry.id),
                 toggle: { openEntries.formSymmetricDifference([entry.id]) }
             )
@@ -677,8 +670,7 @@
         private var actions: some View {
             Group {
                 let subject = ActivitySubject(entry)
-                Button("Copy", systemImage: "doc.on.doc") { Task { await watcher.copyText(of: entry) } }
-                OrbitActivityOpenButton(entry: entry)
+                OrbitActivityEntryButtons(watcher: watcher, entry: entry, includeCopy: true, includeForget: false)
                 if entry.isDictation || entry.kind == .meetingAudio {
                     OhmVoiceEntryActions(watcher: watcher, entry: entry)
                 }
@@ -686,19 +678,33 @@
                 if subject.host != nil { ActivityExcludeButton(watcher: watcher, subject: subject) }
                 ActivityExcludeButton(watcher: watcher, subject: ActivitySubject(app: subject.app))
                 Divider()
-                Button("Forget", systemImage: "trash", role: .destructive) { Task { await watcher.forget(entry) } }
+                OrbitActivityEntryButtons(watcher: watcher, entry: entry, includeCopy: false, isDestructive: true)
             }
             .labelStyle(.titleAndIcon)
         }
     }
 
-    /// Opens the page an entry is of in Ohm, when it is of one.
-    private struct OrbitActivityOpenButton: View {
+    /// Reusable Copy, Open, and Forget buttons shared between the entry context menu and expanded text bar.
+    private struct OrbitActivityEntryButtons: View {
+        let watcher: OhmMenuBarWatcher
         let entry: ContextEntry
+        var includeCopy = true
+        var copyDisabled = false
+        var includeForget = true
+        var isDestructive = false
 
         var body: some View {
-            if let address = entry.webAddress {
-                Button("Open", systemImage: "arrow.up.right.square") { OrbitSettingsPlatform.openInOhm(address) }
+            if includeCopy {
+                Button("Copy", systemImage: "doc.on.doc") { Task { await watcher.copyText(of: entry) } }
+                    .disabled(copyDisabled)
+                if let address = entry.webAddress {
+                    Button("Open", systemImage: "arrow.up.right.square") { OrbitSettingsPlatform.openInOhm(address) }
+                }
+            }
+            if includeForget {
+                Button("Forget", systemImage: "trash", role: isDestructive ? .destructive : nil) {
+                    Task { await watcher.forget(entry) }
+                }
             }
         }
     }
@@ -734,11 +740,10 @@
                     .frame(maxHeight: Self.maximumHeight, alignment: .top)
                 }
                 HStack(spacing: 8) {
-                    Button("Copy", systemImage: "doc.on.doc") { Task { await watcher.copyText(of: entry) } }
-                        .disabled(text.isEmpty)
-                    OrbitActivityOpenButton(entry: entry)
+                    OrbitActivityEntryButtons(
+                        watcher: watcher, entry: entry, copyDisabled: text.isEmpty, includeForget: false)
                     ActivityExcludeButton(watcher: watcher, subject: ActivitySubject(entry))
-                    Button("Forget", systemImage: "trash") { Task { await watcher.forget(entry) } }
+                    OrbitActivityEntryButtons(watcher: watcher, entry: entry, includeCopy: false)
                 }
                 .controlSize(.small).lineLimit(1)
             }
