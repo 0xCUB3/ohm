@@ -10,8 +10,8 @@ import UniformTypeIdentifiers
 
 /// Ohm's browser tools over Ohm: Ask's agents see and drive tabs of unlocked,
 /// non-private Spaces through `EnginePage` scripts and trusted engine input.
-/// Visible actions wait for the person to pause, stop on user input, and announce
-/// themselves; explorations go in hidden copies. Active tabs stay held until turn end.
+/// Visible actions wait for the person to pause and stop on user input;
+/// explorations go in hidden copies. Active tabs stay held until turn end.
 @MainActor
 final class OhmOhmBrowserBridge: OhmBrowserBridge {
     // MARK: - Types
@@ -58,7 +58,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     static let captureTimeout: Duration = .seconds(5)
     static var renderingHoldIdleTimeout: Duration = .seconds(6)
     private static let patience: Duration = .seconds(8)
-    private static let noticeInterval: Duration = .seconds(6)
     private static let maxWarmAgentTabs = 6
     private static let maxKeptWarmAgentTabs = 12
     private static let idleAgentTabTTL: Duration = .seconds(600)
@@ -144,7 +143,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private let personActivity = OhmPersonActivity()
     private var gates: [UUID: VisiblePageGate] = [:]
     var lastMoved: [UUID: ContinuousClock.Instant] = [:]
-    private var lastNotice: ContinuousClock.Instant?
     private var marked: Set<UUID> = []
     private var isReleased = false
     private var personsTurnStart: ContinuousClock.Instant?
@@ -153,7 +151,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     var isRunningScript = false
     private var opening: Set<UUID> = []
     private var hasEnded = false
-    var stopAgents: (@MainActor () -> Void)?
     var onWork: ((UUID) -> Void)?
     /// Hears of a step the agent leaves to the person, on a page or in an app.
     var onLeftToPerson: ((String) -> Void)?
@@ -2252,27 +2249,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 page.isContentFullscreen != gate.isFullScreen
             }
         }
-        announce(on: page)
     }
 
     func endTurn(_ tabID: UUID) {
         guard gates[tabID] != nil else { return }
         gates[tabID]?.end()
         lastMoved[tabID] = .now
-    }
-
-    private func announce(on page: BrowserPage) {
-        if let lastNotice, lastNotice + Self.noticeInterval > .now { return }
-        guard
-            let model = normalWindowModels().first(where: {
-                $0.pages.presentationWindow != nil && $0.pages.presentationWindow === page.nativeView.window
-            })
-        else { return }
-        lastNotice = .now
-        model.chrome.showNotice(
-            BrowserNotice(
-                message: String(localized: "\(agentName) is using this page"), systemImage: "cursorarrow.rays",
-                action: stopAgents.map { BrowserNoticeAction(title: String(localized: "Stop"), perform: $0) }))
     }
 
     private func silence(_ page: BrowserPage) async {

@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Synchronization
 import Testing
 
@@ -102,6 +103,22 @@ struct MediaTransportTests {
         #expect(r5.ready.isEmpty && r5.requestKeyFrame)
         let r6 = gate.ingest(frame(2, key: true, gen: 2))
         #expect(r6.ready.map(\.sequence) == [2] && r6.ready.first?.geometryGeneration == 2)
+    }
+
+    @Test func normalizedRemoteHostPreservesIPv6LinkLocalScope() throws {
+        let linkLocal = try #require(IPv6Address("fe80::1%en0"))
+        #expect(NWConnectionPipe.normalizedRemoteHost(.ipv6(linkLocal)) == "fe80::1%en0")
+
+        let mapped = try #require(IPv6Address("::ffff:192.168.1.42"))
+        #expect(NWConnectionPipe.normalizedRemoteHost(.ipv6(mapped)) == "192.168.1.42")
+
+        let global = try #require(IPv6Address("2001:db8::1%en0"))
+        #expect(NWConnectionPipe.normalizedRemoteHost(.ipv6(global)) == "2001:db8::1")
+
+        let ipv4 = try #require(IPv4Address("10.0.0.7"))
+        #expect(NWConnectionPipe.normalizedRemoteHost(.ipv4(ipv4)) == "10.0.0.7")
+
+        #expect(NWConnectionPipe.normalizedRemoteHost(.name("mac.local", nil)) == "mac.local")
     }
 
     // MARK: - Actions - Loopback QUIC End-to-End

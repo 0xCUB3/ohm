@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "mac-screenshare-120fps-and-reconnect-fix",
+      "category": "fixed",
+      "platforms": ["mac", "ios"],
+      "message": "Fixed Mac-to-Mac screen sharing hanging indefinitely on high-refresh Retina displays and ensured connection failures surface clearly instead of retrying forever."
+    },
+    {
+      "id": "remote-handoff-clean-prompts-and-safe-offload",
+      "category": "fixed",
+      "platforms": ["mac", "ios"],
+      "message": "Kept remote Ask handoffs clean without exposing internal conversation-history wrappers or duplicate shadow chats, and made Offload When Busy opt-in."
+    },
+    {
+      "id": "remove-ask-using-page-banner",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Removed the recurring Ask is using this page notice popup while agents work on browser tabs."
+    }
+  ]
+}

@@ -38,6 +38,8 @@ final class OhmDeviceLinkBridge {
         var subscriber: UUID?
         var reader: Task<Void, Never>?
         var mediaClient: MediaQUICClient?
+        var mediaGeneration = 0
+        var onEnded: (@MainActor (TakeoverEndedEvent) -> Void)?
         var client: DeviceLinkClient { DeviceLinkClient(session: session) }
 
         init(session: LinkSession, requestID: UUID) {
@@ -46,10 +48,16 @@ final class OhmDeviceLinkBridge {
         }
 
         func detach() async {
+            mediaGeneration &+= 1
             mediaClient?.close()
             mediaClient = nil
+            onEnded = nil
             reader?.cancel()
-            if let subscriber { await session.removeSubscriber(id: subscriber) }
+            reader = nil
+            if let subscriber {
+                self.subscriber = nil
+                await session.removeSubscriber(id: subscriber)
+            }
         }
     }
 
@@ -65,6 +73,7 @@ final class OhmDeviceLinkBridge {
         case unknownDevice
         case ownDevice
         case staysOnItsMac
+        case mediaEndpointUnavailable
         /// The Mac couldn't be reached, or stopped answering.
         case outOfReach(String)
         /// The Mac's Ohm links only by a code it could never take.
@@ -80,6 +89,8 @@ final class OhmDeviceLinkBridge {
             case .unknownDevice: String(localized: "That device is no longer linked.")
             case .ownDevice: String(localized: "This is the same device. Open this invite on another device.")
             case .staysOnItsMac: String(localized: "Accounts, keys and paths stay on the Mac they belong to.")
+            case .mediaEndpointUnavailable:
+                String(localized: "Couldn’t determine the host address for the live video stream.")
             case .outOfReach(let mac):
                 String(
                     localized:
@@ -880,9 +891,18 @@ final class OhmDeviceLinkBridge {
             try Task.checkCancellation()
             let id = response.takeoverID
             pin.takeoverID = id
-            if let offer = response.media, let host = pin.session.remoteHost, let onMediaFrame {
+            pin.onEnded = onEnded
+            if let offer = response.media, let onMediaFrame {
+                guard let host = pin.session.remoteHost, !host.isEmpty else {
+                    Task { try? await pin.client.stopScreenShare(takeoverID: id) }
+                    throw Failure.mediaEndpointUnavailable
+                }
                 pin.mediaClient?.close()
-                pin.mediaClient = MediaQUICClient(host: host, offer: offer, onFrame: onMediaFrame)
+                pin.mediaGeneration &+= 1
+                let mediaGen = pin.mediaGeneration
+                pin.mediaClient = makeScreenShareMediaClient(
+                    host: host, offer: offer, peerID: peerID, pin: pin, takeoverID: id, mediaGeneration: mediaGen,
+                    onMediaFrame: onMediaFrame)
             }
             pin.reader = Task { [weak self, weak pin] in
                 var end = TakeoverEndedEvent(takeoverID: id, reason: .disconnected)
@@ -898,11 +918,17 @@ final class OhmDeviceLinkBridge {
                     }
                 }
                 guard let pin, self?.screenShares[peerID] === pin else { return }
+                let callback = pin.onEnded
+                pin.mediaGeneration &+= 1
                 pin.mediaClient?.close()
                 pin.mediaClient = nil
+                pin.onEnded = nil
                 self?.screenShares[peerID] = nil
-                onEnded(end)
-                await pin.session.removeSubscriber(id: subscriber)
+                callback?(end)
+                if let subscriber = pin.subscriber {
+                    pin.subscriber = nil
+                    await pin.session.removeSubscriber(id: subscriber)
+                }
             }
             return response
         } catch {
@@ -927,11 +953,46 @@ final class OhmDeviceLinkBridge {
         if request.relinquishControl != true {
             pin.mediaClient?.close()
             pin.mediaClient = nil
-            if let offer = response.media, let host = pin.session.remoteHost, let onMediaFrame {
-                pin.mediaClient = MediaQUICClient(host: host, offer: offer, onFrame: onMediaFrame)
+            pin.mediaGeneration &+= 1
+            if let offer = response.media, let onMediaFrame {
+                guard let host = pin.session.remoteHost, !host.isEmpty else {
+                    throw Failure.mediaEndpointUnavailable
+                }
+                let mediaGen = pin.mediaGeneration
+                pin.mediaClient = makeScreenShareMediaClient(
+                    host: host, offer: offer, peerID: peerID, pin: pin, takeoverID: response.takeoverID,
+                    mediaGeneration: mediaGen, onMediaFrame: onMediaFrame)
             }
         }
         return response
+    }
+
+    private func makeScreenShareMediaClient(
+        host: String, offer: MediaSessionOffer, peerID: UUID, pin: ScreenSharePin, takeoverID: UUID,
+        mediaGeneration: Int, onMediaFrame: @escaping @Sendable (MediaFrame) -> Void
+    ) -> MediaQUICClient {
+        MediaQUICClient(
+            host: host, offer: offer, onFrame: onMediaFrame,
+            onDisconnect: { [weak self, weak pin] in
+                Task { @MainActor in
+                    guard let self, let pin, self.screenShares[peerID] === pin,
+                        pin.takeoverID == takeoverID, pin.mediaGeneration == mediaGeneration
+                    else { return }
+                    let callback = pin.onEnded
+                    pin.mediaGeneration &+= 1
+                    pin.mediaClient?.close()
+                    pin.mediaClient = nil
+                    pin.onEnded = nil
+                    pin.reader?.cancel()
+                    pin.reader = nil
+                    self.screenShares[peerID] = nil
+                    if let subscriber = pin.subscriber {
+                        pin.subscriber = nil
+                        await pin.session.removeSubscriber(id: subscriber)
+                    }
+                    callback?(TakeoverEndedEvent(takeoverID: takeoverID, reason: .disconnected))
+                }
+            })
     }
 
     func updateScreenShare(on peerID: UUID, request: TakeoverUpdateRequest) async throws -> TakeoverUpdateResponse {
@@ -1008,10 +1069,33 @@ final class OhmDeviceLinkBridge {
         seen(id)
         let takeoverID = response.takeoverID
         takeoverMediaClients.removeValue(forKey: id)?.close()
-        if let offer = response.media, let host = link.session.remoteHost, let onMediaFrame {
-            takeoverMediaClients[id] = MediaQUICClient(host: host, offer: offer, onFrame: onMediaFrame)
+        let mediaHost: String?
+        if response.media != nil, onMediaFrame != nil {
+            guard let host = link.session.remoteHost, !host.isEmpty else {
+                Task {
+                    try? await DeviceLinkClient(session: link.session).stopTakeover(
+                        TakeoverStopRequest(takeoverID: takeoverID, personDone: false))
+                }
+                throw Failure.mediaEndpointUnavailable
+            }
+            mediaHost = host
+        } else {
+            mediaHost = nil
         }
         let filtered = AsyncStream<TakeoverStreamEvent>(bufferingPolicy: .bufferingNewest(2)) { continuation in
+            let mediaClient: MediaQUICClient?
+            if let offer = response.media, let host = mediaHost, let onMediaFrame {
+                let client = MediaQUICClient(
+                    host: host, offer: offer, onFrame: onMediaFrame,
+                    onDisconnect: {
+                        continuation.yield(.ended(TakeoverEndedEvent(takeoverID: takeoverID, reason: .disconnected)))
+                        continuation.finish()
+                    })
+                takeoverMediaClients[id] = client
+                mediaClient = client
+            } else {
+                mediaClient = nil
+            }
             let task = Task {
                 for await wire in rawEvents {
                     guard wire.sessionID == takeoverID, let event = TakeoverWire.decode(wire) else { continue }
@@ -1023,7 +1107,14 @@ final class OhmDeviceLinkBridge {
             }
             continuation.onTermination = { [weak self] _ in
                 task.cancel()
-                Task { @MainActor in self?.takeoverMediaClients.removeValue(forKey: id)?.close() }
+                mediaClient?.close()
+                if let mediaClient {
+                    Task { @MainActor in
+                        if self?.takeoverMediaClients[id] === mediaClient {
+                            self?.takeoverMediaClients.removeValue(forKey: id)
+                        }
+                    }
+                }
             }
         }
         return (response, filtered)

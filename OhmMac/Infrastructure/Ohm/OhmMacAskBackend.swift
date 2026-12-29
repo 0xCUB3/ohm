@@ -926,17 +926,26 @@ final class OhmMacAskBackend: BrowserAskBackend {
             besideCommand = nil
         }
         var resumeFallbackPrompt: String?
-        if !request.priorTurns.isEmpty {
-            let targetName = harnesses[providerID]?.displayName ?? providerID
-            let handoff = await Self.handoff(
-                from: request.priorTurns, to: targetName, activeURLs: [request.page?.address].compactMap { $0 },
-                isPrivateSpace: origin.access.isPrivateSpace, includeProviderNames: !isOnDevice)
-            let wrapped = handoff?.wrapping(prompt)
+        let externalHandoff = Self.externalHandoff(
+            from: request.handoffContext, priorTurnsAreEmpty: request.priorTurns.isEmpty,
+            isPrivateSpace: origin.access.isPrivateSpace)
+        if !request.priorTurns.isEmpty || externalHandoff != nil {
+            let wrap: ((String) -> String)?
+            if !request.priorTurns.isEmpty {
+                let targetName = harnesses[providerID]?.displayName ?? providerID
+                wrap = await Self.handoff(
+                    from: request.priorTurns, to: targetName, activeURLs: [request.page?.address].compactMap { $0 },
+                    isPrivateSpace: origin.access.isPrivateSpace, includeProviderNames: !isOnDevice
+                ).map { packet in { packet.wrapping($0) } }
+            } else {
+                wrap = externalHandoff.map { text in { "\(text)\n\nUser message:\n\($0)" } }
+            }
+            let wrapped = wrap?(prompt)
             if isOnDevice {
                 // FoundationModelsHarness seeds history only when constructing a fresh/overflowed/steered session.
                 resumeFallbackPrompt = wrapped
             } else if needsHandoff {
-                if let handoff { besideCommand = besideCommand.map(handoff.wrapping) }
+                if let wrap { besideCommand = besideCommand.map(wrap) }
                 if let wrapped { prompt = wrapped }
             } else {
                 resumeFallbackPrompt = wrapped
@@ -1558,6 +1567,18 @@ final class OhmMacAskBackend: BrowserAskBackend {
         case .command: detail.flatMap(HarnessToolKind.firstProgramToken)
         default: detail
         }
+    }
+
+    nonisolated static func externalHandoff(
+        from rawContext: String?, priorTurnsAreEmpty: Bool, isPrivateSpace: Bool
+    ) -> String? {
+        guard priorTurnsAreEmpty, !isPrivateSpace,
+            let raw = rawContext?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !raw.isEmpty
+        else { return nil }
+        let scrubbed = MemoryRiskScanner.scrubSecrets(raw).scrubbed
+        let bounded = String(scrubbed.prefix(64_000)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return bounded.isEmpty ? nil : bounded
     }
 
     @concurrent nonisolated private static func handoff(

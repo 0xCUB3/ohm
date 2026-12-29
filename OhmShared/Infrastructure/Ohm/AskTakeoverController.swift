@@ -1640,17 +1640,17 @@ final class AskTakeoverController {
     private func scheduleQuietReconnect(
         in session: AskLiveSession, controls: Bool, resuming: AskScreenSource?
     ) -> Bool {
-        guard reconnectAttempts < Self.reconnectDelays.count else { return false }
+        guard hasPicture, reconnectAttempts < Self.reconnectDelays.count else { return false }
         let delay = Self.reconnectDelays[reconnectAttempts]
         reconnectAttempts += 1
         releaseInputs(discardPending: true)
-        forgetStream(keepingPicture: hasPicture)
+        forgetStream(keepingPicture: true)
         isReconnecting = true
-        phase = hasPicture ? .live : .connecting
+        phase = .live
         reconnectTask = Task { [weak self] in
             do { try await Task.sleep(for: delay) } catch { return }
             guard let self, self.session?.id == session.id else { return }
-            self.begin(session, controls: controls, resuming: resuming, keepingPicture: self.hasPicture)
+            self.begin(session, controls: controls, resuming: resuming, keepingPicture: true)
         }
         return true
     }

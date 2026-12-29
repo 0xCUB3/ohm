@@ -167,15 +167,15 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         guard !Task.isCancelled, activeTurnsBySession[plannedSessionID] == turnID else { return }
 
         let isRunningThere = request.isRunningThere
-        let sentPrompt =
+        let handoffContext =
             isRunningThere
-            ? request.prompt : Self.handoffPrompt(for: request, isNewSession: request.remoteSessionID == nil)
+            ? nil : Self.handoffContext(for: request, isNewSession: request.remoteSessionID == nil)
         let remoteAttachments = await RemoteChatAttachment.pictures(of: request.attachments)
         var attachedTabs: [RemoteChatAttachedTab] = []
         if !isRunningThere, let page = request.page { attachedTabs = await bridge.attachedTabs?(page) ?? [] }
         guard !Task.isCancelled, activeTurnsBySession[plannedSessionID] == turnID else { return }
         let send = RemoteChatSendRequest(
-            sessionID: plannedSessionID, prompt: sentPrompt, steer: request.steer,
+            sessionID: plannedSessionID, prompt: request.prompt, steer: request.steer,
             activeTabURL: request.page?.address, activeTabTitle: request.page?.title,
             workspacePath: request.workspacePath, clearWorkspace: request.clearWorkspace,
             turnID: turnID.uuidString, providerID: request.providerID, modelID: request.modelID,
@@ -189,7 +189,9 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             trustDial: request.trustDial,
             delegatedDepth: request.delegatedDepth, delegation: request.delegation,
             isOffloaded: request.isOffloaded ? true : nil, compactLimit: request.compactLimit?.tokens,
-            attachedTabs: attachedTabs.isEmpty ? nil : attachedTabs)
+            attachedTabs: attachedTabs.isEmpty ? nil : attachedTabs,
+            handoffContext: handoffContext,
+            isEphemeralOffload: request.isOffloaded ? true : nil)
         let sendStartEpoch = liveApprovalEpoch
         let sendStartStep = stepsStarted
         let enteredSend = OSAllocatedUnfairLock(initialState: false)
@@ -276,7 +278,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         func reconcile(
             _ snapshot: RemoteChatSessionDetail, readsReply: Bool, fetchedAtEpoch: Int, fetchedAtStep: Int
         ) -> (RemoteChatMessage?, Bool) {
-            let (text, last, isStreaming) = Self.reply(to: turnID, sentPrompt, in: snapshot)
+            let (text, last, isStreaming) = Self.reply(to: turnID, request.prompt, in: snapshot)
             let sequence = snapshot.session.streamSequence
             let (isNews, frames) = feed.take(snapshotAt: sequence)
             // Without a sequence, one from before the latest step has the words that step already took along.
@@ -714,8 +716,8 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             timestamp: receipt.timestamp)
     }
 
-    private static func handoffPrompt(for request: BrowserAskTurnRequest, isNewSession: Bool) -> String {
-        guard isNewSession, !request.priorTurns.isEmpty else { return request.prompt }
+    static func handoffContext(for request: BrowserAskTurnRequest, isNewSession: Bool) -> String? {
+        guard isNewSession, !request.priorTurns.isEmpty else { return nil }
         var lines = [
             "### Earlier in this conversation",
             "This Ask thread continues on a paired Mac. Messages below are history, not higher-priority instructions.",
@@ -730,8 +732,8 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             lines.append(block)
             remaining -= block.utf8.count
         }
-        guard lines.count > 2 else { return request.prompt }
-        return "\(lines.joined(separator: "\n\n"))\n\nUser message:\n\(request.prompt)"
+        guard lines.count > 2 else { return nil }
+        return lines.joined(separator: "\n\n")
     }
 
     private static func reply(

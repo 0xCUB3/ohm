@@ -904,7 +904,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         }
     }
 
-    private func chats() -> RemoteChatList {
+    func chats() -> RemoteChatList {
         var spaceIDs: [UUID] = []
         Self.forEachShareableSpace(in: application.browser.core, spaceAccess: application.spaceAccess) {
             spaceIDs.append($0.id)
@@ -914,7 +914,9 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         var chats: [RemoteChatSessionSummary] = []
         var activeShareableTurns = 0
         for thread in store?.threads ?? []
-        where thread.hasTurns && (thread.hostDeviceID == nil || store?.passesOn(thread) == true) {
+        where thread.hasTurns && !thread.isEphemeralOffload
+            && (thread.hostDeviceID == nil || store?.passesOn(thread) == true)
+        {
             if store?.touchesPrivateSpace(thread) == true { continue }
             guard isShareableThread(thread) else {
                 var withheld = RemoteChatSessionSummary(id: thread.id, title: "", spaceName: "", preview: "")
@@ -1249,11 +1251,19 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 if entry.address == page?.address { putBackTabs.insert(entry.id) }
             }
         }
+        let legacy =
+            request.handoffContext == nil
+            ? BrowserAskTurn.splitLegacyHandoff(request.prompt)
+            : (handoffContext: nil, cleanPrompt: request.prompt)
+        let cleanPrompt = legacy.cleanPrompt
+        let prompt =
+            (page?.quotes == nil && page?.side == nil)
+            ? cleanPrompt : BrowserAskTurn.shown(of: cleanPrompt)
+        let effectiveHandoffContext = request.handoffContext ?? legacy.handoffContext
         guard
             let thread = ask()?.hostTurn(
                 sessionID: request.sessionID,
-                prompt: (page?.quotes == nil && page?.side == nil)
-                    ? request.prompt : BrowserAskTurn.shown(of: request.prompt),
+                prompt: prompt,
                 steer: request.steer, workspacePath: worktree?.path ?? request.workspacePath,
                 clearWorkspace: request.clearWorkspace, page: page,
                 turnID: request.turnID.flatMap(UUID.init(uuidString:)),
@@ -1262,7 +1272,9 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 attachments: attachments, supportsHandwriting: request.supportsHandwriting == true,
                 trustDial: request.trustDial, delegatedDepth: request.delegatedDepth,
                 delegation: request.delegation, worktree: worktree, isOffloaded: request.isOffloaded == true,
-                compactLimit: AskCompactionLimit(tokens: request.compactLimit))
+                compactLimit: AskCompactionLimit(tokens: request.compactLimit),
+                handoffContext: effectiveHandoffContext,
+                isEphemeralOffload: request.isEphemeralOffload ?? request.isOffloaded ?? false)
         else { return nil }
         adoptedAttachments = true
         return await encodedDetail(for: thread, requireShareableAfter: true)
@@ -1359,7 +1371,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     private func refusal(
         of request: RemoteChatSendRequest, hasPendingSecretPrompt: Bool = false, message: String? = nil
     ) -> RemoteChatSessionDetail {
-        var chat = BrowserAskThread(id: request.sessionID ?? UUID(), title: ChatTitle.local(for: request.prompt))
+        var chat = BrowserAskThread(
+            id: request.sessionID ?? UUID(), title: ChatTitle.local(for: BrowserAskTurn.shown(of: request.prompt)))
         chat.hasPendingSecretPrompt = hasPendingSecretPrompt
         var turn = BrowserAskTurn(
             id: request.turnID.flatMap(UUID.init(uuidString:)) ?? UUID(), prompt: request.prompt,

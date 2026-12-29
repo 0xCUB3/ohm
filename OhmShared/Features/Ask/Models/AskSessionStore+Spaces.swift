@@ -33,7 +33,9 @@ extension AskSessionStore {
     }
 
     /// Every chat of every Space that isn't locked.
-    var visibleThreads: [BrowserAskThread] { threads.filter { !$0.isArchived && isVisible($0) } }
+    var visibleThreads: [BrowserAskThread] {
+        threads.filter { !$0.isArchived && !$0.isEphemeralOffload && isVisible($0) }
+    }
 
     /// The chats of Space `spaceID` that anything was said in, most recent first.
     func chats(in spaceID: UUID) -> [BrowserAskThread] {
