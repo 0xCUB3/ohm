@@ -298,13 +298,6 @@ public struct MediaRateController: Sendable {
         }
         return (targetBitrate != previous, feedback.requestKeyFrame)
     }
-
-    public mutating func recordSendDrop() -> Bool {
-        let previous = targetBitrate
-        targetBitrate = max(Self.minBitrate, targetBitrate * 4 / 5)
-        cleanFrames = 0
-        return targetBitrate != previous
-    }
 }
 
 // MARK: - Receiver Reorder Gate
@@ -826,18 +819,6 @@ public final class MediaQUICClient: @unchecked Sendable {
         /// Immediately flips the session's authorization flag so no more frames leave even before teardown finishes.
         public func revokeSession() {
             closeSession()
-        }
-
-        /// Wait briefly on `onConnected` when a viewer is dialing right after `open`.
-        public func waitUntilConnected(timeout: Duration = .milliseconds(800)) async -> Bool {
-            if isConnected { return true }
-            let deadline = ContinuousClock.now + timeout
-            while ContinuousClock.now < deadline {
-                if isConnected { return true }
-                if stateLock.withLock({ pendingSession == nil }) { return false }
-                try? await Task.sleep(for: .milliseconds(5))
-            }
-            return isConnected
         }
 
         private func readFeedback(on control: NWConnection, session: SessionState) {

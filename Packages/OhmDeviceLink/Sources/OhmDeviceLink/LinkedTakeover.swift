@@ -358,38 +358,6 @@ public struct TakeoverStopRequest: Codable, Sendable, Equatable {
     }
 }
 
-public enum TakeoverFrameEncoding: String, Codable, Sendable, Equatable {
-    case h264AVCC
-    case jpeg
-}
-
-public struct TakeoverFrameEvent: Codable, Sendable, Equatable {
-    public let takeoverID: UUID
-    public let sequence: Int
-    public let geometryGeneration: Int
-    public let encoding: TakeoverFrameEncoding
-    public let isKeyFrame: Bool
-    public let width: Int
-    public let height: Int
-    public let sps: Data?
-    public let pps: Data?
-    public let payload: Data
-    public let textInputFocused: Bool
-
-    public init(
-        takeoverID: UUID, sequence: Int, geometryGeneration: Int, encoding: TakeoverFrameEncoding, isKeyFrame: Bool,
-        width: Int, height: Int, sps: Data? = nil, pps: Data? = nil, payload: Data, textInputFocused: Bool = false
-    ) {
-        (
-            self.takeoverID, self.sequence, self.geometryGeneration, self.encoding, self.isKeyFrame, self.width,
-            self.height, self.sps, self.pps, self.payload, self.textInputFocused
-        ) = (
-            takeoverID, sequence, geometryGeneration, encoding, isKeyFrame, width, height, sps, pps, payload,
-            textInputFocused
-        )
-    }
-}
-
 public enum TakeoverEndReason: String, Codable, Sendable, Equatable {
     case userDone
     case userClosed
@@ -465,17 +433,16 @@ public struct PreviewImageEvent: Codable, Sendable, Equatable {
 }
 
 public enum TakeoverStreamEvent: Sendable, Equatable {
-    case frame(TakeoverFrameEvent)
     case ended(TakeoverEndedEvent)
     case preview(PreviewImageEvent)
 }
 
 public enum TakeoverWire {
     public static let capabilityID = "takeover"
+    /// Legacy frame event tag kept solely for rejection tests.
     public static let frameKind = "takeover.frame"
     public static let endedKind = "takeover.ended"
     public static let previewKind = "takeover.preview"
-    public static let maxFramePayloadBytes = 512 * 1024
     public static let maxPreviewPayloadBytes = 128 * 1024
     public static let heartbeatInterval: Duration = .seconds(2)
     public static let leaseTimeout: Duration = .seconds(8)

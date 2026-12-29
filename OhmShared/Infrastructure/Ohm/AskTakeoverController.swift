@@ -458,8 +458,10 @@ struct AskTakeoverInput: Sendable {
 
 /// Reads the stills the other Mac sends for surface previews.
 enum AskTakeoverDecoder {
+    private static let maxJPEGPayloadBytes = 512 * 1024
+
     static func decodeJPEG(_ data: Data) -> CGImage? {
-        guard data.count <= TakeoverWire.maxFramePayloadBytes,
+        guard data.count <= maxJPEGPayloadBytes,
             let source = CGImageSourceCreateWithData(data as CFData, nil),
             CGImageSourceGetType(source) as String? == "public.jpeg",
             let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -1477,7 +1479,6 @@ final class AskTakeoverController {
                 grantID: grant, catalogID: catalogID, target: chosen.target, viewportWidth: size.width,
                 viewportHeight: size.height, mediaVersion: MediaWire.version, maxFPS: Self.viewerMaxFPS),
             onMediaFrame: makeMediaHandler(),
-            onFrame: { _ in },
             onEnded: { [weak self] in self?.finish($0.reason, of: $0.takeoverID) })
         try Task.checkCancellation()
         guard response.media != nil else {
