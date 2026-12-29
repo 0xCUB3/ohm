@@ -31,11 +31,13 @@ enum OrbitCodeText {
         .orbit(light: 0x0E7490, dark: 0x6CC7DB), .orbit(light: 0x6E6E73, dark: 0xD1D1D6),
     ]
 
-    private static let cache: NSCache<NSString, Parts> = {
-        let cache = NSCache<NSString, Parts>()
+    private static let cache: NSCache<CacheKey, Parts> = {
+        let cache = NSCache<CacheKey, Parts>()
         cache.totalCostLimit = 4_000_000
         return cache
     }()
+    private static let streamLimit = 8
+    private static var streamPrefixes: [StreamPrefix] = []
 
     // MARK: - Types
 
@@ -45,9 +47,63 @@ enum OrbitCodeText {
         let utf16Length: Int
     }
 
+    private final class CacheKey: NSObject {
+        let kind: UInt8
+        let scope: String
+        let text: String
+        let size: CGFloat
+        let firstLine: Int
+        let digits: Int
+        let state: OrbitCodeLanguage.LexState
+        let cachedHash: Int
+
+        init(
+            kind: UInt8, scope: String, text: String, size: CGFloat, firstLine: Int = -1, digits: Int = -1,
+            state: OrbitCodeLanguage.LexState = .init()
+        ) {
+            self.kind = kind
+            self.scope = scope
+            self.text = text
+            self.size = size
+            self.firstLine = firstLine
+            self.digits = digits
+            self.state = state
+            var hasher = Hasher()
+            hasher.combine(kind)
+            hasher.combine(scope)
+            hasher.combine(size)
+            hasher.combine(firstLine)
+            hasher.combine(digits)
+            hasher.combine(state)
+            hasher.combine(text)
+            cachedHash = hasher.finalize()
+        }
+
+        override var hash: Int { cachedHash }
+        override func isEqual(_ object: Any?) -> Bool {
+            guard let other = object as? CacheKey else { return false }
+            return cachedHash == other.cachedHash && kind == other.kind && firstLine == other.firstLine
+                && digits == other.digits && size == other.size && state == other.state && scope == other.scope
+                && text == other.text
+        }
+    }
+
     private final class Parts {
         let parts: [NSAttributedString]
-        init(_ parts: [NSAttributedString]) { self.parts = parts }
+        let endState: OrbitCodeLanguage.LexState
+        init(_ parts: [NSAttributedString], endState: OrbitCodeLanguage.LexState = .init()) {
+            self.parts = parts
+            self.endState = endState
+        }
+    }
+
+    private struct StreamPrefix {
+        let languageID: String
+        let size: CGFloat
+        let startState: OrbitCodeLanguage.LexState
+        var text: String
+        var endState: OrbitCodeLanguage.LexState
+        var attributed: NSMutableAttributedString
     }
 
     // MARK: - Actions
@@ -117,6 +173,8 @@ enum OrbitCodeText {
     /// Drops cached attributed code, diffs, and terminal output under memory pressure.
     static func relieveMemoryPressure() {
         cache.removeAllObjects()
+        streamPrefixes.removeAll()
+        OrbitCodeLanguage.relieveMemoryPressure()
     }
 
     /// `code` in its language's colors, with line numbers from `firstLine` on when it has them.
@@ -124,30 +182,52 @@ enum OrbitCodeText {
         -> [NSAttributedString]
     {
         let code = code.hasSuffix("\n") ? String(code.dropLast()) : code
-        return cached("c\(language.id)|\(firstLine ?? -1)|\(size)|", code) {
-            let text = plain(code, size: size)
-            color(text, language.spans(in: code))
-            if let firstLine {
-                let count = code.utf16.count { $0 == 0x0A } + 1
-                let numbers = Numbers(last: firstLine + count - 1, size: size)
-                var line = firstLine
-                eachLine(of: text) { range in
-                    numbers.apply(to: text, range, "\(line)")
-                    line += 1
+        guard !code.isEmpty else { return [plain("", size: size)] }
+        let digits = firstLine.map { max(2, "\($0 + code.utf8.count { $0 == 0x0A })".count) }
+        var parts: [NSAttributedString] = []
+        var state = OrbitCodeLanguage.LexState()
+        var line = firstLine
+        OrbitCodeLanguage.forEachChunk(in: code, limit: partLength) { slice, isLast in
+            let chunk: Parts
+            if isLast, firstLine == nil, slice.utf8.contains(0x0A) {
+                chunk = streamingCodeChunk(slice, in: language, size: size, state: state)
+            } else {
+                let raw = String(slice)
+                let key = CacheKey(
+                    kind: 0, scope: language.id, text: raw, size: size, firstLine: line ?? -1, digits: digits ?? -1,
+                    state: state)
+                chunk = cached(key) {
+                    let result = language.spans(in: slice, from: state, cached: true)
+                    let text = plain(raw, size: size)
+                    color(text, result.spans)
+                    if let line {
+                        let numbers = Numbers(digits: digits, size: size)
+                        var current = line
+                        eachLine(of: text) { range in
+                            numbers.apply(to: text, range, "\(current)")
+                            current += 1
+                        }
+                    }
+                    return Parts([text], endState: result.endState)
                 }
             }
-            return [text]
+            parts.append(contentsOf: chunk.parts)
+            state = chunk.endState
+            if let current = line { line = current + slice.utf8.count { $0 == 0x0A } }
         }
+        return parts
     }
 
     /// The changed lines of a file, on the ground that says what became of each.
     static func diff(_ change: AgentFileChange, size: CGFloat) -> [NSAttributedString] {
-        cached("d\(size)|\(change.path)|", change.patch) {
+        let key = CacheKey(kind: 1, scope: change.path, text: change.patch, size: size)
+        return cached(key) {
             let lines = change.lines
             let joined = lines.map { $0.kind == .gap ? "⋯" : $0.text }.joined(separator: "\n")
             let text = plain(joined, size: size)
             color(text, OrbitCodeLanguage.ofFile(change.path).spans(in: joined))
-            let numbers = Numbers(last: lines.lazy.compactMap { $0.new ?? $0.old }.max(), size: size)
+            let digits = lines.lazy.compactMap { $0.new ?? $0.old }.max().map { "\($0)".count }
+            let numbers = Numbers(digits: digits, size: size)
             var index = 0
             eachLine(of: text) { range in
                 let line = lines[index]
@@ -164,37 +244,86 @@ enum OrbitCodeText {
                 }
                 numbers.apply(to: text, range, (line.new ?? line.old).map(String.init), ground: ground)
             }
-            return [text]
-        }
+            return Parts([text])
+        }.parts
     }
 
     /// What a command printed, with the colors it asked for and none of what only moves a terminal's cursor.
     static func output(_ output: String, size: CGFloat) -> [NSAttributedString] {
         let end = output.lastIndex { !$0.isWhitespace }.map(output.index(after:)) ?? output.startIndex
         var parts: [NSAttributedString] = []
-        var rest = output[..<end]
-        while !rest.isEmpty {
-            let limit =
-                rest.utf8.index(rest.startIndex, offsetBy: partLength, limitedBy: rest.endIndex) ?? rest.endIndex
-            let line = rest.utf8[limit...].firstIndex(of: UInt8(ascii: "\n"))
-            let end = line.map { rest.utf8.index(after: $0) } ?? rest.endIndex
-            let part = String(rest[..<end])
-            parts += cached("o\(size)|", part) { [terminalText(part, size: size)] }
-            rest = rest[end...]
+        OrbitCodeLanguage.forEachChunk(in: String(output[..<end]), limit: partLength) { slice, _ in
+            let part = String(slice)
+            let key = CacheKey(kind: 2, scope: "", text: part, size: size)
+            parts.append(contentsOf: cached(key) { Parts([terminalText(part, size: size)]) }.parts)
         }
         return parts
     }
 
     static func font(_ size: CGFloat) -> OrbitPlatformFont { .monospacedSystemFont(ofSize: size, weight: .regular) }
 
-    private static func cached(_ look: String, _ text: String, _ make: () -> [NSAttributedString])
-        -> [NSAttributedString]
-    {
-        let key = (look + text) as NSString
-        if let hit = cache.object(forKey: key) { return hit.parts }
-        let parts = make()
-        cache.setObject(Parts(parts), forKey: key, cost: key.length * 2 + estimatedCost(of: parts))
-        return parts
+    private static func streamingCodeChunk(
+        _ slice: Substring, in language: OrbitCodeLanguage, size: CGFloat, state: OrbitCodeLanguage.LexState
+    ) -> Parts {
+        guard let lastNewline = slice.utf8.lastIndex(of: 0x0A) else {
+            let result = language.spans(in: slice, from: state)
+            let text = plain(String(slice), size: size)
+            color(text, result.spans)
+            return Parts([text], endState: result.endState)
+        }
+        let completed = slice[...lastNewline]
+        let active = slice[slice.utf8.index(after: lastNewline)...]
+        let completedUTF8Count = completed.utf8.count
+        let matchIndex = streamPrefixes.indices.reversed().filter { index in
+            let entry = streamPrefixes[index]
+            return entry.languageID == language.id && entry.size == size && entry.startState == state
+                && entry.text.utf8.count <= completedUTF8Count && completed.utf8.starts(with: entry.text.utf8)
+        }.max { streamPrefixes[$0].text.utf8.count < streamPrefixes[$1].text.utf8.count }
+
+        let prefixAttributed: NSMutableAttributedString
+        let prefixEndState: OrbitCodeLanguage.LexState
+        if let matchIndex {
+            let matchedCount = streamPrefixes[matchIndex].text.utf8.count
+            if matchedCount < completedUTF8Count {
+                let delta = completed[completed.utf8.index(completed.startIndex, offsetBy: matchedCount)...]
+                let deltaResult = language.spans(in: delta, from: streamPrefixes[matchIndex].endState)
+                let deltaText = plain(String(delta), size: size)
+                color(deltaText, deltaResult.spans)
+                streamPrefixes[matchIndex].attributed.append(deltaText)
+                streamPrefixes[matchIndex].text = String(completed)
+                streamPrefixes[matchIndex].endState = deltaResult.endState
+            }
+            let entry = streamPrefixes.remove(at: matchIndex)
+            streamPrefixes.append(entry)
+            prefixAttributed = entry.attributed
+            prefixEndState = entry.endState
+        } else {
+            let result = language.spans(in: completed, from: state)
+            let text = plain(String(completed), size: size)
+            color(text, result.spans)
+            if streamPrefixes.count >= streamLimit { streamPrefixes.removeFirst() }
+            streamPrefixes.append(
+                StreamPrefix(
+                    languageID: language.id, size: size, startState: state, text: String(completed),
+                    endState: result.endState, attributed: text))
+            prefixAttributed = text
+            prefixEndState = result.endState
+        }
+
+        let output = prefixAttributed.mutableCopy() as! NSMutableAttributedString
+        guard !active.isEmpty else { return Parts([output], endState: prefixEndState) }
+        let activeResult = language.spans(in: active, from: prefixEndState)
+        let activeText = plain(String(active), size: size)
+        color(activeText, activeResult.spans)
+        output.append(activeText)
+        return Parts([output], endState: activeResult.endState)
+    }
+
+    private static func cached(_ key: CacheKey, _ make: () -> Parts) -> Parts {
+        if let hit = cache.object(forKey: key) { return hit }
+        let made = make()
+        cache.setObject(made, forKey: key, cost: key.text.utf8.count * 2 + estimatedCost(of: made.parts))
+        return made
     }
 
     private static func estimatedCost(of parts: [NSAttributedString]) -> Int {
@@ -265,11 +394,11 @@ enum OrbitCodeText {
         let end: CGFloat
         let style: NSParagraphStyle
 
-        init(last: Int?, size: CGFloat) {
+        init(digits: Int?, size: CGFloat) {
             let digit = size * 0.62
-            end = OrbitCodeText.margin + (last.map { CGFloat(max(2, "\($0)".count)) * digit } ?? 0)
+            end = OrbitCodeText.margin + (digits.map { CGFloat(max(2, $0)) * digit } ?? 0)
             let style = OrbitCodeText.style(size: size)
-            style.firstLineHeadIndent = end + (last == nil ? 0 : digit * 1.6)
+            style.firstLineHeadIndent = end + (digits == nil ? 0 : digit * 1.6)
             style.headIndent = style.firstLineHeadIndent
             style.tailIndent = -OrbitCodeText.margin
             self.style = style

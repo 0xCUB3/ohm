@@ -121,4 +121,24 @@ final class OrbitAskScrollFollowTests: XCTestCase {
             XCTAssertTrue(entry.slot.isReal, "turn \(entry.id) stayed blank after loading earlier turns")
         }
     }
+
+    @MainActor
+    func testLookRealizesNearestUnrealizedTurnFirstWhenScrollingUp() {
+        let turns = (0..<10).map { index in
+            BrowserAskTurn(id: UUID(), prompt: "P\(index)", reply: "R\(index)")
+        }
+        let places = OrbitAskTurnPlaces()
+        places.sync(turns)
+        let measured = turns.map { (id: $0.id, height: CGFloat?(500)) }
+        _ = places.arrange(measured, width: 700, spacing: 0)
+        // Opening `sync` realizes the last 3 turns (indices 7, 8, 9).
+        for index in 0..<7 { XCTAssertFalse(places.slot(of: turns[index].id).isReal) }
+        for index in 7..<10 { XCTAssertTrue(places.slot(of: turns[index].id).isReal) }
+
+        // `seen` = [3550, 4150] (only realized turn 7). `near` = [2850, 4850] (unrealized turns 5 and 6).
+        places.look(offset: 3650, room: 400)
+        XCTAssertTrue(
+            places.slot(of: turns[6].id).isReal, "nearest unrealized turn entering viewport must realize first")
+        XCTAssertFalse(places.slot(of: turns[5].id).isReal, "farther turn must wait for next look pass")
+    }
 }
