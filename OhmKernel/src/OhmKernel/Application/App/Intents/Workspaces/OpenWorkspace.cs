@@ -22,7 +22,7 @@ namespace OhmKernel.Contracts;
 ///
 /// Refused with `BorrowedWorkspaceRequiresSpace` for a kind that opens only by
 /// borrowing, `NoStoredSession` when the core keeps no file or its file holds
-/// no session yet (`AdoptLegacySession` gives it its first), `StoredSessionClosed`
+/// no session yet (`InitializeStoredSession` gives it its first), `StoredSessionClosed`
 /// once the file's session was closed, and `InvalidSession` for a seed the core
 /// cannot hold.
 [MessageLimit(MessageLimitAttribute.SessionBytes)]

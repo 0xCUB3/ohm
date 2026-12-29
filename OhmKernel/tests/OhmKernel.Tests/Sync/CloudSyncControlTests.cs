@@ -13,7 +13,7 @@ public sealed partial class BrowserContractsTests {
     /// A core with iCloud sync configured and on, its transport state opened.
     private static OhmApp SyncingApp(bool awaitsAccountDecision = false, bool canReachCloud = true) {
         var app = new OhmApp();
-        app.Send(new OpenCloudTransport(TransportSchema, Legacy: null));
+        app.Send(new OpenCloudTransport(TransportSchema));
         if (awaitsAccountDecision) app.Send(new ObserveCloudAccountChange(CloudAccountTransition.SwitchAccounts));
         app.Send(new ConfigureCloudSync(canReachCloud));
         return app;
@@ -131,9 +131,9 @@ public sealed partial class BrowserContractsTests {
         using var directory = new StorageDirectory();
         var document = UntouchedSession().Document["session"]!.AsObject();
         using var app = new OhmApp(new AppConfiguration(directory.Path, DevicePlatform.Desktop));
-        app.Send(Adoption(document));
+        app.Send(Initialization(document));
         _ = TestWorkspaces.OpenStored(app);
-        app.Send(new OpenCloudTransport(TransportSchema, Legacy: null));
+        app.Send(new OpenCloudTransport(TransportSchema));
         app.Send(new SaveCloudEngineState([1]));
         app.Send(new ConfigureCloudSync(CanReachCloud: true));
         long start = Advance(app, new StartCloudSync()).Steps[0].Attempt;
@@ -150,9 +150,9 @@ public sealed partial class BrowserContractsTests {
         using var directory = new StorageDirectory();
         var document = UntouchedSession().Document["session"]!.AsObject();
         using var app = new OhmApp(new AppConfiguration(directory.Path, DevicePlatform.Desktop));
-        app.Send(Adoption(document));
+        app.Send(Initialization(document));
         _ = TestWorkspaces.OpenStored(app);
-        app.Send(new OpenCloudTransport(TransportSchema, Legacy: null));
+        app.Send(new OpenCloudTransport(TransportSchema));
         app.Send(new SaveCloudEngineState([1]));
         app.Send(new ConfigureCloudSync(CanReachCloud: true));
         long start = Advance(app, new StartCloudSync()).Steps[0].Attempt;

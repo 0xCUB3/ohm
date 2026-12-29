@@ -100,7 +100,7 @@ final class BrowserCloudSyncControllerTests: XCTestCase {
     /// What another device holding `session` keeps in iCloud.
     /// `core`, with its transport waiting for the person's account decision.
     private func awaitingAccountDecision(_ core: OhmKernel) throws -> OhmKernel {
-        try core.transport(OpenCloudTransport(recordSchema: BrowserCloudRecordCodec.currentSchemaVersion, legacy: nil))
+        try core.transport(OpenCloudTransport(recordSchema: BrowserCloudRecordCodec.currentSchemaVersion))
         try core.transport(ObserveCloudAccountChange(transition: .switchAccounts))
         return core
     }

@@ -69,11 +69,9 @@ public sealed unsafe partial class BrowserContractsTests {
 
     private static JsonObject StoredCore(Dictionary<string, byte[]> parts) => JsonNode.Parse(parts["core"])!.AsObject();
 
-    /// Gives an empty file `document` as its first session, as a launch does
-    /// when the installed release kept that session whole, with `journal`.
-    private static AdoptLegacySession Adoption(JsonObject document, JsonObject? journal = null) =>
-        new(new LegacySession(Core: null, WholeGraph: Bytes(document), History: [], journal is null ? null : Bytes(journal)),
-            Seed: null);
+    /// Gives an empty file `document` as its first session.
+    private static InitializeStoredSession Initialization(JsonObject document) =>
+        new(StoredSessionCodec.DecodeSession(document));
 
     /// Drains `app` until `done` holds for what arrived, starting from the
     /// changes an intent already `answered`: a change the core started
@@ -136,7 +134,7 @@ public sealed unsafe partial class BrowserContractsTests {
         var document = SavedSession().Document["session"]!.AsObject();
         using (var app = new OhmApp(new AppConfiguration(directory.Path, DevicePlatform.Desktop))) {
             Assert.Null(app.StoredSync);
-            app.Send(Adoption(document));
+            app.Send(Initialization(document));
             var workspace = TestWorkspaces.OpenStored(app).Workspace;
             for (int edit = 1; edit <= 20; edit++) app.Send(Renaming(workspace, document, $"Edit {edit}"));
             var announced = DrainUntil(app, changes => changes.OfType<Saved>().Any(saved => saved.Revision >= 21));
@@ -157,7 +155,7 @@ public sealed unsafe partial class BrowserContractsTests {
         using var directory = new StorageDirectory();
         var document = SavedSession().Document["session"]!.AsObject();
         using var app = new OhmApp(new AppConfiguration(directory.Path, DevicePlatform.Desktop));
-        _ = DrainUntil(app, changes => changes.OfType<Saved>().Any(), app.Send(Adoption(document)));
+        _ = DrainUntil(app, changes => changes.OfType<Saved>().Any(), app.Send(Initialization(document)));
         var workspace = TestWorkspaces.OpenStored(app).Workspace;
 
         // The worker's write fails and leaves the edit unwritten, with no
@@ -181,7 +179,7 @@ public sealed unsafe partial class BrowserContractsTests {
         using var directory = new StorageDirectory();
         var document = SavedSession().Document["session"]!.AsObject();
         using var app = new OhmApp(new AppConfiguration(directory.Path, DevicePlatform.Desktop));
-        _ = DrainUntil(app, changes => changes.OfType<Saved>().Any(), app.Send(Adoption(document)));
+        _ = DrainUntil(app, changes => changes.OfType<Saved>().Any(), app.Send(Initialization(document)));
         // Every write the core makes from here on leaves a `log.` row naming its part.
         using (var connection = SqliteConnection.Open(directory.File, Sqlite.OpenReadWrite)) {
             foreach (var operation in new[] { "INSERT", "UPDATE" })
@@ -206,7 +204,7 @@ public sealed unsafe partial class BrowserContractsTests {
         second["tabs"] = new JsonArray(); second["folders"] = new JsonArray(); second["history"] = new JsonArray();
         document["spaces"]!.AsArray().Add(second);
         using var app = new OhmApp(new AppConfiguration(directory.Path, DevicePlatform.Desktop));
-        var answered = app.Send(Adoption(document));
+        var answered = app.Send(Initialization(document));
         var (workspace, opened) = TestWorkspaces.OpenStored(app);
         var session = app.Workspace(workspace);
         var sync = app.StoredSync!;
@@ -249,7 +247,7 @@ public sealed unsafe partial class BrowserContractsTests {
         document.Remove("disposableSeedMarker");
         Dictionary<string, byte[]> before;
         using (var app = new OhmApp(new AppConfiguration(directory.Path, DevicePlatform.Desktop))) {
-            var answered = app.Send(Adoption(document));
+            var answered = app.Send(Initialization(document));
             var (_, opened) = TestWorkspaces.OpenStored(app);
             var sync = app.StoredSync!;
             sync.Flush();
@@ -287,8 +285,8 @@ public sealed unsafe partial class BrowserContractsTests {
         var document = fixture.Document["session"]!.AsObject();
         var device = Guid.NewGuid();
         var journal = JournalDocument(SyncTabRecord(fixture.Tab, fixture.Space, 9, device));
+        WriteStoredFile(directory.File, document, journal);
         using var app = new OhmApp(new AppConfiguration(directory.Path, DevicePlatform.Desktop));
-        app.Send(Adoption(document, journal));
         app.Send(Renaming(TestWorkspaces.OpenStored(app).Workspace, document, "Edited before staging"));
         app.Send(new AcknowledgeUploads([new(new(SyncRecordKind.Tab, fixture.Tab), new SyncVersion(9, device))], []));
 
@@ -378,13 +376,13 @@ public sealed unsafe partial class BrowserContractsTests {
         Assert.Equal(new NoStoredSession(), app.Refuse(new OpenWorkspace(WorkspaceKind.Persistent, Seed: null)));
         Volatile.Write(ref wakes, 0);
         Assert.Equal(CoreStatus.Ok, app.SetWake(&CountWake, 42));
-        var adoption = Adoption(SavedSession().Document["session"]!.AsObject());
+        var initialization = Initialization(SavedSession().Document["session"]!.AsObject());
         // The file now holds a session, which opens as a workspace of its own.
         // Its first save runs behind the intent: a save that lands before the
         // intent answers travels in that answer, and one that lands after
         // wakes the host once for a drain.
-        var answer = app.Send(adoption);
-        Assert.Equal([typeof(SessionAdopted)], answer.Where(change => change is not Saved).Select(change => change.GetType()));
+        var answer = app.Send(initialization);
+        Assert.Equal([typeof(SessionInitialized)], answer.Where(change => change is not Saved).Select(change => change.GetType()));
         if (answer.OfType<Saved>().SingleOrDefault() is { } early) {
             Assert.Equal(new Saved(1), early);
         } else {
@@ -394,8 +392,8 @@ public sealed unsafe partial class BrowserContractsTests {
             Assert.Equal([new Saved(1)], app.Drain());
         }
         Assert.Empty(app.Drain());
-        // The file holds a session now, so a second adoption finds nothing to do.
-        Assert.Empty(app.Send(adoption));
+        // The file holds a session now, so a second initialization finds nothing to do.
+        Assert.Empty(app.Send(initialization));
         Assert.Equal(CoreStatus.Ok, app.SetWake(null, 0));
 
         var opened = Assert.Single(app.Send(new OpenWorkspace(WorkspaceKind.Persistent, Seed: null)).OfType<WorkspaceOpened>());
@@ -408,7 +406,7 @@ public sealed unsafe partial class BrowserContractsTests {
         using var directory = new StorageDirectory();
         var document = SavedSession().Document["session"]!.AsObject();
         using (var seed = new OhmApp(new AppConfiguration(directory.Path, DevicePlatform.Desktop)))
-            _ = DrainUntil(seed, changes => changes.OfType<Saved>().Any(), seed.Send(Adoption(document)));
+            _ = DrainUntil(seed, changes => changes.OfType<Saved>().Any(), seed.Send(Initialization(document)));
 
         var announced = new ConcurrentQueue<Change>();
         var storage = SessionStorage.Open(directory.Path, announced.Enqueue, out var loaded);
@@ -565,7 +563,7 @@ public sealed unsafe partial class BrowserContractsTests {
         using var directory = new StorageDirectory();
         var document = SavedSession().Document["session"]!.AsObject();
         using (var seed = new OhmApp(new AppConfiguration(directory.Path, DevicePlatform.Desktop)))
-            _ = DrainUntil(seed, changes => changes.OfType<Saved>().Any(), seed.Send(Adoption(document)));
+            _ = DrainUntil(seed, changes => changes.OfType<Saved>().Any(), seed.Send(Initialization(document)));
 
         var client = new AppClient(directory.Path);
         var opened = client.Send(new OpenWorkspace(WorkspaceKind.Persistent, Seed: null));

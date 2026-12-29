@@ -18,7 +18,6 @@ extension BrowserCloudSyncController {
             )
             return
         }
-        let defaults = defaults ?? .standard
         let remoteService = configuration.map {
             CloudKitBrowserCloudSyncRemoteService(configuration: $0)
         }
@@ -31,7 +30,6 @@ extension BrowserCloudSyncController {
         self.init(
             core: core,
             configuration: configuration,
-            legacyState: .production(defaults: defaults),
             remoteService: remoteService,
             transportFactory: transportFactory
         )

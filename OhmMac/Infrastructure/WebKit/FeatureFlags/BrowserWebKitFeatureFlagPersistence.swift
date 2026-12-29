@@ -9,6 +9,8 @@ final class UserDefaultsBrowserWebKitFeatureFlagPersistence:
     BrowserWebKitFeatureFlagPersisting
 {
     static let currentKey = "ohm.webkit-feature-flag-overrides.v1"
+    /// The versioned slot that held whether pages keep to 60 frames a second.
+    private static let frameRateSlot = "PreferPageRenderingUpdatesNear60FPSEnabled.v2"
 
     private let defaults: UserDefaults
     private let key: String
@@ -39,7 +41,7 @@ final class UserDefaultsBrowserWebKitFeatureFlagPersistence:
     /// Saves `overrides`, keeping the frame-rate slot an earlier release
     /// wrote, so that release still finds it.
     func save(_ overrides: [String: BrowserWebKitFeatureFlagOverride]) {
-        let slot = BrowserLegacyDeviceDefaults.frameRateSlot
+        let slot = Self.frameRateSlot
         var storedValues: [String: Any] = overrides.mapValues(\.rawValue)
         storedValues[slot] = defaults.dictionary(forKey: key)?[slot]
         guard !storedValues.isEmpty else {

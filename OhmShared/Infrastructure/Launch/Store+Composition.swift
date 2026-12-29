@@ -16,7 +16,7 @@ extension BrowserStore {
             return try isolatedLaunch(core: core, launchEnvironment: launchEnvironment)
         }
         let favicons: any BrowserFaviconStoring = BrowserFaviconFileStore.production() ?? InMemoryBrowserFaviconStore()
-        let stored = try migratedStorage(core: core, legacy: .installed, favicons: favicons, seed: nil)
+        let stored = try storedStorage(core: core, favicons: favicons, seed: nil)
         return production(
             stored: stored, core: core, favicons: favicons, credentialVault: KeychainCredentialVault(core: core))
     }
@@ -82,14 +82,13 @@ extension BrowserStore {
         core: OhmKernel, launchEnvironment: BrowserLaunchEnvironment, isolationID: String
     ) throws -> BrowserStore? {
         let namespace = BrowserLaunchEnvironment.isolatedDefaultsSuiteName(isolationID: isolationID)
-        guard let directory = core.storageDirectory, let defaults = UserDefaults(suiteName: namespace) else {
+        guard let directory = core.storageDirectory else {
             return nil
         }
         let favicons = BrowserFaviconFileStore(
             rootDirectory: directory.appendingPathComponent("Favicons", isDirectory: true))
-        let stored = try migratedStorage(
-            core: core, legacy: BrowserLegacySessionDefaults(defaults: defaults, journalDefaults: []),
-            favicons: favicons, seed: isolatedFixtureSeed(for: launchEnvironment))
+        let stored = try storedStorage(
+            core: core, favicons: favicons, seed: isolatedFixtureSeed(for: launchEnvironment))
         // A review package signed without the app's provisioning profile
         // can't reach the Keychain, so a launch that asks keeps its
         // passwords in memory while the rest of its store persists.
@@ -133,16 +132,10 @@ extension BrowserStore {
     }
 
     /// Opens the session `core` keeps in its file. On the first launch whose
-    /// file holds none, the core carries the installed release's defaults
-    /// session, history and sync journal into the file, or installs `seed`
-    /// when there is nothing it can carry, or without one the session a first
-    /// launch starts with; the images the installed session held inside its
-    /// tabs land in `favicons`. The legacy values are left in place, so this
-    /// is also the seam an upgrade test drives with its own directory,
-    /// defaults suite and favicon store.
-    static func migratedStorage(
-        core: OhmKernel, legacy: BrowserLegacySessionDefaults, favicons: any BrowserFaviconStoring,
-        seed: SessionState.Seed?
+    /// file holds none, the core installs `seed` or, without one, the session
+    /// a first launch starts with.
+    static func storedStorage(
+        core: OhmKernel, favicons: any BrowserFaviconStoring, seed: SessionState.Seed?
     ) throws -> BrowserCoreSessionAuthority {
         guard let directory = core.storageDirectory else {
             preconditionFailure("A core that keeps nothing on disk has no stored session to open.")
@@ -152,12 +145,7 @@ extension BrowserStore {
             if let opened = try openStored(core: core, favicons: favicons) {
                 stored = opened
             } else {
-                let adoption = AdoptLegacySession(installed: legacy.values, seed: seed)
-                for adopted in try core.send(adoption).compactMap(\.sessionAdopted) {
-                    for favicon in adopted.favicons {
-                        favicons.reconcile(favicon.image, tabID: favicon.tabID)
-                    }
-                }
+                try core.send(InitializeStoredSession(seed: seed))
                 stored = try BrowserCoreSessionAuthority.openStored(in: core, favicons: favicons)
             }
             return stored

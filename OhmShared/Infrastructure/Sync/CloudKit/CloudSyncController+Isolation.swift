@@ -8,14 +8,13 @@ extension BrowserCloudSyncController {
         configuration: BrowserCloudSyncConfiguration? = .configured()
     ) -> BrowserCloudSyncController {
         guard let configuration = configuration?.isolated(for: environment),
-            let profileID = environment.persistentIsolationID
+            environment.persistentIsolationID != nil
         else {
             return BrowserCloudSyncController(
                 core: core, configuration: nil, remoteService: nil, transportFactory: nil)
         }
         let controller = BrowserCloudSyncController(
             core: core, configuration: configuration,
-            legacyState: .isolated(localProfileID: profileID, configuration: configuration),
             remoteService: CloudKitBrowserCloudSyncRemoteService(configuration: configuration),
             transportFactory: CloudKitBrowserCloudSyncTransportFactory(configuration: configuration, core: core)
         )

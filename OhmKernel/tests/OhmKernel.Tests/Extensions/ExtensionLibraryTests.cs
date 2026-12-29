@@ -94,7 +94,7 @@ public sealed partial class BrowserContractsTests {
             EngineCapability[] capabilities = [.. EngineCapability.Required, EngineCapability.Extensions];
             webKit = App.RegisterEngine(new EngineRegistration(EngineKind.WebKit, capabilities, IsDefault: true), WebKit.Run);
             chromium = App.RegisterEngine(new EngineRegistration(EngineKind.Chromium, capabilities, IsDefault: false), Chromium.Run);
-            if (directory is not null && App.StoredSync is null) App.Send(Adoption(session.AsObject()));
+            if (directory is not null && App.StoredSync is null) App.Send(Initialization(session.AsObject()));
             workspace = directory is null ? TestWorkspaces.Open(App, session) : TestWorkspaces.OpenStored(App).Workspace;
             App.Send(new OpenWindow(window, workspace, Saved: false, null, null, [], RestoresTabs: true));
         }

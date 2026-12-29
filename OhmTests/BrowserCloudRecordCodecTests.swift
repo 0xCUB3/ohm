@@ -95,7 +95,7 @@ final class BrowserCloudRecordCodecTests: XCTestCase {
         // The schema is kept beside the archived fields in the core's device
         // store, since the archive leaves it out.
         let core = OhmKernel()
-        try core.transport(OpenCloudTransport(recordSchema: BrowserCloudRecordCodec.currentSchemaVersion, legacy: nil))
+        try core.transport(OpenCloudTransport(recordSchema: BrowserCloudRecordCodec.currentSchemaVersion))
         try core.transport(RecordCloudFields(updated: [CloudRecordFields(record: server)], removed: []))
         let kept = try core.query(CloudFieldsOf(recordNames: [server.recordID.recordName])).records
         let base = try XCTUnwrap(kept.first?.record(for: server.recordID))

@@ -72,13 +72,10 @@ struct WebKitBrowserWebsiteDataStoreRemover: BrowserEngineProfileRemoving {
         try await removePersistentDataStore(forProfile: profileID)
     }
 
-    /// Removes the stores this launch opens for the profile `profileID`, which in a named
-    /// isolated launch are never the installed app's.
+    /// Removes the store this launch opens for the profile `profileID`, which in a named
+    /// isolated launch is never the installed app's.
     func removePersistentDataStore(forProfile profileID: UUID) async throws {
-        let identifier = storeIdentifier(profileID)
-        try await removePersistentDataStore(identifier: identifier)
-        try await removePersistentDataStore(
-            identifier: BrowserLegacyExtensionWebsiteDataStore.identifier(forProfileID: identifier))
+        try await removePersistentDataStore(identifier: storeIdentifier(profileID))
     }
 
     private func removePersistentDataStore(identifier: UUID) async throws {

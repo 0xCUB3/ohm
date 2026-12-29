@@ -43,7 +43,6 @@ final class BrowserCloudSyncController {
     }
 
     @ObservationIgnored private let core: OhmKernel
-    @ObservationIgnored private let legacyState: BrowserLegacyCloudSyncState?
     @ObservationIgnored private let remoteService: (any BrowserCloudSyncRemoteService)?
     @ObservationIgnored private let transportFactory: (any BrowserCloudSyncTransportFactory)?
     @ObservationIgnored private let retryDelay: Duration
@@ -66,13 +65,12 @@ final class BrowserCloudSyncController {
 
     init(
         core: OhmKernel, configuration: BrowserCloudSyncConfiguration?,
-        legacyState: BrowserLegacyCloudSyncState? = nil, remoteService: (any BrowserCloudSyncRemoteService)?,
+        remoteService: (any BrowserCloudSyncRemoteService)?,
         transportFactory: (any BrowserCloudSyncTransportFactory)?, retryDelay: Duration = .seconds(30),
         refreshCooldown: Duration = BrowserCloudSyncController.defaultRefreshCooldown,
         accountCheckDeadline: Duration = .seconds(10)
     ) {
         self.core = core
-        self.legacyState = legacyState
         self.remoteService = remoteService
         self.transportFactory = transportFactory
         self.retryDelay = retryDelay
@@ -231,8 +229,7 @@ final class BrowserCloudSyncController {
     }
     private func openTransportState() async throws {
         guard !isTransportStateOpen else { return }
-        let legacy = try core.query(CloudTransport()).isAdopted ? nil : legacyState?.read()
-        let open = OpenCloudTransport(recordSchema: BrowserCloudRecordCodec.transportVersion, legacy: legacy)
+        let open = OpenCloudTransport(recordSchema: BrowserCloudRecordCodec.transportVersion)
         try await onCore { _ = try $0.transport(open) }
         isTransportStateOpen = true
     }

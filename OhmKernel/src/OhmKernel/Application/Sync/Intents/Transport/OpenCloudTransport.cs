@@ -7,32 +7,19 @@ namespace OhmKernel.Contracts;
 /// are left behind, so records the older build skipped are fetched again and
 /// no upload builds on a server copy it could not read; everything else is
 /// kept.
-///
-/// The first time, it carries the state an installed release kept in the
-/// transport's own file into the device store: `Legacy` is that file exactly
-/// as the host read it, or null when there is none. A pause older builds kept
-/// for an ordinary record race is dropped. The state and the adoption's
-/// marker are saved together, and the file is never changed, so a release
-/// from before this one still reads it. Later, `Legacy` is ignored and the
-/// host need not read the file: `CloudTransportState.IsAdopted` says so. A
-/// file that does not read is `LegacyCloudStateUnreadable`, and nothing is
-/// adopted.
-[MessageLimit(MessageLimitAttribute.LegacySyncBytes)]
-public sealed record OpenCloudTransport(int RecordSchema, byte[]? Legacy) : CloudTransportIntent {
+public sealed record OpenCloudTransport(int RecordSchema) : CloudTransportIntent {
     #region Actions - Sync
 
-    /// Starts the transport under the schema it reads, adopting the installed
-    /// release's file the first time. The caller holds the lock.
+    /// Starts the transport under the schema it reads, initializing its state
+    /// on first open. The caller holds the lock.
     private void Open(CloudTransportStore transport) {
         if (!transport.Adopted) {
-            var (legacy, fields) = Legacy is { } bytes
-                ? LegacyCloudTransportDocument.Read(bytes, RecordSchema)
-                : (CloudTransportRecord.Initial(RecordSchema), []);
+            var state = CloudTransportRecord.Initial(RecordSchema);
             bool recovers = transport.Storage is { CloudRecoveryRequested: true };
-            if (recovers) (legacy, fields) = (legacy.Recovering(), []);
-            if (transport.ResetsOnAdoption && !legacy.AwaitsAccountDecision)
-                (legacy, fields) = (CloudTransportRecord.Initial(RecordSchema), []);
-            transport.Save(legacy, new CloudFieldWrite(Clearing: true, fields, []), DeviceAdoption.CloudTransport);
+            if (recovers) state = state.Recovering();
+            if (transport.ResetsOnAdoption && !state.AwaitsAccountDecision)
+                state = CloudTransportRecord.Initial(RecordSchema);
+            transport.Save(state, CloudFieldWrite.Cleared, DeviceAdoption.CloudTransport);
             transport.Adopted = true;
             transport.ResetsOnAdoption = false;
             transport.Device.NoteAdopted(DeviceAdoption.CloudTransport);

@@ -121,7 +121,6 @@ internal static class RecordedIntents {
                 Text("preference"), arguments["value"]!))],
             "preferences.translation_rule" => [new SetAppPreferences(workspace, Translating(current.AppPreferences ?? AppPreferences.Default,
                 Text("sourceID"), Text("targetID"), arguments["isEnabled"]!.GetValue<bool>()))],
-            "preferences.import" => [new ImportAppPreferences(workspace, Legacy(arguments["legacy"]!.AsObject()))],
             "space.browsing_preferences" => Browsing(workspace, Id("spaceId"), StoredSessionCodec.DecodeBrowsingPreferences(arguments["value"])),
             "space.search_provider.upsert" => Upserted(workspace, Id("spaceId"), arguments),
             "space.search_provider.remove" => [new RemoveSearchProvider(Argument("id"))],
@@ -232,13 +231,6 @@ internal static class RecordedIntents {
         },
         _ => throw new ArgumentOutOfRangeException(nameof(preference), preference, "The recording sets no other preference.")
     };
-
-    /// The legacy preferences a recorded import carried.
-    private static LegacyAppPreferences Legacy(JsonObject legacy) => new(legacy["startupBehavior"]?.GetValue<string>(),
-        legacy["offersTranslation"]?.GetValue<bool>(), legacy["automaticallyTranslates"]?.GetValue<bool>(),
-        legacy["translationRules"]?.GetValue<string>(), legacy["checksSpelling"]?.GetValue<bool>(),
-        legacy["automaticallyEntersPictureInPicture"]?.GetValue<bool>(), legacy["savedTabClosePolicy"]?.GetValue<string>(),
-        legacy["savedTabFaviconReturnsToSavedURL"]?.GetValue<bool>(), legacy["splitFocusFollowsMouse"]?.GetValue<bool>());
 
     /// The Spaces a recorded reorder left, which moved the ones at `offsets`
     /// to before the one at `destination`, as a list's move does.
