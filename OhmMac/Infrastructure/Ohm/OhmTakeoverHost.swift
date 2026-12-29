@@ -5,6 +5,7 @@ import OhmAgentRuntime
 import OhmCore
 import OhmDeviceLink
 import OhmDeviceLinkHost
+import Synchronization
 
 /// Host-side coordinator for remote Live Page takeover and per-thread remote agent surfaces.
 /// Enforces `LinkedTakeoverGate` on every open, frame, input batch, disconnect, lock, and completion,
@@ -100,6 +101,8 @@ final class OhmTakeoverHost {
         var applyWaiters: [CheckedContinuation<Void, Never>] = []
         /// Whether the chat still had its simulator when last asked. Only the device controller knows.
         var holdsDevice = true
+        let fastState = OhmTakeoverCapture.FastMediaState()
+        var usesQUIC = false
         private(set) var focus: OhmTakeoverFocus?
         var watchdogTask: Task<Void, Never>?
 
@@ -122,7 +125,11 @@ final class OhmTakeoverHost {
                 document: { page.committedNavigationCount },
                 look: { [input] in await input.focusedField(on: .browserPage(page)) })
             // The viewer opens its keyboard for a field, so the news doesn't wait for the page to look different.
-            focus.onChange = { [weak capture] in capture?.requestKeyFrame() }
+            focus.onChange = { [weak self, weak capture] in
+                guard let self else { return }
+                self.fastState.setFocused(self.focus?.current != nil)
+                capture?.requestKeyFrame()
+            }
             self.focus = focus
         }
 
@@ -132,6 +139,7 @@ final class OhmTakeoverHost {
             guard size != lastContentSize else { return }
             lastContentSize = size
             geometryGeneration += 1
+            fastState.setGeneration(geometryGeneration)
             credits.requestKeyFrame()
             capture.requestKeyFrame()
         }
@@ -537,13 +545,29 @@ final class OhmTakeoverHost {
                 await self.endSession(session, reason: .hostStopped)
             }
         }
-        capture.start(
-            hasCredit: { [weak session] in session?.credits.hasCredit == true },
-            onFrame: {
-                [weak self, weak session] encoded, _ in
-                guard let self, let session else { return false }
-                return await self.emitFrame(encoded, for: session)
-            })
+        let mediaOffer: MediaSessionOffer?
+        if (request.mediaVersion ?? 0) >= MediaWire.version,
+            let offer = await capture.startMediaSession(
+                requestedMaxFPS: request.maxFPS, fastState: session.fastState,
+                onClosed: { [weak self, weak session] in
+                    Task { @MainActor in
+                        guard let self, let session, self.active === session, session.usesQUIC else { return }
+                        await self.endSession(session, reason: .disconnected, notifyPeer: false)
+                    }
+                })
+        {
+            session.usesQUIC = true
+            mediaOffer = offer
+        } else {
+            mediaOffer = nil
+            capture.start(
+                hasCredit: { [weak session] in session?.credits.hasCredit == true },
+                onFrame: {
+                    [weak self, weak session] encoded, _ in
+                    guard let self, let session else { return false }
+                    return await self.emitFrame(encoded, for: session)
+                })
+        }
         let size = resolved.target.contentSize
         return TakeoverOpenResponse(
             takeoverID: takeoverID, geometryGeneration: session.geometryGeneration,
@@ -551,7 +575,7 @@ final class OhmTakeoverHost {
             siteHost: resolved.target.siteHost, title: resolved.target.title,
             hostName: await bridge.identity().name, isWaitingApproval: resolved.isWaitingApproval,
             signInNeed: resolved.signInNeed, targetKind: resolved.target.kind,
-            initialCredits: TakeoverWire.maxUnackedFrames)
+            initialCredits: TakeoverWire.maxUnackedFrames, media: mediaOffer)
     }
 
     private func update(_ request: TakeoverUpdateRequest, peer: PeerContext) async -> TakeoverUpdateResponse {
@@ -820,6 +844,8 @@ final class OhmTakeoverHost {
 
     private func endSession(_ session: ActiveSession, reason: TakeoverEndReason, notifyPeer: Bool = true) async {
         guard active === session else { return }
+        session.fastState.revoke()
+        if session.usesQUIC { MediaQUICHost.shared.closeSession() }
         active = nil
         if case .tab(_, _, let page) = session.target.source { page.isWatchedRemotely = false }
         session.focus?.stop()

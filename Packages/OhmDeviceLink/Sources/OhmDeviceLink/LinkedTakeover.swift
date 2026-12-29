@@ -78,10 +78,15 @@ public struct TakeoverOpenRequest: Codable, Sendable, Equatable {
     public let viewportWidth: Int
     public let viewportHeight: Int
     public let prefersH264: Bool
+    public let mediaVersion: Int?
+    public let maxFPS: Int?
 
-    public init(target: TakeoverTargetRef, viewportWidth: Int, viewportHeight: Int, prefersH264: Bool = true) {
-        (self.target, self.viewportWidth, self.viewportHeight, self.prefersH264) = (
-            target, viewportWidth, viewportHeight, prefersH264
+    public init(
+        target: TakeoverTargetRef, viewportWidth: Int, viewportHeight: Int, prefersH264: Bool = true,
+        mediaVersion: Int? = MediaWire.version, maxFPS: Int? = 60
+    ) {
+        (self.target, self.viewportWidth, self.viewportHeight, self.prefersH264, self.mediaVersion, self.maxFPS) = (
+            target, viewportWidth, viewportHeight, prefersH264, mediaVersion, maxFPS
         )
     }
 }
@@ -98,18 +103,20 @@ public struct TakeoverOpenResponse: Codable, Sendable, Equatable {
     public let signInNeed: SignInNeed?
     public let targetKind: RemoteAgentSurface.Kind
     public let initialCredits: Int
+    public let media: MediaSessionOffer?
 
     public init(
         takeoverID: UUID, geometryGeneration: Int, contentWidth: Int, contentHeight: Int, siteHost: String,
         title: String, hostName: String, isWaitingApproval: Bool, signInNeed: SignInNeed? = nil,
-        targetKind: RemoteAgentSurface.Kind = .tab, initialCredits: Int = TakeoverWire.maxUnackedFrames
+        targetKind: RemoteAgentSurface.Kind = .tab, initialCredits: Int = TakeoverWire.maxUnackedFrames,
+        media: MediaSessionOffer? = nil
     ) {
         (
             self.takeoverID, self.geometryGeneration, self.contentWidth, self.contentHeight, self.siteHost, self.title,
-            self.hostName, self.isWaitingApproval, self.signInNeed, self.targetKind, self.initialCredits
+            self.hostName, self.isWaitingApproval, self.signInNeed, self.targetKind, self.initialCredits, self.media
         ) = (
             takeoverID, geometryGeneration, contentWidth, contentHeight, siteHost, title, hostName, isWaitingApproval,
-            signInNeed, targetKind, initialCredits
+            signInNeed, targetKind, initialCredits, media
         )
     }
 }
@@ -241,6 +248,26 @@ public struct TakeoverRect: Codable, Sendable, Equatable {
     }
 }
 
+/// Cursor shape reported by the host for low-latency local cursor rendering.
+public enum TakeoverCursorShape: String, Codable, Sendable, Equatable {
+    case arrow
+    case iBeam
+    case pointingHand
+    case crosshair
+    case resize
+}
+
+/// Optional bidirectional clipboard payload synced only in control mode and never for concealed items.
+public struct TakeoverClipboardPayload: Codable, Sendable, Equatable {
+    public let text: String?
+    public let pngData: Data?
+    public let fileURLs: [String]?
+
+    public init(text: String? = nil, pngData: Data? = nil, fileURLs: [String]? = nil) {
+        (self.text, self.pngData, self.fileURLs) = (text, pngData, fileURLs)
+    }
+}
+
 public struct TakeoverUpdateResponse: Codable, Sendable, Equatable {
     public let accepted: Bool
     public let geometryGeneration: Int
@@ -262,13 +289,18 @@ public struct TakeoverUpdateResponse: Codable, Sendable, Equatable {
     public let siteOrigin: String?
     /// True when the host understands `TakeoverInputEvent.secretRole` and re-checks origins at fill time.
     public let supportsCredentialFill: Bool?
+    /// Optional host cursor shape when reported.
+    public let cursorShape: TakeoverCursorShape?
+    /// Optional clipboard update from the host when in control mode.
+    public let clipboard: TakeoverClipboardPayload?
 
     public init(
         accepted: Bool, geometryGeneration: Int, textInputFocused: Bool = false, rejectedStaleGeometry: Bool = false,
         textInputPoint: TakeoverPoint? = nil, textInputRect: TakeoverRect? = nil,
         textInputKind: TakeoverFieldKind? = nil, textInputHasUsername: Bool? = nil,
         textInputHasPassword: Bool? = nil, textInputBlocked: Bool? = nil,
-        siteHost: String? = nil, siteOrigin: String? = nil, supportsCredentialFill: Bool? = nil
+        siteHost: String? = nil, siteOrigin: String? = nil, supportsCredentialFill: Bool? = nil,
+        cursorShape: TakeoverCursorShape? = nil, clipboard: TakeoverClipboardPayload? = nil
     ) {
         (self.accepted, self.geometryGeneration, self.textInputFocused, self.rejectedStaleGeometry) = (
             accepted, geometryGeneration, textInputFocused, rejectedStaleGeometry
@@ -278,6 +310,7 @@ public struct TakeoverUpdateResponse: Codable, Sendable, Equatable {
         )
         (self.textInputHasUsername, self.textInputHasPassword) = (textInputHasUsername, textInputHasPassword)
         (self.siteHost, self.siteOrigin, self.supportsCredentialFill) = (siteHost, siteOrigin, supportsCredentialFill)
+        (self.cursorShape, self.clipboard) = (cursorShape, clipboard)
     }
 
     public init(from decoder: Decoder) throws {
@@ -296,6 +329,8 @@ public struct TakeoverUpdateResponse: Codable, Sendable, Equatable {
         siteHost = try container.decodeIfPresent(String.self, forKey: .siteHost)
         siteOrigin = try container.decodeIfPresent(String.self, forKey: .siteOrigin)
         supportsCredentialFill = try container.decodeIfPresent(Bool.self, forKey: .supportsCredentialFill)
+        cursorShape = try? container.decodeIfPresent(TakeoverCursorShape.self, forKey: .cursorShape)
+        clipboard = try? container.decodeIfPresent(TakeoverClipboardPayload.self, forKey: .clipboard)
     }
 }
 

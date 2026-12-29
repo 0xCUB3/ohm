@@ -57,7 +57,7 @@ public struct SecretFieldCover: Decodable, Equatable, Sendable {
         if (el.type === 'hidden' || !el.value) continue;
         if (signsIn && /one-time-code/.test(el.autocomplete) && !isCard(el.value)) continue;
         const isSecret = el.type === 'password' || secret.test(names(el));
-        if ((isSecret && !signsIn) || number.test(names(el)) || code.test(names(el)) || isCard(el.value)) {
+        if ((isSecret && (!signsIn || el.type !== 'password')) || number.test(names(el)) || code.test(names(el)) || isCard(el.value)) {
         add(el.getBoundingClientRect(), at);
         }
         }

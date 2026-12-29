@@ -134,6 +134,7 @@ public struct LinkCandidate: Identifiable, Sendable, Equatable, Hashable {
 public protocol LinkPipe: Sendable {
     var routeKind: LinkRouteKind { get }
     var maxFrameBytes: Int { get }
+    var remoteHost: String? { get }
     func sendFrame(_ data: Data) async throws
     func receiveFrame() async throws -> Data
     func close() async
@@ -141,6 +142,7 @@ public protocol LinkPipe: Sendable {
 
 extension LinkPipe {
     public var maxFrameBytes: Int { 4 * 1024 * 1024 }
+    public var remoteHost: String? { nil }
 
     /// Receives a frame, closing the pipe and throwing `DeviceLinkError.timeout` if none arrives in time.
     public func receiveFrame(timeout: Duration) async throws -> Data {

@@ -5,6 +5,7 @@ import OhmDeviceLink
 import OhmDeviceLinkHost
 @preconcurrency import ScreenCaptureKit
 import SwiftUI
+import Synchronization
 
 /// A single local decision owns the catalog and any stream opened from it, independently of Ask.
 @MainActor
@@ -91,7 +92,11 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         var heartbeat = ContinuousClock.now
         var size: CGSize
         var applying = false
+        var applyWaiters: [CheckedContinuation<Void, Never>] = []
         var desktop: DesktopProtection?
+        let fastState = OhmTakeoverCapture.FastMediaState()
+        var usesQUIC = false
+        var safetyTask: Task<Void, Never>?
         private(set) var focus: OhmTakeoverFocus?
 
         init(
@@ -104,11 +109,16 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             self.capture = capture
             self.eligible = eligible
             size = Self.contentSize(target)
+            fastState.setGeneration(generation)
             guard case .browserPage(let page) = target else { return }
             let focus = OhmTakeoverFocus(
                 document: { page.committedNavigationCount },
                 look: { [input] in await input.focusedField(on: .browserPage(page)) })
-            focus.onChange = { [weak capture] in capture?.requestKeyFrame() }
+            focus.onChange = { [weak self, weak capture] in
+                guard let self else { return }
+                self.fastState.setFocused(self.focus?.current != nil)
+                capture?.requestKeyFrame()
+            }
             self.focus = focus
         }
 
@@ -154,13 +164,21 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             guard size != current else { return }
             size = current
             generation += 1
+            fastState.setGeneration(generation)
             capture.requestKeyFrame()
         }
 
         func close() {
+            fastState.revoke()
+            safetyTask?.cancel()
+            safetyTask = nil
+            if usesQUIC { MediaQUICHost.shared.closeSession() }
             focus?.stop()
             input.releaseHeldInputs(on: target)
             capture.stop()
+            let waiters = applyWaiters
+            applyWaiters.removeAll()
+            for waiter in waiters { waiter.resume() }
         }
     }
 
@@ -668,23 +686,53 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             guard let self, let stream, active === stream else { return }
             end(.hostStopped)
         }
-        capture.start(
-            hasCredit: { [weak self, weak stream] in
-                guard let self, let stream, active === stream else { return false }
-                if stream.desktop != nil && (!unlocked || !stream.eligible()) {
-                    end(.permissionRevoked)
-                    return false
+        let mediaOffer: MediaSessionOffer?
+        if (request.mediaVersion ?? 0) >= MediaWire.version,
+            let offer = await capture.startMediaSession(
+                requestedMaxFPS: request.maxFPS, fastState: stream.fastState,
+                onClosed: { [weak self, weak stream] in
+                    Task { @MainActor in
+                        guard let self, let stream, self.active === stream, stream.usesQUIC else { return }
+                        self.end(.disconnected)
+                    }
+                })
+        {
+            stream.usesQUIC = true
+            mediaOffer = offer
+            if stream.desktop != nil {
+                stream.safetyTask = Task { [weak self, weak stream] in
+                    while !Task.isCancelled {
+                        try? await Task.sleep(for: .milliseconds(200))
+                        guard let self, let stream, self.active === stream else { return }
+                        if !unlocked || !stream.eligible() {
+                            stream.fastState.revoke()
+                            MediaQUICHost.shared.closeSession()
+                            self.end(.permissionRevoked)
+                            return
+                        }
+                    }
                 }
-                return stream.credits.hasCredit
-            },
-            onFrame: {
-                [weak self, weak stream, weak owner] frame, _ in
-                guard let self, let stream, let owner else { return false }
-                return await emit(frame, stream: stream, owner: owner)
-            })
+            }
+        } else {
+            mediaOffer = nil
+            capture.start(
+                hasCredit: { [weak self, weak stream] in
+                    guard let self, let stream, active === stream else { return false }
+                    if stream.desktop != nil && (!unlocked || !stream.eligible()) {
+                        end(.permissionRevoked)
+                        return false
+                    }
+                    return stream.credits.hasCredit
+                },
+                onFrame: {
+                    [weak self, weak stream, weak owner] frame, _ in
+                    guard let self, let stream, let owner else { return false }
+                    return await emit(frame, stream: stream, owner: owner)
+                })
+        }
         return .init(
             takeoverID: stream.id, geometryGeneration: stream.generation, contentWidth: Int(stream.size.width),
-            contentHeight: Int(stream.size.height), title: title, mode: mode)
+            contentHeight: Int(stream.size.height), title: title, mode: mode, media: mediaOffer)
     }
 
     /// Inspect every layer. Quartz input can reach a window even when the compositor omitted it.
@@ -813,7 +861,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         if !request.events.isEmpty {
             guard request.events.count <= 128,
                 request.events.reduce(0, { $0 + ($1.text?.utf16.count ?? 0) }) <= 4096,
-                !owner.changing, !stream.applying,
+                !owner.changing,
                 gate.allowsInput(
                     authorized: live, control: owner.mode == .control,
                     authenticated: owner.authenticated && hasAccessibility, sameStream: active === stream,
@@ -821,8 +869,29 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             else {
                 return .init(accepted: false, geometryGeneration: stream.generation)
             }
-            stream.applying = true
-            defer { stream.applying = false }
+            // Serialize concurrent input batches strictly in arrival order (baton passing) instead of dropping events.
+            if stream.applying {
+                await withCheckedContinuation { stream.applyWaiters.append($0) }
+            } else {
+                stream.applying = true
+            }
+            defer {
+                if !stream.applyWaiters.isEmpty {
+                    stream.applyWaiters.removeFirst().resume()
+                } else {
+                    stream.applying = false
+                }
+            }
+            let stillLive = await current(peer)
+            guard active === stream, !owner.changing,
+                authorized(owner, peer: peer, current: stillLive, eligible: stream.eligible()),
+                gate.allowsInput(
+                    authorized: stillLive, control: owner.mode == .control,
+                    authenticated: owner.authenticated && hasAccessibility, sameStream: active === stream,
+                    sameGeneration: request.geometryGeneration == stream.generation)
+            else {
+                return .init(accepted: false, geometryGeneration: stream.generation)
+            }
             let applied = await stream.input.apply(request.events, to: stream.target) {
                 stream.checkSize()
                 guard self.active === stream, !owner.changing, owner.mode == .control,

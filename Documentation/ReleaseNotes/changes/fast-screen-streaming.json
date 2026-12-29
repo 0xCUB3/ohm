@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "fast-screen-streaming",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "Screen Sharing and Live Page now stream straight from ScreenCaptureKit through low-latency VideoToolbox over pinned QUIC streams off the main thread, with sharp text at rest and smooth 60 to 120 fps motion."
+    }
+  ]
+}
