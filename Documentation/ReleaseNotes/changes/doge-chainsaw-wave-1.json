@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "id": "doge-chainsaw-wave-1-apple-focus-and-cleanup",
+      "category": "internal",
+      "message": "Removed the Windows and Linux shell, orphaned GitHub Actions release scripts, legacy pre-QUIC takeover frame remnants, and duplicated on-device model and diagnostics code."
+    }
+  ]
+}

@@ -417,21 +417,6 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         let image = try XCTUnwrap(context.makeImage())
         let maybeEncoded = await OhmTakeoverEncoder().encodeImage(image, forceKeyFrame: true)
         let encoded = try XCTUnwrap(maybeEncoded)
-        let sps = try XCTUnwrap(encoded.parameterSets.first)
-        let pps = try XCTUnwrap(encoded.parameterSets.dropFirst().first)
-        let id = UUID()
-        func key(_ sequence: Int, width: Int = 640, sequenceSet: Data? = nil, pictureSet: Data? = nil)
-            -> TakeoverFrameEvent
-        {
-            .init(
-                takeoverID: id, sequence: sequence, geometryGeneration: 1, encoding: .h264AVCC, isKeyFrame: true,
-                width: width, height: 360, sps: sequenceSet ?? sps, pps: pictureSet ?? pps, payload: encoded.payload)
-        }
-        XCTAssertFalse(key(1, width: 638).hasValidAVCC)
-        for invalid in [Data(), Data(repeating: 0, count: 4097)] {
-            XCTAssertFalse(key(1, sequenceSet: invalid).hasValidAVCC)
-            XCTAssertFalse(key(1, pictureSet: invalid).hasValidAVCC)
-        }
         let picture = AskLivePicture()
         let keyFrame = MediaFrame(
             codec: .h264, isKeyFrame: true, width: 640, height: 360, geometryGeneration: 1, sequence: 1,
