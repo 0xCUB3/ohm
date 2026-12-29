@@ -230,10 +230,6 @@ public final class OhmDiagnosticJournal: Sendable {
         return state.withLock { $0.crashCountsByHost[clean] ?? 0 }
     }
 
-    public func allCrashCounts() -> [String: Int] {
-        state.withLock { $0.crashCountsByHost }
-    }
-
     public func lastAskFailure() -> (category: String, summary: String, timestamp: Date)? {
         state.withLock { $0.lastAskFailure }
     }
