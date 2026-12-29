@@ -12,10 +12,10 @@ struct OrbitMobilePromptField: View {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(AskFollowUpBehavior.storageKey) private var followUpBehavior = AskFollowUpBehavior.standard
 
-    private var isRunning: Bool { model.shownChat?.isRunning == true }
+    private var isRunning: Bool { model.shownChatSummary?.isRunning == true }
     private var prompt: String {
         if isRunning { return followUpBehavior.placeholder }
-        return model.shownChat?.turns.isEmpty == false
+        return model.shownChatSummary?.hasTurns == true
             ? String(localized: "Follow up…") : String(localized: "Ask anything, @ for tabs")
     }
     private var promptColor: UIColor {
@@ -92,7 +92,7 @@ struct OrbitMobilePromptButton: View {
     let model: MobileBrowserRootModel
     @AppStorage(AskFollowUpBehavior.storageKey) private var followUpBehavior = AskFollowUpBehavior.standard
 
-    private var isRunning: Bool { model.shownChat?.runningTurn != nil }
+    private var isRunning: Bool { model.shownChatSummary?.isRunning == true }
     private var hasDraft: Bool { model.hasPrompt }
 
     // MARK: - Body
@@ -169,7 +169,7 @@ struct OrbitMobilePromptOptions: View {
 
     private var ask: AskSessionStore? { model.askStore }
     private var isCompact: Bool { horizontalSizeClass != .regular }
-    private var isRunning: Bool { model.shownChat?.isRunning == true }
+    private var isRunning: Bool { model.shownChatSummary?.isRunning == true }
     /// The Mac whose models show, while the app is in front.
     private var shownMacID: UUID? { scenePhase == .active ? model.askMac?.id : nil }
     private var isTargetReachable: Bool { model.askMac?.isReachable ?? model.canAskLocally }
@@ -181,7 +181,8 @@ struct OrbitMobilePromptOptions: View {
     /// The provider and model the next prompt runs on.
     private var selection: ModelSelection? {
         guard let ask else { return nil }
-        let (id, modelID, effortID) = model.shownChat.map(ask.selection) ?? ask.defaultSelection(for: model.askFolder)
+        let metadata = model.shownChatID.flatMap { ask.threadMetadata($0) }
+        let (id, modelID, effortID) = metadata.map(ask.selection) ?? ask.defaultSelection(for: model.askFolder)
         guard
             let provider = ask.provider(id, for: model.askMac?.id)
                 ?? providers.first(where: \.isReady) ?? providers.first
@@ -329,8 +330,9 @@ struct OrbitMobilePromptOptions: View {
         let localHost = ask.hosts.first(where: { $0.id == nil })
         let hostName = mac?.name ?? localHost?.name ?? String(localized: "This Device")
         let deviceLink = model.ohm?.intelligence?.deviceLink
-        let hasStarted = model.shownChat.map { !$0.turns.isEmpty || $0.remoteSessionID != nil } ?? false
-        let lockedToHost = isRunning && model.shownChat?.lifecycleState != .unreachable
+        let summary = model.shownChatSummary
+        let hasStarted = summary.map { $0.hasTurns || $0.remoteSessionID != nil } ?? false
+        let lockedToHost = isRunning && summary?.lifecycleState != .unreachable
         return Button {
             showsFolderPicker = true
         } label: {
@@ -340,7 +342,7 @@ struct OrbitMobilePromptOptions: View {
             VStack(spacing: 0) {
                 OrbitAskFolderPicker(
                     ask: ask, selected: folder, isRunning: lockedToHost, onSelect: model.chooseFolder,
-                    chatID: model.shownChat?.id, locksLocalHostSwitch: hasStarted, showsViewScreen: true,
+                    chatID: summary?.id, locksLocalHostSwitch: hasStarted, showsViewScreen: true,
                     onChooseOther: { browsedMac = $0 },
                     onEditFolder: { editedFolder = $0 },
                     onConnectMac: model.pairedMacs.isEmpty && deviceLink != nil
@@ -578,11 +580,11 @@ struct OrbitMobileAskQuestion: View {
     // MARK: - Body
 
     var body: some View {
-        if let ask = model.askStore, let question = model.pendingQuestion, let chat = model.shownChat {
+        if let ask = model.askStore, let question = model.pendingQuestion, let chatID = model.shownChatID {
             OrbitAskQuestionCard(
                 request: question, delivery: ask.answerDeliveries[question.id], maxContentHeight: maxContentHeight,
-                onSubmit: { ask.respondToQuestion(question.id, for: chat.id, answers: $0, submitted: true) },
-                onCancel: { ask.respondToQuestion(question.id, for: chat.id, answers: [], submitted: false) }
+                onSubmit: { ask.respondToQuestion(question.id, for: chatID, answers: $0, submitted: true) },
+                onCancel: { ask.respondToQuestion(question.id, for: chatID, answers: [], submitted: false) }
             )
             .id(question.id)
             .transition(OhmMotion.inPlaceTransition)

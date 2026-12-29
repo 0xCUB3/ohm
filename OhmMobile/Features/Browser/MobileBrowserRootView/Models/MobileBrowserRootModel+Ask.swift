@@ -17,6 +17,21 @@ extension MobileBrowserRootModel {
 
     var askStore: AskSessionStore? { ohm?.intelligence?.ask }
     var pairedMacs: [BrowserLinkedDevice] { ohm?.intelligence?.deviceLink.pairedMacs ?? [] }
+    var shownChatSummary: AskShellThreadSummary? {
+        guard !browser.isPrivateBrowsing, let askStore, let id = presentation.threadID,
+            let spaceID = browser.shownSpace?.id,
+            let summary = askStore.shellSummary(for: id),
+            !summary.isArchived, askStore.shellSpaceID(of: summary) == spaceID
+        else { return nil }
+        let hasLocked = browser.core.state.workspaces.values.contains {
+            $0.spaces.models.contains(where: spaceAccess.isLocked)
+        }
+        guard (askStore.isSpaceLocked != nil && !hasLocked) || askStore.shellVisibleSummary(id) != nil else {
+            return nil
+        }
+        return summary
+    }
+    var shownChatID: UUID? { shownChatSummary?.id }
     var shownChat: BrowserAskThread? {
         guard !browser.isPrivateBrowsing, let askStore, let id = presentation.threadID,
             let thread = askStore.thread(id), offers(thread, in: askStore)
@@ -26,12 +41,12 @@ extension MobileBrowserRootModel {
     var canAskLocally: Bool { askStore?.runsLocally == true }
     var canChat: Bool { presentation.conversation != nil && (!pairedMacs.isEmpty || canAskLocally) }
     var askMac: BrowserLinkedDevice? {
-        if let chat = shownChat { return pairedMacs.first { $0.id == chat.hostDeviceID } }
+        if let summary = shownChatSummary { return pairedMacs.first { $0.id == summary.hostDeviceID } }
         let host = presentation.conversation?.host ?? .usual
         if host == .thisDevice { return nil }
         return pairedMacs.first { host == .mac($0.id) } ?? askStore?.macForNewChat(in: browser.shownSpace?.id)
     }
-    var quotes: [ChatQuote] { askStore?.quotes(for: shownChat?.id) ?? [] }
+    var quotes: [ChatQuote] { askStore?.quotes(for: shownChatID) ?? [] }
     var draftAttachments: [BrowserAskAttachment] { askStore?.attachments(for: askDraftKey) ?? [] }
     var hasDraftAttachments: Bool { !draftAttachments.isEmpty }
     var isImportingAttachments: Bool {
@@ -40,8 +55,10 @@ extension MobileBrowserRootModel {
     var hasPrompt: Bool { !quotes.isEmpty || !trimmedDraft.isEmpty || hasDraftAttachments }
     /// The question the shown chat waits on, unless its Space is locked.
     var pendingQuestion: UserQuestionRequest? {
-        guard let askStore, let chat = shownChat, askStore.isVisible(chat) else { return nil }
-        return chat.pendingQuestion
+        guard let askStore, let id = shownChatID,
+            let thread = askStore.threadMetadata(id), askStore.isVisible(thread)
+        else { return nil }
+        return thread.pendingQuestion
     }
     var canSendPrompt: Bool {
         presentation.conversation != nil && presentation.conversation?.pending == nil && hasPrompt
@@ -49,11 +66,12 @@ extension MobileBrowserRootModel {
     }
     var askIsReadyForScratchpad: Bool { askIsReady && !askUsesLocal }
     private var trimmedDraft: String { askDraft.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var askUsesLocal: Bool { shownChat.map { $0.hostDeviceID == nil } ?? (askMac == nil) }
+    private var askUsesLocal: Bool { shownChatSummary.map { $0.hostDeviceID == nil } ?? (askMac == nil) }
     private var askIsReady: Bool {
         guard let askStore else { return false }
         guard askUsesLocal ? canAskLocally : (askMac?.isReachable == true) else { return false }
-        return shownChat.map { askStore.sendBlocker(in: $0) == nil } ?? true
+        guard let id = shownChatID else { return true }
+        return askStore.sendBlocker(in: askStore.threadMetadataSnapshot(id)) == nil
     }
 
     /// The Ask tab on screen, alone or beside a page.
@@ -64,7 +82,7 @@ extension MobileBrowserRootModel {
         if let beside = presentedSplitMembers.lazy.compactMap({ self.attachableTab($0.id) }).first { return beside }
         let conversation = presentation.conversation
         let isNew = conversation?.threadID == nil || conversation?.threadID == conversation?.begunID
-        return ((isNew ? conversation?.pageTabID : nil) ?? shownChat?.boundTabID).flatMap(attachableTab)
+        return ((isNew ? conversation?.pageTabID : nil) ?? shownChatSummary?.boundTabID).flatMap(attachableTab)
     }
     var askPageContext: BrowserAskPageContext? {
         guard let tab = askPageTab else { return nil }
@@ -78,7 +96,9 @@ extension MobileBrowserRootModel {
     /// Whether that page goes with the next prompt: as the person said here, else as the chat has it, else as Settings
     /// says for a new one.
     var attachesPage: Bool {
-        presentation.conversation?.attachesPage ?? shownChat.map { !$0.omitsPage } ?? Self.prefersAttachingPage
+        presentation.conversation?.attachesPage
+            ?? shownChatID.flatMap { askStore?.threadMetadata($0).map { !$0.omitsPage } }
+            ?? Self.prefersAttachingPage
     }
     func setAttachesPage(_ attaches: Bool) {
         send(.attachPage(attaches))
@@ -389,7 +409,9 @@ extension MobileBrowserRootModel {
         guard let id = presentation.threadID, case .done(let moved) = askStore?.moves[id] else { return nil }
         return askStore?.thread(moved)
     }
-    var askFolder: AskFolder { AskFolder(hostID: askMac?.id, path: shownChat?.workspacePath) }
+    var askFolder: AskFolder {
+        AskFolder(hostID: askMac?.id, path: shownChatID.flatMap { askStore?.threadMetadata($0)?.workspacePath })
+    }
     func chooseFolder(_ folder: AskFolder) {
         guard let askStore else { return }
         guard let mac = folder.hostID else {

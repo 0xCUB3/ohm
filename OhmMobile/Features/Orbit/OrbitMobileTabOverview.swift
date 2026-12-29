@@ -25,10 +25,7 @@ struct OrbitMobileTabOverview: View {
     @FocusState private var isFieldFocused: Bool
 
     private var overview: OrbitMobileOverviewTransition { model.overview }
-    private var activeSide: BrowserPresentation.Side {
-        if case .switcher(let side) = model.presentation.layer { return side }
-        return .tabs
-    }
+    private var activeSide: BrowserPresentation.Side { model.switcherSide ?? .tabs }
     private var canShowAgents: Bool {
         OhmAIFeatures.shared.isEnabled && !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked
     }

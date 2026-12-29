@@ -46,6 +46,8 @@ final class OrbitMobileOverviewGridController: UIViewController {
     private var savedEntries: [UUID: OrbitMobileTabListRow.Entry] = [:]
     private var devices: [UUID: DeviceTabs] = [:]
     private var listing: Listing?
+    private var lastVisibilityPhase: OrbitMobileOverviewTransition.Phase?
+    private var lastVisibilityLocked: Bool?
     private var hasLaidOut = false
     private lazy var backgroundTap = UITapGestureRecognizer(target: self, action: #selector(closeOverview))
     private lazy var spaceSwipe = UIPanGestureRecognizer(target: self, action: #selector(stepSpace))
@@ -102,7 +104,16 @@ final class OrbitMobileOverviewGridController: UIViewController {
     /// a closed overview's tabs, or a locked Space's, leave the window.
     func applyVisibility(for phase: OrbitMobileOverviewTransition.Phase) {
         guard isViewLoaded else { return }
-        if model.selectedSpaceIsLocked {
+        let isLocked = model.selectedSpaceIsLocked
+        let expectedAttached = !isLocked && phase != .closed
+        if lastVisibilityPhase == phase, lastVisibilityLocked == isLocked,
+            (collectionView.superview != nil) == expectedAttached
+        {
+            return
+        }
+        lastVisibilityPhase = phase
+        lastVisibilityLocked = isLocked
+        if isLocked {
             clearSnapshot()
             collectionView.removeFromSuperview()
             return
@@ -293,9 +304,9 @@ final class OrbitMobileOverviewGridController: UIViewController {
     }
 
     private func scroll(to tabID: UUID) {
+        guard let path = dataSource.indexPath(for: .tab(tabID)) else { return }
         collectionView.layoutIfNeeded()
-        guard let path = dataSource.indexPath(for: .tab(tabID)),
-            let frame = collectionView.layoutAttributesForItem(at: path)?.frame,
+        guard let frame = collectionView.layoutAttributesForItem(at: path)?.frame,
             !collectionView.bounds.inset(by: collectionView.contentInset).contains(frame)
         else { return }
         collectionView.scrollToItem(at: path, at: .centeredVertically, animated: false)

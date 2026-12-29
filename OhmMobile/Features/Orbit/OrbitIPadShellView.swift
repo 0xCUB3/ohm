@@ -29,13 +29,10 @@ struct OrbitIPadShellView: View {
     private var isSpaceLocked: Bool { model.selectedSpaceIsLocked }
     private var showsAgentsButton: Bool { OhmAIFeatures.shared.isEnabled && !browser.isPrivateBrowsing }
     private var canUseAsk: Bool { showsAgentsButton && !isSpaceLocked }
-    private var isSwitcherOpen: Bool {
-        if case .switcher = model.presentation.layer { return true }
-        return false
-    }
+    private var isSwitcherOpen: Bool { model.switcherSide != nil }
     private var hidesSidebarForOverview: Bool { overview.phase.isOpenOrOpening || isSwitcherOpen }
     private var showsAgentsBeside: Bool {
-        canUseAsk && model.presentation.showsAgentsBeside && !hidesSidebarForOverview
+        canUseAsk && model.showsAgentsBeside && !hidesSidebarForOverview
     }
     private var agentsSidePanelWidth: CGFloat {
         let available = detailWidth > 0 ? detailWidth : 1024
@@ -123,32 +120,38 @@ struct OrbitIPadShellView: View {
         let hasSeveralTabs = entries.count > 1 || !pins.isEmpty
         let stripHeight = hasSeveralTabs && !tabLayout.inline ? OrbitMobileTokens.ipadTabStripHeight : 0
         let showsSidePanel = showsAgentsBeside
+        let sidePanelInset = showsSidePanel ? agentsSidePanelWidth : 0
         return ZStack(alignment: .top) {
-            HStack(spacing: 0) {
-                contentStage.background(stage.color)
-                    .onGeometryChange(for: CGSize.self, of: \.size) { overview.drag.window = $0 }
-                    .modifier(OrbitMobileDraggedPage(drag: overview.drag))
-                    .background { OrbitMobileOverviewAnchor { overview.pageView = $0 } }
-                    .padding(.top, stripHeight)
-                    .ignoresSafeArea(isShowingAsk || showsSidePanel ? .container : .all, edges: .bottom)
-                    .animation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion)) {
-                        $0.modifier(
-                            OrbitMobileStripShift(shownHeight: stripHeight, height: stripHeight).ignoredByLayout())
-                    }
-                    .gesture(OrbitMobilePagePinch(page: model.selectedPage, drag: overview.drag))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if showsSidePanel {
-                    OrbitIPadAgentsSidePanel(model: model)
-                        .frame(width: agentsSidePanelWidth)
-                        .padding(.top, stripHeight)
-                        .ignoresSafeArea(.container, edges: .bottom)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
+            contentStage.background(stage.color)
+                .onGeometryChange(for: CGSize.self, of: \.size) { overview.drag.window = $0 }
+                .modifier(OrbitMobileDraggedPage(drag: overview.drag))
+                .background { OrbitMobileOverviewAnchor { overview.pageView = $0 } }
+                .padding(.top, stripHeight)
+                .ignoresSafeArea(isShowingAsk ? .container : .all, edges: .bottom)
+                .animation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion)) {
+                    $0.modifier(
+                        OrbitMobileStripShift(shownHeight: stripHeight, height: stripHeight).ignoredByLayout())
                 }
-            }
-            .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: showsSidePanel)
-            .opacity(overview.phase.hidesPage ? 0 : 1).allowsHitTesting(!overview.phase.hidesPage)
-            .accessibilityHidden(overview.phase.hidesPage || (isComposing && !model.showsSidebar))
-            .environment(\.orbitPageIsCovered, overview.phase.hidesPage || isComposing).zIndex(1)
+                .gesture(OrbitMobilePagePinch(page: model.selectedPage, drag: overview.drag))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.trailing, sidePanelInset)
+                .transaction(value: showsSidePanel) { $0.animation = nil }
+                .overlay(alignment: .trailing) {
+                    ZStack(alignment: .trailing) {
+                        if showsSidePanel {
+                            OrbitIPadAgentsSidePanel(model: model)
+                                .frame(width: agentsSidePanelWidth)
+                                .padding(.top, stripHeight)
+                                .ignoresSafeArea(.container, edges: .bottom)
+                                .transition(.move(edge: .trailing))
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+                    .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: showsSidePanel)
+                }
+                .opacity(overview.phase.hidesPage ? 0 : 1).allowsHitTesting(!overview.phase.hidesPage)
+                .accessibilityHidden(overview.phase.hidesPage || (isComposing && !model.showsSidebar))
+                .environment(\.orbitPageIsCovered, overview.phase.hidesPage || isComposing).zIndex(1)
             ZStack {
                 if stripHeight > 0, overview.phase == .closed {
                     OrbitIPadTabStrip(model: model, entries: entries, pins: pins)

@@ -62,7 +62,7 @@ struct OrbitMobileAskChatList: View {
         let hasChats = !query.isEmpty || !live.isEmpty || !shelves.isEmpty
         let now = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 / 60).rounded(.down) * 60)
         let ctx = RowContext(
-            ask: ask, shownChatID: model.shownChat?.id,
+            ask: ask, shownChatID: model.shownChatID,
             showHost: model.pairedMacs.count > 1 && ask?.shownMac == nil, now: now)
         List {
             if let ask, !live.isEmpty { liveSection(live, in: ask) }
@@ -186,7 +186,7 @@ struct OrbitMobileAskChatList: View {
     @ViewBuilder
     private func liveRow(_ thread: BrowserAskThread, in ask: AskSessionStore) -> some View {
         let chatID = thread.id
-        let isShown = chatID == model.shownChat?.id
+        let isShown = chatID == model.shownChatID
         let ground = OrbitRowGround(state: isShown ? .selected : .idle)
         OrbitMobileAskLiveRow(
             thread: thread,

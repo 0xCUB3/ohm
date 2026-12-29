@@ -33,7 +33,7 @@ final class OrbitMobileCardFace: UIView {
         super.init(frame: .zero)
         layer.shadowOffset = CGSize(width: 0, height: 4)
         layer.shadowRadius = 10
-        layer.shadowOpacity = 0.14
+        layer.shadowOpacity = isFlying ? 0 : 0.14
         clip.backgroundColor = OrbitMobileTokens.cardSurface
         clip.clipsToBounds = true
         clip.layer.cornerCurve = .continuous

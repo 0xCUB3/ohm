@@ -91,10 +91,12 @@ struct OrbitMobileAddressView: View {
     @State private var completes = false
     @State private var askCount = 0
     @State private var width: CGFloat = 0
-    @State private var compactBarHeight = OrbitMobileTokens.iphoneCapsuleHeight + 16
     @State private var holdsSplitKeys = false
 
     private var presentation: BrowserPresentation { model.presentation }
+    private var compactBarHeight: CGFloat {
+        OrbitMobileTokens.iphoneCapsuleHeight + 8 + (presentation.isKeyboardShown && isOpen ? 8 : 0)
+    }
     private var isHandingOffToAsk: Bool {
         !presentation.isComposing && (presentation.promptWantsFocus || presentation.stage == .agents)
     }
@@ -162,7 +164,7 @@ struct OrbitMobileAddressView: View {
     private func compactBody(_ offer: Offer) -> some View {
         ZStack(alignment: .bottom) {
             compactStack(offer)
-            compactBar(offer).onGeometryChange(for: CGFloat.self, of: \.size.height) { compactBarHeight = $0 }
+            compactBar(offer)
         }
         .background {
             Color(uiColor: offer.sections.isEmpty ? .systemGroupedBackground : .systemBackground)
@@ -255,16 +257,15 @@ struct OrbitMobileAddressView: View {
                     .ignoresSafeArea(edges: .bottom)
             }
         }
-        .animation(
-            OhmMotion.resolved(OrbitMobileTokens.tabMotion, reduceMotion: reduceMotion),
-            value: presentation.isKeyboardShown
-        )
     }
 
     // MARK: - Actions - iPad
 
-    @ViewBuilder private func regularBody(_ offer: Offer) -> some View {
-        if floatsOverPage { floatingBody(offer) } else { barBody(offer) }
+    private func regularBody(_ offer: Offer) -> some View {
+        Group {
+            if floatsOverPage { floatingBody(offer) } else { barBody(offer) }
+        }
+        .ignoresSafeArea(.keyboard)
     }
 
     private func visibleBottom(in proxy: GeometryProxy) -> CGFloat {

@@ -27,7 +27,7 @@ extension MobileBrowserRootModel {
         if tab.nativeView != .ask, let host = OrbitMobileTokens.displayHost(for: tab.url.flatMap(URL.init(string:))) {
             return host
         }
-        return OrbitMobileTokens.title(for: tab, chat: shownChat)
+        return tab.nativeView == .ask ? shellTabTitle(for: tab) : OrbitMobileTokens.title(for: tab, chat: nil)
     }
 
     /// Whether what the person types opens in the shown tab: a page or the
