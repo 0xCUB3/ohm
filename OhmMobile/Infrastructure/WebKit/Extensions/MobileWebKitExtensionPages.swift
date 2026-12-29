@@ -45,7 +45,9 @@ final class WebKitExtensionPages: NSObject, UIAdaptivePresentationControllerDele
             webView.load(URLRequest(url: url))
             return
         }
-        guard let configuration = context.webViewConfiguration, let presenter = topPresenter() else { return }
+        guard let configuration = context.webViewConfiguration,
+            let presenter = UIApplication.shared.topViewController(skippingDismissing: true)
+        else { return }
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.uiDelegate = self
         webView.navigationDelegate = self
@@ -99,13 +101,5 @@ final class WebKitExtensionPages: NSObject, UIAdaptivePresentationControllerDele
             sheet.presentingViewController?.dismiss(animated: true)
         }
         store.openInBrowser(url)
-    }
-
-    private func topPresenter() -> UIViewController? {
-        let window = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .flatMap(\.windows)
-            .first(where: \.isKeyWindow)
-        return window.flatMap(WebKitExtensionPopup.topViewController(in:))
     }
 }

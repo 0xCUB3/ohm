@@ -207,7 +207,7 @@ struct OrbitMobileAskConversation: View {
         .scrollDismissesKeyboard(.interactively)
         .contentShape(.rect)
         .onTapGesture {
-            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            UIApplication.shared.dismissKeyboard()
         }
     }
 
@@ -381,35 +381,33 @@ struct OrbitMobileAskConversation: View {
             }
         }
         .task(id: pollKey) {
-            guard pollKey.isActive, OhmAIFeatures.shared.isEnabled,
-                let hostID = pollKey.hostDeviceID,
-                let sessionID = pollKey.remoteSessionID
-            else { return }
+            guard pollKey.isActive, let hostID = pollKey.hostDeviceID, let sessionID = pollKey.remoteSessionID else {
+                return
+            }
             let sessionKey = RemoteSurfaceSessionKey(
                 chatID: pollKey.chatID, hostDeviceID: hostID, remoteSessionID: sessionID)
+            guard
+                pollKey.isRunning || activeRunningChatIDs.contains(pollKey.chatID)
+                    || !fetchedSettledSessionKeys.contains(sessionKey)
+            else { return }
             if pollKey.isRunning {
                 activeRunningChatIDs.insert(pollKey.chatID)
                 fetchedSettledSessionKeys.remove(sessionKey)
-                while !Task.isCancelled && OhmAIFeatures.shared.isEnabled && scenePhase == .active {
-                    let needsLegacy = !ask.takeover.supportsPreviewStream(on: hostID)
-                    await ask.takeover.refreshSurfaces(
-                        for: pollKey.chatID, remoteSessionID: sessionID, hostDeviceID: hostID,
-                        includePreviews: needsLegacy)
-                    guard !Task.isCancelled, OhmAIFeatures.shared.isEnabled, scenePhase == .active else { return }
-                    try? await Task.sleep(for: .milliseconds(needsLegacy ? 1_500 : 3_000))
-                }
-                return
             }
-            // Refresh once after a run stops, or once on open to discover existing remote surfaces.
-            let justFinished = activeRunningChatIDs.contains(pollKey.chatID)
-            let needsInitialFetch = !fetchedSettledSessionKeys.contains(sessionKey)
-            guard justFinished || needsInitialFetch else { return }
-            let needsLegacy = !ask.takeover.supportsPreviewStream(on: hostID)
-            let refreshed = await ask.takeover.refreshSurfaces(
-                for: pollKey.chatID, remoteSessionID: sessionID, hostDeviceID: hostID, includePreviews: needsLegacy)
-            guard refreshed, !Task.isCancelled else { return }
-            activeRunningChatIDs.remove(pollKey.chatID)
-            fetchedSettledSessionKeys.insert(sessionKey)
+            repeat {
+                let needsLegacy = !ask.takeover.supportsPreviewStream(on: hostID)
+                let refreshed = await ask.takeover.refreshSurfaces(
+                    for: pollKey.chatID, remoteSessionID: sessionID, hostDeviceID: hostID, includePreviews: needsLegacy)
+                guard !Task.isCancelled else { return }
+                if !pollKey.isRunning {
+                    if refreshed {
+                        activeRunningChatIDs.remove(pollKey.chatID)
+                        fetchedSettledSessionKeys.insert(sessionKey)
+                    }
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(needsLegacy ? 1_500 : 3_000))
+            } while !Task.isCancelled
         }
         .onChange(of: chat.id, initial: true) { model.askQuoting.open(chat.id, in: ask) }
         .onChange(of: model.askQuoting.losses) {

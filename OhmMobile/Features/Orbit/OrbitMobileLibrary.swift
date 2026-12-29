@@ -40,80 +40,49 @@ struct OrbitMobileHistoryList: View {
         let days = history?.matching(query) ?? []
         let canClear = history?.isEmpty == false
         let favicons = history == nil ? [:] : cache.hostFavicons(in: model.browser, spaceAccess: model.spaceAccess)
-        List {
-            ForEach(days) { day in
-                Section {
-                    ForEach(day.pages) { page in
-                        Button {
-                            open(page, inNewTab: !model.opensInShownTab)
-                        } label: {
-                            OrbitMobileLibraryRow(
-                                page: page, favicon: page.faviconKey.flatMap { favicons[$0] }, time: page.time)
-                        }
-                        .tint(.primary)
-                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                            Button(role: .destructive) {
-                                remove(page)
-                            } label: {
-                                Label("Delete", systemImage: "trash")
-                            }
-                        }
-                        .contextMenu {
-                            Group {
-                                Button {
-                                    open(page, inNewTab: true)
-                                } label: {
-                                    Label("Open in New Tab", systemImage: "plus.square.on.square")
-                                }
-                                Button {
-                                    copyLink(page)
-                                } label: {
-                                    Label("Copy Link", systemImage: "link")
-                                }
-                                Divider()
-                                Button(role: .destructive) {
-                                    remove(page)
-                                } label: {
-                                    Label("Delete", systemImage: "trash")
-                                }
-                            }
-                            .labelStyle(.titleAndIcon)
-                        }
-                    }
-                } header: {
-                    if !showsClearInToolbar, day.id == days.first?.id, canClear {
-                        HStack {
-                            Text(verbatim: day.title)
-                            Spacer()
-                            clearHistoryMenu
-                                .font(.subheadline.weight(.medium))
-                                .textCase(nil)
-                        }
-                    } else {
-                        Text(verbatim: day.title)
-                    }
+        OrbitMobileLibraryDayList(
+            model: model,
+            days: days,
+            query: query,
+            isPrivate: isPrivate,
+            emptyTitle: "No History",
+            emptySymbol: "clock",
+            onClockChange: { cache.clear() },
+            favicon: { page in page.faviconKey.flatMap { favicons[$0] } },
+            onSelect: { open($0, inNewTab: !model.opensInShownTab) },
+            headerAccessory: { day in
+                if !showsClearInToolbar, day.id == days.first?.id, canClear {
+                    clearHistoryMenu
+                        .font(.subheadline.weight(.medium))
+                        .textCase(nil)
                 }
-                .headerProminence(.increased)
-            }
-        }
-        .overlay {
-            if let space = model.browser.shownSpace, model.selectedSpaceIsLocked {
-                ContentUnavailableView {
-                    Label("Space Locked", systemImage: "lock.fill")
-                } actions: {
-                    SpaceUnlockButton(space: space, access: model.spaceAccess)
+            },
+            rowMenu: { page in
+                Button {
+                    open(page, inNewTab: true)
+                } label: {
+                    Label("Open in New Tab", systemImage: "plus.square.on.square")
                 }
-            } else if isPrivate {
-                ContentUnavailableView("Private Space", systemImage: "eye.slash")
-            } else if days.isEmpty {
-                if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    ContentUnavailableView("No History", systemImage: "clock")
-                } else {
-                    ContentUnavailableView.search(text: query)
+                Button {
+                    model.copyLibraryLink(page, allowed: canInspectHistory)
+                } label: {
+                    Label("Copy Link", systemImage: "link")
+                }
+                Divider()
+                Button(role: .destructive) {
+                    remove(page)
+                } label: {
+                    Label("Delete", systemImage: "trash")
+                }
+            },
+            rowSwipes: { page in
+                Button(role: .destructive) {
+                    remove(page)
+                } label: {
+                    Label("Delete", systemImage: "trash")
                 }
             }
-        }
-        .onReceive(OrbitLibraryCache.clockChanges) { _ in cache.clear() }
+        )
         .toolbar {
             if showsClearInToolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -149,31 +118,14 @@ struct OrbitMobileHistoryList: View {
 
     // MARK: - Actions
 
-    /// The shown Space, while it may show and is still the one that listed `page`.
-    private func space(listing page: OrbitLibraryPage) -> SpaceModel? {
-        guard canInspectHistory, let space = model.browser.shownSpace,
-            BrowserSpaceRuntimeAssignment(space: space) == page.assignment
-        else { return nil }
-        return space
-    }
-
     private func open(_ page: OrbitLibraryPage, inNewTab: Bool) {
-        guard space(listing: page) != nil else { return }
+        guard model.librarySpace(listing: page, allowed: canInspectHistory) != nil else { return }
         model.send(.close)
         model.open(page.address, inNewTab: inNewTab)
     }
 
-    private func copyLink(_ page: OrbitLibraryPage) {
-        guard space(listing: page) != nil, let url = page.webURL else { return }
-        let title = page.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let link = model.browser.core.linkToCopy(url, title: title.isEmpty ? nil : title)
-        if BrowserPageLinkClipboard.copy(link) {
-            model.pages.notices.show(.urlCopied)
-        }
-    }
-
     private func remove(_ page: OrbitLibraryPage) {
-        guard let space = space(listing: page) else { return }
+        guard let space = model.librarySpace(listing: page, allowed: canInspectHistory) else { return }
         _ = model.browser.removeHistoryAddress(page.address, in: space.id)
     }
 
@@ -211,39 +163,80 @@ struct OrbitMobileArchiveList: View {
         let days = archive?.matching(query) ?? []
         let favicons = archive == nil ? [:] : cache.hostFavicons(in: model.browser, spaceAccess: model.spaceAccess)
         let tabFavicons = model.browser.core.state.favicons
+        OrbitMobileLibraryDayList(
+            model: model,
+            days: days,
+            query: query,
+            isPrivate: false,
+            emptyTitle: "No Archived Tabs",
+            emptySymbol: "archivebox",
+            onClockChange: { cache.clear() },
+            favicon: { page in tabFavicons.icon(of: page.id) ?? page.faviconKey.flatMap { favicons[$0] } },
+            onSelect: restore,
+            headerAccessory: { _ in EmptyView() },
+            rowMenu: { page in
+                Button {
+                    restore(page)
+                } label: {
+                    Label("Restore Tab", systemImage: "arrow.uturn.backward")
+                }
+                if page.webURL != nil {
+                    Button {
+                        model.copyLibraryLink(page, allowed: canInspectArchive)
+                    } label: {
+                        Label("Copy Link", systemImage: "link")
+                    }
+                }
+            },
+            rowSwipes: { _ in EmptyView() }
+        )
+    }
+
+    // MARK: - Actions
+
+    private func restore(_ page: OrbitLibraryPage) {
+        guard let space = model.librarySpace(listing: page, allowed: canInspectArchive) else { return }
+        model.send(.close)
+        guard model.browser.restoreArchivedTab(page.id, matching: BrowserSpaceRuntimeAssignment(space: space))
+        else { return }
+        model.pages.select()
+    }
+}
+
+private struct OrbitMobileLibraryDayList<HeaderAccessory: View, RowMenu: View, RowSwipes: View>: View {
+    let model: MobileBrowserRootModel
+    let days: [OrbitLibraryDay]
+    let query: String
+    let isPrivate: Bool
+    let emptyTitle: LocalizedStringKey
+    let emptySymbol: String
+    let onClockChange: () -> Void
+    let favicon: (OrbitLibraryPage) -> FaviconAssets.Image?
+    let onSelect: (OrbitLibraryPage) -> Void
+    @ViewBuilder let headerAccessory: (OrbitLibraryDay) -> HeaderAccessory
+    @ViewBuilder let rowMenu: (OrbitLibraryPage) -> RowMenu
+    @ViewBuilder let rowSwipes: (OrbitLibraryPage) -> RowSwipes
+
+    var body: some View {
         List {
             ForEach(days) { day in
                 Section {
                     ForEach(day.pages) { page in
                         Button {
-                            restore(page)
+                            onSelect(page)
                         } label: {
-                            OrbitMobileLibraryRow(
-                                page: page,
-                                favicon: tabFavicons.icon(of: page.id) ?? page.faviconKey.flatMap { favicons[$0] },
-                                time: page.time)
+                            OrbitMobileLibraryRow(page: page, favicon: favicon(page), time: page.time)
                         }
                         .tint(.primary)
-                        .contextMenu {
-                            Group {
-                                Button {
-                                    restore(page)
-                                } label: {
-                                    Label("Restore Tab", systemImage: "arrow.uturn.backward")
-                                }
-                                if page.webURL != nil {
-                                    Button {
-                                        copyLink(page)
-                                    } label: {
-                                        Label("Copy Link", systemImage: "link")
-                                    }
-                                }
-                            }
-                            .labelStyle(.titleAndIcon)
-                        }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) { rowSwipes(page) }
+                        .contextMenu { rowMenu(page).labelStyle(.titleAndIcon) }
                     }
                 } header: {
-                    Text(verbatim: day.title)
+                    HStack {
+                        Text(verbatim: day.title)
+                        Spacer()
+                        headerAccessory(day)
+                    }
                 }
                 .headerProminence(.increased)
             }
@@ -255,42 +248,33 @@ struct OrbitMobileArchiveList: View {
                 } actions: {
                     SpaceUnlockButton(space: space, access: model.spaceAccess)
                 }
+            } else if isPrivate {
+                ContentUnavailableView("Private Space", systemImage: "eye.slash")
             } else if days.isEmpty {
                 if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    ContentUnavailableView("No Archived Tabs", systemImage: "archivebox")
+                    ContentUnavailableView(emptyTitle, systemImage: emptySymbol)
                 } else {
                     ContentUnavailableView.search(text: query)
                 }
             }
         }
-        .onReceive(OrbitLibraryCache.clockChanges) { _ in cache.clear() }
+        .onReceive(OrbitLibraryCache.clockChanges) { _ in onClockChange() }
     }
+}
 
-    // MARK: - Actions
-
-    /// The shown Space, while it may show and is still the one that listed `page`.
-    private func space(listing page: OrbitLibraryPage) -> SpaceModel? {
-        guard canInspectArchive, let space = model.browser.shownSpace,
+extension MobileBrowserRootModel {
+    fileprivate func librarySpace(listing page: OrbitLibraryPage, allowed: Bool) -> SpaceModel? {
+        guard allowed, let space = browser.shownSpace,
             BrowserSpaceRuntimeAssignment(space: space) == page.assignment
         else { return nil }
         return space
     }
 
-    private func restore(_ page: OrbitLibraryPage) {
-        guard let space = space(listing: page) else { return }
-        model.send(.close)
-        guard model.browser.restoreArchivedTab(page.id, matching: BrowserSpaceRuntimeAssignment(space: space))
-        else { return }
-        model.pages.select()
-    }
-
-    private func copyLink(_ page: OrbitLibraryPage) {
-        guard space(listing: page) != nil, let url = page.webURL else { return }
+    fileprivate func copyLibraryLink(_ page: OrbitLibraryPage, allowed: Bool) {
+        guard librarySpace(listing: page, allowed: allowed) != nil, let url = page.webURL else { return }
         let title = page.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let link = model.browser.core.linkToCopy(url, title: title.isEmpty ? nil : title)
-        if BrowserPageLinkClipboard.copy(link) {
-            model.pages.notices.show(.urlCopied)
-        }
+        let link = browser.core.linkToCopy(url, title: title.isEmpty ? nil : title)
+        if BrowserPageLinkClipboard.copy(link) { pages.notices.show(.urlCopied) }
     }
 }
 
@@ -388,16 +372,8 @@ private struct OrbitMobileLibraryRow: View {
                 )
                 .accessibilityHidden(true)
         } else {
-            fallbackBadge
+            OrbitSiteLetterTile(name: page.host ?? page.shownTitle, size: 28)
+                .accessibilityHidden(true)
         }
-    }
-
-    private var fallbackBadge: some View {
-        Text(verbatim: String((page.host ?? page.shownTitle).prefix(1)).uppercased())
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.white)
-            .frame(width: 28, height: 28)
-            .background(Color(uiColor: .systemGray3), in: .rect(cornerRadius: 7))
-            .accessibilityHidden(true)
     }
 }
