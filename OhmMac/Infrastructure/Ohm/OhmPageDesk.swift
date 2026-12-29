@@ -1,4 +1,5 @@
 import Foundation
+import OhmAgentRuntime
 
 /// Takes what a page asks while an agent works in it, such as a dialog or a file, so none of it comes up in front of the
 /// person. A page they use themselves asks them as always.
@@ -28,12 +29,12 @@ final class OhmPageDesk {
     private var waiting = Waiting.nothing
     /// What the page said or wanted since the agent last heard.
     private var notes: [String] = []
-    private var actions = 0
+    private var activeActions: Set<UUID> = []
     private var lastAction: ContinuousClock.Instant?
     /// The actions under way, each until it ends or a dialog holds it up.
     private var waits: [UUID: CheckedContinuation<Void, Never>] = [:]
     /// Waiters for the chooser to take the agent's files.
-    private var fileWaits: [UUID: CheckedContinuation<Void, Never>] = [:]
+    private var fileWaits: [UUID: @MainActor () -> Void] = [:]
     /// Whether no window shows the page.
     private let isUnseen: () -> Bool
 
@@ -43,7 +44,7 @@ final class OhmPageDesk {
     var hasFiles: Bool { if case .files = waiting { true } else { false } }
 
     private var isAgents: Bool {
-        isUnseen() || actions > 0 || lastAction.map { $0 + Self.echo > .now } == true
+        isUnseen() || !activeActions.isEmpty || lastAction.map { $0 + Self.echo > .now } == true
     }
 
     // MARK: - Initializers
@@ -54,21 +55,32 @@ final class OhmPageDesk {
 
     /// Runs `work`, whose dialogs are the agent's. Nil when the page opened one, which `work` goes on behind.
     func whileActing<Value: Sendable>(_ work: @escaping @MainActor () async throws -> Value) async throws -> Value? {
-        actions += 1
         let id = UUID()
+        activeActions.insert(id)
         let task = Task { @MainActor in
             defer {
-                actions -= 1
+                activeActions.remove(id)
                 lastAction = .now
                 waits.removeValue(forKey: id)?.resume()
             }
             return try await work()
         }
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { waits[id] = $0 }
+        try await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if task.isCancelled {
+                    continuation.resume()
+                } else {
+                    waits[id] = continuation
+                }
+            }
         } onCancel: {
             task.cancel()
+            Task { @MainActor [weak self] in
+                self?.activeActions.remove(id)
+                self?.waits.removeValue(forKey: id)?.resume()
+            }
         }
+        try Task.checkCancellation()
         return question == nil ? try await task.value : nil
     }
 
@@ -86,23 +98,10 @@ final class OhmPageDesk {
     func waitForFilesTaken(timeout: Duration) async {
         guard hasFiles else { return }
         let id = UUID()
-        let timer = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: timeout)
-            self?.fileWaits.removeValue(forKey: id)?.resume()
-        }
-        defer { timer.cancel() }
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                guard hasFiles else {
-                    continuation.resume()
-                    return
-                }
-                fileWaits[id] = continuation
-            }
-        } onCancel: {
-            Task { @MainActor [weak self] in
-                self?.fileWaits.removeValue(forKey: id)?.resume()
-            }
+        defer { fileWaits.removeValue(forKey: id) }
+        _ = await timeout.awaitAnswer { (finish: @escaping @MainActor (Bool?) -> Void) in
+            guard hasFiles else { return finish(true) }
+            fileWaits[id] = { finish(true) }
         }
     }
 
@@ -110,7 +109,7 @@ final class OhmPageDesk {
         guard !fileWaits.isEmpty else { return }
         let waiting = fileWaits
         fileWaits = [:]
-        for continuation in waiting.values { continuation.resume() }
+        for finish in waiting.values { finish() }
     }
 
     /// Answers the page's dialog. False when it shows none.

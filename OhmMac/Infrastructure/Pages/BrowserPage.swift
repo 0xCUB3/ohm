@@ -2,6 +2,7 @@ import AppKit
 import Dispatch
 import Foundation
 import Observation
+import OhmAgentRuntime
 import OhmCore
 import OhmPageProbe
 import PDFKit
@@ -1401,26 +1402,13 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// Returns whether `condition` holds when the wait ends.
     func waitUntil(timeout: Duration, _ condition: @escaping @MainActor () -> Bool) async -> Bool {
         if condition() { return true }
-        guard timeout > .zero else { return false }
         let id = UUID()
-        let timer = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: timeout)
-            self?.finishNavigationWait(id)
+        defer { navigationWaiters.removeValue(forKey: id) }
+        _ = await timeout.awaitAnswer { (finish: @escaping @MainActor (Bool?) -> Void) in
+            navigationWaiters[id] = (condition, { finish($0) })
+            observeNavigationWait(id)
         }
-        defer {
-            timer.cancel()
-            navigationWaiters.removeValue(forKey: id)
-        }
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                navigationWaiters[id] = (condition, { continuation.resume(returning: $0) })
-                observeNavigationWait(id)
-            }
-        } onCancel: {
-            Task { @MainActor [weak self] in
-                self?.finishNavigationWait(id)
-            }
-        }
+        return condition()
     }
 
     func wakeNavigationWaiters() {

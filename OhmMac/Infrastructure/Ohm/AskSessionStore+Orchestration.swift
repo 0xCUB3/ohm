@@ -343,16 +343,9 @@ extension AskSessionStore {
     /// Waits until a task is over or needs the person, for `timeoutMs` at most.
     private func waitForDelegatedTask(_ taskID: UUID, timeoutMs: Int) async {
         guard let (_, task) = delegatedTask(taskID), task.isOpen else { return }
-        let timeout = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(timeoutMs))
-            if !Task.isCancelled { self?.resumeWaiters(for: taskID) }
+        _ = await Duration.milliseconds(timeoutMs).awaitAnswer { (finish: @escaping @MainActor (Bool?) -> Void) in
+            orchestration.waiters[taskID, default: []].append { finish(true) }
         }
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { orchestration.waiters[taskID, default: []].append($0) }
-        } onCancel: {
-            Task { @MainActor [weak self] in self?.resumeWaiters(for: taskID) }
-        }
-        timeout.cancel()
     }
 
     /// Makes the worktree a task from another device works in, off what the repository's origin has.

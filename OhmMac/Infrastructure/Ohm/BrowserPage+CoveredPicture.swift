@@ -1,5 +1,6 @@
 import AppKit
 import CryptoKit
+import OhmAgentRuntime
 import OhmPageProbe
 
 // MARK: - Types
@@ -62,11 +63,11 @@ extension BrowserPage {
 
     /// WebKit hands its picture over as it is. Another engine's comes as an encoded capture.
     private func uncoveredPicture(width: CGFloat) async -> (image: CGImage, size: CGSize)? {
-        let picture: NSImage? = await withCheckedContinuation { continuation in
+        let picture: NSImage? = await Self.coverTimeout.awaitAnswer { finish in
             if webKitView != nil {
-                takePicture(area: nil, width: width) { continuation.resume(returning: $0) }
+                takePicture(area: nil, width: width, finish)
             } else {
-                captureViewport(width: width) { continuation.resume(returning: $0) }
+                captureViewport(width: width, completion: finish)
             }
         }
         guard let picture, picture.size.width > 0, picture.size.height > 0,

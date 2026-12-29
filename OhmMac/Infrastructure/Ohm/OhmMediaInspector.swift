@@ -1158,16 +1158,7 @@ enum OhmMediaInspector {
         _ timeout: Duration,
         operation: @escaping @Sendable () async -> T?
     ) async -> T? {
-        await withTaskGroup(of: T?.self) { group in
-            group.addTask { await operation() }
-            group.addTask {
-                try? await Task.sleep(for: timeout)
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
-        }
+        (try? await timeout.wait(operation)) ?? nil
     }
 
     private static func milliseconds(since start: ContinuousClock.Instant, clock: ContinuousClock) -> Int {

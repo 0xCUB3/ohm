@@ -1,4 +1,5 @@
 import Foundation
+import OhmAgentRuntime
 
 /// What an agent the person allowed asks of one page's engine: scripts in
 /// the agent's own world or the page's, input, the page's console and
@@ -32,62 +33,25 @@ extension EnginePage {
         _ source: String, in world: PageScriptWorld, timeout: Duration
     ) async -> PageScriptEvaluated? {
         let evaluationID = UUID()
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                agentWaits.wait(forEvaluation: evaluationID, continuation)
-                guard !Task.isCancelled, !closed,
-                    pages.request(
-                        EvaluatePageScript(pageID: id, evaluationID: evaluationID, source: source, world: world))
-                else {
-                    agentWaits.expire(evaluationID)
-                    return
-                }
-                expire(evaluationID, after: timeout)
+        defer { agentWaits.expire(evaluationID) }
+        return await timeout.awaitAnswer { finish in
+            agentWaits.wait(forEvaluation: evaluationID, finish)
+            guard !closed,
+                pages.request(
+                    EvaluatePageScript(pageID: id, evaluationID: evaluationID, source: source, world: world))
+            else {
+                agentWaits.expire(evaluationID)
+                return
             }
-        } onCancel: {
-            Task { @MainActor [weak self] in self?.agentWaits.expire(evaluationID) }
         }
     }
 
     /// The page's frames of other sites that scripts reach one by one, or none when the engine doesn't say in time.
     func agentFrames(within limit: Duration = .seconds(3)) async -> [any EnginePageFrame] {
         guard !closed else { return [] }
-        return (try? await Self.answer(within: limit) { [pages, id] in await pages.agentFrames(in: id) }) ?? []
-    }
-
-    /// What `work` answers, or nil once `limit` is over. An engine can leave a question open for good, as when a frame
-    /// goes while it is asked, and the agent goes on without it.
-    static func answer<Value>(
-        within limit: Duration, _ work: @escaping @MainActor () async throws -> Value
-    ) async throws -> Value? {
-        let once = Once<Value>()
-        await withCheckedContinuation { continuation in
-            once.continuation = continuation
-            once.timer = Task { @MainActor in
-                try? await Task.sleep(for: limit)
-                once.end(.success(nil))
-            }
-            Task { @MainActor in
-                do { once.end(.success(try await work())) } catch { once.end(.failure(error)) }
-            }
-        }
-        return try once.result?.get()
-    }
-
-    /// The first of an answer and the end of its time, which the other then can't change.
-    @MainActor
-    private final class Once<Value> {
-        var continuation: CheckedContinuation<Void, Never>?
-        var timer: Task<Void, Never>?
-        private(set) var result: Result<Value?, any Error>?
-
-        func end(_ result: Result<Value?, any Error>) {
-            guard self.result == nil else { return }
-            self.result = result
-            timer?.cancel()
-            continuation?.resume()
-            continuation = nil
-        }
+        return await limit.awaitAnswer { finish in
+            Task { @MainActor [pages, id] in finish(await pages.agentFrames(in: id)) }
+        } ?? []
     }
 
     // MARK: - Actions - Input
@@ -97,21 +61,23 @@ extension EnginePage {
     /// `timeout`, or the caller was cancelled before it went out.
     func deliver(_ input: EnginePageInput, timeout: Duration) async -> PageInputDelivered? {
         let inputID = UUID()
-        return await withCheckedContinuation { continuation in
-            agentWaits.wait(forInput: inputID, continuation)
-            guard !Task.isCancelled, !closed, input.send(to: pages, pageID: id, inputID: inputID) else {
+        defer { agentWaits.expire(inputID) }
+        return await timeout.awaitAnswer { finish in
+            agentWaits.wait(forInput: inputID, finish)
+            guard !closed, input.send(to: pages, pageID: id, inputID: inputID) else {
                 agentWaits.refuse(inputID)
                 return
             }
-            expire(inputID, after: timeout)
         }
     }
 
     /// Returns once the engine has said how it delivered every input it took
-    /// for the page, waits that ran out included, or the page went.
-    func inputsDelivered() async {
-        await withCheckedContinuation { continuation in
-            agentWaits.waitForDeliveries(continuation)
+    /// for the page, `limit` passes, or the page went.
+    func inputsDelivered(within limit: Duration = .seconds(10)) async {
+        let waitID = UUID()
+        defer { agentWaits.cancelDeliveryWait(waitID) }
+        _ = await limit.awaitAnswer { finish in
+            agentWaits.waitForDeliveries(id: waitID) { finish(()) }
         }
     }
 
@@ -216,13 +182,6 @@ extension EnginePage {
         renderingHolds = renderingHolds.filter {
             guard let page = $0.value.page else { return false }
             return !page.closed
-        }
-    }
-
-    private func expire(_ id: UUID, after timeout: Duration) {
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: timeout)
-            self?.agentWaits.expire(id)
         }
     }
 }
