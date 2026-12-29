@@ -24,6 +24,41 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         let expiresAt: Date
     }
 
+    func testMagicDNSHostsFiltersNormalizesAndDeduplicatesTailscaleRoutes() {
+        let mini = LinkedDevice(
+            name: "Mac mini", kind: .macDesktop, publicKeyFingerprint: "fp-mini", grantedScope: .approve,
+            routes: [
+                .init(kind: .bonjourLAN, endpoint: "Mac mini", serviceName: "Mac mini"),
+                .init(kind: .tailscaleTCP, endpoint: "  Mini.Tail8b9c7.ts.net.  ", port: 48_921),
+                .init(kind: .tailscaleTCP, endpoint: "100.104.44.70", port: 48_921),
+                .init(kind: .tailscaleHTTPS, endpoint: "https://mini-https.tail8b9c7.ts.net", port: 443),
+                .init(kind: .directURL, endpoint: "direct.tail8b9c7.ts.net", port: 443),
+                .init(kind: .tailscaleTCP, endpoint: "ts.net.example.com", port: 48_921),
+                .init(kind: .tailscaleTCP, endpoint: ".ts.net", port: 48_921),
+                .init(kind: .tailscaleTCP, endpoint: "..ts.net", port: 48_921),
+                .init(kind: .tailscaleTCP, endpoint: "https://bad.tail8b9c7.ts.net", port: 48_921),
+                .init(kind: .tailscaleTCP, endpoint: "mini.tail8b9c7.ts.net", port: 50_000),
+            ])
+        let book = LinkedDevice(
+            name: "MacBook Pro", kind: .macBook, publicKeyFingerprint: "fp-book", grantedScope: .approve,
+            routes: [
+                .init(kind: .tailscaleTCP, endpoint: "m4mbp.tail8b9c7.ts.net..", port: nil),
+                .init(kind: .tailscaleTCP, endpoint: "mini.tail8b9c7.ts.net", port: 48_921),
+                .init(kind: .tailscaleTCP, endpoint: "badport.tail8b9c7.ts.net", port: 70_000),
+            ])
+        let phone = LinkedDevice(
+            name: "iPhone", kind: .iPhone, publicKeyFingerprint: "fp-phone", grantedScope: .tabsOnly,
+            routes: [.init(kind: .tailscaleTCP, endpoint: "phone.tail8b9c7.ts.net", port: 48_921)])
+
+        XCTAssertEqual(
+            OhmDeviceLinkBridge.magicDNSHosts(of: [mini, book, phone]),
+            [
+                .init(host: "mini.tail8b9c7.ts.net", port: 48_921),
+                .init(host: "m4mbp.tail8b9c7.ts.net", port: LANLinkTransport.defaultPort),
+                .init(host: "badport.tail8b9c7.ts.net", port: LANLinkTransport.defaultPort),
+            ])
+    }
+
     func testInviteHostNameSanitizesControlsBidiQuotesWhitespaceAndLength() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let future = now.addingTimeInterval(120)

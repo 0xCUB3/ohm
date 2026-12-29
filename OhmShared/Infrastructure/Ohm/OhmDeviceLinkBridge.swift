@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import OSLog
 import OhmCore
 import OhmDeviceLink
@@ -15,6 +16,11 @@ import Security
 @MainActor
 final class OhmDeviceLinkBridge {
     // MARK: - Types
+
+    struct MagicDNSEndpoint: Equatable, Sendable {
+        let host: String
+        let port: UInt16
+    }
 
     private struct ExpectedExistingPairing {
         let epoch: UInt64
@@ -112,6 +118,10 @@ final class OhmDeviceLinkBridge {
     private static let lastSeenPersistInterval: TimeInterval = 15 * 60
     /// A Mac at full load takes a while to answer, and is there all the same.
     private static let presenceTimeout: Duration = .seconds(10)
+    private static let tailscaleWarmThrottle: Duration = .seconds(60)
+    private static let tailscaleWarmDuration: Duration = .seconds(3)
+    nonisolated private static let tailscaleWarmQueue = DispatchQueue(
+        label: "app.ohm.devicelink.tailscale-warm", qos: .utility)
     nonisolated private static let logger = Logger(subsystem: "app.ohm.browser", category: "DeviceLink")
 
     // MARK: - Variables
@@ -167,6 +177,8 @@ final class OhmDeviceLinkBridge {
     private var dials: [UUID: (id: UUID, task: Task<Link, Error>)] = [:]
     private var dialGenerations: [UUID: UInt64] = [:]
     private var revocationGenerations: [UUID: UInt64] = [:]
+    private var tailscaleWarmTimes: [String: ContinuousClock.Instant] = [:]
+    private var tailscaleWarmConnections: [UUID: (connection: NWConnection, cancelTask: Task<Void, Never>)] = [:]
     private var closeEpoch: UInt64 = 0
     private var lanTransport: (any LinkTransport)?
     private lazy var directTransport = DirectURLLinkTransport()
@@ -331,6 +343,77 @@ final class OhmDeviceLinkBridge {
         reloadDevices()
         guard let device = devices.first(where: { $0.id == id }) else { return nil }
         return try? await connect(device)
+    }
+
+    // MARK: - Actions - Tailscale On Demand
+
+    /// Unique MagicDNS `*.ts.net` endpoints from paired Macs' `tailscaleTCP` routes, lowercased with trailing dots trimmed.
+    static func magicDNSHosts(of devices: [LinkedDevice]) -> [MagicDNSEndpoint] {
+        var seen = Set<String>()
+        var endpoints: [MagicDNSEndpoint] = []
+        for device in devices where device.kind.isMac {
+            for route in device.routes where route.kind == .tailscaleTCP {
+                var host = route.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                while host.hasSuffix(".") { host.removeLast() }
+                guard host.hasSuffix(".ts.net"),
+                    host.count > ".ts.net".count,
+                    !host.hasPrefix("."),
+                    !host.contains(".."),
+                    !host.contains("/"),
+                    !host.contains(":"),
+                    seen.insert(host).inserted
+                else { continue }
+                let port =
+                    route.port.flatMap { (1...Int(UInt16.max)).contains($0) ? UInt16($0) : nil }
+                    ?? LANLinkTransport.defaultPort
+                endpoints.append(MagicDNSEndpoint(host: host, port: port))
+            }
+        }
+        return endpoints
+    }
+
+    /// Starts a short-lived `NWConnection` to each paired Mac's MagicDNS (`*.ts.net`) route so iOS VPN On Demand
+    /// sees a matching connection even when Bonjour answers first on the local network.
+    func warmTailscaleOnDemand(now: ContinuousClock.Instant = .now) {
+        guard !BrowserLaunchEnvironment.current.requiresIsolation else { return }
+        reloadDevices()
+        let selfID = cachedIdentity?.deviceID
+        let selfFingerprint = cachedIdentity?.fingerprint
+        let macs = devices.filter { device in
+            guard device.kind.isMac else { return false }
+            if let selfID, device.id == selfID { return false }
+            if let selfFingerprint, device.publicKeyFingerprint == selfFingerprint { return false }
+            return true
+        }
+        for target in Self.magicDNSHosts(of: macs) {
+            if let last = tailscaleWarmTimes[target.host], now - last < Self.tailscaleWarmThrottle { continue }
+            tailscaleWarmTimes[target.host] = now
+            guard let port = NWEndpoint.Port(rawValue: target.port) else { continue }
+            let probeID = UUID()
+            let connection = NWConnection(
+                to: .hostPort(host: .name(target.host, nil), port: port), using: .tcp)
+            let cancelTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: Self.tailscaleWarmDuration)
+                self?.finishTailscaleWarmProbe(probeID)
+            }
+            tailscaleWarmConnections[probeID] = (connection, cancelTask)
+            connection.stateUpdateHandler = { [weak self] state in
+                switch state {
+                case .ready, .failed, .cancelled:
+                    Task { @MainActor [weak self] in self?.finishTailscaleWarmProbe(probeID) }
+                default:
+                    break
+                }
+            }
+            connection.start(queue: Self.tailscaleWarmQueue)
+        }
+    }
+
+    private func finishTailscaleWarmProbe(_ id: UUID) {
+        guard let entry = tailscaleWarmConnections.removeValue(forKey: id) else { return }
+        entry.cancelTask.cancel()
+        entry.connection.stateUpdateHandler = nil
+        entry.connection.cancel()
     }
 
     // MARK: - Actions - Answers
@@ -1098,9 +1181,16 @@ final class OhmDeviceLinkBridge {
         closeEpoch &+= 1
         let pending = dials
         let open = links
+        let warmProbes = tailscaleWarmConnections
         dials.removeAll()
         links.removeAll()
+        tailscaleWarmConnections.removeAll()
         reachable.removeAll()
+        for entry in warmProbes.values {
+            entry.cancelTask.cancel()
+            entry.connection.stateUpdateHandler = nil
+            entry.connection.cancel()
+        }
         for dial in pending.values { dial.task.cancel() }
         for link in open.values { await link.session.close() }
     }

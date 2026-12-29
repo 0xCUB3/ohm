@@ -36,7 +36,10 @@ struct OhmMobileApp: App {
         .onChange(of: accentColor, initial: true) { _, next in Self.applyWindowTint(next) }
         .onChange(of: followedMacs, initial: true) { _, macs in launch.value?.follow(macs) }
         .onChange(of: scenePhase, initial: true) { _, phase in
-            if phase == .active { Self.applyWindowTint(accentColor) }
+            if phase == .active {
+                Self.applyWindowTint(accentColor)
+                launch.value?.warmTailscaleIfNeeded()
+            }
             launch.value?.agentRuns.setOnScreen(phase == .active)
         }
         .onChange(of: OhmAIFeatures.shared.isEnabled) {
@@ -450,6 +453,12 @@ private final class BrowserMobileApplication {
 
     // MARK: - Actions - Following
 
+    /// Triggers iOS Tailscale VPN On Demand when paired Macs have MagicDNS routes.
+    func warmTailscaleIfNeeded() {
+        guard let deviceLink = ohm.intelligence?.deviceLink, !deviceLink.pairedMacs.isEmpty else { return }
+        deviceLink.bridge.warmTailscaleOnDemand()
+    }
+
     /// Follows the chats of `macs`, and no longer those of any other.
     func follow(_ macs: [UUID]) {
         following?.cancel()
@@ -457,6 +466,7 @@ private final class BrowserMobileApplication {
             following = nil
             return
         }
+        warmTailscaleIfNeeded()
         agentRuns.attachNotifications()
         following = Task { [ohm] in await ohm.intelligence?.ask.followMacs(macs) }
     }

@@ -227,7 +227,7 @@ public final class LANLinkTransport: LinkListenerTransport, @unchecked Sendable 
         let pipe = NWConnectionPipe(
             connection: NWConnection(to: endpoint, using: params), routeKind: route.kind, queue: queue)
         do {
-            try await pipe.waitUntilReady()
+            try await pipe.waitUntilReady(timeoutSeconds: 6.0)
             return pipe
         } catch {
             await pipe.close()
