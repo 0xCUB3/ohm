@@ -34,18 +34,5 @@ internal sealed partial class Device {
         }
     }
 
-    /// Carries the appearance `legacy` holds in place of the device's own,
-    /// once, its numbers held to their ranges, and notes it as carried, held
-    /// or not. The appearance and its marker are saved together, so a launch
-    /// that could not save them carries it again. A device that keeps no file
-    /// carries nothing.
-    internal void Adopt(AdoptDeviceAppearance legacy) {
-        lock (gate) {
-            if (storage is not { } target || !adopted.Add(DeviceAdoption.DeviceAppearance)) return;
-            if (legacy.Legacy is { } carried) appearance = carried.Bounded();
-            target.EnqueueDevice(Records());
-        }
-    }
-
     #endregion
 }

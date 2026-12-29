@@ -16,31 +16,18 @@ final class BrowserLinkPreferenceStore {
     /// The preferences as the core last published them.
     var preferences: LinkPreferences {
         guard let preferences = core.state.linkPreferences else {
-            preconditionFailure("The core publishes the link preferences when the store adopts them.")
+            preconditionFailure("The core publishes the link preferences when it initializes.")
         }
         return preferences
     }
 
     // MARK: - Initializers
 
-    /// A store over `core`, which has the core publish the preferences when
-    /// it has not yet.
+    /// A store over `core`.
     init(core: OhmKernel) {
         self.core = core
-        if core.state.linkPreferences == nil { Self.adopt(nil, into: core) }
-    }
-
-    // MARK: - Actions - Adoption
-
-    /// Carries the preferences an installed release kept under
-    /// `ohm.link-preferences.v1`, `legacyPreferences`, into `core`'s device
-    /// store once; the core publishes them either way. A launch does this
-    /// before any window opens.
-    static func adopt(_ legacyPreferences: Data?, into core: OhmKernel) {
-        do {
-            try core.send(AdoptLinkPreferences(preferences: legacyPreferences))
-        } catch {
-            preconditionFailure("The core refused to adopt the link preferences: \(error). Rebuild the core.")
+        if core.state.linkPreferences == nil {
+            core.state.linkPreferences = try? core.query(GetLinkPreferences())
         }
     }
 

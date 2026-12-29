@@ -114,10 +114,6 @@ final class BrowserDeviceAppearanceStore {
             defaultCommandBarMode = stored.defaultCommandBarMode
         }
     }
-
-    func adopt(into core: OhmKernel, environment: BrowserLaunchEnvironment) {
-        // Appearance preference stays lightweight and device-local in Orbit.
-    }
 }
 
 /// The page menu's Reader Appearance submenu, which a page shows while Reader is on.

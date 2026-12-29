@@ -155,8 +155,6 @@ private final class BrowserMobileApplication {
         self.ohm = ohm
         let webKit = WebKitEngineBinding(keepsProfilesInMemory: usesIsolatedLaunch, runsExtensions: true)
         core.engines.register(webKit, isDefault: true)
-        BrowserDeviceAppearanceStore.shared.adopt(into: core, environment: launchEnvironment)
-        BrowserLinkPreferenceStore.adopt(nil, into: core)
         _ = try? core.send(
             AdoptDevicePreferences(
                 defaultPageZoom: nil, backgroundPageActivity: nil, allowsHighFrameRate: nil, syncsWithICloud: nil,
@@ -284,7 +282,6 @@ private final class BrowserMobileApplication {
         } else {
             windowLayouts = BrowserWindowLayouts(defaults: .standard)
         }
-        windowLayouts.adoptLegacyRecords(into: core)
         browser.sweepAtLaunch()
         startupBehavior = browser.startupBehavior(for: launchEnvironment)
         let memoryPressure = BrowserMemoryPressureMonitor(core: core) { [pageStoreRegistry] in

@@ -5,6 +5,10 @@ namespace OhmKernel.Contracts;
 /// Each numbered command that reaches something, in catalog order.
 public sealed record NumberedSelectionList(IReadOnlyList<NumberedSelection> Selections);
 
+/// Every offered command's shortcut binding in catalog order and whether the
+/// person changed any shortcut, including one this device does not offer.
+public sealed record ShortcutBindings(IReadOnlyList<ShortcutBinding> Bindings, bool IsCustomized);
+
 /// What pressing keys for a command in Shortcuts does: a commit that binds
 /// them (at once, or once the person confirms replacing the command that holds
 /// them), or a warning explaining why those keys cannot be bound. Each

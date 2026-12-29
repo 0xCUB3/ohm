@@ -55,6 +55,11 @@ internal sealed partial class Device {
     internal ShortcutsChanged Shortcuts(IReadOnlyList<ShortcutCommand> offered) =>
         new(shortcuts.Bindings(offered, platform), shortcuts.IsCustomized);
 
+    /// Every offered command's binding as a query answer.
+    internal ShortcutBindings ShortcutBindings(IReadOnlyList<ShortcutCommand> offered) {
+        lock (gate) return new(shortcuts.Bindings(offered, platform), shortcuts.IsCustomized);
+    }
+
     /// The binding for one `command` over `offered`, or null when `command` is
     /// not offered. Takes the device lock.
     internal ShortcutBinding? ShortcutBinding(ShortcutCommand command, IReadOnlyList<ShortcutCommand> offered) {

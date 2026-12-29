@@ -6,10 +6,7 @@ namespace OhmKernel.Application;
 internal sealed class DeviceAdoption {
     #region Static Variables
 
-    public static readonly DeviceAdoption WindowRecords = new(marker: "window-records", olderBuildsRead: true);
     public static readonly DeviceAdoption SitePermissions = new(marker: "site-permissions", olderBuildsRead: false);
-    public static readonly DeviceAdoption Shortcuts = new(marker: "shortcuts", olderBuildsRead: false);
-    public static readonly DeviceAdoption LinkPreferences = new(marker: "link-preferences", olderBuildsRead: false);
     /// The cloud transport's state, which the transport kept in a file of its own.
     public static readonly DeviceAdoption CloudTransport = new(marker: "cloud-transport", olderBuildsRead: false);
     public static readonly DeviceAdoption SetupCompletion = new(marker: "setup-completion", olderBuildsRead: false);
@@ -31,13 +28,10 @@ internal sealed class DeviceAdoption {
     public static readonly DeviceAdoption CloudSyncEnabled = new(marker: "cloud-sync-enabled", olderBuildsRead: false);
     /// Where each Space's downloads went, which the Mac kept in its defaults.
     public static readonly DeviceAdoption SpaceDownloads = new(marker: "space-downloads", olderBuildsRead: false);
-    /// How Ohm looks on this device, which each platform kept on its own
-    /// before the core kept it.
-    public static readonly DeviceAdoption DeviceAppearance = new(marker: "device-appearance", olderBuildsRead: false);
 
     public static IReadOnlyList<DeviceAdoption> All { get; } =
-        [WindowRecords, SitePermissions, Shortcuts, LinkPreferences, CloudTransport, SetupCompletion, OpenWindows,
-            ShiftedDigitShortcuts, PageZoom, BackgroundPageActivity, HighFrameRate, CloudSyncEnabled, SpaceDownloads, DeviceAppearance];
+        [SitePermissions, CloudTransport, SetupCompletion, OpenWindows,
+            ShiftedDigitShortcuts, PageZoom, BackgroundPageActivity, HighFrameRate, CloudSyncEnabled, SpaceDownloads];
 
     #endregion
 

@@ -20,8 +20,8 @@ synced format holds them. `ohm_app_dispatch` answers
 `OHM_VERSION_MISMATCH` for any other. It also takes an encoded
 `AppConfiguration`: with a storage directory the core owns `session.sqlite`
 there, and a file it cannot use is a `OHM_REJECTED` rejection. The first
-launch over an empty file sends `AdoptLegacySession` with the installed
-release's raw defaults values, and the core carries them in; `ohm_app_restore`
+launch over an empty file sends `InitializeStoredSession` to install the
+initial session; `ohm_app_restore`
 puts the recovery checkpoint back while no app has the directory open. Changes the
 core starts itself, such as `Saved` and `StorageFailed`, wait for
 `ohm_app_drain` after a payload-free `ohm_app_set_wake` callback. Everything but the header itself is
@@ -182,9 +182,8 @@ Link preferences are device state too, never synced. `AddLinkRoute`,
 `EditLinkRoute`, `MoveLinkRoute`, `RemoveLinkRoute`, `SetLinkBehavior`,
 `ChoosePeekModifier`, `ChooseExternalLinkDestination`,
 `ChooseQuickWindowArchivePolicy` and `RememberQuickWindowSpace` edit them, and
-`LinkPreferencesChanged` carries them. `AdoptLinkPreferences` carries the
-document earlier releases kept under `ohm.link-preferences.v1` into the
-device store once. A deleted Space takes its routes with it and is forgotten
+`LinkPreferencesChanged` carries them, and `GetLinkPreferences` reads them.
+A deleted Space takes its routes with it and is forgotten
 wherever the preferences remembered it. The `RouteExternalLink` query answers
 where a link another app hands Ohm opens, over the windows as the platform
 stacks them: the Space and window, which is the frontmost over the persistent
@@ -199,7 +198,7 @@ answers the Balanced rule list.
 
 Window state is device-local and never enters the session. The
 `OpenWindow`, `CloseWindow`, `ShowSpace`, `ShowTab`, `DismissShownTab`,
-`ResizeSplitColumns` and one-time `AdoptWindowRecords` intents on `ohm_app_*`
+`ResizeSplitColumns` intents on `ohm_app_*`
 own it; windows over the persistent session keep their records in device tables
 beside the session, sixteen at most. The device store also keeps the saved
 windows the next launch reopens, back to front: opening one puts it in front,
@@ -233,9 +232,8 @@ command and is refused with `ShortcutInUse` naming the offered commands that
 already answer to them; `ReassignShortcut` takes them from those commands;
 `UnassignShortcut`, `ResetShortcut` and `ResetShortcuts` clear or forget
 choices. `ShortcutsChanged` carries every offered command's keys, and the
-commands offered are those the default engine can perform. `AdoptShortcuts`
-carries the choices earlier releases kept under `ohm.keyboard-shortcuts.v1`
-into the device store once, keeping those for commands the core does not know.
+commands offered are those the default engine can perform. `GetShortcuts`
+reads every offered command's binding.
 The `NumberedSelections` query maps each numbered command to the zero-based
 tab or Space it reaches for the given counts. `AppConfiguration` names the
 device's platform, whose defaults the shortcut rules read.
@@ -253,9 +251,7 @@ preferences (`startupBehavior`, `offersTranslation`, `automaticallyTranslates`,
 `splitFocusFollowsMouse`, `automaticallyShowsDeveloperToolbar`, `showsRecentTabs`), using the raw
 values the native settings stored. A record that holds only the older shared
 `savedTabClosePolicy` gives its choice to both pinned and saved tabs.
-`SetAppPreferences` sets the record, and `ImportAppPreferences` takes the old
-defaults values (translation rules as their stored JSON text), applied only while the session
-has no record. Private and borrowed workspaces refuse them with
+`SetAppPreferences` sets the record. Private and borrowed workspaces refuse them with
 `PersistentWorkspaceRequired`. Value deltas and sync replacement never change
 the record, and sync never uploads it.
 The standalone `MediaSessionReport` query decides what one sequenced page

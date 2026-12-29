@@ -130,9 +130,7 @@ final class BrowserMacApplication {
         let webKit = WebKitEngineBinding(keepsProfilesInMemory: ephemeral, runsExtensions: runsWebKitExtensions)
         core.engines.register(webKit, isDefault: true)
         if let secondEngine { core.engines.register(secondEngine, isDefault: false) }
-        // Publish link, page, and download preferences before stores read them.
-        BrowserDeviceAppearanceStore.shared.adopt(into: core, environment: launchEnvironment)
-        BrowserLinkPreferenceStore.adopt(nil, into: core)
+        // Configure page and download preferences before stores read them.
         _ = try? core.send(
             AdoptDevicePreferences(
                 defaultPageZoom: nil, backgroundPageActivity: nil, allowsHighFrameRate: nil, syncsWithICloud: nil,
@@ -237,7 +235,6 @@ final class BrowserMacApplication {
         _ = try? core.send(AdoptSetupCompletion(completed: !forcesOnboarding && alreadyCompleted))
         BrowserReleasePage.noteLaunch(in: core, environment: launchEnvironment)
         let startupBehavior = browser.startupBehavior(for: launchEnvironment)
-        windowLayouts.adoptLegacyRecords(into: core)
         browser.sweepAtLaunch()
         self.browser = browser
         defer {

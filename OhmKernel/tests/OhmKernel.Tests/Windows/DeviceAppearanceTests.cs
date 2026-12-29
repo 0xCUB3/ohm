@@ -5,41 +5,16 @@ using Xunit;
 
 namespace OhmKernel.Tests;
 
-/// How Ohm looks is device state: the device store keeps it, carried once
-/// from what a platform kept before, never syncs it, holds each number to its
-/// range, and puts a Look and Feel group back without touching the rest.
+/// How Ohm looks is device state: the device store keeps it, never syncs it,
+/// holds each number to its range, and puts a Look and Feel group back without
+/// touching the rest.
 public sealed partial class BrowserContractsTests {
     private static DeviceAppearance Appearance(IReadOnlyList<Change> changes) =>
         Assert.Single(changes.OfType<DeviceAppearanceChanged>()).Appearance;
 
-    /// An appearance that differs from a new device's in every value.
-    private static DeviceAppearance EveryAppearanceChoiceChanged() {
-        var changed = AppearanceNumber.All.Aggregate(DeviceAppearance.Default,
-            (appearance, number) => number.Setting(appearance, number.Standard == number.Maximum ? number.Minimum : number.Maximum));
-        changed = AppearanceSwitch.All.Aggregate(changed, (appearance, choice) => choice.Setting(appearance, !choice.Standard));
-        return changed with {
-            Mode = AppearanceMode.Dark,
-            SurfaceMaterial = SurfaceMaterial.UltraThick,
-            SurfaceTone = SurfaceTone.System,
-            AddressBarPlacement = AddressBarPlacement.Top,
-            SidebarSpacing = SidebarSpacing.Relaxed,
-            PinLayout = PinLayout.UpToFour,
-            SpaceIcons = SpaceIconDisplay.Dots,
-            SpaceIconSizing = SpaceIconSizing.Manual,
-            Tabs = changed.Tabs with {
-                Borders = TabBorderScope.AllTabs,
-                SelectedTabStyle = SelectedTabStyle.Material,
-                StatusStyle = TabStatusStyle.ReplaceIcon,
-                Color = new BrandColor(0.2, 0.4, 0.6)
-            },
-            Address = changed.Address with { Display = AddressDisplay.SiteOnly, Color = new BrandColor(0.9, 0.1, 0.3, 0.5) }
-        };
-    }
-
     [Fact]
-    public void TheAppearanceAPlatformKeptIsAdoptedOnceNeverSyncsAndSurvivesARelaunch() {
+    public void AppearanceChangesNeverSyncAndSurviveARelaunch() {
         using var directory = new StorageDirectory();
-        var kept = EveryAppearanceChoiceChanged();
         DeviceAppearance edited;
         {
             var (app, _, _) = DeviceApp(directory);
@@ -49,18 +24,13 @@ public sealed partial class BrowserContractsTests {
             app.Drain();
             var staged = sync.Snapshot;
 
-            // What the platform kept is carried, its numbers held to their ranges.
-            var legacy = kept with { TabSize = 9, SidebarRevealDelay = 333 };
-            var adopted = app.Send(new AdoptDeviceAppearance(legacy));
-            Assert.Equal(kept with { SidebarRevealDelay = 330 }, Appearance(adopted));
-            // A later adoption carries nothing more and publishes what the store holds.
-            var again = app.Send(new AdoptDeviceAppearance(DeviceAppearance.Default));
-            Assert.Equal(kept with { SidebarRevealDelay = 330 }, Appearance(again));
-
+            var size = app.Send(new SetAppearanceNumber(AppearanceNumber.TabSize, 1.3));
+            var delay = app.Send(new SetAppearanceNumber(AppearanceNumber.SidebarRevealDelay, 333));
             var layout = app.Send(new ChoosePinLayout(PinLayout.OnePerRow));
-            var side = app.Send(new SetAppearanceSwitch(AppearanceSwitch.SidebarOnRight, IsOn: false));
+            bool sidebarOnRight = !AppearanceSwitch.SidebarOnRight.Standard;
+            var side = app.Send(new SetAppearanceSwitch(AppearanceSwitch.SidebarOnRight, IsOn: sidebarOnRight));
             edited = Appearance(side);
-            List<Change> changes = [.. adopted, .. again, .. layout, .. side, .. app.Drain()];
+            List<Change> changes = [.. size, .. delay, .. layout, .. side, .. app.Drain()];
 
             // Nothing about how this device looks reaches the sync journal.
             sync.Flush();
@@ -70,30 +40,13 @@ public sealed partial class BrowserContractsTests {
 
         var (relaunched, _, _) = DeviceApp(directory);
         using var relaunchedDisposal = relaunched;
-        Assert.Equal(kept with {
+        Assert.Equal(DeviceAppearance.Default with {
+            TabSize = 1.3,
             SidebarRevealDelay = 330,
             PinLayout = PinLayout.OnePerRow,
-            SidebarOnRight = false
+            SidebarOnRight = !AppearanceSwitch.SidebarOnRight.Standard
         }, edited);
-        Assert.Equal(edited, Appearance(relaunched.Send(new AdoptDeviceAppearance(kept))));
-    }
-
-    [Fact]
-    public void AnAppearanceAdoptionWithNothingKeptRecordsItsMarkerAndADeviceWithoutAFileCarriesNothing() {
-        using var directory = new StorageDirectory();
-        {
-            var (app, _, _) = DeviceApp(directory);
-            using var disposal = app;
-            Assert.Equal(DeviceAppearance.Default, Appearance(app.Send(new AdoptDeviceAppearance(Legacy: null))));
-        }
-        {
-            var (relaunched, _, _) = DeviceApp(directory);
-            using var disposal = relaunched;
-            Assert.Equal(DeviceAppearance.Default, Appearance(relaunched.Send(new AdoptDeviceAppearance(EveryAppearanceChoiceChanged()))));
-        }
-
-        using var memory = new OhmApp();
-        Assert.Equal(DeviceAppearance.Default, Appearance(memory.Send(new AdoptDeviceAppearance(EveryAppearanceChoiceChanged()))));
+        Assert.Equal(edited, relaunched.Device.Appearance);
     }
 
     [Fact]
@@ -136,7 +89,13 @@ public sealed partial class BrowserContractsTests {
         using var directory = new StorageDirectory();
         var (app, _, _) = DeviceApp(directory);
         using var disposal = app;
-        var changed = Appearance(app.Send(new AdoptDeviceAppearance(EveryAppearanceChoiceChanged())));
+        foreach (var number in AppearanceNumber.All)
+            app.Send(new SetAppearanceNumber(number, number.Standard == number.Maximum ? number.Minimum : number.Maximum));
+        foreach (var choice in AppearanceSwitch.All)
+            app.Send(new SetAppearanceSwitch(choice, !choice.Standard));
+        app.Send(new ChooseAppearanceMode(AppearanceMode.Dark));
+        app.Send(new ChoosePinLayout(PinLayout.UpToFour));
+        var changed = app.Device.Appearance;
 
         Assert.Equal(DeviceAppearance.Default with {
             PeekSize = changed.PeekSize,
