@@ -571,18 +571,19 @@ final class HarnessBackgroundTasks: Sendable {
     }
 
     /// Job or call `id` ended, as `summary` says, or its exit code and the end of its `output`. The agent never takes up
-    /// one that was `wasStopped`, so only an idle chat is told of it. Answers whether it was a job, whose turn was over
-    /// before.
+    /// one that was `wasStopped`, so only an idle chat is told of it; `suppressWake` drops the completion notice even
+    /// while idle. Answers whether it was a job, whose turn was over before.
     @discardableResult
     func ended(
         _ id: String, outcome: String, summary: String? = nil, exitCode: Int? = nil, output: String? = nil,
-        wasStopped: Bool = false
+        wasStopped: Bool = false, suppressWake: Bool = false
     ) -> Bool {
         let (isJob, told) = change { state -> (Bool, [HarnessBackgroundTaskCompletion]) in
             state.calls.removeAll { $0.task.id == id }
             if state.stopped.remove(id) != nil { return (true, []) }
             guard let index = state.running.firstIndex(where: { $0.task.id == id }) else { return (false, []) }
             let removed = state.running.remove(at: index).task
+            if suppressWake { return (true, []) }
             let title = removed.title
             let finalOutput = SubprocessLifecycle.sanitizedNonEmpty(output) ?? removed.output
             let completion = HarnessBackgroundTaskCompletion(

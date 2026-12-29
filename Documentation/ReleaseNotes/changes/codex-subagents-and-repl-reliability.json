@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "codex-native-subagents-timeline",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Codex native subagents now appear in the activity timeline with their name, state, and model instead of disappearing silently."
+    },
+    {
+      "id": "codex-interrupted-subagent-stale-wake",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Stopped Codex subagents no longer trigger a stale follow-up turn after the parent turn has already stopped them."
+    },
+    {
+      "id": "repl-concurrent-gate-and-close-bounds",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Fixed a race where concurrent agent script timeouts could lock the script runner or stall behind a slow tab close."
+    }
+  ]
+}
