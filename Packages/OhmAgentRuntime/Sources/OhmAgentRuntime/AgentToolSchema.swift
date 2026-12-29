@@ -1358,7 +1358,8 @@ public actor AgentToolDispatcher {
     }
 
     static func unknownToolHint(
-        for name: String, allowedToolNames: Set<String>?, allowInternalAskTools: Bool
+        for name: String, allowedToolNames: Set<String>?, allowInternalAskTools: Bool,
+        isPrivateSpace: Bool = false, isReadOnlyMode: Bool = false
     ) -> String? {
         if let snippet = replHelperSnippets[name],
             allowedToolNames?.contains("browser_repl") ?? true
@@ -1366,8 +1367,12 @@ public actor AgentToolDispatcher {
             return "\(name) runs inside browser_repl. Use: \(snippet)"
         }
         let eligible = AgentToolCatalog.allTools.map(\.name).filter { candidate in
-            (allowedToolNames?.contains(candidate) ?? true)
-                && (allowInternalAskTools || !AgentToolCatalog.selfHealToolNames.contains(candidate))
+            guard allowedToolNames?.contains(candidate) ?? true else { return false }
+            if AgentToolCatalog.selfHealToolNames.contains(candidate) {
+                guard allowInternalAskTools, !isPrivateSpace else { return false }
+                if candidate == "ohm_repair", isReadOnlyMode { return false }
+            }
+            return true
         }
         let eligibleSet = Set(eligible)
         let lower = name.lowercased()
@@ -1480,9 +1485,11 @@ public actor AgentToolDispatcher {
                 }
                 guard AgentToolCatalog.askMCPToolNames.contains(innerName) else {
                     let effectiveAllowed = allowedToolNames.map { $0.subtracting(context.excludedToolNames) }
+                    let mode = await context.currentPermissions().mode
                     if let hint = Self.unknownToolHint(
                         for: innerName, allowedToolNames: effectiveAllowed,
-                        allowInternalAskTools: context.allowInternalAskTools)
+                        allowInternalAskTools: context.allowInternalAskTools,
+                        isPrivateSpace: context.isPrivateSpace, isReadOnlyMode: mode == .look)
                     {
                         throw AgentDispatchError.unknownTool("\(innerName). \(hint)")
                     }
@@ -1735,38 +1742,48 @@ public actor AgentToolDispatcher {
             let aggregateMaxBytes = remote?.maxBatchOutputBytes ?? Self.localBatchReadMaxBytes
             let perTabOptions: AgentPageReadOptions = {
                 var o = options
-                if o.maxChars == nil {
+                if remote == nil, o.maxChars == nil {
                     o.maxChars = max(1_000, (aggregateMaxBytes - 512) / max(1, rawIDs.count))
                 }
                 return o
             }()
             var outputs: [[String: Any]] = []
             var usedBytes = 0
+            var budgetExhausted = false
+            func appendEntry(_ entry: [String: Any]) {
+                let entryBytes = Self.json(entry).utf8.count + (outputs.isEmpty ? 12 : 1)
+                usedBytes += entryBytes
+                outputs.append(entry)
+            }
             for rawID in rawIDs {
                 try Task.checkCancellation()
-                if usedBytes >= aggregateMaxBytes {
-                    outputs.append(["tabID": rawID, "error": "Not read: this answer is full. Read it in another call."])
+                if budgetExhausted || (!outputs.isEmpty && usedBytes >= aggregateMaxBytes) {
+                    appendEntry(["tabID": rawID, "error": "Not read: this answer is full. Read it in another call."])
                     continue
                 }
                 guard let parsed = UUID(uuidString: rawID) else {
-                    outputs.append(["tabID": rawID, "error": "Invalid tabID"])
+                    appendEntry(["tabID": rawID, "error": "Invalid tabID"])
                     continue
                 }
                 do {
                     let page = try await readOnePage(
                         from: ["tabID": parsed.uuidString], options: perTabOptions, maxLinks: maxLinks, grep: grep,
                         bridge: bridge, includeTabID: true, context: context)
-                    let pageBytes = Self.json(page).utf8.count
-                    usedBytes += pageBytes
-                    guard usedBytes <= aggregateMaxBytes else {
-                        outputs.append([
+                    let pageBytes = Self.json(page).utf8.count + (outputs.isEmpty ? 12 : 1)
+                    guard usedBytes + pageBytes <= aggregateMaxBytes else {
+                        budgetExhausted = true
+                        appendEntry([
                             "tabID": rawID,
                             "error": "Left out: this answer is full. Read it alone, or with a smaller `maxChars`.",
                         ])
                         continue
                     }
+                    usedBytes += pageBytes
                     outputs.append(page)
-                } catch { outputs.append(["tabID": rawID, "error": "\(error)"]) }
+                } catch {
+                    let bounded = String("\(error)".prefix(240))
+                    appendEntry(["tabID": rawID, "error": bounded])
+                }
             }
             return Self.json(["pages": outputs])
         case "browser_transcript": return try await executeTranscript(args: args)
@@ -2943,18 +2960,22 @@ public actor AgentToolDispatcher {
             obj["hits"] = response.hits.map { ["title": $0.title, "url": $0.url, "snippet": $0.snippet] }
             return obj
         }
-        var fetchedByURL: [String: BrowserFetchService.FetchedPage] = [:]
-        for page in fetched {
-            fetchedByURL[page.url] = page
-            fetchedByURL[page.finalURL] = page
+        var indexByExactURL: [String: Int] = [:]
+        var indexByFinalURL: [String: Int] = [:]
+        for (idx, page) in fetched.enumerated() {
+            if indexByExactURL[page.url] == nil { indexByExactURL[page.url] = idx }
+            if indexByFinalURL[page.finalURL] == nil { indexByFinalURL[page.finalURL] = idx }
         }
-        var consumedURLs: Set<String> = []
+        var consumedIndices: Set<Int> = []
         var mergedHits: [[String: Any]] = []
         for hit in response.hits {
             var entry: [String: Any] = ["title": hit.title, "url": hit.url, "snippet": hit.snippet]
-            if let page = fetchedByURL[hit.url] {
-                consumedURLs.insert(page.url)
-                consumedURLs.insert(page.finalURL)
+            let matchedIndex =
+                indexByExactURL[hit.url].flatMap { consumedIndices.contains($0) ? nil : $0 }
+                ?? indexByFinalURL[hit.url].flatMap { consumedIndices.contains($0) ? nil : $0 }
+            if let idx = matchedIndex {
+                consumedIndices.insert(idx)
+                let page = fetched[idx]
                 if (entry["title"] as? String ?? "").isEmpty, !page.title.isEmpty {
                     entry["title"] = page.title
                 }
@@ -2970,7 +2991,7 @@ public actor AgentToolDispatcher {
             }
             mergedHits.append(entry)
         }
-        for page in fetched where !consumedURLs.contains(page.url) && !consumedURLs.contains(page.finalURL) {
+        for (idx, page) in fetched.enumerated() where !consumedIndices.contains(idx) {
             mergedHits.append(compactFetchedPage(page))
         }
         obj["hits"] = mergedHits
@@ -3006,21 +3027,47 @@ public actor AgentToolDispatcher {
         let recovered = await blocked.concurrentMap { i, addr, url -> (Int, BrowserFetchService.FetchedPage, Bool)? in
             guard let tab = try? await Self.openUnseen(url, bridge: bridge) else { return nil }
             defer { Task { _ = await bridge.closeTab(id: tab.id) } }
-            guard let read = try? await bridge.readPage(tabID: tab.id),
+            var readOptions = AgentPageReadOptions()
+            if grepTerms.isEmpty {
+                readOptions.offset = max(0, offset)
+                readOptions.maxChars = max(1, maxChars)
+            } else {
+                readOptions.offset = 0
+                readOptions.maxChars = max(maxChars, 18_000)
+            }
+            guard let read = try? await bridge.readPage(tabID: tab.id, options: readOptions),
                 allowed == nil || URL(string: read.url).map(isAllowed) == true
             else { return nil }
             let rawText = read.paragraphs.joined(separator: "\n")
             guard !rawText.allSatisfy(\.isWhitespace) else { return nil }
-            let paged = BrowserFetchService.applyGrepIfNeeded(
-                rawText, terms: grepTerms, budget: maxChars, offset: offset)
+            let textOut: String
+            let truncatedOut: Bool
+            let nextOut: Int?
+            if grepTerms.isEmpty {
+                let paged = BrowserFetchService.applyGrepIfNeeded(rawText, terms: [], budget: maxChars, offset: 0)
+                textOut = paged.text
+                if paged.truncated {
+                    truncatedOut = true
+                    nextOut = max(0, offset) + paged.text.count
+                } else {
+                    truncatedOut = read.nextOffset != nil
+                    nextOut = read.nextOffset
+                }
+            } else {
+                let paged = BrowserFetchService.applyGrepIfNeeded(
+                    rawText, terms: grepTerms, budget: maxChars, offset: offset)
+                textOut = paged.text
+                truncatedOut = paged.truncated
+                nextOut = paged.next
+            }
             return (
                 i,
                 BrowserFetchService.FetchedPage(
                     url: addr, finalURL: read.url.isEmpty ? addr : read.url, status: 200,
                     contentType: "text/html (browser-fallback)", title: read.title,
-                    text: paged.text,
-                    links: Array(read.links.prefix(linkCap)), truncated: paged.truncated, error: nil,
-                    nextOffset: paged.next),
+                    text: textOut,
+                    links: Array(read.links.prefix(linkCap)), truncated: truncatedOut, error: nil,
+                    nextOffset: nextOut),
                 SignedInSigns.areShown(in: rawText, addresses: read.links.map(\.url))
             )
         }

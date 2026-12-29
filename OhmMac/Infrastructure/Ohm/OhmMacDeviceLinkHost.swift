@@ -1201,7 +1201,16 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         var adoptedAttachments = false
         defer { if !adoptedAttachments { Self.removeAttachments(attachments) } }
         guard !Task.isCancelled else { return nil }
-        // Re-check authorization, duplicate turn, secret prompt, and Space-lock state after staging off-main.
+        // Re-check live peer scope, authorization, duplicate turn, secret prompt, and Space-lock state after staging off-main.
+        if let peer {
+            guard let device = bridge.device(fingerprint: peer.publicKeyFingerprint),
+                device.id == peer.peerID, device.grantedScope >= .approve,
+                await server?.isSessionCurrent(fingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID)
+                    == true
+            else {
+                return nil
+            }
+        }
         if case .reply(let outcome) = preflightSend(request) { return outcome }
         let core = application.browser.core
         if let existingID = request.sessionID, let existing = ask()?.thread(existingID),

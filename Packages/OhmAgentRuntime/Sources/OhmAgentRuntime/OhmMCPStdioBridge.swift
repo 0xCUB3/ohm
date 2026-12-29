@@ -83,7 +83,8 @@ public struct OhmSocketClient: Sendable {
     }
 
     public func callTool(_ name: String, arguments: [String: Any] = [:]) throws -> String {
-        let result = try call(method: "tools/call", params: ["name": name, "arguments": arguments])
+        let result = try call(
+            method: "tools/call", params: ["name": name, "arguments": arguments, "structured": true])
         let content = (result["content"] as? [[String: Any]]) ?? []
         let text = content.first { $0["type"] as? String == "text" }?["text"] as? String ?? ""
         if result["isError"] as? Bool == true { throw OhmSocketClientError.toolFailed(Self.toolErrorMessage(text)) }
@@ -113,7 +114,7 @@ public struct OhmSocketClient: Sendable {
 
     /// Reconstructs JSON tab summaries from `OhmMCPProtocol`'s Space-grouped compact rows for CLI callers.
     public static func restoreTabsJSON(from text: String) -> String? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = text.trimmingCharacters(in: .newlines)
         guard !trimmed.isEmpty, !trimmed.hasPrefix("[") else { return nil }
         var spaceName: String?
         var spaceID: String?

@@ -193,8 +193,9 @@ final class MobileBrowserPageStore: BrowserPageOwner, BrowserDefaultPageZoomObse
         let presented = presentedMemberIDs(for: tab, in: space)
         if tab.nativeContent != nil {
             nativeTabs.load(tab: tab, space: space, at: time)
-            deactivatePagePresentation()
-            presentedTabIDs = presented
+            activeTabID = tab.id
+            if activePage != nil { activePage = nil }
+            if presentedTabIDs != presented { presentedTabIDs = presented }
             return true
         }
         let assignment = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)

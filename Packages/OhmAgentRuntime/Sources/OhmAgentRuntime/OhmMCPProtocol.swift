@@ -359,8 +359,8 @@ public enum OhmMCPProtocol {
     private static let pictureToolNames: Set<String> = ["browser_screenshot", "device", "browser_media"]
 
     /// `tools/call` result for a dispatched tool. Pictures become a native MCP image block plus a metadata text
-    /// block, never base64 stuffed in a string.
-    public static func toolCallResult(_ result: AgentToolResult) -> [String: Any] {
+    /// block, never base64 stuffed in a string. Set `compact: false` for machine/socket clients that need lossless JSON.
+    public static func toolCallResult(_ result: AgentToolResult, compact: Bool = true) -> [String: Any] {
         if !result.isError, pictureToolNames.contains(result.toolName),
             var meta = OhmJSON.parseObject(result.contentJSON),
             let image = OhmJSON.extractScreenshotImage(from: &meta)
@@ -375,7 +375,7 @@ public enum OhmMCPProtocol {
             ]
         }
         let formattedText: String? =
-            if result.isError {
+            if result.isError || !compact {
                 nil
             } else {
                 switch result.toolName {

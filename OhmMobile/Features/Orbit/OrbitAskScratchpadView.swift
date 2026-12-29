@@ -44,6 +44,7 @@ final class OrbitAskScratchpadStore {
     @ObservationIgnored private var dirtyDrawings: Set<Key> = []
     @ObservationIgnored private var drawingRevisions: [Key: UInt64] = [:]
     @ObservationIgnored private var persistGeneration: UInt64 = 0
+    @ObservationIgnored private var archiveNeedsSave = false
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     private var drawings: [Key: PKDrawing] = [:]
     private var heights: [Key: CGFloat] = [:]
@@ -129,7 +130,7 @@ final class OrbitAskScratchpadStore {
         saveTask?.cancel()
         saveTask = nil
         persistGeneration &+= 1
-        guard !dirtyDrawings.isEmpty else {
+        guard !dirtyDrawings.isEmpty || archiveNeedsSave else {
             archive.flush()
             return
         }
@@ -141,11 +142,13 @@ final class OrbitAskScratchpadStore {
             }
         }
         dirtyDrawings.removeAll()
+        archiveNeedsSave = false
         archive.write(currentPersistedState())
     }
 
     private func scheduleSave() {
         persistGeneration &+= 1
+        archiveNeedsSave = true
         saveTask?.cancel()
         saveTask = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: Self.saveDebounce) } catch { return }
@@ -192,6 +195,7 @@ final class OrbitAskScratchpadStore {
         }.value
         guard !Task.isCancelled, snapshot.generation == persistGeneration else { return }
         applyEncodedResults(encodedResults)
+        archiveNeedsSave = false
         archive.writeSoon(currentPersistedState())
     }
 
@@ -325,6 +329,7 @@ struct OrbitAskScratchpadView: View {
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         VStack(spacing: 0) {
             OrbitAskScratchpadCanvas(
+                key: key,
                 drawing: store.drawing(for: key),
                 revision: store.revision(for: key),
                 onDrawingChanged: { store.setDrawing($0, for: key) },
@@ -348,10 +353,16 @@ struct OrbitAskScratchpadView: View {
                 }
                 Button("Send", systemImage: "arrow.up") {
                     guard !isExporting else { return }
+                    let expectedKey = key
+                    let expectedRevision = store.revision(for: expectedKey)
                     isExporting = true
                     Task { @MainActor in
                         defer { isExporting = false }
-                        guard let url = await store.exportImage(for: key) else { return }
+                        guard let url = await store.exportImage(for: expectedKey) else { return }
+                        guard key == expectedKey, store.revision(for: expectedKey) == expectedRevision, canSend else {
+                            try? FileManager.default.removeItem(at: url)
+                            return
+                        }
                         canvasReference.putToolsAway()
                         onSend(url)
                     }
@@ -398,6 +409,7 @@ private final class CanvasBox {
 private struct OrbitAskScratchpadCanvas: UIViewRepresentable {
     // MARK: - Variables
 
+    let key: OrbitAskScratchpadStore.Key
     let drawing: PKDrawing
     let revision: UInt64
     let onDrawingChanged: (PKDrawing) -> UInt64
@@ -423,6 +435,7 @@ private struct OrbitAskScratchpadCanvas: UIViewRepresentable {
         tap.cancelsTouchesInView = false
         tap.delegate = context.coordinator
         canvas.addGestureRecognizer(tap)
+        context.coordinator.loadedKey = key
         context.coordinator.lastStoreRevision = revision
         box.canvas = canvas
         DispatchQueue.main.async { [box] in box.showTools() }
@@ -431,9 +444,10 @@ private struct OrbitAskScratchpadCanvas: UIViewRepresentable {
     func updateUIView(_ canvas: PKCanvasView, context: Context) {
         context.coordinator.parent = self
         box.canvas = canvas
-        guard revision != context.coordinator.lastStoreRevision else { return }
+        guard key != context.coordinator.loadedKey || revision != context.coordinator.lastStoreRevision else { return }
         context.coordinator.isUpdatingFromBinding = true
         canvas.drawing = drawing
+        context.coordinator.loadedKey = key
         context.coordinator.lastStoreRevision = revision
         context.coordinator.isUpdatingFromBinding = false
     }
@@ -446,6 +460,7 @@ private struct OrbitAskScratchpadCanvas: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, PKCanvasViewDelegate, UIGestureRecognizerDelegate {
         var parent: OrbitAskScratchpadCanvas
+        var loadedKey: OrbitAskScratchpadStore.Key?
         var lastStoreRevision: UInt64 = 0
         var isUpdatingFromBinding = false
         init(parent: OrbitAskScratchpadCanvas) { self.parent = parent }

@@ -882,6 +882,9 @@ struct OrbitCommandPaletteOverlay: View {
         hasher.combine(threads.count)
         for thread in threads {
             hasher.combine(thread.id)
+            hasher.combine(thread.title)
+            hasher.combine(thread.turns.count)
+            hasher.combine(thread.turns.last?.id)
             hasher.combine(thread.updatedAt)
             hasher.combine(thread.isRunning)
         }
