@@ -194,20 +194,21 @@ private struct OrbitMobileShellSheets: ViewModifier {
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(OhmMobileAccentColor.storageKey) private var accentColor = OhmMobileAccentColor.ohm
-    /// Whether a sheet is up or still on its way out. Nothing else can be presented until it is gone.
-    @State private var hasSheet = false
 
     private var browser: BrowserStore { model.browser }
     private var pages: MobileBrowserPageStore { model.pages }
     private var spaceAccess: BrowserSpaceAccessController { model.spaceAccess }
 
-    /// The one sheet up. SwiftUI clears it when the person drags it away,
-    /// which ends that sheet and never one that replaced it.
+    /// The one sheet up, driven directly by `model.presentation.modal`.
     private var sheet: Binding<BrowserPresentation.Sheet?> {
         let shown = model.presentation.sheet
         return Binding(
-            get: { model.presentation.sheet },
-            set: { if $0 == nil, let shown { model.send(.dismissed(shown)) } }
+            get: { if case .sheet(let sheet)? = model.presentation.modal { sheet } else { nil } },
+            set: {
+                if $0 == nil, let shown, model.presentation.modal == .sheet(shown) {
+                    model.send(.dismissed(shown))
+                }
+            }
         )
     }
 
@@ -215,7 +216,7 @@ private struct OrbitMobileShellSheets: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .sheet(item: sheet, onDismiss: { hasSheet = model.presentation.sheet != nil }) {
+            .sheet(item: sheet) {
                 sheetContent(for: $0)
                     .tint(accentColor.tintColor)
                     .environment(\.ohmAccent, accentColor.tintColor ?? .accentColor)
@@ -225,16 +226,21 @@ private struct OrbitMobileShellSheets: ViewModifier {
                     OrbitAskTakeoverView(
                         session: session, controller: ask.takeover, ask: ask, browser: browser,
                         spaceAccess: spaceAccess
-                    ) { ask.dismiss(session) }
+                    ) {
+                        ask.dismiss(session)
+                        if model.presentation.modal == .live(session.id) { model.send(.dismissModal) }
+                    }
                     .tint(accentColor.tintColor)
                     .environment(\.ohmAccent, accentColor.tintColor ?? .accentColor)
                     .statusBarHidden()
                     .persistentSystemOverlays(.hidden)
                 }
             }
-            .onChange(of: model.presentation.sheet != nil, initial: true) { _, isUp in if isUp { hasSheet = true } }
-            .onChange(of: ask?.liveSession?.id, initial: true) { claimLiveSession() }
-            .onChange(of: scenePhase) { _, phase in if phase == .active { claimLiveSession() } }
+            .onChange(of: ask?.liveSession?.id, initial: true) { syncLiveSession() }
+            .onChange(of: scenePhase) { _, phase in if phase == .active { syncLiveSession() } }
+            .onChange(of: model.presentation.modal, initial: true) { _, modal in
+                if modal == .sheet(.agents) { routeAgentsSheet() }
+            }
     }
 
     // MARK: - Actions - Live Session
@@ -242,22 +248,40 @@ private struct OrbitMobileShellSheets: ViewModifier {
     private var ask: AskSessionStore? { ohm?.intelligence?.ask }
 
     private var liveSession: Binding<AskLiveSession?> {
-        let shown = ask.flatMap { ask in
-            ask.liveSession.flatMap { ask.takeover.isShowing($0, in: browser.windowID) ? $0 : nil }
-        }
+        let shownID: UUID? = if case .live(let id)? = model.presentation.modal { id } else { nil }
         return Binding(
-            get: { hasSheet ? nil : shown },
-            set: { if $0 == nil, !hasSheet, let shown { ask?.dismiss(shown) } }
+            get: {
+                guard case .live(let id)? = model.presentation.modal,
+                    let session = ask?.liveSession, session.id == id
+                else { return nil }
+                return session
+            },
+            set: {
+                guard $0 == nil, let shownID, model.presentation.modal == .live(shownID) else { return }
+                if let session = ask?.liveSession, session.id == shownID { ask?.dismiss(session) }
+                model.send(.dismissModal)
+            }
         )
     }
 
-    /// Takes the session this window asked for, and puts away the sheet it was asked for in.
-    private func claimLiveSession() {
-        guard let ask, let session = ask.liveSession else { return }
-        ask.takeover.claim(session, for: browser.windowID, isInFront: scenePhase == .active)
-        if ask.takeover.isShowing(session, in: browser.windowID), let sheet = model.presentation.sheet {
-            model.send(.dismissed(sheet))
+    /// Synchronizes `model.presentation.modal` with the active live session claimed by this window.
+    private func syncLiveSession() {
+        guard let ask, let session = ask.liveSession else {
+            if case .live? = model.presentation.modal { model.send(.dismissModal) }
+            return
         }
+        ask.takeover.claim(session, for: browser.windowID, isInFront: scenePhase == .active)
+        if ask.takeover.isShowing(session, in: browser.windowID) {
+            if model.presentation.modal != .live(session.id) { model.send(.present(.live(session.id))) }
+        } else if model.presentation.modal == .live(session.id) {
+            model.send(.dismissModal)
+        }
+    }
+
+    private func routeAgentsSheet() {
+        model.send(.dismissed(.agents))
+        guard OhmAIFeatures.shared.isEnabled, model.presentation.layer != .switcher(.agents) else { return }
+        model.send(.openSwitcher(.agents))
     }
 
     // MARK: - Actions - Sheets
@@ -273,12 +297,7 @@ private struct OrbitMobileShellSheets: ViewModifier {
             )
             .presentationSizing(.page)
         case .agents:
-            if OhmAIFeatures.shared.isEnabled {
-                OrbitMobileAgentsSheet(model: model)
-                    .presentationDetents([.medium, .large])
-            } else {
-                Color.clear.onAppear(perform: dismiss)
-            }
+            Color.clear.onAppear(perform: routeAgentsSheet)
         case .downloads:
             if let space = browser.shownSpace {
                 MobileDownloadsView(
