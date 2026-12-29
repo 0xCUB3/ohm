@@ -294,6 +294,63 @@ public actor FolderMover {
         _ = try? Git(folder)("update-ref", Self.keptRef(checkout.branch), moved.snapshot)
     }
 
+    // MARK: - Actions - Worktrees
+
+    /// Creates a clean isolated worktree under `elsewhere` pinned strictly to the exact commit SHA `baseCommit`.
+    /// Never modifies the repository's primary checkout, index, or current branch.
+    public func createWorktree(
+        in repoPath: String,
+        baseCommit: String,
+        branch: String? = nil,
+        name folderName: String? = nil
+    ) async throws -> String {
+        guard DelegatedGitTransfer.isValidCommitSHA(baseCommit) else {
+            throw Failure.refused("Invalid commit SHA: “\(baseCommit)”.")
+        }
+        guard OhmWorkspaceService.isDirectory(repoPath) else {
+            throw Failure.refused("“\(repoPath)” is not a directory.")
+        }
+        let repository = Git(try await Git(repoPath).runAsync(["rev-parse", "--show-toplevel"]))
+        guard (try? await repository.runAsync(["cat-file", "-e", "\(baseCommit)^{commit}"])) != nil else {
+            throw Failure.refused("Commit \(baseCommit.prefix(12)) isn’t available in “\(name(repository.folder))”.")
+        }
+        if let branch {
+            guard DelegatedGitTransfer.hasSafeRefSyntax(branch), branch != "HEAD",
+                (try? await repository.runAsync(["check-ref-format", "refs/heads/\(branch)"])) != nil
+            else {
+                throw Failure.refused("Invalid branch name: “\(branch)”.")
+            }
+        }
+        if let folderName {
+            guard !folderName.isEmpty, folderName != ".", folderName != "..",
+                !folderName.contains("/"), !folderName.contains("\\")
+            else {
+                throw Failure.refused("Invalid worktree folder name: “\(folderName)”.")
+            }
+        }
+        let defaultName =
+            name(repository.folder) + "-"
+            + (branch.map { $0.replacing("/", with: "-") } ?? String(baseCommit.prefix(12)))
+        let folder = try newFolder(at: nil, name: folderName ?? defaultName)
+        try FileManager.default.removeItem(at: folder)
+        do {
+            let arguments =
+                ["worktree", "add", "--quiet"]
+                + (branch.map { ["-b", $0] } ?? ["--detach"])
+                + [folder.path, baseCommit]
+            _ = try await repository.runAsync(arguments)
+            let createdHead = try await Git(folder.path).runAsync(["rev-parse", "--verify", "HEAD^{commit}"])
+            guard createdHead == baseCommit else {
+                throw Failure.refused("Worktree did not start at commit \(baseCommit.prefix(12)).")
+            }
+        } catch {
+            _ = try? await repository.runAsync(["worktree", "remove", "--force", folder.path])
+            try? FileManager.default.removeItem(at: folder)
+            throw error
+        }
+        return folder.path
+    }
+
     // MARK: - Actions - Places
 
     private func newFolder(at place: String?, name: String? = nil) throws -> URL {

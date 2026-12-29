@@ -232,4 +232,52 @@ struct FolderMoverTests {
             try await macs.move(own, from: macs.first, to: macs.second)
         }
     }
+
+    @Test("Exact-commit worktree creation pins to the commit and leaves the primary checkout untouched")
+    func exactCommitWorktree() async throws {
+        let macs = try TwoMacs()
+        defer { macs.remove() }
+        let own = try await macs.project()
+        let baseCommit = try await DelegatedGitTransfer.headCommit(in: own)
+        try await macs.work(in: own)
+        let primaryBefore = try await macs.state(own)
+
+        let mover = macs.mover(macs.first)
+        let detachedPath = try await mover.createWorktree(in: own, baseCommit: baseCommit)
+        #expect(try await DelegatedGitTransfer.headCommit(in: detachedPath) == baseCommit)
+        #expect(await !DelegatedGitTransfer.hasUncommittedChanges(in: detachedPath))
+        #expect(try String(contentsOfFile: detachedPath + "/a.txt", encoding: .utf8) == "a\n")
+        #expect(!FileManager.default.fileExists(atPath: detachedPath + "/.env"))
+        #expect(try await macs.state(own) == primaryBefore)
+
+        let branchPath = try await mover.createWorktree(
+            in: own, baseCommit: baseCommit, branch: "ohm/pinned-base")
+        #expect(try await DelegatedGitTransfer.headCommit(in: branchPath) == baseCommit)
+        #expect(
+            try await macs.sh("git symbolic-ref --short HEAD", in: branchPath)
+                .trimmingCharacters(in: .whitespacesAndNewlines) == "ohm/pinned-base")
+        #expect(await !DelegatedGitTransfer.hasUncommittedChanges(in: branchPath))
+        #expect(try await macs.state(own) == primaryBefore)
+
+        // Existing branch is never overwritten.
+        await #expect(throws: FolderMover.Failure.self) {
+            try await mover.createWorktree(in: own, baseCommit: baseCommit, branch: "ohm/pinned-base")
+        }
+        // Missing valid commit is rejected.
+        let missingSHA = String(repeating: "0", count: 40)
+        await #expect(throws: FolderMover.Failure.self) {
+            try await mover.createWorktree(in: own, baseCommit: missingSHA)
+        }
+        // Invalid SHAs, branch names, and traversal folder names are rejected.
+        await #expect(throws: FolderMover.Failure.self) {
+            try await mover.createWorktree(in: own, baseCommit: "--detach")
+        }
+        await #expect(throws: FolderMover.Failure.self) {
+            try await mover.createWorktree(in: own, baseCommit: baseCommit, branch: "../escape")
+        }
+        await #expect(throws: FolderMover.Failure.self) {
+            try await mover.createWorktree(in: own, baseCommit: baseCommit, name: "../escape")
+        }
+        #expect(try await macs.state(own) == primaryBefore)
+    }
 }

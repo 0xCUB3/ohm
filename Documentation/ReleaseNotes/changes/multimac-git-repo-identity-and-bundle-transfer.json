@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "id": "multimac-git-repo-identity-and-bundle-transfer",
+      "category": "internal",
+      "message": "Added Git root-commit repository identity, exact-commit worktree creation, and incremental Git bundle export/import primitives for multi-Mac same-repo delegation."
+    }
+  ]
+}
