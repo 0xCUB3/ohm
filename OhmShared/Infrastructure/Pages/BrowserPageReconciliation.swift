@@ -5,6 +5,30 @@ import Foundation
 /// are released and presented.
 @MainActor
 struct BrowserPageReconciliation {
+    // MARK: - Types
+
+    /// Resident tab navigation metadata tracked apart from structural membership
+    /// so a background tab's title or favicon update never triggers a full
+    /// workspace reconciliation walk.
+    struct ResidentMetadata: Equatable, Sendable {
+        let icon: BrowserTabIconSessionItem
+        let pageIconIsCurrent: Bool
+        let displayTitle: String
+        let customTitle: String?
+        let savedURL: String?
+        let keepsPageLoaded: Bool
+
+        @MainActor
+        init(_ tab: TabStateModel, images: FaviconAssets) {
+            icon = BrowserTabIconSessionItem(tab, images: images)
+            pageIconIsCurrent = tab.pageIconIsCurrent
+            displayTitle = tab.displayTitle
+            customTitle = tab.customTitle
+            savedURL = tab.savedURL
+            keepsPageLoaded = tab.keepsPageLoaded
+        }
+    }
+
     // MARK: - Variables
 
     let validAssignments: Set<BrowserTabRuntimeAssignment>
@@ -71,9 +95,9 @@ struct BrowserPageReconciliation {
 
     // MARK: - Actions - Observation
 
-    /// Register the inputs to host reconciliation without reading the whole
-    /// tab record, which would also observe every activation timestamp.
-    static func observeInputs(of workspace: WorkspaceModel?, host: BrowserPageHost, images: FaviconAssets) {
+    /// Register structural membership, ownership, lock, and credential inputs
+    /// without reading tab titles, icons, or activation timestamps.
+    static func observeStructureInputs(of workspace: WorkspaceModel?, host: BrowserPageHost) {
         _ = host.revision
         _ = host.nativeTabs.residencyRevision
         _ = workspace?.spaceDeletions
@@ -88,14 +112,42 @@ struct BrowserPageReconciliation {
             for tab in space.tabs.models {
                 _ = tab.nativeContent
                 _ = tab.placement
-                guard host.runtimes[tab.id] != nil else { continue }
-                _ = BrowserTabIconSessionItem(tab, images: images)
-                _ = tab.pageIconIsCurrent
-                _ = tab.displayTitle
-                _ = tab.customTitle
-                _ = tab.savedURL
-                _ = tab.keepsPageLoaded
             }
         }
+    }
+
+    /// Reads navigation metadata for resident tabs only, avoiding walks across
+    /// non-resident tabs and Spaces.
+    static func residentMetadata(
+        in workspace: WorkspaceModel?, host: BrowserPageHost, images: FaviconAssets
+    ) -> [UUID: ResidentMetadata] {
+        _ = host.revision
+        guard !host.runtimes.isEmpty, let workspace else { return [:] }
+        var metadata: [UUID: ResidentMetadata] = [:]
+        metadata.reserveCapacity(host.runtimes.count)
+        for (tabID, runtime) in host.runtimes {
+            guard let tab = workspace.spaces.model(runtime.page.spaceID)?.shownTab(tabID) else { continue }
+            metadata[tabID] = ResidentMetadata(tab, images: images)
+        }
+        return metadata
+    }
+
+    /// Reads icon inputs for resident tabs only, avoiding walks across
+    /// non-resident tabs and Spaces.
+    static func residentTabIcons(
+        in workspace: WorkspaceModel?, host: BrowserPageHost, images: FaviconAssets
+    ) -> [UUID: BrowserTabIconSessionItem] {
+        _ = host.revision
+        guard !host.runtimes.isEmpty, let workspace else { return [:] }
+        var icons: [UUID: BrowserTabIconSessionItem] = [:]
+        icons.reserveCapacity(host.runtimes.count)
+        for (tabID, runtime) in host.runtimes {
+            if let item = BrowserTabIconSessionState.item(
+                for: tabID, in: workspace.spaces.model(runtime.page.spaceID), images: images)
+            {
+                icons[tabID] = item
+            }
+        }
+        return icons
     }
 }

@@ -128,11 +128,9 @@ final class BrowserPageHost {
     }
 
     func reconcileTabIcons(in workspace: WorkspaceModel?, images: FaviconAssets) {
-        guard !runtimes.isEmpty, let spaces = workspace?.spaces.models else { return }
-        var tabsByID: [UUID: TabStateModel] = [:]
-        for space in spaces { for tab in space.tabs.models { tabsByID[tab.id] = tab } }
+        guard !runtimes.isEmpty, let workspace else { return }
         for (tabID, runtime) in runtimes {
-            if let tab = tabsByID[tabID] {
+            if let tab = workspace.spaces.model(runtime.page.spaceID)?.shownTab(tabID) {
                 runtime.page.updateNavigationContext(tab: BrowserPageTab(tab, images: images))
             }
         }
