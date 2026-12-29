@@ -1281,6 +1281,7 @@ private struct OrbitAskTabContent: View, Equatable {
         of thread: BrowserAskThread, width contentWidth: CGFloat, showsInlineRemoteDeck: Bool, showsRail: Bool
     ) -> some View {
         let bodySize: CGFloat = 14
+        let textWidth = max(0, contentWidth - 2 * OrbitTokens.inset)
         return OrbitAskTranscriptScrollView(
             scrollIdentity: thread.id, isRunning: thread.isRunning, bottomInset: isDrawer ? 12 : 16,
             scrollToBottomTrigger: scrollToBottomTrigger, finder: finder, quoting: quoting, pace: pace,
@@ -1341,7 +1342,8 @@ private struct OrbitAskTabContent: View, Equatable {
                 }
                 OrbitAskWaitingForBackgroundRow(thread: thread, ask: ask, onOpenChat: actions.open)
             }
-            .frame(width: max(0, contentWidth - 2 * OrbitTokens.inset), alignment: .leading)
+            .frame(width: textWidth, alignment: .leading)
+            .environment(\.orbitAskWidth, textWidth)
             .padding(.horizontal, OrbitTokens.inset).padding(.vertical, isDrawer ? OrbitTokens.inset : 22)
             .frame(maxWidth: .infinity, alignment: .center)
             .background { OrbitAskSpace(quoting: quoting).accessibilityHidden(true) }

@@ -261,91 +261,95 @@ struct OrbitMobileAskConversation: View {
             chatID: chat.id, hostDeviceID: chat.hostDeviceID, remoteSessionID: chat.remoteSessionID,
             isRunning: chat.isRunning, isActive: isRemoteActive)
         let totalTurns = chat.turns.count
-        return OrbitAskTranscriptScrollView(
-            scrollIdentity: chat.id,
-            isRunning: chat.isRunning,
-            bottomInset: 12,
-            scrollToBottomTrigger: totalTurns,
-            finder: model.askFinder,
-            quoting: model.askQuoting,
-            pace: pace,
-            places: places
-        ) {
-            OrbitAskTurns(turns: chat.turns, places: places, spacing: 20) { index, turn in
-                VStack(alignment: .leading, spacing: 14) {
-                    if index > 0,
-                        let handoff = OrbitAskHandoffRow.transition(
-                            from: chat.turns[index - 1], to: turn,
-                            fallbackProviderID: chat.providerID
-                                ?? ask.defaultSelection(for: chat.hostDeviceID).providerID,
-                            ask: ask)
-                    {
-                        handoff
-                    }
-                    OrbitAskTurnView(
-                        latest: turn,
-                        thread: chat,
-                        ask: ask,
-                        found: model.askFinder.found(in: turn),
-                        isCompact: horizontalSizeClass != .regular,
-                        bodyFontSize: bodySize,
-                        onEditAndResend: { edit($0, in: chat) },
-                        onOpenSettings: { model.openSettings(section: .devices) },
-                        onOpenLink: { url, page in
-                            if url.scheme == nil || url.isFileURL,
-                                let fileLink = ChatFileLink(url: url) ?? ChatFileLink(target: url.absoluteString),
-                                chat.hostDeviceID != nil
-                            {
-                                let mac = ask.host(of: chat)
-                                let hostFiles = OrbitAskHostFiles(
-                                    ask: ask, chat: AskFileCache.Chat(chat), macName: mac?.name,
-                                    isReachable: mac?.isReachable == true, isRunning: chat.isRunning)
-                                fileOpener.open(fileLink, from: hostFiles, fromRow: false)
-                                return true
+        return GeometryReader { proxy in
+            let textWidth = min(Self.readingWidth, max(0, proxy.size.width - 2 * margin))
+            OrbitAskTranscriptScrollView(
+                scrollIdentity: chat.id,
+                isRunning: chat.isRunning,
+                bottomInset: 12,
+                scrollToBottomTrigger: totalTurns,
+                finder: model.askFinder,
+                quoting: model.askQuoting,
+                pace: pace,
+                places: places
+            ) {
+                OrbitAskTurns(turns: chat.turns, places: places, spacing: 20) { index, turn in
+                    VStack(alignment: .leading, spacing: 14) {
+                        if index > 0,
+                            let handoff = OrbitAskHandoffRow.transition(
+                                from: chat.turns[index - 1], to: turn,
+                                fallbackProviderID: chat.providerID
+                                    ?? ask.defaultSelection(for: chat.hostDeviceID).providerID,
+                                ask: ask)
+                        {
+                            handoff
+                        }
+                        OrbitAskTurnView(
+                            latest: turn,
+                            thread: chat,
+                            ask: ask,
+                            found: model.askFinder.found(in: turn),
+                            isCompact: horizontalSizeClass != .regular,
+                            bodyFontSize: bodySize,
+                            onEditAndResend: { edit($0, in: chat) },
+                            onOpenSettings: { model.openSettings(section: .devices) },
+                            onOpenLink: { url, page in
+                                if url.scheme == nil || url.isFileURL,
+                                    let fileLink = ChatFileLink(url: url) ?? ChatFileLink(target: url.absoluteString),
+                                    chat.hostDeviceID != nil
+                                {
+                                    let mac = ask.host(of: chat)
+                                    let hostFiles = OrbitAskHostFiles(
+                                        ask: ask, chat: AskFileCache.Chat(chat), macName: mac?.name,
+                                        isReachable: mac?.isReachable == true, isRunning: chat.isRunning)
+                                    fileOpener.open(fileLink, from: hostFiles, fromRow: false)
+                                    return true
+                                }
+                                return model.openLink(url, from: page)
+                            },
+                            onOpenChat: { ask.visibleThread($0).map(open) },
+                            onReportProblem: { model.reportProblem(turn: $0) }
+                        )
+                        .equatable()
+                        if UIDevice.current.userInterfaceIdiom == .pad,
+                            index == totalTurns - 1,
+                            !turn.state.isRunning,
+                            !scratchpadStore.isComposerOpen(for: chat.id),
+                            !scratchpadStore.isTurnDismissed(turn.id),
+                            OrbitAskMarkdown.strippingScratchpad(from: turn.reply, isStreaming: false).showsScratchpad
+                        {
+                            let key = OrbitAskScratchpadStore.Key(chatID: chat.id, turnID: turn.id)
+                            OrbitAskScratchpadView(key: key, canSend: model.askIsReadyForScratchpad) { url in
+                                model.sendScratchpad(url, key: key)
                             }
-                            return model.openLink(url, from: page)
-                        },
-                        onOpenChat: { ask.visibleThread($0).map(open) },
-                        onReportProblem: { model.reportProblem(turn: $0) }
-                    )
-                    .equatable()
-                    if UIDevice.current.userInterfaceIdiom == .pad,
-                        index == totalTurns - 1,
-                        !turn.state.isRunning,
-                        !scratchpadStore.isComposerOpen(for: chat.id),
-                        !scratchpadStore.isTurnDismissed(turn.id),
-                        OrbitAskMarkdown.strippingScratchpad(from: turn.reply, isStreaming: false).showsScratchpad
-                    {
-                        let key = OrbitAskScratchpadStore.Key(chatID: chat.id, turnID: turn.id)
-                        OrbitAskScratchpadView(key: key, canSend: model.askIsReadyForScratchpad) { url in
-                            model.sendScratchpad(url, key: key)
                         }
                     }
-                }
-            } footer: {
-                OrbitMobileRemoteSurfaceSlot(model: model, thread: chat, ask: ask)
-                if chat.hasPendingSecretPrompt, chat.hostDeviceID != nil {
-                    let macName = ask.hostName(for: chat.hostDeviceID)
-                    Label {
-                        Text("Waiting for private input on \(macName)")
-                    } icon: {
-                        Image(systemName: "lock.fill")
+                } footer: {
+                    OrbitMobileRemoteSurfaceSlot(model: model, thread: chat, ask: ask)
+                    if chat.hasPendingSecretPrompt, chat.hostDeviceID != nil {
+                        let macName = ask.hostName(for: chat.hostDeviceID)
+                        Label {
+                            Text("Waiting for private input on \(macName)")
+                        } icon: {
+                            Image(systemName: "lock.fill")
+                        }
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 4)
                     }
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 4)
+                    OrbitAskWaitingForBackgroundRow(
+                        thread: chat, ask: ask, onOpenChat: { ask.visibleThread($0).map(open) })
                 }
-                OrbitAskWaitingForBackgroundRow(
-                    thread: chat, ask: ask, onOpenChat: { ask.visibleThread($0).map(open) })
+                .padding(.vertical, 16)
+                .frame(maxWidth: Self.readingWidth, alignment: .leading)
+                .environment(\.orbitAskWidth, textWidth)
+                .padding(.horizontal, margin)
+                .frame(maxWidth: .infinity)
+                .environment(\.orbitAskQuoting, model.askQuoting)
+                .environment(\.orbitAskPace, pace)
+                .environment(\.orbitAskFileOpener, fileOpener)
             }
-            .padding(.vertical, 16)
-            .frame(maxWidth: Self.readingWidth, alignment: .leading)
-            .padding(.horizontal, margin)
-            .frame(maxWidth: .infinity)
-            .environment(\.orbitAskQuoting, model.askQuoting)
-            .environment(\.orbitAskPace, pace)
-            .environment(\.orbitAskFileOpener, fileOpener)
         }
         .overlay(alignment: .bottom) {
             OrbitAskFileProgressBar(opener: fileOpener)

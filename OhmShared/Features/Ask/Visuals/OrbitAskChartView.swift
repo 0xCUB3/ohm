@@ -10,10 +10,12 @@ struct OrbitAskChartView: View {
     /// Whether it takes the height it is given, as in a sheet.
     var fills = false
 
+    @Environment(\.orbitAskWidth) private var contentWidth
     @State private var hoveredLabel: String?
     @State private var hoveredNumber: Double?
     @State private var hoveredAngle: Double?
-    @State private var width: CGFloat = 0
+
+    private var width: CGFloat { contentWidth ?? 0 }
 
     /// Numbers get an even scale; a bar stands for its own category.
     private var isContinuous: Bool { spec.usesNumericXAxis && spec.kind != .bar }
@@ -56,7 +58,6 @@ struct OrbitAskChartView: View {
                 .chartLegend(domain.count > 1 ? .visible : .hidden)
                 .frame(height: fills ? nil : Self.plotHeight(width: width))
         }
-        .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
         .accessibilityElement(children: .contain)
     }
 
@@ -222,6 +223,7 @@ struct OrbitAskChartView: View {
     static func picture(of spec: OrbitAskChartSpec, theme: OrbitAskVisualTheme) -> CGImage? {
         let renderer = ImageRenderer(
             content: OrbitAskChartView(spec: spec, theme: theme).frame(width: 680)
+                .environment(\.orbitAskWidth, 680)
                 .environment(\.colorScheme, theme.isDark ? .dark : .light))
         renderer.scale = 2
         return renderer.cgImage

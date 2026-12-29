@@ -471,7 +471,6 @@ private struct OrbitAskPromptView: View, Equatable {
     @Environment(\.orbitAskPlaces) private var places
     @Environment(\.colorScheme) private var colorScheme
     @State private var isCopied = false
-    @State private var height: CGFloat = 0
 
     private var isOpen: Bool { places?.isOpen("prompt", of: turn.id) == true }
 
@@ -483,17 +482,6 @@ private struct OrbitAskPromptView: View, Equatable {
             && one.turn.attachedPage == other.turn.attachedPage && one.turn.attachments == other.turn.attachments
             && one.isRemote == other.isRemote && one.found == other.found
             && one.isCompact == other.isCompact && one.fontSize == other.fontSize
-    }
-
-    private static func mayExceedFoldHeight(_ text: String, fontSize: CGFloat) -> Bool {
-        if text.utf8.count >= 160 { return true }
-        let maxLines = max(4, Int((Self.foldedHeight * 2) / (fontSize * 2.0)))
-        var newlines = 0
-        for byte in text.utf8 where byte == 0x0A {
-            newlines += 1
-            if newlines >= maxLines { return true }
-        }
-        return false
     }
 
     // MARK: - Body
@@ -530,31 +518,29 @@ private struct OrbitAskPromptView: View, Equatable {
             let displayPrompt = turn.displayPrompt
             if !displayPrompt.isEmpty || !turn.quotes.isEmpty {
                 OrbitAskUserBubbleWidthLayout {
-                    let checksHeight = Self.mayExceedFoldHeight(displayPrompt, fontSize: fontSize)
-                    let isLong = checksHeight && height >= Self.foldedHeight * 2
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(turn.quotes) { quote in OrbitAskQuoteCard(quote: quote) { quoting?.go(to: quote) } }
                         if !displayPrompt.isEmpty {
-                            let textView = OrbitAskText(parts: [prose.plain(displayPrompt)], shape: .hug, found: found)
+                            OrbitAskFoldLayout(
+                                foldedHeight: Self.foldedHeight, threshold: Self.foldedHeight * 2,
+                                isOpen: isOpen, spacing: 6
+                            ) {
+                                OrbitAskText(
+                                    parts: [prose.plain(displayPrompt)], shape: .hug,
+                                    clipsToHeight: true, found: found
+                                )
                                 .environment(\.orbitAskSource, OrbitAskSource(.prompt, of: turn))
                                 .environment(\.orbitAskTextActions, [resend])
-                            if checksHeight {
-                                textView
-                                    .onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
-                                    .frame(height: isLong && !isOpen ? Self.foldedHeight : nil, alignment: .top)
-                                    .clipped()
-                            } else {
-                                textView
+                                .clipped()
+                                Button(isOpen ? "Show Less" : "Show More") {
+                                    holdPlace()
+                                    withAnimation(.smooth(duration: 0.22)) { places?.toggle("prompt", of: turn.id) }
+                                }
+                                .buttonStyle(.plain)
+                                .font(.orbitAsk(12, weight: .medium, iOS: .caption))
+                                .foregroundStyle(.secondary)
                             }
-                        }
-                        if isLong {
-                            Button(isOpen ? "Show Less" : "Show More") {
-                                holdPlace()
-                                withAnimation(.smooth(duration: 0.22)) { places?.toggle("prompt", of: turn.id) }
-                            }
-                            .buttonStyle(.plain)
-                            .font(.orbitAsk(12, weight: .medium, iOS: .caption))
-                            .foregroundStyle(.secondary)
+                            .clipped()
                         }
                     }
                     .padding(12)
