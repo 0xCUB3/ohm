@@ -320,12 +320,8 @@
       if (treeRoot instanceof ShadowRoot) trackOuterRoot(treeRoot);
       return inputs.length < maximumFields;
     };
-    walkControls(root, visit);
-    if (root instanceof HTMLFormElement && inputs.length < maximumFields) {
-      for (const input of root.elements) {
-        if (isControl(input) && !visit(input)) break;
-      }
-    }
+    // A form also owns controls with form="…" outside it, so read the whole page in tree order.
+    walkControls(root instanceof HTMLFormElement ? document.body || document.documentElement : root, visit);
     const formID = idFor(root);
     const readingID = takeReadingID();
     const fields = inputs.map((input, index) => describe(input, index, input === focused ? rect : undefined));
