@@ -735,6 +735,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         sitePermissionSession.resetMediaGrants()
         webKitAdapter?.webKitPage.resetAutomaticDownloads()
         removeWebNotifications()
+        OhmPagePreviewCoordinator.shared.pageDidClose(enginePage.id)
         engineAdapter.detach(from: self)
         mediaSessionCoordinator = nil
     }

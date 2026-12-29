@@ -259,29 +259,34 @@ struct LinkedScreenShareTests {
                 target: .display(UUID())))
         let id = opened.takeoverID
         let events = await session.subscribeEvents(capability: ScreenShareWire.capabilityID, sessionID: id)
-        let frame = TakeoverFrameEvent(
-            takeoverID: id, sequence: 1, geometryGeneration: 1, encoding: .h264AVCC,
-            isKeyFrame: true, width: 1920, height: 1080, payload: Data([1, 2, 3]))
-        let wire = try ScreenShareWire.encodeFrame(frame)
-        #expect(TakeoverWire.decode(wire) == nil)
-        #expect(
-            ScreenShareWire.decode(
-                .init(
-                    capability: wire.capability, sessionID: UUID(),
-                    kind: wire.kind, payload: wire.payload, sequence: 1)) == nil)
+        let frameWire = LinkStreamEvent(
+            capability: ScreenShareWire.capabilityID, sessionID: id,
+            kind: ScreenShareWire.frameKind, payload: Data([1, 2, 3]), sequence: 1)
         func send(_ permission: DeviceLinkHostServer.UnicastPermission) async -> Bool {
             await server.emitUnicastEvent(
-                wire, toPeerFingerprint: remote.fingerprint,
+                frameWire, toPeerFingerprint: remote.fingerprint,
                 sessionID: peer.sessionID, permission: permission)
         }
         #expect(await !send(.scopeOnly))
         #expect(await !send(.takeover))
+        #expect(ScreenShareWire.decode(frameWire) == nil)
+        let ended = TakeoverEndedEvent(takeoverID: id, reason: .userClosed)
+        let endedWire = try ScreenShareWire.encodeEnded(ended)
+        #expect(TakeoverWire.decode(endedWire) == nil)
+        #expect(
+            ScreenShareWire.decode(
+                .init(
+                    capability: endedWire.capability, sessionID: UUID(),
+                    kind: endedWire.kind, payload: endedWire.payload)) == nil)
         let unrelated = try ScreenShareWire.encodeEnded(.init(takeoverID: id, reason: .userClosed))
         await server.broadcastEvent(unrelated)
-        try #require(await send(.screenShare))
+        try #require(
+            await server.emitUnicastEvent(
+                endedWire, toPeerFingerprint: remote.fingerprint,
+                sessionID: peer.sessionID, permission: .screenShare))
         var iterator = events.makeAsyncIterator()
         let received = await iterator.next()
-        #expect(received.flatMap(ScreenShareWire.decode) == .frame(frame))
+        #expect(received.flatMap(ScreenShareWire.decode) == .ended(ended))
         let switched = try await client.switchScreenShare(
             .init(
                 takeoverID: id, geometryGeneration: 1,

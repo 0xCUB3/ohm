@@ -536,50 +536,57 @@ final class WebKitAgentStageTests: XCTestCase {
         let id = try XCTUnwrap(app.browser.openNewTab(url: server.url, in: space.id, selecting: true))
         let page = try bridge.page(id, reading: true)
         await bridge.settle(page)
-        let capture = OhmTakeoverCapture(source: .browserPage(page), maxWidth: 640, prefersH264: true)
+        let capture = OhmTakeoverCapture(source: .browserPage(page), maxWidth: 640)
         defer { capture.stop() }
-        var (credit, keepsCredit) = (false, false)
-        var checks = 0
-        var frames = [OhmTakeoverEncoder.EncodedFrame]()
-        capture.start(
-            hasCredit: {
-                checks += 1
-                return credit
+        let state = Mutex(
+            (capacity: false, keepsCapacity: false, checks: 0, frames: [OhmTakeoverEncoder.EncodedFrame]()))
+        capture.startFast(
+            targetFPS: 60,
+            hasCapacity: {
+                state.withLock {
+                    $0.checks += 1
+                    return $0.capacity
+                }
             },
-            onFrame: { frame, _ in
-                frames.append(frame)
-                credit = keepsCredit
+            onFrame: { frame in
+                state.withLock {
+                    $0.frames.append(frame)
+                    $0.capacity = $0.keepsCapacity
+                }
                 return true
             })
         try await Task.sleep(for: .milliseconds(200))
-        XCTAssertEqual(checks, 1)
+        XCTAssertGreaterThanOrEqual(state.withLock { $0.checks }, 1)
+        XCTAssertEqual(state.withLock { $0.frames.count }, 0)
         for count in 1...2 {
             if count == 2 { capture.requestKeyFrame() }
-            credit = true
-            capture.creditAvailable()
+            state.withLock { $0.capacity = true }
+            capture.signalCapacity()
             let deadline = ContinuousClock.now + .seconds(5)
-            while frames.count < count && ContinuousClock.now < deadline {
+            while state.withLock({ $0.frames.count }) < count && ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(10))
             }
-            XCTAssertEqual(frames.count, count)
-            XCTAssertTrue(try XCTUnwrap(frames.last).isKeyFrame)
+            XCTAssertEqual(state.withLock { $0.frames.count }, count)
+            XCTAssertTrue(try XCTUnwrap(state.withLock { $0.frames.last }).isKeyFrame)
         }
         // A page at rest goes out sharper a few times and then sends nothing more. What changes afterwards still goes out.
-        keepsCredit = true
-        credit = true
-        capture.creditAvailable()
+        state.withLock {
+            $0.keepsCapacity = true
+            $0.capacity = true
+        }
+        capture.signalCapacity()
         try await Task.sleep(for: .milliseconds(600))
-        let settled = frames.count
+        let settled = state.withLock { $0.frames.count }
         XCTAssertLessThanOrEqual(settled, 5)
         try await Task.sleep(for: .milliseconds(400))
-        XCTAssertEqual(frames.count, settled)
+        XCTAssertEqual(state.withLock { $0.frames.count }, settled)
         _ = try await page.webView.callAsyncJavaScript(
             "document.body.style.background = 'blue'", contentWorld: .page)
         let deadline = ContinuousClock.now + .seconds(5)
-        while frames.count == settled && ContinuousClock.now < deadline {
+        while state.withLock({ $0.frames.count }) == settled && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertGreaterThan(frames.count, settled)
+        XCTAssertGreaterThan(state.withLock { $0.frames.count }, settled)
     }
 
     func testEventLocationFlipsAgainstPrimaryScreenHeight() {

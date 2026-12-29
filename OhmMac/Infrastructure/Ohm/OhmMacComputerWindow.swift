@@ -130,7 +130,7 @@ struct OhmWindowPictures {
     private let side: CGFloat
     private let bounds: CGRect
     private let filter: SCContentFilter
-    private let configuration = SCStreamConfiguration()
+    private let configuration: SCStreamConfiguration
 
     // MARK: - Initializers
 
@@ -139,16 +139,34 @@ struct OhmWindowPictures {
         self.side = side
         bounds = window.boundsNow
         filter = try await Self.filter(of: window)
+        configuration = Self.makeConfiguration(filter: filter, side: side)
+    }
+
+    // MARK: - Actions
+
+    private static func makeConfiguration(filter: SCContentFilter, side: CGFloat) -> SCStreamConfiguration {
         let size = filter.contentRect.size
         let scale = min(CGFloat(filter.pointPixelScale), side / max(size.width, size.height, 1))
+        let configuration = SCStreamConfiguration()
         configuration.width = max(1, Int(size.width * scale))
         configuration.height = max(1, Int(size.height * scale))
         configuration.showsCursor = false
         configuration.ignoreShadowsSingleWindow = true
         configuration.shouldBeOpaque = true
+        return configuration
     }
 
-    // MARK: - Actions
+    private static func captureImage(
+        windowID: CGWindowID, filter: SCContentFilter, configuration: SCStreamConfiguration
+    ) async throws -> CGImage {
+        do {
+            return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+        } catch {
+            invalidateFilter(for: windowID)
+            if let fallback = OhmMacComputerSPI.captureWindow(windowID) { return fallback }
+            throw Failure.captureFailed(error.localizedDescription)
+        }
+    }
 
     static func filter(of window: OhmMacComputerWindow, useCache: Bool = true) async throws -> SCContentFilter {
         if useCache,
@@ -198,17 +216,7 @@ struct OhmWindowPictures {
             before = await Self.scanSecrets(in: window, bounds: bounds)
         }
         guard let before else { throw Failure.secretFrameUnknown }
-        let whole: CGImage
-        do {
-            whole = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
-        } catch {
-            Self.invalidateFilter(for: window.id)
-            if let fallback = OhmMacComputerSPI.captureWindow(window.id) {
-                whole = fallback
-            } else {
-                throw Failure.captureFailed(error.localizedDescription)
-            }
-        }
+        let whole = try await Self.captureImage(windowID: window.id, filter: filter, configuration: configuration)
         guard bounds == window.boundsNow else { throw Failure.boundsChanged }
         let after: [CGRect]?
         if hasPreScan, let didChange, !didChange() {
@@ -226,26 +234,9 @@ struct OhmWindowPictures {
     ) {
         let bounds = window.boundsNow
         let filter = try await Self.filter(of: window)
-        let size = filter.contentRect.size
-        let scale = min(CGFloat(filter.pointPixelScale), side / max(size.width, size.height, 1))
-        let configuration = SCStreamConfiguration()
-        configuration.width = max(1, Int(size.width * scale))
-        configuration.height = max(1, Int(size.height * scale))
-        configuration.showsCursor = false
-        configuration.ignoreShadowsSingleWindow = true
-        configuration.shouldBeOpaque = true
+        let configuration = Self.makeConfiguration(filter: filter, side: side)
         guard bounds == window.boundsNow else { throw Failure.boundsChanged }
-        let whole: CGImage
-        do {
-            whole = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
-        } catch {
-            Self.invalidateFilter(for: window.id)
-            if let fallback = OhmMacComputerSPI.captureWindow(window.id) {
-                whole = fallback
-            } else {
-                throw Failure.captureFailed(error.localizedDescription)
-            }
-        }
+        let whole = try await Self.captureImage(windowID: window.id, filter: filter, configuration: configuration)
         guard bounds == window.boundsNow else { throw Failure.boundsChanged }
         return (whole, bounds)
     }

@@ -80,7 +80,6 @@ final class OhmPagePreviewCoordinator {
     private var leaseTask: Task<Void, Never>?
     /// Exposed strictly for verification/metrics without affecting production behavior.
     private(set) var captureCount = 0
-    private(set) var emittedByteCount = 0
 
     // MARK: - Initializers
 
@@ -255,15 +254,6 @@ final class OhmPagePreviewCoordinator {
         WebKitPagePreviewObserver.shared.reinstall(for: pageID)
     }
 
-    /// Marks an active app window dirty when an agent interacts with it.
-    func markAppDirty(_ appID: String) {
-        for watch in remoteWatches.values {
-            if case .appWindow(let app, _) = watch.target.source, app?.id == appID {
-                markDirty(watch.key, force: false)
-            }
-        }
-    }
-
     /// Reinstalls the observer script after a navigation finishes on a watched page.
     func pageDidFinishLoad(_ page: BrowserPage) {
         let pageID = page.enginePage.id
@@ -394,7 +384,6 @@ final class OhmPagePreviewCoordinator {
                 width: image.width, height: image.height, payload: payload)
             if await live.target.emit(event) {
                 remoteWatches[key]?.lastSentKey = contentKey
-                emittedByteCount += payload.count
             }
         }
     }
