@@ -96,6 +96,12 @@ public struct OhmSocketClient: Sendable {
             meta[(image["mimeType"] as? String) == "image/png" ? "base64PNG" : "base64JPEG"] = data
             return OhmJSON.string(meta)
         }
+        if effectiveName == "browser_tabs",
+            !text.hasPrefix("["),
+            let restored = Self.restoreTabsJSON(from: text)
+        {
+            return restored
+        }
         if effectiveName == "browser_snapshot" || effectiveName == "browser_read",
             OhmJSON.parseObject(text) == nil,
             let restored = Self.restoreFramedJSON(from: text, toolName: effectiveName)
@@ -103,6 +109,88 @@ public struct OhmSocketClient: Sendable {
             return restored
         }
         return text
+    }
+
+    /// Reconstructs JSON tab summaries from `OhmMCPProtocol`'s Space-grouped compact rows for CLI callers.
+    public static func restoreTabsJSON(from text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("[") else { return nil }
+        var spaceName: String?
+        var spaceID: String?
+        var deviceName: String?
+        var tabs: [[String: Any]] = []
+        for rawLine in trimmed.split(separator: "\n", omittingEmptySubsequences: true) {
+            let line = String(rawLine)
+            if line.hasPrefix("# Space: ") {
+                deviceName = nil
+                let rest = String(line.dropFirst("# Space: ".count))
+                if let open = rest.lastIndex(of: "("), rest.hasSuffix(")") {
+                    let candidateID = String(rest[rest.index(after: open)..<rest.index(before: rest.endIndex)])
+                    let candidateName = String(rest[..<open]).trimmingCharacters(in: .whitespaces)
+                    spaceID = candidateID.isEmpty ? nil : candidateID
+                    spaceName = candidateName.isEmpty ? nil : candidateName
+                } else {
+                    spaceID = nil
+                    spaceName = rest.isEmpty ? nil : rest
+                }
+                continue
+            }
+            if line.hasPrefix("# Device: ") {
+                spaceID = nil
+                spaceName = nil
+                let name = String(line.dropFirst("# Device: ".count)).trimmingCharacters(in: .whitespaces)
+                deviceName = name.isEmpty ? nil : name
+                continue
+            }
+            if line == "# Tabs" {
+                spaceID = nil
+                spaceName = nil
+                deviceName = nil
+                continue
+            }
+            let parts = line.split(separator: "\t", omittingEmptySubsequences: false)
+            guard parts.count >= 3 else { continue }
+            let head = parts[0].split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+            guard let first = head.first, !first.isEmpty else { continue }
+            let id = String(first)
+            let marks = head.count > 1 ? String(head[1]) : ""
+            let title = String(parts[1])
+            let rawURL = String(parts[2])
+            let urlString: String
+            if rawURL.isEmpty || rawURL.contains("://") || rawURL.hasPrefix("about:") || rawURL.hasPrefix("ohm:")
+                || rawURL.hasPrefix("file:")
+            {
+                urlString = rawURL
+            } else {
+                urlString = "https://\(rawURL)"
+            }
+            var entry: [String: Any] = [
+                "id": id,
+                "title": title,
+                "urlString": urlString,
+                "isActive": marks.contains("*"),
+                "isPrivate": false,
+                "engine": marks.contains("C") ? "compatibility" : "webkit",
+            ]
+            if marks.contains("P") { entry["isPinned"] = true }
+            if marks.contains("M") { entry["isMuted"] = true }
+            if marks.contains("S") { entry["isPlayingAudio"] = true }
+            if marks.contains("L") { entry["splitSide"] = "leading" }
+            if marks.contains("R") { entry["splitSide"] = "trailing" }
+            if let deviceName {
+                entry["device"] = deviceName
+                entry["isAttached"] = true
+                entry["isLive"] = !marks.contains("!")
+                if marks.contains("@") { entry["isUsedByDefault"] = true }
+            } else {
+                if marks.contains("@") { entry["isAgentTab"] = true }
+                if let spaceID { entry["spaceID"] = spaceID }
+                if let spaceName { entry["spaceName"] = spaceName }
+            }
+            tabs.append(entry)
+        }
+        guard !tabs.isEmpty else { return nil }
+        return OhmJSON.string(tabs)
     }
 
     private static func restoreFramedJSON(from text: String, toolName: String) -> String? {

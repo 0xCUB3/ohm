@@ -777,7 +777,12 @@ public actor OhmUnixMCPServer {
             let excluded = await context.excludedToolNamesProvider()
             let isAllowed: (String) -> Bool = { context.toolNames.contains($0) && !excluded.contains($0) }
             guard isAllowed(name) else {
-                return OhmMCPProtocol.error(id: id, code: -32601, message: "Tool not found: \(name)")
+                let allowInternal = await context.policyContextProvider().allowInternalAskTools
+                let hint = AgentToolDispatcher.unknownToolHint(
+                    for: name, allowedToolNames: context.toolNames.subtracting(excluded),
+                    allowInternalAskTools: allowInternal)
+                let msg = hint.map { "Tool not found: \(name). \($0)" } ?? "Tool not found: \(name)"
+                return OhmMCPProtocol.error(id: id, code: -32601, message: msg)
             }
             guard !context.registry.isStopped(peer: session.peerPID) else {
                 return OhmMCPProtocol.stoppedReply(id: id, method: method)

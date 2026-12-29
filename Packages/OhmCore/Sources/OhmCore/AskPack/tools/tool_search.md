@@ -1,1 +1,1 @@
-Load full schemas for deferred tools (query, queries, or "*").
+Find deferred tools by keyword/query (detail: compact|full).

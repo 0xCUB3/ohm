@@ -492,15 +492,15 @@ public final class OhmJSREPL: @unchecked Sendable {
         - `console(opts?)` / `network(opts?)`: read tab logs and requests
         - `inspect(opts?)`: element component, source, styles, bounds, contrast, HTML
         - `transcript(opts?)` / `media(opts?)`: captions and video/audio moment + frame
-        - `menu(opts?)` / `focus(tabID?)`: Ohm commands, downloads, history, saved, or focus tab
+        - `menu(opts?)` / `tabs.focus(tabID?)`: Ohm commands, downloads, history, saved, or focus tab
         - `spaces(opts?)` / `adblock(opts?)`: list or edit Spaces and Ad Blocker rules
         - `vault.newPassword(account?, tabID?)`: generate, save, and fill a strong password
         """
 
     /// What a script that called something there isn't is told.
     fileprivate static let names = """
-        tabs: get(id), list(), open(url, background), active(). A page: locator(css or ref), snapshot(), read(), \
-        evaluate(js), click/fill/press/hover(css or ref), goto, reload, goBack, goForward, url(), title(), screenshot(), \
+        tabs: get(id), list(), open(url, background), active(), focus(tabID?). A page: locator(css or ref), snapshot(opts?), read(opts?), \
+        evaluate(js), click/fill/press/hover/focus(css or ref), goto, reload, goBack, goForward, url(), title(), screenshot(), \
         console(), network(), close(). A locator: click, dblclick, fill, type, press, selectOption, hover, focus, scroll, \
         dragTo, setInputFiles, innerText, textContent. Pages and locators come back at once; await what they do.
         \(helperDocs)
@@ -937,6 +937,43 @@ public final class OhmJSREPL: @unchecked Sendable {
                 if (typeof o.selector === 'string') args.selector = o.selector;
                 const ref = typeof o.ref === 'string' ? o.ref : (typeof o.rootRef === 'string' ? o.rootRef : undefined);
                 if (ref !== undefined) args.ref = ref;
+                if (o.offset !== undefined && o.offset !== null && Number.isFinite(Number(o.offset))) {
+                  args.offset = Math.max(0, Math.trunc(Number(o.offset)));
+                }
+                if (isBool(o.includeRefs)) args.includeRefs = o.includeRefs;
+                return args;
+              };
+              const buildReadArgs = (opts) => {
+                const o = isObj(opts) ? opts : {};
+                const args = {};
+                if (o.offset !== undefined && o.offset !== null && Number.isFinite(Number(o.offset))) {
+                  args.offset = Math.max(0, Math.trunc(Number(o.offset)));
+                }
+                if (o.maxChars !== undefined && o.maxChars !== null && Number.isFinite(Number(o.maxChars))) {
+                  args.maxChars = Math.max(1, Math.trunc(Number(o.maxChars)));
+                }
+                if (o.maxLinks !== undefined && o.maxLinks !== null && Number.isFinite(Number(o.maxLinks))) {
+                  args.maxLinks = Math.max(0, Math.trunc(Number(o.maxLinks)));
+                }
+                if (typeof o.grep === 'string' && o.grep.length > 0) args.grep = o.grep;
+                if (isBool(o.hidden)) args.hidden = o.hidden;
+                else if (isBool(o.showHidden)) args.hidden = o.showHidden;
+                if (isBool(o.fromTop)) args.fromTop = o.fromTop;
+                return args;
+              };
+              const buildFetchArgs = (urls, opts) => {
+                const o = isObj(opts) ? opts : {};
+                const args = { urls: Array.isArray(urls) ? urls.map(String) : [str(urls)] };
+                if (o.maxChars !== undefined && o.maxChars !== null && Number.isFinite(Number(o.maxChars))) {
+                  args.maxChars = Math.max(1, Math.trunc(Number(o.maxChars)));
+                }
+                if (o.maxLinks !== undefined && o.maxLinks !== null && Number.isFinite(Number(o.maxLinks))) {
+                  args.maxLinks = Math.max(0, Math.trunc(Number(o.maxLinks)));
+                }
+                if (o.offset !== undefined && o.offset !== null && Number.isFinite(Number(o.offset))) {
+                  args.offset = Math.max(0, Math.trunc(Number(o.offset)));
+                }
+                if (typeof o.grep === 'string' && o.grep.length > 0) args.grep = o.grep;
                 return args;
               };
               const act = async (tabID, ref, action, extra) =>
@@ -1000,7 +1037,7 @@ public final class OhmJSREPL: @unchecked Sendable {
                 click: (opts) => act(tabID, ref, opts?.button === 'right' ? 'rightclick' : 'click'),
                 dblclick: () => act(tabID, ref, 'doubleclick'),
                 dragTo: async (target) => act(tabID, await refAt(tabID, ref), 'drag', { toRef: String(target?.ref ?? target) }),
-                fill: (value) => act(tabID, ref, 'type', text(value)), type: (value) => act(tabID, ref, 'type', text(value)),
+                fill: (value) => act(tabID, ref, 'fill', text(value)), type: (value) => act(tabID, ref, 'type', text(value)),
                 press: (key) => act(tabID, ref, 'press', requireKey(key)),
                 selectOption: (value) => act(tabID, ref, 'select', text(value)),
                 hover: () => act(tabID, ref, 'hover'), focus: () => act(tabID, ref, 'focus'),
@@ -1042,22 +1079,19 @@ public final class OhmJSREPL: @unchecked Sendable {
                   waitForTimeout: (ms) => sleep(ms),
                   console: (opts) => call('browser_console', opts), network: (opts) => call('browser_network', opts),
                   snapshot: (opts) => __ohmDispatch('browser_snapshot', buildSnapshotArgs(tabID, opts)),
-                  read: () => call('browser_read'),
+                  read: (opts) => call('browser_read', buildReadArgs(opts)),
                   screenshot: (opts) => call('browser_screenshot', screenshotArgs(opts)),
                   annotatedScreenshot: () => call('browser_screenshot', { annotated: true }),
                   goto: (url) => nav('goto', { url: str(url) }), goBack: () => nav('back'), goForward: () => nav('forward'),
                   reload: (opts) => nav('reload', opt(opts, 'engine')), close: () => call('browser_close'),
                   locator: (ref) => makeLocator(tabID, str(ref)),
-                  click: (ref) => act(tabID, ref, 'click'), fill: (ref, value) => act(tabID, ref, 'type', text(value)),
-                  press: (ref, key) => act(tabID, ref, 'press', requireKey(key)), hover: (ref) => act(tabID, ref, 'hover')
+                  click: (ref) => act(tabID, ref, 'click'), fill: (ref, value) => act(tabID, ref, 'fill', text(value)),
+                  press: (ref, key) => act(tabID, ref, 'press', requireKey(key)), hover: (ref) => act(tabID, ref, 'hover'),
+                  focus: (ref) => act(tabID, ref, 'focus')
                 };
               };
               const accountArgs = (account, tabID) => ({ ...opt({ account }, 'account'), ...opt({ tabID }, 'tabID') });
-              const ownedPage = (tabID) => {
-                const p = makePage(tabID);
-                p.fill = (ref, value) => act(tabID, ref, 'fill', text(value));
-                return p;
-              };
+              const ownedPage = (tabID) => makePage(tabID);
               const needsFunction = (name, fn) => {
                 if (typeof fn !== 'function') throw new TypeError(`${name} needs a function, e.g. ${name}(…, (p) => p.title())`);
               };
@@ -1102,15 +1136,18 @@ public final class OhmJSREPL: @unchecked Sendable {
                   await Promise.all(Array.from({ length: Math.min(4, list.length) }, worker));
                   return results;
                 },
-                openAll: (urls, opts) => __ohmDispatch('browser_open', {
-                  urls: toStrs(urls), returnSnapshot: opts?.returnSnapshot ?? true, returnRead: Boolean(opts?.returnRead)
+                openAll: (urls, opts) => {
+                  const o = isObj(opts) ? opts : {};
+                  const args = { urls: toStrs(urls) };
+                  if (o.returnRead !== undefined) args.returnRead = Boolean(o.returnRead);
+                  if (o.returnSnapshot !== undefined) args.returnSnapshot = Boolean(o.returnSnapshot);
+                  return __ohmDispatch('browser_open', args);
+                },
+                fetchAll: (urls, opts) => __ohmDispatch('browser_fetch', buildFetchArgs(urls, opts)),
+                readAll: (tabIDs, opts) => __ohmDispatch('browser_read', {
+                  ...buildReadArgs(opts),
+                  tabIDs: Array.isArray(tabIDs) ? tabIDs.map(tabIDFrom).filter(Boolean) : []
                 }),
-                fetchAll: (urls, opts) => __ohmDispatch('browser_fetch', {
-                  urls: Array.isArray(urls) ? urls.map(String) : [str(urls)],
-                  ...(opts?.maxChars ? { maxChars: Number(opts.maxChars) } : {}),
-                  ...(opts?.maxLinks ? { maxLinks: Number(opts.maxLinks) } : {})
-                }),
-                readAll: (tabIDs) => __ohmDispatch('browser_read', { tabIDs: Array.isArray(tabIDs) ? tabIDs.map(tabIDFrom).filter(Boolean) : [] }),
                 closeTab: (tabOrID) => __ohmDispatch('browser_close', { tabID: tabIDFrom(tabOrID) || '' }),
                 snapshot: (pageOrOpts, maybeOpts) => {
                   const isPage = isObj(pageOrOpts) &&
@@ -1143,11 +1180,10 @@ public final class OhmJSREPL: @unchecked Sendable {
                 transcript: (opts) => __ohmDispatch('browser_transcript', isObj(opts) ? opts : {}),
                 media: (opts) => __ohmDispatch('browser_media', isObj(opts) ? opts : {}),
                 menu: (opts) => __ohmDispatch('browser_menu', typeof opts === 'string' ? { do: opts } : (isObj(opts) ? opts : {})),
-                focus: (tabOrID) => __ohmDispatch('browser_focus', tabOrID ? { tabID: tabIDFrom(tabOrID) } : {}),
                 spaces: (opts) => __ohmDispatch('browser_spaces', isObj(opts) ? opts : {}),
                 adblock: (opts) => __ohmDispatch('browser_adblock', typeof opts === 'string' ? { action: opts } : (isObj(opts) ? opts : {})),
                 navigate: (url) => __ohmDispatch('browser_navigate', { action: 'goto', url: str(url) }),
-                read: () => __ohmDispatch('browser_read', {}), screenshot: (opts) => __ohmDispatch('browser_screenshot', screenshotArgs(opts)),
+                read: (opts) => __ohmDispatch('browser_read', buildReadArgs(opts)), screenshot: (opts) => __ohmDispatch('browser_screenshot', screenshotArgs(opts)),
                 computer: (action, opts) => __ohmDispatch('computer', { nodes: true, ...(opts || {}), action: str(action) }),
                 memorySearch: (query, limit) => __ohmDispatch('memory', { action: 'search', query: str(query), limit: limit === undefined ? 10 : Number(limit) })
               });
@@ -1164,7 +1200,8 @@ public final class OhmJSREPL: @unchecked Sendable {
                   if (!tid) throw new Error('tabs.get needs a tab ID. await tabs.list() has each tab with its id.');
                   return makePage(tid);
                 };
-                return Object.defineProperty({ list, get, open: globalThis.openTab, active: globalThis.attachActiveBrowserTab },
+                const focusTab = (tabOrID) => __ohmDispatch('browser_focus', tabOrID ? { tabID: tabIDFrom(tabOrID) } : {});
+                return Object.defineProperty({ list, get, open: globalThis.openTab, active: globalThis.attachActiveBrowserTab, focus: focusTab },
                   'then', { value: (...then) => list().then(...then) });
               });
             })();

@@ -363,7 +363,7 @@ struct SmartStdioBridgeTests {
                     }))
             let reply = try await bridge.request(
                 1, "tools/call", ["name": "browser_tabs", "arguments": [String: Any]()])
-            #expect(!isToolError(reply) && toolText(reply).contains("url"))
+            #expect(!isToolError(reply) && (toolText(reply).contains("url") || toolText(reply).contains("https://")))
             #expect(await bridge.finish() == 0)
         }
     }
