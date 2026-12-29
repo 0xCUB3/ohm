@@ -474,9 +474,14 @@ extension AskSessionStore {
         if checkBusy && task.skipIfBusy && target.runningTurn != nil { throw OhmScheduledTaskGate.Skip.busy }
     }
 
-    func deliverScheduledTask(_ task: OhmScheduledTask) async -> Bool {
-        // Nobody may have opened Agents since Ohm started.
+    /// Finds this Mac's agents where nobody has opened Agents since Ohm started. A chat begun before that would not know
+    /// the person's default model.
+    func findProviders() async {
         if runsLocally, providers.isEmpty { await refreshProviders() }
+    }
+
+    func deliverScheduledTask(_ task: OhmScheduledTask) async -> Bool {
+        await findProviders()
         do { try checkScheduledWake(task) } catch { return false }
         let expectedWorkspace = Self.nonEmpty(task.workspacePath)
         let bound = task.boundThreadID.flatMap { thread($0) }
@@ -719,9 +724,7 @@ private final class StoreOrchestrationHost: AgentOrchestrationHost, AgentThreadL
 
     func capabilities(search: String?) async throws -> AgentOrchestratorCapabilities {
         guard let store else { throw AgentDelegationError.unavailable }
-        if await store.runsLocally, await store.providers.isEmpty {
-            await store.refreshProviders()
-        }
+        await store.findProviders()
         return try await withStore { [parentThreadID] in
             $0.orchestratorCapabilities(for: parentThreadID, search: search)
         }
@@ -729,9 +732,7 @@ private final class StoreOrchestrationHost: AgentOrchestrationHost, AgentThreadL
 
     func delegateTask(_ request: AgentDelegateTaskRequest) async throws -> AgentDelegatedTaskStatus {
         guard let store else { throw AgentDelegationError.unavailable }
-        if await store.runsLocally, await store.providers.isEmpty {
-            await store.refreshProviders()
-        }
+        await store.findProviders()
         return try await store.delegateTask(request, from: parentThreadID, turn: parentTurnID)
     }
 
