@@ -347,16 +347,10 @@ struct OrbitAskFileProgressBar: View {
 struct OrbitAskFilePreviewSheet: View {
     // MARK: - Types
 
-    private struct LineSpan: Sendable {
-        let token: OrbitCodeLanguage.Token
-        let utf16Start: Int
-        let utf16Length: Int
-    }
-
     private struct FileLine: Identifiable, Sendable {
         let number: Int
         let text: String
-        let spans: [LineSpan]
+        let spans: [OrbitCodeText.LineSpan]
 
         var id: Int { number }
     }
@@ -878,7 +872,7 @@ struct OrbitAskFilePreviewSheet: View {
                         .frame(width: 0.5)
                 }
 
-            Text(attributedLine(line))
+            Text(OrbitCodeText.attributedLine(line.text, spans: line.spans, emptyFallback: " "))
                 .font(.system(size: 12.5, design: .monospaced))
                 .textSelection(.enabled)
                 .fixedSize(horizontal: true, vertical: false)
@@ -940,43 +934,6 @@ struct OrbitAskFilePreviewSheet: View {
     }
 
     // MARK: - Actions
-
-    private func attributedLine(_ line: FileLine) -> AttributedString {
-        var result = AttributedString(line.text.isEmpty ? " " : line.text)
-        guard !line.text.isEmpty else { return result }
-        let utf16Count = line.text.utf16.count
-        for span in line.spans {
-            let startOffset = max(0, min(span.utf16Start, utf16Count))
-            let endOffset = max(startOffset, min(span.utf16Start + span.utf16Length, utf16Count))
-            guard endOffset > startOffset,
-                let utf16Start = line.text.utf16.index(
-                    line.text.utf16.startIndex, offsetBy: startOffset, limitedBy: line.text.utf16.endIndex),
-                let utf16End = line.text.utf16.index(
-                    line.text.utf16.startIndex, offsetBy: endOffset, limitedBy: line.text.utf16.endIndex),
-                let stringStart = String.Index(utf16Start, within: line.text),
-                let stringEnd = String.Index(utf16End, within: line.text),
-                let attrStart = AttributedString.Index(stringStart, within: result),
-                let attrEnd = AttributedString.Index(stringEnd, within: result)
-            else { continue }
-            result[attrStart..<attrEnd].foregroundColor = tokenColor(span.token)
-        }
-        return result
-    }
-
-    private func tokenColor(_ token: OrbitCodeLanguage.Token) -> Color {
-        let isDark = colorScheme == .dark
-        switch token {
-        case .comment: return isDark ? Self.color(0x8B949E) : Self.color(0x6E7781)
-        case .string: return isDark ? Self.color(0x7EC699) : Self.color(0x1A7F4B)
-        case .keyword: return isDark ? Self.color(0xD58CE8) : Self.color(0xA626A4)
-        case .number: return isDark ? Self.color(0xE5A463) : Self.color(0xB35900)
-        case .type: return isDark ? Self.color(0x6CC7DB) : Self.color(0x0E7490)
-        case .function: return isDark ? Self.color(0xA99BFF) : Self.color(0x5B45D6)
-        case .key: return isDark ? Self.color(0x7FB8FF) : Self.color(0x0F5DB8)
-        case .added: return isDark ? Self.color(0x5BD078) : Self.color(0x1A7F37)
-        case .removed: return isDark ? Self.color(0xFF8A84) : Self.color(0xC62A35)
-        }
-    }
 
     private func updateMatches() {
         let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1065,14 +1022,6 @@ struct OrbitAskFilePreviewSheet: View {
         #endif
     }
 
-    private static func color(_ hex: UInt32) -> Color {
-        Color(
-            red: Double((hex >> 16) & 0xFF) / 255.0,
-            green: Double((hex >> 8) & 0xFF) / 255.0,
-            blue: Double(hex & 0xFF) / 255.0
-        )
-    }
-
     private static func loadFile(at url: URL, filename: String) async -> LoadState {
         await Task.detached(priority: .userInitiated) {
             let path = url.path(percentEncoded: false)
@@ -1130,10 +1079,10 @@ struct OrbitAskFilePreviewSheet: View {
             let displayText = keptLines.joined(separator: "\n")
             let shouldHighlight =
                 displayText.utf8.count <= maxHighlightBytes && keptLines.count <= maxHighlightLines
-            let spansByLine: [[LineSpan]]
+            let spansByLine: [[OrbitCodeText.LineSpan]]
             if shouldHighlight {
                 let rawSpans = OrbitCodeLanguage.ofFile(filename).spans(in: displayText)
-                spansByLine = partition(spans: rawSpans, across: keptLines)
+                spansByLine = OrbitCodeText.partition(spans: rawSpans, across: keptLines)
             } else {
                 spansByLine = Array(repeating: [], count: keptLines.count)
             }
@@ -1164,44 +1113,5 @@ struct OrbitAskFilePreviewSheet: View {
             }
         }
         return nil
-    }
-
-    nonisolated private static func partition(spans: [OrbitCodeLanguage.Span], across lines: [String]) -> [[LineSpan]] {
-        guard !spans.isEmpty else { return Array(repeating: [], count: lines.count) }
-        var result: [[LineSpan]] = Array(repeating: [], count: lines.count)
-        var spanIndex = 0
-        var lineStart = 0
-        for (index, line) in lines.enumerated() {
-            let lineEnd = lineStart + line.utf16.count
-            while spanIndex < spans.count {
-                let span = spans[spanIndex]
-                let spanStart = span.range.location
-                let spanEnd = span.range.location + span.range.length
-                if spanEnd <= lineStart {
-                    spanIndex += 1
-                    continue
-                }
-                if spanStart >= lineEnd {
-                    break
-                }
-                let clippedStart = max(spanStart, lineStart)
-                let clippedEnd = min(spanEnd, lineEnd)
-                if clippedEnd > clippedStart {
-                    result[index].append(
-                        LineSpan(
-                            token: span.token,
-                            utf16Start: clippedStart - lineStart,
-                            utf16Length: clippedEnd - clippedStart
-                        ))
-                }
-                if spanEnd <= lineEnd {
-                    spanIndex += 1
-                } else {
-                    break
-                }
-            }
-            lineStart = lineEnd + 1
-        }
-        return result
     }
 }

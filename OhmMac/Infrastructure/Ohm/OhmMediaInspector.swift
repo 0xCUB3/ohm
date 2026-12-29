@@ -42,13 +42,9 @@ enum OhmMediaInspector {
             maxBytes: Int = OhmMediaInspector.maxStoryboardBytes,
             timeout: Duration = OhmMediaInspector.defaultStoryboardTimeout
         ) {
-            self.aroundSeconds = aroundSeconds.isFinite ? max(0, aroundSeconds) : 0
-            self.windowSeconds = windowSeconds.isFinite ? min(max(windowSeconds, 1), 600) : 60
-            if let durationSeconds, durationSeconds.isFinite, durationSeconds > 0 {
-                self.durationSeconds = durationSeconds
-            } else {
-                self.durationSeconds = nil
-            }
+            self.aroundSeconds = OhmMediaInspector.nonNegativeFinite(aroundSeconds)
+            self.windowSeconds = OhmMediaInspector.clampedWindow(windowSeconds, maxSeconds: 600)
+            self.durationSeconds = OhmMediaInspector.positiveFinite(durationSeconds)
             self.frameCount = min(max(frameCount, 1), OhmMediaInspector.maxFrameCount)
             self.maxWidth = min(max(maxWidth, 256), OhmMediaInspector.defaultMaxWidth)
             self.jpegQuality = min(max(jpegQuality, 0.25), 0.92)
@@ -125,14 +121,10 @@ enum OhmMediaInspector {
             maxChars: Int = 6_000,
             timeout: Duration = OhmMediaInspector.defaultTranscriptionTimeout
         ) {
-            self.aroundSeconds = aroundSeconds.isFinite ? max(0, aroundSeconds) : 0
-            let clampedWindow = windowSeconds.isFinite ? windowSeconds : 60
-            self.windowSeconds = min(max(clampedWindow, 1), OhmMediaInspector.maxTranscriptionWindowSeconds)
-            if let durationSeconds, durationSeconds.isFinite, durationSeconds > 0 {
-                self.durationSeconds = durationSeconds
-            } else {
-                self.durationSeconds = nil
-            }
+            self.aroundSeconds = OhmMediaInspector.nonNegativeFinite(aroundSeconds)
+            self.windowSeconds = OhmMediaInspector.clampedWindow(
+                windowSeconds, maxSeconds: OhmMediaInspector.maxTranscriptionWindowSeconds)
+            self.durationSeconds = OhmMediaInspector.positiveFinite(durationSeconds)
             let trimmed = language?.trimmingCharacters(in: .whitespacesAndNewlines)
             self.language = (trimmed?.isEmpty == false) ? trimmed : nil
             self.maxChars = min(max(maxChars, 200), 24_000)
@@ -383,15 +375,8 @@ enum OhmMediaInspector {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             return url.isFileURL
         }
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.httpShouldSetCookies = false
-        configuration.urlCredentialStorage = nil
-        configuration.urlCache = nil
-        configuration.timeoutIntervalForRequest = remoteProbeTimeout
-        configuration.timeoutIntervalForResource = remoteProbeTimeout + 1
-        let delegate = ProbeRedirectDelegate(pageOrigin: pageOrigin)
-        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        let session = makeEphemeralSession(
+            pageOrigin: pageOrigin, requestTimeout: remoteProbeTimeout, resourceTimeout: remoteProbeTimeout + 1)
         defer { session.invalidateAndCancel() }
 
         func checkResponse(_ response: URLResponse) -> Bool? {
@@ -499,9 +484,8 @@ enum OhmMediaInspector {
             }
             guard !Task.isCancelled else { return nil }
             let asset = AVURLAsset(url: url)
-            let loadedDuration = (try? await asset.load(.duration))?.seconds
             let duration =
-                loadedDuration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? request.durationSeconds
+                positiveFinite((try? await asset.load(.duration))?.seconds) ?? request.durationSeconds
             let tracks = (try? await asset.loadTracks(withMediaType: .video)) ?? []
             guard !tracks.isEmpty, !Task.isCancelled else { return nil }
 
@@ -595,14 +579,7 @@ enum OhmMediaInspector {
         let sheetHeight = Int(tileHeight * CGFloat(rows) + totalGutterY)
 
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-            let context = CGContext(
-                data: nil,
-                width: sheetWidth,
-                height: sheetHeight,
-                bitsPerComponent: 8,
-                bytesPerRow: 0,
-                space: colorSpace,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            let context = makeRGBContext(width: sheetWidth, height: sheetHeight, colorSpace: colorSpace)
         else { return nil }
 
         context.setFillColor(CGColor(red: 0.07, green: 0.07, blue: 0.08, alpha: 1))
@@ -714,9 +691,7 @@ enum OhmMediaInspector {
         let scaledWidth = max(256, Int(CGFloat(image.width) * 0.75))
         let scaledHeight = max(144, Int(CGFloat(image.height) * 0.75))
         if let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-            let context = CGContext(
-                data: nil, width: scaledWidth, height: scaledHeight, bitsPerComponent: 8, bytesPerRow: 0,
-                space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            let context = makeRGBContext(width: scaledWidth, height: scaledHeight, colorSpace: colorSpace)
         {
             context.interpolationQuality = .high
             context.draw(image, in: CGRect(x: 0, y: 0, width: scaledWidth, height: scaledHeight))
@@ -740,27 +715,23 @@ enum OhmMediaInspector {
     ) async -> TranscriptionResult {
         let clock = ContinuousClock()
         let started = clock.now
-
-        guard !isPrivate else {
-            return .empty(.privateBlocked, elapsedMs: milliseconds(since: started, clock: clock))
+        let empty: @Sendable (TranscriptionStatus, String?) -> TranscriptionResult = { status, language in
+            .empty(status, language: language, elapsedMs: milliseconds(since: started, clock: clock))
         }
+
+        guard !isPrivate else { return empty(.privateBlocked, nil) }
         guard
             isAllowedDirectURL(
                 url, pageOrigin: pageOrigin, crossOrigin: crossOrigin, isPrivate: false,
                 allowLocalFile: allowLocalFile)
-        else { return .empty(.failed, elapsedMs: milliseconds(since: started, clock: clock)) }
+        else { return empty(.failed, nil) }
 
         // Never pop a blocking permission prompt from a background agent tool.
         guard SFSpeechRecognizer.authorizationStatus() == .authorized else {
-            return .empty(.speechPermissionRequired, elapsedMs: milliseconds(since: started, clock: clock))
+            return empty(.speechPermissionRequired, nil)
         }
-        guard let initialRecognizer = speechRecognizer(for: request.language),
-            initialRecognizer.supportsOnDeviceRecognition,
-            initialRecognizer.isAvailable
-        else {
-            return .empty(
-                .onDeviceUnavailable, language: request.language, elapsedMs: milliseconds(since: started, clock: clock)
-            )
+        guard let initialRecognizer = onDeviceRecognizer(for: request.language) else {
+            return empty(.onDeviceUnavailable, request.language)
         }
         let resolvedLocale = initialRecognizer.locale.identifier
 
@@ -772,8 +743,7 @@ enum OhmMediaInspector {
             var targetURL = url
             if !url.isFileURL {
                 guard await verifyRemoteAsset(url: url, pageOrigin: pageOrigin) else {
-                    return TranscriptionResult.empty(
-                        .failed, language: resolvedLocale, elapsedMs: milliseconds(since: started, clock: clock))
+                    return empty(.failed, resolvedLocale)
                 }
                 // AVAssetReader handles local files reliably; remote assets fall back to a strictly bounded
                 // ephemeral file deleted via defer before returning.
@@ -782,27 +752,17 @@ enum OhmMediaInspector {
                     targetURL = downloaded
                 }
             }
-            guard !Task.isCancelled else {
-                return TranscriptionResult.empty(
-                    .timedOut, language: resolvedLocale, elapsedMs: milliseconds(since: started, clock: clock))
-            }
+            guard !Task.isCancelled else { return empty(.timedOut, resolvedLocale) }
             let asset = AVURLAsset(url: targetURL)
             let audioTracks = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
             guard let audioTrack = audioTracks.first else {
-                return TranscriptionResult.empty(
-                    .noAudioTrack, language: resolvedLocale, elapsedMs: milliseconds(since: started, clock: clock))
+                return empty(.noAudioTrack, resolvedLocale)
             }
-            guard let recognizer = speechRecognizer(for: resolvedLocale),
-                recognizer.supportsOnDeviceRecognition,
-                recognizer.isAvailable
-            else {
-                return TranscriptionResult.empty(
-                    .onDeviceUnavailable, language: resolvedLocale,
-                    elapsedMs: milliseconds(since: started, clock: clock))
+            guard let recognizer = onDeviceRecognizer(for: resolvedLocale) else {
+                return empty(.onDeviceUnavailable, resolvedLocale)
             }
             let assetDuration =
-                ((try? await asset.load(.duration))?.seconds).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
-                ?? request.durationSeconds
+                positiveFinite((try? await asset.load(.duration))?.seconds) ?? request.durationSeconds
             let slice = audioSliceRange(
                 around: request.aroundSeconds, window: request.windowSeconds, duration: assetDuration)
             return await recognizeAudioSlice(
@@ -814,20 +774,52 @@ enum OhmMediaInspector {
                 started: started,
                 clock: clock)
         }
-        return result
-            ?? .empty(.timedOut, language: resolvedLocale, elapsedMs: milliseconds(since: started, clock: clock))
+        return result ?? empty(.timedOut, resolvedLocale)
     }
 
-    private static func downloadBoundedRemoteMedia(url: URL, pageOrigin: String?) async -> URL? {
+    private static func makeEphemeralSession(
+        pageOrigin: String?, requestTimeout: TimeInterval, resourceTimeout: TimeInterval
+    ) -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
         configuration.urlCredentialStorage = nil
         configuration.urlCache = nil
-        configuration.timeoutIntervalForRequest = 4
-        configuration.timeoutIntervalForResource = 8
-        let delegate = ProbeRedirectDelegate(pageOrigin: pageOrigin)
-        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        configuration.timeoutIntervalForRequest = requestTimeout
+        configuration.timeoutIntervalForResource = resourceTimeout
+        return URLSession(
+            configuration: configuration, delegate: ProbeRedirectDelegate(pageOrigin: pageOrigin), delegateQueue: nil)
+    }
+
+    private static func makeRGBContext(width: Int, height: Int, colorSpace: CGColorSpace) -> CGContext? {
+        CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    }
+
+    private static func nonNegativeFinite(_ value: Double) -> Double {
+        value.isFinite ? max(0, value) : 0
+    }
+
+    private static func positiveFinite(_ value: Double?) -> Double? {
+        guard let value, value.isFinite, value > 0 else { return nil }
+        return value
+    }
+
+    private static func clampedWindow(_ value: Double, maxSeconds: Double) -> Double {
+        min(max(value.isFinite ? value : 60, 1), maxSeconds)
+    }
+
+    private static func onDeviceRecognizer(for language: String?) -> SFSpeechRecognizer? {
+        guard let recognizer = speechRecognizer(for: language),
+            recognizer.supportsOnDeviceRecognition,
+            recognizer.isAvailable
+        else { return nil }
+        return recognizer
+    }
+
+    private static func downloadBoundedRemoteMedia(url: URL, pageOrigin: String?) async -> URL? {
+        let session = makeEphemeralSession(pageOrigin: pageOrigin, requestTimeout: 4, resourceTimeout: 8)
         defer { session.invalidateAndCancel() }
 
         let request = URLRequest(url: url, timeoutInterval: 4)

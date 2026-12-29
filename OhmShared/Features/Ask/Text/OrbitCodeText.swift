@@ -39,12 +39,80 @@ enum OrbitCodeText {
 
     // MARK: - Types
 
+    nonisolated struct LineSpan: Sendable {
+        let token: OrbitCodeLanguage.Token
+        let utf16Start: Int
+        let utf16Length: Int
+    }
+
     private final class Parts {
         let parts: [NSAttributedString]
         init(_ parts: [NSAttributedString]) { self.parts = parts }
     }
 
     // MARK: - Actions
+
+    /// Splits document UTF-16 spans into per-line spans for newline-separated lines.
+    nonisolated static func partition(spans: [OrbitCodeLanguage.Span], across lines: [String]) -> [[LineSpan]] {
+        guard !spans.isEmpty else { return Array(repeating: [], count: lines.count) }
+        var result: [[LineSpan]] = Array(repeating: [], count: lines.count)
+        var spanIndex = 0
+        var lineStart = 0
+        for (index, line) in lines.enumerated() {
+            let lineEnd = lineStart + line.utf16.count
+            while spanIndex < spans.count {
+                let span = spans[spanIndex]
+                let spanStart = span.range.location
+                let spanEnd = spanStart + span.range.length
+                if spanEnd <= lineStart {
+                    spanIndex += 1
+                    continue
+                }
+                if spanStart >= lineEnd { break }
+                let clippedStart = max(spanStart, lineStart)
+                let clippedEnd = min(spanEnd, lineEnd)
+                if clippedEnd > clippedStart {
+                    result[index].append(
+                        LineSpan(
+                            token: span.token,
+                            utf16Start: clippedStart - lineStart,
+                            utf16Length: clippedEnd - clippedStart))
+                }
+                if spanEnd <= lineEnd { spanIndex += 1 } else { break }
+            }
+            lineStart = lineEnd + 1
+        }
+        return result
+    }
+
+    /// Applies per-line UTF-16 spans using the shared token palette.
+    static func attributedLine(_ text: String, spans: [LineSpan], emptyFallback: String = "") -> AttributedString {
+        var result = AttributedString(text.isEmpty ? emptyFallback : text)
+        guard !text.isEmpty else { return result }
+        let utf16 = text.utf16
+        let utf16Count = utf16.count
+        for span in spans {
+            guard let color = colors[span.token] else { continue }
+            let startOffset = max(0, min(span.utf16Start, utf16Count))
+            let endOffset = max(startOffset, min(span.utf16Start + span.utf16Length, utf16Count))
+            guard endOffset > startOffset,
+                let utf16Start = utf16.index(utf16.startIndex, offsetBy: startOffset, limitedBy: utf16.endIndex),
+                let utf16End = utf16.index(utf16.startIndex, offsetBy: endOffset, limitedBy: utf16.endIndex),
+                let stringStart = String.Index(utf16Start, within: text),
+                let stringEnd = String.Index(utf16End, within: text),
+                let attrStart = AttributedString.Index(stringStart, within: result),
+                let attrEnd = AttributedString.Index(stringEnd, within: result)
+            else { continue }
+            result[attrStart..<attrEnd].foregroundColor = Color(color)
+        }
+        return result
+    }
+
+    /// Highlights `lines` together in `language` and returns one `AttributedString` per line.
+    static func attributedLines(_ lines: [String], in language: OrbitCodeLanguage) -> [AttributedString] {
+        let spansByLine = partition(spans: language.spans(in: lines.joined(separator: "\n")), across: lines)
+        return zip(lines, spansByLine).map { attributedLine($0, spans: $1) }
+    }
 
     /// Drops cached attributed code, diffs, and terminal output under memory pressure.
     static func relieveMemoryPressure() {

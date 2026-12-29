@@ -496,23 +496,8 @@ private struct OrbitAskGitDiff: View {
     private func colored(_ lines: [GitDiffLine]) -> [Int: AttributedString] {
         guard lines.count <= Self.mostColored else { return [:] }
         let code = lines.filter { $0.kind != .hunkHeader && $0.kind != .note }
-        let whole = code.map(\.text).joined(separator: "\n")
-        guard let text = OrbitCodeText.code(whole, in: .ofFile(file.path), size: Self.size).first else { return [:] }
-        var start = 0
-        var colored: [Int: AttributedString] = [:]
-        for line in code {
-            let length = min(line.text.utf16.count, max(0, text.length - start))
-            var words = AttributedString()
-            text.enumerateAttribute(.foregroundColor, in: NSRange(location: min(start, text.length), length: length)) {
-                color, range, _ in
-                var part = AttributedString((text.string as NSString).substring(with: range))
-                part.foregroundColor = (color as? NSColor).map(Color.init(nsColor:))
-                words += part
-            }
-            colored[line.id] = words
-            start += line.text.utf16.count + 1
-        }
-        return colored
+        let rendered = OrbitCodeText.attributedLines(code.map(\.text), in: .ofFile(file.path))
+        return Dictionary(uniqueKeysWithValues: zip(code.map(\.id), rendered))
     }
 }
 

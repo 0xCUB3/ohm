@@ -355,6 +355,27 @@ public enum PageDevToolsScript {
         "minified react error #425",
     ]
 
+    /// Shared JavaScript helper that redacts private keys, tokens, credentials, and secret URL parameters.
+    private static let redactSecretsJSHelper = """
+        const redactSecrets = (raw) => {
+          let out = String(raw);
+          out = out.replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, '[REDACTED]');
+          out = out.replace(/\\b(?:gh[pousr]|github_pat)_[A-Za-z0-9_]{20,}/g, '[REDACTED]');
+          out = out.replace(/\\bsk-(?:ant-|proj-)?(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{20,}/g, '[REDACTED]');
+          out = out.replace(/\\bAIza[0-9A-Za-z_-]{30,}/g, '[REDACTED]');
+          out = out.replace(/\\bxox[abposr]-[A-Za-z0-9-]{10,}/g, '[REDACTED]');
+          out = out.replace(/\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b/g, '[REDACTED]');
+          out = out.replace(/\\b(Bearer|Basic)\\s+[A-Za-z0-9._~+\\/=-]{16,}/gi, '$1 [REDACTED]');
+          out = out.replace(/([?&#;]\(secretParameters)=)[^&#;\\s"']*/gi, '$1[REDACTED]');
+          return out;
+        };
+        """
+
+    private static let hydrationMarkersJSON: String = {
+        let data = (try? JSONEncoder().encode(hydrationMarkers)) ?? Data("[]".utf8)
+        return String(decoding: data, as: UTF8.self)
+    }()
+
     /// Names of address parameters whose values are secrets, for a regular expression in Swift or JavaScript.
     private static let secretParameters =
         #"(?:[\w.-]*(?:token|secret|passw(?:or)?d|api[_-]?key|signature|credential)|key|code|auth|authorization|"#
@@ -800,25 +821,19 @@ public enum PageDevToolsScript {
 
               \(framesJS)
 
+              \(ProbeScript.cleanJSHelper)
+              \(ProbeScript.roleJSHelper)
+              \(redactSecretsJSHelper)
+
               const cleanStr = (v, maxLen = 240) => {
                 if (typeof v !== 'string') return null;
-                const s = v.replace(/\\s+/g, ' ').trim();
+                const s = clean(v);
                 return s ? (s.length > maxLen ? s.slice(0, maxLen) : s) : null;
               };
 
               const redactText = (str) => {
                 if (typeof str !== 'string' || !str) return '';
-                let out = str;
-                out = out.replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, '[REDACTED]');
-                out = out.replace(/\\b(?:gh[pousr]|github_pat)_[A-Za-z0-9_]{20,}/g, '[REDACTED]');
-                out = out.replace(/\\bsk-(?:ant-|proj-)?(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{20,}/g, '[REDACTED]');
-                out = out.replace(/\\bAIza[0-9A-Za-z_-]{30,}/g, '[REDACTED]');
-                out = out.replace(/\\bxox[abposr]-[A-Za-z0-9-]{10,}/g, '[REDACTED]');
-                out = out.replace(/\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b/g, '[REDACTED]');
-                out = out.replace(/\\b(Bearer|Basic)\\s+[A-Za-z0-9._~+\\/=-]{16,}/gi, '$1 [REDACTED]');
-                out = out.replace(/(\\b[a-z][a-z0-9+.-]*:\\/\\/)[^\\s"<>\\/?#]+@/gi, '$1');
-                out = out.replace(/([?&#;]\(secretParameters)=)[^&#;\\s"']*/gi, '$1[REDACTED]');
-                return out;
+                return redactSecrets(str).replace(/(\\b[a-z][a-z0-9+.-]*:\\/\\/)[^\\s"<>\\/?#]+@/gi, '$1');
               };
 
               const cssEscape = (v) => {
@@ -1227,22 +1242,12 @@ public enum PageDevToolsScript {
               };
 
               const inferRole = (el) => {
-                const explicit = cleanStr(el.getAttribute('role'), 64);
-                if (explicit) return explicit;
                 const tag = el.tagName.toLowerCase();
-                if (tag === 'a' && el.hasAttribute('href')) return 'link';
-                if (tag === 'button') return 'button';
-                if (tag === 'textarea') return 'textbox';
-                if (tag === 'img') return 'img';
-                if (tag === 'nav') return 'navigation';
-                if (tag === 'select') return el.multiple ? 'listbox' : 'combobox';
-                if (/^h[1-6]$/.test(tag)) return 'heading';
-                if (tag === 'input') {
-                  const t = (el.getAttribute('type') || el.type || 'text').toLowerCase();
-                  const m = { submit: 'button', reset: 'button', button: 'button', checkbox: 'checkbox', radio: 'radio', search: 'searchbox', range: 'slider' };
-                  return m[t] || 'textbox';
-                }
-                return tag;
+                if (!el.hasAttribute('role') && tag === 'a' && !el.hasAttribute('href')) return 'a';
+                if (!el.hasAttribute('role') && tag === 'input' && inputType(el) === 'file') return 'textbox';
+                return el.isContentEditable && !el.hasAttribute('role') && !['a', 'button', 'textarea', 'img', 'nav', 'select', 'input'].includes(tag) && !/^h[1-6]$/.test(tag)
+                  ? tag
+                  : roleOf(el).slice(0, 64);
               };
 
               const inferAccessibleName = (el) => {
@@ -1900,7 +1905,7 @@ public enum PageDevToolsScript {
 
     /// Loopback / opted-in WebKit dev telemetry script.
     /// Captures console.*, window.onerror, unhandledrejection, fetch/XMLHttpRequest (with real HTTP method,
-    /// status, duration, failure, isSameOrigin), and passive LCP/CLS Web Vitals.
+    /// status, duration, failure, and isSameOrigin).
     /// Exposes a clean `teardown()` via `Symbol.for('ohm.devTelemetryController')`.
     public static func devTelemetryScript(
         handlerName: String = loopbackHandlerName, maxBytes: Int = maxTelemetryBytes, requireLoopback: Bool = true
@@ -1937,19 +1942,11 @@ public enum PageDevToolsScript {
                 return s;
               };
 
-              const SENSITIVE_PARAMS = /([?&#;]\(secretParameters)=)[^&#;\\s"']*/gi;
+              \(redactSecretsJSHelper)
               const scrub = (raw) => {
                 if (raw === null || raw === undefined) return '';
-                let s = String(raw);
-                s = s.replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, '[REDACTED]');
-                s = s.replace(/\\b(?:gh[pousr]|github_pat)_[A-Za-z0-9_]{20,}/g, '[REDACTED]');
-                s = s.replace(/\\bsk-(?:ant-|proj-)?(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{20,}/g, '[REDACTED]');
-                s = s.replace(/\\bAIza[0-9A-Za-z_-]{30,}/g, '[REDACTED]');
-                s = s.replace(/\\bxox[abposr]-[A-Za-z0-9-]{10,}/g, '[REDACTED]');
-                s = s.replace(/\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b/g, '[REDACTED]');
-                s = s.replace(/\\b(Bearer|Basic)\\s+[A-Za-z0-9._~+\\/=-]{16,}/gi, '$1 [REDACTED]');
+                let s = redactSecrets(raw);
                 s = s.replace(/\\b(Authorization|Cookie|Set-Cookie|X-API-Key)\\s*[:=]\\s*[^\\r\\n,;]+/gi, '$1: [REDACTED]');
-                s = s.replace(SENSITIVE_PARAMS, '$1[REDACTED]');
                 try {
                   const pwInputs = document.querySelectorAll('input[type="password"], [data-ohm-vault-filled]');
                   for (const node of pwInputs) {
@@ -1980,21 +1977,10 @@ public enum PageDevToolsScript {
                 return clamp(s);
               };
 
+              const HYDRATION_MARKERS = \(hydrationMarkersJSON);
               const isHydration = (text) => {
                 const l = String(text || '').toLowerCase();
-                return l.includes('hydration failed') ||
-                  l.includes('hydration completed but contains mismatches') ||
-                  l.includes('hydration node mismatch') ||
-                  l.includes('hydration_mismatch') ||
-                  l.includes('hydration mismatch') ||
-                  l.includes('text content does not match') ||
-                  l.includes("didn't match") ||
-                  l.includes('did not match') ||
-                  l.includes('minified react error #418') ||
-                  l.includes('minified react error #419') ||
-                  l.includes('minified react error #422') ||
-                  l.includes('minified react error #423') ||
-                  l.includes('minified react error #425');
+                return HYDRATION_MARKERS.some((m) => l.includes(m));
               };
 
               // Scrub before resolving so percent-encoding cannot hide literal vault secrets,
@@ -2186,35 +2172,6 @@ public enum PageDevToolsScript {
                 };
               }
 
-              // Passive Web Vitals (LCP & CLS).
-              const observers = [];
-              let clsValue = 0;
-              if (typeof PerformanceObserver === 'function') {
-                try {
-                  const lcpObs = new PerformanceObserver((list) => {
-                    const entries = list.getEntries();
-                    const last = entries[entries.length - 1];
-                    if (last && typeof last.startTime === 'number') {
-                      post({ kind: 'vital', vitalName: 'LCP', vitalValue: Math.round(last.startTime * 100) / 100 });
-                    }
-                  });
-                  lcpObs.observe({ type: 'largest-contentful-paint', buffered: true });
-                  observers.push(lcpObs);
-                } catch (_) {}
-                try {
-                  const clsObs = new PerformanceObserver((list) => {
-                    for (const entry of list.getEntries()) {
-                      if (!entry.hadRecentInput && typeof entry.value === 'number') {
-                        clsValue += entry.value;
-                        post({ kind: 'vital', vitalName: 'CLS', vitalValue: Math.round(clsValue * 10000) / 10000 });
-                      }
-                    }
-                  });
-                  clsObs.observe({ type: 'layout-shift', buffered: true });
-                  observers.push(clsObs);
-                } catch (_) {}
-              }
-
               const teardown = () => {
                 for (const lvl of levels) {
                   if (origConsole[lvl]) console[lvl] = origConsole[lvl];
@@ -2224,10 +2181,6 @@ public enum PageDevToolsScript {
                 if (origFetch) globalThis.fetch = origFetch;
                 if (origXHROpen) XMLHttpRequest.prototype.open = origXHROpen;
                 if (origXHRSend) XMLHttpRequest.prototype.send = origXHRSend;
-                for (const obs of observers) {
-                  try { obs.disconnect(); } catch (_) {}
-                }
-                observers.length = 0;
                 delete globalThis[CTRL_KEY];
                 return true;
               };

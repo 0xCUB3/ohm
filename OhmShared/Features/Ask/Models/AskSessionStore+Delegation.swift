@@ -173,10 +173,6 @@ extension AskSessionStore {
         return childThreadIndices(of: parentID).map { threads[$0] }
     }
 
-    func childThreadsSnapshot(of parentID: UUID) -> [BrowserAskThread] {
-        childThreadIndices(of: parentID).map { threads[$0] }
-    }
-
     /// Whether `chat` runs on another Mac for one of this Mac's own, whose linked devices then find it here.
     func passesOn(_ chat: BrowserAskThread) -> Bool {
         guard chat.hostDeviceID != nil else { return false }

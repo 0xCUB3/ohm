@@ -742,11 +742,6 @@ extension ProbeScript {
         """
     }
 
-    /// Direct page-world bridge script kept for source compatibility; WebKit and
-    /// Chromium both route through `webAuthnIsolatedRelayScript` and
-    /// `webAuthnMainWorldRelayBridgeScript` so `.page` exposes zero message handlers or globals.
-    public static let webAuthnPageBridgeScript = webAuthnOverrideBody(transportSetupJS: postToNative)
-
     /// Defines `sendToBridge`, which posts a request to the native message handler and says whether
     /// there is one.
     private static let postToNative = """
