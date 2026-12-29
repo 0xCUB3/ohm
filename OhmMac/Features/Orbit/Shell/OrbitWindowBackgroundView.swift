@@ -80,8 +80,18 @@ extension View {
         isPresented: Binding<Bool>, arrowEdge: Edge, @ViewBuilder content: @escaping () -> Content
     ) -> some View {
         popover(isPresented: isPresented, arrowEdge: arrowEdge) {
-            content().presentationBackground(Color(nsColor: .windowBackgroundColor))
+            OrbitMacPopoverSurface(content: content)
         }
+    }
+}
+
+private struct OrbitMacPopoverSurface<Content: View>: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        content()
+            .presentationBackground(OrbitGround.raised(for: colorScheme))
     }
 }
 

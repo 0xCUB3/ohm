@@ -48,7 +48,8 @@ enum OrbitMobileTokens {
 
     /// Readable Liquid Glass style for chrome floating over webpages.
     static func barGlass(for colorScheme: ColorScheme, interactive: Bool = true) -> Glass {
-        let base: Glass = colorScheme == .dark ? .regular.tint(darkGlassTint) : .regular
+        let base: Glass =
+            colorScheme == .dark ? .regular.tint(darkGlassTint) : .regular.tint(Color.white.opacity(0.55))
         return interactive ? base.interactive() : base
     }
 

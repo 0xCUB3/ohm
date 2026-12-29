@@ -89,7 +89,7 @@ struct OrbitMobileAskPane: View {
             .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
             // Around the room for the message field too, or the transcript ends in a cut above it.
             .clipped()
-            .background(Self.ground)
+            .background(Self.ground.ignoresSafeArea(.container, edges: .top))
             .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: model.canChat)
             // A tab restored at launch was opened by none of the actions that load them.
             .task(id: model.canAskLocally && !model.selectedSpaceIsLocked) { model.ensureLocalProvidersLoaded() }
@@ -111,15 +111,18 @@ struct OrbitMobileAskPane: View {
             OrbitMobileAgentStrip(model: model, edgeInset: horizontalInset)
         }
         .background {
-            LinearGradient(
-                stops: [
-                    .init(color: Self.ground, location: 0.7),
-                    .init(color: Self.ground.opacity(0), location: 1),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .padding(.bottom, -14)
+            VStack(spacing: 0) {
+                Self.ground
+                Self.ground.frame(height: 12)
+                LinearGradient(
+                    colors: [Self.ground, Self.ground.opacity(0)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 24)
+            }
+            .padding(.bottom, -36)
+            .ignoresSafeArea(.container, edges: .top)
             .allowsHitTesting(false)
         }
     }
@@ -127,7 +130,8 @@ struct OrbitMobileAskPane: View {
     private func header(for shownChatSummary: AskShellThreadSummary?) -> some View {
         let title = shownChatSummary?.title ?? String(localized: "New Chat")
         let shownChat = shownChatSummary.flatMap { model.askStore?.threadContentSnapshot($0.id) }
-        let showsActionGroup = model.canChat || shownChat != nil || placement == .beside
+        let showsHeaderNewChat = model.canChat && !(placement == .full && model.showsSidebar)
+        let showsActionGroup = showsHeaderNewChat || shownChat != nil || placement == .beside
         return GlassEffectContainer(spacing: 8) {
             HStack(spacing: 8) {
                 Group {
@@ -143,7 +147,7 @@ struct OrbitMobileAskPane: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if showsActionGroup {
                     HStack(spacing: 0) {
-                        if model.canChat {
+                        if showsHeaderNewChat {
                             groupHeaderButton("New Chat", systemImage: "square.and.pencil") {
                                 model.startNewChat()
                             }

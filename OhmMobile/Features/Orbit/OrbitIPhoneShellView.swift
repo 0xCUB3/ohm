@@ -73,6 +73,19 @@ struct OrbitIPhoneShellView: View {
         }
     }
 
+    private var stageBackgroundColor: Color {
+        if overview.phase.hidesPage || model.selectedSpaceIsLocked {
+            return Color(uiColor: .systemGroupedBackground)
+        }
+        if browser.shownTab?.surface == .webPage, let page = activePage {
+            return Color(uiColor: page.underPageColor ?? .systemBackground)
+        }
+        if OhmAIFeatures.shared.isEnabled, browser.shownTab?.nativeView == .ask {
+            return OrbitMobileAskPane.ground
+        }
+        return Color(uiColor: .systemGroupedBackground)
+    }
+
     // MARK: - Body
 
     var body: some View {
@@ -80,7 +93,7 @@ struct OrbitIPhoneShellView: View {
         let canAddTab = model.canAddTab(after: tabs)
 
         ZStack(alignment: barIsOnTop ? .top : .bottom) {
-            Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
+            stageBackgroundColor.ignoresSafeArea()
 
             if overview.phase != .closed || hasTabsReady {
                 OrbitMobileTabOverview(model: model, hasDownloads: hasActiveDownloads)
@@ -97,7 +110,7 @@ struct OrbitIPhoneShellView: View {
                 bottomInset: pageBottomInset
             )
             .background { OrbitMobileOverviewAnchor { overview.pageView = $0 } }
-            .ignoresSafeArea(.container)
+            .ignoresSafeArea(.container, edges: [.horizontal, .bottom])
             .opacity(overview.phase.hidesPage || hidesStartPageForField ? 0 : 1)
             .allowsHitTesting(!overview.phase.hidesPage && !hidesStartPageForField)
             .accessibilityHidden(overview.phase.hidesPage || hidesStartPageForField)
@@ -105,14 +118,17 @@ struct OrbitIPhoneShellView: View {
             .environment(\.orbitPageIsCovered, overview.phase.hidesPage || bars == .field)
             .zIndex(2)
 
+            if showsBar, !barIsOnTop, !model.selectedSpaceIsLocked,
+                let page = activePage, page.live.failure == nil, browser.shownTab?.surface == .webPage
+            {
+                OrbitIPhoneBottomBarScrim(model: model, scroll: scrollObserver, bars: bars)
+                    .modifier(OrbitMobileOverviewFade(overview: overview, opacity: \.pageBarOpacity))
+                    .ignoresSafeArea(.all)
+                    .zIndex(9)
+            }
+
             if showsBar {
                 ZStack(alignment: barIsOnTop ? .top : .bottom) {
-                    if !barIsOnTop, colorScheme == .dark, !model.selectedSpaceIsLocked,
-                        let page = activePage, page.live.failure == nil, browser.shownTab?.surface == .webPage
-                    {
-                        OrbitIPhoneBottomBarScrim(model: model, scroll: scrollObserver, bars: bars)
-                            .modifier(OrbitMobileOverviewFade(overview: overview, opacity: \.pageBarOpacity))
-                    }
                     OrbitIPhoneBar(
                         model: model,
                         tabs: tabs,

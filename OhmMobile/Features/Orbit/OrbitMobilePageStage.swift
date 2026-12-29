@@ -65,8 +65,9 @@ struct OrbitMobilePageStage: View {
                     systemSafeAreaBottom: coversBottomSafeArea ? safeArea.bottom : 0,
                     systemSafeAreaSides: isAsk ? safeArea : EdgeInsets()
                 )
-                .padding(.top, page == nil ? safeArea.top + topBarInset : 0)
+                .padding(.top, page == nil ? topBarInset : 0)
                 .padding(.leading, isAsk ? 0 : safeArea.leading).padding(.trailing, isAsk ? 0 : safeArea.trailing)
+                .ignoresSafeArea(.container, edges: page != nil ? .top : [])
                 .ignoresSafeArea(isAsk ? .container : .all, edges: .bottom).transition(.identity)
             }
             if awaitsPage, let tab = slot.tab {

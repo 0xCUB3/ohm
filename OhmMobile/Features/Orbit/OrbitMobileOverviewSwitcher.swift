@@ -9,6 +9,7 @@ struct OrbitMobileOverviewSwitcher: View {
     var side: BrowserPresentation.Side = .tabs
     var height: CGFloat = 44
 
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var selection
     @State private var editedSpace: SpaceSheet.Subject?
@@ -53,13 +54,16 @@ struct OrbitMobileOverviewSwitcher: View {
                 } label: {
                     label(for: place, isSelected: isSelected)
                         .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                        .foregroundStyle(isSelected ? .primary : .secondary)
+                        .foregroundStyle(
+                            isSelected ? Color.primary : Color.primary.opacity(colorScheme == .dark ? 0.78 : 0.70)
+                        )
                         .lineLimit(1)
                         .padding(.horizontal, 14)
-                        .frame(height: height - 8)
+                        .frame(height: height)
                         .background {
                             if isSelected {
-                                Capsule().fill(.fill.secondary).matchedGeometryEffect(id: "selection", in: selection)
+                                Capsule().fill(.fill.secondary).padding(.vertical, 4)
+                                    .matchedGeometryEffect(id: "selection", in: selection)
                             }
                         }
                         .contentShape(.capsule)
@@ -91,7 +95,7 @@ struct OrbitMobileOverviewSwitcher: View {
                     if count > 0 {
                         Text(verbatim: "\(count)")
                             .font(.footnote.weight(.medium))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.primary.opacity(0.74))
                             .monospacedDigit()
                     }
                 }

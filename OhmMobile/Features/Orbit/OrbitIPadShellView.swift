@@ -225,6 +225,11 @@ struct OrbitIPadShellView: View {
             if !isIPad { spaceBar }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background {
+            if colorScheme == .dark {
+                OrbitGround.raised(for: .dark).ignoresSafeArea()
+            }
+        }
         .ignoresSafeArea(.keyboard, edges: .bottom)
     }
 
@@ -279,8 +284,12 @@ struct OrbitIPadShellView: View {
         let buttonWidth = OrbitIPadToolbarArrangement.buttonWidth
         let extraTrailingWidth = buttonWidth + (showsAgentsButton ? buttonWidth : 0)
         if model.showsSidebar {
+            let sidebarOwned: Set<String> = [
+                OrbitIPadToolbarArrangement.BuiltIn.newTab.rawValue,
+                OrbitIPadToolbarArrangement.BuiltIn.spaces.rawValue,
+            ]
             return OrbitIPadToolbarArrangement.layout(
-                items: items,
+                items: items.filter { !sidebarOwned.contains($0) },
                 totalWidth: detailWidth,
                 leadingWidth: 0,
                 extraTrailingWidth: extraTrailingWidth,
@@ -618,7 +627,7 @@ private struct OrbitIPadLocationField: View {
                     } else if let host = OrbitMobileTokens.displayHost(for: URL(string: model.shownAddress)) {
                         Text(verbatim: host)
                     } else {
-                        Text("Search or enter website name").foregroundStyle(.secondary)
+                        Text("Search or enter website name").foregroundStyle(Color.primary.opacity(0.64))
                     }
                 }
                 .lineLimit(1).padding(.horizontal, page == nil ? 16 : 0)

@@ -1038,7 +1038,9 @@ private struct OrbitAskTabContent: View, Equatable {
                         }
                     }
                     if isEmptyFullTab {
-                        Spacer(minLength: 0)
+                        Color.clear
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .accessibilityHidden(true)
                     } else {
                         // Marks beside the list's edge look like a part of it.
                         transcriptArea(
@@ -1073,9 +1075,12 @@ private struct OrbitAskTabContent: View, Equatable {
                         .padding(.bottom, !isEmptyFullTab && holdsWindowControls ? 8 : 0)
                         .zIndex(1)
                     if isEmptyFullTab {
-                        Spacer(minLength: 0)
-                            .frame(maxWidth: .infinity)
-                            .overlay(alignment: .topLeading) { starters(belowComposer: true) }
+                        Color.clear
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .overlay(alignment: .top) {
+                                starters(belowComposer: true)
+                                    .frame(maxWidth: width, alignment: .leading)
+                            }
                         // Subtle upward optical lift matching the header band above and starters below.
                         Color.clear.frame(height: 28).accessibilityHidden(true)
                     }
@@ -1128,7 +1133,7 @@ private struct OrbitAskTabContent: View, Equatable {
                     }
                     .help(isAway ? "Show this chat's pages" : "Hide this chat's pages")
                 }
-                moveButton
+                if holdsWindowControls { moveButton }
                 if thread != nil { overflowMenu }
             }
             .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))

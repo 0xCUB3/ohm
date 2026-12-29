@@ -19,7 +19,7 @@ struct OrbitMobilePromptField: View {
             ? String(localized: "Follow up…") : String(localized: "Ask anything, @ for tabs")
     }
     private var promptColor: UIColor {
-        colorScheme == .dark ? UIColor.label.withAlphaComponent(0.74) : .secondaryLabel
+        UIColor.label.withAlphaComponent(colorScheme == .dark ? 0.76 : 0.64)
     }
 
     // MARK: - Body
@@ -557,9 +557,12 @@ private struct OrbitMobilePromptOptionStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .labelIconToTitleSpacing(6).lineLimit(1).padding(.horizontal, 12).frame(minHeight: 34)
-            .contentShape(.capsule).opacity(isEnabled ? 1 : 0.4)
+            .opacity(isEnabled ? 1 : 0.4)
             .background(.fill.tertiary.opacity(isPlain && configuration.isPressed ? 1 : 0), in: .capsule)
             .glassEffect(isPlain ? .identity : .regular.interactive(isEnabled), in: .capsule)
+            .padding(.vertical, 5)
+            .contentShape(.capsule)
+            .padding(.vertical, -5)
             .hoverEffect(.highlight, isEnabled: isPlain)
     }
 }

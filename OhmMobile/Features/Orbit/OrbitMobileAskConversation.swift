@@ -229,7 +229,6 @@ struct OrbitMobileAskConversation: View {
                     fallbackStarters(openTabs: openTabs)
                 }
             }
-            .padding(.leading, 18)
             .frame(maxWidth: Self.readingWidth, alignment: .leading)
             .padding(.horizontal, 16)
             .padding(.bottom, 12)
@@ -278,10 +277,10 @@ struct OrbitMobileAskConversation: View {
         Button(action: action) {
             Text(verbatim: title)
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.primary.opacity(0.76))
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .frame(minHeight: 32)
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }
     }

@@ -396,6 +396,8 @@ struct OrbitIPadSpaceList: View {
     let model: MobileBrowserRootModel
     let space: SpaceModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    @Namespace private var sideSelection
 
     private var side: Binding<Side> {
         Binding(
@@ -423,22 +425,50 @@ struct OrbitIPadSpaceList: View {
     // MARK: - Actions - Subviews
 
     private var sideSwitch: some View {
-        Picker("Sidebar", selection: side) {
-            Text("Tabs").tag(Side.tabs)
-            Text("Agents").tag(Side.agents)
+        let selected = side.wrappedValue
+        let inactiveStyle = Color.primary.opacity(colorScheme == .dark ? 0.78 : 0.70)
+        let selectedFill = colorScheme == .dark ? Color.white.opacity(0.16) : Color(uiColor: .systemBackground)
+        return HStack(spacing: 0) {
+            sideButton(
+                title: "Tabs", tag: .tabs, isSelected: selected == .tabs, inactive: inactiveStyle, fill: selectedFill)
+            sideButton(
+                title: "Agents", tag: .agents, isSelected: selected == .agents, inactive: inactiveStyle,
+                fill: selectedFill, showsDot: true)
         }
-        .pickerStyle(.segmented).labelsHidden()
+        .padding(3)
+        .frame(height: 44)
+        .background(OrbitMobileTokens.fieldFill(for: colorScheme), in: .capsule)
         .overlay {
-            // A segment holds only words, so the dot lies beside a copy of them.
-            HStack(spacing: 0) {
-                Color.clear
-                Text("Agents").font(.footnote.weight(.semibold)).hidden()
-                    .overlay(alignment: .trailing) { OrbitMobileAgentsDot(model: model).offset(x: 11) }
-                    .frame(maxWidth: .infinity)
-            }
-            .allowsHitTesting(false)
+            Capsule().strokeBorder(OrbitMobileTokens.fieldLine(for: colorScheme), lineWidth: 0.5)
         }
+        .animation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion), value: selected)
         .padding(.horizontal, 12).padding(.vertical, 6)
+    }
+
+    private func sideButton(
+        title: LocalizedStringKey, tag: Side, isSelected: Bool, inactive: Color, fill: Color, showsDot: Bool = false
+    ) -> some View {
+        Button {
+            side.wrappedValue = tag
+        } label: {
+            HStack(spacing: 5) {
+                Text(title)
+                if showsDot { OrbitMobileAgentsDot(model: model) }
+            }
+            .font(.subheadline.weight(isSelected ? .semibold : .medium))
+            .foregroundStyle(isSelected ? Color.primary : inactive)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background {
+                if isSelected {
+                    Capsule().fill(fill)
+                        .shadow(color: .black.opacity(colorScheme == .dark ? 0 : 0.08), radius: 2, y: 1)
+                        .matchedGeometryEffect(id: "sidebarSideSelection", in: sideSelection)
+                }
+            }
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 

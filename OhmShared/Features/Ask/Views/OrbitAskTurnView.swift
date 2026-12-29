@@ -246,17 +246,23 @@ struct OrbitAskTurnView: View, Equatable {
     // MARK: - Subviews - Reply Actions & Status
 
     private var replyActionRow: some View {
-        HStack(spacing: 8) {
-            OrbitCopyButton(text: turn.reply) { isActionCopied = $0 }
-            #if os(iOS)
+        #if os(iOS)
+            HStack(spacing: 0) {
+                OrbitCopyButton(text: turn.reply) { isActionCopied = $0 }
                 // Touch has no pointer to bring the rest out over an older reply, which stays quiet.
                 if isLast { moreReplyActions }
-            #else
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, -16)
+            .padding(.vertical, -8)
+        #else
+            HStack(spacing: 8) {
+                OrbitCopyButton(text: turn.reply) { isActionCopied = $0 }
                 moreReplyActions
-            #endif
-            Spacer(minLength: 0)
-        }
-        .padding(.top, 2)
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 2)
+        #endif
     }
 
     @ViewBuilder
@@ -293,7 +299,7 @@ struct OrbitAskTurnView: View, Equatable {
         let end = turn.finishedAt ?? turn.startedAt
         Text(verbatim: end.formatted(date: .omitted, time: .shortened))
             .font(.orbitAsk(11.5, iOS: .caption))
-            .foregroundStyle(.tertiary)
+            .foregroundStyle(Color.primary.opacity(0.64))
             .monospacedDigit()
             .help(
                 [turn.modelTitle, end.formatted(date: .abbreviated, time: .standard)].compactMap(\.self)
@@ -305,7 +311,7 @@ struct OrbitAskTurnView: View, Equatable {
             .font(.orbitAsk(11, weight: .medium, iOS: .caption2))
             .foregroundStyle(.secondary)
             #if os(iOS)
-                .frame(minWidth: 28, minHeight: 28)
+                .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
             #else
                 .padding(.horizontal, 4)
@@ -732,10 +738,14 @@ private struct OrbitAskStarterStyle: ButtonStyle {
         var body: some View {
             configuration.label
                 .font(.orbitAsk(13, iOS: .footnote))
-                .foregroundStyle(isHovered || configuration.isPressed ? .primary : .secondary)
+                .foregroundStyle(isHovered || configuration.isPressed ? .primary : Color.primary.opacity(0.72))
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .frame(minHeight: 32)
+                #if os(iOS)
+                    .frame(minHeight: 44)
+                #else
+                    .frame(minHeight: 32)
+                #endif
                 .contentShape(Rectangle())
                 .onHover { isHovered = $0 }
                 .animation(.easeOut(duration: 0.14), value: isHovered)
