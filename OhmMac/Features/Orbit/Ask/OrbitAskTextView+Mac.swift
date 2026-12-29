@@ -1,5 +1,6 @@
 import AppKit
 import OhmCore
+import QuickLookUI
 import SwiftUI
 
 typealias OrbitAskPlatformTextView = NSTextView
@@ -212,6 +213,8 @@ extension OrbitAskTextView {
         OrbitAskLinkCard.shared.hide()
         super.scrollWheel(with: event)
     }
+
+    override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { false }
 
     override func quickLook(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)

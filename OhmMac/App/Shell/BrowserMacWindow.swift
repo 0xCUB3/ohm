@@ -1,4 +1,5 @@
 import AppKit
+import QuickLookUI
 
 /// Every window the shell opens. All native close routes, including
 /// accessibility and traffic-light actions, pass through `close()`, which asks
@@ -8,6 +9,8 @@ import AppKit
 final class BrowserMacWindow: NSWindow {
     // MARK: - Variables
 
+    /// The window's single Quick Look panel controller.
+    let quickLook = BrowserMacQuickLook()
     var closeGate: BrowserWindowCloseGate?
     /// What the window's content does with a mouse's Back and Forward buttons
     /// and with swipes, while content that knows its pages is shown.
@@ -65,20 +68,37 @@ final class BrowserMacWindow: NSWindow {
         super.toggleFullScreen(nil)
     }
 
+    // MARK: - Actions - Quick Look
+
+    override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool {
+        MainActor.assumeIsolated { quickLook.acceptsControl }
+    }
+
+    override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
+        MainActor.assumeIsolated { quickLook.beginControl(of: panel) }
+    }
+
+    override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
+        MainActor.assumeIsolated { quickLook.endControl(of: panel) }
+    }
+
     // MARK: - Actions - Closing
 
     override func close() {
         guard let closeGate else {
+            quickLook.dismiss()
             super.close()
             return
         }
         guard closeGate.mayClose(then: { [weak self] in self?.closeAfterApproval() }) else { return }
+        quickLook.dismiss()
         super.close()
     }
 
     /// Closes without asking: the gate approved it, or the shell closes the
     /// window as part of something wider it already decided.
     func closeAfterApproval() {
+        quickLook.dismiss()
         super.close()
     }
 

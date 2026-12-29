@@ -1,6 +1,5 @@
 import AppKit
 import OhmCore
-import QuickLook
 import SwiftUI
 
 /// The files a finished turn made, under its reply: pictures show as thumbnails, and other files open or drag out.
@@ -16,8 +15,8 @@ struct OrbitAskMadeFilesView: View {
 
     @Environment(\.orbitAskVisualTabs) private var tabs
     @Environment(\.orbitAskGit) private var git
+    @Environment(\.orbitQuickLookPreview) private var quickLookPreview
     @State private var files: [URL] = []
-    @State private var previewed: URL?
 
     private var pictureFiles: [URL] {
         files.filter { ChatFileLink.isImagePath($0.path) }
@@ -55,7 +54,6 @@ struct OrbitAskMadeFilesView: View {
                 }
             }
         }
-        .quickLookPreview($previewed, in: others)
         .task(id: turn.finishedAt) {
             guard turn.finishedAt != nil else { return }
             let (turn, workspacePath) = (turn, workspacePath)
@@ -105,7 +103,7 @@ struct OrbitAskMadeFilesView: View {
             if opensInTab, let open = tabs.open {
                 open(file)
             } else if NSEvent.modifierFlags.contains(.option) {
-                previewed = file
+                quickLookPreview?(file, in: otherFiles)
             } else if OrbitAskFileSafety.assess(url: file).allowsEditor {
                 OrbitAskEditorStore.shared.open(file, workspacePath: workspacePath)
             } else {
@@ -148,7 +146,7 @@ struct OrbitAskMadeFilesView: View {
                 file: file,
                 workspacePath: workspacePath,
                 onOpenInTab: opensInTab ? tabs.open.map { open in { open(file) } } : nil,
-                onQuickLook: { previewed = file },
+                onQuickLook: { quickLookPreview?(file, in: otherFiles) },
                 onShowChanges: change.flatMap { changed in git.map { g in { g.show(changed) } } }
             )
         }

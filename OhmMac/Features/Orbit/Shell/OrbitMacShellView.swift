@@ -1,6 +1,5 @@
 import AppKit
 import OhmAgentRuntime
-import QuickLook
 import SwiftUI
 
 /// The window owns the chrome. The same page stays mounted when either pane changes.
@@ -10,6 +9,7 @@ struct OrbitMacShellView: View {
     private static let minimumAskWidth: CGFloat = 270
     private static let maximumAskWidth: CGFloat = 640
     private static let maximumSidebarWidth: CGFloat = 420
+    private static let downloadQuickLookTag = "download"
     /// The least the sidebar takes, and what it takes at first.
     private static let sidebarWidth: CGFloat = 256
     private static let sidebarWidthStorageKey = "ohm.sidebar.width"
@@ -68,6 +68,7 @@ struct OrbitMacShellView: View {
     @State private var deferredDownloadsTask: Task<Void, Never>?
     @State private var quickSwitcher = OrbitQuickTabSwitcherController()
     @State private var deviceDock = OrbitDeviceDockState()
+    @State private var quickLookPreview = OrbitQuickLookPreview()
 
     /// Whether the window's sidebar is open, which only vertical tabs have. Whatever `chrome.columnVisibility` says, a
     /// window with its tabs at the top never shows it.
@@ -198,15 +199,13 @@ struct OrbitMacShellView: View {
 
     private var shellWithCoreModifiers: some View {
         shellWithDrawerModifiers
-            // Shown from the shell, which stays when the button it came from goes.
-            .quickLookPreview(Bindable(model.chrome).downloadPreviewURL)
             .onChange(of: model.selectedSpaceIsLocked, initial: true) { _, isLocked in
                 quickSwitcher.cancel()
                 if isLocked {
                     quickSwitcher.forgetSnapshots(of: quickSwitcher.staleSnapshots(in: model))
                     putAwayDownloads()
                     agentBeads.close()
-                    model.chrome.downloadPreviewURL = nil
+                    model.chrome.dismissDownloadPreview()
                     model.chrome.dismissCommandPalette()
                     if paletteController.isPresented { paletteController.dismiss(restoreFocus: false) }
                 }
@@ -263,6 +262,8 @@ struct OrbitMacShellView: View {
                 deferredDownloadsTask = nil
                 agentBeads.onOpenInDrawer = nil
                 agentBeads.onOpenInTab = nil
+                model.chrome.previewDownload = nil
+                quickLookPreview.disconnect()
             }
     }
 
@@ -293,6 +294,7 @@ struct OrbitMacShellView: View {
             .environment(model)
             .environment(agentsChats)
             .environment(\.liveSessionWindowID, model.windowID)
+            .environment(\.orbitQuickLookPreview, quickLookPreview)
             .background {
                 OrbitToolbarAccentTitlebar(model: model, enabled: usesToolbar && layout.inline)
                 if stylesWindow {
@@ -354,6 +356,17 @@ struct OrbitMacShellView: View {
                 }
                 agentBeads.onOpenInDrawer = { openAskInDrawer($0, focuses: true) }
                 agentBeads.onOpenInTab = openAskInTab
+                quickLookPreview.connect { selected, items in
+                    presentQuickLook(selected, in: items)
+                }
+                model.chrome.previewDownload = { url in
+                    if let url {
+                        presentQuickLook(url, in: [url], tag: Self.downloadQuickLookTag)
+                    } else {
+                        (windows?.window(for: model.windowID) as? BrowserMacWindow)?.quickLook.dismiss(
+                            tag: Self.downloadQuickLookTag)
+                    }
+                }
                 shareAskFolder()
             }
             // An agent's tab comes with the chat that works in it, which stays until the person closes it.
@@ -774,6 +787,12 @@ struct OrbitMacShellView: View {
         if !isAskDrawerVisible { toggleAskDrawer() }
         ask.setAttachedPage(passage, for: currentChatID ?? model.browser.shownSpace?.id)
         askFocusRequest &+= 1
+    }
+
+    private func presentQuickLook(_ selected: URL, in items: [URL], tag: String? = nil) {
+        let window =
+            (windows?.window(for: model.windowID) as? BrowserMacWindow) ?? (NSApp.keyWindow as? BrowserMacWindow)
+        window?.quickLook.present(selected, in: items, from: window, tag: tag)
     }
 
     /// Tells pages which folder a Space's chat works in, so their menus offer its elements to Ask.
@@ -1352,7 +1371,7 @@ private struct OrbitShellEventBridge: View {
             }
             .onChange(of: model.browser.shownSpace?.id) { _, _ in
                 quickSwitcher.cancel()
-                model.chrome.downloadPreviewURL = nil
+                model.chrome.dismissDownloadPreview()
             }
             // ⌃Tab shows each tab as it was left.
             .onChange(of: model.pages.presentedTabIDs) { left, shown in
@@ -1361,7 +1380,7 @@ private struct OrbitShellEventBridge: View {
             .onChange(of: model.browser.sessionRevision) { _, _ in
                 quickSwitcher.forgetSnapshots(of: quickSwitcher.staleSnapshots(in: model))
             }
-            .onChange(of: model.browser.shownSpace?.profileID) { _, _ in model.chrome.downloadPreviewURL = nil }
+            .onChange(of: model.browser.shownSpace?.profileID) { _, _ in model.chrome.dismissDownloadPreview() }
             .onChange(of: model.chrome.isDownloadsPresented) { _, isPresented in
                 guard isPresented else { return }
                 guard !model.selectedSpaceIsLocked, !isContentFullscreen else {

@@ -1,4 +1,5 @@
 import AppKit
+import QuickLookUI
 import SwiftUI
 
 // MARK: - Native Ask Composer Text View
@@ -221,6 +222,8 @@ final class OrbitAskComposerNSTextView: NSTextView {
     }
 
     // MARK: - Actions - Focus and input
+
+    override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { false }
 
     func requestFocus() {
         guard isVisible else { return cancelPendingFocus() }
