@@ -12,15 +12,27 @@ final class MemoryDistillerTests: XCTestCase {
 
     /// A model that says what a test tells it to, once let through.
     private final class Model: Sendable {
-        private let state = Mutex<(replies: [String?], questions: [MemoryDistillationQuestion], isHeld: Bool)>(
-            ([], [], false))
+        private let state = Mutex<
+            (
+                replies: [String?], questions: [MemoryDistillationQuestion], isHeld: Bool,
+                beforeMayAsk: (@MainActor @Sendable () async -> Void)?
+            )
+        >(([], [], false, nil))
 
         var questions: [MemoryDistillationQuestion] { state.withLock { $0.questions } }
 
         func will(reply: String?) { state.withLock { $0.replies.append(reply) } }
         func hold(_ isHeld: Bool) { state.withLock { $0.isHeld = isHeld } }
+        func beforeMayAsk(_ hook: (@MainActor @Sendable () async -> Void)?) {
+            state.withLock { $0.beforeMayAsk = hook }
+        }
 
-        func answer(_ question: MemoryDistillationQuestion, mayAsk: @MainActor @Sendable () -> Bool) async -> String? {
+        func answer(
+            _ question: MemoryDistillationQuestion, mayAsk: @MainActor @Sendable () async -> Bool
+        ) async -> String? {
+            if let hook = state.withLock({ $0.beforeMayAsk }) {
+                await hook()
+            }
             guard await mayAsk() else { return nil }
             state.withLock { $0.questions.append(question) }
             while state.withLock({ $0.isHeld }) {
@@ -393,6 +405,228 @@ final class MemoryDistillerTests: XCTestCase {
                 title: "Secret", text: "raw"))
         let locked = await scheduler.consolidateNow(now: now)
         XCTAssertEqual(locked.modelCalls, 0)
+    }
+
+    func testMayAskRevalidatesSpaceLockLearningOptOutAndActivityGenerationBeforeDispatch() async throws {
+        MemoryLearningPreferences(learnFromChats: true, learnFromActivity: true, cadence: .daily).save(to: defaults)
+        let chat = UUID()
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        ask.threads.append(BrowserAskThread(id: chat, title: "Race", spaceID: space))
+        ask.update(chat) {
+            $0.turns.append(
+                BrowserAskTurn(
+                    id: UUID(), prompt: "I am building a wooden kayak", state: .done, startedAt: base, spaceID: space))
+        }
+
+        // 1. Space locks right before model dispatch -> aborted, 0 calls, 0 tokens spent, checkpoint untouched.
+        let beforeTokens = DistillationBudget(limit: 32_768, defaults: defaults).spent
+        model.beforeMayAsk { [weak self] in
+            self?.ask.isSpaceLocked = { _ in true }
+        }
+        model.will(reply: #"[{"action":"add","category":"project","text":"Builds a kayak.","quote":"wooden kayak"}]"#)
+        let lockedRace = await distiller.consolidateNow(
+            chatsSince: base.addingTimeInterval(-60), now: base.addingTimeInterval(10))
+        XCTAssertEqual(lockedRace.modelCalls, 0)
+        XCTAssertEqual(lockedRace.processedTurns, 0)
+        XCTAssertEqual(lockedRace.deferredTurns, 1)
+        XCTAssertTrue(model.questions.isEmpty)
+        XCTAssertEqual(DistillationBudget(limit: 32_768, defaults: defaults).spent, beforeTokens)
+
+        // 2. Learning opt-out right before dispatch -> aborted, 0 calls, checkpoint untouched.
+        ask.isSpaceLocked = { _ in false }
+        model.beforeMayAsk { [defaults] in
+            MemoryLearningPreferences(learnFromChats: false, learnFromActivity: true, cadence: .daily)
+                .save(to: defaults)
+        }
+        let optOutRace = await distiller.consolidateNow(
+            chatsSince: base.addingTimeInterval(-60), now: base.addingTimeInterval(10))
+        XCTAssertEqual(optOutRace.modelCalls, 0)
+        XCTAssertEqual(optOutRace.processedTurns, 0)
+        XCTAssertEqual(optOutRace.deferredTurns, 1)
+        XCTAssertTrue(model.questions.isEmpty)
+
+        // 3. Activity generation changes right before dispatch -> aborted, 0 calls, activity checkpoint untouched.
+        MemoryLearningPreferences(learnFromChats: true, learnFromActivity: true, cadence: .daily).save(to: defaults)
+        let isCurrentFlag = Mutex<Bool>(true)
+        model.beforeMayAsk {
+            isCurrentFlag.withLock { $0 = false }
+        }
+        let activity = MemoryDistiller.Activity(
+            spaceID: space, summary: "- domain example.org (3 days, 45 min)",
+            generation: 7, exclusionFingerprint: "ex", fingerprint: "fp", dayBucket: 1
+        ) {
+            isCurrentFlag.withLock { $0 }
+        }
+        let activityRace = await distiller.consolidate(chatsSince: nil, activities: [activity])
+        XCTAssertEqual(activityRace.modelCalls, 0)
+        XCTAssertEqual(activityRace.processedScopes, 0)
+        XCTAssertEqual(activityRace.deferredScopes, 1)
+        XCTAssertTrue(model.questions.isEmpty)
+        XCTAssertFalse(
+            distiller.shouldSkipActivityScope(
+                activity.scopeKey, generation: 7, exclusionFingerprint: "ex", dayBucket: 1))
+
+        // Clearing the hook allows the deferred turn to process cleanly on the next pass.
+        model.beforeMayAsk(nil)
+        let recovered = await distiller.consolidateNow(
+            chatsSince: base.addingTimeInterval(-60), now: base.addingTimeInterval(10))
+        XCTAssertEqual(recovered.modelCalls, 1)
+        XCTAssertEqual(recovered.processedTurns, 1)
+        XCTAssertEqual(recovered.deferredTurns, 0)
+    }
+
+    func testBlockedPassAndVaultWriteFailuresPreserveCheckpointsAndTimestamps() async throws {
+        _ = ask
+        let app = try BrowserMacApplication()
+        let watcherState = Mutex<ActivityWatcherPreferences>(ActivityWatcherPreferences(isEnabled: true))
+        let store = ContextBlockStore(
+            databaseURL: root.appending(path: "activity-blocked.sqlite"),
+            preferencesProvider: { watcherState.withLock { $0 } })
+        MemoryLearningPreferences(learnFromChats: true, learnFromActivity: true, cadence: .daily).save(to: defaults)
+        let scheduler = MemoryConsolidationScheduler(
+            application: app, memory: backend, distiller: distiller, defaults: defaults, contextStore: store,
+            watcherPreferences: { watcherState.withLock { $0 } })
+
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        let priorChatsDate = base.addingTimeInterval(-3_600)
+        defaults.set(priorChatsDate, forKey: MemoryConsolidationScheduler.chatsKey)
+        let chat = UUID()
+        ask.threads.append(BrowserAskThread(id: chat, title: "Blocked", spaceID: space))
+        ask.update(chat) {
+            $0.turns.append(
+                BrowserAskTurn(
+                    id: UUID(), prompt: "We are migrating our build to Swift 6", state: .done,
+                    startedAt: base, spaceID: space))
+        }
+
+        // Another running chat blocks the pass -> wasBlocked is true and daily timestamp stays unchanged.
+        let runningTurn = BrowserAskTurn(id: UUID(), prompt: "Working...", state: .running, spaceID: space)
+        let activeThread = BrowserAskThread(id: UUID(), title: "Active", turns: [runningTurn], spaceID: space)
+        ask.threads.append(activeThread)
+        let blocked = await scheduler.consolidateNow(now: base.addingTimeInterval(120))
+        XCTAssertTrue(blocked.wasBlocked)
+        XCTAssertTrue(blocked.hasDeferredWork)
+        XCTAssertEqual(defaults.object(forKey: MemoryConsolidationScheduler.chatsKey) as? Date, priorChatsDate)
+        ask.setTurn(runningTurn.id, in: activeThread.id) { $0.state = .stopped }
+
+        // Force vault write failures by placing regular files where `global`, `projects`, and `spaces` must live.
+        let vaultRoot = await backend.vault.rootDirectory
+        try FileManager.default.createDirectory(at: vaultRoot, withIntermediateDirectories: true)
+        let blockers = ["global", "projects", "spaces"].map { vaultRoot.appending(path: $0) }
+        for blocker in blockers { try Data("block".utf8).write(to: blocker) }
+
+        // Chat distillation write failure must defer the turn and preserve daily timestamp.
+        model.will(
+            reply: #"[{"action":"add","category":"project","text":"Migrating to Swift 6.","quote":"Swift 6"}]"#)
+        let failedChatWrite = await scheduler.consolidateNow(now: base.addingTimeInterval(120))
+        XCTAssertEqual(failedChatWrite.processedTurns, 0)
+        XCTAssertEqual(failedChatWrite.deferredTurns, 1)
+        XCTAssertEqual(defaults.object(forKey: MemoryConsolidationScheduler.chatsKey) as? Date, priorChatsDate)
+
+        // Deterministic extraction write failure must also defer the turn and skip model call.
+        let detChat = UUID()
+        ask.threads.append(BrowserAskThread(id: detChat, title: "Det", spaceID: space))
+        ask.update(detChat) {
+            $0.turns.append(
+                BrowserAskTurn(
+                    id: UUID(), prompt: "I prefer dark mode.", state: .done,
+                    startedAt: base.addingTimeInterval(10), spaceID: space))
+        }
+        let callsBeforeDet = model.questions.count
+        model.will(
+            reply: #"[{"action":"add","category":"project","text":"Migrating to Swift 6.","quote":"Swift 6"}]"#)
+        let failedDetWrite = await distiller.consolidateNow(
+            chatsSince: base.addingTimeInterval(-60), now: base.addingTimeInterval(120))
+        XCTAssertEqual(failedDetWrite.processedTurns, 0)
+        XCTAssertEqual(failedDetWrite.deferredTurns, 2)
+        XCTAssertEqual(model.questions.count, callsBeforeDet + 1)
+
+        // Activity distillation write failure must defer the scope and leave its checkpoint unrecorded.
+        let activity = MemoryDistiller.Activity(
+            spaceID: space, summary: "- domain example.org (4 days, 90 min)",
+            generation: 11, exclusionFingerprint: "ex", fingerprint: "fp", dayBucket: 2
+        ) { true }
+        model.will(reply: #"[{"action":"add","category":"project","text":"Works on example.org."}]"#)
+        let failedActivityWrite = await distiller.consolidate(chatsSince: nil, activities: [activity])
+        XCTAssertEqual(failedActivityWrite.processedScopes, 0)
+        XCTAssertEqual(failedActivityWrite.deferredScopes, 1)
+        XCTAssertFalse(
+            distiller.shouldSkipActivityScope(
+                activity.scopeKey, generation: 11, exclusionFingerprint: "ex", dayBucket: 2))
+
+        // Removing the blockers allows retries to succeed and advance the daily timestamp.
+        for blocker in blockers { try FileManager.default.removeItem(at: blocker) }
+        model.will(
+            reply: #"[{"action":"add","category":"project","text":"Migrating to Swift 6.","quote":"Swift 6"}]"#)
+        let passDate = base.addingTimeInterval(240)
+        let recovered = await scheduler.consolidateNow(now: passDate)
+        XCTAssertFalse(recovered.wasBlocked)
+        XCTAssertEqual(recovered.processedTurns, 2)
+        XCTAssertEqual(recovered.deferredTurns, 0)
+        XCTAssertEqual(defaults.object(forKey: MemoryConsolidationScheduler.chatsKey) as? Date, passDate)
+    }
+
+    func testBacklogBeyond64TurnsIsNeverDroppedAndHoldsDailyTimestampUntilComplete() async throws {
+        _ = ask
+        let app = try BrowserMacApplication()
+        let store = ContextBlockStore(databaseURL: root.appending(path: "activity-backlog.sqlite"))
+        MemoryLearningPreferences(learnFromChats: true, learnFromActivity: false, cadence: .daily).save(to: defaults)
+        let scheduler = MemoryConsolidationScheduler(
+            application: app, memory: backend, distiller: distiller, defaults: defaults, contextStore: store)
+
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        let priorChatsDate = base.addingTimeInterval(-3_600)
+        defaults.set(priorChatsDate, forKey: MemoryConsolidationScheduler.chatsKey)
+        let chat = UUID()
+        ask.threads.append(BrowserAskThread(id: chat, title: "Large Backlog", spaceID: space))
+        let totalTurns = 70
+        for index in 0..<totalTurns {
+            ask.update(chat) {
+                $0.turns.append(
+                    BrowserAskTurn(
+                        id: UUID(), prompt: "Backlog entry \(index) mentions Oslo", state: .done,
+                        startedAt: base.addingTimeInterval(Double(index * 10)), spaceID: space))
+            }
+        }
+
+        // First 5 passes process 12 each (60 turns) while keeping the daily timestamp pinned.
+        var seenEntries = Set<Int>()
+        for pass in 0..<5 {
+            model.will(reply: "[]")
+            let result = await scheduler.consolidateNow(now: base.addingTimeInterval(1_000 + Double(pass)))
+            XCTAssertEqual(result.processedTurns, 12)
+            XCTAssertEqual(result.deferredTurns, 0)
+            XCTAssertTrue(result.hasRemainingWork)
+            XCTAssertEqual(
+                defaults.object(forKey: MemoryConsolidationScheduler.chatsKey) as? Date, priorChatsDate,
+                "Daily timestamp must not advance while backlog turns remain.")
+            let lastBody = try XCTUnwrap(model.questions.last?.body)
+            for index in 0..<totalTurns where lastBody.contains("Backlog entry \(index) ") {
+                seenEntries.insert(index)
+            }
+        }
+
+        // Flush and reload a fresh distiller + scheduler to confirm overflow turns (64..69) survived restart.
+        await distiller.flushCheckpoints()
+        let reloadedDistiller = MemoryDistiller(
+            memory: backend, defaults: defaults, pollInterval: .milliseconds(5)
+        ) { [model] question, _, mayAsk in await model.answer(question, mayAsk: mayAsk) }
+        let reloadedScheduler = MemoryConsolidationScheduler(
+            application: app, memory: backend, distiller: reloadedDistiller, defaults: defaults, contextStore: store)
+
+        let finalDate = base.addingTimeInterval(2_000)
+        model.will(reply: "[]")
+        let finalPass = await reloadedScheduler.consolidateNow(now: finalDate)
+        XCTAssertEqual(finalPass.processedTurns, 10)
+        XCTAssertEqual(finalPass.deferredTurns, 0)
+        XCTAssertFalse(finalPass.hasRemainingWork)
+        XCTAssertEqual(defaults.object(forKey: MemoryConsolidationScheduler.chatsKey) as? Date, finalDate)
+
+        let finalBody = try XCTUnwrap(model.questions.last?.body)
+        for index in 0..<totalTurns where finalBody.contains("Backlog entry \(index) ") {
+            seenEntries.insert(index)
+        }
+        XCTAssertEqual(seenEntries.count, totalTurns, "Every eligible turn (0..69) must be distilled without drops.")
     }
 
     // MARK: - Actions - Turns

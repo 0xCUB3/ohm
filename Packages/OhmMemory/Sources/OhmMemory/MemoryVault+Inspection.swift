@@ -103,10 +103,19 @@ extension MemoryVault {
         guard context.visibleOwners.contains(.shared) else { return nil }
         let folders = externalFoldersProvider()
         guard !folders.isEmpty else {
-            externalIndex = nil
+            if let existing = externalIndex {
+                externalIndex = nil
+                Task(priority: .utility) {
+                    await existing.reconcileActiveFolders([])
+                }
+            }
             return nil
         }
-        let index = externalIndex ?? ExternalMemoryIndex(databaseURL: externalIndexDatabaseURL)
+        let index =
+            externalIndex
+            ?? ExternalMemoryIndex(
+                databaseURL: externalIndexDatabaseURL,
+                foldersProvider: externalFoldersProvider)
         externalIndex = index
         return (index, folders)
     }
