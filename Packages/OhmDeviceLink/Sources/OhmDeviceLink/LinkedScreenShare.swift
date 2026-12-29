@@ -154,15 +154,21 @@ public struct ScreenShareOpenRequest: Codable, Sendable, Equatable {
     public let target: ScreenShareTarget
     public let viewportWidth: Int
     public let viewportHeight: Int
+    public let mediaVersion: Int?
+    public let maxFPS: Int?
 
     public init(
-        grantID: UUID, catalogID: UUID, target: ScreenShareTarget, viewportWidth: Int = 1920, viewportHeight: Int = 1080
+        grantID: UUID, catalogID: UUID, target: ScreenShareTarget, viewportWidth: Int = 1920,
+        viewportHeight: Int = 1080,
+        mediaVersion: Int? = MediaWire.version, maxFPS: Int? = 60
     ) {
         self.grantID = grantID
         self.catalogID = catalogID
         self.target = target
         self.viewportWidth = viewportWidth
         self.viewportHeight = viewportHeight
+        self.mediaVersion = mediaVersion
+        self.maxFPS = maxFPS
     }
 }
 
@@ -200,10 +206,11 @@ public struct ScreenShareOpenResponse: Codable, Sendable, Equatable {
     public let title: String
     public let mode: ScreenShareMode
     public let initialCredits: Int
+    public let media: MediaSessionOffer?
 
     public init(
         takeoverID: UUID, geometryGeneration: Int, contentWidth: Int, contentHeight: Int, title: String,
-        mode: ScreenShareMode, initialCredits: Int = TakeoverWire.maxUnackedFrames
+        mode: ScreenShareMode, initialCredits: Int = TakeoverWire.maxUnackedFrames, media: MediaSessionOffer? = nil
     ) {
         self.takeoverID = takeoverID
         self.geometryGeneration = geometryGeneration
@@ -212,6 +219,7 @@ public struct ScreenShareOpenResponse: Codable, Sendable, Equatable {
         self.title = title
         self.mode = mode
         self.initialCredits = initialCredits
+        self.media = media
     }
 }
 

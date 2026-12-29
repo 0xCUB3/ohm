@@ -31,6 +31,7 @@ final class OhmDeviceLinkBridge {
         var takeoverID: UUID?
         var subscriber: UUID?
         var reader: Task<Void, Never>?
+        var mediaClient: MediaQUICClient?
         var client: DeviceLinkClient { DeviceLinkClient(session: session) }
 
         init(session: LinkSession, requestID: UUID) {
@@ -39,6 +40,8 @@ final class OhmDeviceLinkBridge {
         }
 
         func detach() async {
+            mediaClient?.close()
+            mediaClient = nil
             reader?.cancel()
             if let subscriber { await session.removeSubscriber(id: subscriber) }
         }
@@ -127,6 +130,7 @@ final class OhmDeviceLinkBridge {
     var screenSharingChanged: ((UUID, Bool) -> Void)?
     var screenControlChanged: ((UUID, Bool) -> Void)?
     private var screenShares: [UUID: ScreenSharePin] = [:]
+    private var takeoverMediaClients: [UUID: MediaQUICClient] = [:]
     private var legacyViews: [UUID: UUID] = [:]
     private struct SentPresence: Equatable {
         let awake: Bool
@@ -752,6 +756,7 @@ final class OhmDeviceLinkBridge {
 
     func openScreenShare(
         on peerID: UUID, request: ScreenShareOpenRequest,
+        onMediaFrame: (@Sendable (MediaFrame) -> Void)? = nil,
         onFrame: @escaping @MainActor (TakeoverFrameEvent) -> Void,
         onEnded: @escaping @MainActor (TakeoverEndedEvent) -> Void
     ) async throws -> ScreenShareOpenResponse {
@@ -768,6 +773,10 @@ final class OhmDeviceLinkBridge {
             try Task.checkCancellation()
             let id = response.takeoverID
             pin.takeoverID = id
+            if let offer = response.media, let host = pin.session.remoteHost, let onMediaFrame {
+                pin.mediaClient?.close()
+                pin.mediaClient = MediaQUICClient(host: host, offer: offer, onFrame: onMediaFrame)
+            }
             pin.reader = Task { [weak self, weak pin] in
                 var end = TakeoverEndedEvent(takeoverID: id, reason: .disconnected)
                 events: for await event in stream {
@@ -783,12 +792,16 @@ final class OhmDeviceLinkBridge {
                     }
                 }
                 guard let pin, self?.screenShares[peerID] === pin else { return }
+                pin.mediaClient?.close()
+                pin.mediaClient = nil
                 self?.screenShares[peerID] = nil
                 onEnded(end)
                 await pin.session.removeSubscriber(id: subscriber)
             }
             return response
         } catch {
+            pin.mediaClient?.close()
+            pin.mediaClient = nil
             pin.subscriber = nil
             await pin.session.removeSubscriber(id: subscriber)
             if error is CancellationError || !(error is ScreenShareAvailability) {
@@ -798,10 +811,20 @@ final class OhmDeviceLinkBridge {
         }
     }
 
-    func switchScreenShare(on peerID: UUID, request: ScreenShareSwitchRequest) async throws -> ScreenShareOpenResponse {
+    func switchScreenShare(
+        on peerID: UUID, request: ScreenShareSwitchRequest,
+        onMediaFrame: (@Sendable (MediaFrame) -> Void)? = nil
+    ) async throws -> ScreenShareOpenResponse {
         let pin = try screenSharePin(peerID, grantID: request.grantID, takeoverID: request.takeoverID)
         let response = try await pin.client.switchScreenShare(request)
         guard screenShares[peerID] === pin, response.takeoverID == pin.takeoverID else { throw CancellationError() }
+        if request.relinquishControl != true {
+            pin.mediaClient?.close()
+            pin.mediaClient = nil
+            if let offer = response.media, let host = pin.session.remoteHost, let onMediaFrame {
+                pin.mediaClient = MediaQUICClient(host: host, offer: offer, onFrame: onMediaFrame)
+            }
+        }
         return response
     }
 
@@ -870,14 +893,19 @@ final class OhmDeviceLinkBridge {
     /// Opens a remote Live Page takeover session on `id` and subscribes to its unicast event stream
     /// on the exact same `LinkSession` before issuing `open`, so the first frame is never missed.
     func openTakeover(
-        _ request: TakeoverOpenRequest, on id: UUID
+        _ request: TakeoverOpenRequest, on id: UUID,
+        onMediaFrame: (@Sendable (MediaFrame) -> Void)? = nil
     ) async throws -> (response: TakeoverOpenResponse, events: AsyncStream<TakeoverStreamEvent>) {
         let link = try await connect(try requireDevice(id))
         let rawEvents = await link.session.subscribeEvents(capability: TakeoverWire.capabilityID, sessionID: nil)
         let response = try await DeviceLinkClient(session: link.session).openTakeover(request)
         seen(id)
         let takeoverID = response.takeoverID
-        let filtered = AsyncStream<TakeoverStreamEvent>(bufferingPolicy: .bufferingNewest(8)) { continuation in
+        takeoverMediaClients.removeValue(forKey: id)?.close()
+        if let offer = response.media, let host = link.session.remoteHost, let onMediaFrame {
+            takeoverMediaClients[id] = MediaQUICClient(host: host, offer: offer, onFrame: onMediaFrame)
+        }
+        let filtered = AsyncStream<TakeoverStreamEvent>(bufferingPolicy: .bufferingNewest(2)) { continuation in
             let task = Task {
                 for await wire in rawEvents {
                     guard wire.sessionID == takeoverID, let event = TakeoverWire.decode(wire) else { continue }
@@ -887,7 +915,10 @@ final class OhmDeviceLinkBridge {
                 }
                 continuation.finish()
             }
-            continuation.onTermination = { _ in task.cancel() }
+            continuation.onTermination = { [weak self] _ in
+                task.cancel()
+                Task { @MainActor in self?.takeoverMediaClients.removeValue(forKey: id)?.close() }
+            }
         }
         return (response, filtered)
     }
@@ -903,6 +934,7 @@ final class OhmDeviceLinkBridge {
     }
 
     func stopTakeover(_ request: TakeoverStopRequest, on id: UUID) async throws {
+        takeoverMediaClients.removeValue(forKey: id)?.close()
         try await call(id) { try await $0.stopTakeover(request) }
     }
 

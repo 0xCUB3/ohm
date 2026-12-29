@@ -83,12 +83,15 @@ public actor LinkSession {
     private static let maxConcurrentCalls = 16
     private static let maxConcurrentControlCalls = 16
     private static let maxEventBuffer = 256
+    private static let maxLegacyVideoQueue = 2
     private static let replaceableEventKinds: Set<String> = ["sync.changed", RemoteAgentStreamEvent.chatsChangedKind]
+    private static let videoEventKinds: Set<String> = [ScreenShareWire.frameKind, TakeoverWire.frameKind]
     private static let controlMethods: Set<String> = ["stop", "answerApproval", "answer"]
 
     // MARK: - Variables
 
     public let channel: SecureChannel
+    public nonisolated var remoteHost: String? { channel.remoteHost }
     public private(set) var gate: DeviceLinkGate
     private var capabilities: [String: any LinkCapability] = [:]
     private var pendingReplies: [UUID: CheckedContinuation<LinkReply, Error>] = [:]
@@ -298,6 +301,8 @@ public actor LinkSession {
                     pendingReplies.removeValue(forKey: reply.callID)?.resume(returning: reply)
                 case .event(let event):
                     let isReplaceable = Self.replaceableEventKinds.contains(event.kind)
+                    let limit =
+                        Self.videoEventKinds.contains(event.kind) ? Self.maxLegacyVideoQueue : Self.maxEventBuffer
                     var index = eventSubscribers.startIndex
                     while index != eventSubscribers.endIndex {
                         if eventSubscribers.values[index].capability == event.capability,
@@ -305,7 +310,7 @@ public actor LinkSession {
                                 || eventSubscribers.values[index].sessionID == event.sessionID
                         {
                             eventSubscribers.values[index].enqueue(
-                                event, isReplaceable: isReplaceable, maxOrdered: Self.maxEventBuffer)
+                                event, isReplaceable: isReplaceable, maxOrdered: limit)
                         }
                         eventSubscribers.formIndex(after: &index)
                     }
