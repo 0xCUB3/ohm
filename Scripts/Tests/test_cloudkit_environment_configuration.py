@@ -14,16 +14,18 @@ class CloudKitEnvironmentConfigurationTests(unittest.TestCase):
         self.assertIn("ICLOUD_CONTAINER_ENVIRONMENT: Development", project)
         self.assertIn("ICLOUD_CONTAINER_ENVIRONMENT: Production", project)
 
-        for relative_path in (
-            "OhmMac/Configuration/Ohm.entitlements",
-            "OhmMobile/Configuration/OhmMobile.entitlements",
-        ):
-            with (REPOSITORY_ROOT / relative_path).open("rb") as entitlements_file:
-                entitlements = plistlib.load(entitlements_file)
-            self.assertEqual(
-                entitlements["com.apple.developer.icloud-container-environment"],
-                "$(ICLOUD_CONTAINER_ENVIRONMENT)",
-            )
+        # OhmMac/Configuration/Ohm.entitlements intentionally omits CloudKit so
+        # unsigned local builds stay valid (CloudSyncConfiguration+Bundle checks
+        # SecTaskCopyValueForEntitlement on macOS, and direct distribution copies
+        # CloudKit entitlements from the provisioning profile).
+        with (REPOSITORY_ROOT / "OhmMobile/Configuration/OhmMobile.entitlements").open(
+            "rb"
+        ) as entitlements_file:
+            entitlements = plistlib.load(entitlements_file)
+        self.assertEqual(
+            entitlements["com.apple.developer.icloud-container-environment"],
+            "$(ICLOUD_CONTAINER_ENVIRONMENT)",
+        )
 
     def test_mobile_production_scheme_runs_the_release_configuration(self) -> None:
         scheme_path = (

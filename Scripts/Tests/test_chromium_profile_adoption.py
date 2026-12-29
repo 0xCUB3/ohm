@@ -50,49 +50,49 @@ int main(int argc, char** argv) {
         return result
 
     def test_empty_destination_from_interrupted_launch_does_not_hide_existing_profiles(self):
-        self.profile(self.previous, "Ohm-A")
-        self.profile(self.previous, "Ohm-B")
+        self.profile(self.previous, "Ohm-AAA")
+        self.profile(self.previous, "Ohm-BBB")
         self.profile(self.previous, "Default", "other browser")
         self.adopt()
         record = (self.preferred / "Ohm Adoption").read_text()
-        self.assertEqual(record.splitlines(), [str(self.previous), "Ohm-A", "Ohm-B"])
-        self.assertEqual((self.preferred / "Ohm-A/Cookies").read_text(), "saved cookies")
-        self.assertEqual((self.preferred / "Ohm-B/Cookies").read_text(), "saved cookies")
+        self.assertEqual(record.splitlines(), [str(self.previous), "Ohm-AAA", "Ohm-BBB"])
+        self.assertEqual((self.preferred / "Ohm-AAA/Cookies").read_text(), "saved cookies")
+        self.assertEqual((self.preferred / "Ohm-BBB/Cookies").read_text(), "saved cookies")
         self.assertEqual((self.previous / "Default/Cookies").read_text(), "other browser")
         self.adopt()
         self.assertEqual((self.preferred / "Ohm Adoption").read_text(), record)
 
     def test_partial_move_resumes_from_the_durable_record(self):
-        self.profile(self.preferred, "Ohm-A", "already moved")
-        self.profile(self.previous, "Ohm-B", "waiting")
-        (self.preferred / "Ohm Adoption").write_text(f"{self.previous}\nOhm-A\nOhm-B\n")
+        self.profile(self.preferred, "Ohm-AAA", "already moved")
+        self.profile(self.previous, "Ohm-BBB", "waiting")
+        (self.preferred / "Ohm Adoption").write_text(f"{self.previous}\nOhm-AAA\nOhm-BBB\n")
         self.adopt()
-        self.assertEqual((self.preferred / "Ohm-A/Cookies").read_text(), "already moved")
-        self.assertEqual((self.preferred / "Ohm-B/Cookies").read_text(), "waiting")
+        self.assertEqual((self.preferred / "Ohm-AAA/Cookies").read_text(), "already moved")
+        self.assertEqual((self.preferred / "Ohm-BBB/Cookies").read_text(), "waiting")
 
     def test_profile_in_ohms_folder_is_kept_and_its_namesake_left_in_place(self):
-        self.profile(self.previous, "Ohm-A", "old")
-        self.profile(self.preferred, "Ohm-A", "new")
+        self.profile(self.previous, "Ohm-AAA", "old")
+        self.profile(self.preferred, "Ohm-AAA", "new")
         result = self.adopt()
-        self.assertIn("kept engine profile Ohm-A", result.stderr)
-        self.assertEqual((self.previous / "Ohm-A/Cookies").read_text(), "old")
-        self.assertEqual((self.preferred / "Ohm-A/Cookies").read_text(), "new")
+        self.assertIn("kept engine profile Ohm-AAA", result.stderr)
+        self.assertEqual((self.previous / "Ohm-AAA/Cookies").read_text(), "old")
+        self.assertEqual((self.preferred / "Ohm-AAA/Cookies").read_text(), "new")
         self.assertTrue((self.preferred / "Ohm Adoption").exists())
 
     def test_profiles_made_in_the_default_folder_after_adoption_are_never_adopted(self):
         # An adoption the browser never finished, then a build that opened
         # Chromium's default folder and made profiles there with the same names.
-        self.profile(self.preferred, "Ohm-A", "moved")
-        (self.preferred / "Ohm Adoption").write_text(f"{self.previous}\nOhm-A\n")
-        self.profile(self.previous, "Ohm-A", "stray")
+        self.profile(self.preferred, "Ohm-AAA", "moved")
+        (self.preferred / "Ohm Adoption").write_text(f"{self.previous}\nOhm-AAA\n")
+        self.profile(self.previous, "Ohm-AAA", "stray")
         self.adopt()
         (self.preferred / "Ohm Adoption").rename(self.preferred / "Ohm Adoption Complete")
-        self.profile(self.previous, "Ohm-C", "stray only")
+        self.profile(self.previous, "Ohm-CCC", "stray only")
         self.adopt()
-        self.assertEqual((self.preferred / "Ohm-A/Cookies").read_text(), "moved")
-        self.assertEqual((self.previous / "Ohm-A/Cookies").read_text(), "stray")
-        self.assertEqual((self.previous / "Ohm-C/Cookies").read_text(), "stray only")
-        self.assertFalse((self.preferred / "Ohm-C").exists())
+        self.assertEqual((self.preferred / "Ohm-AAA/Cookies").read_text(), "moved")
+        self.assertEqual((self.previous / "Ohm-AAA/Cookies").read_text(), "stray")
+        self.assertEqual((self.previous / "Ohm-CCC/Cookies").read_text(), "stray only")
+        self.assertFalse((self.preferred / "Ohm-CCC").exists())
 
 if __name__ == "__main__":
     unittest.main()
