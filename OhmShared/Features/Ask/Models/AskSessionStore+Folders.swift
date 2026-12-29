@@ -31,12 +31,20 @@ extension AskSessionStore {
             (models.folders ?? [:]).map { (folder: AskFolder(hostID: mac, path: $0.key), usedAt: $0.value) }
         }
         var seen = Set<AskFolder>()
-        return (own + told).sorted { $0.usedAt > $1.usedAt }.map { resolved($0.folder) }.filter { folder in
+        var localToCheck: [String] = []
+        let result = (own + told).sorted { $0.usedAt > $1.usedAt }.map { resolved($0.folder) }.filter { folder in
             guard let path = folder.path, macs.contains(folder.hostID), seen.insert(folder).inserted,
                 entry(of: folder).settings.isRemoved != true
             else { return false }
-            return folder.hostID != nil || Self.isFolder(path)
+            guard folder.hostID == nil else { return true }
+            if let available = folderAvailability[path] {
+                return available
+            }
+            localToCheck.append(path)
+            return true
         }
+        if !localToCheck.isEmpty { scheduleFolderRefresh(for: localToCheck) }
+        return result
     }
 
     /// Reads which folders the chats of each linked Mac use. A device that runs none itself has their chats already.
@@ -61,7 +69,7 @@ extension AskSessionStore {
                 chat.thread.workspacePath.map { ($0, chat.thread.updatedAt) }
             },
             uniquingKeysWith: max)
-        saveMacModels()
+        saveMacModelsSoon()
     }
 
     /// Does what `request` asks in the folders of Mac `mac`, or answers nil when it says no. Throws when it can't be
@@ -108,8 +116,18 @@ extension AskSessionStore {
 
 /// What each folder is to the person: the name, icon and agent they gave it, and which checkouts are one repository.
 extension AskSessionStore {
-    /// `folder` by the one path every way to it leads to, on this Mac.
+    /// `folder` by the one path every way to it leads to, on this Mac. Serves cached entries without blocking the main
+    /// actor and resolves uncached symlinks asynchronously in the background.
     func resolved(_ folder: AskFolder) -> AskFolder {
+        guard folder.hostID == nil, let path = folder.path else { return folder }
+        if let known = resolvedPaths[path] { return AskFolder(path: known) }
+        scheduleFolderRefresh(for: [path])
+        return folder
+    }
+
+    /// Canonical resolution used for authorization (`dial(of:)`) and settings writes (`keep(_:for:)`) so symlinked
+    /// folders never bypass restrictive permissions or persist under an alias path.
+    private func resolvedCanonical(_ folder: AskFolder) -> AskFolder {
         guard folder.hostID == nil, let path = folder.path else { return folder }
         if let known = resolvedPaths[path] { return AskFolder(path: known) }
         let whole = URL(filePath: path).resolvingSymlinksInPath().path
@@ -126,12 +144,15 @@ extension AskSessionStore {
 
     func name(of folder: AskFolder) -> String { entry(of: folder).settings.name ?? resolved(folder).name }
 
-    /// Reads again what this Mac's own folders say of themselves.
+    /// Reads again what this Mac's own folders say of themselves off the main actor.
     func readFolders() async {
         guard let readFolder else { return }
-        resolvedPaths = [:]
-        let used = threads.filter { $0.hostDeviceID == nil }.map { resolved(AskFolder(path: $0.workspacePath)) }
-        for path in Set(used.compactMap(\.path)) where Self.isFolder(path) {
+        let rawPaths = Set(threads.filter { $0.hostDeviceID == nil }.compactMap(\.workspacePath))
+        let (resolved, available) = await AskThreadArchive.resolveFolders(Array(rawPaths))
+        resolvedPaths = resolved
+        folderAvailability = available
+        let existingPaths = Set(resolved.values.filter { available[$0] == true })
+        for path in existingPaths {
             var read = await readFolder(path)
             read.settings = folders[path]?.settings ?? ChatFolderSettings()
             if folders[path] != read { folders[path] = read }
@@ -144,7 +165,8 @@ extension AskSessionStore {
         guard let chat = thread(id) else { return trust.dial }
         let base: TrustDialMode
         if chat.hostDeviceID == nil, let path = chat.workspacePath,
-            let own = entry(of: AskFolder(path: path)).settings.dial
+            let canonical = resolvedCanonical(AskFolder(path: path)).path,
+            let own = folders[canonical]?.settings.dial
         {
             base = chat.isFolderAgents ? .strictest(own, trust.dial) : own
         } else {
@@ -155,7 +177,7 @@ extension AskSessionStore {
 
     /// Keeps `settings` for this Mac's folder `path`: only what differs from any other folder's.
     func keep(_ settings: ChatFolderSettings, for path: String) {
-        let path = resolved(AskFolder(path: path)).path ?? path
+        let path = resolvedCanonical(AskFolder(path: path)).path ?? path
         let changesDial = folders[path]?.settings.dial != settings.dial
         folders[path, default: ChatFolder(path: path)].settings = settings
         if changesDial { stopFreeAgents() }
@@ -178,7 +200,7 @@ extension AskSessionStore {
         var entry = entry(of: folder)
         entry.settings = settings
         macModels[mac, default: .init()].entries = (macModels[mac]?.entries ?? []).filter { $0.path != path } + [entry]
-        saveMacModels()
+        saveMacModelsSoon()
         return true
     }
 }

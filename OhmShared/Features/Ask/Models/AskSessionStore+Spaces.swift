@@ -52,23 +52,52 @@ extension AskSessionStore {
 
     // MARK: - Actions - Showing
 
+    /// Ensures cold local threads hydrate asynchronously and deferred stale remote threads refresh.
+    func ensureChatLoaded(_ id: UUID) {
+        guard let meta = threadMetadataSnapshot(id) else { return }
+        if meta.isCold {
+            requestAsyncHydration(id)
+        } else {
+            touchHydrated(id)
+        }
+        if staleRemoteVersions[id] != nil {
+            Task { @MainActor [weak self] in await self?.loadTurns(of: id) }
+        }
+    }
+
     /// The chat Space `spaceID` shows: the one chosen there, or else its last one that isn't settled. Nil is a new one.
     func current(in spaceID: UUID?) -> BrowserAskThread? {
         guard let spaceID, areUnlocked([spaceID]), shown[spaceID] != .new else { return nil }
         access(keyPath: \.threads)
+        let candidate: BrowserAskThread?
         if case .chat(let id) = shown[spaceID],
-            let chat = threadContentSnapshot(id), isVisible(chat), self.spaceID(of: chat) == spaceID
+            let meta = threadMetadataSnapshot(id), isVisible(meta), self.spaceID(of: meta) == spaceID
         {
-            return chat
+            candidate = meta
+        } else {
+            candidate = visibleThreads.first { $0.isListedChat && !$0.isSettled && self.spaceID(of: $0) == spaceID }
         }
-        return visibleThreads.first { $0.isListedChat && !$0.isSettled && self.spaceID(of: $0) == spaceID }
+        guard let meta = candidate else { return nil }
+        if meta.isCold {
+            if let cached = threadArchiveCoordinator.cachedTurns(for: meta.id) {
+                touchHydrated(meta.id)
+                var hydrated = meta
+                hydrated.turns = cached
+                hydrated.coldSummary = nil
+                return hydrated
+            }
+            requestAsyncHydration(meta.id)
+        } else {
+            touchHydrated(meta.id)
+        }
+        return meta
     }
 
-    /// Makes chat `id` the one its Space shows.
+    /// Makes chat `id` the one its Space shows without blocking the main actor on disk I/O.
     func show(_ id: UUID) {
-        guard let chat = visibleThread(id), let spaceID = spaceID(of: chat) else { return }
+        guard let chat = threadMetadata(id), isVisible(chat), let spaceID = spaceID(of: chat) else { return }
         shown[spaceID] = .chat(id)
-        hydrateInPlace(id)
+        ensureChatLoaded(id)
         markRead(id)
         // One that couldn't take its results when they came, as in a locked Space, takes them now.
         if chat.owesWake { flushPendingWakes(in: id) }
@@ -99,8 +128,10 @@ extension AskSessionStore {
     /// Holds what Space `spaceID` shows still, whichever of its chats goes on meanwhile.
     func settleOnCurrent(in spaceID: UUID?) {
         guard let spaceID, areUnlocked([spaceID]) else { return }
-        let current = current(in: spaceID).map { Shown.chat($0.id) } ?? .new
+        let chosen = current(in: spaceID)
+        let current = chosen.map { Shown.chat($0.id) } ?? .new
         if shown[spaceID] != current { shown[spaceID] = current }
+        if let id = chosen?.id { ensureChatLoaded(id) }
     }
 
     // MARK: - Actions - Moving

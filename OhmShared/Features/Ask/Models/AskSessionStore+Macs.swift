@@ -92,17 +92,49 @@ extension AskSessionStore {
             if macModels[mac]?.spaceIDs != list.spaceIDs || macModels[mac]?.entries != list.folders {
                 macModels[mac, default: .init()].spaceIDs = list.spaceIDs
                 macModels[mac]?.entries = list.folders
-                saveMacModels()
+                saveMacModelsSoon()
             }
             take(chats, from: mac)
-            for chat in chats.sorted(by: { $0.thread.updatedAt > $1.thread.updatedAt }) where !chat.isWithheld {
-                guard let own = threads.first(where: { $0.isChat(chat.thread.id, on: mac) }),
-                    own.remoteVersion != chat.thread.remoteVersion, !isFollowing(own)
+            let shownChatIDs = Set(
+                shown.values.compactMap { entry -> UUID? in
+                    guard case .chat(let id) = entry else { return nil }
+                    return id
+                })
+            let ordered = chats.sorted(by: { $0.thread.updatedAt > $1.thread.updatedAt })
+            for chat in ordered where !chat.isWithheld {
+                guard let own = threadsSnapshot.first(where: { $0.isChat(chat.thread.id, on: mac) }),
+                    !isFollowing(own)
                 else { continue }
+                let advertised = chat.thread.remoteVersion
+                if own.remoteVersion == advertised {
+                    staleRemoteVersions.removeValue(forKey: own.id)
+                    continue
+                }
+                let isPriority =
+                    !own.hasTurns
+                    || own.remoteVersion == nil
+                    || isViewedOnScreen(own.id)
+                    || shownChatIDs.contains(own.id)
+                    || chat.thread.remoteIsWorking
+                    || own.isRunning
+                    || chat.thread.hasPendingSecretPrompt
+                    || chat.thread.pendingQuestion != nil
+                    || chat.thread.remoteHasChildPendingApproval
+                guard isPriority else {
+                    if let advertised, staleRemoteVersions[own.id] != advertised {
+                        staleRemoteVersions[own.id] = advertised
+                        remoteTurnFetchGenerations[own.id, default: 0] &+= 1
+                    }
+                    continue
+                }
+                let fetchGen = remoteTurnFetchGenerations[own.id, default: 0] &+ 1
+                remoteTurnFetchGenerations[own.id] = fetchGen
                 do {
                     let turns = try await remote.turns(of: chat.thread.id, on: mac)
-                    guard isCurrent(mac, generation) else { return true }
-                    take(turns, version: chat.thread.remoteVersion, in: own.id)
+                    guard isCurrent(mac, generation), remoteTurnFetchGenerations[own.id] == fetchGen else {
+                        continue
+                    }
+                    take(turns, version: advertised, in: own.id)
                 } catch {
                     guard OhmRemoteAskBackend.isUnanswered(error) else { continue }
                     isAnswered = false
@@ -122,20 +154,27 @@ extension AskSessionStore {
         return isAnswered
     }
 
-    /// Reads chat `id` from its Mac now, for a person who opened one whose turns haven't come yet or whose file here
-    /// can't be read.
+    /// Reads chat `id` from its Mac now, for a person who opened one whose turns haven't come yet, are stale, or
+    /// whose file here can't be read.
     @discardableResult
     func loadTurns(of id: UUID) async -> AskTurnsLoad {
-        guard let mac = threadMetadata(id)?.hostDeviceID, let session = threadMetadata(id)?.remoteSessionID
+        guard let mac = threadMetadataSnapshot(id)?.hostDeviceID,
+            let session = threadMetadataSnapshot(id)?.remoteSessionID
         else { return .loaded }
+        let targetVersion = staleRemoteVersions[id]
         hydrateInPlace(id, evict: false, waitForPendingWrite: true)
-        guard let thread = threadMetadata(id), thread.isCold || !thread.hasTurns else { return .loaded }
+        guard let thread = threadMetadataSnapshot(id),
+            targetVersion != nil || thread.isCold || !thread.hasTurns
+        else { return .loaded }
         let generation = macGenerations[mac, default: 0]
         guard isCurrent(mac, generation) else { return .unavailable }
+        let fetchGen = remoteTurnFetchGenerations[id, default: 0] &+ 1
+        remoteTurnFetchGenerations[id] = fetchGen
         do {
             let turns = try await remote.turns(of: session, on: mac)
             guard isCurrent(mac, generation) else { return .unavailable }
-            take(turns, version: nil, in: id)
+            guard remoteTurnFetchGenerations[id] == fetchGen else { return .loaded }
+            take(turns, version: targetVersion, in: id)
             save()
             return .loaded
         } catch {
@@ -198,27 +237,31 @@ extension AskSessionStore {
 
     /// Notes what the person did to chat `id` for its Mac, and tells it now or once it is reached.
     func tellMac(of id: UUID, _ change: (inout ChatChange) -> Void) {
-        guard let thread = thread(id), let mac = thread.hostDeviceID, let session = thread.remoteSessionID
+        guard let thread = threadMetadata(id), let mac = thread.hostDeviceID, let session = thread.remoteSessionID
         else { return }
         let generation = macGenerations[mac, default: 0]
         guard isCurrent(mac, generation) else { return }
         var changes = macModels[mac]?.changes ?? [:]
         change(&changes[session, default: ChatChange()])
         macModels[mac, default: .init()].changes = changes
-        saveMacModels()
+        saveMacModelsSoon()
         Task {
             if isCurrent(mac, generation) { await syncChats(with: mac) }
         }
     }
 
     private func tellChanges(to mac: UUID, generation: Int) async {
-        for (session, change) in macModels[mac]?.changes ?? [:] {
-            guard await remote.change(session, change, on: mac), isCurrent(mac, generation) else { return }
+        guard let pending = macModels[mac]?.changes, !pending.isEmpty else { return }
+        var didChange = false
+        for (session, change) in pending {
+            guard await remote.change(session, change, on: mac), isCurrent(mac, generation) else { break }
             let left = macModels[mac]?.changes?[session]?.left(after: change)
             macModels[mac]?.changes?[session] = left
+            didChange = true
         }
+        guard didChange else { return }
         if macModels[mac]?.changes?.isEmpty == true { macModels[mac]?.changes = nil }
-        saveMacModels()
+        saveMacModelsSoon()
     }
 
     /// Does to this Mac's chat `id` what the person did to it on another device.
@@ -405,85 +448,103 @@ extension AskSessionStore {
     private func take(_ chats: [BrowserAskHostedChat], from mac: UUID) {
         let changes = macModels[mac]?.changes ?? [:]
         let listed = Set(chats.map(\.thread.id))
-        let removed = threads.filter {
-            guard $0.hostDeviceID == mac, let session = $0.remoteSessionID, $0.remoteVersion != nil else {
-                return false
-            }
-            return !listed.contains(session) && !isFollowing($0)
-        }
-        let turns = removed.flatMap(\.turns)
-        for gone in removed { markDeleted(gone.id) }
-        let removedIDs = Set(removed.map(\.id))
+        let listedWorking = Set(chats.filter { !$0.isWithheld && $0.thread.remoteIsWorking }.map(\.thread.id))
         let hasListedChats = chats.contains(where: { !$0.isWithheld })
-        // The list is newer than what this device last heard, and one it leaves out isn't at work.
-        let idle = threads.filter { $0.hostDeviceID == mac && $0.remoteIsWorking && !$0.isRunning }.map(\.id)
+        let snapshot = threadsSnapshot
+        var removedIDs = Set<UUID>()
+        var removedTurns: [BrowserAskTurn] = []
+        var idleIDs = Set<UUID>()
+        for thread in snapshot where thread.hostDeviceID == mac {
+            if let session = thread.remoteSessionID, thread.remoteVersion != nil,
+                !listed.contains(session), !isFollowing(thread)
+            {
+                removedIDs.insert(thread.id)
+                removedTurns.append(contentsOf: thread.turns)
+            } else if thread.remoteIsWorking, !thread.isRunning,
+                thread.remoteSessionID.map({ !listedWorking.contains($0) }) ?? true
+            {
+                idleIDs.insert(thread.id)
+            }
+        }
+        var updates: [(index: Int, thread: BrowserAskThread)] = []
+        var additions: [BrowserAskThread] = []
         var dirty: [(id: UUID, content: Bool)] = []
-        if !removedIDs.isEmpty || hasListedChats || !idle.isEmpty {
+        if hasListedChats {
+            let known = Dictionary(
+                snapshot.indices.filter { snapshot[$0].hostDeviceID == mac }.compactMap { index in
+                    snapshot[index].remoteSessionID.map { ($0, index) }
+                }, uniquingKeysWith: { first, _ in first })
+            for var chat in chats where !chat.isWithheld {
+                // This device may keep the parent under an ID of its own.
+                if let parent = chat.thread.parentThreadID.flatMap({ known[$0] }) {
+                    chat.thread.parentThreadID = snapshot[parent].id
+                }
+                let change = changes[chat.thread.id]
+                guard change?.isDeleted != true else { continue }
+                if let index = known[chat.thread.id] {
+                    guard !removedIDs.contains(snapshot[index].id) else { continue }
+                    var thread = snapshot[index]
+                    if idleIDs.contains(thread.id) { thread.remoteIsWorking = false }
+                    thread.adopt(chat.thread, under: change)
+                    if snapshot[index] != thread {
+                        updates.append((index: index, thread: thread))
+                        dirty.append((thread.id, false))
+                    }
+                } else {
+                    var thread = chat.thread
+                    // A subagent has one ID everywhere, so this one came by another way already: from the Mac that
+                    // runs it, from the one that passes it on, or because it runs here. A chat this device just
+                    // began on `mac` has the same ID there as well.
+                    if snapshot.contains(where: {
+                        $0.id == thread.id && (thread.isDelegatedChild || $0.hostDeviceID == mac)
+                    }) {
+                        continue
+                    }
+                    if snapshot.contains(where: { $0.id == thread.id })
+                        || additions.contains(where: { $0.id == thread.id })
+                    {
+                        thread = BrowserAskThread(
+                            id: UUID(), title: thread.title, hostDeviceID: mac, remoteSessionID: thread.id)
+                    }
+                    thread.remoteVersion = nil
+                    thread.adopt(chat.thread, under: change)
+                    additions.append(thread)
+                    dirty.append((thread.id, true))
+                }
+            }
+        }
+        let didMutate = !removedIDs.isEmpty || !idleIDs.isEmpty || !updates.isEmpty || !additions.isEmpty
+        if didMutate {
+            for id in removedIDs { markDeleted(id) }
             mutateThreads { threads in
-                var didMutate = !removedIDs.isEmpty || !idle.isEmpty
-                for index in threads.indices where idle.contains(threads[index].id) {
+                for item in updates { threads[item.index] = item.thread }
+                for index in threads.indices where idleIDs.contains(threads[index].id) {
                     threads[index].remoteIsWorking = false
                 }
                 if !removedIDs.isEmpty { threads.removeAll { removedIDs.contains($0.id) } }
-                let known = Dictionary(
-                    threads.indices.filter { threads[$0].hostDeviceID == mac }.compactMap { index in
-                        threads[index].remoteSessionID.map { ($0, index) }
-                    }, uniquingKeysWith: { first, _ in first })
-                for var chat in chats where !chat.isWithheld {
-                    // This device may keep the parent under an ID of its own.
-                    if let parent = chat.thread.parentThreadID.flatMap({ known[$0] }) {
-                        chat.thread.parentThreadID = threads[parent].id
-                    }
-                    let change = changes[chat.thread.id]
-                    guard change?.isDeleted != true else { continue }
-                    if let index = known[chat.thread.id] {
-                        var thread = threads[index]
-                        thread.adopt(chat.thread, under: change)
-                        if threads[index] != thread {
-                            threads[index] = thread
-                            dirty.append((thread.id, false))
-                            didMutate = true
-                        }
-                    } else {
-                        var thread = chat.thread
-                        // A subagent has one ID everywhere, so this one came by another way already: from the Mac that
-                        // runs it, from the one that passes it on, or because it runs here. A chat this device just
-                        // began on `mac` has the same ID there as well.
-                        if threads.contains(where: {
-                            $0.id == thread.id && (thread.isDelegatedChild || $0.hostDeviceID == mac)
-                        }) {
-                            continue
-                        }
-                        if threads.contains(where: { $0.id == thread.id }) {
-                            thread = BrowserAskThread(
-                                id: UUID(), title: thread.title, hostDeviceID: mac, remoteSessionID: thread.id)
-                        }
-                        thread.remoteVersion = nil
-                        thread.adopt(chat.thread, under: change)
-                        threads.append(thread)
-                        dirty.append((thread.id, true))
-                        didMutate = true
-                    }
-                }
-                if didMutate { threads.sort { $0.updatedAt > $1.updatedAt } }
+                if !additions.isEmpty { threads.append(contentsOf: additions) }
+                threads.sort { $0.updatedAt > $1.updatedAt }
             }
+            for item in dirty { markDirty(item.id, content: item.content) }
         }
-        for item in dirty { markDirty(item.id, content: item.content) }
-        forgetWorks(of: turns)
+        if !removedTurns.isEmpty { forgetWorks(of: removedTurns) }
         // What the person reads here is read, whatever the Mac thought.
         let unreadViewed =
-            threads.filter { $0.hostDeviceID == mac && $0.hasUnread && isViewedOnScreen($0.id) }.map(\.id)
+            threadsSnapshot.filter { $0.hostDeviceID == mac && $0.hasUnread && isViewedOnScreen($0.id) }.map(\.id)
         for id in unreadViewed { markRead(id) }
     }
 
     /// Brings chat `id`'s turns up to what its Mac says of them, and follows the one it still runs. Turns only this
     /// device has, such as one that never reached the Mac, stay.
     private func take(_ turns: [BrowserAskTurn], version: String?, in id: UUID) {
+        threadArchiveCoordinator.invalidate(id)
         hydrateInPlace(id, evict: false, waitForPendingWrite: true)
-        guard let index = threadIndex(id), !isFollowing(threads[index]) else { return }
+        guard let index = threadIndex(id) else { return }
+        let current = threadSnapshot(at: index)
+        guard !isFollowing(current) else { return }
         let theirs = Set(turns.map(\.id))
         // Still cold, its file can't be read, and the one turn it has is only a summary.
-        let before = threads[index].isCold ? [] : threads[index].turns
+        let before = current.isCold ? [] : current.turns
         let own = Dictionary(before.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         // The Mac names what its steps ran in its own way, and this device's copies go.
         defer { forgetWorks(of: before) }
@@ -494,14 +555,28 @@ extension AskSessionStore {
                 if turn.state.isRunning { turn.state = .stopped }
                 return turn
             } + turns.map { own[$0.id]?.updated(from: $0) ?? $0 }).sorted { $0.startedAt < $1.startedAt }
-        mutateThreads { threads in
-            threads[index].turns = updatedTurns
-            threads[index].coldSummary = nil
-            threads[index].remoteVersion = version ?? threads[index].remoteVersion
+        let nextVersion = version ?? current.remoteVersion
+        let contentChanged = current.isCold || current.turns != updatedTurns
+        let versionChanged = current.remoteVersion != nextVersion
+        if staleRemoteVersions[id] == nil || version == nil || staleRemoteVersions[id] == version {
+            staleRemoteVersions.removeValue(forKey: id)
         }
-        clearHydrationFailure(id)
-        markDirty(id, content: true)
-        let thread = threads[index]
+        if contentChanged || versionChanged {
+            mutateThreads { threads in
+                threads[index].turns = updatedTurns
+                threads[index].coldSummary = nil
+                threads[index].remoteVersion = nextVersion
+            }
+            if contentChanged {
+                signalContentChanged(for: id)
+                threadArchiveCoordinator.removeCachedTurns(for: id)
+            }
+            clearHydrationFailure(id)
+            markDirty(id, content: contentChanged)
+        } else {
+            clearHydrationFailure(id)
+        }
+        let thread = threadSnapshot(at: index)
         guard let turn = thread.runningTurn else { return }
         // Without a lease of its own here, a yes to the turn's questions would reach the Mac as a no.
         beginLease(id)

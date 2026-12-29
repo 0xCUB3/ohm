@@ -206,6 +206,7 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
     public init(
         onListChatSessions: @escaping @Sendable () async -> RemoteChatList = { RemoteChatList([]) },
         onFetchChatSession: @escaping @Sendable (UUID) async -> RemoteChatSessionDetail? = { _ in nil },
+        onFetchChatSessionRequest: (@Sendable (RemoteChatSessionRequest) async -> RemoteChatSessionDetail?)? = nil,
         onFetchStepWork: @escaping @Sendable (RemoteStepWorkRequest) async -> AgentStepWork? = { _ in nil },
         onFetchFile: @escaping @Sendable (ChatFileRequest) async -> ChatFilePiece? = { _ in nil },
         onSendChatMessage: @escaping @Sendable (RemoteChatSendRequest, PeerContext) async -> RemoteChatSessionDetail? =
@@ -249,8 +250,11 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
                 list.allowsRemoteTakeover = peer.allowsRemoteTakeover
                 return try DeviceLinkCodec.reply(call, list)
             case "session":
-                return try await Self.optional(call, RemoteChatSessionRequest.self) {
-                    await onFetchChatSession($0.sessionID)
+                return try await Self.optional(call, RemoteChatSessionRequest.self) { req in
+                    if let onFetchChatSessionRequest {
+                        return await onFetchChatSessionRequest(req)
+                    }
+                    return await onFetchChatSession(req.sessionID)
                 }
             case "work": return try await Self.optional(call, RemoteStepWorkRequest.self, onFetchStepWork)
             case "file": return try await Self.optional(call, ChatFileRequest.self, onFetchFile)

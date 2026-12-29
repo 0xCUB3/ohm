@@ -56,15 +56,25 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         let key: DetailRequestKey
         /// Held alive so `key.turnsPointer` cannot be freed or mutated via CoW while this request runs.
         let turns: [BrowserAskTurn]
-        let task: Task<RemoteChatSessionDetail, Never>
+        let task: Task<SessionDetailEncoder.EncodedDetail, Never>
     }
 
     /// Converts, caches settled turns for, JSON-encodes, and size-bounds session details off the main actor.
     private actor SessionDetailEncoder {
+        struct EncodedDetail: Sendable {
+            let detail: RemoteChatSessionDetail
+            let messages: [RemoteChatMessage]
+            let digests: [RemoteChatMessageDigest]
+            let revision: Int
+            let boundedByteCount: Int
+        }
+
         private struct CachedTurn {
             let turn: BrowserAskTurn
             let prompt: RemoteChatMessage
+            let promptDigest: UInt64
             let reply: RemoteChatMessage
+            let replyDigest: UInt64
         }
 
         private static let maxCachedTurns = 256
@@ -72,24 +82,82 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         private var insertionOrder: [UUID] = []
 
         func encode(session: RemoteChatSessionSummary, turns: [BrowserAskTurn]) -> RemoteChatSessionDetail {
+            encodeAll(session: session, turns: turns).detail
+        }
+
+        func encodeAll(session: RemoteChatSessionSummary, turns: [BrowserAskTurn]) -> EncodedDetail {
             var messages: [RemoteChatMessage] = []
+            var digests: [RemoteChatMessageDigest] = []
             messages.reserveCapacity(turns.count * 2)
+            digests.reserveCapacity(turns.count * 2)
             for turn in turns {
                 if let cached = settledTurns[turn.id], cached.turn == turn {
                     messages.append(cached.prompt)
                     messages.append(cached.reply)
+                    digests.append(RemoteChatMessageDigest(id: cached.prompt.id, digest: cached.promptDigest))
+                    digests.append(RemoteChatMessageDigest(id: cached.reply.id, digest: cached.replyDigest))
                     continue
                 }
                 let (prompt, reply) = OhmMacDeviceLinkHost.messages(for: turn)
+                let promptDigest = prompt.contentDigest
+                let replyDigest = reply.contentDigest
                 if !turn.state.isRunning {
-                    cache(turn: turn, prompt: prompt, reply: reply)
+                    cache(
+                        turn: turn, prompt: prompt, promptDigest: promptDigest, reply: reply, replyDigest: replyDigest)
                 } else {
                     settledTurns.removeValue(forKey: turn.id)
                 }
                 messages.append(prompt)
                 messages.append(reply)
+                digests.append(RemoteChatMessageDigest(id: prompt.id, digest: promptDigest))
+                digests.append(RemoteChatMessageDigest(id: reply.id, digest: replyDigest))
             }
-            return RemoteChatSessionDetail(session: session, messages: messages).boundedForTransport()
+            let revision = RemoteChatSessionDetail.revision(of: digests)
+            var versionedSession = session
+            versionedSession.sessionRevision = revision
+            let detail = RemoteChatSessionDetail(session: versionedSession, messages: messages).boundedForTransport()
+            let boundedByteCount = (try? DeviceLinkCodec.encode(detail).count) ?? Int.max
+            return EncodedDetail(
+                detail: detail, messages: messages, digests: digests, revision: revision,
+                boundedByteCount: boundedByteCount)
+        }
+
+        func delta(from encoded: EncodedDetail, request: RemoteChatSessionRequest?) -> RemoteChatSessionDetail {
+            guard let request else { return encoded.detail }
+            if let since = request.sinceRevision, since == encoded.revision {
+                return RemoteChatSessionDetail(session: encoded.detail.session, messages: [], unchanged: true)
+            }
+            if let known = request.knownMessageDigests, !known.isEmpty {
+                let knownMap = Dictionary(known.map { ($0.id, $0.digest) }, uniquingKeysWith: { _, last in last })
+                var changedMessages: [RemoteChatMessage] = []
+                var currentIDs = Set<UUID>()
+                currentIDs.reserveCapacity(encoded.digests.count)
+                for index in encoded.messages.indices {
+                    let digest = encoded.digests[index]
+                    currentIDs.insert(digest.id)
+                    if knownMap[digest.id] != digest.digest {
+                        changedMessages.append(encoded.messages[index])
+                    }
+                }
+                let removedIDs = known.map(\.id).filter { !currentIDs.contains($0) }
+                if changedMessages.isEmpty && removedIDs.isEmpty {
+                    return RemoteChatSessionDetail(session: encoded.detail.session, messages: [], unchanged: true)
+                }
+                let candidate = RemoteChatSessionDetail(
+                    session: encoded.detail.session,
+                    messages: changedMessages,
+                    isIncremental: true,
+                    removedMessageIDs: removedIDs.isEmpty ? nil : removedIDs
+                ).boundedForTransport()
+                guard candidate.messages.count == changedMessages.count,
+                    let candidateSize = try? DeviceLinkCodec.encode(candidate).count,
+                    candidateSize < encoded.boundedByteCount
+                else {
+                    return encoded.detail
+                }
+                return candidate
+            }
+            return encoded.detail
         }
 
         func clear() {
@@ -97,11 +165,15 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             insertionOrder.removeAll()
         }
 
-        private func cache(turn: BrowserAskTurn, prompt: RemoteChatMessage, reply: RemoteChatMessage) {
+        private func cache(
+            turn: BrowserAskTurn, prompt: RemoteChatMessage, promptDigest: UInt64,
+            reply: RemoteChatMessage, replyDigest: UInt64
+        ) {
             if settledTurns[turn.id] == nil {
                 insertionOrder.append(turn.id)
             }
-            settledTurns[turn.id] = CachedTurn(turn: turn, prompt: prompt, reply: reply)
+            settledTurns[turn.id] = CachedTurn(
+                turn: turn, prompt: prompt, promptDigest: promptDigest, reply: reply, replyDigest: replyDigest)
             while insertionOrder.count > Self.maxCachedTurns {
                 let evicted = insertionOrder.removeFirst()
                 settledTurns.removeValue(forKey: evicted)
@@ -358,6 +430,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                     return await self?.chats() ?? RemoteChatList([])
                 },
                 onFetchChatSession: { [weak self] in await self?.detail($0) },
+                onFetchChatSessionRequest: { [weak self] in await self?.detail($0) },
                 onFetchStepWork: { [weak self] in await self?.work($0) },
                 onFetchFile: { [weak self] request in
                     let (request, allowed) = await self?.shownFiles(for: request) ?? (request, nil)
@@ -938,6 +1011,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             list.notificationRoutingVersion = 1
             list.delegationVersion = RemoteChatDelegation.version
             list.handoffContextVersion = 1
+            list.deltaSyncVersion = 1
         }
         list.hostLoad = currentHostLoad(activeTurns: activeShareableTurns)
         if let store {
@@ -1112,8 +1186,14 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         return await encodedDetail(for: thread, requireShareableAfter: true)
     }
 
+    private func detail(_ request: RemoteChatSessionRequest) async -> RemoteChatSessionDetail? {
+        guard let (_, thread) = shareableThread(request.sessionID) else { return nil }
+        return await encodedDetail(for: thread, requireShareableAfter: true, request: request)
+    }
+
     private func encodedDetail(
-        for thread: BrowserAskThread, includeLiveSecretPrompts: Bool = true, requireShareableAfter: Bool = false
+        for thread: BrowserAskThread, includeLiveSecretPrompts: Bool = true, requireShareableAfter: Bool = false,
+        request: RemoteChatSessionRequest? = nil
     ) async -> RemoteChatSessionDetail? {
         // Ask may not have been on yet when hosting began.
         installEventForwarder()
@@ -1124,13 +1204,13 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             session: session,
             turnsPointer: turns.withUnsafeBufferPointer { UnsafeRawPointer($0.baseAddress) },
             turnsCount: turns.count)
-        let encoded: RemoteChatSessionDetail
+        let encoded: SessionDetailEncoder.EncodedDetail
         if let existing = inFlightDetails[thread.id], existing.key == key {
             encoded = await existing.task.value
         } else {
             let token = UUID()
             let encoder = detailEncoder
-            let task = Task { await encoder.encode(session: session, turns: turns) }
+            let task = Task { await encoder.encodeAll(session: session, turns: turns) }
             inFlightDetails[thread.id] = InFlightDetail(token: token, key: key, turns: turns, task: task)
             encoded = await task.value
             if inFlightDetails[thread.id]?.token == token {
@@ -1139,7 +1219,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         }
         guard !Task.isCancelled else { return nil }
         if requireShareableAfter, shareableThread(thread.id) == nil { return nil }
-        return encoded
+        return await detailEncoder.delta(from: encoded, request: request)
     }
 
     private func hasPendingSecret(_ thread: BrowserAskThread, in ask: AskSessionStore?) -> Bool {
@@ -1522,8 +1602,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 RemotePendingBackgroundTask(
                     id: $0.id, source: $0.source.rawValue, title: String($0.title.prefix(120)),
                     startedAt: $0.startedAt,
-                    command: $0.command.map { String($0.prefix(1_000)) },
-                    output: $0.output.map { String($0.suffix(4_000)) })
+                    command: $0.command.map { String($0.prefix(160)) },
+                    output: $0.output.map { String($0.suffix(240)) })
             }
             summary.pendingBackgroundTasks = tasks.isEmpty ? nil : tasks
         }
@@ -1576,7 +1656,9 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             messages.append(pair.prompt)
             messages.append(pair.reply)
         }
-        let session = detailSummary(thread, includeLiveSecretPrompts: includeLiveSecretPrompts)
+        var session = detailSummary(thread, includeLiveSecretPrompts: includeLiveSecretPrompts)
+        session.sessionRevision = RemoteChatSessionDetail.revision(
+            of: messages.map { RemoteChatMessageDigest(id: $0.id, digest: $0.contentDigest) })
         return RemoteChatSessionDetail(session: session, messages: messages).boundedForTransport()
     }
 

@@ -1,6 +1,8 @@
 import Foundation
 import OhmAgentRuntime
 import OhmCore
+import OhmDeviceLink
+import Synchronization
 import XCTest
 
 @testable import Ohm
@@ -290,7 +292,8 @@ final class AskSessionStoreLazyArchiveTests: XCTestCase {
         while Date() < deadline {
             if let data = try? Data(contentsOf: indexURL),
                 let saved = try? OhmLocalArchiveQueue.decoder.decode(AskThreadIndex.self, from: data),
-                Set(saved.threads.map(\.thread.id)) == [threadA.id, threadB.id]
+                Set(saved.threads.map(\.thread.id)) == [threadA.id, threadB.id],
+                !store.isDirty(threadA.id), !store.isDirty(threadB.id)
             {
                 break
             }
@@ -442,5 +445,193 @@ final class AskSessionStoreLazyArchiveTests: XCTestCase {
             XCTAssertTrue(hasWork(), store.lastPathComponent)
             try FileManager.default.removeItem(at: store)
         }
+    }
+
+    func testShowSwitchesImmediatelyAndHydratesAsynchronouslyWithStaleRejection() async throws {
+        let spaceID = UUID()
+        let now = Date()
+        let threads = (0..<10).map { idx in
+            BrowserAskThread(
+                id: UUID(), title: "Thread \(idx)",
+                turns: [
+                    BrowserAskTurn(
+                        id: UUID(), prompt: "Prompt \(idx)", reply: "Reply \(idx)", state: .done,
+                        startedAt: now.addingTimeInterval(Double(-idx * 10)))
+                ],
+                updatedAt: now.addingTimeInterval(Double(-idx * 60)), spaceID: spaceID)
+        }
+        archive.write(threads)
+        let store = makeStore()
+        let cold = try XCTUnwrap(store.threads.last)
+        XCTAssertTrue(cold.isCold)
+
+        store.show(cold.id)
+        XCTAssertEqual(store.shown[spaceID], .chat(cold.id))
+        // `show(_:)` returns immediately while cold hydration runs off the main actor.
+        XCTAssertTrue(store.current(in: spaceID)?.id == cold.id)
+
+        let deadline = Date().addingTimeInterval(2)
+        while store.threadMetadataSnapshot(cold.id)?.isCold == true, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertFalse(store.threadMetadataSnapshot(cold.id)?.isCold == true)
+        XCTAssertEqual(store.thread(cold.id)?.turns.first?.prompt, "Prompt 9")
+        XCTAssertFalse(store.hydratingThreadIDs.contains(cold.id))
+
+        // Stale hydration rejection: deleting a cold thread while hydration is queued leaves it gone.
+        let anotherCold = try XCTUnwrap(store.threads.dropLast().last)
+        XCTAssertTrue(anotherCold.isCold)
+        store.requestAsyncHydration(anotherCold.id)
+        store.markDeleted(anotherCold.id)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(store.hydratingThreadIDs.contains(anotherCold.id))
+        XCTAssertFalse(store.hasCachedColdTurns(anotherCold.id))
+    }
+
+    func testSyncChatsSkipsUnchangedMutationAndDefersInactiveStaleChats() async throws {
+        let mac = UUID()
+        let remote = TestBrowserAskBackend(takesAnswers: true)
+        var fetchedTurns: [UUID] = []
+        remote.turnsHandler = { sessionID, _ in
+            fetchedTurns.append(sessionID)
+            guard let chat = remote.hosted[mac]?.first(where: { $0.thread.id == sessionID }) else { return [] }
+            return chat.thread.turns
+        }
+        let bridge = OhmDeviceLinkBridge()
+        let deviceLink = DeviceLinkSessionStore(bridge: bridge, hosting: nil)
+        bridge.remember(
+            LinkedDevice(
+                id: mac, name: "Mini", kind: .macDesktop, publicKeyFingerprint: "fp-\(mac.uuidString)",
+                publicKeyData: Data([1, 2, 3]), grantedScope: .approve))
+        let store = AskSessionStore(local: nil, remote: remote, deviceLink: deviceLink, archive: archive)
+        store.isSpaceLocked = { _ in false }
+
+        let now = Date()
+        let activeID = UUID()
+        let inactiveID = UUID()
+        func hosted(_ id: UUID, title: String, needsApproval: Bool, reply: String) -> BrowserAskHostedChat {
+            var thread = BrowserAskThread(
+                id: id, title: title, hostDeviceID: mac, remoteSessionID: id,
+                turns: [BrowserAskTurn(id: UUID(), prompt: "Hi", reply: reply, state: .done)],
+                updatedAt: now)
+            thread.remoteHasChildPendingApproval = needsApproval
+            thread.remoteVersion = "\(reply)-\(needsApproval)"
+            return BrowserAskHostedChat(thread: thread)
+        }
+        remote.hosted = [
+            mac: [
+                hosted(activeID, title: "Active", needsApproval: true, reply: "v1"),
+                hosted(inactiveID, title: "Inactive", needsApproval: false, reply: "v1"),
+            ]
+        ]
+        // First sync fetches both because neither has been synced from the Mac yet.
+        await store.syncChats(with: mac)
+        let initialFetches = fetchedTurns.count
+        XCTAssertEqual(initialFetches, 2)
+
+        // Second identical sync fires zero `threads` observations and zero turn refetches.
+        let didObserveMutation = Mutex(false)
+        withObservationTracking {
+            _ = store.threads
+        } onChange: {
+            didObserveMutation.withLock { $0 = true }
+        }
+        await store.syncChats(with: mac)
+        XCTAssertFalse(didObserveMutation.withLock { $0 })
+        XCTAssertEqual(fetchedTurns.count, initialFetches)
+
+        // When both become stale, only the approval-blocked chat fetches immediately; inactive waits for selection.
+        remote.hosted = [
+            mac: [
+                hosted(activeID, title: "Active", needsApproval: true, reply: "v2"),
+                hosted(inactiveID, title: "Inactive", needsApproval: false, reply: "v2"),
+            ]
+        ]
+        await store.syncChats(with: mac)
+        let fetchedAfterStale = Array(fetchedTurns.dropFirst(initialFetches))
+        XCTAssertEqual(fetchedAfterStale, [activeID])
+        XCTAssertNotNil(store.staleRemoteVersions[inactiveID])
+
+        // Opening the inactive stale chat fetches it on demand and clears the stale marker.
+        await store.loadTurns(of: inactiveID)
+        XCTAssertNil(store.staleRemoteVersions[inactiveID])
+        XCTAssertEqual(fetchedTurns.last, inactiveID)
+    }
+
+    func testRefreshMemoryReceiptsSkipsRefetchWhenRemoteVersionUnchanged() async throws {
+        let mac = UUID()
+        let remote = CountingReceiptBackend(base: TestBrowserAskBackend(takesAnswers: true))
+        let bridge = OhmDeviceLinkBridge()
+        let deviceLink = DeviceLinkSessionStore(bridge: bridge, hosting: nil)
+        bridge.remember(
+            LinkedDevice(
+                id: mac, name: "Mini", kind: .macDesktop, publicKeyFingerprint: "fp-\(mac.uuidString)",
+                publicKeyData: Data([4, 5, 6]), grantedScope: .approve))
+        let store = AskSessionStore(local: nil, remote: remote, deviceLink: deviceLink, archive: archive)
+        store.isSpaceLocked = { _ in false }
+
+        let sessionID = UUID()
+        let messageID = UUID()
+        let receipt = BrowserAskMemoryReceipt(
+            id: "note-1", title: "Note", filePath: "note.md", scopeLabel: "Space",
+            matchReason: "Match", score: 0.9, excerpt: "Live excerpt", tokenCost: 10)
+        let turns = [
+            BrowserAskTurn(
+                id: messageID, prompt: "Check", reply: "Done", state: .done,
+                remoteMessageID: messageID, memoryReceipts: [receipt])
+        ]
+        var hostedThread = BrowserAskThread(
+            id: sessionID, title: "Memory chat", hostDeviceID: mac, remoteSessionID: sessionID,
+            turns: [], updatedAt: Date())
+        hostedThread.remoteVersion = "v1"
+        remote.base.hosted = [mac: [BrowserAskHostedChat(thread: hostedThread)]]
+        remote.base.turnsHandler = { _, _ in turns }
+        remote.base.receipts = [messageID: [receipt]]
+
+        await store.syncChats(with: mac)
+        XCTAssertEqual(remote.receiptFetchCount, 0)
+        XCTAssertEqual(store.threadMetadata(sessionID)?.remoteVersion, "v1")
+
+        // Reopening the synced chat revalidates receipts through the authenticated host path
+        // (which uses compact delta sync over Device Link) and conceals them immediately if denied.
+        await store.refreshMemoryReceipts(in: sessionID)
+        XCTAssertEqual(remote.receiptFetchCount, 1)
+        remote.base.receipts = nil
+        await store.refreshMemoryReceipts(in: sessionID)
+        XCTAssertEqual(remote.receiptFetchCount, 2)
+        XCTAssertNil(store.thread(sessionID)?.turns.first?.memoryReceipts.first?.excerpt)
+    }
+}
+
+@MainActor
+private final class CountingReceiptBackend: BrowserAskBackend {
+    let base: TestBrowserAskBackend
+    private(set) var receiptFetchCount = 0
+
+    init(base: TestBrowserAskBackend) { self.base = base }
+
+    func providers() async -> [BrowserAskProvider] { await base.providers() }
+    func providerCatalog() async -> (providers: [BrowserAskProvider], defaultProviderID: String?) {
+        await base.providerCatalog()
+    }
+    func run(_ request: BrowserAskTurnRequest) -> AsyncStream<BrowserAskEvent> { base.run(request) }
+    func stop(threadID: UUID, turnID: UUID, remoteSessionID: UUID?, hostDeviceID: UUID?) async {
+        await base.stop(
+            threadID: threadID, turnID: turnID, remoteSessionID: remoteSessionID, hostDeviceID: hostDeviceID)
+    }
+    func answer(approvalID: UUID, allowed: Bool, always: Bool, hostDeviceID: UUID?) async -> Bool {
+        await base.answer(approvalID: approvalID, allowed: allowed, always: always, hostDeviceID: hostDeviceID)
+    }
+    func chats(on hostDeviceID: UUID) async throws -> BrowserAskHostedChats { try await base.chats(on: hostDeviceID) }
+    func turns(of sessionID: UUID, on hostDeviceID: UUID) async throws -> [BrowserAskTurn] {
+        try await base.turns(of: sessionID, on: hostDeviceID)
+    }
+    func memoryReceipts(sessionID: UUID, hostDeviceID: UUID) async -> [UUID: [BrowserAskMemoryReceipt]]? {
+        receiptFetchCount += 1
+        return await base.memoryReceipts(sessionID: sessionID, hostDeviceID: hostDeviceID)
+    }
+    func shutdown() async { await base.shutdown() }
+    func listenForOffers(_ listener: @escaping @MainActor (UUID, HarnessOffer) -> Void) {
+        base.listenForOffers(listener)
     }
 }

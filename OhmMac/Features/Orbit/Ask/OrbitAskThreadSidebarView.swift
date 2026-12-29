@@ -46,10 +46,10 @@ struct OrbitAskChatActions {
 
     // MARK: - Actions - Showing
 
-    /// Shows chat `id`, in its own Space.
+    /// Shows chat `id`, in its own Space without blocking the main actor on cold archive reads.
     func open(_ id: UUID) {
         state.header.showsThreadList = false
-        guard let chat = ask.visibleThread(id) else { return }
+        guard let chat = ask.threadMetadata(id), ask.isVisible(chat) else { return }
         if ask.spaceID(of: chat) == spaceID { ask.show(id) } else { model?.chrome.askDrawerRequest = .show(id) }
     }
 

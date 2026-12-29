@@ -1155,6 +1155,53 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         }
     }
 
+    func testRemoteAskBackendDeltaSyncAndRevisionMismatchFallback() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "ohm-delta-sync-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let host = DeviceIdentity(name: "Delta Mac", kind: .macDesktop, isIsolated: true)
+        let sessionID = UUID()
+        let mac = DeltaScriptedMac(host: host, sessionID: sessionID)
+        let bridge = OhmDeviceLinkBridge(archive: .init(url: dir.appending(path: "paired.json")), lanTransport: mac)
+        bridge.remember(
+            LinkedDevice(
+                id: host.deviceID, name: host.name, kind: host.kind, publicKeyFingerprint: host.fingerprint,
+                publicKeyData: host.publicKeyData, grantedScope: .approve))
+        let remote = OhmRemoteAskBackend(bridge: bridge)
+
+        _ = try await remote.chats(on: host.deviceID)
+
+        // Initial fetch caches the baseline snapshot.
+        let first = try await remote.turns(of: sessionID, on: host.deviceID)
+        XCTAssertEqual(first.count, 2)
+        XCTAssertEqual(first.last?.reply, "Reply 1")
+
+        // Unchanged check hits the revision shortcut and still decodes full turns.
+        let unchanged = try await remote.turns(of: sessionID, on: host.deviceID)
+        XCTAssertEqual(unchanged.count, 2)
+        let lastReq = await mac.lastRequest
+        XCTAssertNotNil(lastReq?.sinceRevision)
+
+        // Single-turn update merges incrementally with removed IDs.
+        await mac.updateLastTurn(reply: "Reply 1 updated")
+        let incremental = try await remote.turns(of: sessionID, on: host.deviceID)
+        XCTAssertEqual(incremental.count, 2)
+        XCTAssertEqual(incremental.last?.reply, "Reply 1 updated")
+        let receipts = await remote.memoryReceipts(sessionID: sessionID, hostDeviceID: host.deviceID)
+        XCTAssertEqual(receipts?.count, 2)
+
+        // A corrupt/mismatched incremental revision triggers a transparent full refetch.
+        await mac.corruptNextIncrementalRevision()
+        let recovered = try await remote.turns(of: sessionID, on: host.deviceID)
+        XCTAssertEqual(recovered.count, 2)
+        XCTAssertEqual(recovered.last?.reply, "Reply 1 updated")
+        let fullFallbackCount = await mac.fullFetchCount
+        XCTAssertGreaterThanOrEqual(fullFallbackCount, 2)
+
+        await bridge.closeAll()
+    }
+
     private func waitUntil(timeout: Duration, _ predicate: () async -> Bool) async -> Bool {
         let deadline = ContinuousClock.now + timeout
         while ContinuousClock.now < deadline {
@@ -1666,6 +1713,107 @@ private actor ScriptedScreenShareMac: LinkTransport {
             await owner.setSession(session)
         }
         return LoopbackLinkPipe(client, remoteHost: remoteHost)
+    }
+
+    private func setSession(_ session: LinkSession) { self.session = session }
+}
+
+private actor DeltaScriptedMac: LinkTransport {
+    nonisolated let supportedKinds: Set<LinkRouteKind> = [.bonjourLAN]
+    private let host: DeviceIdentity
+    private let sessionID: UUID
+    private var session: LinkSession?
+    private var messages: [RemoteChatMessage]
+    private(set) var lastRequest: RemoteChatSessionRequest?
+    private(set) var fullFetchCount = 0
+    private var corruptNextRevision = false
+
+    init(host: DeviceIdentity, sessionID: UUID) {
+        self.host = host
+        self.sessionID = sessionID
+        let base = Date(timeIntervalSinceReferenceDate: 700_000_000)
+        messages = [
+            RemoteChatMessage(id: UUID(), role: "user", text: "Prompt 0", timestamp: base),
+            RemoteChatMessage(
+                id: UUID(), role: "assistant", text: "Reply 0", timestamp: base.addingTimeInterval(1),
+                memoryReceipts: [
+                    RemoteChatMemoryReceipt(
+                        id: "note-0", title: "Note 0", filePath: "note-0.md", scopeLabel: "Space",
+                        matchReason: "Match", score: 0.9, excerpt: "Excerpt", tokenCost: 12)
+                ]),
+            RemoteChatMessage(id: UUID(), role: "user", text: "Prompt 1", timestamp: base.addingTimeInterval(10)),
+            RemoteChatMessage(id: UUID(), role: "assistant", text: "Reply 1", timestamp: base.addingTimeInterval(11)),
+        ]
+    }
+
+    func updateLastTurn(reply: String) {
+        let last = messages[messages.count - 1]
+        messages[messages.count - 1] = RemoteChatMessage(
+            id: last.id, role: last.role, text: reply, timestamp: last.timestamp)
+    }
+
+    func corruptNextIncrementalRevision() { corruptNextRevision = true }
+
+    private func handleList() -> RemoteChatList {
+        let digests = messages.map { RemoteChatMessageDigest(id: $0.id, digest: $0.contentDigest) }
+        var summary = RemoteChatSessionSummary(
+            id: sessionID, title: "Delta chat", spaceName: "Work", preview: "Done",
+            isRunning: false, messageCount: messages.count)
+        summary.sessionRevision = RemoteChatSessionDetail.revision(of: digests)
+        var list = RemoteChatList([summary], isComplete: true)
+        list.deltaSyncVersion = 1
+        return list
+    }
+
+    private func handleSession(_ req: RemoteChatSessionRequest) -> RemoteChatSessionDetail {
+        lastRequest = req
+        let digests = messages.map { RemoteChatMessageDigest(id: $0.id, digest: $0.contentDigest) }
+        let rev = RemoteChatSessionDetail.revision(of: digests)
+        var summary = RemoteChatSessionSummary(
+            id: sessionID, title: "Delta chat", spaceName: "Work", preview: "Done",
+            isRunning: false, messageCount: messages.count)
+        summary.sessionRevision = rev
+        if corruptNextRevision {
+            corruptNextRevision = false
+            summary.sessionRevision = rev &+ 1
+            return RemoteChatSessionDetail(
+                session: summary, messages: [messages[messages.count - 1]], isIncremental: true)
+        }
+        if req.sinceRevision == rev {
+            return RemoteChatSessionDetail(session: summary, messages: [], unchanged: true)
+        }
+        if let known = req.knownMessageDigests, !known.isEmpty {
+            let knownMap = Dictionary(known.map { ($0.id, $0.digest) }, uniquingKeysWith: { _, last in last })
+            let changed = zip(messages, digests).compactMap { msg, dig in
+                knownMap[dig.id] == dig.digest ? nil : msg
+            }
+            if changed.isEmpty {
+                return RemoteChatSessionDetail(session: summary, messages: [], unchanged: true)
+            }
+            return RemoteChatSessionDetail(session: summary, messages: changed, isIncremental: true)
+        }
+        fullFetchCount += 1
+        return RemoteChatSessionDetail(session: summary, messages: messages)
+    }
+
+    func dial(_: OhmCore.LinkRoute) async throws -> any LinkPipe {
+        let (client, server) = await InMemoryLinkPipe.makePair()
+        let host = self.host
+        let owner = self
+        _ = Task {
+            guard
+                let channel = try? await SecureChannel.establish(over: server, localIdentity: host, isInitiator: false)
+            else { return }
+            let session = LinkSession(channel: channel, grantedScope: .approve)
+            await session.register(
+                AgentRelayCapability(
+                    onListChatSessions: { await owner.handleList() },
+                    onFetchChatSessionRequest: { req in await owner.handleSession(req) },
+                    onRunRemoteAsk: { _, _ in .init(accepted: false, threadLabel: "", summary: "") }))
+            await session.start()
+            await owner.setSession(session)
+        }
+        return client
     }
 
     private func setSession(_ session: LinkSession) { self.session = session }

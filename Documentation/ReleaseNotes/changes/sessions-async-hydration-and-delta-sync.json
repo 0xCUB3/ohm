@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "instant-chat-switching-and-delta-sync",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "Eliminated main-thread archive stalls when switching chats and added incremental Device Link delta sync to cut remote transcript transfers by over 99%."
+    }
+  ]
+}
