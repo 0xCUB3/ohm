@@ -97,6 +97,7 @@ final class OhmTakeoverHost {
         let capture: OhmTakeoverCapture
         let input = OhmTakeoverInput()
         var applying = false
+        var applyWaiters: [CheckedContinuation<Void, Never>] = []
         /// Whether the chat still had its simulator when last asked. Only the device controller knows.
         var holdsDevice = true
         private(set) var focus: OhmTakeoverFocus?
@@ -577,9 +578,20 @@ final class OhmTakeoverHost {
         let events =
             session.target.kind == .device ? request.events.filter { $0.kind != .pointerMove } : request.events
         if !events.isEmpty {
-            guard !session.applying else { return denied }
-            session.applying = true
-            defer { session.applying = false }
+            // Serialize concurrent input batches strictly in arrival order (baton passing) instead of dropping events.
+            if session.applying {
+                await withCheckedContinuation { session.applyWaiters.append($0) }
+            } else {
+                session.applying = true
+            }
+            defer {
+                if !session.applyWaiters.isEmpty {
+                    session.applyWaiters.removeFirst().resume()
+                } else {
+                    session.applying = false
+                }
+            }
+            guard active === session, await authorize(session, peer: peer) else { return denied }
             let applied = await session.input.apply(events, to: session.target.inputTarget) {
                 await self.checkDevice(of: session)
                 guard await self.authorize(session, peer: peer) else { return false }
@@ -815,6 +827,9 @@ final class OhmTakeoverHost {
         session.watchdogTask = nil
         session.capture.stop()
         session.input.releaseHeldInputs(on: session.target.inputTarget)
+        let waiters = session.applyWaiters
+        session.applyWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
         if case .device = session.target.source {
             // An action under way can take seconds, and neither the viewer nor a new session waits for it.
             Task {

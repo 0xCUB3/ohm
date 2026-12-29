@@ -166,16 +166,17 @@ final class OrbitLivePasswords {
     func fill(_ login: Login, for kind: TakeoverFieldKind, into controller: AskTakeoverController) async {
         guard let origin = controller.siteOrigin else { return }
         do {
+            let filled: Bool
             if kind == .oneTimeCode {
                 let code = try await read(.code, of: login.id, for: origin)
                 guard !Task.isCancelled else { return }
-                controller.sendCode(code, for: origin)
+                filled = controller.sendCode(code, for: origin)
             } else {
                 let pair = try await readLogin(of: login.id, for: origin)
                 guard !Task.isCancelled else { return }
-                controller.sendLogin(username: pair.username, password: pair.password, for: origin)
+                filled = controller.sendLogin(username: pair.username, password: pair.password, for: origin)
             }
-            await noteUse(of: login.id)
+            if filled { await noteUse(of: login.id) }
         } catch BrowserCredentialSensitiveAccessError.authenticationDenied {
         } catch {
             guard !Task.isCancelled, let message = OrbitPasswordsModel.message(for: error) else { return }

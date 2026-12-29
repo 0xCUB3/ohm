@@ -97,9 +97,9 @@ final class OhmTakeoverInput {
           } else if (tokens.includes('new-password')) {
             kind = 'newPassword';
           } else if (tokens.includes('one-time-code')
-            || (maxLen === 1 && (inputMode === 'numeric' || /\\d/.test(el.getAttribute('pattern') || '')))
+            || (maxLen === 1 && (inputMode === 'numeric' || type === 'number' || /\\d/.test(el.getAttribute('pattern') || '')))
             || /\\b(otp|totp|2fa|mfa|one[-_\\s]?time|passcode|verification[-_\\s]?code|auth[-_\\s]?code|security[-_\\s]?code|authenticator)\\b/i.test(hint)
-            || (/\\bcode\\b/i.test(hint) && (inputMode === 'numeric' || type === 'tel' || (maxLen >= 4 && maxLen <= 8)))) {
+            || (/\\bcode\\b/i.test(hint) && (inputMode === 'numeric' || type === 'tel' || type === 'number' || (maxLen >= 4 && maxLen <= 8)))) {
             kind = 'oneTimeCode';
           } else if (tokens.includes('username') || tokens.includes('email') || type === 'email'
             || ((type === 'text' || type === 'tel' || type === '')
@@ -124,12 +124,19 @@ final class OhmTakeoverInput {
           const s = win.getComputedStyle(node);
           return s.visibility !== 'hidden' && s.display !== 'none';
         }
+        function isSearchLike(node) {
+          const t = (node.type || '').toLowerCase();
+          if (t === 'search' || (node.getAttribute('role') || '').toLowerCase() === 'searchbox') return true;
+          const h = ((node.name || '') + ' ' + (node.id || '') + ' ' + (node.placeholder || '') + ' '
+            + (node.getAttribute('aria-label') || '')).toLowerCase();
+          return /\\bsearch\\b/.test(h);
+        }
         const root = scope || doc;
         const allInputs = Array.from(root.querySelectorAll('input')).filter(isVisibleInput);
         const pwInputs = allInputs.filter(i => (i.type || '').toLowerCase() === 'password');
         const userInputs = allInputs.filter(i => {
           const t = (i.type || 'text').toLowerCase();
-          if (!['text','email','tel',''].includes(t)) return false;
+          if (!['text','email','tel',''].includes(t) || isSearchLike(i)) return false;
           const ac = (i.getAttribute('autocomplete') || '').toLowerCase();
           return !ac.includes('one-time-code');
         });
@@ -226,6 +233,10 @@ final class OhmTakeoverInput {
             if (!isVisible(i)) return false;
             const t = (i.type || 'text').toLowerCase();
             if (!['text','email','tel',''].includes(t)) return false;
+            if (t === 'search' || (i.getAttribute('role') || '').toLowerCase() === 'searchbox') return false;
+            const h = ((i.name || '') + ' ' + (i.id || '') + ' ' + (i.placeholder || '') + ' '
+              + (i.getAttribute('aria-label') || '')).toLowerCase();
+            if (/\\bsearch\\b/.test(h)) return false;
             const ac = (i.getAttribute('autocomplete') || '').toLowerCase();
             if (ac.includes('one-time-code')) return false;
             return true;
@@ -856,6 +867,7 @@ final class OhmTakeoverInput {
                 )
             else { return }
             scroll.location = CGPoint(x: bounds.minX + lastPointerPoint.x, y: bounds.minY + lastPointerPoint.y)
+            scroll.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
             scroll.flags = cgMods
             desktop.post(scroll, window.pid)
 
