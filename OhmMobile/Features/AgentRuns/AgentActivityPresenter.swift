@@ -1,6 +1,70 @@
 import ActivityKit
 import Foundation
 import OSLog
+import Observation
+
+/// Keeps Live Activity preferences in sync with `UserDefaults`, the shared Keychain (for the notice extension), and
+/// running activities.
+@Observable
+@MainActor
+final class AgentActivityPreferences {
+    // MARK: - Static Variables
+
+    static let shared = AgentActivityPreferences()
+
+    // MARK: - Variables
+
+    var settings: AgentActivitySettings {
+        didSet {
+            guard settings != oldValue else { return }
+            settings.save(to: defaults)
+            syncSharedPreference(settings)
+            onChange?(settings)
+        }
+    }
+
+    @ObservationIgnored var onChange: ((AgentActivitySettings) -> Void)?
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let syncSharedPreference: @MainActor (AgentActivitySettings) -> Void
+    @ObservationIgnored nonisolated(unsafe) private var defaultsObserver: (any NSObjectProtocol)?
+
+    // MARK: - Initializers
+
+    init(
+        defaults: UserDefaults = .standard,
+        syncSharedPreference: @escaping @MainActor (AgentActivitySettings) -> Void =
+            AgentActivityPreferences.writeSharedIfAllowed
+    ) {
+        self.defaults = defaults
+        self.syncSharedPreference = syncSharedPreference
+        let loaded = AgentActivitySettings.load(from: defaults)
+        self.settings = loaded
+        syncSharedPreference(loaded)
+        defaultsObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reload() }
+        }
+    }
+
+    deinit {
+        if let defaultsObserver { NotificationCenter.default.removeObserver(defaultsObserver) }
+    }
+
+    // MARK: - Mutators
+
+    func reset() { settings = .standard }
+
+    private func reload() {
+        let stored = AgentActivitySettings.load(from: defaults)
+        if stored != settings { settings = stored }
+    }
+
+    private static func writeSharedIfAllowed(_ settings: AgentActivitySettings) {
+        guard !BrowserLaunchEnvironment.current.requiresIsolation else { return }
+        settings.writeShared()
+    }
+}
 
 /// Keeps the one Live Activity in line with the ledger: updated in place for as long as it lives, whichever launch of
 /// Ohm made it.
@@ -12,9 +76,17 @@ final class AgentActivityPresenter {
 
     // MARK: - Variables
 
+    private let readSettings: () -> AgentActivitySettings
     private var ledger: AgentRunLedger?
+    private var lastTrigger: AgentActivitySettings.Trigger?
 
     var hasOpenRuns: Bool { ledger?.hasOpenRuns == true }
+
+    // MARK: - Initializers
+
+    init(readSettings: @escaping () -> AgentActivitySettings = { AgentActivitySettings.load() }) {
+        self.readSettings = readSettings
+    }
 
     // MARK: - Actions
 
@@ -22,12 +94,28 @@ final class AgentActivityPresenter {
     /// in the foreground may start one, so `canStart` says whether it is.
     func present(
         _ reports: [AgentRunReport], from macs: Set<UUID>?, replies: AgentRunReplies, canStart: Bool,
-        isRead: (AgentRun) -> Bool
+        engagedChatIDs: Set<UUID> = [], isRead: (AgentRun) -> Bool
     ) async -> Date? {
+        let settings = readSettings()
+        guard settings.isEnabled else {
+            lastTrigger = settings.trigger
+            await clear()
+            return nil
+        }
+        let filtered = settings.filter(reports, engagedChatIDs: engagedChatIDs)
+        let triggerChanged = lastTrigger != nil && lastTrigger != settings.trigger
+        lastTrigger = settings.trigger
+        if triggerChanged, !filtered.contains(where: { $0.runs.contains(where: \.isOpen) }) {
+            ledger = nil
+            await Self.perform(.clear, canStart: false)
+            return nil
+        }
         let shown = Self.shown()
-        var ledger = self.ledger ?? AgentRunLedger(card: shown.card)
-        ledger.take(reports, from: macs, replies: replies)
-        let step = ledger.step(from: shown.card, isOver: shown.isOver, isRead: isRead)
+        var ledger = triggerChanged ? AgentRunLedger() : (self.ledger ?? AgentRunLedger(card: shown.card))
+        ledger.take(filtered, from: macs, replies: replies)
+        let step = ledger.step(
+            from: shown.card, isOver: shown.isOver, doneLife: settings.doneDuration.seconds, settings: settings,
+            isRead: isRead)
         self.ledger = ledger
         await Self.perform(step, canStart: canStart)
         return ledger.nextLook()

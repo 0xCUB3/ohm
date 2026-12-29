@@ -1172,6 +1172,11 @@ struct OrbitAIMemorySettingsPane: View {
                     Text("Working section")
                     Text("Group chats running in the background into a collapsible Working section.")
                 }
+                NavigationLink {
+                    AgentActivitySettingsView()
+                } label: {
+                    Label("Live Activity", systemImage: "platter.filled.top.iphone")
+                }
                 if deviceLink.pairedMacs.isEmpty { Button("Open Devices Settings", action: onOpenDevices) }
             } header: {
                 Text(runsOnDevice ? "Agents on This Device" : "Agents on Your Mac")

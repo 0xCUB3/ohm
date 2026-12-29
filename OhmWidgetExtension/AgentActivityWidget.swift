@@ -20,18 +20,10 @@ struct AgentActivityWidget: Widget {
             let phase = AgentActivityPhase.of(state.lead, isStale: context.isStale)
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    HStack(spacing: 6) {
-                        AgentActivityMark(phase: phase).font(.title3)
-                        if let place = state.lead.workspaceName {
-                            Text(verbatim: place).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                    }
-                    .padding(.leading, 6)
+                    AgentActivityIslandLeading(state: state, isStale: context.isStale)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    AgentActivityTime(state: state, isStale: context.isStale)
-                        .font(.subheadline)
-                        .padding(.trailing, 6)
+                    AgentActivityIslandTrailing(state: state, isStale: context.isStale)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     AgentActivityDetail(state: state, isStale: context.isStale, isInIsland: true)

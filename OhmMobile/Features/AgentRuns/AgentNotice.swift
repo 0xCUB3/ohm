@@ -49,7 +49,10 @@ enum AgentNotice {
 
     /// Gives `content` the latest call not `told` yet, and returns the ones told by now. With none left, the push came
     /// for one that is over, and stays passive and silent.
-    static func word(_ content: UNMutableNotificationContent, for runs: [AgentRun], told: Set<String>) -> Set<String> {
+    static func word(
+        _ content: UNMutableNotificationContent, for runs: [AgentRun], told: Set<String>,
+        settings: AgentActivitySettings = .standard
+    ) -> Set<String> {
         // A zone push names no chat. Never substitute an older host's unrelated call for a routed one.
         let legacy = runs.allSatisfy { $0.routedCallIDs == nil }
         let calls = runs.filter { run in
@@ -57,7 +60,7 @@ enum AgentNotice {
         }
         let next = calls.filter { !told.contains($0.deliveryID) }.max { $0.changedAt < $1.changedAt }
         if let next {
-            fill(content, with: next, among: runs)
+            fill(content, with: next, among: runs, settings: settings)
         } else {
             content.body = String(localized: "Nothing needs you now.")
             content.sound = nil
@@ -69,36 +72,40 @@ enum AgentNotice {
     }
 
     /// Puts what `run` says into `content`, including workspace, Mac (when several are linked), and duration.
-    static func fill(_ content: UNMutableNotificationContent, with run: AgentRun, among runs: [AgentRun]) {
-        content.title = run.title.isEmpty ? String(localized: "Agents") : run.title
-        content.subtitle = subtitle(for: run, among: runs)
-        content.body = run.words.isEmpty ? words(for: run.state) : run.words
+    static func fill(
+        _ content: UNMutableNotificationContent, with run: AgentRun, among runs: [AgentRun],
+        settings: AgentActivitySettings = .standard
+    ) {
+        let visible = settings.redacted(run)
+        content.title = visible.title.isEmpty ? String(localized: "Agents") : visible.title
+        content.subtitle = subtitle(for: visible, among: runs)
+        content.body = visible.words.isEmpty ? words(for: visible.state) : visible.words
         content.threadIdentifier = run.macID.uuidString + "/" + run.id.uuidString
-        let hidden = isRedacted(run)
+        let hidden = isRedacted(visible)
         content.categoryIdentifier =
-            if !hidden, run.question?.takesYesOrNo == true {
+            if !hidden, visible.question?.takesYesOrNo == true {
                 questionCategory
-            } else if !hidden, run.state == .finished || run.state == .failed {
+            } else if !hidden, visible.state == .finished || visible.state == .failed {
                 followUpCategory
             } else {
                 ""
             }
         content.sound = .default
         content.interruptionLevel =
-            switch run.state {
+            switch visible.state {
             case .needsYou, .failed: .timeSensitive
             case .finished: .active
             case .running, .unreachable: .passive
             }
         content.relevanceScore =
-            switch run.state {
+            switch visible.state {
             case .needsYou: 1
             case .failed: 0.8
             case .finished: 0.5
             case .running, .unreachable: 0
             }
         content.userInfo[AgentNotificationDestination.key] = run.destination.encoded
-        content.userInfo[runKey] = (try? JSONEncoder().encode(run)).map { String(decoding: $0, as: UTF8.self) }
+        content.userInfo[runKey] = (try? JSONEncoder().encode(visible)).map { String(decoding: $0, as: UTF8.self) }
     }
 
     private static func subtitle(for run: AgentRun, among runs: [AgentRun]) -> String {
@@ -145,9 +152,9 @@ enum AgentNotice {
             && (run.question?.summary.isEmpty ?? true)
     }
 
-    /// Distinguishes redacted (locked-Space) notifications from unredacted ones so locking a Space clears old text.
-    private static func deliveryKey(of run: AgentRun) -> String {
-        isRedacted(run) ? "\(run.deliveryID)#hidden" : run.deliveryID
+    /// Distinguishes redacted (locked-Space or private) notifications from unredacted ones so locking clears old text.
+    private static func deliveryKey(of run: AgentRun, settings: AgentActivitySettings = .standard) -> String {
+        isRedacted(settings.redacted(run)) ? "\(run.deliveryID)#hidden" : run.deliveryID
     }
 
     /// The notifications on screen, by identifier, and what each calls for. A push nobody got to word names nothing.
@@ -162,7 +169,7 @@ enum AgentNotice {
             shown.map { notification in
                 let id = notification.request.identifier
                 let key =
-                    run(of: notification.request.content).map(deliveryKey(of:))
+                    run(of: notification.request.content).map { deliveryKey(of: $0) }
                     ?? (id.hasPrefix(failurePrefix) ? id : nil)
                 return (id, key)
             },
@@ -172,10 +179,12 @@ enum AgentNotice {
     /// Takes away those of `shown` that no longer call according to `runs`, seen or answered on whichever device, and has
     /// the badge count the runs that do. `shown` is from before `runs` were read, so one that came since is never taken
     /// for old. One that names nothing stays while anything calls.
-    static func clear(_ shown: [String: String?], except runs: [AgentRun]) async {
+    static func clear(
+        _ shown: [String: String?], except runs: [AgentRun], settings: AgentActivitySettings = .standard
+    ) async {
         let center = UNUserNotificationCenter.current()
         let activeRuns = runs.filter { $0.calls && !$0.isWatched }
-        let keys = Set(activeRuns.map(deliveryKey(of:)))
+        let keys = Set(activeRuns.map { deliveryKey(of: $0, settings: settings) })
         let over = shown.filter { _, key in key.map { !keys.contains($0) } ?? keys.isEmpty }
         center.removeDeliveredNotifications(withIdentifiers: Array(over.keys))
         try? await center.setBadgeCount(activeRuns.count)

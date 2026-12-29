@@ -84,7 +84,9 @@ struct AgentRunLedger {
     /// What to do with `card`, the one on screen, which `isOver` once it was ended and only waits to be taken away.
     /// `isRead` says whether the person has a run's chat in front of them here.
     mutating func step(
-        from card: AgentActivity.ContentState?, isOver: Bool, at now: Date = .now, isRead: (AgentRun) -> Bool
+        from card: AgentActivity.ContentState?, isOver: Bool, at now: Date = .now,
+        doneLife: TimeInterval = AgentRun.outcomeLife, settings: AgentActivitySettings = .standard,
+        isRead: (AgentRun) -> Bool
     ) -> Step {
         // Kept only while an end still has to hold.
         let settling = settlesAt
@@ -93,7 +95,7 @@ struct AgentRunLedger {
         let live = runs.filter { $0.isOpen || now.timeIntervalSince($0.changedAt) < AgentRun.outcomeLife }
         if live.contains(where: \.isOpen) {
             let told = AgentRun.withoutSubagents(live.filter { $0.isOpen || $0.calls })
-            return self.card(of: told, at: now).map(Step.show) ?? .leave
+            return self.card(of: told, at: now, settings: settings).map(Step.show) ?? .leave
         }
         guard let card else { return .leave }
         // The card goes on about the run it was about.
@@ -101,23 +103,25 @@ struct AgentRunLedger {
         let outcome = own ?? AgentRun.ranked(live.filter(\.calls)).first
         let isNewlySeen = outcome.map { $0.isSeen == true && $0.callID == card.lead.callID } ?? false
         if isNewlySeen, card.lead.isSeen != true { return .clear }
-        if isOver { return outcome.map(isRead) ?? true ? .clear : .leave }
+        if isOver { return (outcome.map(isRead) ?? true) || doneLife <= 0 ? .clear : .leave }
         let due = settling ?? now.addingTimeInterval(Self.settling)
         if now < due { settlesAt = due }
-        guard let outcome, var ended = self.card(of: [outcome], at: now) else {
+        guard let outcome, var ended = self.card(of: [outcome], at: now, settings: settings) else {
             return now >= due ? .clear : .leave
         }
-        ended.namesMac = card.namesMac
+        ended.namesMac = settings.effectiveShowsMac && card.namesMac
         guard now >= due else { return .settle(ended) }
         // Whoever stopped it knows how it went.
-        if isRead(outcome) || outcome.isStopped == true { return .clear }
-        return .end(ended, life: outcome.isSeen == true ? Self.seenLife : AgentRun.outcomeLife)
+        if isRead(outcome) || outcome.isStopped == true || doneLife <= 0 { return .clear }
+        return .end(ended, life: outcome.isSeen == true ? min(Self.seenLife, doneLife) : doneLife)
     }
 
     /// The card for `runs`, as old as the last word of the Mac its lead is on rather than as this look at it.
-    private func card(of runs: [AgentRun], at now: Date) -> AgentActivity.ContentState? {
+    private func card(
+        of runs: [AgentRun], at now: Date, settings: AgentActivitySettings
+    ) -> AgentActivity.ContentState? {
         let mac = AgentRun.lead(of: runs)?.macID
-        return AgentActivity.ContentState(of: runs, at: mac.flatMap { heardAt[$0] } ?? now)
+        return AgentActivity.ContentState(of: runs, at: mac.flatMap { heardAt[$0] } ?? now, settings: settings)
     }
 
     /// When to look again though nothing changed: once an end has held, or a lost link has been gone for too long.

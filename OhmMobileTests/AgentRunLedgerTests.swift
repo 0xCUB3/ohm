@@ -1,3 +1,4 @@
+import UserNotifications
 import XCTest
 
 @testable import OhmMobile
@@ -177,6 +178,106 @@ final class AgentRunLedgerTests: XCTestCase {
         let state = try XCTUnwrap(AgentActivity.ContentState(of: runs))
         XCTAssertLessThan(try JSONEncoder().encode(state).count, 4096)
         XCTAssertEqual(state.others, 5)
+    }
+
+    func testSettingsStripHiddenFieldsAndControlWhenActivityAppears() throws {
+        var secret = AgentRun(
+            id: UUID(), turnID: UUID(), macID: mac, macName: "SecretMacName", state: .needsYou,
+            title: "SecretChatTitle", words: "SecretWorkingWords", workspaceName: "SecretFolder",
+            providerTitle: "SecretModel", stepCount: 7, startedAt: start,
+            changedAt: start.addingTimeInterval(120),
+            question: .init(id: UUID(), summary: "SecretQuestionSummary", takesYesOrNo: true))
+        var other = run(.running)
+        other.macID = UUID()
+        other.macName = "OtherMacName"
+        other.title = "OtherChatTitle"
+
+        // Private mode strips every detail from ContentState and pushed notifications.
+        var privateSettings = AgentActivitySettings()
+        privateSettings.hideContent = true
+        let hiddenCard = try XCTUnwrap(
+            AgentActivity.ContentState(of: [secret, other], at: start, settings: privateSettings))
+        let hiddenJSON = String(decoding: try JSONEncoder().encode(hiddenCard), as: UTF8.self)
+        for token in [
+            "SecretChatTitle", "SecretWorkingWords", "SecretFolder", "SecretMacName",
+            "SecretModel", "SecretQuestionSummary", "OtherChatTitle", "OtherMacName",
+        ] {
+            XCTAssertFalse(hiddenJSON.contains(token), "Hidden value leaked: \(token)")
+        }
+        XCTAssertNil(hiddenCard.lead.stepCount)
+        XCTAssertEqual(hiddenCard.namesMac, false)
+        XCTAssertEqual(hiddenCard.lead.question?.takesYesOrNo, false)
+
+        let noticeContent = UNMutableNotificationContent()
+        AgentNotice.fill(noticeContent, with: secret, among: [secret, other], settings: privateSettings)
+        XCTAssertEqual(noticeContent.title, String(localized: "Agents"))
+        XCTAssertEqual(noticeContent.subtitle, "")
+        XCTAssertEqual(noticeContent.categoryIdentifier, "")
+        XCTAssertFalse(noticeContent.body.contains("SecretWorkingWords"))
+
+        // Individual toggles strip only their corresponding fields, and `.single` drops extra rows.
+        var selective = AgentActivitySettings()
+        selective.layout = .single
+        selective.showsTitle = false
+        selective.showsStatusText = false
+        selective.showsProject = false
+        selective.showsMac = false
+        selective.showsModel = false
+        selective.showsSteps = false
+        selective.showsElapsed = false
+        let selectiveCard = try XCTUnwrap(
+            AgentActivity.ContentState(of: [secret, other], at: start, settings: selective))
+        XCTAssertEqual(selectiveCard.others, 0)
+        XCTAssertEqual(selectiveCard.rows, [])
+        XCTAssertEqual(selectiveCard.showsElapsed, false)
+        XCTAssertEqual(selectiveCard.lead.worked, 0)
+        let selectiveJSON = String(decoding: try JSONEncoder().encode(selectiveCard), as: UTF8.self)
+        for token in [
+            "SecretChatTitle", "SecretWorkingWords", "SecretFolder", "SecretMacName", "SecretModel", "OtherChatTitle",
+        ] {
+            XCTAssertFalse(selectiveJSON.contains(token), "Hidden selective value leaked: \(token)")
+        }
+        XCTAssertNil(selectiveCard.lead.stepCount)
+
+        // The "when" choice decides whether runs qualify for an activity.
+        let running = run(.running)
+        secret.state = .needsYou
+        let mixed = [report([running, secret], after: 10)]
+
+        var attentionOnly = AgentActivitySettings()
+        attentionOnly.trigger = .needsAttention
+        XCTAssertEqual(attentionOnly.filter(mixed, engagedChatIDs: []).flatMap(\.runs).map(\.id), [secret.id])
+        XCTAssertTrue(attentionOnly.filter([report([running], after: 10)], engagedChatIDs: []).flatMap(\.runs).isEmpty)
+
+        var thisDeviceOnly = AgentActivitySettings()
+        thisDeviceOnly.trigger = .thisDevice
+        XCTAssertTrue(thisDeviceOnly.filter(mixed, engagedChatIDs: []).flatMap(\.runs).isEmpty)
+        XCTAssertEqual(
+            thisDeviceOnly.filter(mixed, engagedChatIDs: [running.id]).flatMap(\.runs).map(\.id), [running.id])
+
+        var anyRunning = AgentActivitySettings()
+        anyRunning.trigger = .anyRunning
+        XCTAssertEqual(anyRunning.filter(mixed, engagedChatIDs: []).flatMap(\.runs).count, 2)
+
+        // `doneDuration` controls dismissal policy after settling.
+        let finished = ended(running, after: 10)
+        var ledger = AgentRunLedger(card: card(running))
+        ledger.take([report([finished], after: 10)], from: [mac], at: start.addingTimeInterval(10))
+        _ = ledger.step(from: card(running), isOver: false, at: start.addingTimeInterval(10), doneLife: 0) { _ in false
+        }
+        XCTAssertEqual(
+            ledger.step(from: card(finished), isOver: false, at: start.addingTimeInterval(19), doneLife: 0) { _ in false
+            },
+            .clear)
+        var kept = AgentRunLedger(card: card(running))
+        kept.take([report([finished], after: 10)], from: [mac], at: start.addingTimeInterval(10))
+        _ = kept.step(from: card(running), isOver: false, at: start.addingTimeInterval(10), doneLife: 60) { _ in false }
+        guard
+            case .end(_, let life) = kept.step(
+                from: card(finished), isOver: false, at: start.addingTimeInterval(19), doneLife: 60,
+                isRead: { _ in false })
+        else { return XCTFail("Expected ended card with custom duration") }
+        XCTAssertEqual(life, 60)
     }
 
     // MARK: - Actions

@@ -47,14 +47,15 @@ final class AgentNoticeService: UNNotificationServiceExtension {
             if !Task.isCancelled, Self.aiEnabled, let runs = try? await AgentRunCloud()?.runs(),
                 !Task.isCancelled, Self.aiEnabled
             {
+                let settings = AgentActivitySettings.loadShared()
                 // Two pushes can arrive together. Claim a routed call once across extension instances.
                 Self.selectionLock.withLock {
                     let told = Set(UserDefaults.standard.stringArray(forKey: Self.toldKey) ?? [])
                         .union(delivered.values.compactMap { $0?.split(separator: "#").first.map(String.init) })
-                    let updated = AgentNotice.word(shown.content, for: runs, told: told)
+                    let updated = AgentNotice.word(shown.content, for: runs, told: told, settings: settings)
                     UserDefaults.standard.set(Array(updated), forKey: Self.toldKey)
                 }
-                await AgentNotice.clear(delivered, except: runs)
+                await AgentNotice.clear(delivered, except: runs, settings: settings)
             }
             guard !Task.isCancelled else { return }
             shown.show(Self.aiEnabled ? shown.content : UNMutableNotificationContent())
