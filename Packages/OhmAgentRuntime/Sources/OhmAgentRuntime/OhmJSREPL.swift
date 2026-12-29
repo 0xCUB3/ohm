@@ -304,7 +304,7 @@ public final class REPLEvaluationToken: Sendable {
                 autoStartDriving: policy.autoStartDriving, isHumanDirectAction: policy.isHumanDirectAction,
                 computerUseEnabled: policy.computerUseEnabled, memoryAccess: policy.memoryAccess,
                 approvalHandler: approvalHandler, permissions: { await policy.currentPermissions() },
-                onUnaskedPayment: policy.onUnaskedPayment, onVaultUsed: policy.onVaultUsed))
+                onVaultUsed: policy.onVaultUsed))
     }
 
     /// When the evaluation runs out of its `seconds`: the person's time to answer isn't counted against it.

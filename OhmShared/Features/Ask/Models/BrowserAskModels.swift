@@ -1668,7 +1668,6 @@ enum BrowserAskEvent: Sendable {
     case stepFinished(id: String, isError: Bool, failure: String? = nil)
     case stepWork(id: String, AgentStepWork)
     case stepOutput(id: String, String)
-    case paidUnasked(summary: String, site: String)
     case signInUsed(VaultUse)
     case previewTabs(Set<UUID>)
     /// The agent handed the person a step only they can do.

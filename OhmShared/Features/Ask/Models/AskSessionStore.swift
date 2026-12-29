@@ -3445,14 +3445,6 @@ final class AskSessionStore {
                 $0.actionReceipts.append(receipt)
             }
             save()
-        case .paidUnasked(let summary, let site):
-            setTurn(turnID, in: id, syncsShell: false) {
-                $0.actionReceipts.append(
-                    BrowserAskActionReceipt(
-                        outcome: .allowed, summary: String(localized: "Paid without asking: \(summary)"),
-                        detail: site.isEmpty ? nil : site))
-            }
-            save()
         case .memoryUsed(let spaceID, let receipts):
             setTurn(turnID, in: id) {
                 $0.spaceID = spaceID

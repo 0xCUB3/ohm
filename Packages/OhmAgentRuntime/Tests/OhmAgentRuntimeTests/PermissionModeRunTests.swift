@@ -140,12 +140,6 @@ struct PermissionModeRunTests {
         let bridge = RefundRunBridge()
         let dispatcher: AgentToolDispatcher
         let context: AgentPolicyContext
-        let paid = Paid()
-
-        actor Paid {
-            var summaries: [String] = []
-            func add(_ summary: String) { summaries.append(summary) }
-        }
 
         init(
             _ mode: TrustDialMode, answers: Bool? = false,
@@ -153,7 +147,6 @@ struct PermissionModeRunTests {
         ) async {
             dispatcher = AgentToolDispatcher(bridge: bridge)
             let bridge = bridge
-            let paid = paid
             var approvalHandler: (@Sendable (AgentApprovalRequest) async -> Bool)?
             if let answers {
                 approvalHandler = { request in
@@ -163,8 +156,7 @@ struct PermissionModeRunTests {
             }
             context = AgentPolicyContext(
                 trustDialMode: mode, approvalHandler: approvalHandler,
-                permissions: { AgentPermissions(mode: mode) },
-                onUnaskedPayment: { await paid.add($0.actionSummary) })
+                permissions: { AgentPermissions(mode: mode) })
             await dispatcher.replaceAttachedTab(bridge.tabID)
             await dispatcher.resetScopeForNewRun(
                 personWords: words, personRequest: words, attachedTabs: [bridge.tabID])

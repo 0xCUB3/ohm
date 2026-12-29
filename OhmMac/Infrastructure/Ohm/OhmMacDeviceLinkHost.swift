@@ -826,7 +826,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         case .stopped: return .stopped
         case .previewTabs, .leftToPerson, .reply, .workSynced, .approvalResolved, .approvalExpired, .approvalsSynced,
             .questionSynced,
-            .actionReceiptsSynced, .workspacePathSynced, .spaceSynced, .workspaceBound, .paidUnasked, .signInUsed,
+            .actionReceiptsSynced, .workspacePathSynced, .spaceSynced, .workspaceBound, .signInUsed,
             .memoryUsed, .pageRead,
             .remoteSession, .steeredLive, .offloadUnavailable, .lost:
             return nil

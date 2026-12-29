@@ -2314,9 +2314,6 @@ final class OhmAskApprovalRouter {
                 }
             },
             permissions: { [trust] in await trust(threadID).permissions },
-            onUnaskedPayment: { request in
-                events.yield(.paidUnasked(summary: request.actionSummary, site: request.domain))
-            },
             onVaultUsed: { [weak self] use in
                 await MainActor.run {
                     guard self?.isRunning(threadID, turnID) == true else { return }

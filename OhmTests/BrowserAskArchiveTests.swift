@@ -2677,7 +2677,6 @@ final class BrowserAskArchiveTests: XCTestCase {
     func testALinkedDeviceIsNotToldOfSignInsAndPayments() {
         let use = VaultUse(kind: .signIn(method: "password"), site: "example.com", account: "name")
         XCTAssertNil(OhmMacDeviceLinkHost.streamEvent(from: .signInUsed(use)))
-        XCTAssertNil(OhmMacDeviceLinkHost.streamEvent(from: .paidUnasked(summary: "Pay", site: "example.com")))
         XCTAssertNotNil(OhmMacDeviceLinkHost.streamEvent(from: .textDelta("Hi")))
     }
 

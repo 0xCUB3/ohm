@@ -470,7 +470,6 @@ public struct AgentPolicyContext: Sendable {
     public let workspaceApprovalHandler: (@Sendable (WorkspaceApprovalRequest) async -> WorkspaceApprovalDecision)?
     public let onWorkspaceBound: (@Sendable (WorkspaceBindingEvent) async -> Void)?
     public let permissions: (@Sendable () async -> AgentPermissions)?
-    public let onUnaskedPayment: (@Sendable (AgentApprovalRequest) async -> Void)?
     public let onVaultUsed: (@Sendable (VaultUse) async -> Void)?
     public let excludedToolNames: Set<String>
 
@@ -481,7 +480,6 @@ public struct AgentPolicyContext: Sendable {
         workspaceApprovalHandler: (@Sendable (WorkspaceApprovalRequest) async -> WorkspaceApprovalDecision)? = nil,
         onWorkspaceBound: (@Sendable (WorkspaceBindingEvent) async -> Void)? = nil,
         permissions: (@Sendable () async -> AgentPermissions)? = nil,
-        onUnaskedPayment: (@Sendable (AgentApprovalRequest) async -> Void)? = nil,
         onVaultUsed: (@Sendable (VaultUse) async -> Void)? = nil, excludedToolNames: Set<String> = []
     ) {
         (self.isPrivateSpace, self.trustDialMode, self.autoStartDriving, self.isHumanDirectAction) = (
@@ -490,8 +488,8 @@ public struct AgentPolicyContext: Sendable {
         (self.computerUseEnabled, self.memoryAccess, self.approvalHandler, self.workspaceApprovalHandler) = (
             computerUseEnabled, memoryAccess, approvalHandler, workspaceApprovalHandler
         )
-        (self.onWorkspaceBound, self.permissions, self.onUnaskedPayment, self.onVaultUsed, self.excludedToolNames) = (
-            onWorkspaceBound, permissions, onUnaskedPayment, onVaultUsed, excludedToolNames
+        (self.onWorkspaceBound, self.permissions, self.onVaultUsed, self.excludedToolNames) = (
+            onWorkspaceBound, permissions, onVaultUsed, excludedToolNames
         )
     }
     public func withExcludedToolNames(_ excluded: Set<String>) -> AgentPolicyContext {
@@ -501,7 +499,7 @@ public struct AgentPolicyContext: Sendable {
             isHumanDirectAction: isHumanDirectAction, computerUseEnabled: computerUseEnabled,
             memoryAccess: memoryAccess, approvalHandler: approvalHandler,
             workspaceApprovalHandler: workspaceApprovalHandler, onWorkspaceBound: onWorkspaceBound,
-            permissions: permissions, onUnaskedPayment: onUnaskedPayment, onVaultUsed: onVaultUsed,
+            permissions: permissions, onVaultUsed: onVaultUsed,
             excludedToolNames: excludedToolNames.union(excluded))
     }
     func currentPermissions() async -> AgentPermissions {
