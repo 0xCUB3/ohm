@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "browser-repl-top-level-await-iife",
+      "category": "fixed",
+      "platforms": [
+        "mac"
+      ],
+      "message": "Fixed browser REPL scripts that use top-level await with async arrow or function expressions failing to find await."
+    }
+  ]
+}
