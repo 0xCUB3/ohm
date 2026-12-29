@@ -45,8 +45,6 @@ struct OhmAgentPointerView: View {
 
     /// How long it stays where it is after its last move, over what the person reads.
     static let patience: Duration = .seconds(2.5)
-    /// How far it runs ahead of what the agent does.
-    nonisolated static let lead: Duration = .milliseconds(120)
 
     // MARK: - Variables
 

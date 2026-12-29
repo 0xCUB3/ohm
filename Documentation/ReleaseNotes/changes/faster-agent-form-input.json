@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "faster-agent-form-input",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Agents type, click, and fill forms much faster in WebKit tabs by waiting for real input completion instead of fixed pacing delays."
+    }
+  ]
+}
