@@ -172,6 +172,19 @@ struct AgentWorkReader {
                 let said = states.values.compactMap { $0["message"] as? String }
                 if !said.isEmpty { work.append(output: said.joined(separator: "\n\n")) }
             }
+        case "subAgentActivity", "SubAgentActivity":
+            let label = CodexHarness.subAgentLabel(from: item)
+            let threadID = SubprocessLifecycle.sanitizedNonEmpty(item["agentThreadId"] as? String)
+            let detail = threadID.map { "\(label) (\($0))" } ?? label
+            if isDone {
+                let output =
+                    SubprocessLifecycle.sanitizedNonEmpty(item["summary"] as? String)
+                    ?? SubprocessLifecycle.sanitizedNonEmpty(item["message"] as? String)
+                    ?? detail
+                work.append(output: output)
+            } else {
+                work.input = SubprocessLifecycle.sanitizedNonEmpty(item["prompt"] as? String) ?? detail
+            }
         case "web_search", "webSearch": work.links = Self.links(in: item["results"])
         case "mcp_tool_call", "mcpToolCall":
             let input =
