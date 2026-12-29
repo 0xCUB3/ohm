@@ -422,6 +422,40 @@ final class MobileBrowserNavigationTests: XCTestCase {
         XCTAssertFalse(lockedPages.containsResidentPage(for: lockedTab.id))
     }
 
+    /// Duplicate `select()` calls for the same Space/tab presentation skip credential
+    /// reconciliation, while explicit reconciliation, deactivation, and tab switches run it.
+    func testDuplicateSelectSkipsCredentialReconciliationUntilSelectionChanges() throws {
+        var space = makeSpace(index: 212)
+        let firstTab = TabState.Seed(id: UUID(fixed: 2121), title: "First", url: nil, placement: .current)
+        let secondTab = TabState.Seed(id: UUID(fixed: 2122), title: "Second", url: nil, placement: .current)
+        space.tabs = [firstTab, secondTab]
+        let browser = BrowserStore.hostingPages(
+            SessionState.Seed(spaces: [space]), showing: space.id, tabs: [space.id: firstTab.id])
+        let pages = MobileBrowserPageStore(browser: browser, usesEphemeralWebsiteDataStores: true)
+
+        pages.select()
+        let firstPage = try XCTUnwrap(pages.activePage)
+        XCTAssertTrue(firstPage.isCredentialAccessEnabled)
+
+        // Mutate the page flag directly to observe whether subsequent calls reconcile.
+        firstPage.setCredentialAccessEnabled(false)
+        pages.select()
+        XCTAssertFalse(firstPage.isCredentialAccessEnabled, "Duplicate select() must be an O(1) no-op.")
+
+        pages.reconcileCredentialAccess()
+        XCTAssertTrue(firstPage.isCredentialAccessEnabled, "Explicit reconcileCredentialAccess() must still run.")
+
+        firstPage.setCredentialAccessEnabled(false)
+        browser.selectTab(secondTab.id)
+        pages.select()
+        XCTAssertTrue(firstPage.isCredentialAccessEnabled, "Switching tabs must reconcile credentials.")
+
+        firstPage.setCredentialAccessEnabled(false)
+        pages.deactivatePagePresentation()
+        pages.select()
+        XCTAssertTrue(firstPage.isCredentialAccessEnabled, "Selecting after deactivation must reconcile credentials.")
+    }
+
     /// Has `page` show a document of its own, which the core then holds,
     /// since memory pressure never unloads a page that showed none.
     private func showDocument(in page: MobileBrowserPage) async throws {

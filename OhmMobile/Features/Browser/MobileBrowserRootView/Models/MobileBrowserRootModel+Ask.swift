@@ -39,6 +39,10 @@ extension MobileBrowserRootModel {
         return thread
     }
     var canAskLocally: Bool { askStore?.runsLocally == true }
+    private var hasChatBackend: Bool {
+        OhmAIFeatures.shared.isEnabled && !browser.isPrivateBrowsing && !selectedSpaceIsLocked
+            && browser.shownSpace != nil && (!pairedMacs.isEmpty || canAskLocally)
+    }
     var canChat: Bool { presentation.conversation != nil && (!pairedMacs.isEmpty || canAskLocally) }
     var askMac: BrowserLinkedDevice? {
         if let summary = shownChatSummary { return pairedMacs.first { $0.id == summary.hostDeviceID } }
@@ -135,7 +139,10 @@ extension MobileBrowserRootModel {
         if let tabID { showInPlace(tabID) }
         let place = place ?? tabID.map(chatPlace(about:))
         guard place.map(prepare) != false else { return }
-        send(.ask(at: place, about: tabID, takesKeyboard: focus && canChat))
+        let alreadyInAgents =
+            tabID == nil && shownAskTab != nil && browser.shownTab?.nativeView == .ask && isOnAgentsStage
+        send(.ask(at: place, about: tabID, takesKeyboard: focus && hasChatBackend))
+        if alreadyInAgents { return }
         picturePage()
         guard browser.openAsk() != nil else { return }
         pages.select()
@@ -174,7 +181,7 @@ extension MobileBrowserRootModel {
             if browser.shownTab?.id != pageTabID { showInPlace(pageTabID) }
             let place = chatPlace(about: pageTabID)
             guard prepare(place) else { return }
-            send(.ask(at: place, about: pageTabID, takesKeyboard: canChat))
+            send(.ask(at: place, about: pageTabID, takesKeyboard: hasChatBackend))
             send(.setAgentsBeside(true))
         } else {
             showAsk(attaching: pageTabID, focus: true)
@@ -240,7 +247,7 @@ extension MobileBrowserRootModel {
             return true
         }
         guard let askStore, let chat = askStore.thread(id), offers(chat, in: askStore) else { return false }
-        askStore.hydrateInPlace(id, evict: false, waitForPendingWrite: true)
+        askStore.hydrateInPlace(id, evict: false)
         if let requested = askStore.requestedThread, requested.id != id { askStore.clearRequestedChat() }
         askStore.show(id)
         return true
@@ -289,6 +296,23 @@ extension MobileBrowserRootModel {
         showAsk(.chat(chat.id))
         guard shownChat?.id == chat.id, shownAskTab != nil else { return }
         ask.clearRequestedChat()
+    }
+
+    /// Opens a fresh unsent chat composer and focuses it without creating a blank persisted chat.
+    func startNewChat() {
+        guard OhmAIFeatures.shared.isEnabled, !browser.isPrivateBrowsing else { return }
+        _ = ohm?.activate()
+        guard !selectedSpaceIsLocked else { return }
+        let staysInPlace =
+            (isOnAgentsStage && shownAskTab != nil && browser.shownTab?.nativeView == .ask) || showsAgentsBeside
+        if staysInPlace {
+            guard prepare(.new) else { return }
+            if presentation.layer != .none { send(.close) }
+            send(.goTo(.new))
+            send(.promptWantsFocus(hasChatBackend))
+        } else {
+            showAsk(.new, attaching: nil, focus: true)
+        }
     }
 
     func startNewChat(in folder: AskFolder) {

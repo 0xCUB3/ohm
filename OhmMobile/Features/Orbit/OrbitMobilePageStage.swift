@@ -51,13 +51,14 @@ struct OrbitMobilePageStage: View {
             OhmAIFeatures.shared.isEnabled && slot.tab?.nativeView == .ask && model.presentation.conversation != nil
         let hasPicture = slot.tab.map { model.tabPictures[$0.id] != nil } == true
         let isBlank = (page?.committedNavigationCount ?? 0) == 0 && page?.live.failure == nil
+        let hasPaintedPage = page != nil && !isBlank
         let isWeb = slot.tab?.surface == .webPage && !isLocked && slot.id != drag.outgoingID
         let isPictured = isWeb && hasPicture && (!isShown || drag.outgoingID != nil)
         let awaitsPage = isPictured || isWeb && isBlank && (hasPicture || !isShown)
 
         return ZStack {
             color(of: page, in: slot.tab).ignoresSafeArea()
-            if !isPictured, isShown || page != nil || slot.tab?.surface != .webPage {
+            if !isPictured || hasPaintedPage, isShown || page != nil || slot.tab?.surface != .webPage {
                 OrbitMobilePageCardView(
                     model: model, tab: slot.tab, page: page, bottomOverlayInset: bottomInset,
                     systemSafeAreaTop: safeArea.top + topBarInset,
@@ -70,8 +71,7 @@ struct OrbitMobilePageStage: View {
             }
             if awaitsPage, let tab = slot.tab {
                 placeholder(for: tab).zIndex(1).transition(
-                    .asymmetric(
-                        insertion: .identity, removal: .opacity.animation(OrbitMobileTokens.contentMotion.delay(0.3))))
+                    .asymmetric(insertion: .identity, removal: .opacity.animation(OrbitMobileTokens.contentMotion)))
             }
         }
         .animation(OrbitMobileTokens.contentMotion, value: awaitsPage)

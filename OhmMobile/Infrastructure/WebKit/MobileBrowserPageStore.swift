@@ -33,6 +33,17 @@ final class MobileBrowserPageStore: BrowserPageOwner, BrowserDefaultPageZoomObse
         let run: (MobileBrowserPage) -> Bool
     }
 
+    /// Snapshot of what `select()` last presented so duplicate calls become O(1) no-ops.
+    private struct PresentedSelection: Equatable {
+        let spaceID: UUID?
+        let profileID: UUID?
+        let cardTabIDs: [UUID]
+        let activeTabID: UUID?
+        let isLocked: Bool
+        let isNativeContent: Bool
+        let residencyRevision: Int
+    }
+
     // MARK: - Variables
 
     private(set) var activePage: MobileBrowserPage? {
@@ -45,6 +56,7 @@ final class MobileBrowserPageStore: BrowserPageOwner, BrowserDefaultPageZoomObse
         }
     }
     @ObservationIgnored private var activeTabID: UUID?
+    @ObservationIgnored private var lastSelection: PresentedSelection?
     @ObservationIgnored private var openings: [UUID: Opening] = [:]
     @ObservationIgnored private var pendingNavigations: [UUID: PendingNavigation] = [:]
     let host: BrowserPageHost
@@ -126,13 +138,43 @@ final class MobileBrowserPageStore: BrowserPageOwner, BrowserDefaultPageZoomObse
     }
 
     private func select(openedFrom openerTab: UUID?, at time: Date) {
+        let selection = currentSelection()
+        if openerTab == nil, lastSelection == selection { return }
         if !prepareSelectedPage(at: time, openerTab: openerTab) { deactivatePagePresentation() }
         reconcileCredentialAccess()
+        lastSelection = currentSelection()
+    }
+
+    private func currentSelection() -> PresentedSelection {
+        guard let space = browser.shownSpace else {
+            return PresentedSelection(
+                spaceID: nil, profileID: nil, cardTabIDs: [], activeTabID: nil, isLocked: false, isNativeContent: false,
+                residencyRevision: host.revision)
+        }
+        let locked = isLocked(space)
+        guard !locked else {
+            return PresentedSelection(
+                spaceID: space.id, profileID: space.profileID, cardTabIDs: [], activeTabID: nil, isLocked: true,
+                isNativeContent: false, residencyRevision: host.revision)
+        }
+        let tab = browser.shownTab
+        return PresentedSelection(
+            spaceID: space.id,
+            profileID: space.profileID,
+            cardTabIDs: tab.map { presentedMemberIDs(for: $0, in: space) } ?? [],
+            activeTabID: tab?.id,
+            isLocked: false,
+            isNativeContent: tab?.nativeContent != nil,
+            residencyRevision: host.revision
+        )
     }
 
     @discardableResult
     func selectAndNavigate(to input: String, at time: Date = .now) -> Bool {
-        defer { reconcileCredentialAccess() }
+        defer {
+            reconcileCredentialAccess()
+            lastSelection = currentSelection()
+        }
         guard let space = browser.shownSpace, !isLocked(space), let tab = browser.shownTab else {
             deactivatePagePresentation()
             return false
@@ -318,6 +360,7 @@ final class MobileBrowserPageStore: BrowserPageOwner, BrowserDefaultPageZoomObse
         guard host.tabState.isCurrent(read), read.answers(assignment, expecting: tab.url.flatMap(URL.init(address:)))
         else {
             if activeTabID == tabID {
+                lastSelection = nil
                 select()
             } else {
                 _ = prepareResidentPage(for: tabID)
@@ -346,6 +389,7 @@ final class MobileBrowserPageStore: BrowserPageOwner, BrowserDefaultPageZoomObse
         if activeTabID == tabID { activate(page, presenting: presented) }
         consumePendingNavigation(for: tabID, spaceID: space.id, profileID: space.profileID, on: page)
         reconcileCredentialAccess()
+        lastSelection = currentSelection()
     }
 
     func prepareRelock(of space: SpaceModel) {
@@ -373,12 +417,16 @@ final class MobileBrowserPageStore: BrowserPageOwner, BrowserDefaultPageZoomObse
 
     /// Clears every card at once so locking a Space with a split leaves no view exposed.
     func deactivatePagePresentation() {
+        lastSelection = nil
         activeTabID = nil
         if !presentedTabIDs.isEmpty { presentedTabIDs = [] }
         if activePage != nil { activePage = nil }
     }
 
     private func dropPresentation(of tabID: UUID) {
+        if lastSelection?.activeTabID == tabID || lastSelection?.cardTabIDs.contains(tabID) == true {
+            lastSelection = nil
+        }
         cancelOpening(of: tabID)
         pendingNavigations.removeValue(forKey: tabID)
         if activeTabID == tabID { activeTabID = nil }
@@ -387,6 +435,7 @@ final class MobileBrowserPageStore: BrowserPageOwner, BrowserDefaultPageZoomObse
     }
 
     func reconcile(validTabIDs: Set<UUID>) {
+        lastSelection = nil
         for tabID in openings.keys where !validTabIDs.contains(tabID) { cancelOpening(of: tabID) }
         pendingNavigations = pendingNavigations.filter { validTabIDs.contains($0.key) }
         host.reconcile(validTabIDs: validTabIDs)
@@ -399,6 +448,7 @@ final class MobileBrowserPageStore: BrowserPageOwner, BrowserDefaultPageZoomObse
 
     func closePrivateBrowsingSession(_ spaces: [BrowserSpaceRuntimeAssignment]) {
         guard workspaceKind.isPrivate else { return }
+        lastSelection = nil
         activeTabID = nil
         activePage = nil
         pendingNavigations.removeAll()
@@ -546,7 +596,10 @@ final class MobileBrowserPageStore: BrowserPageOwner, BrowserDefaultPageZoomObse
         let page = hostedPage(opened, for: tab, in: space, mediaSessionStore: mediaSessionStore)
         page.markOpenedAsPopup()
         host.retain(page, for: tab.id)
-        if shows { activate(page) }
+        if shows {
+            lastSelection = nil
+            activate(page)
+        }
     }
 
     private func activate(_ page: MobileBrowserPage) {

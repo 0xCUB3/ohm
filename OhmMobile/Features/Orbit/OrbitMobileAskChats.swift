@@ -447,11 +447,7 @@ private struct OrbitMobileAskChatHeader: View {
                 if showsNewChat {
                     Button("New Chat", systemImage: "square.and.pencil") {
                         onChoose()
-                        if model.presentation.stage == .agents || model.presentation.showsAgentsBeside {
-                            model.goTo(.new)
-                        } else {
-                            model.showAsk(.new, focus: false)
-                        }
+                        model.startNewChat()
                     }
                     .labelStyle(.iconOnly)
                     .frame(width: 44, height: 44)

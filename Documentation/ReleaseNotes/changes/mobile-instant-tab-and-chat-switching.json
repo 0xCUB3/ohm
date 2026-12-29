@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "mobile-instant-tab-and-chat-switching",
+      "category": "improved",
+      "platforms": ["ios"],
+      "message": "Made tab switching, chat switching, and starting a new chat on iPhone and iPad instantaneous by removing duplicate selection passes and the 300 ms placeholder delay, unifying New Chat focus, and restoring chat scroll positions."
+    }
+  ]
+}

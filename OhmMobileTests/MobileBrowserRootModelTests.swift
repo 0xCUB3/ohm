@@ -242,6 +242,83 @@ final class MobileBrowserRootModelTests: XCTestCase {
         await host.shutdown()
     }
 
+    func testFirstTimeNewChatFocusesComposerWithoutPersistingBlankChatAndInPlaceSwitchSkipsPageSelect() async throws {
+        var space = makeSpace(index: 69)
+        let page = TabState.Seed(
+            id: UUID(fixed: 699), title: "Guide", url: URL(string: "https://guide.example"), placement: .current)
+        space.tabs.append(page)
+        let fixture = makeFixture(spaces: [space], selectedSpaceID: space.id, startupBehavior: .lastActiveTab)
+        let model = fixture.model
+        let host = OhmIntelligenceHost {
+            OhmIntelligence(local: { _, _ in CapturingAskBackend() }, hosting: { _, _ in nil })
+        }
+        let ask = host.activate().ask
+        ask.isSpaceLocked = { _ in false }
+        let chatA = UUID()
+        let chatB = UUID()
+        ask.threads = [
+            BrowserAskThread(
+                id: chatA, title: "A", turns: [.init(id: UUID(), prompt: "Hi", reply: "One", state: .done)],
+                spaceID: space.id),
+            BrowserAskThread(
+                id: chatB, title: "B", turns: [.init(id: UUID(), prompt: "Hey", reply: "Two", state: .done)],
+                spaceID: space.id),
+        ]
+        model.ohm = host
+        model.prepareBrowser()
+        model.sceneDidChange(to: .active)
+
+        // Before followSelection() runs, presentation.conversation is nil.
+        XCTAssertNil(model.presentation.conversation)
+        model.startNewChat()
+        XCTAssertEqual(model.presentation.stage, .agents)
+        XCTAssertEqual(model.presentation.conversation?.place, .new)
+        XCTAssertTrue(model.presentation.promptWantsFocus, "First-time New Chat must request keyboard focus.")
+        XCTAssertEqual(ask.threads.count, 2, "New Chat must not persist a blank thread before first send.")
+
+        // Switching chats while already inside Agents must not re-run pages.select().
+        model.selectTab(page.id)
+        let webTabPage = try XCTUnwrap(fixture.pages.residentPage(ofTab: page.id))
+        model.showAsk(.chat(chatA))
+        webTabPage.setCredentialAccessEnabled(false)
+        model.showAsk(.chat(chatB))
+        XCTAssertEqual(model.shownChat?.id, chatB)
+        XCTAssertFalse(
+            webTabPage.isCredentialAccessEnabled,
+            "Switching chats while already on Agents must skip pages.select() credential reconciliation.")
+
+        // Calling startNewChat() inside Agents stays on .agents, clears to .new, and focuses the composer.
+        model.send(.promptWantsFocus(false))
+        model.startNewChat()
+        XCTAssertEqual(model.presentation.stage, .agents)
+        XCTAssertEqual(model.presentation.conversation?.place, .new)
+        XCTAssertTrue(model.presentation.promptWantsFocus)
+        XCTAssertEqual(ask.threads.count, 2)
+
+        // Calling startNewChat() while showing Agents beside a page on iPad stays in the side panel.
+        model.leaveAsk()
+        model.isWide = true
+        model.askAboutPage(tabID: page.id)
+        XCTAssertTrue(model.showsAgentsBeside)
+        model.send(.promptWantsFocus(false))
+        model.startNewChat()
+        XCTAssertTrue(model.showsAgentsBeside)
+        XCTAssertEqual(model.presentation.stage, .page(page.id))
+        XCTAssertEqual(model.presentation.conversation?.place, .new)
+        XCTAssertTrue(model.presentation.promptWantsFocus)
+        XCTAssertEqual(ask.threads.count, 2)
+
+        // Without any paired Mac or local backend, New Chat must not request keyboard focus.
+        let offlineHost = OhmIntelligenceHost { OhmIntelligence(local: { _, _ in nil }, hosting: { _, _ in nil }) }
+        offlineHost.activate().ask.isSpaceLocked = { _ in false }
+        model.ohm = offlineHost
+        model.send(.promptWantsFocus(false))
+        model.startNewChat()
+        XCTAssertFalse(model.presentation.promptWantsFocus)
+        await host.shutdown()
+        await offlineHost.shutdown()
+    }
+
     func testMissingNotificationChatClearsTheRequestAndShowsANotice() async {
         let previous = MobileAgentRuns.current
         let answer = AgentAnswerIntent.answer
