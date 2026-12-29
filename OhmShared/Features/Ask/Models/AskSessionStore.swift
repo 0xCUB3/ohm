@@ -226,6 +226,9 @@ final class AskSessionStore {
         }
     }
 
+    /// Reads the current thread list without registering a SwiftUI observation dependency on `\.threads`.
+    var threadsSnapshot: [BrowserAskThread] { _threads }
+
     /// Batches mutations to `_threads` so shell summaries are rebuilt once after all changes complete.
     func mutateThreads(_ body: (inout [BrowserAskThread]) -> Void) {
         withMutation(keyPath: \.threads) {
@@ -282,7 +285,7 @@ final class AskSessionStore {
         }
     }
 
-    private func signalContentChanged(for id: UUID) {
+    func signalContentChanged(for id: UUID) {
         contentSignals[id]?.revision &+= 1
     }
 
@@ -468,15 +471,19 @@ final class AskSessionStore {
     var activeTakeover: AskTakeoverRequest?
     @ObservationIgnored let takeover: AskTakeoverController
 
-    // Lazy persistence and bounded LRU state (all observation-ignored to avoid SwiftUI update loops).
+    // Lazy persistence and bounded LRU state (all observation-ignored except `hydratingThreadIDs`).
     nonisolated private static var archiveQueue: DispatchQueue { OhmLocalArchiveQueue.queue }
     private var archiveQueue: DispatchQueue { OhmLocalArchiveQueue.queue }
+    @ObservationIgnored let threadArchiveCoordinator = AskThreadArchive()
+    /// Thread IDs currently hydrating from disk off the main actor.
+    var hydratingThreadIDs: Set<UUID> { threadArchiveCoordinator.hydratingThreadIDs }
+    @ObservationIgnored var staleRemoteVersions: [UUID: String] = [:]
+    @ObservationIgnored var memoryReceiptVersions: [UUID: (host: UUID, session: UUID, version: String)] = [:]
+    @ObservationIgnored var folderAvailability: [String: Bool] = [:]
+    @ObservationIgnored private var pendingFolderChecks: Set<String> = []
     @ObservationIgnored private var dirtyThreadIDs: Set<UUID> = []
     @ObservationIgnored private var deletedThreadIDs: Set<UUID> = []
     @ObservationIgnored private var persistedThreadIDs: Set<UUID> = []
-    @ObservationIgnored private var failedHydrationThreadIDs: Set<UUID> = []
-    @ObservationIgnored private var prefetchingThreadIDs: Set<UUID> = []
-    @ObservationIgnored private var hoverPrefetchTask: Task<Void, Never>?
     @ObservationIgnored private var threadEditVersion: [UUID: UInt64] = [:]
     @ObservationIgnored private var queuedThreadVersion: [UUID: UInt64] = [:]
     @ObservationIgnored private var persistedThreadVersion: [UUID: UInt64] = [:]
@@ -486,7 +493,6 @@ final class AskSessionStore {
     @ObservationIgnored private var persistedIndexVersion: UInt64?
     @ObservationIgnored private(set) var lastArchiveError: String?
     @ObservationIgnored private var hydratedOrder: [UUID] = []
-    @ObservationIgnored private var coldReadCache: [UUID: [BrowserAskTurn]] = [:]
     @ObservationIgnored private var cancellationGeneration: [UUID: UInt64] = [:]
 
     /// The turns of this Mac a restart can go on with. Nil on a device that runs no agents.
@@ -1082,11 +1088,19 @@ final class AskSessionStore {
 
     func saveMacModels() {
         let paired = Set(deviceLink.pairedMacs.map(\.id))
-        macArchive.write(
-            macModels.filter {
-                paired.contains($0.key)
-                    && ($0.value.snapshot != nil || $0.value.changes != nil || $0.value.spaceIDs != nil)
-            })
+        macArchive.write(filteredMacModels(paired: paired))
+    }
+
+    func saveMacModelsSoon() {
+        let paired = Set(deviceLink.pairedMacs.map(\.id))
+        macArchive.writeSoon(filteredMacModels(paired: paired))
+    }
+
+    private func filteredMacModels(paired: Set<UUID>) -> [UUID: AskMacModels] {
+        macModels.filter {
+            paired.contains($0.key)
+                && ($0.value.snapshot != nil || $0.value.changes != nil || $0.value.spaceIDs != nil)
+        }
     }
 
     static func browserProviders(from snapshot: RemoteProviderSettingsSnapshot) -> [BrowserAskProvider] {
@@ -1703,7 +1717,11 @@ final class AskSessionStore {
         guard viewedThreadBySurface[surfaceID] != threadID else { return }
         viewedThreadBySurface[surfaceID] = threadID
         if let threadID {
-            hydrateInPlace(threadID)
+            if let meta = threadMetadataSnapshot(threadID), meta.isCold {
+                requestAsyncHydration(threadID)
+            } else {
+                touchHydrated(threadID)
+            }
             if isPersonHere { markRead(threadID) }
         }
         deviceLink.bridge.publishPresence()
@@ -1733,7 +1751,11 @@ final class AskSessionStore {
         viewedThreadsByDevice[deviceID] = ids.isEmpty ? nil : (ids, expiry)
         guard previous != ids else { return }
         for id in ids.subtracting(previous) {
-            hydrateInPlace(id)
+            if let meta = threadMetadataSnapshot(id), meta.isCold {
+                requestAsyncHydration(id)
+            } else {
+                touchHydrated(id)
+            }
             markRead(id)
         }
         evictColdThreadsIfNeeded()
@@ -2901,7 +2923,7 @@ final class AskSessionStore {
             }
             if threadChanged {
                 markDirty(_threads[idx].id, content: true)
-                coldReadCache.removeValue(forKey: _threads[idx].id)
+                threadArchiveCoordinator.removeCachedTurns(for: _threads[idx].id)
                 changed = true
             }
         }
@@ -2927,7 +2949,7 @@ final class AskSessionStore {
             }
             if threadChanged {
                 markDirty(_threads[idx].id, content: true)
-                coldReadCache.removeValue(forKey: _threads[idx].id)
+                threadArchiveCoordinator.removeCachedTurns(for: _threads[idx].id)
             }
         }
         concealed = concealed.mapValues { $0.filter { $0.value.id != blockID } }
@@ -2936,31 +2958,62 @@ final class AskSessionStore {
     }
 
     func refreshMemoryReceipts(in id: UUID) async {
-        guard let thread = thread(id), let host = thread.hostDeviceID,
-            thread.turns.contains(where: { !$0.memoryReceipts.isEmpty })
+        guard let meta = threadMetadataSnapshot(id), let host = meta.hostDeviceID,
+            let session = meta.remoteSessionID
         else { return }
+        let hasReceipts =
+            meta.isCold
+            ? (meta.activeColdSummary?.hasMemoryReceipts == true)
+            : meta.turns.contains { !$0.memoryReceipts.isEmpty }
+        guard hasReceipts else { return }
         let generation = macGenerations[host, default: 0]
         guard isCurrent(host, generation) else { return }
-        let session = thread.remoteSessionID
-        let latest: [UUID: [BrowserAskMemoryReceipt]]? =
-            if let session { await backend(for: host).memoryReceipts(sessionID: session, hostDeviceID: host) } else {
-                nil
+        if let paired = deviceLink.pairedMacs.first(where: { $0.id == host }), !paired.isReachable {
+            memoryReceiptVersions.removeValue(forKey: id)
+            concealRemoteMemoryReceipts(in: id)
+            return
+        }
+        let hasConcealedPlaceholder =
+            !meta.isCold
+            && meta.turns.contains { turn in
+                !turn.state.isRunning
+                    && turn.memoryReceipts.contains { $0.id.hasPrefix("concealed-") && $0.excerpt == nil }
             }
+        if let version = meta.remoteVersion,
+            let cached = memoryReceiptVersions[id],
+            cached.host == host, cached.session == session, cached.version == version,
+            !hasConcealedPlaceholder
+        {
+            return
+        }
+        let latest = await backend(for: host).memoryReceipts(sessionID: session, hostDeviceID: host)
         guard isCurrent(host, generation), threadMetadata(id)?.hostDeviceID == host,
             threadMetadata(id)?.remoteSessionID == session
         else { return }
-        hydrateInPlace(id)
-        guard let index = threadIndex(id), !_threads[index].isCold else { return }
         guard let latest else {
-            withMutation(keyPath: \.threads) {
-                for turn in _threads[index].turns.indices where !_threads[index].turns[turn].state.isRunning {
-                    for receipt in _threads[index].turns[turn].memoryReceipts.indices {
-                        _threads[index].turns[turn].memoryReceipts[receipt].concealContent(remotePlaceholder: true)
-                    }
-                }
-            }
+            memoryReceiptVersions.removeValue(forKey: id)
+            concealRemoteMemoryReceipts(in: id)
             return
         }
+        if let version = threadMetadataSnapshot(id)?.remoteVersion {
+            memoryReceiptVersions[id] = (host: host, session: session, version: version)
+        }
+        hydrateInPlace(id)
+        guard let index = threadIndex(id), !_threads[index].isCold else { return }
+        var didChange = false
+        for turn in _threads[index].turns.indices where !_threads[index].turns[turn].state.isRunning {
+            let next: [BrowserAskMemoryReceipt]
+            if let message = _threads[index].turns[turn].remoteMessageID, let receipts = latest[message] {
+                next = receipts
+            } else {
+                next = []
+            }
+            if _threads[index].turns[turn].memoryReceipts != next {
+                didChange = true
+                break
+            }
+        }
+        guard didChange else { return }
         withMutation(keyPath: \.threads) {
             for turn in _threads[index].turns.indices where !_threads[index].turns[turn].state.isRunning {
                 guard let message = _threads[index].turns[turn].remoteMessageID, let receipts = latest[message] else {
@@ -2970,7 +3023,24 @@ final class AskSessionStore {
                 _threads[index].turns[turn].memoryReceipts = receipts
             }
         }
-        coldReadCache.removeValue(forKey: id)
+        threadArchiveCoordinator.removeCachedTurns(for: id)
+    }
+
+    private func concealRemoteMemoryReceipts(in id: UUID) {
+        guard let index = threadIndex(id), !_threads[index].isCold else { return }
+        let needsConceal = _threads[index].turns.contains { turn in
+            !turn.state.isRunning
+                && turn.memoryReceipts.contains { !($0.id.hasPrefix("concealed-") && $0.excerpt == nil) }
+        }
+        guard needsConceal else { return }
+        withMutation(keyPath: \.threads) {
+            for turn in _threads[index].turns.indices where !_threads[index].turns[turn].state.isRunning {
+                for receipt in _threads[index].turns[turn].memoryReceipts.indices {
+                    _threads[index].turns[turn].memoryReceipts[receipt].concealContent(remotePlaceholder: true)
+                }
+            }
+        }
+        threadArchiveCoordinator.removeCachedTurns(for: id)
     }
 
     // MARK: - Actions - Meniscus
@@ -3767,6 +3837,7 @@ final class AskSessionStore {
         if content {
             dirtyThreadIDs.insert(id)
             threadEditVersion[id, default: 0] &+= 1
+            threadArchiveCoordinator.invalidate(id)
         }
     }
 
@@ -3774,113 +3845,104 @@ final class AskSessionStore {
         dirtyThreadIDs.remove(id)
         persistedThreadIDs.remove(id)
         hydratedOrder.removeAll { $0 == id }
-        coldReadCache.removeValue(forKey: id)
+        threadArchiveCoordinator.forget(id)
+        staleRemoteVersions.removeValue(forKey: id)
+        memoryReceiptVersions.removeValue(forKey: id)
         contentSignals.removeValue(forKey: id)
         textSignals.removeValue(forKey: id)
-        failedHydrationThreadIDs.remove(id)
-        prefetchingThreadIDs.remove(id)
         deletedThreadIDs.insert(id)
         threadEditVersion[id, default: 0] &+= 1
         markIndexDirty()
     }
 
     func hasHydrationFailure(_ id: UUID) -> Bool {
-        failedHydrationThreadIDs.contains(id)
+        threadArchiveCoordinator.hasFailed(id)
     }
 
     /// Lets chat `id` be saved again once its Mac gave the turns its file here couldn't.
     func clearHydrationFailure(_ id: UUID) {
-        failedHydrationThreadIDs.remove(id)
+        threadArchiveCoordinator.clearFailure(id)
     }
 
     func hasCachedColdTurns(_ id: UUID) -> Bool {
-        coldReadCache[id] != nil
+        threadArchiveCoordinator.hasCachedTurns(id)
     }
 
     func isDirty(_ id: UUID) -> Bool {
         dirtyThreadIDs.contains(id)
     }
 
-    /// Debounces hover prefetches by 80 ms, then decodes a cold thread's turn archive off the main thread.
-    func prefetchThread(_ id: UUID) {
-        hoverPrefetchTask?.cancel()
-        hoverPrefetchTask = nil
-        guard let current = threadMetadata(id), current.isCold,
-            coldReadCache[id] == nil, !failedHydrationThreadIDs.contains(id),
-            !prefetchingThreadIDs.contains(id)
+    /// Schedules non-blocking single-flight hydration of cold thread `id` off the main actor.
+    func requestAsyncHydration(_ id: UUID) {
+        guard let current = threadMetadataSnapshot(id), current.isCold,
+            !dirtyThreadIDs.contains(id), !threadArchiveCoordinator.hasFailed(id)
         else { return }
-        hoverPrefetchTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(80))
-            guard !Task.isCancelled, let self,
-                let latest = self.threadMetadata(id), latest.isCold,
-                self.coldReadCache[id] == nil, !self.failedHydrationThreadIDs.contains(id),
-                !self.prefetchingThreadIDs.contains(id)
-            else { return }
-            self.hoverPrefetchTask = nil
-            self.scheduleAsyncHydration(for: id, from: self.threadArchive(for: id).url, hydrate: false)
+        if threadArchiveCoordinator.hasCachedTurns(id) {
+            hydrateInPlace(id, evict: false)
+            return
         }
+        scheduleAsyncHydration(for: id, from: threadArchive(for: id).url, hydrate: true)
     }
 
-    private func scheduleAsyncHydration(for id: UUID, from url: URL, hydrate: Bool) {
-        guard !prefetchingThreadIDs.contains(id) else { return }
-        prefetchingThreadIDs.insert(id)
-        archiveQueue.async { [weak self] in
-            let result = Result { try Self.readChecked(BrowserAskThread.self, from: url).turns }
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.prefetchingThreadIDs.remove(id)
-                guard let latest = self.threadMetadata(id), latest.isCold,
-                    !self.dirtyThreadIDs.contains(id)
-                else { return }
-                switch result {
-                case .success(let turns):
-                    self.failedHydrationThreadIDs.remove(id)
-                    self.cacheColdTurns(turns, for: id)
-                    if hydrate { self.hydrateInPlace(id, evict: false) }
-                case .failure:
-                    self.failedHydrationThreadIDs.insert(id)
-                }
+    /// Debounces hover prefetches by 80 ms, then decodes a cold thread's turn archive off the main thread.
+    /// Also triggers an incremental remote fetch when an inactive remote chat has newer changes waiting.
+    func prefetchThread(_ id: UUID) {
+        threadArchiveCoordinator.cancelHoverPrefetch()
+        let hasStaleRemote = staleRemoteVersions[id] != nil
+        guard let current = threadMetadata(id),
+            hasStaleRemote
+                || (current.isCold && !threadArchiveCoordinator.hasCachedTurns(id)
+                    && !threadArchiveCoordinator.hasFailed(id) && !threadArchiveCoordinator.isHydrating(id))
+        else { return }
+        threadArchiveCoordinator.scheduleHoverPrefetch(for: id) { [weak self] in
+            guard let self, let latest = self.threadMetadata(id) else { return }
+            if latest.isCold, !self.threadArchiveCoordinator.hasCachedTurns(id),
+                !self.threadArchiveCoordinator.hasFailed(id), !self.threadArchiveCoordinator.isHydrating(id)
+            {
+                self.scheduleAsyncHydration(for: id, from: self.threadArchive(for: id).url, hydrate: false)
+            }
+            if self.staleRemoteVersions[id] != nil {
+                Task { @MainActor [weak self] in await self?.loadTurns(of: id) }
             }
         }
     }
 
-    private func touchHydrated(_ id: UUID) {
+    private func scheduleAsyncHydration(for id: UUID, from url: URL, hydrate: Bool) {
+        threadArchiveCoordinator.requestHydration(
+            for: id,
+            from: url,
+            hydrateInPlace: hydrate,
+            isStillEligible: { [weak self] in
+                guard let self, let latest = self.threadMetadataSnapshot(id) else { return false }
+                return latest.isCold && !self.dirtyThreadIDs.contains(id) && !self.deletedThreadIDs.contains(id)
+            },
+            onLoaded: { [weak self] turns, shouldHydrate in
+                guard let self else { return }
+                self.touchHydrated(id)
+                self.evictColdThreadsIfNeeded()
+                if shouldHydrate {
+                    self.hydrateInPlace(id, evict: false)
+                }
+            })
+    }
+
+    func touchHydrated(_ id: UUID) {
         if hydratedOrder.last == id { return }
         hydratedOrder.removeAll { $0 == id }
         hydratedOrder.append(id)
     }
 
-    private func cacheColdTurns(_ turns: [BrowserAskTurn], for id: UUID) {
-        coldReadCache[id] = turns
-        touchHydrated(id)
-        evictColdThreadsIfNeeded()
-    }
-
     private func loadColdTurns(for id: UUID, waitForPendingWrite: Bool = false) -> [BrowserAskTurn]? {
-        if let cached = coldReadCache[id] {
-            touchHydrated(id)
-            return cached
-        }
         let url = threadArchive(for: id).url
-        // Per-thread files are written atomically, so skip `archiveQueue.sync` unless this file has a queued write.
-        let result: Result<[BrowserAskTurn], Error>
-        if OhmLocalArchiveQueue.hasPending(url) {
-            if waitForPendingWrite {
-                result = archiveQueue.sync { Result { try Self.readChecked(BrowserAskThread.self, from: url).turns } }
-            } else {
-                scheduleAsyncHydration(for: id, from: url, hydrate: true)
-                return nil
-            }
-        } else {
-            result = Result { try Self.readChecked(BrowserAskThread.self, from: url).turns }
-        }
-        switch result {
-        case .success(let turns):
-            failedHydrationThreadIDs.remove(id)
-            cacheColdTurns(turns, for: id)
+        switch threadArchiveCoordinator.readTurnsSync(from: url, id: id, waitForPendingWrite: waitForPendingWrite) {
+        case .loaded(let turns):
+            touchHydrated(id)
+            evictColdThreadsIfNeeded()
             return turns
-        case .failure:
-            failedHydrationThreadIDs.insert(id)
+        case .deferredToAsync:
+            scheduleAsyncHydration(for: id, from: url, hydrate: true)
+            return nil
+        case .failed:
             return nil
         }
     }
@@ -3897,7 +3959,7 @@ final class AskSessionStore {
             _threads[index].coldSummary = nil
         }
         signalContentChanged(for: id)
-        coldReadCache.removeValue(forKey: id)
+        threadArchiveCoordinator.removeCachedTurns(for: id)
         touchHydrated(id)
         syncShellStatusIfChanged()
         if evict { evictColdThreadsIfNeeded() }
@@ -3905,9 +3967,8 @@ final class AskSessionStore {
 
     /// Releases cached turns, non-pinned hydrated threads, and Ask rendering caches under memory pressure.
     func relieveMemoryPressure(_ level: MemoryPressureLevel) {
-        hoverPrefetchTask?.cancel()
-        hoverPrefetchTask = nil
-        coldReadCache.removeAll()
+        threadArchiveCoordinator.cancelHoverPrefetch()
+        threadArchiveCoordinator.removeAllCachedTurns()
         evictColdThreadsIfNeeded(limit: 0)
         OrbitAskPictureView.relieveMemoryPressure()
         OrbitCodeText.relieveMemoryPressure()
@@ -3926,14 +3987,14 @@ final class AskSessionStore {
             guard let index = threadIndex(id) else { continue }
             let thread = _threads[index]
             let isHydrated = !thread.isCold
-            let hasColdCache = coldReadCache[id] != nil
+            let hasColdCache = threadArchiveCoordinator.hasCachedTurns(id)
             guard isHydrated || hasColdCache else { continue }
             let isProtected =
                 pinned.contains(id) || thread.isRunning || thread.pendingApproval != nil || dirtyThreadIDs.contains(id)
             if isProtected { continue }
             nonPinnedResident += 1
             if nonPinnedResident <= limit { continue }
-            if hasColdCache { coldReadCache.removeValue(forKey: id) }
+            if hasColdCache { threadArchiveCoordinator.removeCachedTurns(for: id) }
             if isHydrated, persistedThreadIDs.contains(id) {
                 withMutation(keyPath: \.threads) {
                     _threads[index] = AskThreadSummary(of: thread).stub
@@ -3943,7 +4004,7 @@ final class AskSessionStore {
         }
         hydratedOrder.removeAll { id in
             guard let index = threadIndex(id) else { return true }
-            return _threads[index].isCold && coldReadCache[id] == nil
+            return _threads[index].isCold && !threadArchiveCoordinator.hasCachedTurns(id)
         }
         if evicted { syncShellStatusIfChanged() }
     }
@@ -3967,7 +4028,7 @@ final class AskSessionStore {
         indexesDirty = true
         if content {
             signalContentChanged(for: id)
-            coldReadCache.removeValue(forKey: id)
+            threadArchiveCoordinator.removeCachedTurns(for: id)
         }
         markDirty(id, content: content)
         syncShellStatusIfChanged()
@@ -4029,7 +4090,7 @@ final class AskSessionStore {
         } else if wasRunning, isAsking != wasAsking {
             restartLedger?.note(id, isAwaitingApproval: isAsking)
         }
-        coldReadCache.removeValue(forKey: id)
+        threadArchiveCoordinator.removeCachedTurns(for: id)
         markDirty(id, content: true)
         if syncsShell { syncShellStatusIfChanged() }
     }
@@ -4141,7 +4202,9 @@ final class AskSessionStore {
         let wantsIndex = indexDirty && (forceAllDirty || queuedIndexVersion != indexEditVersion)
         var writes: [(id: UUID, url: URL, version: UInt64, turn: Int, thread: BrowserAskThread)] = []
         for id in dirtyThreadIDs {
-            guard let index = threadIndex(id), !_threads[index].isCold, !failedHydrationThreadIDs.contains(id) else {
+            guard let index = threadIndex(id), !_threads[index].isCold,
+                !threadArchiveCoordinator.hasFailed(id)
+            else {
                 continue
             }
             let version = threadEditVersion[id, default: 0]
@@ -4407,6 +4470,26 @@ final class AskSessionStore {
     private func initialModelTitle(providerID: String?, modelID: String?, hostDeviceID: UUID? = nil) -> String? {
         let provider = provider(providerID, for: hostDeviceID)
         return (provider?.models.first { $0.id == modelID } ?? provider?.defaultModel)?.title
+    }
+
+    func scheduleFolderRefresh(for paths: [String]) {
+        let missing = paths.filter { path in
+            !pendingFolderChecks.contains(path)
+                && (resolvedPaths[path] == nil || folderAvailability[path] == nil)
+        }
+        guard !missing.isEmpty else { return }
+        pendingFolderChecks.formUnion(missing)
+        Task { @MainActor [weak self] in
+            let (resolved, available) = await AskThreadArchive.resolveFolders(missing)
+            guard let self else { return }
+            self.pendingFolderChecks.subtract(missing)
+            for (raw, whole) in resolved where self.resolvedPaths[raw] != whole {
+                self.resolvedPaths[raw] = whole
+            }
+            for (path, exists) in available where self.folderAvailability[path] != exists {
+                self.folderAvailability[path] = exists
+            }
+        }
     }
 
     static func isFolder(_ path: String) -> Bool {

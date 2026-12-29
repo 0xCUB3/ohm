@@ -57,18 +57,37 @@ extension AskSessionStore {
         guard let spaceID, areUnlocked([spaceID]), shown[spaceID] != .new else { return nil }
         access(keyPath: \.threads)
         if case .chat(let id) = shown[spaceID],
-            let chat = threadContentSnapshot(id), isVisible(chat), self.spaceID(of: chat) == spaceID
+            let meta = threadMetadataSnapshot(id), isVisible(meta), self.spaceID(of: meta) == spaceID
         {
-            return chat
+            if meta.isCold {
+                if let cached = threadArchiveCoordinator.cachedTurns(for: id) {
+                    touchHydrated(id)
+                    var hydrated = meta
+                    hydrated.turns = cached
+                    hydrated.coldSummary = nil
+                    return hydrated
+                }
+                requestAsyncHydration(id)
+            } else {
+                touchHydrated(id)
+            }
+            return meta
         }
         return visibleThreads.first { $0.isListedChat && !$0.isSettled && self.spaceID(of: $0) == spaceID }
     }
 
-    /// Makes chat `id` the one its Space shows.
+    /// Makes chat `id` the one its Space shows without blocking the main actor on disk I/O.
     func show(_ id: UUID) {
-        guard let chat = visibleThread(id), let spaceID = spaceID(of: chat) else { return }
+        guard let chat = threadMetadata(id), isVisible(chat), let spaceID = spaceID(of: chat) else { return }
         shown[spaceID] = .chat(id)
-        hydrateInPlace(id)
+        if chat.isCold {
+            requestAsyncHydration(id)
+        } else {
+            touchHydrated(id)
+        }
+        if staleRemoteVersions[id] != nil {
+            Task { @MainActor [weak self] in await self?.loadTurns(of: id) }
+        }
         markRead(id)
         // One that couldn't take its results when they came, as in a locked Space, takes them now.
         if chat.owesWake { flushPendingWakes(in: id) }

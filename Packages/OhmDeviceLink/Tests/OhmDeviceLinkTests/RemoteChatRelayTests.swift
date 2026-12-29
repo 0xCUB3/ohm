@@ -1881,6 +1881,138 @@ struct RemoteChatRelayTests {
             }
         }
     }
+
+    @Test("Negotiated incremental session delta returns unchanged marker and cuts 100-turn updates over 95%")
+    func incrementalSessionDeltaNegotiationAndPayloadSavings() async throws {
+        let sessionID = UUID()
+        let baseDate = Date(timeIntervalSinceReferenceDate: 700_000_000)
+        var messages: [RemoteChatMessage] = []
+        for index in 0..<100 {
+            let promptText = String(repeating: "Prompt \(index) details. ", count: 10)
+            let replyText = String(repeating: "Reply \(index) content with analysis and code. ", count: 120)
+            messages.append(
+                RemoteChatMessage(
+                    id: UUID(), role: "user", text: promptText,
+                    timestamp: baseDate.addingTimeInterval(Double(index * 10))))
+            messages.append(
+                RemoteChatMessage(
+                    id: UUID(), role: "assistant", text: replyText,
+                    timestamp: baseDate.addingTimeInterval(Double(index * 10 + 1))))
+        }
+        let storeBox = LockedBox<[RemoteChatMessage]>(messages)
+        let seenRequests = LockedBox<[RemoteChatSessionRequest]>([])
+        let relay = AgentRelayCapability(
+            onListChatSessions: {
+                let current = storeBox.value
+                let rev = RemoteChatSessionDetail.revision(
+                    of: current.map { RemoteChatMessageDigest(id: $0.id, digest: $0.contentDigest) })
+                var summary = RemoteChatSessionSummary(
+                    id: sessionID, title: "Long chat", spaceName: "Work", preview: "Done",
+                    updatedAt: baseDate, isRunning: false, messageCount: current.count)
+                summary.sessionRevision = rev
+                var list = RemoteChatList([summary], isComplete: true)
+                list.deltaSyncVersion = 1
+                return list
+            },
+            onFetchChatSessionRequest: { req in
+                seenRequests.mutate { $0.append(req) }
+                let current = storeBox.value
+                let digests = current.map { RemoteChatMessageDigest(id: $0.id, digest: $0.contentDigest) }
+                let rev = RemoteChatSessionDetail.revision(of: digests)
+                var summary = RemoteChatSessionSummary(
+                    id: sessionID, title: "Long chat", spaceName: "Work", preview: "Done",
+                    updatedAt: baseDate, isRunning: false, messageCount: current.count)
+                summary.sessionRevision = rev
+                if req.sinceRevision == rev {
+                    return RemoteChatSessionDetail(session: summary, messages: [], unchanged: true)
+                }
+                if let known = req.knownMessageDigests, !known.isEmpty {
+                    let knownMap = Dictionary(known.map { ($0.id, $0.digest) }, uniquingKeysWith: { _, last in last })
+                    let changed = zip(current, digests).compactMap { msg, dig in
+                        knownMap[dig.id] == dig.digest ? nil : msg
+                    }
+                    let currentIDs = Set(digests.map(\.id))
+                    let removed = known.map(\.id).filter { !currentIDs.contains($0) }
+                    if changed.isEmpty && removed.isEmpty {
+                        return RemoteChatSessionDetail(session: summary, messages: [], unchanged: true)
+                    }
+                    return RemoteChatSessionDetail(
+                        session: summary, messages: changed, isIncremental: true,
+                        removedMessageIDs: removed.isEmpty ? nil : removed)
+                }
+                return RemoteChatSessionDetail(session: summary, messages: current)
+            },
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") })
+
+        let (host, clientSession, _) = try await connect(scope: .tabsOnly, relay)
+        defer {
+            Task {
+                await host.close()
+                await clientSession.close()
+            }
+        }
+        let client = DeviceLinkClient(session: clientSession)
+
+        let list = try await client.listChatSessions()
+        #expect(list.deltaSyncVersion == 1)
+        let listedRev = try #require(list.chats.first?.sessionRevision)
+
+        // Full baseline fetch.
+        let full = try await client.fetchChatSession(sessionID)
+        let fullBytes = try DeviceLinkCodec.encode(full).count
+        let baselineDigests = full.messageDigests()
+        #expect(full.messages.count == 200)
+        #expect(full.session.sessionRevision == listedRev)
+        #expect(full.unchanged == nil)
+        #expect(full.isIncremental == nil)
+
+        // Unchanged check transfers zero transcript messages.
+        let unchanged = try await client.fetchChatSession(sessionID, sinceRevision: listedRev)
+        let unchangedBytes = try DeviceLinkCodec.encode(unchanged).count
+        #expect(unchanged.unchanged == true)
+        #expect(unchanged.messages.isEmpty)
+        #expect(unchangedBytes < 1_000)
+
+        // Mutate the last reply and drop the oldest prompt/reply pair.
+        let removedIDs = Array(full.messages.prefix(2).map(\.id))
+        let updatedLastID = full.messages[199].id
+        let updatedReply = RemoteChatMessage(
+            id: updatedLastID, role: "assistant",
+            text: String(repeating: "Updated final reply. ", count: 120),
+            timestamp: baseDate.addingTimeInterval(1_000))
+        storeBox.mutate { current in
+            current.removeFirst(2)
+            current[current.count - 1] = updatedReply
+        }
+
+        let delta = try await client.fetchChatSession(
+            sessionID, sinceRevision: listedRev, knownMessageDigests: baselineDigests)
+        let deltaBytes = try DeviceLinkCodec.encode(delta).count
+        #expect(delta.isIncremental == true)
+        #expect(delta.messages == [updatedReply])
+        #expect(delta.removedMessageIDs == removedIDs)
+        #expect(deltaBytes < fullBytes / 20)
+
+        // Backward compatibility: older host ignoring optional request fields still serves full detail.
+        let legacyRelay = AgentRelayCapability(
+            onFetchChatSession: { id in
+                id == sessionID ? RemoteChatSessionDetail(session: full.session, messages: storeBox.value) : nil
+            },
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") })
+        let (legacyHost, legacyClientSession, _) = try await connect(scope: .tabsOnly, legacyRelay)
+        defer {
+            Task {
+                await legacyHost.close()
+                await legacyClientSession.close()
+            }
+        }
+        let legacyClient = DeviceLinkClient(session: legacyClientSession)
+        let legacyDetail = try await legacyClient.fetchChatSession(
+            sessionID, sinceRevision: listedRev, knownMessageDigests: baselineDigests)
+        #expect(legacyDetail.unchanged == nil)
+        #expect(legacyDetail.isIncremental == nil)
+        #expect(legacyDetail.messages.count == 198)
+    }
 }
 
 private actor TestApprovalHost {

@@ -526,6 +526,8 @@ public struct RemoteChatSessionSummary: Identifiable, Codable, Sendable, Equatab
     public var hasChildPendingApproval: Bool?
     /// Generic pending background items (schedules, watches, timers) keeping this chat waiting.
     public var pendingBackgroundTasks: [RemotePendingBackgroundTask]?
+    /// Deterministic content revision over the session's messages (nil from older hosts).
+    public var sessionRevision: Int?
     /// The last live frame of the running turn that a snapshot of the chat already tells of. Never set in a list.
     public var streamSequence: Int?
 
@@ -548,6 +550,8 @@ public struct RemoteChatList: Codable, Sendable, Equatable {
     public var delegationVersion: Int?
     /// Non-nil (>= 1) once the host honors out-of-band `RemoteChatSendRequest.handoffContext`.
     public var handoffContextVersion: Int?
+    /// Non-nil (>= 1) once the host supports incremental session deltas and unchanged checks.
+    public var deltaSyncVersion: Int?
     public var chats: [RemoteChatSessionSummary]
     /// True when omitted chats are deleted (Ohm sets this; `ohmd` knows only its own runs).
     public var isComplete: Bool
@@ -644,6 +648,65 @@ public struct RemoteChatActionReceipt: Identifiable, Codable, Sendable, Equatabl
     }
 }
 
+/// Deterministic FNV-1a 64-bit hash for cross-process content revisions and delta checks.
+private struct DeviceLinkFNV64 {
+    private(set) var value: UInt64 = 14_695_981_039_346_656_037
+
+    mutating func mix(byte: UInt8) {
+        value ^= UInt64(byte)
+        value &*= 1_099_511_628_211
+    }
+
+    mutating func mix(_ bytes: some Sequence<UInt8>) {
+        for byte in bytes { mix(byte: byte) }
+    }
+
+    mutating func mix(_ number: UInt64) {
+        var little = number.littleEndian
+        withUnsafeBytes(of: &little) { mix($0) }
+    }
+
+    mutating func mix(_ value: Bool) { mix(byte: value ? 1 : 0) }
+
+    mutating func mix(_ text: String) {
+        let utf8 = text.utf8
+        mix(UInt64(utf8.count))
+        mix(utf8)
+    }
+
+    mutating func mix(_ optional: String?) {
+        guard let optional else { return mix(byte: 0) }
+        mix(byte: 1)
+        mix(optional)
+    }
+
+    mutating func mix(_ id: UUID) {
+        withUnsafeBytes(of: id.uuid) { mix($0) }
+    }
+
+    mutating func mix(_ date: Date) {
+        mix(date.timeIntervalSinceReferenceDate.bitPattern)
+    }
+
+    mutating func mix(_ data: Data?) {
+        guard let data else { return mix(byte: 0) }
+        mix(byte: 1)
+        mix(UInt64(data.count))
+        mix(data)
+    }
+}
+
+/// Identifies a cached message version on the client so a host can send only changed or added messages.
+public struct RemoteChatMessageDigest: Codable, Sendable, Equatable, Hashable {
+    public let id: UUID
+    public let digest: UInt64
+
+    public init(id: UUID, digest: UInt64) {
+        self.id = id
+        self.digest = digest
+    }
+}
+
 public struct RemoteChatMessage: Identifiable, Codable, Sendable, Equatable, Hashable {
     public let id: UUID
     public let role: String
@@ -673,6 +736,88 @@ public struct RemoteChatMessage: Identifiable, Codable, Sendable, Equatable, Has
             memoryReceipts, pendingApprovals, actionReceipts
         )
     }
+
+    /// Deterministic content digest over every wire field of this message.
+    public var contentDigest: UInt64 {
+        var hash = DeviceLinkFNV64()
+        hash.mix(id)
+        hash.mix(role)
+        hash.mix(text)
+        hash.mix(timestamp)
+        hash.mix(isStreaming)
+        hash.mix(routeLabel)
+        hash.mix(errorMessage)
+        hash.mix(wasStopped.map { $0 ? UInt64(2) : UInt64(1) } ?? UInt64(0))
+        if let memoryReceipts {
+            hash.mix(byte: 1)
+            hash.mix(UInt64(memoryReceipts.count))
+            for item in memoryReceipts {
+                hash.mix(item.id)
+                hash.mix(item.title)
+                hash.mix(item.filePath)
+                hash.mix(item.scopeLabel)
+                hash.mix(item.matchReason)
+                hash.mix(item.score.bitPattern)
+                hash.mix(item.excerpt)
+                hash.mix(UInt64(bitPattern: Int64(item.tokenCost)))
+            }
+        } else {
+            hash.mix(byte: 0)
+        }
+        if let pendingApprovals {
+            hash.mix(byte: 1)
+            hash.mix(UInt64(pendingApprovals.count))
+            for item in pendingApprovals {
+                hash.mix(item.id)
+                hash.mix(item.summary)
+                hash.mix(item.site)
+                hash.mix(item.toolName)
+                hash.mix(item.kind)
+                hash.mix(item.candidatePath)
+                hash.mix(item.detail)
+                hash.mix(item.actionVerb)
+                hash.mix(item.isUndoable.map { $0 ? UInt64(2) : UInt64(1) } ?? UInt64(0))
+                hash.mix(item.reason)
+                hash.mix(item.alwaysTitle)
+                hash.mix(item.appName)
+                hash.mix(item.opensSettings.map { $0 ? UInt64(2) : UInt64(1) } ?? UInt64(0))
+                hash.mix(item.canTakeover.map { $0 ? UInt64(2) : UInt64(1) } ?? UInt64(0))
+                if let diffs = item.fieldDiffs {
+                    hash.mix(byte: 1)
+                    hash.mix(UInt64(diffs.count))
+                    for key in diffs.keys.sorted() {
+                        hash.mix(key)
+                        hash.mix(diffs[key])
+                    }
+                } else {
+                    hash.mix(byte: 0)
+                }
+                if let signIn = item.signInNeed, let encoded = try? DeviceLinkCodec.encode(signIn) {
+                    hash.mix(encoded)
+                } else {
+                    hash.mix(byte: 0)
+                }
+            }
+        } else {
+            hash.mix(byte: 0)
+        }
+        if let actionReceipts {
+            hash.mix(byte: 1)
+            hash.mix(UInt64(actionReceipts.count))
+            for item in actionReceipts {
+                hash.mix(item.id)
+                hash.mix(item.outcome)
+                hash.mix(item.summary)
+                hash.mix(item.detail)
+                hash.mix(item.folderPath)
+                hash.mix(item.timestamp)
+            }
+        } else {
+            hash.mix(byte: 0)
+        }
+        hash.mix(record)
+        return hash.value
+    }
 }
 
 public struct RemoteChatSessionDetail: Codable, Sendable, Equatable {
@@ -681,13 +826,40 @@ public struct RemoteChatSessionDetail: Codable, Sendable, Equatable {
 
     public let session: RemoteChatSessionSummary
     public let messages: [RemoteChatMessage]
+    /// True when the client's requested `sinceRevision` or message digests already match the host.
+    public var unchanged: Bool?
+    /// True when `messages` holds only added or changed messages rather than the full transcript.
+    public var isIncremental: Bool?
+    /// Message IDs removed on the host when `isIncremental == true`.
+    public var removedMessageIDs: [UUID]?
 
     /// Whether each reply has its turn's ID, as Ohm's do and `ohmd`'s don't. A prompt alone can't tell a turn from an
     /// earlier one that said the same.
     public var namesTurns: Bool { messages.contains { $0.role == "assistant" && $0.record != nil } }
 
-    public init(session: RemoteChatSessionSummary, messages: [RemoteChatMessage]) {
-        (self.session, self.messages) = (session, messages)
+    public init(
+        session: RemoteChatSessionSummary, messages: [RemoteChatMessage],
+        unchanged: Bool? = nil, isIncremental: Bool? = nil, removedMessageIDs: [UUID]? = nil
+    ) {
+        self.session = session
+        self.messages = messages
+        self.unchanged = unchanged
+        self.isIncremental = isIncremental
+        self.removedMessageIDs = removedMessageIDs
+    }
+
+    public func messageDigests() -> [RemoteChatMessageDigest] {
+        messages.map { RemoteChatMessageDigest(id: $0.id, digest: $0.contentDigest) }
+    }
+
+    public static func revision(of digests: [RemoteChatMessageDigest]) -> Int {
+        var hash = DeviceLinkFNV64()
+        hash.mix(UInt64(digests.count))
+        for item in digests {
+            hash.mix(item.id)
+            hash.mix(item.digest)
+        }
+        return Int(truncatingIfNeeded: hash.value & UInt64(Int.max))
     }
 
     /// Returns a copy whose JSON encoding stays within `maxEncodedBytes` (safely below
@@ -695,6 +867,7 @@ public struct RemoteChatSessionDetail: Codable, Sendable, Equatable {
     /// messages first while retaining the newest message, then sheds bulky optional details
     /// and truncates `text` on Unicode scalar boundaries if a single message is still oversized.
     public func boundedForTransport(maxEncodedBytes: Int = defaultMaxEncodedBytes) -> RemoteChatSessionDetail {
+        if unchanged == true { return self }
         let encoder = DeviceLinkCodec.encoder
         func fits(_ value: RemoteChatSessionDetail) -> Bool {
             ((try? encoder.encode(value).count) ?? Int.max) <= maxEncodedBytes
@@ -705,15 +878,30 @@ public struct RemoteChatSessionDetail: Codable, Sendable, Equatable {
         boundedSession.preview = String(session.preview.prefix(160))
         var bareSession = session
         bareSession.preview = ""
-        let clampedSelf = RemoteChatSessionDetail(session: boundedSession, messages: messages)
+        let clampedSelf = RemoteChatSessionDetail(
+            session: boundedSession, messages: messages, unchanged: unchanged,
+            isIncremental: isIncremental, removedMessageIDs: removedMessageIDs)
         if fits(clampedSelf) { return clampedSelf }
-        guard let last = messages.last else { return RemoteChatSessionDetail(session: bareSession, messages: []) }
+        guard let last = messages.last else {
+            return RemoteChatSessionDetail(
+                session: bareSession, messages: [], unchanged: unchanged,
+                isIncremental: isIncremental, removedMessageIDs: removedMessageIDs)
+        }
 
-        if fits(RemoteChatSessionDetail(session: boundedSession, messages: [last])) {
+        if fits(
+            RemoteChatSessionDetail(
+                session: boundedSession, messages: [last], unchanged: unchanged,
+                isIncremental: isIncremental, removedMessageIDs: removedMessageIDs))
+        {
             let count = Self.largestFit(in: 1...messages.count) {
-                fits(RemoteChatSessionDetail(session: boundedSession, messages: Array(messages.suffix($0))))
+                fits(
+                    RemoteChatSessionDetail(
+                        session: boundedSession, messages: Array(messages.suffix($0)), unchanged: unchanged,
+                        isIncremental: isIncremental, removedMessageIDs: removedMessageIDs))
             }
-            return RemoteChatSessionDetail(session: boundedSession, messages: Array(messages.suffix(count)))
+            return RemoteChatSessionDetail(
+                session: boundedSession, messages: Array(messages.suffix(count)), unchanged: unchanged,
+                isIncremental: isIncremental, removedMessageIDs: removedMessageIDs)
         }
 
         let originalText = last.text
@@ -732,7 +920,8 @@ public struct RemoteChatSessionDetail: Codable, Sendable, Equatable {
                         isStreaming: last.isStreaming, routeLabel: routeLabel, errorMessage: errorMessage,
                         wasStopped: last.wasStopped, memoryReceipts: memoryReceipts,
                         pendingApprovals: pendingApprovals, actionReceipts: actionReceipts)
-                ])
+                ],
+                unchanged: unchanged, isIncremental: isIncremental, removedMessageIDs: removedMessageIDs)
         }
         func fittedTruncatedText() -> RemoteChatSessionDetail? {
             let full = build(text: originalText)
@@ -813,8 +1002,18 @@ public struct RemoteAccessUpgradeResponse: Codable, Sendable, Equatable {
 public struct RemoteChatSessionRequest: Codable, Sendable, Equatable {
     public let sessionID: UUID
     public let turnID: String?
+    public let sinceRevision: Int?
+    public let knownMessageDigests: [RemoteChatMessageDigest]?
 
-    public init(sessionID: UUID, turnID: String? = nil) { (self.sessionID, self.turnID) = (sessionID, turnID) }
+    public init(
+        sessionID: UUID, turnID: String? = nil, sinceRevision: Int? = nil,
+        knownMessageDigests: [RemoteChatMessageDigest]? = nil
+    ) {
+        self.sessionID = sessionID
+        self.turnID = turnID
+        self.sinceRevision = sinceRevision
+        self.knownMessageDigests = knownMessageDigests
+    }
 }
 
 /// Asks a Mac what one step of a chat ran, changed or found.
@@ -1148,8 +1347,14 @@ public struct DeviceLinkClient: Sendable {
         try await call("agents", "run", req)
     }
     public func listChatSessions() async throws -> RemoteChatList { try await call("agents", "sessions") }
-    public func fetchChatSession(_ sessionID: UUID) async throws -> RemoteChatSessionDetail {
-        try await call("agents", "session", RemoteChatSessionRequest(sessionID: sessionID))
+    public func fetchChatSession(
+        _ sessionID: UUID, sinceRevision: Int? = nil,
+        knownMessageDigests: [RemoteChatMessageDigest]? = nil
+    ) async throws -> RemoteChatSessionDetail {
+        try await call(
+            "agents", "session",
+            RemoteChatSessionRequest(
+                sessionID: sessionID, sinceRevision: sinceRevision, knownMessageDigests: knownMessageDigests))
     }
     public func fetchStepWork(_ workID: UUID, in sessionID: UUID) async throws -> AgentStepWork {
         try await call("agents", "work", RemoteStepWorkRequest(sessionID: sessionID, workID: workID))

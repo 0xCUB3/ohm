@@ -2506,6 +2506,10 @@ final class BrowserAskArchiveTests: XCTestCase {
         try FileManager.default.removeItem(at: dir.appending(path: "gone"))
         backend.hosted = [mini: [hostedChat("There", on: mini, at: 1, folder: "/Users/them/there")]]
         await store.hearFolders(of: mini)
+        _ = store.recentFolders(on: [nil, mini])
+        for _ in 0..<50 where store.recentFolders(on: [nil, mini]).map(\.name) != ["last", "first", "there"] {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         let folders = store.recentFolders(on: [nil, mini])
         XCTAssertEqual(folders.map(\.name), ["last", "first", "there"])
         XCTAssertEqual(folders.map(\.hostID), [nil, nil, mini])
@@ -2514,6 +2518,10 @@ final class BrowserAskArchiveTests: XCTestCase {
         let link = dir.appending(path: "link")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: dir.appending(path: "last"))
         store.send("Hi", in: store.startThread(in: open, workspacePath: link.path, select: false).id)
+        _ = store.recentFolders(on: [nil])
+        for _ in 0..<50 where store.recentFolders(on: [nil]).map(\.name) != ["last", "first"] {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         XCTAssertEqual(store.recentFolders(on: [nil]).map(\.name), ["last", "first"])
         XCTAssertEqual(store.folderChoices(in: open).count { $0.folder?.name != nil }, 3)
 

@@ -11,6 +11,19 @@ import os
 /// what they missed, until the reply settles.
 @MainActor
 final class OhmRemoteAskBackend: BrowserAskBackend {
+    // MARK: - Types
+
+    private struct SessionCacheKey: Hashable {
+        let hostID: UUID
+        let sessionID: UUID
+    }
+
+    private struct CachedRemoteSession {
+        var revision: Int
+        var messages: [RemoteChatMessage]
+        var digests: [RemoteChatMessageDigest]
+    }
+
     // MARK: - Static Variables
 
     private static let logger = Logger(subsystem: "app.ohm.browser", category: "RemoteAskBackend")
@@ -21,6 +34,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
     /// How soon a missing live frame is made up for.
     private static let gapInterval: Duration = .milliseconds(100)
     private static let silenceLimit: Duration = .seconds(30)
+    private static let maxCachedSessions = 16
 
     // MARK: - Variables
 
@@ -31,6 +45,9 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
     private var sessionByThread: [UUID: (hostID: UUID, sessionID: UUID)] = [:]
     private var knownSessionsByThread: [UUID: Set<UUID>] = [:]
     private var supportsHandoffContextByHost: [UUID: Bool] = [:]
+    private var supportsDeltaSyncByHost: [UUID: Bool] = [:]
+    private var sessionDeltaCache: [SessionCacheKey: CachedRemoteSession] = [:]
+    private var sessionDeltaOrder: [SessionCacheKey] = []
 
     // MARK: - Initializers
 
@@ -242,6 +259,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             }
             return
         }
+        cacheDeltaSnapshot(detail, sessionID: detail.session.id, on: host)
         var detailEpoch = sendStartEpoch
         var detailStep = sendStartStep
         let sessionID = detail.session.id
@@ -346,9 +364,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         while !Task.isCancelled, activeTurnsBySession[plannedSessionID] == turnID {
             if let terminal = liveTerminalEvent {
                 let (pollStartEpoch, pollStartStep) = (liveApprovalEpoch, stepsStarted)
-                if let finalSnapshot = try? await bridge.call(
-                    host, retryOnTransportError: true, { try await $0.fetchChatSession(sessionID) })
-                {
+                if let finalSnapshot = try? await fetchSessionDetail(sessionID, on: host) {
                     _ = reconcile(
                         finalSnapshot, readsReply: true, fetchedAtEpoch: pollStartEpoch,
                         fetchedAtStep: pollStartStep)
@@ -386,9 +402,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             if liveTerminalEvent != nil { continue }
             do {
                 let (pollStartEpoch, pollStartStep) = (liveApprovalEpoch, stepsStarted)
-                detail = try await bridge.call(host, retryOnTransportError: true) {
-                    try await $0.fetchChatSession(sessionID)
-                }
+                detail = try await fetchSessionDetail(sessionID, on: host)
                 (detailEpoch, detailStep) = (pollStartEpoch, pollStartStep)
                 lastAnswer = .now
                 if !liveStreamActive, liveTerminalEvent == nil { await listen() }
@@ -426,12 +440,17 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
     }
 
     func forget(threadID: UUID) {
-        sessionByThread.removeValue(forKey: threadID)
+        let host = sessionByThread.removeValue(forKey: threadID)?.hostID
         for sessionID in knownSessionsByThread.removeValue(forKey: threadID) ?? [] {
             activeTurnsBySession.removeValue(forKey: sessionID)
             lastClaimedTurnBySession.removeValue(forKey: sessionID)
             activeSubscriptionsBySession.removeValue(forKey: sessionID)?.task.cancel()
+            if let host { removeCachedSession(SessionCacheKey(hostID: host, sessionID: sessionID)) }
         }
+        sessionDeltaCache = sessionDeltaCache.filter { key, _ in
+            key.sessionID != threadID
+        }
+        sessionDeltaOrder.removeAll { sessionDeltaCache[$0] == nil }
     }
 
     private func releaseTurn(_ turnID: UUID, for sessionID: UUID, cancelSubscription: Bool = false) {
@@ -486,6 +505,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         let list = try await bridge.call(hostDeviceID, retryOnTransportError: true) { try await $0.listChatSessions() }
         guard list.isComplete else { throw CancellationError() }
         supportsHandoffContextByHost[hostDeviceID] = (list.handoffContextVersion ?? 0) >= 1
+        supportsDeltaSyncByHost[hostDeviceID] = (list.deltaSyncVersion ?? 0) >= 1
         bridge.negotiateNotifications(with: hostDeviceID, version: list.notificationRoutingVersion)
         return .init(
             chats: list.chats.map { Self.chat($0, on: hostDeviceID) }, spaceIDs: list.spaceIDs,
@@ -494,10 +514,107 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
     }
 
     func turns(of sessionID: UUID, on hostDeviceID: UUID) async throws -> [BrowserAskTurn] {
-        Self.turns(
-            in: try await bridge.call(hostDeviceID, retryOnTransportError: true) {
+        let detail = try await fetchSessionDetail(sessionID, on: hostDeviceID)
+        return await Self.decodeTurns(from: detail, on: hostDeviceID)
+    }
+
+    /// Fetches a remote session using negotiated incremental deltas when the host advertises `deltaSyncVersion >= 1`.
+    /// Falls back transparently to a full snapshot if the cache drifts or a revision mismatch occurs.
+    func fetchSessionDetail(_ sessionID: UUID, on hostDeviceID: UUID) async throws -> RemoteChatSessionDetail {
+        let key = SessionCacheKey(hostID: hostDeviceID, sessionID: sessionID)
+        let usesDelta = supportsDeltaSyncByHost[hostDeviceID] == true
+        let cached = usesDelta ? sessionDeltaCache[key] : nil
+        let response = try await bridge.call(hostDeviceID, retryOnTransportError: true) {
+            try await $0.fetchChatSession(
+                sessionID, sinceRevision: cached?.revision, knownMessageDigests: cached?.digests)
+        }
+        if response.unchanged == true {
+            if let cached {
+                touchCachedSession(key)
+                return RemoteChatSessionDetail(session: response.session, messages: cached.messages)
+            }
+            let full = try await bridge.call(hostDeviceID, retryOnTransportError: true) {
                 try await $0.fetchChatSession(sessionID)
-            }, on: hostDeviceID)
+            }
+            cacheDeltaSnapshot(full, sessionID: sessionID, on: hostDeviceID)
+            return full
+        }
+        if response.isIncremental == true {
+            guard let cached else {
+                let full = try await bridge.call(hostDeviceID, retryOnTransportError: true) {
+                    try await $0.fetchChatSession(sessionID)
+                }
+                cacheDeltaSnapshot(full, sessionID: sessionID, on: hostDeviceID)
+                return full
+            }
+            let merged = Self.mergeIncremental(response, onto: cached.messages)
+            let digests = merged.map { RemoteChatMessageDigest(id: $0.id, digest: $0.contentDigest) }
+            let computedRevision = RemoteChatSessionDetail.revision(of: digests)
+            if let expected = response.session.sessionRevision, expected != computedRevision {
+                removeCachedSession(key)
+                let full = try await bridge.call(hostDeviceID, retryOnTransportError: true) {
+                    try await $0.fetchChatSession(sessionID)
+                }
+                cacheDeltaSnapshot(full, sessionID: sessionID, on: hostDeviceID)
+                return full
+            }
+            storeCachedSession(
+                CachedRemoteSession(revision: computedRevision, messages: merged, digests: digests), for: key)
+            return RemoteChatSessionDetail(session: response.session, messages: merged)
+        }
+        cacheDeltaSnapshot(response, sessionID: sessionID, on: hostDeviceID)
+        return response
+    }
+
+    private func cacheDeltaSnapshot(_ detail: RemoteChatSessionDetail, sessionID: UUID, on hostDeviceID: UUID) {
+        guard supportsDeltaSyncByHost[hostDeviceID] == true,
+            detail.unchanged != true, detail.isIncremental != true,
+            let revision = detail.session.sessionRevision
+        else { return }
+        let digests = detail.messageDigests()
+        // Never cache a transport-truncated detail as a complete baseline.
+        guard RemoteChatSessionDetail.revision(of: digests) == revision else { return }
+        storeCachedSession(
+            CachedRemoteSession(revision: revision, messages: detail.messages, digests: digests),
+            for: SessionCacheKey(hostID: hostDeviceID, sessionID: sessionID))
+    }
+
+    private func storeCachedSession(_ entry: CachedRemoteSession, for key: SessionCacheKey) {
+        sessionDeltaCache[key] = entry
+        touchCachedSession(key)
+        while sessionDeltaOrder.count > Self.maxCachedSessions {
+            let evicted = sessionDeltaOrder.removeFirst()
+            sessionDeltaCache.removeValue(forKey: evicted)
+        }
+    }
+
+    private func touchCachedSession(_ key: SessionCacheKey) {
+        if sessionDeltaOrder.last == key { return }
+        sessionDeltaOrder.removeAll { $0 == key }
+        sessionDeltaOrder.append(key)
+    }
+
+    private func removeCachedSession(_ key: SessionCacheKey) {
+        sessionDeltaCache.removeValue(forKey: key)
+        sessionDeltaOrder.removeAll { $0 == key }
+    }
+
+    nonisolated static func mergeIncremental(
+        _ delta: RemoteChatSessionDetail, onto existing: [RemoteChatMessage]
+    ) -> [RemoteChatMessage] {
+        let removed = Set(delta.removedMessageIDs ?? [])
+        var merged = existing.filter { !removed.contains($0.id) }
+        var indexByID = Dictionary(
+            merged.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        for message in delta.messages {
+            if let index = indexByID[message.id] {
+                merged[index] = message
+            } else {
+                indexByID[message.id] = merged.count
+                merged.append(message)
+            }
+        }
+        return merged
     }
 
     func work(_ workID: UUID, of sessionID: UUID, on hostDeviceID: UUID) async -> AgentStepWork? {
@@ -610,16 +727,21 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         let pendingTasksStamp = thread.remotePendingBackgroundTasks.map {
             "\($0.id):\($0.title):\($0.command?.count ?? 0):\($0.output?.count ?? 0):\($0.output?.suffix(64) ?? "")"
         }.joined(separator: ",")
+        let revisionSuffix = summary.sessionRevision.map { " r\($0)" } ?? ""
         thread.remoteVersion =
             "\(summary.messageCount) \(summary.isRunning) \(thread.hasPendingSecretPrompt) "
             + "\(thread.remoteIsWaitingForBackgroundWork) \(thread.remoteHasChildPendingApproval) \(waitingStamp) "
             + "\(pendingTasksStamp) "
             + "\(summary.parentThreadID?.uuidString ?? "") \(summary.updatedAt.timeIntervalSinceReferenceDate) "
-            + BrowserAskPageContext.fingerprint(of: summary.preview)
+            + BrowserAskPageContext.fingerprint(of: summary.preview) + revisionSuffix
         return BrowserAskHostedChat(thread: thread, isWithheld: summary.isWithheld ?? false)
     }
 
-    static func turns(in detail: RemoteChatSessionDetail, on mac: UUID) -> [BrowserAskTurn] {
+    @concurrent static func decodeTurns(from detail: RemoteChatSessionDetail, on mac: UUID) async -> [BrowserAskTurn] {
+        Self.turns(in: detail, on: mac)
+    }
+
+    nonisolated static func turns(in detail: RemoteChatSessionDetail, on mac: UUID) -> [BrowserAskTurn] {
         zip(detail.messages, detail.messages.dropFirst()).compactMap { prompt, reply in
             guard prompt.role == "user", reply.role == "assistant" else { return nil }
             let kept = reply.record.flatMap { try? DeviceLinkCodec.decode(BrowserAskTurn.self, from: $0) }
@@ -644,8 +766,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
     // MARK: - Actions - Memory
 
     func memoryReceipts(sessionID: UUID, hostDeviceID: UUID) async -> [UUID: [BrowserAskMemoryReceipt]]? {
-        guard let detail = try? await bridge.call(hostDeviceID, { try await $0.fetchChatSession(sessionID) })
-        else { return nil }
+        guard let detail = try? await fetchSessionDetail(sessionID, on: hostDeviceID) else { return nil }
         let replies = detail.messages.filter { $0.role == "assistant" }
         return Dictionary(
             replies.map { ($0.id, ($0.memoryReceipts ?? []).map(Self.receipt)) }, uniquingKeysWith: { _, last in last })
@@ -700,14 +821,14 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         }
     }
 
-    private static func receipt(_ receipt: RemoteChatMemoryReceipt) -> BrowserAskMemoryReceipt {
+    nonisolated private static func receipt(_ receipt: RemoteChatMemoryReceipt) -> BrowserAskMemoryReceipt {
         BrowserAskMemoryReceipt(
             id: receipt.id, title: receipt.title, filePath: receipt.filePath, scopeLabel: receipt.scopeLabel,
             matchReason: receipt.matchReason, score: receipt.score, excerpt: receipt.excerpt,
             tokenCost: receipt.tokenCost)
     }
 
-    private static func approval(_ approval: RemoteChatApproval) -> BrowserAskApproval {
+    nonisolated private static func approval(_ approval: RemoteChatApproval) -> BrowserAskApproval {
         var shown = BrowserAskApproval(
             id: approval.id, summary: approval.summary, site: approval.site, toolName: approval.toolName,
             kind: BrowserAskApproval.Kind(rawValue: approval.kind) ?? .action,
@@ -721,7 +842,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         return shown
     }
 
-    private static func actionReceipt(_ receipt: RemoteChatActionReceipt) -> BrowserAskActionReceipt {
+    nonisolated private static func actionReceipt(_ receipt: RemoteChatActionReceipt) -> BrowserAskActionReceipt {
         BrowserAskActionReceipt(
             id: receipt.id, outcome: BrowserAskActionReceipt.Outcome(rawValue: receipt.outcome) ?? .allowed,
             summary: receipt.summary, detail: receipt.detail, folderPath: receipt.folderPath,
