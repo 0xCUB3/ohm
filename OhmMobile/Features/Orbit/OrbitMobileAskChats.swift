@@ -76,7 +76,6 @@ struct OrbitMobileAskChatList: View {
             if !shelves.settled.isEmpty { settledSection(shelves.settled, ctx) }
         }
         .listStyle(.sidebar).listSectionSpacing(.compact)
-        .contentMargins(.horizontal, 12, for: .scrollContent)
         .transaction(value: query) { $0.animation = nil }
         .animation(
             OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion),
@@ -273,7 +272,7 @@ struct OrbitMobileAskChatList: View {
             }
             .equatable()
             // Set inside the equatable view, neither of these reaches the list.
-            .listRowInsets(EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10))
+            .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
             .listRowBackground(ground)
         }
     }
@@ -468,7 +467,7 @@ private struct OrbitMobileAskChatHeader: View {
                     )
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 16)
             .padding(.vertical, 6)
         }
     }

@@ -755,7 +755,7 @@ struct OrbitSelectedTabPill: View {
     static let darkHighlight = Color.white.opacity(0.12)
     static let darkSplitHighlight = Color.white.opacity(0.08)
     static let darkBorder = Color.white.opacity(0.16)
-    static let lightHighlight = Color.white.opacity(0.28)
+    static let lightHighlight = Color.white.opacity(0.72)
     static let lightBorder = Color.black.opacity(0.14)
     static let lightSplitHighlight = Color.white.opacity(0.5)
     static let lightSidebarSplitShade = Color.black.opacity(0.08)

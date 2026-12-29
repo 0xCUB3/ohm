@@ -113,14 +113,15 @@ struct OrbitMobileAskPane: View {
         .background {
             VStack(spacing: 0) {
                 Self.ground
+                Self.ground.frame(height: 12)
                 LinearGradient(
                     colors: [Self.ground, Self.ground.opacity(0)],
                     startPoint: .top,
                     endPoint: .bottom
                 )
-                .frame(height: 18)
+                .frame(height: 24)
             }
-            .padding(.bottom, -28)
+            .padding(.bottom, -36)
             .ignoresSafeArea(.container, edges: .top)
             .allowsHitTesting(false)
         }
@@ -129,7 +130,8 @@ struct OrbitMobileAskPane: View {
     private func header(for shownChatSummary: AskShellThreadSummary?) -> some View {
         let title = shownChatSummary?.title ?? String(localized: "New Chat")
         let shownChat = shownChatSummary.flatMap { model.askStore?.threadContentSnapshot($0.id) }
-        let showsActionGroup = model.canChat || shownChat != nil || placement == .beside
+        let showsHeaderNewChat = model.canChat && !(placement == .full && model.showsSidebar)
+        let showsActionGroup = showsHeaderNewChat || shownChat != nil || placement == .beside
         return GlassEffectContainer(spacing: 8) {
             HStack(spacing: 8) {
                 Group {
@@ -145,7 +147,7 @@ struct OrbitMobileAskPane: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if showsActionGroup {
                     HStack(spacing: 0) {
-                        if model.canChat {
+                        if showsHeaderNewChat {
                             groupHeaderButton("New Chat", systemImage: "square.and.pencil") {
                                 model.startNewChat()
                             }

@@ -193,8 +193,8 @@ struct BrowserStartPage<Favorites: View>: View {
                 editing.toggle()
             } label: {
                 Text("Edit")
-                    .padding(.horizontal, 16)
-                    .frame(minHeight: 44)
+                    .padding(.horizontal, 6)
+                    .frame(minHeight: 28)
                     .contentShape(.capsule)
             }
             .buttonStyle(.bordered).buttonBorderShape(.capsule)
@@ -469,7 +469,11 @@ struct BrowserStartPageCard: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
         content
             .padding(.horizontal, 16)
-            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+            #if os(iOS)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            #else
+                .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+            #endif
             .background(.primary.opacity(isPressed ? 0.1 : isHovered ? 0.05 : 0), in: shape)
             .background(Self.surface, in: shape)
             .contentShape(shape)

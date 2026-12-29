@@ -55,7 +55,7 @@ extension OrbitMobileOverviewGridController {
                     ]
                 }
             }
-            layout.contentInsets = .init(top: 8, leading: cards.spacing, bottom: 16, trailing: cards.spacing)
+            layout.contentInsets = .init(top: 8, leading: 16, bottom: 16, trailing: 16)
             return layout
         }
     }

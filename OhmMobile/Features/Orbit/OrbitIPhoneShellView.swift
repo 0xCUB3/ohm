@@ -73,6 +73,19 @@ struct OrbitIPhoneShellView: View {
         }
     }
 
+    private var stageBackgroundColor: Color {
+        if overview.phase.hidesPage || model.selectedSpaceIsLocked {
+            return Color(uiColor: .systemGroupedBackground)
+        }
+        if browser.shownTab?.surface == .webPage, let page = activePage {
+            return Color(uiColor: page.underPageColor ?? .systemBackground)
+        }
+        if OhmAIFeatures.shared.isEnabled, browser.shownTab?.nativeView == .ask {
+            return OrbitMobileAskPane.ground
+        }
+        return Color(uiColor: .systemGroupedBackground)
+    }
+
     // MARK: - Body
 
     var body: some View {
@@ -80,7 +93,7 @@ struct OrbitIPhoneShellView: View {
         let canAddTab = model.canAddTab(after: tabs)
 
         ZStack(alignment: barIsOnTop ? .top : .bottom) {
-            Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
+            stageBackgroundColor.ignoresSafeArea()
 
             if overview.phase != .closed || hasTabsReady {
                 OrbitMobileTabOverview(model: model, hasDownloads: hasActiveDownloads)
@@ -105,7 +118,7 @@ struct OrbitIPhoneShellView: View {
             .environment(\.orbitPageIsCovered, overview.phase.hidesPage || bars == .field)
             .zIndex(2)
 
-            if showsBar, !barIsOnTop, colorScheme == .dark, !model.selectedSpaceIsLocked,
+            if showsBar, !barIsOnTop, !model.selectedSpaceIsLocked,
                 let page = activePage, page.live.failure == nil, browser.shownTab?.surface == .webPage
             {
                 OrbitIPhoneBottomBarScrim(model: model, scroll: scrollObserver, bars: bars)

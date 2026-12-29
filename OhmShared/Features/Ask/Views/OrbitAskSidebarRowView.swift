@@ -196,7 +196,26 @@ struct OrbitAskSidebarRowContent: View {
     private var showsUnread: Bool { snapshot.status == .unreadDone && !isSelected }
     /// A card lies under no heading that says it is pinned, and has no other title to line up with.
     private var showsPin: Bool { summary != nil && snapshot.isPinned }
-    private var hasGutter: Bool { summary == nil || showsUnread || snapshot.stateTitle != nil || showsPin }
+    private var hasGutter: Bool {
+        #if os(iOS)
+            showsUnread || snapshot.stateTitle != nil || showsPin
+        #else
+            summary == nil || showsUnread || snapshot.stateTitle != nil || showsPin
+        #endif
+    }
+    private var showsDetailsLine: Bool {
+        if summary != nil || snapshot.stateTitle != nil { return true }
+        var words = [snapshot.spaceName, snapshot.subagents ?? snapshot.contextLabel ?? snapshot.summary]
+        #if os(iOS)
+            if showHost, let name = snapshot.hostName { words.append(name) }
+        #endif
+        if words.compactMap({ $0 }).contains(where: { !$0.isEmpty }) { return true }
+        #if os(macOS)
+            return showHost && snapshot.hostName != nil && snapshot.hostSymbol != nil
+        #else
+            return false
+        #endif
+    }
 
     // MARK: - Body
 
@@ -210,10 +229,17 @@ struct OrbitAskSidebarRowContent: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                if !showsDetailsLine {
+                    OrbitProviderIcon(
+                        providerID: snapshot.providerID, fallbackSymbol: snapshot.providerSymbol, size: 13,
+                        muted: snapshot.isSettled)
+                }
                 OrbitAskRowTime(snapshot: snapshot).opacity(hidesRelativeTime ? 0 : 1)
             }
-            OrbitAskRowDetails(snapshot: snapshot, showHost: showHost, summary: summary)
-                .padding(.leading, hasGutter ? Self.gutter : 0)
+            if showsDetailsLine {
+                OrbitAskRowDetails(snapshot: snapshot, showHost: showHost, summary: summary)
+                    .padding(.leading, hasGutter ? Self.gutter : 0)
+            }
         }
         .font(Self.detailFont)
         .accessibilityElement(children: .combine)
@@ -267,7 +293,7 @@ struct OrbitAskRowTime: View {
             }
         }
         .monospacedDigit()
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Color.primary.opacity(0.68))
         .lineLimit(1)
         .fixedSize()
     }

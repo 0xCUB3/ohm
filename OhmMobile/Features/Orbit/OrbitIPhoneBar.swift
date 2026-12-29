@@ -391,13 +391,13 @@ private struct OrbitIPhoneAddressPillSlots<DragContent: Gesture>: View {
     }
 }
 
-/// Subtle dark-appearance backing gradient behind the bottom bar capsules so
-/// bright webpage content softens before crossing the liquid glass edge.
+/// Subtle appearance-matched backing gradient behind the bottom bar capsules so
+/// high-contrast webpage content softens before crossing the liquid glass edge.
 /// Isolated as its own view so scroll fraction updates skip shell layout.
 struct OrbitIPhoneBottomBarScrim: View {
     private static let expandedHeight: CGFloat = OrbitMobileTokens.iphoneCapsuleHeight + 88
     private static let collapsedScale: CGFloat = (expandedHeight - 48) / expandedHeight
-    private static let gradient = LinearGradient(
+    private static let darkGradient = LinearGradient(
         stops: [
             .init(color: .clear, location: 0),
             .init(color: .black.opacity(0.14), location: 0.30),
@@ -407,17 +407,28 @@ struct OrbitIPhoneBottomBarScrim: View {
         startPoint: .top,
         endPoint: .bottom
     )
+    private static let lightGradient = LinearGradient(
+        stops: [
+            .init(color: .clear, location: 0),
+            .init(color: .white.opacity(0.28), location: 0.25),
+            .init(color: .white.opacity(0.64), location: 0.58),
+            .init(color: .white.opacity(0.84), location: 1),
+        ],
+        startPoint: .top,
+        endPoint: .bottom
+    )
 
     let model: MobileBrowserRootModel
     let scroll: OrbitWebViewScrollObserver
     let bars: BrowserPresentation.Bars
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let tuck = scroll.effectiveTuck
         let scaleY = 1 - (1 - Self.collapsedScale) * tuck
         let hidesForDrag = model.overview.drag.hidesBar
-        Self.gradient
+        (colorScheme == .dark ? Self.darkGradient : Self.lightGradient)
             .frame(maxWidth: .infinity)
             .frame(height: Self.expandedHeight, alignment: .bottom)
             .scaleEffect(y: scaleY, anchor: .bottom)

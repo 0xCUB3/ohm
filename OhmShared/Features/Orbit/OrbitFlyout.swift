@@ -69,7 +69,6 @@ struct OrbitFlyoutRailPicker<Rail: View, Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     @FocusState private var isSearching: Bool
-    @Environment(\.colorScheme) private var colorScheme
 
     // MARK: - Body
 
@@ -118,15 +117,6 @@ struct OrbitFlyoutRailPicker<Rail: View, Content: View>: View {
         .onChange(of: query) { onClearHighlight() }
         #if os(macOS)
             .frame(width: width, height: height)
-            .overlay {
-                RoundedRectangle(cornerRadius: OrbitFlyout.popoverRadius, style: .continuous)
-                .strokeBorder(
-                    colorScheme == .dark
-                        ? Color.white.opacity(0.14) : Color.black.opacity(0.10),
-                    lineWidth: 1
-                )
-                .allowsHitTesting(false)
-            }
             .onAppear { isSearching = true }
             .onExitCommand { onDismiss() }
         #else
