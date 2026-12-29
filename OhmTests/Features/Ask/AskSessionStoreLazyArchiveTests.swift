@@ -592,9 +592,14 @@ final class AskSessionStoreLazyArchiveTests: XCTestCase {
         XCTAssertEqual(remote.receiptFetchCount, 0)
         XCTAssertEqual(store.threadMetadata(sessionID)?.remoteVersion, "v1")
 
-        // Reopening the synced chat with the same `remoteVersion` must not refetch memory receipts.
+        // Reopening the synced chat revalidates receipts through the authenticated host path
+        // (which uses compact delta sync over Device Link) and conceals them immediately if denied.
         await store.refreshMemoryReceipts(in: sessionID)
-        XCTAssertEqual(remote.receiptFetchCount, 0)
+        XCTAssertEqual(remote.receiptFetchCount, 1)
+        remote.base.receipts = nil
+        await store.refreshMemoryReceipts(in: sessionID)
+        XCTAssertEqual(remote.receiptFetchCount, 2)
+        XCTAssertNil(store.thread(sessionID)?.turns.first?.memoryReceipts.first?.excerpt)
     }
 }
 

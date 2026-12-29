@@ -246,8 +246,7 @@ extension MobileBrowserRootModel {
             askStore?.showNew(in: browser.shownSpace?.id)
             return true
         }
-        guard let askStore, let chat = askStore.thread(id), offers(chat, in: askStore) else { return false }
-        askStore.hydrateInPlace(id, evict: false)
+        guard let askStore, let chat = askStore.threadMetadata(id), offers(chat, in: askStore) else { return false }
         if let requested = askStore.requestedThread, requested.id != id { askStore.clearRequestedChat() }
         askStore.show(id)
         return true

@@ -121,12 +121,19 @@ extension AskSessionStore {
                     || chat.thread.pendingQuestion != nil
                     || chat.thread.remoteHasChildPendingApproval
                 guard isPriority else {
-                    if let advertised { staleRemoteVersions[own.id] = advertised }
+                    if let advertised, staleRemoteVersions[own.id] != advertised {
+                        staleRemoteVersions[own.id] = advertised
+                        remoteTurnFetchGenerations[own.id, default: 0] &+= 1
+                    }
                     continue
                 }
+                let fetchGen = remoteTurnFetchGenerations[own.id, default: 0] &+ 1
+                remoteTurnFetchGenerations[own.id] = fetchGen
                 do {
                     let turns = try await remote.turns(of: chat.thread.id, on: mac)
-                    guard isCurrent(mac, generation) else { return true }
+                    guard isCurrent(mac, generation), remoteTurnFetchGenerations[own.id] == fetchGen else {
+                        continue
+                    }
                     take(turns, version: advertised, in: own.id)
                 } catch {
                     guard OhmRemoteAskBackend.isUnanswered(error) else { continue }
@@ -161,9 +168,12 @@ extension AskSessionStore {
         else { return .loaded }
         let generation = macGenerations[mac, default: 0]
         guard isCurrent(mac, generation) else { return .unavailable }
+        let fetchGen = remoteTurnFetchGenerations[id, default: 0] &+ 1
+        remoteTurnFetchGenerations[id] = fetchGen
         do {
             let turns = try await remote.turns(of: session, on: mac)
             guard isCurrent(mac, generation) else { return .unavailable }
+            guard remoteTurnFetchGenerations[id] == fetchGen else { return .loaded }
             take(turns, version: targetVersion, in: id)
             save()
             return .loaded
@@ -548,11 +558,8 @@ extension AskSessionStore {
         let nextVersion = version ?? current.remoteVersion
         let contentChanged = current.isCold || current.turns != updatedTurns
         let versionChanged = current.remoteVersion != nextVersion
-        staleRemoteVersions.removeValue(forKey: id)
-        if let mac = current.hostDeviceID, let session = current.remoteSessionID,
-            let nextVersion
-        {
-            memoryReceiptVersions[id] = (host: mac, session: session, version: nextVersion)
+        if staleRemoteVersions[id] == nil || version == nil || staleRemoteVersions[id] == version {
+            staleRemoteVersions.removeValue(forKey: id)
         }
         if contentChanged || versionChanged {
             mutateThreads { threads in

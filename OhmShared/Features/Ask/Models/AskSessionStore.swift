@@ -478,7 +478,7 @@ final class AskSessionStore {
     /// Thread IDs currently hydrating from disk off the main actor.
     var hydratingThreadIDs: Set<UUID> { threadArchiveCoordinator.hydratingThreadIDs }
     @ObservationIgnored var staleRemoteVersions: [UUID: String] = [:]
-    @ObservationIgnored var memoryReceiptVersions: [UUID: (host: UUID, session: UUID, version: String)] = [:]
+    @ObservationIgnored var remoteTurnFetchGenerations: [UUID: Int] = [:]
     @ObservationIgnored var folderAvailability: [String: Bool] = [:]
     @ObservationIgnored private var pendingFolderChecks: Set<String> = []
     @ObservationIgnored private var dirtyThreadIDs: Set<UUID> = []
@@ -1717,11 +1717,7 @@ final class AskSessionStore {
         guard viewedThreadBySurface[surfaceID] != threadID else { return }
         viewedThreadBySurface[surfaceID] = threadID
         if let threadID {
-            if let meta = threadMetadataSnapshot(threadID), meta.isCold {
-                requestAsyncHydration(threadID)
-            } else {
-                touchHydrated(threadID)
-            }
+            ensureChatLoaded(threadID)
             if isPersonHere { markRead(threadID) }
         }
         deviceLink.bridge.publishPresence()
@@ -2969,34 +2965,19 @@ final class AskSessionStore {
         let generation = macGenerations[host, default: 0]
         guard isCurrent(host, generation) else { return }
         if let paired = deviceLink.pairedMacs.first(where: { $0.id == host }), !paired.isReachable {
-            memoryReceiptVersions.removeValue(forKey: id)
             concealRemoteMemoryReceipts(in: id)
             return
         }
-        let hasConcealedPlaceholder =
-            !meta.isCold
-            && meta.turns.contains { turn in
-                !turn.state.isRunning
-                    && turn.memoryReceipts.contains { $0.id.hasPrefix("concealed-") && $0.excerpt == nil }
-            }
-        if let version = meta.remoteVersion,
-            let cached = memoryReceiptVersions[id],
-            cached.host == host, cached.session == session, cached.version == version,
-            !hasConcealedPlaceholder
-        {
-            return
-        }
+        // Always revalidate through the authenticated host detail request (which returns a compact ~245 B
+        // unchanged marker via delta sync when authorized and unchanged) so locked Spaces, revoked access,
+        // or forgotten notes are concealed immediately.
         let latest = await backend(for: host).memoryReceipts(sessionID: session, hostDeviceID: host)
         guard isCurrent(host, generation), threadMetadata(id)?.hostDeviceID == host,
             threadMetadata(id)?.remoteSessionID == session
         else { return }
         guard let latest else {
-            memoryReceiptVersions.removeValue(forKey: id)
             concealRemoteMemoryReceipts(in: id)
             return
-        }
-        if let version = threadMetadataSnapshot(id)?.remoteVersion {
-            memoryReceiptVersions[id] = (host: host, session: session, version: version)
         }
         hydrateInPlace(id)
         guard let index = threadIndex(id), !_threads[index].isCold else { return }
@@ -3847,7 +3828,7 @@ final class AskSessionStore {
         hydratedOrder.removeAll { $0 == id }
         threadArchiveCoordinator.forget(id)
         staleRemoteVersions.removeValue(forKey: id)
-        memoryReceiptVersions.removeValue(forKey: id)
+        remoteTurnFetchGenerations.removeValue(forKey: id)
         contentSignals.removeValue(forKey: id)
         textSignals.removeValue(forKey: id)
         deletedThreadIDs.insert(id)

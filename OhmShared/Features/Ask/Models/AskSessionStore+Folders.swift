@@ -125,6 +125,16 @@ extension AskSessionStore {
         return folder
     }
 
+    /// Canonical resolution used for authorization (`dial(of:)`) and settings writes (`keep(_:for:)`) so symlinked
+    /// folders never bypass restrictive permissions or persist under an alias path.
+    private func resolvedCanonical(_ folder: AskFolder) -> AskFolder {
+        guard folder.hostID == nil, let path = folder.path else { return folder }
+        if let known = resolvedPaths[path] { return AskFolder(path: known) }
+        let whole = URL(filePath: path).resolvingSymlinksInPath().path
+        resolvedPaths[path] = whole
+        return AskFolder(path: whole)
+    }
+
     /// What `folder`'s Mac says of it, and what the person chose for it.
     func entry(of folder: AskFolder) -> ChatFolder {
         guard let path = resolved(folder).path else { return ChatFolder(path: "") }
@@ -155,7 +165,8 @@ extension AskSessionStore {
         guard let chat = thread(id) else { return trust.dial }
         let base: TrustDialMode
         if chat.hostDeviceID == nil, let path = chat.workspacePath,
-            let own = entry(of: AskFolder(path: path)).settings.dial
+            let canonical = resolvedCanonical(AskFolder(path: path)).path,
+            let own = folders[canonical]?.settings.dial
         {
             base = chat.isFolderAgents ? .strictest(own, trust.dial) : own
         } else {
@@ -166,7 +177,7 @@ extension AskSessionStore {
 
     /// Keeps `settings` for this Mac's folder `path`: only what differs from any other folder's.
     func keep(_ settings: ChatFolderSettings, for path: String) {
-        let path = resolved(AskFolder(path: path)).path ?? path
+        let path = resolvedCanonical(AskFolder(path: path)).path ?? path
         let changesDial = folders[path]?.settings.dial != settings.dial
         folders[path, default: ChatFolder(path: path)].settings = settings
         if changesDial { stopFreeAgents() }

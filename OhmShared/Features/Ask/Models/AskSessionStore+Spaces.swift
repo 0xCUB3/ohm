@@ -52,35 +52,10 @@ extension AskSessionStore {
 
     // MARK: - Actions - Showing
 
-    /// The chat Space `spaceID` shows: the one chosen there, or else its last one that isn't settled. Nil is a new one.
-    func current(in spaceID: UUID?) -> BrowserAskThread? {
-        guard let spaceID, areUnlocked([spaceID]), shown[spaceID] != .new else { return nil }
-        access(keyPath: \.threads)
-        if case .chat(let id) = shown[spaceID],
-            let meta = threadMetadataSnapshot(id), isVisible(meta), self.spaceID(of: meta) == spaceID
-        {
-            if meta.isCold {
-                if let cached = threadArchiveCoordinator.cachedTurns(for: id) {
-                    touchHydrated(id)
-                    var hydrated = meta
-                    hydrated.turns = cached
-                    hydrated.coldSummary = nil
-                    return hydrated
-                }
-                requestAsyncHydration(id)
-            } else {
-                touchHydrated(id)
-            }
-            return meta
-        }
-        return visibleThreads.first { $0.isListedChat && !$0.isSettled && self.spaceID(of: $0) == spaceID }
-    }
-
-    /// Makes chat `id` the one its Space shows without blocking the main actor on disk I/O.
-    func show(_ id: UUID) {
-        guard let chat = threadMetadata(id), isVisible(chat), let spaceID = spaceID(of: chat) else { return }
-        shown[spaceID] = .chat(id)
-        if chat.isCold {
+    /// Ensures cold local threads hydrate asynchronously and deferred stale remote threads refresh.
+    func ensureChatLoaded(_ id: UUID) {
+        guard let meta = threadMetadataSnapshot(id) else { return }
+        if meta.isCold {
             requestAsyncHydration(id)
         } else {
             touchHydrated(id)
@@ -88,6 +63,41 @@ extension AskSessionStore {
         if staleRemoteVersions[id] != nil {
             Task { @MainActor [weak self] in await self?.loadTurns(of: id) }
         }
+    }
+
+    /// The chat Space `spaceID` shows: the one chosen there, or else its last one that isn't settled. Nil is a new one.
+    func current(in spaceID: UUID?) -> BrowserAskThread? {
+        guard let spaceID, areUnlocked([spaceID]), shown[spaceID] != .new else { return nil }
+        access(keyPath: \.threads)
+        let candidate: BrowserAskThread?
+        if case .chat(let id) = shown[spaceID],
+            let meta = threadMetadataSnapshot(id), isVisible(meta), self.spaceID(of: meta) == spaceID
+        {
+            candidate = meta
+        } else {
+            candidate = visibleThreads.first { $0.isListedChat && !$0.isSettled && self.spaceID(of: $0) == spaceID }
+        }
+        guard let meta = candidate else { return nil }
+        if meta.isCold {
+            if let cached = threadArchiveCoordinator.cachedTurns(for: meta.id) {
+                touchHydrated(meta.id)
+                var hydrated = meta
+                hydrated.turns = cached
+                hydrated.coldSummary = nil
+                return hydrated
+            }
+            requestAsyncHydration(meta.id)
+        } else {
+            touchHydrated(meta.id)
+        }
+        return meta
+    }
+
+    /// Makes chat `id` the one its Space shows without blocking the main actor on disk I/O.
+    func show(_ id: UUID) {
+        guard let chat = threadMetadata(id), isVisible(chat), let spaceID = spaceID(of: chat) else { return }
+        shown[spaceID] = .chat(id)
+        ensureChatLoaded(id)
         markRead(id)
         // One that couldn't take its results when they came, as in a locked Space, takes them now.
         if chat.owesWake { flushPendingWakes(in: id) }
@@ -118,8 +128,10 @@ extension AskSessionStore {
     /// Holds what Space `spaceID` shows still, whichever of its chats goes on meanwhile.
     func settleOnCurrent(in spaceID: UUID?) {
         guard let spaceID, areUnlocked([spaceID]) else { return }
-        let current = current(in: spaceID).map { Shown.chat($0.id) } ?? .new
+        let chosen = current(in: spaceID)
+        let current = chosen.map { Shown.chat($0.id) } ?? .new
         if shown[spaceID] != current { shown[spaceID] = current }
+        if let id = chosen?.id { ensureChatLoaded(id) }
     }
 
     // MARK: - Actions - Moving

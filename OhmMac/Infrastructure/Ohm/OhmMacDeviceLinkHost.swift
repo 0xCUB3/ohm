@@ -66,6 +66,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             let messages: [RemoteChatMessage]
             let digests: [RemoteChatMessageDigest]
             let revision: Int
+            let boundedByteCount: Int
         }
 
         private struct CachedTurn {
@@ -115,10 +116,13 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             var versionedSession = session
             versionedSession.sessionRevision = revision
             let detail = RemoteChatSessionDetail(session: versionedSession, messages: messages).boundedForTransport()
-            return EncodedDetail(detail: detail, messages: messages, digests: digests, revision: revision)
+            let boundedByteCount = (try? DeviceLinkCodec.encode(detail).count) ?? Int.max
+            return EncodedDetail(
+                detail: detail, messages: messages, digests: digests, revision: revision,
+                boundedByteCount: boundedByteCount)
         }
 
-        static func delta(from encoded: EncodedDetail, request: RemoteChatSessionRequest?) -> RemoteChatSessionDetail {
+        func delta(from encoded: EncodedDetail, request: RemoteChatSessionRequest?) -> RemoteChatSessionDetail {
             guard let request else { return encoded.detail }
             if let since = request.sinceRevision, since == encoded.revision {
                 return RemoteChatSessionDetail(session: encoded.detail.session, messages: [], unchanged: true)
@@ -147,8 +151,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 ).boundedForTransport()
                 guard candidate.messages.count == changedMessages.count,
                     let candidateSize = try? DeviceLinkCodec.encode(candidate).count,
-                    let fullSize = try? DeviceLinkCodec.encode(encoded.detail).count,
-                    candidateSize < fullSize
+                    candidateSize < encoded.boundedByteCount
                 else {
                     return encoded.detail
                 }
@@ -1216,7 +1219,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         }
         guard !Task.isCancelled else { return nil }
         if requireShareableAfter, shareableThread(thread.id) == nil { return nil }
-        return SessionDetailEncoder.delta(from: encoded, request: request)
+        return await detailEncoder.delta(from: encoded, request: request)
     }
 
     private func hasPendingSecret(_ thread: BrowserAskThread, in ask: AskSessionStore?) -> Bool {
