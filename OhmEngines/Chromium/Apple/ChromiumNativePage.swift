@@ -40,6 +40,8 @@
         /// to, so a surface that joins its window and its host at once, or a
         /// host told twice, asks once.
         private var isShown = false
+        private var attachedWindowID: UUID?
+        private weak var attachedWindow: NSWindow?
         private(set) var disposed = false
         /// What waits for the engine: each script evaluation by its identity.
         var evaluations: [UUID: CheckedContinuation<String?, Never>] = [:]
@@ -115,9 +117,12 @@
                 detach()
                 return
             }
-            guard pages.request(MovePageToWindow(pageID: pageID, windowID: windowID)),
-                let view = host?.view(forPage: pageID)
-            else { return }
+            if attachedWindowID != windowID || attachedWindow !== window {
+                guard pages.request(MovePageToWindow(pageID: pageID, windowID: windowID)) else { return }
+                attachedWindowID = windowID
+                attachedWindow = window
+            }
+            guard let view = host?.view(forPage: pageID) else { return }
             embed(view)
             guard !isShown else { return }
             show(in: window, takingFocus: takesFocus && surface.presentation == .presented)
@@ -285,6 +290,8 @@
         func dispose() {
             guard !disposed else { return }
             disposed = true
+            attachedWindowID = nil
+            attachedWindow = nil
             BrowserExtensionSidePanelHosts.release(pageID)
             surface.devToolsView = nil
             for subview in surface.subviews { subview.removeFromSuperview() }
@@ -470,6 +477,9 @@
         /// anything; see `BrowserNativePageSurfaceLifecycle`. One waiting for the
         /// engine to arrive says so instead.
         var holdsReplacedPageUntilDrawn: Bool { page?.canDraw ?? true }
+        var hasPaintedContent: Bool {
+            page?.menuHost?.hasPaintedContent == true && engineView != nil
+        }
         /// Leaving a host changes nothing for the page by itself: the page
         /// hides when its view leaves the window, and a view moving to another
         /// host in the window stays shown, or hides, as `didAttach(to:)` finds

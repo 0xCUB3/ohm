@@ -11,7 +11,7 @@ final class BrowserPagePool:
 {
     // MARK: - Types
 
-    private struct Card {
+    struct Card {
         let tab: BrowserPageTab
         let page: BrowserPage
         let restoration: BrowserTabStateCoordinator.Restoration?
@@ -66,6 +66,7 @@ final class BrowserPagePool:
     }
     @ObservationIgnored private var openings: [UUID: Opening] = [:]
     @ObservationIgnored private var pendingNavigations: [UUID: PendingNavigation] = [:]
+    @ObservationIgnored var lastPresentationKey: PresentationKey?
     var residencyRevision: Int { runtimeStore.revision }
     let runtimeStore: BrowserPageRuntimeStore
     @ObservationIgnored let browser: BrowserStore
@@ -182,6 +183,7 @@ final class BrowserPagePool:
 
     func releaseWindowPresentation() {
         presentationWindow = nil
+        invalidatePresentation()
         activeTabID = nil
         presentedTabIDs = []
         runtimeStore.unregister(self)
@@ -195,6 +197,7 @@ final class BrowserPagePool:
     }
 
     func removeTransferredPresentation(_ tabID: UUID) {
+        invalidatePresentation()
         presentedTabIDs.removeAll { $0 == tabID }
         if activeTabID == tabID { activeTabID = nil }
     }
@@ -321,15 +324,18 @@ final class BrowserPagePool:
     var peekPage: BrowserPage? { activeTabID.flatMap { host.peekPage(over: $0, where: isPeekOpen) } }
     var commandPage: BrowserPage? { peekPage ?? activePage }
 
-    func select(at time: Date = .now) {
-        startInitialNavigations(presentCards(tab: browser.shownTab, space: browser.shownSpace, at: time))
+    func hasPendingNavigation(for tabID: UUID) -> Bool {
+        pendingNavigations[tabID] != nil
     }
 
-    private func presentCards(
+    func hasMatchingOpening(for member: TabStateModel, assignment: BrowserTabRuntimeAssignment) -> Bool {
+        let url = member.url.flatMap(URL.init(address:))
+        return openings[member.id]?.read.answers(assignment, expecting: url) == true
+    }
+
+    func presentCards(
         tab: TabStateModel?, space: SpaceModel?, at time: Date
     ) -> [Card] {
-        let interval = Self.lifecycleSignposter.beginInterval("Select Browser Page")
-        defer { Self.lifecycleSignposter.endInterval("Select Browser Page", interval) }
         guard let space else {
             deactivatePagePresentation()
             return []
@@ -340,6 +346,12 @@ final class BrowserPagePool:
         }
         let members = presentedMembers(for: tab, in: space)
         let memberIDs = members.map(\.id)
+        let key = PresentationKey(
+            windowID: windowID, spaceID: space.id, profileID: space.profileID,
+            cardIDs: memberIDs, activeTabID: tab.id)
+        if isPresentationCurrent(key, members: members, space: space) { return [] }
+        let interval = Self.lifecycleSignposter.beginInterval("Select Browser Page")
+        defer { Self.lifecycleSignposter.endInterval("Select Browser Page", interval) }
         let pageMembers = members.filter { $0.nativeContent == nil }
         // Every read starts before any page opens, so a split's cards load together.
         var immediateReads: [UUID: BrowserTabStateCoordinator.Read] = [:]
@@ -378,6 +390,7 @@ final class BrowserPagePool:
             }
         }
         activate(tab.id, presenting: memberIDs, checksDepartures: false)
+        lastPresentationKey = key
         return memberPages
     }
 
@@ -416,6 +429,7 @@ final class BrowserPagePool:
         guard tab.nativeContent == nil, host.tabState.isCurrent(read),
             read.answers(assignment, expecting: tab.url.flatMap(URL.init(address:)))
         else {
+            invalidatePresentation()
             select()
             if openings[tabID] == nil, let page = host.page(matching: assignment) {
                 _ = consumePendingNavigation(for: tabID, spaceID: space.id, profileID: space.profileID, on: page)
@@ -459,7 +473,7 @@ final class BrowserPagePool:
 
     // MARK: - Actions - Opening pages
 
-    private func startInitialNavigations(_ cards: [Card]) {
+    func startInitialNavigations(_ cards: [Card]) {
         for card in cards {
             loadInitialURL(for: card)
             _ = consumePendingNavigation(
@@ -518,10 +532,14 @@ final class BrowserPagePool:
         return presentedMembers(for: tab, in: space).allSatisfy { !$0.surface.showsPage }
     }
 
-    func leavePagePresentation() { activate(nil, presenting: []) }
+    func leavePagePresentation() {
+        invalidatePresentation()
+        activate(nil, presenting: [])
+    }
 
     /// Clears all presented cards at once (so locking a split never leaves half of it on screen).
     func deactivatePagePresentation() {
+        invalidatePresentation()
         for runtime in tabRuntimes.values where runtime.presentationWindowID == windowID {
             runtime.page.pictureInPicture?.invalidate()
         }
@@ -536,9 +554,15 @@ final class BrowserPagePool:
     func reconcile(validTabIDs: Set<UUID>) {
         host.reconcile(validTabIDs: validTabIDs)
         pendingNavigations = pendingNavigations.filter { validTabIDs.contains($0.key) }
-        if let activeTabID, !validTabIDs.contains(activeTabID) { self.activeTabID = nil }
+        if let activeTabID, !validTabIDs.contains(activeTabID) {
+            invalidatePresentation()
+            self.activeTabID = nil
+        }
         let filtered = presentedTabIDs.filter(validTabIDs.contains)
-        if filtered.count != presentedTabIDs.count { presentedTabIDs = filtered }
+        if filtered.count != presentedTabIDs.count {
+            invalidatePresentation()
+            presentedTabIDs = filtered
+        }
     }
 
     func archiveResidentTabStates() {
@@ -722,6 +746,7 @@ final class BrowserPagePool:
     }
 
     func prepareRelock(of space: SpaceModel) {
+        invalidatePresentation()
         pendingNavigations = pendingNavigations.filter { $0.value.spaceID != space.id }
         if openings.values.contains(where: { $0.read.assignment.spaceID == space.id }) {
             deactivatePagePresentation()

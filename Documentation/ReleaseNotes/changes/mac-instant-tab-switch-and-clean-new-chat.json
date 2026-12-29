@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "mac-instant-tab-switching",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Made switching between open tabs on Mac instantaneous by eliminating duplicate page selection passes, redundant Chromium window moves, and the multi-frame replacement hold."
+    },
+    {
+      "id": "mac-clean-instant-new-chat",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Made starting a new Ask chat on Mac instant and seamless with a single persistent composer editor, zero blank persisted chats, and retained scroll positions when switching back to recent chats."
+    }
+  ]
+}

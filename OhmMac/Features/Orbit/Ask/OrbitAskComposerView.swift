@@ -175,6 +175,7 @@ struct OrbitAskComposerView: View {
     // MARK: - Variables
 
     let ask: AskSessionStore
+    var drafts: OrbitAskDraftState? = nil
     let quoting: OrbitAskQuoting
     let model: BrowserRootModel?
     let thread: BrowserAskThread?
@@ -244,7 +245,10 @@ struct OrbitAskComposerView: View {
     private var targetHostID: UUID? { host?.id }
     private var hostProviders: [BrowserAskProvider] { ask.providers(for: targetHostID) }
     private var resolvedModelSelection: ModelSelection {
-        let (pid, mid, _) = thread.map(ask.selection) ?? ask.defaultSelection(for: askFolder)
+        let (pid, mid, _) =
+            thread.map(ask.selection)
+            ?? drafts?.selection(in: chatID, fallbackFolder: askFolder, ask: ask)
+            ?? ask.defaultSelection(for: askFolder)
         let provider =
             ask.provider(pid, for: targetHostID) ?? hostProviders.first(where: \.isReady) ?? hostProviders.first
         let model = provider?.models.first { $0.id == mid } ?? provider?.defaultModel
@@ -363,7 +367,7 @@ struct OrbitAskComposerView: View {
         }
     }
     private var folder: String? {
-        guard let thread else { return startingFolder }
+        guard let thread else { return askFolder.hostID == nil ? askFolder.path : nil }
         return thread.hostDeviceID == nil && model != nil && !isShutOut ? thread.workspacePath : nil
     }
     private var fileSearch: [String]? {
@@ -776,7 +780,8 @@ struct OrbitAskComposerView: View {
     }
 
     private var askFolder: AskFolder {
-        AskFolder(hostID: thread?.hostDeviceID, path: thread == nil ? startingFolder : thread?.workspacePath)
+        if let thread { return AskFolder(hostID: thread.hostDeviceID, path: thread.workspacePath) }
+        return drafts?.folder(in: chatID, defaultPath: startingFolder) ?? AskFolder(path: startingFolder)
     }
 
     private func folderPicker(onDismiss: @escaping () -> Void) -> some View {
@@ -797,7 +802,12 @@ struct OrbitAskComposerView: View {
 
     private func choose(_ chosen: AskFolder) {
         guard chosen.hostID == nil, let path = chosen.path else {
-            return ask.setFolder(chosen, for: ensureActiveThread().id)
+            if let thread {
+                ask.setFolder(chosen, for: thread.id)
+            } else {
+                drafts?.setFolder(chosen, in: chatID, ask: ask)
+            }
+            return
         }
         let origin = originCheck()
         Task {
@@ -806,7 +816,13 @@ struct OrbitAskComposerView: View {
                     .failure(String(localized: "Agents can’t work in “\(chosen.name)”. Choose a folder inside it.")))
                 return
             }
-            if origin.isCurrent() { ask.setFolder(AskFolder(path: approved), for: ensureActiveThread().id) }
+            guard origin.isCurrent() else { return }
+            let approvedFolder = AskFolder(path: approved)
+            if let activeID = origin.id, ask.thread(activeID) != nil {
+                ask.setFolder(approvedFolder, for: activeID)
+            } else {
+                drafts?.setFolder(approvedFolder, in: origin.id, ask: ask)
+            }
         }
     }
 
@@ -829,7 +845,14 @@ struct OrbitAskComposerView: View {
                     site: mac?.name ?? "",
                     icon: isThere ? .folder(ask.entry(of: folder)) : .symbol("folder.badge.questionmark"),
                     truncation: .tail,
-                    remove: { ask.setFolder(AskFolder(hostID: folder.hostID), for: ensureActiveThread().id) }))
+                    remove: {
+                        let cleared = AskFolder(hostID: folder.hostID)
+                        if let thread {
+                            ask.setFolder(cleared, for: thread.id)
+                        } else {
+                            drafts?.setFolder(cleared, in: id, ask: ask)
+                        }
+                    }))
         } else if let mac {
             chips.append(ContextChip(id: "folder", title: mac.name, icon: .symbol(mac.symbol)))
         }
@@ -1289,9 +1312,11 @@ struct OrbitAskComposerView: View {
     private var modelControls: some View {
         let providers = hostProviders
         let selection = resolvedModelSelection
-        let effortID =
-            (thread.map(ask.selection) ?? ask.defaultSelection(for: askFolder)).effortID
-            ?? selection.model?.defaultEffortID
+        let currentSelection =
+            thread.map(ask.selection)
+            ?? drafts?.selection(in: chatID, fallbackFolder: askFolder, ask: ask)
+            ?? ask.defaultSelection(for: askFolder)
+        let effortID = currentSelection.effortID ?? selection.model?.defaultEffortID
         let actual =
             selection.model?.id == "default"
             ? selection.provider?.models.first { $0.id == thread?.turns.last?.modelTitle } : nil
@@ -1394,7 +1419,11 @@ struct OrbitAskComposerView: View {
 
     private func choose(_ model: BrowserAskModel, of provider: BrowserAskProvider, effortID: String?) {
         guard !isShutOut else { return }
-        ask.setModel(providerID: provider.id, modelID: model.id, effortID: effortID, for: ensureActiveThread().id)
+        if let thread {
+            ask.setModel(providerID: provider.id, modelID: model.id, effortID: effortID, for: thread.id)
+        } else {
+            drafts?.setModel(providerID: provider.id, modelID: model.id, effortID: effortID, in: chatID, ask: ask)
+        }
     }
 
     private var micButton: some View {

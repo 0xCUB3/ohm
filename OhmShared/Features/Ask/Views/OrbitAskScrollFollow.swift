@@ -111,6 +111,7 @@ final class OrbitAskScrollKeeper {
 
     func open(at now: ContinuousClock.Instant = .now) {
         (opening, speed, height, width, isKeeping, lastMetrics, lastScrollY) = (now, 0, 0, 0, false, nil, 0)
+        tops = (-1, 0, [])
     }
 
     /// Resets cached scroll metrics before a programmatic thread switch.
