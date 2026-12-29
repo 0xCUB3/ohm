@@ -6,6 +6,7 @@ import OhmCore
 import OhmPageProbe
 import PDFKit
 import UniformTypeIdentifiers
+import WebKit
 import os
 
 /// The Find pasteboard, where every app on the Mac keeps the last query.
@@ -355,6 +356,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     @ObservationIgnored let serverTrustOverrides: BrowserServerTrustOverrideStore
     @ObservationIgnored let spaceID: UUID
     @ObservationIgnored var cosmeticFilters: BrowserCosmeticFilterSession?
+    @ObservationIgnored var challengeSession: BrowserChallengeSession?
     @ObservationIgnored let elementPicker = BrowserElementPicker()
     private var elementPicking: ElementPicking?
     /// Whether the person is pointing at an element for Ask.
@@ -549,6 +551,18 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         sitePermissionSession.siteURL = { [weak self] in self?.pageEngine.currentURL ?? self?.live.documentURL }
         sitePermissionSession.siteDecisionDidChange = { [weak self] in self?.sitePermissionDidChange($0) }
         enginePage.zoom(to: pageZoom)
+        challengeSession = BrowserChallengeSession(
+            evaluate: { [weak self] body, arguments, frame in
+                guard let self else { return nil }
+                if let scripting = self.pageEngine.contentScripting {
+                    return try await scripting.callAsyncJavaScript(body, arguments: arguments, in: frame)
+                }
+                guard let webView = self.webKitView, let frameInfo = frame.handle as? WKFrameInfo else { return nil }
+                return try await webView.callAsyncJavaScript(
+                    body, arguments: arguments, in: frameInfo,
+                    contentWorld: BrowserChallengeContentBridge.contentWorld)
+            },
+            press: { [weak self] point in await self?.press(at: point) ?? false })
         engineAdapter.attach(to: self, allowsCredentialAccess: allowsCredentialAccess)
         engineAdapter.setPrivateBrowsing(isPrivateBrowsing)
         if let mediaSessionStore {
@@ -562,6 +576,12 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         ) {
             _ = scripting.install(
                 BrowserContentScript(source: source, handlerName: name, mainFrameOnly: mainFrameOnly), receive: receive)
+        }
+        install(
+            BrowserChallengeContentBridge.source, name: BrowserChallengeContentBridge.messageHandlerName,
+            mainFrameOnly: false
+        ) { [weak self] message in
+            self?.challengeSession?.receive(message.body, from: message.frame)
         }
         if allowsCredentialAccess {
             install(

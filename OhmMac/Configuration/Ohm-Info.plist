@@ -153,7 +153,7 @@
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Ohm turns your dictation and recorded meetings into text on this Mac.</string>
+	<string>Ohm turns your dictation and recorded meetings into text on this Mac, and listens to a bot check's audio challenge to solve it.</string>
 	<key>NSUserActivityTypes</key>
 	<array>
 		<string>NSUserActivityTypeBrowsingWeb</string>
