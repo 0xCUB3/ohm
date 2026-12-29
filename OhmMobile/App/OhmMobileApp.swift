@@ -156,9 +156,11 @@ private final class BrowserMobileApplication {
         let webKit = WebKitEngineBinding(keepsProfilesInMemory: usesIsolatedLaunch, runsExtensions: true)
         core.engines.register(webKit, isDefault: true)
         BrowserDeviceAppearanceStore.shared.adopt(into: core, environment: launchEnvironment)
-        let legacyDevice = BrowserLegacyDeviceDefaults.read(for: launchEnvironment)
-        BrowserLinkPreferenceStore.adopt(legacyDevice.linkPreferences, into: core)
-        _ = try? core.send(legacyDevice.preferences)
+        BrowserLinkPreferenceStore.adopt(nil, into: core)
+        _ = try? core.send(
+            AdoptDevicePreferences(
+                defaultPageZoom: nil, backgroundPageActivity: nil, allowsHighFrameRate: nil, syncsWithICloud: nil,
+                downloads: []))
         BrowserDefaultPageZoomStore.configure(core: core)
         let browser = try BrowserStore.production(core: core, launchEnvironment: launchEnvironment)
         browser.family.spaceWent = { [weak ohm] in
@@ -166,8 +168,7 @@ private final class BrowserMobileApplication {
             ohm?.activate().ask.spaceWent($0, to: $1)
         }
         BrowserSearchCatalog.restore(into: core)
-        BrowserAppPreferenceStore.shared.bind(
-            to: browser, legacy: LegacyAppPreferences.read(for: launchEnvironment))
+        BrowserAppPreferenceStore.shared.bind(to: browser)
         let cloudSync =
             usesIsolatedLaunch
             ? BrowserCloudSyncController.isolated(core: core)
@@ -177,7 +178,7 @@ private final class BrowserMobileApplication {
             Task { @MainActor in sync?.localChangesDidStage() }
         }
         let permissionCenter = BrowserSitePermissionCenter(core: core)
-        permissionCenter.adoptLegacyRecords(legacyDevice.sitePermissions)
+        permissionCenter.adoptLegacyRecords(nil)
         let tabStateArchive = BrowserTabStateArchive.forLaunch(launchEnvironment)
         let mediaSessions = BrowserMediaSessionStore()
         if launchEnvironment.presentsShowcaseSession, let profileID = browser.shownSpace?.profileID {
@@ -212,8 +213,7 @@ private final class BrowserMobileApplication {
         let launchPlan = try? core.query(LaunchWindows(environment: launchEnvironment.coreEnvironment))
         let hasRealSpaces = browser.workspaceModel?.isDisposableSeed == false
         let alreadyCompleted =
-            legacyDevice.setupCompleted
-            || hasRealSpaces
+            hasRealSpaces
             || (launchPlan != nil && launchPlan?.setup == nil)
             || (usesIsolatedLaunch && !forcesOnboarding)
         _ = try? core.send(AdoptSetupCompletion(completed: !forcesOnboarding && alreadyCompleted))
@@ -238,7 +238,7 @@ private final class BrowserMobileApplication {
         Task { [vault, vaultStore = browser.credentialVault, spaces = browser.spaceModels.map(\.id)] in
             await vault.adoptSpacePolicies(of: vaultStore, spaces: spaces)
         }
-        shortcuts = BrowserShortcutStore(core: core, legacyOverrides: legacyDevice.shortcuts)
+        shortcuts = BrowserShortcutStore(core: core)
         self.permissionCenter = permissionCenter
         let pageStoreRegistry = MobileBrowserPageStoreRegistry(primary: pages)
         self.pageStoreRegistry = pageStoreRegistry

@@ -108,13 +108,14 @@ final class BrowserAppPreferenceStore {
     // MARK: - Actions - Binding
 
     /// Binds the projection to the persistent store and, the first time a
-    /// session has no record, imports the values the settings stored before
-    /// the core owned them. Later launches find the record and import nothing.
-    func bind(to browser: BrowserStore, legacy: LegacyAppPreferences) {
+    /// session has no record, installs the documented defaults. Later launches
+    /// find the record and leave it unchanged.
+    func bind(to browser: BrowserStore) {
         detached = .default
         self.browser = browser
         guard browser.workspaceModel?.appPreferences == nil else { return }
-        browser.sendAppPreferences(ImportAppPreferences(workspaceID: browser.family.workspaceID, legacy: legacy))
+        browser.sendAppPreferences(
+            SetAppPreferences(workspaceID: browser.family.workspaceID, preferences: .default))
     }
 
     // MARK: - Actions - Commands

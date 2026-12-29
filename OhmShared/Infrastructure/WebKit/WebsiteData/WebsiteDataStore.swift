@@ -40,14 +40,6 @@ enum BrowserWebsiteDataStore {
         WKWebsiteDataStore(forIdentifier: environment.websiteDataStoreIdentifier(forProfileID: profileID))
     }
 
-    /// Returns `dataStore` plus the legacy extension cookie store when that store still exists on disk.
-    private static func storesClearing(_ dataStore: WKWebsiteDataStore) async -> [WKWebsiteDataStore] {
-        guard let identifier = dataStore.identifier else { return [dataStore] }
-        let hostedID = BrowserLegacyExtensionWebsiteDataStore.identifier(forProfileID: identifier)
-        let hasHosted = await WKWebsiteDataStore.allDataStoreIdentifiers.contains(hostedID)
-        return hasHosted ? [dataStore, WKWebsiteDataStore(forIdentifier: hostedID)] : [dataStore]
-    }
-
     // MARK: - Actions - Clearing
 
     /// Clears `categories` for `hosts` in `dataStore` by registrable domain; returns whether removed cookies are gone.
@@ -57,11 +49,7 @@ enum BrowserWebsiteDataStore {
         let hosts = hosts.map(normalizedHost).filter { !$0.isEmpty }
         let dataTypes = types(of: categories)
         guard !hosts.isEmpty, !dataTypes.isEmpty else { return false }
-        var cleared = true
-        for store in await storesClearing(dataStore) {
-            cleared = await clearSites(hosts, dataTypes, inStore: store) && cleared
-        }
-        return cleared
+        return await clearSites(hosts, dataTypes, inStore: dataStore)
     }
 
     private static func clearSites(_ hosts: [String], _ dataTypes: Set<String>, inStore dataStore: WKWebsiteDataStore)
@@ -92,10 +80,8 @@ enum BrowserWebsiteDataStore {
     static func clear(_ categories: [BrowsingDataCategory], since: Date?, in dataStore: WKWebsiteDataStore) async {
         let dataTypes = types(of: categories)
         guard !dataTypes.isEmpty else { return }
-        for store in await storesClearing(dataStore) {
-            await withCheckedContinuation { continuation in
-                store.removeData(ofTypes: dataTypes, modifiedSince: since ?? .distantPast) { continuation.resume() }
-            }
+        await withCheckedContinuation { continuation in
+            dataStore.removeData(ofTypes: dataTypes, modifiedSince: since ?? .distantPast) { continuation.resume() }
         }
     }
 

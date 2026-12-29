@@ -20,18 +20,6 @@ public sealed record CloudTransportChanged(CloudTransportState State) : Change;
 
 #region Rejections
 
-/// The cloud transport state an installed release kept does not read. Nothing
-/// was adopted.
-public sealed record LegacyCloudStateUnreadable : Rejection {
-    #region Variables
-
-    /// What the person is told.
-    [Localized]
-    public string Message => "Ohm couldn’t read the iCloud sync state an earlier version saved.";
-
-    #endregion
-}
-
 /// No merge of downloaded records under way on this device is named `MergeId`.
 public sealed record UnknownCloudMerge(long MergeId) : Rejection {
     #region Variables

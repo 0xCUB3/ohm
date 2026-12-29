@@ -470,10 +470,11 @@ public sealed partial class BrowserContractsTests {
         JsonObject? journal = null, IClock? clock = null, IIdSource? ids = null, DevicePlatform? platform = null) {
         var session = document["session"]!.AsObject();
         if (!keepsSeed) session.Remove("disposableSeedMarker");
+        if (journal is not null) WriteStoredFile(directory.File, session, journal);
         var configuration = new AppConfiguration(directory.Path, platform ?? DevicePlatform.Desktop);
         var app = clock is null && ids is null ? new OhmApp(configuration)
             : new OhmApp(configuration, clock ?? new SystemClock(), ids ?? new TestIds());
-        var answered = app.Send(Adoption(session, journal));
+        var answered = journal is null ? app.Send(Initialization(session)) : [];
         var (workspace, opened) = TestWorkspaces.OpenStored(app);
         var sync = app.StoredSync!;
         sync.Flush();

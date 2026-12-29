@@ -885,41 +885,6 @@
       }
     },
     {
-      "name": "preferences.import",
-      "request": {
-        "version": 1,
-        "operation": "preferences.import",
-        "spaceId": null,
-        "profileId": null,
-        "arguments": {
-          "legacy": {
-            "startupBehavior": "lastActiveTab",
-            "translationRules": "{\"sources\":{}}",
-            "checksSpelling": false
-          }
-        },
-        "now": 800000108
-      },
-      "commit": true,
-      "window": {
-        "spaceId": "6C1D5447-4E3D-46A7-9B60-E3B95D6C7848",
-        "tabs": [
-          {
-            "spaceId": "6C1D5447-4E3D-46A7-9B60-E3B95D6C7848",
-            "tabId": "056F15C0-13CE-4ED0-B9FE-DD4A9D05A56D"
-          },
-          {
-            "spaceId": "A5EB05E2-BE9A-420C-AD16-B1F728C63844",
-            "tabId": "6DF2F570-7E1A-4426-B422-23609823B142"
-          },
-          {
-            "spaceId": "48E39E6E-DE6E-4B5E-8AFD-D704C5D64035",
-            "tabId": "0EDA1CE7-3356-438C-A9F7-A667FA1C4904"
-          }
-        ]
-      }
-    },
-    {
       "name": "launch.plan",
       "commit": false,
       "request": {

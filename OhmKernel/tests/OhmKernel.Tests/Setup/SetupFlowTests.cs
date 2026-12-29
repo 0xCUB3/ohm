@@ -22,7 +22,7 @@ public sealed partial class BrowserContractsTests {
         var configuration = new AppConfiguration(directory.Path, DevicePlatform.Desktop);
         Guid first = SpaceId(document["spaces"]![0]!);
         using (var app = new OhmApp(configuration)) {
-            app.Send(Adoption(document));
+            app.Send(Initialization(document));
             var workspace = TestWorkspaces.OpenStored(app).Workspace;
             Assert.Contains(new SetupCompletedChanged(false), app.Send(new AdoptSetupCompletion(Completed: false)));
             var fresh = Flowing(app.Send(new StartSetup(workspace, SetupEntry.FirstRun)));
@@ -41,7 +41,7 @@ public sealed partial class BrowserContractsTests {
         }
         using var adopting = new StorageDirectory();
         using (var app = new OhmApp(new AppConfiguration(adopting.Path, DevicePlatform.Desktop))) {
-            app.Send(Adoption(document));
+            app.Send(Initialization(document));
             Assert.Contains(new SetupCompletedChanged(true), app.Send(new AdoptSetupCompletion(Completed: true)));
         }
         using var reopened = new OhmApp(new AppConfiguration(adopting.Path, DevicePlatform.Desktop));

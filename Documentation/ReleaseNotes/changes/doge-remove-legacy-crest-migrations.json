@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "id": "remove-legacy-crest-migrations",
+      "category": "internal",
+      "message": "Removed obsolete legacy Crest session, preference, website data, and CloudKit migration code."
+    }
+  ]
+}

@@ -16,10 +16,6 @@ public sealed class MessageLimitAttribute(int bytes) : Attribute {
     /// which is as large as a stored session or sync journal may grow.
     public const int SessionBytes = 64 * 1024 * 1024;
 
-    /// The limit of a message that also carries a legacy sync state beside a
-    /// session's worth of records.
-    public const int LegacySyncBytes = 2 * SessionBytes;
-
     #endregion
 
     #region Variables

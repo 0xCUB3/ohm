@@ -381,8 +381,7 @@ public static unsafe partial class Exports {
     /// Whether an intent or its response may carry passwords, authentication
     /// answers, vault data, sync secrets or private prompt input.
     internal static bool IsSensitiveIntent(Intent intent) => intent is
-        AdoptLegacySession
-        or AnswerAuthentication
+        AnswerAuthentication
         or AnswerDownloadDestination
         or AnswerScriptDialog
         or AnswerWindowPrompt
@@ -393,6 +392,7 @@ public static unsafe partial class Exports {
         or ImportReviewedSpaces
         or ImportSpaces
         or IncludeImportPasswords
+        or InitializeStoredSession
         or MergePeerSyncRecords
         or MergeSyncRecords
         or ReviewImport

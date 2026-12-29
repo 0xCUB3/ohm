@@ -130,17 +130,19 @@ final class BrowserMacApplication {
         let webKit = WebKitEngineBinding(keepsProfilesInMemory: ephemeral, runsExtensions: runsWebKitExtensions)
         core.engines.register(webKit, isDefault: true)
         if let secondEngine { core.engines.register(secondEngine, isDefault: false) }
-        // Adopt legacy defaults before stores read link, page, and download preferences.
+        // Publish link, page, and download preferences before stores read them.
         BrowserDeviceAppearanceStore.shared.adopt(into: core, environment: launchEnvironment)
-        let legacyDevice = BrowserLegacyDeviceDefaults.read(for: launchEnvironment)
-        BrowserLinkPreferenceStore.adopt(legacyDevice.linkPreferences, into: core)
-        _ = try? core.send(legacyDevice.preferences)
+        BrowserLinkPreferenceStore.adopt(nil, into: core)
+        _ = try? core.send(
+            AdoptDevicePreferences(
+                defaultPageZoom: nil, backgroundPageActivity: nil, allowsHighFrameRate: nil, syncsWithICloud: nil,
+                downloads: []))
         BrowserDefaultPageZoomStore.configure(core: core)
         BrowserWebKitFeatureFlagStore.configureForLaunch(usesIsolatedLaunch: isolated, core: core)
         BrowserPlatformDownloadPreferences.configure(core: core)
         let browser = try BrowserStore.production(core: core, launchEnvironment: launchEnvironment)
         BrowserSearchCatalog.restore(into: core)
-        BrowserAppPreferenceStore.shared.bind(to: browser, legacy: LegacyAppPreferences.read(for: launchEnvironment))
+        BrowserAppPreferenceStore.shared.bind(to: browser)
         BrowserAppPreferenceStore.shared.reconcileWebKitSpellChecking()
         let privateBrowser = BrowserStore.privateBrowsing(core: core)
         let passkeyAccess = BrowserPasskeyAccessController(core: core)
@@ -169,7 +171,7 @@ final class BrowserMacApplication {
             await vault.adoptSpacePolicies(of: vaultStore, spaces: spaces)
         }
         let permissionCenter = BrowserSitePermissionCenter(core: core)
-        permissionCenter.adoptLegacyRecords(legacyDevice.sitePermissions)
+        permissionCenter.adoptLegacyRecords(nil)
         let hostedNotificationCenter = BrowserHostedWebNotificationSystemCenter()
         self.hostedNotificationCenter = hostedNotificationCenter
         let sidebarDefaults: UserDefaults? =
@@ -229,8 +231,7 @@ final class BrowserMacApplication {
         let launchPlan = try? core.query(LaunchWindows(environment: launchEnvironment.coreEnvironment))
         let hasRealSpaces = browser.workspaceModel?.isDisposableSeed == false
         let alreadyCompleted =
-            legacyDevice.setupCompleted
-            || hasRealSpaces
+            hasRealSpaces
             || (launchPlan != nil && launchPlan?.setup == nil)
             || (isolated && !forcesOnboarding)
         _ = try? core.send(AdoptSetupCompletion(completed: !forcesOnboarding && alreadyCompleted))
@@ -291,7 +292,7 @@ final class BrowserMacApplication {
         privateChrome = BrowserChromeState()
         self.privateTransientBrowsing = privateTransientBrowsing
         self.spaceAccess = spaceAccess
-        let shortcuts = BrowserShortcutStore(core: core, legacyOverrides: legacyDevice.shortcuts)
+        let shortcuts = BrowserShortcutStore(core: core)
         if let layout = BrowserShortcutKeyboardLayout.current { shortcuts.adoptShiftedDigits(layout.shiftedDigits) }
         self.shortcuts = shortcuts
         self.passkeyAccess = passkeyAccess

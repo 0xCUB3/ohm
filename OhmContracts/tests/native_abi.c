@@ -73,21 +73,6 @@ static void app_boundary(void) {
     assert(ohm_app_dispatch(app, acknowledge, sizeof(acknowledge), &buffer) == OHM_INVALID_HANDLE);
     assert(ohm_app_destroy(app) == OHM_INVALID_HANDLE);
 }
-static const char* space_id = "44444444-4444-4444-4444-444444444444";
-static const char* profile_id = "55555555-5555-5555-5555-555555555555";
-/* A byte string: its LEB128 length, then the bytes. */
-static size_t put_bytes(uint8_t* output, size_t at, size_t capacity, const char* bytes, size_t length) {
-    size_t remaining = length;
-    do {
-        assert(at < capacity);
-        uint8_t next = (uint8_t)(remaining & 0x7f);
-        remaining >>= 7;
-        output[at++] = remaining == 0 ? next : (uint8_t)(next | 0x80);
-    } while (remaining != 0);
-    assert(at + length <= capacity);
-    memcpy(output + at, bytes, length);
-    return at + length;
-}
 /* WorkspaceKind members travel as their index in WorkspaceKind.All. */
 enum { persistent_kind = 0, private_kind = 1, borrowed_kind = 2 };
 /* OpenWorkspace: its tag, the kind, then the seed: a presence byte and, when
@@ -368,36 +353,30 @@ static void storage_boundary(void) {
     assert(buffer.length == 1 && buffer.bytes[0] == OHM_REJECTION_NO_STORED_SESSION);
     ohm_buffer_free(&buffer);
     assert(ohm_app_set_wake(app, count_wake, (void*)&storage_wakes) == OHM_OK);
-    char json[512];
-    int size = snprintf(json, sizeof(json),
-        "{\"spaces\":[{\"id\":{\"rawValue\":\"%s\"},\"profile\":{\"id\":\"%s\"},\"name\":\"Stored\","
-        "\"tabs\":[],\"folders\":[],\"history\":[],\"archivedTabs\":[]}]}", space_id, profile_id);
-    assert(size > 0 && (size_t)size < sizeof(json));
-    /* AdoptLegacySession: the installed release kept the session whole
-     * (Core absent, WholeGraph present, no history parts, no journal), and no
-     * seed stands in for it. */
-    uint8_t adoption[1100];
-    size_t adopted = 0;
-    adoption[adopted++] = OHM_INTENT_ADOPT_LEGACY_SESSION;
-    adoption[adopted++] = 0;
-    adoption[adopted++] = 1;
-    adopted = put_bytes(adoption, adopted, sizeof(adoption), json, (size_t)size);
-    adoption[adopted++] = 0;
-    adoption[adopted++] = 0;
-    adoption[adopted++] = 0;
-    assert(ohm_app_dispatch(app, adoption, adopted, &buffer) == OHM_OK);
-    /* SessionAdopted, carrying no images. The answer starts with the changes
-     * the core announced while the adoption ran, so the adoption's Saved comes
-     * first when the save finished in time. */
-    assert(buffer.length >= 3 && buffer.bytes[0] < 0x80);
+    /* InitializeStoredSession with no seed: the core installs the first-install
+     * session. */
+    uint8_t initialization[8];
+    size_t init_length = 0;
+    unsigned tag = OHM_INTENT_INITIALIZE_STORED_SESSION;
+    do {
+        uint8_t next = (uint8_t)(tag & 0x7fu);
+        tag >>= 7;
+        initialization[init_length++] = tag == 0 ? next : (uint8_t)(next | 0x80u);
+    } while (tag != 0);
+    initialization[init_length++] = 0;
+    assert(ohm_app_dispatch(app, initialization, init_length, &buffer) == OHM_OK);
+    /* SessionInitialized. The answer starts with the changes the core announced
+     * while initializing, so the first Saved comes first when it finished in
+     * time. */
+    assert(buffer.length >= 2 && buffer.bytes[0] < 0x80);
     int saves = is_first_save(&buffer, 1);
-    size_t adopted_at = 1 + (saves ? sizeof(first_save) : 0);
-    assert(buffer.bytes[0] == 1 + saves && buffer.length == adopted_at + 2);
-    assert(buffer.bytes[adopted_at] == OHM_CHANGE_SESSION_ADOPTED && buffer.bytes[adopted_at + 1] == 0);
+    size_t initialized_at = 1 + (saves ? sizeof(first_save) : 0);
+    assert(buffer.bytes[0] == 1 + saves && buffer.length == initialized_at + 1);
+    assert(buffer.bytes[initialized_at] == OHM_CHANGE_SESSION_INITIALIZED);
     ohm_buffer_free(&buffer);
-    /* The file holds a session now: a second adoption changes nothing. Only
-     * the first adoption's save can still arrive with its answer. */
-    assert(ohm_app_dispatch(app, adoption, adopted, &buffer) == OHM_OK);
+    /* The file holds a session now: a second initialization changes nothing.
+     * Only the first initialization's save can still arrive with its answer. */
+    assert(ohm_app_dispatch(app, initialization, init_length, &buffer) == OHM_OK);
     saves += first_saves(&buffer);
     ohm_buffer_free(&buffer);
     for (int attempt = 0; attempt < 1000 && storage_wakes == 0; attempt++) {

@@ -16,10 +16,11 @@ public sealed partial class BrowserContractsTests {
     /// An app over a new file holding the installed session, with its
     /// persistent workspace and the session's Spaces.
     private static (OhmApp App, Guid Workspace, JsonArray Spaces) DeviceApp(StorageDirectory directory, JsonObject? core = null) {
+        if (!File.Exists(directory.File)) {
+            var (installedCore, journal) = InstalledSessionParts();
+            WriteStoredFile(directory.File, core ?? installedCore, journal);
+        }
         var app = new OhmApp(new AppConfiguration(directory.Path, DevicePlatform.Desktop));
-        var (installedCore, installed, _) = InstalledDefaults();
-        var session = core ?? installedCore;
-        if (app.StoredSync is null) app.Send(new AdoptLegacySession(installed with { Core = Bytes(session) }, SeedSession()));
         // The file's session joins the device when a launch opens it.
         var (workspace, _) = TestWorkspaces.OpenStored(app);
         var opened = app.Workspace(workspace).Current;

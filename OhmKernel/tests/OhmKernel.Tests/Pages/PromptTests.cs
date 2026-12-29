@@ -121,14 +121,16 @@ public sealed partial class BrowserContractsTests {
         var binding = new RecordingEngine();
         var platform = opensNativeVault ? DevicePlatform.Windows : DevicePlatform.Desktop;
         using (var app = new OhmApp(new AppConfiguration(directory.Path, platform))) {
-            published.AddRange(app.Send(Adoption(fixture.Document["session"]!.AsObject())));
+            published.AddRange(app.Send(Initialization(fixture.Document["session"]!.AsObject())));
             var (workspace, opened) = TestWorkspaces.OpenStored(app);
             published.AddRange(opened);
             var engineKind = opensNativeVault ? EngineKind.Chromium : EngineKind.WebKit;
             var engine = app.RegisterEngine(new EngineRegistration(engineKind, EngineCapability.Required, IsDefault: true),
                 binding.Run);
             var (window, page, prompt) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
-            published.AddRange(app.Send(new OpenWindow(window, workspace, Saved: true, null, null, [], RestoresTabs: true)));
+            published.AddRange(app.Send(new OpenWindow(
+                window, workspace, Saved: true, null, fixture.Space, [new ShownTab(fixture.Space, fixture.Tab)],
+                RestoresTabs: true)));
             published.AddRange(app.Send(new OpenPage(page, workspace, fixture.Space, fixture.Tab, window)));
             app.Report(engine, new PageCreated(page));
             var hosted = opensNativeVault ? app.OpenHostedLogins(window, directory.Path) : default;

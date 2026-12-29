@@ -426,7 +426,7 @@ enum Change: Sendable {
     case saved(Saved)
     case scriptDialogAsked(ScriptDialogAsked)
     case searchCatalogChanged(SearchCatalogChanged)
-    case sessionAdopted(SessionAdopted)
+    case sessionInitialized(SessionInitialized)
     case setupCompletedChanged(SetupCompletedChanged)
     case setupDraftChanged(SetupDraftChanged)
     case setupFinished(SetupFinished)
@@ -700,9 +700,9 @@ enum Change: Sendable {
         if case .searchCatalogChanged(let value) = self { value } else { nil }
     }
 
-    /// The `SessionAdopted` this change carries, or nil for another member.
-    var sessionAdopted: SessionAdopted? {
-        if case .sessionAdopted(let value) = self { value } else { nil }
+    /// The `SessionInitialized` this change carries, or nil for another member.
+    var sessionInitialized: SessionInitialized? {
+        if case .sessionInitialized(let value) = self { value } else { nil }
     }
 
     /// The `SetupCompletedChanged` this change carries, or nil for another member.
@@ -985,7 +985,6 @@ enum Rejection: Equatable, Error, Sendable {
     case invalidTabIcon(InvalidTabIcon)
     case languageTooLong(LanguageTooLong)
     case lastStartPage(LastStartPage)
-    case legacyCloudStateUnreadable(LegacyCloudStateUnreadable)
     case linkPatternTooLong(LinkPatternTooLong)
     case linkRouteExists(LinkRouteExists)
     case linkRouteUnavailable(LinkRouteUnavailable)
@@ -1549,11 +1548,6 @@ enum Rejection: Equatable, Error, Sendable {
         if case .lastStartPage(let value) = self { value } else { nil }
     }
 
-    /// The `LegacyCloudStateUnreadable` this rejection carries, or nil for another member.
-    var legacyCloudStateUnreadable: LegacyCloudStateUnreadable? {
-        if case .legacyCloudStateUnreadable(let value) = self { value } else { nil }
-    }
-
     /// The `LinkPatternTooLong` this rejection carries, or nil for another member.
     var linkPatternTooLong: LinkPatternTooLong? {
         if case .linkPatternTooLong(let value) = self { value } else { nil }
@@ -2090,7 +2084,6 @@ enum Rejection: Equatable, Error, Sendable {
         case .invalidImport(let value): value.message
         case .invalidSearchShortcut(let value): value.message
         case .invalidSyncRecords(let value): value.message
-        case .legacyCloudStateUnreadable(let value): value.message
         case .linkRouteUnavailable(let value): value.message
         case .noExtensionEngine(let value): value.message
         case .noIncludedSpaces(let value): value.message
@@ -2648,7 +2641,7 @@ extension Change {
         case .saved(let change): change.apply(to: state)
         case .scriptDialogAsked(let change): change.apply(to: state)
         case .searchCatalogChanged(let change): change.apply(to: state)
-        case .sessionAdopted(let change): change.apply(to: state)
+        case .sessionInitialized(let change): change.apply(to: state)
         case .setupCompletedChanged(let change): change.apply(to: state)
         case .setupDraftChanged(let change): change.apply(to: state)
         case .setupFinished(let change): change.apply(to: state)
@@ -2740,7 +2733,7 @@ extension Change {
         case .saved(let change): change.apply(to: core, in: &batch)
         case .scriptDialogAsked(let change): change.apply(to: core, in: &batch)
         case .searchCatalogChanged(let change): change.apply(to: core, in: &batch)
-        case .sessionAdopted(let change): change.apply(to: core, in: &batch)
+        case .sessionInitialized(let change): change.apply(to: core, in: &batch)
         case .setupCompletedChanged(let change): change.apply(to: core, in: &batch)
         case .setupDraftChanged(let change): change.apply(to: core, in: &batch)
         case .setupFinished(let change): change.apply(to: core, in: &batch)
@@ -2832,7 +2825,7 @@ extension Change {
         case .saved(let change): change.note(in: &receipts)
         case .scriptDialogAsked(let change): change.note(in: &receipts)
         case .searchCatalogChanged(let change): change.note(in: &receipts)
-        case .sessionAdopted(let change): change.note(in: &receipts)
+        case .sessionInitialized(let change): change.note(in: &receipts)
         case .setupCompletedChanged(let change): change.note(in: &receipts)
         case .setupDraftChanged(let change): change.note(in: &receipts)
         case .setupFinished(let change): change.note(in: &receipts)
@@ -2985,11 +2978,6 @@ struct AdoptDevicePreferences: Intent, DevicePreferenceIntent, Equatable, Sendab
     let allowsHighFrameRate: Bool?
     let syncsWithICloud: Bool?
     let downloads: [SpaceDownloadPreferences]
-}
-
-struct AdoptLegacySession: Intent, Equatable, Sendable {
-    let installed: LegacySession
-    let seed: SessionState.Seed?
 }
 
 struct AdoptLinkPreferences: Intent, LinkIntent, Equatable, Sendable {
@@ -6368,11 +6356,6 @@ struct HttpAuthenticationSavePlan: Query, Equatable, Sendable {
     let matchesRejectedAccount: Bool
 }
 
-struct ImportAppPreferences: Intent, SessionIntent, Equatable, Sendable {
-    let workspaceID: UUID
-    let legacy: LegacyAppPreferences
-}
-
 struct ImportExtension: Equatable, Sendable {
     var extensionID: String
     var name: String
@@ -6479,6 +6462,10 @@ struct InfoBarShown: Equatable, Sendable {
     let cancelLabel: String?
     let closeable: Bool
     let minimizable: Bool
+}
+
+struct InitializeStoredSession: Intent, Equatable, Sendable {
+    let seed: SessionState.Seed?
 }
 
 struct InspectorClosed: Equatable, Sendable {
@@ -6854,36 +6841,6 @@ struct LeaveSplit: Intent, SessionIntent, Equatable, Sendable {
     let workspaceID: UUID
     let spaceID: UUID
     let tabID: UUID
-}
-
-struct LegacyAppPreferences: Equatable, Sendable {
-    var startupBehavior: String?
-    var offersTranslation: Bool?
-    var automaticallyTranslates: Bool?
-    var translationRules: String?
-    var checksSpelling: Bool?
-    var automaticallyEntersPictureInPicture: Bool?
-    var savedTabClosePolicy: String?
-    var savedTabFaviconReturnsToSavedURL: Bool?
-    var splitFocusFollowsMouse: Bool?
-}
-
-struct LegacyCloudStateUnreadable: Equatable, Sendable {
-    var message: LocalizedStringResource {
-        LocalizedStringResource("Ohm couldn’t read the iCloud sync state an earlier version saved.")
-    }
-}
-
-struct LegacyHistory: Equatable, Sendable {
-    var spaceID: UUID
-    var entries: Data
-}
-
-struct LegacySession: Equatable, Sendable {
-    var core: Data?
-    var wholeGraph: Data?
-    var history: [LegacyHistory]
-    var journal: Data?
 }
 
 struct LimitPaletteSource: Intent, SessionIntent, Equatable, Sendable {
@@ -7623,7 +7580,6 @@ struct OpenBorrowedWindow: Intent, Equatable, Sendable {
 
 struct OpenCloudTransport: Intent, CloudTransportIntent, Equatable, Sendable {
     let recordSchema: Int
-    let legacy: Data?
 }
 
 struct OpenDownloadFile: Equatable, Sendable {
@@ -9748,10 +9704,6 @@ struct SeparateSplits: Intent, SessionIntent, Equatable, Sendable {
     let selection: TabSelection
 }
 
-struct SessionAdopted: CoreChange, Equatable, Sendable {
-    let favicons: [TabFavicon]
-}
-
 struct SessionEncrypted: Equatable, Sendable {
     var message: LocalizedStringResource {
         LocalizedStringResource("This Chromium session is profile-encrypted and cannot be safely imported outside its source browser.")
@@ -9762,6 +9714,9 @@ struct SessionHasNoTabs: Equatable, Sendable {
     var message: LocalizedStringResource {
         LocalizedStringResource("This session has no HTTP or HTTPS tabs Ohm can import.")
     }
+}
+
+struct SessionInitialized: CoreChange, Equatable, Sendable {
 }
 
 struct SessionOverLimits: Equatable, Sendable {
@@ -11661,11 +11616,6 @@ struct TabElsewhere: Equatable, Sendable, Identifiable {
     let title: String
     let url: String
     let lastUsedAt: Date
-}
-
-struct TabFavicon: Equatable, Sendable {
-    let tabID: UUID
-    let image: Data
 }
 
 struct TabFaviconAssigned: CoreChange, Equatable, Sendable {

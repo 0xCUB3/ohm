@@ -47,9 +47,40 @@ final class BrowserStoredSessionHarness {
     ) throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         self.favicons = favicons
-        core = try OhmKernel(configuration: AppConfiguration(storageDirectory: directory.path))
-        try BrowserInstalledRelease.adopt(seed, journalData: journalData, into: core)
+        if let journalData {
+            try Self.initialize(directory: directory, seed: seed, journalData: journalData)
+            core = try OhmKernel(configuration: AppConfiguration(storageDirectory: directory.path))
+        } else {
+            core = try OhmKernel(configuration: AppConfiguration(storageDirectory: directory.path))
+            try core.send(InitializeStoredSession(seed: seed))
+        }
         store = try Self.open(core, favicons: favicons)
+    }
+
+    /// Initializes a session file in `directory` with `seed` (or the first-
+    /// install session) and replaces its sync journal with `journalData`.
+    static func initialize(directory: URL, seed: SessionState.Seed?, journalData: Data) throws {
+        do {
+            let staging = try OhmKernel(configuration: AppConfiguration(storageDirectory: directory.path))
+            try staging.send(InitializeStoredSession(seed: seed))
+        }
+        let url = directory.appendingPathComponent("session.sqlite")
+        try withConnection(at: url, writable: true) { connection in
+            var statement: OpaquePointer?
+            let prepared = sqlite3_prepare_v2(
+                connection, "INSERT OR REPLACE INTO checkpoint(part, data) VALUES ('journal', ?)", -1, &statement, nil)
+            guard prepared == SQLITE_OK, let statement else { throw HarnessError.sqlite(prepared) }
+            defer { sqlite3_finalize(statement) }
+            try journalData.withUnsafeBytes { bytes in
+                let bound = sqlite3_bind_blob(
+                    statement, 1, bytes.baseAddress, Int32(bytes.count),
+                    unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+                guard bound == SQLITE_OK else { throw HarnessError.sqlite(bound) }
+                let result = sqlite3_step(statement)
+                guard result == SQLITE_DONE else { throw HarnessError.sqlite(result) }
+            }
+        }
+        try? FileManager.default.removeItem(at: directory.appendingPathComponent("session.recovery.sqlite"))
     }
 
     /// A file of device `syncDeviceID` whose first session is the one a core

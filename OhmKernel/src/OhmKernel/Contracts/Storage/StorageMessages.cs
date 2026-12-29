@@ -1,19 +1,5 @@
 namespace OhmKernel.Contracts;
 
-#region Intents
-
-/// What an installed release kept in its defaults, exactly as the host read it:
-/// the session without its history or images (`Core`), the whole-graph session
-/// the releases before that split wrote (`WholeGraph`), each Space's history
-/// beside `Core`, and the sync journal. The core decodes all of it. When `Core`
-/// is present it is the installed session and `WholeGraph` is ignored.
-public sealed record LegacySession(byte[]? Core, byte[]? WholeGraph, IReadOnlyList<LegacyHistory> History, byte[]? Journal);
-
-/// One Space's history as an installed release kept it beside the session.
-public sealed record LegacyHistory(Guid SpaceId, byte[] Entries);
-
-#endregion
-
 #region Queries
 
 /// The newest file revision not yet on disk, which a later <c>Saved</c>
@@ -28,13 +14,8 @@ public sealed record PendingSaveRevision(long? Revision);
 /// is on disk: the stored session's edits and this device's saved windows.
 public sealed record Saved(long Revision) : Change;
 
-/// The session file holds its first session. `Favicons` are the images the
-/// adopted session carried inside its tabs, for the host's image store; the
-/// core keeps none of them.
-public sealed record SessionAdopted(IReadOnlyList<TabFavicon> Favicons) : Change;
-
-/// The image a tab shows, as the platform stored it.
-public sealed record TabFavicon(Guid TabId, byte[] Image);
+/// The session file holds its first session.
+public sealed record SessionInitialized : Change;
 
 /// A save the core started on its own failed. The accepted session stays in
 /// memory, and the next save writes everything that is not yet on disk.

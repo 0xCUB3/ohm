@@ -250,37 +250,6 @@ internal static partial class StoredSessionCodec {
         [Key.PrefersSitesOverSearch] = preferences.PrefersSitesOverSearch
     };
 
-    /// The values the native settings stored before the core owned them, each
-    /// under its stored name and null when never saved. Translation rules arrive
-    /// as the raw JSON text the native setting stored. A value this build cannot
-    /// read keeps its default rather than failing the whole import.
-    /// The preferences an older release's settings stored, read as the stored
-    /// record is: each value saved in its stored spelling, anything missing
-    /// or unreadable the default.
-    internal static AppPreferences ImportAppPreferences(LegacyAppPreferences legacy) {
-        ArgumentNullException.ThrowIfNull(legacy);
-        var stored = new JsonObject();
-        Put(stored, Key.StartupBehavior, legacy.StartupBehavior);
-        Put(stored, Key.OffersTranslation, legacy.OffersTranslation);
-        Put(stored, Key.AutomaticallyTranslates, legacy.AutomaticallyTranslates);
-        stored[Key.TranslationRules] = RawTranslationRules(legacy.TranslationRules);
-        Put(stored, Key.ChecksSpelling, legacy.ChecksSpelling);
-        Put(stored, Key.AutomaticallyEntersPictureInPicture, legacy.AutomaticallyEntersPictureInPicture);
-        Put(stored, Key.LegacySavedTabClosePolicy, legacy.SavedTabClosePolicy);
-        Put(stored, Key.SavedTabFaviconReturnsToSavedUrl, legacy.SavedTabFaviconReturnsToSavedUrl);
-        Put(stored, Key.SplitFocusFollowsMouse, legacy.SplitFocusFollowsMouse);
-        return DecodeAppPreferences(stored);
-    }
-
-    private static JsonNode? RawTranslationRules(string? text) {
-        if (text is null) return null;
-        try {
-            return JsonNode.Parse(text, documentOptions: JsonDepth.Preferences.Options);
-        } catch (JsonException) {
-            return null;
-        }
-    }
-
     /// Rules in their stored shape, `{"sources":{"es":{"targetID":"en","isEnabled":true}}}`.
     internal static IReadOnlyList<TranslationRule> TranslationRules(JsonNode? value) {
         if (value?[Key.Sources] is not JsonObject sources) return AutomaticTranslationRules.Empty.Rules;

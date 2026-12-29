@@ -11,7 +11,7 @@ final class BrowserCloudSyncStateTests: XCTestCase {
     func testUploadPreparationFailuresReachTheExchangeAndLeaveTheJournalPending() async throws {
         let device = try await BrowserStoredSessionHarness.staged(seed: .preview)
         let core = device.core
-        try core.transport(OpenCloudTransport(recordSchema: BrowserCloudRecordCodec.currentSchemaVersion, legacy: nil))
+        try core.transport(OpenCloudTransport(recordSchema: BrowserCloudRecordCodec.currentSchemaVersion))
         let pending = try core.query(PendingUploads())
         let codec = BrowserCloudRecordCodec()
         let first = try XCTUnwrap(pending.records.first)
@@ -73,7 +73,7 @@ final class BrowserCloudSyncStateTests: XCTestCase {
     @MainActor
     func testEmptyStoppedAndPausedUploadsDoNotReportQueryFailures() async throws {
         let core = OhmKernel()
-        try core.transport(OpenCloudTransport(recordSchema: BrowserCloudRecordCodec.currentSchemaVersion, legacy: nil))
+        try core.transport(OpenCloudTransport(recordSchema: BrowserCloudRecordCodec.currentSchemaVersion))
         var queries = BrowserCloudUploadSource.Queries(core: core)
         let refusal = Rejection.syncStagingRefused(.init(reason: .invalidSession))
         queries.pending = { _ in throw refusal }

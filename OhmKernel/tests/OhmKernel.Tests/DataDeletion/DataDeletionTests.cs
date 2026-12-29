@@ -147,7 +147,7 @@ public sealed partial class BrowserContractsTests {
         var operation = Guid.NewGuid();
 
         using (var app = new OhmApp(new AppConfiguration(directory.Path, DevicePlatform.Desktop))) {
-            var answered = app.Send(Adoption(document));
+            var answered = app.Send(Initialization(document));
             var (workspace, opened) = TestWorkspaces.OpenStored(app);
             DrainLaunch(app, [.. answered, .. opened]);
             var (webKit, webKitBinding, chromium, chromiumBinding) = IdleEngines(app);

@@ -398,12 +398,19 @@ public sealed unsafe class ContractCodecTests {
         Assert.Equal(CoreStatus.LimitExceeded, app.Dispatch(oversized).Status);
         Assert.Equal(CoreStatus.LimitExceeded, app.Ask(oversized).Status);
 
-        // Carrying an installed session may take as much as one stored session part.
-        var installed = new byte[MessageLimitAttribute.DefaultBytes];
-        AdoptLegacySession Adoption(byte[] core) => new(new LegacySession(core, null, [], null), Seed: null);
-        Assert.Empty(app.Send(Adoption(installed)));
-        var adoption = AppClient.Encode(writer => ContractCodec.WriteIntent(writer, Adoption(new byte[64 * 1024 * 1024])));
-        Assert.Equal(CoreStatus.LimitExceeded, app.Dispatch(adoption).Status);
+        // Initializing a stored session may take as much as one stored session part.
+        var session = new StandaloneAnswers().Query(new FirstInstallSession());
+        var bigTitle = new string('a', MessageLimitAttribute.DefaultBytes);
+        var oversizedSession = session with {
+            Spaces = [session.Spaces[0] with { Settings = session.Spaces[0].Settings with { Name = bigTitle } }]
+        };
+        Assert.Empty(app.Send(new InitializeStoredSession(oversizedSession)));
+        var tooLarge = new string('a', MessageLimitAttribute.SessionBytes);
+        var rejectedSession = session with {
+            Spaces = [session.Spaces[0] with { Settings = session.Spaces[0].Settings with { Name = tooLarge } }]
+        };
+        var initialization = AppClient.Encode(writer => ContractCodec.WriteIntent(writer, new InitializeStoredSession(rejectedSession)));
+        Assert.Equal(CoreStatus.LimitExceeded, app.Dispatch(initialization).Status);
     }
 
     /// The first and last times a date holds cross the wire, though writing

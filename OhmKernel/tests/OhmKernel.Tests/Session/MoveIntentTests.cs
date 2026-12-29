@@ -18,7 +18,7 @@ public sealed partial class BrowserContractsTests {
         var document = fixture.Document["session"]!.AsObject();
         document.Remove("disposableSeedMarker");
         using var app = new OhmApp(new AppConfiguration(directory.Path, DevicePlatform.Desktop));
-        var answered = app.Send(Adoption(document));
+        var answered = app.Send(Initialization(document));
         var (workspace, opened) = TestWorkspaces.OpenStored(app);
         var owner = app.Workspace(workspace);
         var sync = app.StoredSync!;
