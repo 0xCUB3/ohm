@@ -15,6 +15,9 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
 
     private static let logger = Logger(subsystem: "app.ohm.browser", category: "RemoteAskBackend")
     private static let pollInterval: Duration = .milliseconds(700)
+    private static let unsequencedStreamPollInterval: Duration = .seconds(2)
+    /// How gently a healthy ordered live stream reconciles against the full transcript.
+    private static let healthyStreamPollInterval: Duration = .seconds(10)
     /// How soon a missing live frame is made up for.
     private static let gapInterval: Duration = .milliseconds(100)
     private static let silenceLimit: Duration = .seconds(30)
@@ -87,6 +90,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         var knownWorkspacePath: String? = request.workspacePath
         var lastAnswer = ContinuousClock.now
         var sawLiveFrame = false
+        var sawSequencedLiveFrame = false
         var liveStreamActive = false
         var liveTerminalEvent: BrowserAskEvent?
         var pollSleepTask: Task<Void, Never>?
@@ -141,6 +145,9 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                     lastAnswer = .now
                     for ready in feed.take(frame) {
                         sawLiveFrame = true
+                        if ready.sequence != nil, ready.turnID == turnID.uuidString {
+                            sawSequencedLiveFrame = true
+                        }
                         show(ready.event)
                     }
                     if feed.hasGap { pollSleepTask?.cancel() }
@@ -350,9 +357,10 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                 continuation.yield(Self.outcome(of: last))
                 return
             }
-            let duration: Duration =
-                feed.hasGap || liveTerminalEvent != nil
-                ? Self.gapInterval : sawLiveFrame && liveStreamActive ? .seconds(2) : Self.pollInterval
+            let duration = Self.pollDelay(
+                hasGap: feed.hasGap, hasTerminalEvent: liveTerminalEvent != nil,
+                liveStreamActive: liveStreamActive, sawLiveFrame: sawLiveFrame,
+                sawSequencedLiveFrame: sawSequencedLiveFrame)
             let sleeper = Task<Void, Never> { try? await Task.sleep(for: duration) }
             pollSleepTask = sleeper
             await withTaskCancellationHandler {
@@ -638,6 +646,15 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
 
     private static func outcome(of reply: RemoteChatMessage) -> BrowserAskEvent {
         reply.errorMessage.map(BrowserAskEvent.failed) ?? (reply.wasStopped == true ? .stopped : .completed(nil))
+    }
+
+    static func pollDelay(
+        hasGap: Bool, hasTerminalEvent: Bool, liveStreamActive: Bool,
+        sawLiveFrame: Bool, sawSequencedLiveFrame: Bool
+    ) -> Duration {
+        if hasGap || hasTerminalEvent { return Self.gapInterval }
+        guard liveStreamActive, sawLiveFrame else { return Self.pollInterval }
+        return sawSequencedLiveFrame ? Self.healthyStreamPollInterval : Self.unsequencedStreamPollInterval
     }
 
     /// True only when an offload failure occurred strictly before the remote peer could start executing the turn.
