@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "single-source-chat-layout",
+      "category": "fixed",
+      "platforms": ["mac", "ios"],
+      "message": "Chat messages measure and lay out from the same width and proposal so replies with tables, wrapped code, math, charts, visuals, and folded prompts stay aligned without overlapping or jumping."
+    },
+    {
+      "id": "mobile-chat-end-above-composer",
+      "category": "fixed",
+      "platforms": ["ios"],
+      "message": "Running chats on iPhone and iPad now always scroll cleanly above the model chips, message field, and bottom bar."
+    }
+  ]
+}

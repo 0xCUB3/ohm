@@ -668,13 +668,13 @@ struct BrowserAskDisplayMathBlock: View {
 
     let latex: String
     var fontSize: CGFloat = 15
-    @State private var containerWidth: CGFloat = 480
+    @Environment(\.orbitAskWidth) private var contentWidth
 
     // MARK: - Actions
 
     var body: some View {
         let font = Math.Font(name: .latinModern, size: fontSize)
-        let availableWidth = max(220, containerWidth - 2)
+        let availableWidth = max(220, (contentWidth ?? 480) - 2)
         let prepared = Self.extractDisplayDecorations(latex)
         let lines = Self.renderableLines(from: prepared.body, font: font, maxWidth: availableWidth)
         Group {
@@ -707,9 +707,6 @@ struct BrowserAskDisplayMathBlock: View {
                 Text(verbatim: latex).font(.caption.monospaced()).foregroundStyle(.primary).textSelection(.enabled)
             }
         }
-        .onGeometryChange(
-            for: CGFloat.self, of: { $0.size.width },
-            action: { if $0 > 40, abs(containerWidth - $0) > 2 { containerWidth = $0 } })
     }
 
     private func equation(_ latex: String, font: Math.Font, isBoxed: Bool) -> some View {

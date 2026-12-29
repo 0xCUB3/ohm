@@ -39,6 +39,8 @@ struct OrbitAskText {
     var height: CGFloat?
     /// Whether a box opens at its end and stays there while text is added, until the person scrolls up.
     var followsEnd = false
+    /// Whether the view clips to a finite proposed height (used by `OrbitAskFoldLayout`).
+    var clipsToHeight = false
     /// The words to mark, and which of their places is the current one.
     var found = OrbitAskFound()
     /// The icons of the sites it links to.
@@ -50,9 +52,17 @@ struct OrbitAskText {
     @MainActor
     func size(of view: OrbitAskTextView, in proposal: ProposedViewSize) -> CGSize? {
         view.tallest = height ?? shape.tallest
-        if shape == .hug { return view.size(in: max(proposal.width ?? .infinity, Self.narrowest)) }
-        guard let width = proposal.width, width > 0, width.isFinite else { return nil }
-        return view.size(in: width)
+        let measured: CGSize
+        if shape == .hug {
+            measured = view.size(in: max(proposal.width ?? .infinity, Self.narrowest))
+        } else {
+            guard let width = proposal.width, width > 0, width.isFinite else { return nil }
+            measured = view.size(in: width)
+        }
+        if clipsToHeight, let limit = proposal.height, limit.isFinite {
+            return CGSize(width: measured.width, height: min(measured.height, max(0, limit)))
+        }
+        return measured
     }
 
     @MainActor

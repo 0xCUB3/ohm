@@ -242,28 +242,23 @@ struct OrbitAskFoldingText: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isOpen = false
-    @State private var height: CGFloat = 0
 
     private var folded: CGFloat { lineHeight * CGFloat(lines) }
-    private var isLong: Bool { height > folded + 1 }
 
     // MARK: - Body
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            OrbitAskText(parts: parts)
-                .onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
-                .frame(height: isLong && !isOpen ? folded : nil, alignment: .top)
+        OrbitAskFoldLayout(foldedHeight: folded, threshold: folded + 1, isOpen: isOpen, spacing: 3) {
+            OrbitAskText(parts: parts, clipsToHeight: true)
                 .clipped()
-            if isLong {
-                Button(isOpen ? "Show Less" : "Show More") {
-                    withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) { isOpen.toggle() }
-                }
-                .buttonStyle(.plain)
-                .font(.orbitAsk(11.5, weight: .medium, iOS: .caption))
-                .foregroundStyle(.secondary)
+            Button(isOpen ? "Show Less" : "Show More") {
+                withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) { isOpen.toggle() }
             }
+            .buttonStyle(.plain)
+            .font(.orbitAsk(11.5, weight: .medium, iOS: .caption))
+            .foregroundStyle(.secondary)
         }
+        .clipped()
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

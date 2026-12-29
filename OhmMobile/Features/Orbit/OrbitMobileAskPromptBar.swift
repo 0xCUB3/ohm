@@ -76,26 +76,12 @@ struct OrbitMobilePromptField: View {
 
 /// Grows with what it holds.
 struct OrbitMobileGrowingField: ViewModifier {
-    // MARK: - Variables
-
     var minHeight: CGFloat = 0
-    /// The room the content asks for, or 0 until it was first measured.
-    @State private var needed: CGFloat = 0
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var height: CGFloat? { needed > 0 ? max(minHeight, needed) : nil }
-
-    // MARK: - Body
 
     func body(content: Content) -> some View {
         content
+            .frame(minHeight: minHeight, alignment: .bottom)
             .fixedSize(horizontal: false, vertical: true)
-            .onGeometryChange(for: CGFloat.self, of: \.size.height) { height in
-                withAnimation(needed > 0 ? OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion) : nil) {
-                    needed = height
-                }
-            }
-            .frame(height: height, alignment: .bottom)
     }
 }
 
