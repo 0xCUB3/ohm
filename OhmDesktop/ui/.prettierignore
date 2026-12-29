@@ -1,5 +1,0 @@
-node_modules
-**/dist
-package-lock.json
-packages/contracts/src/contracts.generated.ts
-eslint-suppressions.json
