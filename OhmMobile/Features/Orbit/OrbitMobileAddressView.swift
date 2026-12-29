@@ -1,41 +1,29 @@
 import GameController
 import SwiftUI
 
-/// The address field while presented and until back in its bar, mounted early so building it never stalls animation.
+/// The address field driven by one animation bound to `presentation.isComposing`.
 struct OrbitMobileAddressPresenter<Field: View>: View {
     let isPresented: Bool
+    var skipsClosingMorph = false
     @ViewBuilder let field: (_ isOpen: Bool) -> Field
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isOnScreen = false
-    @State private var isOpen = false
-    private var motion: Animation { reduceMotion ? OrbitMobileTokens.contentMotion : OrbitMobileTokens.tabMotion }
+    private var motion: Animation? {
+        if skipsClosingMorph && !isPresented { return nil }
+        return reduceMotion ? OrbitMobileTokens.contentMotion : OhmMotion.tabs
+    }
 
     var body: some View {
         ZStack {
-            if isPresented || isOnScreen {
-                field(isOpen)
-                    .allowsHitTesting(isPresented)
-                    .accessibilityHidden(!isPresented)
-                    .transition(.identity)
-                    .onAppear { follow(isPresented) }
+            if isPresented {
+                field(true)
+                    .allowsHitTesting(true)
+                    .accessibilityHidden(false)
+                    .transition(skipsClosingMorph ? .identity : .opacity)
             }
         }
-        // Only this makes the field ride down with the keyboard as it leaves.
+        // One animation bound directly to presentation.isComposing so the field
+        // opens, closes, and rides down with the keyboard without dual state races.
         .animation(motion, value: isPresented)
-        .onChange(of: isPresented) { _, isPresented in follow(isPresented) }
-    }
-
-    private func follow(_ isPresented: Bool) {
-        guard isPresented != isOpen else {
-            if !isPresented { isOnScreen = false }
-            return
-        }
-        if isPresented { isOnScreen = true }
-        withAnimation(motion) {
-            isOpen = isPresented
-        } completion: {
-            if !self.isPresented, !isOpen { isOnScreen = false }
-        }
     }
 }
 
@@ -89,6 +77,9 @@ struct OrbitMobileAddressView: View {
     @State private var holdsSplitKeys = false
 
     private var presentation: BrowserPresentation { model.presentation }
+    private var isHandingOffToAsk: Bool {
+        !presentation.isComposing && (presentation.promptWantsFocus || presentation.stage == .agents)
+    }
     private var isExpanded: Bool { isOpen || reduceMotion }
     private var fieldHeight: CGFloat {
         isCompact ? OrbitMobileTokens.iphoneCapsuleHeight : OrbitMobileTokens.ipadFieldHeight
@@ -111,6 +102,8 @@ struct OrbitMobileAddressView: View {
     var body: some View {
         let offer = offer
         Group { if isCompact { compactBody(offer) } else { regularBody(offer) } }
+            .opacity(isHandingOffToAsk ? 0 : 1)
+            .transaction(value: isHandingOffToAsk) { if isHandingOffToAsk { $0.animation = nil } }
             .accessibilityElement(children: .contain)
             .accessibilityAddTraits(isOpen ? .isModal : [])
             .accessibilityHidden(!isOpen && !presentation.isComposing)

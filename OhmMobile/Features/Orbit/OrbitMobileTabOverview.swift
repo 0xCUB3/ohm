@@ -18,12 +18,21 @@ struct OrbitMobileTabOverview: View {
 
     @Environment(BrowserSync.self) private var sync: BrowserSync?
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.ohmAccent) private var ohmAccent
     @State private var isSearching = false
     @State private var query = ""
     @FocusState private var isFieldFocused: Bool
 
     private var overview: OrbitMobileOverviewTransition { model.overview }
+    private var activeSide: BrowserPresentation.Side {
+        if case .switcher(let side) = model.presentation.layer { return side }
+        return .tabs
+    }
+    private var canShowAgents: Bool {
+        OhmAIFeatures.shared.isEnabled && !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked
+    }
+    private var showsAgentsSide: Bool { canShowAgents && activeSide == .agents }
     /// Whether one bar along the top holds everything.
     private var hasOneBar: Bool { model.isWide || verticalSizeClass == .compact }
     private var controlSize: CGFloat { model.isWide ? 42 : 44 }
@@ -36,12 +45,25 @@ struct OrbitMobileTabOverview: View {
             GeometryReader { proxy in
                 OrbitMobileOverviewGrid(model: model, sync: sync, query: query, insets: proxy.safeAreaInsets)
                     .ignoresSafeArea()
+                    .opacity(showsAgentsSide ? 0 : 1)
+                    .allowsHitTesting(!showsAgentsSide)
                     .accessibilityHidden(
-                        overview.phase == .closed || overview.phase == .closing || model.selectedSpaceIsLocked)
+                        showsAgentsSide || overview.phase == .closed || overview.phase == .closing
+                            || model.selectedSpaceIsLocked)
             }
-            OrbitMobileOverviewEmptyState(model: model, sync: sync, query: query)
+            if !showsAgentsSide {
+                OrbitMobileOverviewEmptyState(model: model, sync: sync, query: query)
+            }
+            if overview.phase != .closed, showsAgentsSide {
+                OrbitMobileAskChatList(model: model, isPage: false) {
+                    model.showAsk(focus: false)
+                }
+                .accessibilityHidden(overview.phase == .closing)
+                .transition(.opacity)
+            }
             OrbitMobileOverviewFocusLayer(overview: overview).ignoresSafeArea()
         }
+        .animation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion), value: showsAgentsSide)
         .safeAreaInset(edge: .top, spacing: 0) {
             topBar.modifier(OrbitMobileOverviewBarStyle(overview: overview, edge: .top))
         }
@@ -72,13 +94,16 @@ struct OrbitMobileTabOverview: View {
             if phase == .closing { isFieldFocused = false }
             if phase == .closed { endSearch() }
         }
+        .onChange(of: showsAgentsSide) { _, showingAgents in
+            if showingAgents { endSearch() }
+        }
     }
 
     // MARK: - Actions - Bars
 
     private var topBar: some View {
         GlassEffectContainer {
-            if isSearching {
+            if isSearching, !showsAgentsSide {
                 searchBar.frame(maxWidth: 560)
             } else {
                 HStack(spacing: Self.gap) {
@@ -86,17 +111,26 @@ struct OrbitMobileTabOverview: View {
                         if model.isWide, !model.showsSidebar {
                             control("Sidebar", "sidebar.left", action: model.toggleSidebar)
                         }
-                        if hasOneBar { moreMenu } else { searchButton }
+                        if hasOneBar {
+                            moreMenu
+                            if canShowAgents { sideToggle }
+                        } else if !showsAgentsSide {
+                            searchButton
+                        }
                         if hasDownloads {
                             control("Downloads", "arrow.down.circle", action: model.presentDownloads)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    if hasOneBar { OrbitMobileOverviewSwitcher(model: model).layoutPriority(1) }
+                    if hasOneBar {
+                        OrbitMobileOverviewSwitcher(model: model, side: activeSide).layoutPriority(1)
+                    } else if canShowAgents {
+                        sideToggle.layoutPriority(1)
+                    }
                     HStack(spacing: Self.gap) {
                         if hasOneBar {
-                            searchButton
-                            newTabButton
+                            if !showsAgentsSide { searchButton }
+                            primaryCreateButton
                             doneButton
                         } else {
                             moreMenu
@@ -111,18 +145,25 @@ struct OrbitMobileTabOverview: View {
         .padding(.bottom, 8)
     }
 
-    /// New Tab, the Spaces and Done along the bottom of an upright phone.
+    /// New Tab or New Chat, the Spaces and Done along the bottom of an upright phone.
     private var bottomBar: some View {
         HStack(spacing: 12) {
-            newTabButton
+            primaryCreateButton
             Spacer(minLength: 0)
-            OrbitMobileOverviewSwitcher(model: model)
+            OrbitMobileOverviewSwitcher(model: model, side: activeSide)
             Spacer(minLength: 0)
             doneButton
         }
         .frame(maxWidth: OrbitMobileTokens.iphoneBarWidth + 24)
         .padding(.top, 6)
         .padding(.bottom, 4)
+    }
+
+    private var sideToggle: some View {
+        OrbitMobileSwitcherSideToggle(side: activeSide, height: controlSize) { next in
+            guard next != activeSide else { return }
+            model.send(.switchSide(next))
+        }
     }
 
     private var searchBar: some View {
@@ -173,6 +214,17 @@ struct OrbitMobileTabOverview: View {
         control("Search Tabs", "magnifyingglass") {
             isSearching = true
             isFieldFocused = true
+        }
+    }
+
+    @ViewBuilder
+    private var primaryCreateButton: some View {
+        if showsAgentsSide {
+            control("New Chat", "square.and.pencil") {
+                model.showAsk(.new, attaching: nil, focus: true)
+            }
+        } else {
+            newTabButton
         }
     }
 
@@ -241,30 +293,196 @@ private struct OrbitMobileOverviewBarStyle: ViewModifier {
             .dynamicTypeSize(OrbitMobileTokens.barTextLimit)
             .padding(.horizontal, 16)
             .frame(maxWidth: .infinity)
+        // Out of sight it keeps its room and stays registered with the animator so opening never flashes.
+        bar
+            .modifier(OrbitMobileOverviewFade(overview: overview, opacity: \.overviewBarOpacity))
             .background {
-                let ground = Color(uiColor: OrbitMobileTokens.canvas)
-                LinearGradient(
-                    colors: [ground, ground.opacity(0.8), ground.opacity(0)],
-                    startPoint: edge == .top ? .top : .bottom, endPoint: edge == .top ? .bottom : .top
-                )
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
+                OrbitMobileOverviewGradient(overview: overview, edge: edge)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
             }
-        // Out of sight it keeps its room, which the cards are laid out around.
-        if overview.phase == .closed {
-            bar.hidden()
-        } else {
-            bar.modifier(OrbitMobileOverviewFade(overview: overview, opacity: \.overviewBarOpacity))
-        }
+            .allowsHitTesting(overview.phase != .closed)
+            .accessibilityHidden(overview.phase == .closed)
     }
 }
 
-/// A bar that comes and goes with the overview, which alone is drawn again as it does.
+/// Compact segmented Tabs / Agents toggle matching the Spaces switcher capsule.
+private struct OrbitMobileSwitcherSideToggle: View {
+    let side: BrowserPresentation.Side
+    let height: CGFloat
+    let select: (BrowserPresentation.Side) -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var selection
+
+    var body: some View {
+        HStack(spacing: 0) {
+            segment(.tabs, title: "Tabs", symbol: "square.on.square")
+            segment(.agents, title: "Agents", symbol: "sparkles")
+        }
+        .padding(.horizontal, 4)
+        .frame(height: height)
+        .clipShape(.capsule)
+        .glassEffect(.regular, in: .capsule)
+        .animation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion), value: side)
+        .sensoryFeedback(.selection, trigger: side)
+    }
+
+    private func segment(_ value: BrowserPresentation.Side, title: LocalizedStringKey, symbol: String) -> some View {
+        let isSelected = side == value
+        return Button {
+            select(value)
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: symbol).font(.footnote.weight(.semibold))
+                Text(title)
+            }
+            .labelStyle(.titleAndIcon)
+            .font(.subheadline.weight(isSelected ? .semibold : .regular))
+            .foregroundStyle(isSelected ? .primary : .secondary)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 12)
+            .frame(height: height - 8)
+            .background {
+                if isSelected {
+                    Capsule().fill(.fill.secondary).matchedGeometryEffect(id: "side", in: selection)
+                }
+            }
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+/// Fades a bar's UIKit hosting view directly inside the single overview `UIViewPropertyAnimator`.
 struct OrbitMobileOverviewFade: ViewModifier {
     let overview: OrbitMobileOverviewTransition
     let opacity: KeyPath<OrbitMobileOverviewTransition, Double>
 
-    func body(content: Content) -> some View { content.opacity(overview[keyPath: opacity]) }
+    func body(content: Content) -> some View {
+        OrbitMobileOverviewBarHost(
+            overview: overview,
+            isOverview: opacity == \.overviewBarOpacity,
+            content: content
+        )
+    }
+}
+
+private struct OrbitMobileOverviewBarHost<Content: View>: UIViewControllerRepresentable {
+    let overview: OrbitMobileOverviewTransition
+    let isOverview: Bool
+    let content: Content
+
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller(rootView: content)
+        controller.view.backgroundColor = .clear
+        controller.view.clipsToBounds = false
+        controller.safeAreaRegions = []
+        controller.overview = overview
+        controller.isOverview = isOverview
+        overview.registerBarView(controller.view, isOverview: isOverview)
+        return controller
+    }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.rootView = content
+        if controller.overview !== overview || controller.isOverview != isOverview {
+            controller.overview?.unregisterBarView(controller.view, isOverview: controller.isOverview)
+            controller.overview = overview
+            controller.isOverview = isOverview
+            overview.registerBarView(controller.view, isOverview: isOverview)
+        }
+        controller.view.invalidateIntrinsicContentSize()
+    }
+
+    func sizeThatFits(
+        _ proposal: ProposedViewSize, uiViewController controller: Controller, context: Context
+    ) -> CGSize? {
+        let target = CGSize(
+            width: proposal.width ?? UIView.noIntrinsicMetric,
+            height: proposal.height ?? UIView.noIntrinsicMetric)
+        let size = controller.sizeThatFits(in: target)
+        return CGSize(width: proposal.width ?? size.width, height: size.height)
+    }
+
+    static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
+        controller.overview?.unregisterBarView(controller.view, isOverview: controller.isOverview)
+    }
+
+    final class Controller: UIHostingController<Content> {
+        weak var overview: OrbitMobileOverviewTransition?
+        var isOverview = false
+    }
+}
+
+/// Fades the overview bar ground gradient in lockstep with the single `UIViewPropertyAnimator`.
+private struct OrbitMobileOverviewGradient: UIViewRepresentable {
+    let overview: OrbitMobileOverviewTransition
+    let edge: VerticalEdge
+
+    func makeUIView(context: Context) -> GradientView {
+        let view = GradientView(edge: edge)
+        view.overview = overview
+        overview.registerBarView(view, isOverview: true)
+        return view
+    }
+
+    func updateUIView(_ view: GradientView, context: Context) {
+        view.edge = edge
+        if view.overview !== overview {
+            view.overview?.unregisterBarView(view, isOverview: true)
+            view.overview = overview
+            overview.registerBarView(view, isOverview: true)
+        }
+        view.updateColors()
+    }
+
+    static func dismantleUIView(_ view: GradientView, coordinator: ()) {
+        view.overview?.unregisterBarView(view, isOverview: true)
+    }
+
+    final class GradientView: UIView {
+        weak var overview: OrbitMobileOverviewTransition?
+        var edge: VerticalEdge { didSet { if edge != oldValue { updatePoints() } } }
+        private let gradient = CAGradientLayer()
+
+        init(edge: VerticalEdge) {
+            self.edge = edge
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+            layer.addSublayer(gradient)
+            updatePoints()
+            updateColors()
+            registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: Self, _) in view.updateColors() }
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            gradient.frame = bounds
+            CATransaction.commit()
+        }
+
+        private func updatePoints() {
+            gradient.startPoint = CGPoint(x: 0.5, y: edge == .top ? 0 : 1)
+            gradient.endPoint = CGPoint(x: 0.5, y: edge == .top ? 1 : 0)
+        }
+
+        func updateColors() {
+            let ground = OrbitMobileTokens.canvas.resolvedColor(with: traitCollection)
+            gradient.colors = [
+                ground.cgColor,
+                ground.withAlphaComponent(0.8).cgColor,
+                ground.withAlphaComponent(0).cgColor,
+            ]
+        }
+    }
 }
 
 /// What stands for the cards where there are none.

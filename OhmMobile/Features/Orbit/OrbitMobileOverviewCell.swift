@@ -145,7 +145,7 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
         let favicons = model.browser.core.state.favicons
         if let picture = model.tabPictures[tab.id] {
             face.show(picture, band: model.tabPictures.band(of: tab.id))
-        } else if model.tabPictures.isKept(tab.id) {
+        } else if model.tabPictures.isKept(tab.id), !model.tabPictures.isUnderMemoryPressure {
             model.tabPictures.prefetch([tab.id])
         } else if tab.nativeView == .ask {
             if face.picture !== askPreview { face.show(askPreview) }
