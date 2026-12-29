@@ -126,7 +126,6 @@ struct RuntimeEdgeCaseTests {
             terminalEvents(events) == [
                 .failed(message: "Sign in to Codex with `codex login` or check Settings → Providers.")
             ])
-        #expect(!CodexHarness.isAppServerUnavailable(forExecutable: script.path))
         let logged = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
         #expect(!logged.contains("exec"))
 
@@ -171,7 +170,6 @@ struct RuntimeEdgeCaseTests {
             askEvents.append(event)
         }
         #expect(terminalEvents(askEvents) == [.failed(message: CodexHarness.unsupportedApprovalsMessage)])
-        #expect(CodexHarness.isAppServerUnavailable(forExecutable: script.path))
 
         let lookPolicy = AgentPolicyContext(isPrivateSpace: false, trustDialMode: .look, approvalHandler: nil)
         var lookEvents: [HarnessEvent] = []
@@ -205,7 +203,6 @@ struct RuntimeEdgeCaseTests {
         }
         await listenHarness.stop()
         #expect(terminalEvents(listenEvents) == [.completed(finalText: "no-listen ok")])
-        #expect(CodexHarness.isAppServerUnavailable(forExecutable: listenScript.path))
     }
 
     @Test("Warm transport LRU selects oldest idle threads while sparing active and protected ones")

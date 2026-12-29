@@ -5,7 +5,7 @@ import WebKit
 /// shim that communicates over randomized per-install DOM CustomEvents, so
 /// page script never sees `webkit.messageHandlers`.
 @MainActor
-struct WebKitScriptMessageRelay {
+final class WebKitScriptMessageRelay {
     // MARK: - Static Variables
 
     static let pageHandshakePlaceholder = "__OHM_RELAY_PAGE_HANDSHAKE__"
@@ -23,6 +23,12 @@ struct WebKitScriptMessageRelay {
     let pageQueueLimit: Int
     let dropsOldestWhenFull: Bool
     let source: String
+    private lazy var sharedPageScript = WKUserScript(
+        source: sharedPageBodySource(),
+        injectionTime: .atDocumentStart,
+        forMainFrameOnly: forMainFrameOnly,
+        in: .page
+    )
 
     // MARK: - Initializers
 
@@ -54,7 +60,6 @@ struct WebKitScriptMessageRelay {
 
     func install(
         in userContentController: WKUserContentController,
-        sharedPageScript: WKUserScript? = nil,
         receive: @escaping @MainActor (WKScriptMessage) -> Void
     ) -> BrowserScriptMessageProxy {
         let handshakeNonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
@@ -68,26 +73,15 @@ struct WebKitScriptMessageRelay {
                 in: contentWorld
             )
         )
-        if let sharedPageScript {
-            userContentController.addUserScript(
-                WKUserScript(
-                    source: pageHandshakePreamble(handshakeNonce: handshakeNonce),
-                    injectionTime: .atDocumentStart,
-                    forMainFrameOnly: forMainFrameOnly,
-                    in: .page
-                )
+        userContentController.addUserScript(
+            WKUserScript(
+                source: pageHandshakePreamble(handshakeNonce: handshakeNonce),
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: forMainFrameOnly,
+                in: .page
             )
-            userContentController.addUserScript(sharedPageScript)
-        } else {
-            userContentController.addUserScript(
-                WKUserScript(
-                    source: pageSource(handshakeNonce: handshakeNonce),
-                    injectionTime: .atDocumentStart,
-                    forMainFrameOnly: forMainFrameOnly,
-                    in: .page
-                )
-            )
-        }
+        )
+        userContentController.addUserScript(sharedPageScript)
         return proxy
     }
 
@@ -228,24 +222,6 @@ struct WebKitScriptMessageRelay {
                 }
               }));
               if (!HANDSHAKE_EVENT || !READY_EVENT) return;
-            """
-        return source.replacingOccurrences(of: Self.pageHandshakePlaceholder, with: pageRelayBody(setup: setup))
-    }
-
-    func pageSource(handshakeNonce: String) -> String {
-        let handshakeEvent = jsonStringLiteral("\(eventPrefix)-hs-\(handshakeNonce)")
-        let readyEvent = jsonStringLiteral("\(eventPrefix)-rdy-\(handshakeNonce)")
-        let setup = """
-            const HANDSHAKE_EVENT = \(handshakeEvent);
-              const READY_EVENT = \(readyEvent);
-              const add = EventTarget.prototype.addEventListener;
-              const remove = EventTarget.prototype.removeEventListener;
-              const dispatch = EventTarget.prototype.dispatchEvent;
-              const stop = Event.prototype.stopImmediatePropagation;
-              const CE = CustomEvent;
-              const stringify = JSON.stringify;
-              const parse = JSON.parse;
-              const detailOf = Object.getOwnPropertyDescriptor(CE.prototype, "detail")?.get;
             """
         return source.replacingOccurrences(of: Self.pageHandshakePlaceholder, with: pageRelayBody(setup: setup))
     }

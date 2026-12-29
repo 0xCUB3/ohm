@@ -17,7 +17,6 @@ extension EnginePage {
     private struct RenderingHoldState {
         weak var page: EnginePage?
         var holders: [UUID: CGSize]
-        var defaultTokens: [UUID]
     }
 
     // MARK: - Static Variables
@@ -110,7 +109,7 @@ extension EnginePage {
         let token = UUID()
         var state =
             Self.renderingHolds[id].flatMap { $0.page === self ? $0 : nil }
-            ?? RenderingHoldState(page: self, holders: [:], defaultTokens: [])
+            ?? RenderingHoldState(page: self, holders: [:])
         if state.holders.isEmpty {
             guard pages.request(HoldPageRendering(pageID: id, held: true, width: size.width, height: size.height))
             else { return nil }
@@ -126,39 +125,6 @@ extension EnginePage {
     func releaseRendering(_ hold: RenderingHold) -> Bool {
         guard hold.pageID == id else { return false }
         return releaseRenderingToken(hold.token)
-    }
-
-    /// Keeps the page rendering at `size` while no window shows it, or lets it rest
-    /// for this caller. Nested calls without a token are reference-counted so one
-    /// consumer finishing never dismantles another consumer's active stage.
-    @discardableResult
-    func holdRendering(_ held: Bool, size: CGSize) -> Bool {
-        guard !closed else {
-            Self.renderingHolds[id] = nil
-            return false
-        }
-        Self.pruneStaleRenderingHolds()
-        if held {
-            var state =
-                Self.renderingHolds[id].flatMap { $0.page === self ? $0 : nil }
-                ?? RenderingHoldState(page: self, holders: [:], defaultTokens: [])
-            let token = UUID()
-            if state.holders.isEmpty {
-                guard pages.request(HoldPageRendering(pageID: id, held: true, width: size.width, height: size.height))
-                else { return false }
-            }
-            state.holders[token] = size
-            state.defaultTokens.append(token)
-            Self.renderingHolds[id] = state
-            return true
-        }
-        guard var state = Self.renderingHolds[id], state.page === self else {
-            Self.renderingHolds[id] = nil
-            return !closed
-        }
-        guard let token = state.defaultTokens.popLast() else { return !closed }
-        Self.renderingHolds[id] = state
-        return releaseRenderingToken(token)
     }
 
     // MARK: - Mutators

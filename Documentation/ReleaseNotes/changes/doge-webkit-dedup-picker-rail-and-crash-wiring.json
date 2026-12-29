@@ -1,0 +1,15 @@
+{
+  "entries": [
+    {
+      "id": "diagnostics-record-renderer-crashes",
+      "category": "fixed",
+      "platforms": ["mac", "ios"],
+      "message": "Fixed renderer crash counts in diagnostics not updating when a page's web content process terminates."
+    },
+    {
+      "id": "webkit-and-picker-consolidation",
+      "category": "internal",
+      "message": "Consolidated shared Mac and iOS WebKit adapters, dialog helpers, and Ask flyout picker rails."
+    }
+  ]
+}

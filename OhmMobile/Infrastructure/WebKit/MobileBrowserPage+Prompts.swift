@@ -79,7 +79,7 @@ extension MobileBrowserPage: BrowserScriptDialogPresenting {
 
     private func cancel(_ display: PromptDisplay?) -> Choice {
         Choice(
-            title: display?.actions.first(where: \.answersEscape)?.title ?? String(localized: PromptLabel.cancel.text),
+            title: BrowserPlatformPage.scriptDialogButtonTitle(display, default: false, fallback: .cancel),
             style: .cancel
         ) { _ in (false, nil) }
     }
@@ -88,16 +88,13 @@ extension MobileBrowserPage: BrowserScriptDialogPresenting {
         _ display: PromptDisplay?, answer: @escaping @MainActor ([String]) -> (accepted: Bool, text: String?)
     ) -> Choice {
         Choice(
-            title: display?.actions.first(where: \.isDefault)?.title ?? String(localized: PromptLabel.okay.text),
+            title: BrowserPlatformPage.scriptDialogButtonTitle(display, default: true, fallback: .okay),
             answer: answer)
     }
 
     /// The page's server as a dialog names it, which the core formats: its
     /// host, with the port only when it is not the scheme's default.
     private static func sourceLabel(for request: URLRequest) -> String {
-        guard let url = request.url, let host = url.host(), !host.isEmpty else { return ProductIdentity.name }
-        guard let port = url.port else { return host }
-        return AuthenticationSource.label(
-            host: host, port: port, scheme: url.scheme, emptyHostLabel: ProductIdentity.name)
+        BrowserPlatformPage.scriptDialogSourceLabel(for: request)
     }
 }

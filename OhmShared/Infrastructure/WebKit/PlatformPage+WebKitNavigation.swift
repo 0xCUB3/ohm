@@ -186,4 +186,207 @@ extension BrowserPlatformPage {
         guard let navigation else { return true }
         return activeNavigation === navigation
     }
+
+    // MARK: - Actions - Shared Delegate Helpers
+
+    private static let blockedLoadSelector = NSSelectorFromString("blockedLoad")
+
+    /// Records a blocked request reported by WebKit's private content-rule action callback.
+    func recordBlockedContentRuleAction(_ action: NSObject, forURL url: URL) {
+        typealias BooleanGetter = @convention(c) (AnyObject, Selector) -> Bool
+        guard action.responds(to: Self.blockedLoadSelector),
+            unsafeBitCast(action.method(for: Self.blockedLoadSelector), to: BooleanGetter.self)(
+                action, Self.blockedLoadSelector),
+            let host = url.host()
+        else { return }
+        blockedRequests.record(host)
+    }
+
+    /// Resets per-document state shared by macOS and iOS when a provisional navigation begins.
+    func beginProvisionalNavigation(_ navigation: WKNavigation?) {
+        translation.reset()
+        sitePermissionSession.resetMediaGrants()
+        sitePermissionRequests.cancelAll()
+        activeNavigation = navigation
+        // Reloads and history traversal do not necessarily pass through the
+        // app-level load path. Retire the old document's session as soon as
+        // WebKit starts any replacement navigation.
+        mediaSessionCoordinator?.prepareForNavigation()
+        elementPicker.finish()
+        isAwaitingPopupNavigation = false
+        beginBlockedPopupNavigation()
+        beginGeolocationNavigation()
+        // WebKit accepted the navigation Ohm asked for, so the authorization
+        // that came with it is spent.
+        consumeAppInitiatedURL()
+        pendingServerTrustIdentity = nil
+        credentialState.didStartNavigation()
+    }
+
+    /// Applies shared commit bookkeeping and returns `false` if a restore reload replaced this commit.
+    func commitWebKitNavigation(
+        _ navigation: WKNavigation?, in webView: WKWebView, reporter: EnginePageReporter?,
+        beforeHistoryCommit: () -> Void = {}
+    ) -> Bool {
+        guard isCurrentNavigation(navigation) else { return false }
+        if let reload = webKitEngine?.reloadAfterRestoreIfNeeded() {
+            activeNavigation = reload
+            return false
+        }
+        blockedRequests.send()
+        if let url = webView.url { reporter?.committed(url) }
+        prepareStorefront(for: webView.url)
+        blockedRequests.startDocument()
+        zoomSession.committed(webView.url)
+        mediaSessionCoordinator?.didCommitNavigation()
+        beforeHistoryCommit()
+        committedNavigationCount &+= 1
+        // A new document drops the supplements that described the old one; a
+        // return to history keeps the entries the person may go forward to.
+        webKitEngine?.documentDidCommit()
+        navigationHistory.documentDidCommit(in: webView.backForwardList)
+        return true
+    }
+
+    /// Resolves a finished navigation's title (falling back to `document.title`) while guarding against stale loads.
+    func finishWebKitNavigation(
+        in webView: WKWebView, onFinish: @escaping @MainActor (String?, URL) -> Void
+    ) {
+        let committedNavigation = committedNavigationCount
+        let finish: @MainActor (String?) -> Void = { [weak self, weak webView] title in
+            guard let self, let webView,
+                self.activeNavigation == nil,
+                self.committedNavigationCount == committedNavigation,
+                let finishedURL = webView.url
+            else { return }
+            self.completedNavigationCount &+= 1
+            onFinish(title, finishedURL)
+        }
+        if let cachedTitle = webView.title, !cachedTitle.isEmpty {
+            finish(cachedTitle)
+            return
+        }
+        Task { @MainActor [weak self, weak webView] in
+            guard let self, let webView else { return }
+            let documentTitle = try? await webView.evaluateJavaScript("document.title") as? String
+            // A move within the document while its title was read, such as a
+            // script router's first `replaceState`, belongs to this load,
+            // which finishes where the document is now.
+            guard self.activeNavigation == nil, self.committedNavigationCount == committedNavigation else { return }
+            finish(documentTitle?.isEmpty == false ? documentTitle : webView.title)
+        }
+    }
+
+    /// Keeps the under-page background clear until the first navigation finishes.
+    func updateUnderPageBackground() {
+        webKitView?.underPageBackgroundColor = completedNavigationCount == 0 ? .clear : nil
+    }
+
+    /// Resets per-document state shared by macOS and iOS after the web content process terminates.
+    func resetForWebContentProcessTermination() {
+        webKitEngine?.cancelPendingRestoreReload()
+        sitePermissionSession.resetMediaGrants()
+        sitePermissionRequests.cancelAll()
+        translation.reset()
+        mediaSessionCoordinator?.webContentProcessDidTerminate()
+        credentialState.webContentProcessDidTerminate()
+        httpAuthenticationSession.authenticationFailed()
+    }
+
+    /// Tells the core the page's current navigation failed with `error`,
+    /// which `replacedDocument` when it came after the new document took the
+    /// page's place. A navigation that became a download or was cancelled is
+    /// no failure, and only ends.
+    func recordWebKitNavigationFailure(
+        _ error: any Error, replacedDocument: Bool, navigation: WKNavigation?, reporter: EnginePageReporter?
+    ) {
+        guard isCurrentNavigation(navigation), let reporter else { return }
+        activeNavigation = nil
+        // A load that ends here commits no entry to take the core's identity.
+        navigationHistory.expectEntry(nil)
+        if let failure = PageFailure(
+            error: error, replacedDocument: replacedDocument, fallbackURL: reporter.pendingURL ?? webKitView?.url)
+        {
+            reporter.failed(failure)
+        } else {
+            reporter.interrupted()
+        }
+    }
+
+    // MARK: - Actions - Shared Script Message Routing
+
+    /// Forwards a script message from a popup sharing this page's controller to its owning page.
+    func forwardForeignScriptMessage(
+        _ scriptMessage: WKScriptMessage, in webView: WKWebView, using handler: (any WebKitPageHosting) -> Void
+    ) -> Bool {
+        guard let source = scriptMessage.webView, source !== webView else { return false }
+        if let target = webKitEnginePage?.binding?.page(showing: source)?.host { handler(target) }
+        return true
+    }
+
+    func receiveSharedCredentialMessage(_ scriptMessage: WKScriptMessage) {
+        guard let webView = webKitView else { return }
+        if forwardForeignScriptMessage(
+            scriptMessage, in: webView, using: { $0.receiveCredentialMessage(scriptMessage) })
+        {
+            return
+        }
+        credentialSession.receive(scriptMessage, in: webView)
+    }
+
+    func receiveSharedCosmeticFilterMessage(_ scriptMessage: WKScriptMessage) {
+        guard let webView = webKitView else { return }
+        if forwardForeignScriptMessage(
+            scriptMessage, in: webView, using: { $0.receiveCosmeticFilterMessage(scriptMessage) })
+        {
+            return
+        }
+        let session =
+            cosmeticFilters
+            ?? BrowserCosmeticFilterSession(
+                webView: webView, core: downloadCenter.core, spaceID: spaceID, picker: elementPicker)
+        cosmeticFilters = session
+        session.receive(scriptMessage)
+    }
+
+    /// Builds the `PageSnapshot` reported to the core from a WebKit view's live state.
+    func webKitPageSnapshot(pendingURL: String?, in webView: WKWebView, media: PageMediaActivity) -> PageSnapshot {
+        let overrides = serverTrustOverrides
+        let profileID = profileID
+        return PageSnapshot(
+            url: webView.url?.absoluteString,
+            pendingURL: pendingURL,
+            title: webView.title ?? "",
+            isLoading: webView.isLoading,
+            security: PageSecurityFacts(
+                webKitURL: webView.url,
+                hasOnlySecureContent: webView.hasOnlySecureContent,
+                serverTrust: webView.serverTrust,
+                isApprovedOverride: { overrides.isApproved($0, for: profileID) }),
+            media: media)
+    }
+
+    /// Installs the content bridges shared between macOS and iOS on a page's own controller.
+    func installSharedContentBridges(
+        in controller: WKUserContentController, allowsCredentialAccess: Bool, installsPasskeyBridge: Bool
+    ) {
+        _ = BrowserBlockedPopupContentBridge.install(in: controller) { [weak self] in
+            self?.receiveBlockedPopupMessage($0)
+        }
+        _ = BrowserGeolocationContentBridge.install(in: controller) { [weak self] in
+            self?.receiveGeolocationMessage($0)
+        }
+        _ = BrowserCosmeticFilterContentBridge.install(in: controller) { [weak self] in
+            self?.receiveCosmeticFilterMessage($0)
+        }
+        guard allowsCredentialAccess else { return }
+        _ = BrowserCredentialContentBridge.install(in: controller) { [weak self] in
+            self?.receiveCredentialMessage($0)
+        }
+        if installsPasskeyBridge {
+            _ = Self.installPasskeyBridge(in: controller) { [weak self] in
+                self?.receiveWebAuthnScriptMessage($0)
+            }
+        }
+    }
 }

@@ -15,17 +15,12 @@ enum BrowserUserActivityBridge {
         in userContentController: WKUserContentController,
         receive: @escaping @MainActor () -> Void
     ) -> BrowserScriptMessageProxy {
-        let proxy = BrowserScriptMessageProxy { message in
+        userContentController.installContentBridge(
+            name: messageHandlerName, userScript: userScript, contentWorld: contentWorld
+        ) { message in
             guard message.name == messageHandlerName else { return }
             receive()
         }
-        userContentController.add(
-            proxy,
-            contentWorld: contentWorld,
-            name: messageHandlerName
-        )
-        userContentController.addUserScript(userScript)
-        return proxy
     }
 
     private static let source = #"""

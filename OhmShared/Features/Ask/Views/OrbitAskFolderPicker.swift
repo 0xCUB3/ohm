@@ -25,25 +25,14 @@ struct OrbitAskFolderPicker: View {
     // MARK: - Static Variables
 
     #if os(macOS)
-        private static let railInset: CGFloat = OrbitFlyout.inset
-        private static let railTile: (height: CGFloat, radius: CGFloat) = (32, OrbitFlyout.rowRadius)
-        private static let railWidth: CGFloat = railTile.height + 2 * railInset
-        private static let starWidth: CGFloat = 16
         private static let widthWithRail: CGFloat = 380
         private static let widthWithoutRail: CGFloat = 320
         private static let height: CGFloat = 340
     #else
-        private static let railWidth: CGFloat = 64
-        /// Round and well inside, so the popover's own corner doesn't cut it.
-        private static let railInset: CGFloat = 10
-        private static let railTile: (height: CGFloat, radius: CGFloat) = (44, 22)
-        private static let starWidth: CGFloat = 24
         private static let widthWithRail: CGFloat = 360
         private static let widthWithoutRail: CGFloat = 320
         private static let height: CGFloat = 330
     #endif
-    private static let favoriteStarColor = Color(
-        red: Tincture.gold.color.red, green: Tincture.gold.color.green, blue: Tincture.gold.color.blue)
 
     // MARK: - Variables
 
@@ -76,7 +65,6 @@ struct OrbitAskFolderPicker: View {
     @State private var hoveredID: String?
     /// Return was pressed in the search field, which keeps the action it had before the arrows moved.
     @State private var isSubmitting = false
-    @FocusState private var isSearching: Bool
 
     private var favorites: [String] { favoriteIDs.split(separator: "\n").map(String.init) }
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespaces) }
@@ -99,117 +87,64 @@ struct OrbitAskFolderPicker: View {
                 $0.id != current.hostID && current.path != nil && chatID != nil && movable.contains($0)
             } == true
 
-        HStack(spacing: 0) {
-            if showsRail {
-                rail(hosts: hosts, activeShelf: activeShelf)
-                Divider()
-            }
-            VStack(spacing: 0) {
-                TextField("Search folders", text: $query)
-                    .textFieldStyle(.plain)
-                    .focused($isSearching)
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                    #endif
-                    .padding(.horizontal, 12)
-                    .frame(height: OrbitFlyout.rowHeight + 8)
-                    .onSubmit { isSubmitting = true }
-                    .onKeyPress(.downArrow) { highlight(1, in: choices, current: current) }
-                    .onKeyPress(.upArrow) { highlight(-1, in: choices, current: current) }
-                    .onKeyPress(.leftArrow) {
-                        showsRail ? changeShelf(by: -1, in: hosts, activeShelf: activeShelf) : .ignored
-                    }
-                    .onKeyPress(.rightArrow) {
-                        showsRail ? changeShelf(by: 1, in: hosts, activeShelf: activeShelf) : .ignored
-                    }
-                Divider()
-                list(
-                    choices, highlighted: highlighted?.id, current: current, shownHost: shownHost,
-                    showsHostNames: showsRail && (shownHost == nil || !trimmedQuery.isEmpty),
-                    canMoveHere: canMoveHere)
-                Divider()
-                footer(target: footerHost, current: current)
-            }
+        OrbitFlyoutRailPicker(
+            showsRail: showsRail,
+            width: showsRail ? Self.widthWithRail : Self.widthWithoutRail,
+            height: Self.height,
+            searchPrompt: "Search folders",
+            query: $query,
+            isSubmitting: $isSubmitting,
+            onClearHighlight: { highlightedID = nil },
+            onStepChoice: { highlight($0, in: choices, current: current) },
+            onStepShelf: { changeShelf(by: $0, in: hosts, activeShelf: activeShelf) },
+            onDismiss: close
+        ) {
+            rail(hosts: hosts, activeShelf: activeShelf)
+        } content: {
+            list(
+                choices, highlighted: highlighted?.id, current: current, shownHost: shownHost,
+                showsHostNames: showsRail && (shownHost == nil || !trimmedQuery.isEmpty),
+                canMoveHere: canMoveHere)
+            Divider()
+            footer(target: footerHost, current: current)
         }
-        .onChange(of: query) { highlightedID = nil }
         .onChange(of: isSubmitting) {
             guard isSubmitting else { return }
             isSubmitting = false
             if let highlighted, !isUnavailable(highlighted.host) { choose(highlighted) }
         }
         .task { await ask.hearFolders() }
-        #if os(macOS)
-            .frame(width: showsRail ? Self.widthWithRail : Self.widthWithoutRail, height: Self.height)
-            .onAppear { isSearching = true }
-            .onExitCommand { close() }
-        #else
-            .frame(
-                minWidth: 280,
-                idealWidth: showsRail ? Self.widthWithRail : Self.widthWithoutRail,
-                maxWidth: showsRail ? Self.widthWithRail : Self.widthWithoutRail,
-                minHeight: 180, idealHeight: Self.height, maxHeight: Self.height
-            )
-            .onKeyPress(.escape) {
-                close()
-                return .handled
-            }
-        #endif
     }
 
     // MARK: - Actions - Subviews
 
     private func rail(hosts: [BrowserAskHost], activeShelf: Shelf) -> some View {
-        VStack(spacing: 4) {
-            railButton(.favorites, title: String(localized: "Favorites"), activeShelf: activeShelf) {
-                Image(systemName: "star.fill").foregroundStyle(.secondary)
-            }
-            Divider().padding(.horizontal, 8)
-            ScrollView(showsIndicators: false) {
-                VStack(spacing: 4) {
-                    ForEach(hosts) { host in
-                        let muted = !host.isReachable || isUnavailable(host)
-                        let dotColor = statusDotColor(of: host)
-                        railButton(.host(host.id), title: hostTooltip(of: host), activeShelf: activeShelf) {
-                            Image(systemName: host.symbol)
-                                .font(.system(size: 16))
-                                .foregroundStyle(muted ? .tertiary : .primary)
-                                .overlay(alignment: .bottomTrailing) {
-                                    if let dotColor {
-                                        Circle()
-                                            .fill(dotColor)
-                                            .frame(width: 6, height: 6)
-                                            .offset(x: 3, y: 2)
-                                    }
+        OrbitFlyoutRail(
+            isFavoritesSelected: trimmedQuery.isEmpty && activeShelf == .favorites,
+            onSelectFavorites: { show(.favorites) },
+            items: {
+                ForEach(hosts) { host in
+                    let muted = !host.isReachable || isUnavailable(host)
+                    let dotColor = statusDotColor(of: host)
+                    OrbitFlyoutRailTile(
+                        title: hostTooltip(of: host),
+                        isSelected: trimmedQuery.isEmpty && activeShelf == .host(host.id),
+                        action: { show(.host(host.id)) }
+                    ) {
+                        Image(systemName: host.symbol)
+                            .font(.system(size: 16))
+                            .foregroundStyle(muted ? .tertiary : .primary)
+                            .overlay(alignment: .bottomTrailing) {
+                                if let dotColor {
+                                    Circle()
+                                        .fill(dotColor)
+                                        .frame(width: 6, height: 6)
+                                        .offset(x: 3, y: 2)
                                 }
-                        }
+                            }
                     }
                 }
-            }
-        }
-        .padding(.vertical, Self.railInset)
-        .frame(width: Self.railWidth)
-    }
-
-    private func railButton(
-        _ target: Shelf, title: String, activeShelf: Shelf, @ViewBuilder icon: () -> some View
-    ) -> some View {
-        let isShown = trimmedQuery.isEmpty && activeShelf == target
-        return Button {
-            show(target)
-        } label: {
-            icon()
-                .frame(width: Self.railWidth - 2 * Self.railInset, height: Self.railTile.height)
-                .background(
-                    isShown ? AnyShapeStyle(OrbitFlyout.selectionFill(accent: ohmAccent)) : AnyShapeStyle(.clear),
-                    in: .rect(cornerRadius: Self.railTile.radius)
-                )
-                .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .help(title)
-        .accessibilityLabel(Text(verbatim: title))
-        .accessibilityAddTraits(isShown ? .isSelected : [])
+            })
     }
 
     @ViewBuilder
@@ -362,7 +297,7 @@ struct OrbitAskFolderPicker: View {
             .padding(.vertical, subtitle.isEmpty ? 0 : 2)
         } trailing: {
             OrbitFlyoutShortcutLabel(index: index)
-            Color.clear.frame(width: Self.starWidth, height: 1)
+            Color.clear.frame(width: OrbitFlyout.starWidth, height: 1)
             if !isSelected { OrbitFlyoutCheckmarkSpace() }
         }
         .disabled(isDisabled)
@@ -371,11 +306,7 @@ struct OrbitAskFolderPicker: View {
         .help(Text(verbatim: helpText))
         // Over the row rather than in it, since a button in a button's label can't be told apart by VoiceOver.
         .overlay(alignment: .trailing) {
-            HStack(spacing: 8) {
-                favoriteButton(choice)
-                OrbitFlyoutCheckmarkSpace()
-            }
-            .padding(.trailing, 10)
+            OrbitFlyoutFavoriteOverlay(id: choice.id, isHovered: hoveredID == choice.id, favoriteIDs: $favoriteIDs)
         }
         .contextMenu { rowContextMenu(choice, isCurrent: isSelected) }
         .onHover { isInside in
@@ -408,27 +339,6 @@ struct OrbitAskFolderPicker: View {
             }
         }
         .labelStyle(.titleAndIcon)
-    }
-
-    private func favoriteButton(_ choice: Choice) -> some View {
-        let isFavorite = favorites.contains(choice.id)
-        return Button {
-            favoriteIDs = (isFavorite ? favorites.filter { $0 != choice.id } : favorites + [choice.id])
-                .joined(separator: "\n")
-        } label: {
-            Label(
-                isFavorite ? "Remove from Favorites" : "Add to Favorites",
-                systemImage: isFavorite ? "star.fill" : "star"
-            )
-            .labelStyle(.iconOnly)
-            .frame(width: Self.starWidth, height: OrbitFlyout.rowHeight)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(isFavorite ? AnyShapeStyle(Self.favoriteStarColor) : AnyShapeStyle(.tertiary))
-        #if os(macOS)
-            .opacity(isFavorite || hoveredID == choice.id ? 1 : 0)
-        #endif
     }
 
     private func footer(target: BrowserAskHost?, current: AskFolder) -> some View {
@@ -593,18 +503,20 @@ struct OrbitAskFolderPicker: View {
     }
 
     private func highlight(_ step: Int, in choices: [Choice], current: AskFolder) -> KeyPress.Result {
-        let selectable = choices.filter { !isUnavailable($0.host) }
-        guard let index = selectable.firstIndex(where: { $0.id == highlighted(in: choices, current: current)?.id })
+        let ids = choices.filter { !isUnavailable($0.host) }.map(\.id)
+        guard let next = OrbitFlyout.steppedID(by: step, from: highlighted(in: choices, current: current)?.id, in: ids)
         else { return .ignored }
-        highlightedID = selectable[(index + step + selectable.count) % selectable.count].id
+        highlightedID = next
         return .handled
     }
 
     /// Goes to the shelf above or below while nothing is typed, when the arrows have no text to move in.
     private func changeShelf(by step: Int, in hosts: [BrowserAskHost], activeShelf: Shelf) -> KeyPress.Result {
-        let shelves = [.favorites] + hosts.map { Shelf.host($0.id) }
-        guard query.isEmpty, let index = shelves.firstIndex(of: activeShelf) else { return .ignored }
-        show(shelves[(index + step + shelves.count) % shelves.count])
+        guard query.isEmpty,
+            let next = OrbitFlyout.steppedID(
+                by: step, from: activeShelf, in: [.favorites] + hosts.map { Shelf.host($0.id) })
+        else { return .ignored }
+        show(next)
         return .handled
     }
 

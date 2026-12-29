@@ -85,7 +85,6 @@ public actor CodexHarness: WarmSessionHarness {
 
     // MARK: - Static Variables
 
-    static let appServerFailureTTL: TimeInterval = 30.0
     static let unsupportedApprovalsMessage =
         "This version of Codex does not support interactive approvals via app-server. Update Codex, or choose Full Access."
     static let supportedApprovalMethods: Set<String> = [
@@ -111,7 +110,6 @@ public actor CodexHarness: WarmSessionHarness {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         return decoder
     }()
-    private static let failedAppServerExecutables = Mutex<[String: Date]>([:])
     private static let catalogCache = Mutex<CatalogCacheEntry?>(nil)
     private static let supportedFeaturesCache = Mutex<[String: Set<String>]>([:])
 
@@ -178,9 +176,7 @@ public actor CodexHarness: WarmSessionHarness {
     // MARK: - Actions - Lifecycle
 
     public func prewarm(request: HarnessRequest) async {
-        guard usesAppServer(for: request), request.persistSession, warm.streamTask == nil,
-            !Self.isAppServerUnavailable(forExecutable: executablePath)
-        else { return }
+        guard usesAppServer(for: request), request.persistSession, warm.streamTask == nil else { return }
         let key = WarmKey(request: request)
         let resumeID = resumeID(for: request)
         let explicitResume = request.explicitResumeID
@@ -229,15 +225,13 @@ public actor CodexHarness: WarmSessionHarness {
     ) async {
         var (session, resumeID) = (resumed, savedResumeID)
         if session == nil, usesAppServer(for: original) {
-            if !Self.isAppServerUnavailable(forExecutable: executablePath) {
-                switch await startServer(for: original, key: key, resumeID: resumeID) {
-                case .started(let started): session = started
-                case .unsupported(let lostResume): if lostResume { resumeID = nil }
-                case .failed(let message):
-                    return await finishTurn(
-                        generation: generation, with: .failed(message: Self.formatAppServerFailureMessage(message)),
-                        on: continuation)
-                }
+            switch await startServer(for: original, key: key, resumeID: resumeID) {
+            case .started(let started): session = started
+            case .unsupported(let lostResume): if lostResume { resumeID = nil }
+            case .failed(let message):
+                return await finishTurn(
+                    generation: generation, with: .failed(message: Self.formatAppServerFailureMessage(message)),
+                    on: continuation)
             }
             if session == nil, key.approvalPolicy == "on-request" {
                 return await finishTurn(
@@ -371,31 +365,10 @@ public actor CodexHarness: WarmSessionHarness {
         if request.persistSession { warm.savedSessionIDs[request.sessionID] = id }
     }
 
-    // MARK: - Actions - App-Server Failure Cache
+    // MARK: - Actions - Features
 
     public static func resolvedExecutablePath(_ path: String) -> String {
         resolveNativeExecutable(path)?.binary ?? path
-    }
-
-    public static func isAppServerUnavailable(forExecutable path: String, now: Date = Date()) -> Bool {
-        let keys = [path, resolvedExecutablePath(path)]
-        return failedAppServerExecutables.withLock { cache in
-            var active = false
-            for key in keys {
-                if let exp = cache[key] { if exp > now { active = true } else { cache.removeValue(forKey: key) } }
-            }
-            return active
-        }
-    }
-
-    static func markAppServerUnavailable(
-        forExecutable path: String, ttl: TimeInterval = appServerFailureTTL, now: Date = Date()
-    ) {
-        let expiresAt = now.addingTimeInterval(ttl)
-        failedAppServerExecutables.withLock {
-            $0[path] = expiresAt
-            $0[resolvedExecutablePath(path)] = expiresAt
-        }
     }
 
     static func parseSupportedFeatures(from output: String) -> Set<String> {
@@ -482,7 +455,6 @@ public actor CodexHarness: WarmSessionHarness {
             await countSpawn()
             return .started(session)
         case .unsupported:
-            if !Task.isCancelled { Self.markAppServerUnavailable(forExecutable: executablePath) }
             return .unsupported(lostResume: lostResume)
         case .failed(let message), .resumeFailed(let message):
             return .failed(message)

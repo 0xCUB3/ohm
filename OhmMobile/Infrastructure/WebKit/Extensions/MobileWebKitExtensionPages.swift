@@ -5,21 +5,20 @@ import WebKit
 /// iPhone and iPad. WebKit runs such a page only in a view built for that
 /// extension, which a browser tab's never is.
 @MainActor
-final class WebKitExtensionPages: NSObject, UIAdaptivePresentationControllerDelegate, WKUIDelegate,
-    WKNavigationDelegate
-{
-    // MARK: - Static Variables
-
-    /// How soon after a person used an extension it may open a page of its own.
-    private static let actionLifetime: TimeInterval = 5
-
+final class WebKitExtensionPages: NSObject, UIAdaptivePresentationControllerDelegate {
     // MARK: - Variables
 
     private unowned let store: WebKitExtensionStore
     private var sheets: [ObjectIdentifier: UINavigationController] = [:]
-    private var lastAction = Date.distantPast
+    private lazy var pageDelegate = WebKitExtensionPageDelegate { [weak self] url in
+        guard let self else { return }
+        for sheet in sheets.values where sheet.presentingViewController != nil {
+            sheet.presentingViewController?.dismiss(animated: true)
+        }
+        store.openInBrowser(url)
+    }
     /// Whether the person is using an extension.
-    var hasPersonActed: Bool { Date.now.timeIntervalSince(lastAction) < Self.actionLifetime }
+    var hasPersonActed: Bool { pageDelegate.hasPersonActed }
 
     // MARK: - Initializers
 
@@ -29,7 +28,7 @@ final class WebKitExtensionPages: NSObject, UIAdaptivePresentationControllerDele
 
     // MARK: - Actions - Showing
 
-    func personActed() { lastAction = .now }
+    func personActed() { pageDelegate.personActed() }
 
     /// An extension asked for the page itself, which it may only while the person is using it.
     func showIfPersonActed(_ url: URL, of context: WKWebExtensionContext) {
@@ -49,8 +48,8 @@ final class WebKitExtensionPages: NSObject, UIAdaptivePresentationControllerDele
             let presenter = UIApplication.shared.topViewController(skippingDismissing: true)
         else { return }
         let webView = WKWebView(frame: .zero, configuration: configuration)
-        webView.uiDelegate = self
-        webView.navigationDelegate = self
+        webView.uiDelegate = pageDelegate
+        webView.navigationDelegate = pageDelegate
         let page = UIViewController()
         page.view = webView
         page.title = context.webExtension.displayName ?? String(localized: "Extension")
@@ -72,34 +71,5 @@ final class WebKitExtensionPages: NSObject, UIAdaptivePresentationControllerDele
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
         let dismissed = presentationController.presentedViewController
         sheets = sheets.filter { $0.value !== dismissed }
-    }
-
-    // MARK: - Actions - Navigation
-
-    func webView(
-        _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
-        for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures
-    ) -> WKWebView? {
-        open(navigationAction.request.url)
-        return nil
-    }
-
-    /// A link to the web leaves the extension's sheet for a browser tab.
-    func webView(
-        _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction
-    ) async -> WKNavigationActionPolicy {
-        guard navigationAction.targetFrame?.isMainFrame == true, let url = navigationAction.request.url,
-            url.webScheme != nil
-        else { return .allow }
-        open(url)
-        return .cancel
-    }
-
-    private func open(_ url: URL?) {
-        guard let url, url.webScheme != nil else { return }
-        for sheet in sheets.values where sheet.presentingViewController != nil {
-            sheet.presentingViewController?.dismiss(animated: true)
-        }
-        store.openInBrowser(url)
     }
 }

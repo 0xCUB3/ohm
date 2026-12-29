@@ -11,13 +11,10 @@ extension BrowserFirstPaintContentBridge {
     /// popup shares its opener's controller, so the report goes to the page
     /// that owns the web view it came from.
     static func install(in controller: WKUserContentController) {
-        controller.add(
-            BrowserScriptMessageProxy { message in
-                guard message.frameInfo.isMainFrame else { return }
-                (message.webView as? BrowserDesktopWebView)?.menuHost?.receive(BrowserPageContentPainted())
-            },
-            contentWorld: contentWorld, name: messageHandlerName
-        )
-        controller.addUserScript(userScript)
+        controller.installContentBridge(name: messageHandlerName, userScript: userScript, contentWorld: contentWorld) {
+            message in
+            guard message.frameInfo.isMainFrame else { return }
+            (message.webView as? BrowserDesktopWebView)?.menuHost?.receive(BrowserPageContentPainted())
+        }
     }
 }

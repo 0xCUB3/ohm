@@ -2,71 +2,44 @@ import AppKit
 import Combine
 import Foundation
 import Observation
+import OhmCore
 import UniformTypeIdentifiers
 import WebKit
 
 extension BrowserPage: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation?) {
         invalidateFindDocument()
-        translation.reset()
         linkHover?.beginNavigation()
         linkDrag?.beginNavigation()
         linkDrag?.clearFrames()
         focusRestoration.invalidate()
-        sitePermissionSession.resetMediaGrants()
-        sitePermissionRequests.cancelAll()
-        activeNavigation = navigation
-        // Reloads and history traversal do not necessarily pass through the
-        // app-level load path. Retire the old document's session as soon as
-        // WebKit starts any replacement navigation.
-        mediaSessionCoordinator?.prepareForNavigation()
+        beginProvisionalNavigation(navigation)
         pictureInPicture?.invalidate()
-        elementPicker.finish()
         cancelElementPicking()
         devNavigationDidStart(to: webView.url)
-        isAwaitingPopupNavigation = false
-        beginBlockedPopupNavigation()
-        beginGeolocationNavigation()
         beginHostedWebNotificationNavigation()
-        // WebKit accepted the navigation Ohm asked for, so the authorization
-        // that came with it is spent.
-        consumeAppInitiatedURL()
-        pendingServerTrustIdentity = nil
-        credentialState.didStartNavigation()
         readerModeSession?.invalidate()
         faviconSession?.invalidate()
         webKitAdapter?.reporter?.started(webView.url)
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation?) {
-        guard isCurrentNavigation(navigation) else { return }
+        guard
+            commitWebKitNavigation(
+                navigation, in: webView, reporter: webKitAdapter?.reporter,
+                beforeHistoryCommit: {
+                    topColor.committed()
+                    linkHover?.didCommitNavigation()
+                    linkDrag?.didCommitNavigation()
+                    pictureInPicture?.navigationDidCommit()
+                })
+        else { return }
         invalidateFindDocument()
-        if let reload = webKitAdapter?.webKitPage.engine.reloadAfterRestoreIfNeeded() {
-            activeNavigation = reload
-            return
-        }
-        blockedRequests.send()
-        if let url = webView.url { webKitAdapter?.reporter?.committed(url) }
-        prepareStorefront(for: webView.url)
-        topColor.committed()
-        blockedRequests.startDocument()
-        zoomSession.committed(webView.url)
-        linkHover?.didCommitNavigation()
-        linkDrag?.didCommitNavigation()
-        mediaSessionCoordinator?.didCommitNavigation()
-        pictureInPicture?.navigationDidCommit()
-        committedNavigationCount += 1
-        // A new document drops the supplements that described the old one; a
-        // return to history keeps the entries the person may go forward to.
-        webKitAdapter?.webKitPage.engine.documentDidCommit()
-        navigationHistory.documentDidCommit(in: webView.backForwardList)
         if !pageEngine.reportsNavigationState {
             webKitAdapter?.reporter?.stateChanged()
         }
         webKitAdapter?.webKitPage.resetAutomaticDownloads()
     }
-
-    private static let blockedLoadSelector = NSSelectorFromString("blockedLoad")
 
     /// WebKit names this only privately. A system without it reports nothing, and the page shows no count.
     @objc(_webView:contentRuleListWithIdentifier:performedAction:forURL:)
@@ -74,13 +47,7 @@ extension BrowserPage: WKNavigationDelegate {
         _ webView: WKWebView, contentRuleListWithIdentifier identifier: String, performedAction action: NSObject,
         forURL url: URL
     ) {
-        typealias BooleanGetter = @convention(c) (AnyObject, Selector) -> Bool
-        guard action.responds(to: Self.blockedLoadSelector),
-            unsafeBitCast(action.method(for: Self.blockedLoadSelector), to: BooleanGetter.self)(
-                action, Self.blockedLoadSelector),
-            let host = url.host()
-        else { return }
-        blockedRequests.record(host)
+        recordBlockedContentRuleAction(action, forURL: url)
     }
 
     func webView(
@@ -246,21 +213,20 @@ extension BrowserPage: WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        webKitAdapter?.webKitPage.engine.cancelPendingRestoreReload()
-        sitePermissionSession.resetMediaGrants()
-        sitePermissionRequests.cancelAll()
+        OhmDiagnosticJournal.shared.recordPageCrash(
+            host: webView.url?.host() ?? live.documentURL?.host(),
+            engine: BrowserEngineImplementation.Family.webKit.name,
+            reason: "web_content_process_terminated",
+            isPrivateSpace: isPrivateBrowsing)
+        resetForWebContentProcessTermination()
         faviconSession?.invalidate()
         invalidateFindDocument()
-        translation.reset()
         readerModeSession?.invalidate()
         linkHover?.beginNavigation()
         linkDrag?.beginNavigation()
         linkDrag?.clearFrames()
         focusRestoration.invalidate()
-        mediaSessionCoordinator?.webContentProcessDidTerminate()
         pictureInPicture?.invalidate()
-        credentialState.webContentProcessDidTerminate()
-        httpAuthenticationSession.authenticationFailed()
         reportWebContentProcessStopped()
     }
 
@@ -279,33 +245,12 @@ extension BrowserPage: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation?) {
         guard isCurrentNavigation(navigation) else { return }
         activeNavigation = nil
-        let committedNavigation = committedNavigationCount
-        let finish: @MainActor (String?) -> Void = { [weak self, weak webView] title in
-            guard let self, let webView,
-                self.activeNavigation == nil,
-                self.committedNavigationCount == committedNavigation,
-                let finishedURL = webView.url
-            else { return }
-            self.completedNavigationCount += 1
+        finishWebKitNavigation(in: webView) { [weak self] title, finishedURL in
+            guard let self else { return }
             // The page keeps a clear under-page colour until its first load
             // finishes, so it follows the count once the count has moved.
             self.updateUnderPageBackground()
             self.webKitAdapter?.reporter?.finished(finishedURL, title: title)
-        }
-        if let cachedTitle = webView.title, !cachedTitle.isEmpty {
-            finish(cachedTitle)
-        } else {
-            Task { @MainActor [weak self, weak webView] in
-                guard let self, let webView else { return }
-                let documentTitle = try? await webView.evaluateJavaScript("document.title") as? String
-                // A move within the document while its title was read, such as a
-                // script router's first `replaceState`, belongs to this load,
-                // which finishes where the document is now.
-                guard self.activeNavigation == nil,
-                    self.committedNavigationCount == committedNavigation
-                else { return }
-                finish(documentTitle?.isEmpty == false ? documentTitle : webView.title)
-            }
         }
         mediaSessionCoordinator?.didFinishNavigation()
         refreshFavicon()

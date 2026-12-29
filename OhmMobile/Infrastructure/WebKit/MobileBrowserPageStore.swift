@@ -1,5 +1,6 @@
 import Observation
 import UIKit
+import WebKit
 
 @Observable
 @MainActor
@@ -561,4 +562,11 @@ final class MobileBrowserPageStore: BrowserPageOwner, BrowserDefaultPageZoomObse
     }
 
     func archiveResidentTabStates() { host.archiveResidentTabStates() }
+
+    // MARK: - Actions - Extension window
+
+    var extensionWindowFrame: CGRect { presentationWindow?.frame ?? .null }
+    var extensionWindowScreenFrame: CGRect { presentationWindow?.windowScene?.screen.bounds ?? .null }
+    var extensionWindowState: WKWebExtension.WindowState { .normal }
+    func focusExtensionWindow() { presentationWindow?.makeKeyAndVisible() }
 }

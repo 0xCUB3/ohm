@@ -1,18 +1,17 @@
-import UIKit
 import WebKit
 
-/// A browser window on iPhone or iPad as the extensions of the Space it shows
-/// see it.
+/// Shared browser window wrapper exposed to extensions in `WKWebExtensionContext`.
+@available(macOS 15.4, *)
 @MainActor
 final class WebKitExtensionWindow: NSObject, WKWebExtensionWindow {
     // MARK: - Variables
 
-    private(set) weak var pool: MobileBrowserPageStore?
+    private(set) weak var pool: BrowserPlatformPagePool?
     private weak var profile: WebKitExtensionProfile?
 
     // MARK: - Initializers
 
-    init(pool: MobileBrowserPageStore, profile: WebKitExtensionProfile) {
+    init(pool: BrowserPlatformPagePool, profile: WebKitExtensionProfile) {
         self.pool = pool
         self.profile = profile
     }
@@ -36,15 +35,13 @@ final class WebKitExtensionWindow: NSObject, WKWebExtensionWindow {
 
     func windowType(for context: WKWebExtensionContext) -> WKWebExtension.WindowType { .normal }
     func isPrivate(for context: WKWebExtensionContext) -> Bool { false }
-    func frame(for context: WKWebExtensionContext) -> CGRect { pool?.presentationWindow?.frame ?? .null }
-
-    func screenFrame(for context: WKWebExtensionContext) -> CGRect {
-        pool?.presentationWindow?.windowScene?.screen.bounds ?? .null
+    func frame(for context: WKWebExtensionContext) -> CGRect { pool?.extensionWindowFrame ?? .null }
+    func screenFrame(for context: WKWebExtensionContext) -> CGRect { pool?.extensionWindowScreenFrame ?? .null }
+    func windowState(for context: WKWebExtensionContext) -> WKWebExtension.WindowState {
+        pool?.extensionWindowState ?? .normal
     }
 
-    func windowState(for context: WKWebExtensionContext) -> WKWebExtension.WindowState { .normal }
-
     func focus(for context: WKWebExtensionContext) async throws {
-        pool?.presentationWindow?.makeKeyAndVisible()
+        pool?.focusExtensionWindow()
     }
 }

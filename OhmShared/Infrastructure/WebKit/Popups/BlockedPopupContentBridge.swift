@@ -20,28 +20,13 @@ enum BrowserBlockedPopupContentBridge {
         source: source
     )
 
-    private static let sharedPageScript = WKUserScript(
-        source: relay.sharedPageBodySource(),
-        injectionTime: .atDocumentStart,
-        forMainFrameOnly: relay.forMainFrameOnly,
-        in: .page
-    )
-
     // MARK: - Actions
 
     static func install(
         in userContentController: WKUserContentController,
         receive: @escaping @MainActor (WKScriptMessage) -> Void
     ) -> BrowserScriptMessageProxy {
-        relay.install(in: userContentController, sharedPageScript: sharedPageScript, receive: receive)
-    }
-
-    static func relaySource(handshakeNonce: String) -> String {
-        relay.relaySource(handshakeNonce: handshakeNonce)
-    }
-
-    static func pageSource(handshakeNonce: String) -> String {
-        relay.pageSource(handshakeNonce: handshakeNonce)
+        relay.install(in: userContentController, receive: receive)
     }
 
     /// The smallest page-world seam capable of seeing WebKit's rejected result.

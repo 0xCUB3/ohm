@@ -153,19 +153,13 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
                     source: ProbeScript.compatibilityMainWorldScript(),
                     injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
         }
-        if allowsCredentialAccess, ownsUserContentController {
-            _ = BrowserCredentialContentBridge.install(in: controller) { [weak page] message in
-                page?.receiveCredentialMessage(message)
-            }
-            _ = BrowserPage.installPasskeyBridge(in: controller) { [weak page] message in
-                page?.receiveWebAuthnScriptMessage(message)
-            }
-        }
         // Private and isolated launches split exactly like a standard one, and
         // the bridge reports a destination rather than storing anything, so the
         // only gate is the shared-controller one every bridge has: a popup runs
         // its opener's scripts against its opener's handlers.
         if ownsUserContentController {
+            page.installSharedContentBridges(
+                in: controller, allowsCredentialAccess: allowsCredentialAccess, installsPasskeyBridge: true)
             _ = BrowserChallengeContentBridge.install(in: controller) { [weak page] message in
                 page?.receiveChallengeMessage(message)
             }
@@ -174,13 +168,6 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
             BrowserFirstPaintContentBridge.install(in: controller)
             _ = BrowserLinkContextContentBridge.install(in: controller) { [weak page] message in
                 page?.receiveLinkContextMessage(message)
-            }
-            _ = BrowserBlockedPopupContentBridge.install(in: controller) { [weak page] message in
-                page?.receiveBlockedPopupMessage(message)
-            }
-            _ = BrowserCosmeticFilterContentBridge.install(in: controller) {
-                [weak page] message in
-                page?.receiveCosmeticFilterMessage(message)
             }
         }
         let dialogPresenter = page.dialogPresenter
@@ -197,11 +184,6 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
                 recoverGeolocationSystemAuthorization
                 ?? { await dialogPresenter.recoverGeolocationSystemAuthorization() }
         )
-        if ownsUserContentController {
-            _ = BrowserGeolocationContentBridge.install(in: controller) { [weak page] message in
-                page?.receiveGeolocationMessage(message)
-            }
-        }
         if page.hostedNotificationCenter != nil, ownsUserContentController {
             _ = BrowserHostedWebNotificationContentBridge.install(
                 in: controller
@@ -301,86 +283,40 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
     // MARK: - Actions - Observation
 
     private func observeWebViewState() {
-        observations.reserveCapacity(10)
-        observations.append(
-            webView.observe(\.url, options: [.initial, .new]) { [weak self] _, _ in
-                // Keep URL updates synchronous on the main actor so documentURL
-                // leads canGoBack, canGoForward, and isLoading notifications.
-                if Thread.isMainThread {
-                    MainActor.assumeIsolated { self?.handleURLChange() }
-                } else {
-                    Task { @MainActor [weak self] in self?.handleURLChange() }
-                }
-            }
-        )
-        observations.append(
-            webView.observe(\.title, options: [.initial, .new]) { [weak self] webView, _ in
-                let title = webView.title
-                MainActor.assumeIsolated {
-                    guard let self, title != self.lastObservedTitle else { return }
-                    self.lastObservedTitle = title
-                    self.page?.receive(BrowserPageTitleChanged())
-                    self.reporter?.titleChanged()
-                }
-            }
-        )
-        observations.append(
-            webView.observe(\.estimatedProgress, options: [.initial, .new]) { [weak self] webView, _ in
-                let value = webView.estimatedProgress
-                MainActor.assumeIsolated { self?.page?.receive(BrowserPageProgressChanged(progress: value)) }
-            }
-        )
-        observations.append(
-            webView.observe(\.isLoading, options: [.initial, .new]) { [weak self] webView, _ in
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    self.page?.receive(BrowserPageHistoryChanged())
-                    self.page?.refreshMediaActivity()
-                    if !webView.isLoading, webView.url != nil {
-                        self.page?.topColor.settled()
-                    }
-                }
-            }
-        )
-        observations.append(
-            webView.observe(\.hasOnlySecureContent, options: [.initial, .new]) { [weak self] _, _ in
-                MainActor.assumeIsolated { self?.reporter?.stateChanged() }
-            }
-        )
-        observations.append(
-            webView.observe(\.serverTrust, options: [.new]) { [weak self] _, _ in
-                MainActor.assumeIsolated { self?.reporter?.stateChanged() }
-            }
-        )
-        observations.append(
-            webView.observe(\.cameraCaptureState, options: [.new]) { [weak self] _, _ in
-                MainActor.assumeIsolated { self?.page?.refreshMediaActivity() }
-            }
-        )
-        observations.append(
-            webView.observe(\.microphoneCaptureState, options: [.new]) { [weak self] _, _ in
-                MainActor.assumeIsolated { self?.page?.refreshMediaActivity() }
-            }
-        )
-        observations.append(
-            webView.observe(\.themeColor, options: [.initial, .new]) { [weak self] webView, _ in
-                let value = webView.themeColor
-                MainActor.assumeIsolated {
-                    self?.page?.receive(BrowserPageThemeColorChanged(color: value))
-                    self?.reporter?.themeChanged(self?.page?.siteThemeIconAccent)
-                }
-            }
-        )
-        observations.append(
-            webView.observe(\.canGoBack, options: [.initial, .new]) { [weak self] _, _ in
-                MainActor.assumeIsolated { self?.page?.receive(BrowserPageHistoryChanged()) }
-            }
-        )
-        observations.append(
-            webView.observe(\.canGoForward, options: [.initial, .new]) { [weak self] _, _ in
-                MainActor.assumeIsolated { self?.page?.receive(BrowserPageHistoryChanged()) }
-            }
-        )
+        observations = [
+            webView.observeOnMain(\.url, options: [.initial, .new]) { [weak self] _ in self?.handleURLChange() },
+            webView.observeOnMain(\.title, options: [.initial, .new]) { [weak self] webView in
+                guard let self, webView.title != self.lastObservedTitle else { return }
+                self.lastObservedTitle = webView.title
+                self.page?.receive(BrowserPageTitleChanged())
+                self.reporter?.titleChanged()
+            },
+            webView.observeOnMain(\.estimatedProgress, options: [.initial, .new]) { [weak self] webView in
+                self?.page?.receive(BrowserPageProgressChanged(progress: webView.estimatedProgress))
+            },
+            webView.observeOnMain(\.isLoading, options: [.initial, .new]) { [weak self] webView in
+                guard let self else { return }
+                self.page?.receive(BrowserPageHistoryChanged())
+                self.page?.refreshMediaActivity()
+                if !webView.isLoading, webView.url != nil { self.page?.topColor.settled() }
+            },
+            webView.observeOnMain(\.hasOnlySecureContent, options: [.initial, .new]) { [weak self] _ in
+                self?.reporter?.stateChanged()
+            },
+            webView.observeOnMain(\.serverTrust) { [weak self] _ in self?.reporter?.stateChanged() },
+            webView.observeOnMain(\.cameraCaptureState) { [weak self] _ in self?.page?.refreshMediaActivity() },
+            webView.observeOnMain(\.microphoneCaptureState) { [weak self] _ in self?.page?.refreshMediaActivity() },
+            webView.observeOnMain(\.themeColor, options: [.initial, .new]) { [weak self] webView in
+                self?.page?.receive(BrowserPageThemeColorChanged(color: webView.themeColor))
+                self?.reporter?.themeChanged(self?.page?.siteThemeIconAccent)
+            },
+            webView.observeOnMain(\.canGoBack, options: [.initial, .new]) { [weak self] _ in
+                self?.page?.receive(BrowserPageHistoryChanged())
+            },
+            webView.observeOnMain(\.canGoForward, options: [.initial, .new]) { [weak self] _ in
+                self?.page?.receive(BrowserPageHistoryChanged())
+            },
+        ]
     }
 
     private func handleURLChange() {
@@ -412,19 +348,9 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
     /// unloads that video.
     private func snapshot(pendingURL: String?) -> PageSnapshot? {
         guard let page else { return nil }
-        let overrides = page.serverTrustOverrides
-        let profileID = page.profileID
-        return PageSnapshot(
-            url: webView.url?.absoluteString,
-            pendingURL: pendingURL,
-            title: webView.title ?? "",
-            isLoading: webView.isLoading,
-            security: PageSecurityFacts(
-                webKitURL: webView.url,
-                hasOnlySecureContent: webView.hasOnlySecureContent,
-                serverTrust: webView.serverTrust,
-                isApprovedOverride: { overrides.isApproved($0, for: profileID) }),
-            media: pictureInPicture?.protectsPageResidency == true
-                ? webKit.knownMediaActivity.union(.pictureInPicture) : webKit.knownMediaActivity)
+        let media =
+            pictureInPicture?.protectsPageResidency == true
+            ? webKit.knownMediaActivity.union(.pictureInPicture) : webKit.knownMediaActivity
+        return page.webKitPageSnapshot(pendingURL: pendingURL, in: webView, media: media)
     }
 }
