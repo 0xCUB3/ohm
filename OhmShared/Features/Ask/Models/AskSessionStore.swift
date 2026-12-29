@@ -160,7 +160,7 @@ final class AskSessionStore {
     #else
         private static let maxHydratedThreads = 3
     #endif
-    private static let deltaBatchInterval: Duration = .milliseconds(16)
+    private static let deltaBatchInterval: Duration = .milliseconds(90)
     private static let agentTabLife: Duration = .seconds(15 * 60)
     private static let stepsSaveDelay: Duration = .seconds(1)
     private static let prewarmDebounce: Duration = .milliseconds(150)
@@ -203,8 +203,10 @@ final class AskSessionStore {
     @ObservationIgnored private var threadIndexByID: [UUID: Int] = [:]
     @ObservationIgnored private var childrenByParentID: [UUID: [Int]] = [:]
     @ObservationIgnored private var indexesDirty = true
-    /// Per-thread streaming content signal so text/reasoning/output deltas only invalidate the transcript showing it.
+    /// Per-thread streaming content signal for structural turn changes (steps, reasoning, output, state).
     @ObservationIgnored private var contentSignals: [UUID: ThreadContentSignal] = [:]
+    /// Per-thread streaming text signal so reply deltas only wake the pace leaf buffer.
+    @ObservationIgnored private var textSignals: [UUID: ThreadContentSignal] = [:]
     @ObservationIgnored var threadsNewsPause: Duration = .seconds(1)
     @ObservationIgnored private var threadsNews: Task<Void, Never>?
 
@@ -250,17 +252,22 @@ final class AskSessionStore {
         indexesDirty = false
     }
 
-    /// Subscribes the caller to streaming content deltas for `id` only, leaving all other threads and sidebars quiet.
+    private static func signal(for id: UUID, in signals: inout [UUID: ThreadContentSignal]) -> ThreadContentSignal {
+        if let existing = signals[id] { return existing }
+        let created = ThreadContentSignal()
+        signals[id] = created
+        return created
+    }
+
+    /// Subscribes the caller to structural streaming changes for `id` only, leaving other threads and sidebars quiet.
     func observeContent(of id: UUID) {
-        let signal: ThreadContentSignal
-        if let existing = contentSignals[id] {
-            signal = existing
-        } else {
-            let created = ThreadContentSignal()
-            contentSignals[id] = created
-            signal = created
-        }
-        _ = signal.revision
+        _ = Self.signal(for: id, in: &contentSignals).revision
+    }
+
+    /// Subscribes the caller to streaming reply text deltas for `id` only.
+    @discardableResult
+    func observeText(of id: UUID) -> UInt64 {
+        Self.signal(for: id, in: &textSignals).revision
     }
 
     /// Tells whoever lists the chats of what is being written in them, once in a while and not with every word.
@@ -270,12 +277,17 @@ final class AskSessionStore {
             try? await Task.sleep(for: threadsNewsPause)
             guard let self else { return }
             threadsNews = nil
+            syncShellStatusIfChanged()
             withMutation(keyPath: \.threads) {}
         }
     }
 
     private func signalContentChanged(for id: UUID) {
         contentSignals[id]?.revision &+= 1
+    }
+
+    private func signalTextChanged(for id: UUID) {
+        textSignals[id]?.revision &+= 1
     }
     private(set) var previewTabIDs: [UUID: [UUID]] = [:]
     var shown: [UUID: Shown] = [:]
@@ -1140,6 +1152,7 @@ final class AskSessionStore {
     func thread(_ id: UUID) -> BrowserAskThread? {
         access(keyPath: \.threads)
         observeContent(of: id)
+        observeText(of: id)
         return threadContentSnapshot(id)
     }
 
@@ -1736,7 +1749,7 @@ final class AskSessionStore {
     private func makeShellSummary(of thread: BrowserAskThread) -> AskShellThreadSummary {
         let lastTurn = thread.turns.last
         let lookup = spaceIDForTab ?? { _ in nil }
-        let subagents = subagentSummary(for: thread.id)
+        let subagents = subagentSummarySnapshot(for: thread.id)
         let state = effectiveLifecycleState(of: thread, subagents: subagents)
         return AskShellThreadSummary(
             id: thread.id,
@@ -1779,12 +1792,12 @@ final class AskSessionStore {
         _threads
             .filter {
                 !$0.isArchived && $0.isListedChat
-                    && effectiveLifecycleState(of: $0).surfacesInShellStatus
+                    && effectiveLifecycleStateSnapshot(of: $0).surfacesInShellStatus
                     && isVisible($0) && (spaceID == nil || self.spaceID(of: $0) == spaceID)
             }
             .sorted { lhs, rhs in
-                let lr = effectiveLifecycleState(of: lhs).shellStatusRank
-                let rr = effectiveLifecycleState(of: rhs).shellStatusRank
+                let lr = effectiveLifecycleStateSnapshot(of: lhs).shellStatusRank
+                let rr = effectiveLifecycleStateSnapshot(of: rhs).shellStatusRank
                 return lr != rr ? lr < rr : lhs.updatedAt > rhs.updatedAt
             }
     }
@@ -3226,7 +3239,8 @@ final class AskSessionStore {
         guard let index = threadIndex(id),
             _threads[index].turns.first(where: { $0.id == turnID })?.state.isRunning == true
         else { return }
-        setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) { turn in
+        let isTextOnly = !text.isEmpty && reasoning.isEmpty && output.isEmpty
+        setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false, textOnly: isTextOnly) { turn in
             if !reasoning.isEmpty { turn.reasoning += reasoning }
             if !text.isEmpty { turn.reply += text }
             for index in turn.steps.indices {
@@ -3253,7 +3267,7 @@ final class AskSessionStore {
         guard state.isRunning || updatesSettled else { return }
         switch event {
         case .textDelta(let text):
-            setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) { $0.reply += text }
+            setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false, textOnly: true) { $0.reply += text }
         case .reply(let text, let messageID):
             setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) {
                 $0.reply = text
@@ -3694,6 +3708,10 @@ final class AskSessionStore {
         return childrenByParentID[parentID] ?? []
     }
 
+    func threadSnapshot(at index: Int) -> BrowserAskThread {
+        _threads[index]
+    }
+
     func threadMetadata(_ id: UUID) -> BrowserAskThread? {
         access(keyPath: \.threads)
         return threadIndex(id).map { _threads[$0] }
@@ -3742,6 +3760,7 @@ final class AskSessionStore {
         hydratedOrder.removeAll { $0 == id }
         coldReadCache.removeValue(forKey: id)
         contentSignals.removeValue(forKey: id)
+        textSignals.removeValue(forKey: id)
         failedHydrationThreadIDs.remove(id)
         prefetchingThreadIDs.remove(id)
         deletedThreadIDs.insert(id)
@@ -3948,30 +3967,46 @@ final class AskSessionStore {
     }
 
     func setTurn(
-        _ turnID: UUID, in id: UUID, syncsShell: Bool = true, notifiesThreads: Bool = true,
+        _ turnID: UUID, in id: UUID, syncsShell: Bool = true, notifiesThreads: Bool = true, textOnly: Bool = false,
         _ change: (inout BrowserAskTurn) -> Void
     ) {
         hydrateInPlace(id, evict: false, waitForPendingWrite: true)
         guard let index = threadIndex(id), !_threads[index].isCold,
             let turn = _threads[index].turns.firstIndex(where: { $0.id == turnID })
         else { return }
-        let wasRunning = _threads[index].turns[turn].state.isRunning
+        let wasState = _threads[index].turns[turn].state
+        let wasRunning = wasState.isRunning
         let wasAsking = !_threads[index].turns[turn].pendingApprovals.isEmpty
+        let wasReconnecting = _threads[index].turns[turn].isReconnecting
+        let wasReplyCount = _threads[index].turns[turn].reply.utf8.count
+        let notifiesStructure: Bool
         if notifiesThreads || syncsShell {
             withMutation(keyPath: \.threads) {
                 change(&_threads[index].turns[turn])
             }
+            notifiesStructure = true
         } else {
             change(&_threads[index].turns[turn])
             let isSame =
-                _threads[index].turns[turn].state.isRunning == wasRunning
+                _threads[index].turns[turn].state == wasState
                 && _threads[index].turns[turn].pendingApprovals.isEmpty != wasAsking
-            if isSame { tellThreadsSoon() } else { withMutation(keyPath: \.threads) {} }
+                && _threads[index].turns[turn].isReconnecting == wasReconnecting
+            if isSame {
+                tellThreadsSoon()
+            } else {
+                withMutation(keyPath: \.threads) {}
+                syncShellStatusIfChanged()
+            }
+            notifiesStructure = !textOnly || !isSame
         }
-        signalContentChanged(for: id)
-        let isAsking = !_threads[index].turns[turn].pendingApprovals.isEmpty
-        if wasRunning, !_threads[index].turns[turn].state.isRunning {
-            if _threads[index].turns[turn].state == .done {
+        let updated = _threads[index].turns[turn]
+        if textOnly || updated.reply.utf8.count != wasReplyCount || updated.state.isRunning != wasRunning {
+            signalTextChanged(for: id)
+        }
+        if notifiesStructure { signalContentChanged(for: id) }
+        let isAsking = !updated.pendingApprovals.isEmpty
+        if wasRunning, !updated.state.isRunning {
+            if updated.state == .done {
                 memoryLearner?.completedTurn(at: turn, in: _threads[index])
             }
             turnEnded(turnID, in: id)

@@ -35,6 +35,9 @@ final class OrbitAskPace: NSObject {
     @ObservationIgnored private let fading = NSHashTable<OrbitAskTextView>.weakObjects()
     @ObservationIgnored private var clock: CADisplayLink?
     @ObservationIgnored private var last: CFTimeInterval = 0
+    @ObservationIgnored private var isActive = true
+    /// Optional clock factory tied to the transcript's own window screen instead of `NSScreen.main`.
+    @ObservationIgnored var makeClock: ((_ target: Any, _ selector: Selector) -> CADisplayLink?)?
 
     // MARK: - Actions
 
@@ -48,6 +51,12 @@ final class OrbitAskPace: NSObject {
             }
             return
         }
+        // Ignore an older prefix of the same running turn so a stale row render can never rewind streaming text.
+        if turnID == turn.id, !turn.reply.isEmpty, turn.reply.utf8.count < reply.utf8.count,
+            reply.hasPrefix(turn.reply)
+        {
+            return
+        }
         if turnID != turn.id || !turn.reply.hasPrefix(reply) {
             // What a chat opened midway says by then is there already, and so are words that turned out to come before
             // another step.
@@ -56,6 +65,29 @@ final class OrbitAskPace: NSObject {
         }
         (reply, isWriting) = (turn.reply, true)
         start()
+    }
+
+    /// Pauses the display-link clock while hidden (such as a closed Ask drawer) and resumes when shown again.
+    func setActive(_ active: Bool) {
+        guard isActive != active else { return }
+        isActive = active
+        if !active {
+            clock?.invalidate()
+            clock = nil
+            return
+        }
+        let needsTick =
+            isGliding || !fading.allObjects.isEmpty || (isWriting && !pacer.isCaughtUp(with: reply.utf8))
+            || (!isWriting && turnID != nil)
+        if needsTick { start() }
+    }
+
+    /// Rebuilds the display link when the transcript moves to another window or display.
+    func screenDidChange() {
+        guard let clock else { return }
+        clock.invalidate()
+        self.clock = nil
+        if isActive { start() }
     }
 
     /// What `turn`'s reply shows now.
@@ -92,9 +124,11 @@ final class OrbitAskPace: NSObject {
     // MARK: - Actions - Clock
 
     private func start() {
-        guard clock == nil else { return }
+        guard isActive, clock == nil else { return }
         (last, frame) = (0, 0)
-        clock = OrbitAskSpaceView.clock(target: self, selector: #selector(tick))
+        clock =
+            makeClock?(self, #selector(tick))
+            ?? OrbitAskSpaceView.clock(target: self, selector: #selector(tick))
         clock?.preferredFrameRateRange =
             isGliding || !fading.allObjects.isEmpty ? Self.glideFrameRate : Self.writeFrameRate
         clock?.add(to: .main, forMode: .common)

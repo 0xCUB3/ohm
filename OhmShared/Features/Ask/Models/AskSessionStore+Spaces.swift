@@ -53,7 +53,10 @@ extension AskSessionStore {
     /// The chat Space `spaceID` shows: the one chosen there, or else its last one that isn't settled. Nil is a new one.
     func current(in spaceID: UUID?) -> BrowserAskThread? {
         guard let spaceID, areUnlocked([spaceID]), shown[spaceID] != .new else { return nil }
-        if case .chat(let id) = shown[spaceID], let chat = visibleThread(id), self.spaceID(of: chat) == spaceID {
+        access(keyPath: \.threads)
+        if case .chat(let id) = shown[spaceID],
+            let chat = threadContentSnapshot(id), isVisible(chat), self.spaceID(of: chat) == spaceID
+        {
             return chat
         }
         return visibleThreads.first { $0.isListedChat && !$0.isSettled && self.spaceID(of: $0) == spaceID }
