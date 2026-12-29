@@ -46,7 +46,7 @@ extension MobileBrowserRootModel {
     func ask(_ question: String) {
         send(.typedSearch(question))
         askOhm()
-        if !question.isEmpty, presentation.draft == question { sendPrompt() }
+        if !question.isEmpty, askDraft == question { sendPrompt() }
     }
 
     /// Opens a tab and, when it is the Start Page, starts a search on it.

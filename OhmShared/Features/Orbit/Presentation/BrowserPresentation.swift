@@ -1,9 +1,33 @@
 import Foundation
 
-/// Single-surface overlay state, keyboard focus, and Space-scoped drafts for one window.
+/// Orthogonal overlay state, keyboard focus, and Space-scoped drafts for one window.
 struct BrowserPresentation: Equatable, Sendable {
     // MARK: - Types
 
+    enum Stage: Equatable, Sendable {
+        case locked
+        case page(UUID?)
+        case agents
+    }
+
+    enum Side: Equatable, Sendable {
+        case tabs
+        case agents
+    }
+
+    enum Layer: Equatable, Sendable {
+        case none
+        case search(BrowserAddressSearch)
+        case find
+        case switcher(Side)
+    }
+
+    enum Modal: Equatable, Sendable {
+        case sheet(Sheet)
+        case live(UUID)
+    }
+
+    /// Temporary compatibility view of `stage`, `layer`, and `modal` until unowned views migrate.
     enum Surface: Equatable, Sendable {
         case browsing(isCollapsed: Bool)
         case searching(BrowserAddressSearch)
@@ -37,6 +61,7 @@ struct BrowserPresentation: Equatable, Sendable {
         var tabID: UUID?
         var isLocked = false
         var canAsk = true
+        var isAgents = false
     }
 
     struct Prompt: Equatable, Sendable {
@@ -74,37 +99,60 @@ struct BrowserPresentation: Equatable, Sendable {
         case promptWantsFocus(Bool)
         case focusChanged(Bool)
         case findChanged(isPresented: Bool)
+        case openSwitcher(Side)
+        case switchSide(Side)
+        case setAgentsBeside(Bool)
         case showOverview
-        case present(Sheet)
+        case present(Modal)
+        case dismissModal
         case dismissed(Sheet)
         case close
+
+        /// Compatibility shim for unowned views sending `.present(.history)` etc.
+        static func present(_ sheet: Sheet) -> Event { .present(.sheet(sheet)) }
     }
 
     // MARK: - Variables
 
-    private(set) var surface: Surface = .browsing(isCollapsed: false)
+    private(set) var stage: Stage = .page(nil)
+    private(set) var layer: Layer = .none
+    private(set) var modal: Modal?
+    /// Regular-width iPad side panel keeping the page visible alongside Ask.
+    private(set) var showsAgentsBeside = false
     private(set) var place = Place()
     private(set) var isKeyboardShown = false
     /// Whether Ask's message field is to take the keyboard, until it has.
     private(set) var promptWantsFocus = false
+    private var isBarsCollapsed = false
     private var conversations: [UUID: BrowserConversation] = [:]
     private var threadDrafts: [UUID: String] = [:]
     private var unfinishedSearches: [UUID: String] = [:]
 
-    var search: BrowserAddressSearch? { if case .searching(let search) = surface { search } else { nil } }
+    var search: BrowserAddressSearch? { if case .search(let search) = layer { search } else { nil } }
     var isComposing: Bool { search != nil }
     var isFieldFocused: Bool { search?.isFocused == true }
-    var sheet: Sheet? { if case .sheet(let sheet) = surface { sheet } else { nil } }
+    var sheet: Sheet? { if case .sheet(let sheet)? = modal { sheet } else { nil } }
     var threadID: UUID? { conversation?.threadID }
     var draft: String { conversation.map(draft(of:)) ?? "" }
 
+    /// Temporary compatibility projection until unowned views read `stage`, `layer`, and `modal`.
+    var surface: Surface {
+        if stage == .locked { return .locked }
+        if case .sheet(let sheet)? = modal { return .sheet(sheet) }
+        switch layer {
+        case .none: return .browsing(isCollapsed: isBarsCollapsed)
+        case .search(let search): return .searching(search)
+        case .find: return .finding
+        case .switcher: return .overview
+        }
+    }
+
     var bars: Bars {
-        switch surface {
-        case .browsing where isKeyboardShown: .hidden
-        case .browsing(let isCollapsed): isCollapsed ? .collapsed : .full
-        case .searching: .field
-        case .finding, .overview: .hidden
-        case .sheet, .locked: .full
+        if stage == .locked || modal != nil { return .full }
+        switch layer {
+        case .none: return isKeyboardShown ? .hidden : (isBarsCollapsed ? .collapsed : .full)
+        case .search: return .field
+        case .find, .switcher: return .hidden
         }
     }
 
@@ -115,7 +163,8 @@ struct BrowserPresentation: Equatable, Sendable {
 
     // MARK: - Actions - Events
 
-    mutating func apply(_ event: Event) -> [Effect] {
+    /// Single mutation entry point enforcing presentation invariants.
+    mutating func send(_ event: Event) -> [Effect] {
         let wasComposing = isComposing
         defer { if wasComposing, !isComposing, !promptWantsFocus { isKeyboardShown = false } }
         switch event {
@@ -132,7 +181,8 @@ struct BrowserPresentation: Equatable, Sendable {
         case .goTo(let askPlace): changeConversation { conversation, _ in conversation.go(to: askPlace) }
         case .typedPrompt(let text): changeConversation { $1 = text }
         case .send(let id, let isReady, let steers, let hasQuotes, let hasAttachments):
-            return send(id: id, isReady: isReady, steers: steers, hasQuotes: hasQuotes, hasAttachments: hasAttachments)
+            return sendPrompt(
+                id: id, isReady: isReady, steers: steers, hasQuotes: hasQuotes, hasAttachments: hasAttachments)
         case .accepted(let id, let threadID): acceptPrompt(id, in: threadID)
         case .refused(let id): refusePrompt(id)
         case .started(let threadID): place.spaceID.map { nameChat(threadID, in: $0) }
@@ -141,71 +191,151 @@ struct BrowserPresentation: Equatable, Sendable {
         case .promptWantsFocus(let wants): promptWantsFocus = wants && conversation != nil
         case .focusChanged(let isFocused): changeSearch { $0.isFocused = isFocused }
         case .findChanged(let isPresented): showFind(isPresented)
-        case .showOverview: return cover(with: .overview)
-        case .present(let sheet): return cover(with: .sheet(sheet))
+        case .openSwitcher(let side): return toggleSwitcher(side)
+        case .switchSide(let side): switchSwitcherSide(to: side)
+        case .setAgentsBeside(let shows): setAgentsBeside(shows)
+        case .showOverview: return coverLayer(with: .switcher(.tabs))
+        case .present(let next): presentModal(next)
+        case .dismissModal: dismissModal()
         case .dismissed(let sheet): dismiss(sheet)
         case .close: return close()
         }
         return []
     }
 
+    /// Temporary compatibility alias for callers still using `apply(_:)`.
+    mutating func apply(_ event: Event) -> [Effect] { send(event) }
+
     // MARK: - Actions - Window
 
     private mutating func move(to destination: Place) -> [Effect] {
         guard destination != place else { return [] }
         let leavesSpace = destination.spaceID != place.spaceID
-        let leavesTab = leavesSpace || destination.tabID != place.tabID
-        let previous = surface
+        let leavesTab = leavesSpace || destination.tabID != place.tabID || destination.isAgents != place.isAgents
+        let previousStage = stage
+        let previousLayer = layer
         if leavesTab || destination.isLocked { keepSearch() }
         place = destination
         if destination.isLocked {
-            surface = .locked
+            stage = .locked
+            layer = .none
+            modal = nil
+            showsAgentsBeside = false
+            isBarsCollapsed = false
         } else {
-            switch previous {
-            case .locked, .browsing: surface = .browsing(isCollapsed: false)
-            case .searching, .finding: if leavesTab { surface = .browsing(isCollapsed: false) }
-            case .overview, .sheet(.settings): break
-            case .sheet: if leavesSpace { surface = .browsing(isCollapsed: false) }
+            let nextStage: Stage =
+                destination.isAgents && destination.canAsk ? .agents : .page(destination.tabID)
+            stage = nextStage
+            if case .page = nextStage {
+                if !destination.canAsk { showsAgentsBeside = false }
+            } else {
+                showsAgentsBeside = false
+            }
+            if previousStage == .locked {
+                layer = .none
+                modal = nil
+                isBarsCollapsed = false
+            } else {
+                switch layer {
+                case .none:
+                    isBarsCollapsed = false
+                case .search, .find:
+                    if leavesTab { layer = .none }
+                case .switcher(.agents) where !destination.canAsk:
+                    layer = .switcher(.tabs)
+                case .switcher:
+                    break
+                }
+                if leavesSpace {
+                    switch modal {
+                    case .sheet(.settings)?, .live?, nil: break
+                    case .sheet?: modal = nil
+                    }
+                }
             }
         }
-        return previous == .finding && surface != .finding ? [.endFind] : []
+        return previousLayer == .find && layer != .find ? [.endFind] : []
     }
 
     private mutating func collapseBars(_ isCollapsed: Bool) {
-        if case .browsing = surface { surface = .browsing(isCollapsed: isCollapsed) }
+        guard stage != .locked, modal == nil, layer == .none else { return }
+        isBarsCollapsed = isCollapsed
     }
 
-    // MARK: - Actions - Surfaces
+    // MARK: - Actions - Layers & Modals
 
-    private mutating func cover(with next: Surface) -> [Effect] {
-        guard surface != .locked else { return [] }
-        let endsFind = surface == .finding
-        keepSearch()
-        surface = next
+    private mutating func coverLayer(with next: Layer) -> [Effect] {
+        guard stage != .locked else { return [] }
+        let endsFind = layer == .find && next != .find
+        if layer != next { keepSearch() }
+        layer = next
+        if next == .none { isBarsCollapsed = false }
         return endsFind ? [.endFind] : []
     }
 
-    private mutating func close() -> [Effect] { cover(with: .browsing(isCollapsed: false)) }
-    private mutating func dismiss(_ sheet: Sheet) {
-        if surface == .sheet(sheet) { surface = .browsing(isCollapsed: false) }
+    private mutating func toggleSwitcher(_ side: Side) -> [Effect] {
+        guard stage != .locked else { return [] }
+        let resolved: Side = side == .agents && !place.canAsk ? .tabs : side
+        if layer == .switcher(resolved) {
+            return coverLayer(with: .none)
+        }
+        return coverLayer(with: .switcher(resolved))
     }
+
+    private mutating func switchSwitcherSide(to side: Side) {
+        guard stage != .locked, case .switcher = layer else { return }
+        guard side != .agents || place.canAsk else { return }
+        layer = .switcher(side)
+    }
+
+    private mutating func setAgentsBeside(_ shows: Bool) {
+        guard case .page = stage, place.canAsk else {
+            showsAgentsBeside = false
+            return
+        }
+        showsAgentsBeside = shows
+    }
+
+    private mutating func presentModal(_ next: Modal) {
+        guard stage != .locked else { return }
+        modal = next
+    }
+
+    private mutating func dismissModal() {
+        modal = nil
+    }
+
+    private mutating func dismiss(_ sheet: Sheet) {
+        if modal == .sheet(sheet) { modal = nil }
+    }
+
+    private mutating func close() -> [Effect] {
+        guard stage != .locked else { return [] }
+        modal = nil
+        return coverLayer(with: .none)
+    }
+
     private mutating func showFind(_ isPresented: Bool) {
-        if isPresented, case .browsing = surface {
-            surface = .finding
-        } else if !isPresented, surface == .finding {
-            surface = .browsing(isCollapsed: false)
+        guard stage != .locked else { return }
+        if isPresented, modal == nil, layer == .none {
+            layer = .find
+        } else if !isPresented, layer == .find {
+            layer = .none
+            isBarsCollapsed = false
         }
     }
 
     // MARK: - Actions - Search
 
     private mutating func startSearch(address: String, inNewTab: Bool) -> [Effect] {
+        guard stage != .locked else { return [] }
         if let search, search.address == address, search.opensNewTab == inNewTab {
             changeSearch { $0.isFocused = true }
             return []
         }
+        modal = nil
         let unfinished = address.isEmpty ? place.tabID.flatMap { unfinishedSearches[$0] } : nil
-        return cover(with: .searching(.init(address: address, typed: unfinished, opensNewTab: inNewTab)))
+        return coverLayer(with: .search(.init(address: address, typed: unfinished, opensNewTab: inNewTab)))
     }
 
     private mutating func submitSearch() -> [Effect] {
@@ -217,7 +347,8 @@ struct BrowserPresentation: Equatable, Sendable {
     private mutating func finishSearch() {
         guard search != nil else { return }
         if let tabID = place.tabID { unfinishedSearches[tabID] = nil }
-        surface = .browsing(isCollapsed: false)
+        layer = .none
+        isBarsCollapsed = false
     }
     private mutating func keepSearch() {
         guard let search, let typed = search.typed, !search.isSubmitted, search.address.isEmpty,
@@ -226,9 +357,9 @@ struct BrowserPresentation: Equatable, Sendable {
         unfinishedSearches[tabID] = typed.isBlank ? nil : typed
     }
     private mutating func changeSearch(_ change: (inout BrowserAddressSearch) -> Void) {
-        guard case .searching(var search) = surface else { return }
+        guard case .search(var search) = layer else { return }
         change(&search)
-        surface = .searching(search)
+        layer = .search(search)
     }
 
     // MARK: - Actions - Ask
@@ -252,10 +383,10 @@ struct BrowserPresentation: Equatable, Sendable {
         return effects
     }
 
-    private mutating func send(
+    private mutating func sendPrompt(
         id: UUID, isReady: Bool, steers: Bool, hasQuotes: Bool, hasAttachments: Bool
     ) -> [Effect] {
-        guard isReady, case .browsing = surface, let spaceID = place.spaceID, let conversation,
+        guard isReady, stage != .locked, modal == nil, layer == .none, let spaceID = place.spaceID, let conversation,
             conversation.pending == nil
         else { return [] }
         let text = draft(of: conversation).trimmingCharacters(in: .whitespacesAndNewlines)

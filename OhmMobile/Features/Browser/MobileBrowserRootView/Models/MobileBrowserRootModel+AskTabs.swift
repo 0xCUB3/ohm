@@ -7,7 +7,7 @@ extension MobileBrowserRootModel {
 
     /// The mention being written. The caret is at the end of what is typed.
     private var mention: BrowserAskMention? {
-        let draft = presentation.draft
+        let draft = askDraft
         return BrowserAskMention(in: draft, caret: draft.utf16.count).flatMap { $0.kind == .tabOrFile ? $0 : nil }
     }
 
@@ -37,7 +37,7 @@ extension MobileBrowserRootModel {
     /// Attaches tab `id` in place of the mention being written.
     func attachMentionedTab(_ id: UUID) {
         guard let mention, attachableTab(id) != nil else { return }
-        var draft = presentation.draft
+        var draft = askDraft
         draft.removeSubrange(mention.range)
         send(.typedPrompt(draft))
         attachTab(id)

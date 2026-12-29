@@ -58,7 +58,7 @@ final class MobileBrowserRootModel {
         self.startupBehavior = startupBehavior
         self.window = window ?? MobileBrowserWindowContext(spaces: browser, tabPictures: MobileTabPictures())
         showsSidebar = windowState?.sidebarIsPresented == true
-        if startsInOverview { _ = presentation.apply(.showOverview) }
+        if startsInOverview { _ = presentation.send(.showOverview) }
     }
 }
 
@@ -79,7 +79,8 @@ extension MobileBrowserRootModel {
             .moved(
                 to: .init(
                     spaceID: spaceID, tabID: browser.shownTab?.id, isLocked: selectedSpaceIsLocked,
-                    canAsk: !browser.isPrivateBrowsing && OhmAIFeatures.shared.isEnabled)))
+                    canAsk: !browser.isPrivateBrowsing && OhmAIFeatures.shared.isEnabled,
+                    isAgents: browser.shownTab?.nativeView == .ask)))
     }
 
     var askDraftKey: UUID? {
@@ -87,10 +88,18 @@ extension MobileBrowserRootModel {
             ? (presentation.threadID ?? browser.shownSpace?.id) : nil
     }
 
+    /// The current chat's draft, owned by `AskSessionStore` when available.
+    var askDraft: String {
+        if let askStore, !browser.isPrivateBrowsing, OhmAIFeatures.shared.isEnabled {
+            return askStore.draft(for: askDraftKey)
+        }
+        return presentation.draft
+    }
+
     private func apply(_ event: BrowserPresentation.Event) {
         let previousKey = askDraftKey
         var next = presentation
-        let effects = next.apply(event)
+        let effects = next.send(event)
         if next != presentation { presentation = next }
         if !browser.isPrivateBrowsing, OhmAIFeatures.shared.isEnabled {
             switch event {
@@ -99,19 +108,21 @@ extension MobileBrowserRootModel {
                 if let previousKey, previousKey != threadID { askStore?.setDraft("", for: previousKey) }
                 askStore?.setDraft("", for: threadID)
                 if let spaceID = browser.shownSpace?.id { askStore?.setDraft("", for: spaceID) }
-            case .ask, .goTo: restoreDraft()
-            default: if askDraftKey != previousKey { restoreDraft() }
+            case .ask, .goTo: syncDraftShim()
+            default: if askDraftKey != previousKey { syncDraftShim() }
             }
         }
         for effect in effects { perform(effect) }
     }
 
-    private func restoreDraft() {
+    /// Temporary shim keeping `presentation.draft` in sync until Packet B migrates `OrbitMobileAskPromptBar` to
+    /// `model.askDraft` and `BrowserPresentation.send` reads drafts directly from `AskSessionStore`.
+    private func syncDraftShim() {
         guard presentation.draft.isEmpty, let key = askDraftKey, let saved = askStore?.draft(for: key),
             !saved.isEmpty
         else { return }
         var restored = presentation
-        _ = restored.apply(.typedPrompt(saved))
+        _ = restored.send(.typedPrompt(saved))
         presentation = restored
     }
 }
@@ -259,7 +270,9 @@ extension MobileBrowserRootModel {
     }
 
     func picturePage() {
-        guard let page = selectedPage, presentation.surface != .overview || tabPictures[page.tabID] == nil else {
+        let inSwitcher: Bool
+        if case .switcher = presentation.layer { inSwitcher = true } else { inSwitcher = false }
+        guard let page = selectedPage, !inSwitcher || tabPictures[page.tabID] == nil else {
             return
         }
         tabPictures.capture(page)
