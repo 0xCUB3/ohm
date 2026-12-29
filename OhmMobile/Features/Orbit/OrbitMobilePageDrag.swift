@@ -207,6 +207,24 @@ final class OrbitMobilePageDrag {
         if !hides, barTravel != place.travel { barTravel = place.travel }
     }
 
+    /// Cancels an interrupted drag (such as a system home swipe or app switch) without opening Tab Overview.
+    func cancel() {
+        guard start != nil else { return }
+        start = nil
+        let ending = generation
+        let animation =
+            UIAccessibility.isReduceMotionEnabled ? OrbitMobileTokens.contentMotion : OrbitMobileTokens.pageMotion
+        withAnimation(animation) {
+            phase = .settling
+            settling = animation
+            place = Place()
+        } completion: { [weak self] in
+            guard let self, self.generation == ending else { return }
+            overview?.letGo()
+            rest()
+        }
+    }
+
     /// Lets go with the finger moving at `velocity`: into the tabs when the
     /// page is headed there, and otherwise aside or back. `show` goes to the
     /// tab in a direction and answers whether the window shows it. `rested`

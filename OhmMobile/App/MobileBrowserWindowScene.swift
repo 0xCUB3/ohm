@@ -151,6 +151,7 @@ struct MobileBrowserWindowScene: View {
                 case .inactive:
                     model.prepareForInactiveScene()
                 case .background:
+                    startsInOverview = false
                     model.prepareForBackgroundScene()
                     OhmLocalArchiveQueue.flushAllPendingWrites()
                     memoryPressure.relieve(.warning)

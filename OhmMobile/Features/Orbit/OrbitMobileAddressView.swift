@@ -1,29 +1,47 @@
 import GameController
 import SwiftUI
 
-/// The address field driven by one animation bound to `presentation.isComposing`.
+/// The address field while presented and until back in its bar, driven by one animation.
 struct OrbitMobileAddressPresenter<Field: View>: View {
     let isPresented: Bool
     var skipsClosingMorph = false
     @ViewBuilder let field: (_ isOpen: Bool) -> Field
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var motion: Animation? {
-        if skipsClosingMorph && !isPresented { return nil }
-        return reduceMotion ? OrbitMobileTokens.contentMotion : OhmMotion.tabs
-    }
+    @State private var isOnScreen = false
+    @State private var isOpen = false
+    private var motion: Animation { reduceMotion ? OrbitMobileTokens.contentMotion : OhmMotion.tabs }
 
     var body: some View {
         ZStack {
-            if isPresented {
-                field(true)
-                    .allowsHitTesting(true)
-                    .accessibilityHidden(false)
-                    .transition(skipsClosingMorph ? .identity : .opacity)
+            if isPresented || isOnScreen {
+                field(isOpen)
+                    .allowsHitTesting(isPresented)
+                    .accessibilityHidden(!isPresented)
+                    .transition(.identity)
+                    .onAppear { follow(isPresented) }
             }
         }
-        // One animation bound directly to presentation.isComposing so the field
-        // opens, closes, and rides down with the keyboard without dual state races.
-        .animation(motion, value: isPresented)
+        // Keeps the field riding down with the keyboard as it leaves.
+        .animation(skipsClosingMorph && !isPresented ? nil : motion, value: isPresented)
+        .onChange(of: isPresented) { _, isPresented in follow(isPresented) }
+    }
+
+    private func follow(_ isPresented: Bool) {
+        if !isPresented, skipsClosingMorph {
+            isOpen = false
+            isOnScreen = false
+            return
+        }
+        guard isPresented != isOpen else {
+            if !isPresented { isOnScreen = false }
+            return
+        }
+        if isPresented { isOnScreen = true }
+        withAnimation(motion) {
+            isOpen = isPresented
+        } completion: {
+            if !self.isPresented, !isOpen { isOnScreen = false }
+        }
     }
 }
 

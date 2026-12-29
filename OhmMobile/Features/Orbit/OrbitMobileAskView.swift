@@ -153,6 +153,11 @@ struct OrbitMobileAskPane: View {
                 }
                 .glassEffect(.regular.interactive(), in: .circle)
             }
+            if placement == .beside {
+                headerButton("Open Full Screen", systemImage: "arrow.up.left.and.arrow.down.right") {
+                    model.showAsk(focus: false)
+                }
+            }
             headerButton("Close", systemImage: "xmark", action: closePane)
         }
         .buttonStyle(.plain)

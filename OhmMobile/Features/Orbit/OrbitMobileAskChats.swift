@@ -31,6 +31,7 @@ struct OrbitMobileAskChatList: View {
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
+    var showsNewChat = true
     /// Puts away what the list is in once the person has picked a chat or a new one.
     var onChoose: () -> Void = {}
 
@@ -91,7 +92,8 @@ struct OrbitMobileAskChatList: View {
         }
         .scrollDismissesKeyboard(.interactively).scrollContentBackground(.hidden)
         .safeAreaBar(edge: .top, spacing: 0) {
-            OrbitMobileAskChatHeader(model: model, query: $query, hasChats: hasChats, onChoose: onChoose)
+            OrbitMobileAskChatHeader(
+                model: model, query: $query, hasChats: hasChats, showsNewChat: showsNewChat, onChoose: onChoose)
         }
         .alert(
             "Rename Chat",
@@ -424,6 +426,7 @@ private struct OrbitMobileAskChatHeader: View {
     let model: MobileBrowserRootModel
     @Binding var query: String
     let hasChats: Bool
+    var showsNewChat = true
     var onChoose: () -> Void = {}
 
     @Environment(\.colorScheme) private var colorScheme
@@ -441,15 +444,21 @@ private struct OrbitMobileAskChatHeader: View {
                     OrbitAskFolderFilter(ask: ask, choices: folders)
                         .frame(width: 44, height: 44)
                 }
-                Button("New Chat", systemImage: "square.and.pencil") {
-                    onChoose()
-                    model.goTo(.new)
+                if showsNewChat {
+                    Button("New Chat", systemImage: "square.and.pencil") {
+                        onChoose()
+                        if model.presentation.stage == .agents || model.presentation.showsAgentsBeside {
+                            model.goTo(.new)
+                        } else {
+                            model.showAsk(.new, focus: false)
+                        }
+                    }
+                    .labelStyle(.iconOnly)
+                    .frame(width: 44, height: 44)
+                    .contentShape(.circle)
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: .circle)
                 }
-                .labelStyle(.iconOnly)
-                .frame(width: 44, height: 44)
-                .contentShape(.circle)
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .circle)
             }
             .frame(minHeight: 44)
             if hasChats || !query.isEmpty {

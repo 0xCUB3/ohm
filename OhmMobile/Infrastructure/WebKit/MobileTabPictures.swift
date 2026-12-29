@@ -100,6 +100,7 @@ final class MobileTabPictures {
                     for instance in liveInstances.allObjects { instance.dropDecoded() }
                 } else if event.contains(.normal) {
                     memoryPressureActive = false
+                    for instance in liveInstances.allObjects { instance.resumeAfterPressure() }
                     startWork()
                 }
             }
@@ -217,6 +218,13 @@ final class MobileTabPictures {
                 picture.image = nil
                 if hadDecoded { picture.revision &+= 1 }
             }
+        }
+    }
+
+    /// Prompts visible views to request decodes again once memory pressure clears.
+    private func resumeAfterPressure() {
+        for picture in pictures.values where picture.jpeg != nil && picture.image == nil {
+            picture.revision &+= 1
         }
     }
 

@@ -240,7 +240,7 @@ struct OrbitMobileTabMenu: View {
         }
         if !browser.isPrivateBrowsing, OhmAIFeatures.shared.isEnabled, page?.live.displayURL ?? savedURL != nil {
             Button("Ask about Page", systemImage: "sparkles") {
-                model.showAsk(attaching: tab.id, focus: true)
+                model.askAboutPage(tabID: tab.id)
             }
         }
         if page != nil, !isInList {

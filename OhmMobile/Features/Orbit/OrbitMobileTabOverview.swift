@@ -55,8 +55,8 @@ struct OrbitMobileTabOverview: View {
                 OrbitMobileOverviewEmptyState(model: model, sync: sync, query: query)
             }
             if overview.phase != .closed, showsAgentsSide {
-                OrbitMobileAskChatList(model: model) {
-                    model.showAsk(focus: false)
+                OrbitMobileAskChatList(model: model, showsNewChat: false) {
+                    model.send(.close)
                 }
                 .accessibilityHidden(overview.phase == .closing)
                 .transition(.opacity)
@@ -109,7 +109,10 @@ struct OrbitMobileTabOverview: View {
                 HStack(spacing: Self.gap) {
                     HStack(spacing: Self.gap) {
                         if model.isWide, !model.showsSidebar {
-                            control("Sidebar", "sidebar.left", action: model.toggleSidebar)
+                            control("Sidebar", "sidebar.left") {
+                                model.send(.close)
+                                model.toggleSidebar()
+                            }
                         }
                         if hasOneBar {
                             moreMenu

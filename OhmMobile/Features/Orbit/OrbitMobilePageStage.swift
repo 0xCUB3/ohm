@@ -55,9 +55,6 @@ struct OrbitMobilePageStage: View {
         let isPictured = isWeb && hasPicture && (!isShown || drag.outgoingID != nil)
         let awaitsPage = isPictured || isWeb && isBlank && (hasPicture || !isShown)
 
-        let keepsBottomBarClear =
-            isAsk && bottomInset > 0 && model.canChat && model.presentation.conversation?.place != .list
-
         return ZStack {
             color(of: page, in: slot.tab).ignoresSafeArea()
             if !isPictured, isShown || page != nil || slot.tab?.surface != .webPage {
@@ -68,7 +65,6 @@ struct OrbitMobilePageStage: View {
                     systemSafeAreaSides: isAsk ? safeArea : EdgeInsets()
                 )
                 .padding(.top, page == nil ? safeArea.top + topBarInset : 0)
-                .padding(.bottom, keepsBottomBarClear ? bottomInset + (coversBottomSafeArea ? safeArea.bottom : 0) : 0)
                 .padding(.leading, isAsk ? 0 : safeArea.leading).padding(.trailing, isAsk ? 0 : safeArea.trailing)
                 .ignoresSafeArea(isAsk ? .container : .all, edges: .bottom).transition(.identity)
             }

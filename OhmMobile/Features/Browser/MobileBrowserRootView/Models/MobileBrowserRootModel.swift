@@ -98,6 +98,7 @@ extension MobileBrowserRootModel {
 
     private func apply(_ event: BrowserPresentation.Event) {
         let previousKey = askDraftKey
+        let searchTyped = presentation.search?.typed ?? ""
         var next = presentation
         let effects = next.send(event)
         if next != presentation { presentation = next }
@@ -108,19 +109,43 @@ extension MobileBrowserRootModel {
                 if let previousKey, previousKey != threadID { askStore?.setDraft("", for: previousKey) }
                 askStore?.setDraft("", for: threadID)
                 if let spaceID = browser.shownSpace?.id { askStore?.setDraft("", for: spaceID) }
-            case .ask, .goTo: syncDraftShim()
+            case .refused:
+                if !presentation.draft.isEmpty { askStore?.setDraft(presentation.draft, for: askDraftKey) }
+            case .ask(_, _, let takesKeyboard):
+                syncDraftAfterAsk(handedOff: takesKeyboard ? searchTyped : "")
+            case .goTo: syncDraftShim()
             default: if askDraftKey != previousKey { syncDraftShim() }
             }
         }
         for effect in effects { perform(effect) }
     }
 
-    /// Temporary shim keeping `presentation.draft` in sync until Packet B migrates `OrbitMobileAskPromptBar` to
-    /// `model.askDraft` and `BrowserPresentation.send` reads drafts directly from `AskSessionStore`.
+    /// Keeps `askStore` and `presentation.draft` aligned when Ask opens from the address field or another thread.
+    private func syncDraftAfterAsk(handedOff searchTyped: String) {
+        guard let key = askDraftKey else { return }
+        let saved = askStore?.draft(for: key) ?? ""
+        if !searchTyped.isEmpty, !presentation.draft.isEmpty {
+            let merged: String
+            if saved.isEmpty || presentation.draft.hasPrefix(saved) {
+                merged = presentation.draft
+            } else {
+                let separator = saved.last?.isWhitespace == true ? "" : " "
+                merged = "\(saved)\(separator)\(searchTyped)"
+            }
+            askStore?.setDraft(merged, for: key)
+            if presentation.draft != merged {
+                var restored = presentation
+                _ = restored.send(.typedPrompt(merged))
+                presentation = restored
+            }
+        } else {
+            syncDraftShim()
+        }
+    }
+
+    /// Keeps `presentation.draft` in sync with `askStore` when switching chats or Spaces.
     private func syncDraftShim() {
-        guard presentation.draft.isEmpty, let key = askDraftKey, let saved = askStore?.draft(for: key),
-            !saved.isEmpty
-        else { return }
+        guard let key = askDraftKey, let saved = askStore?.draft(for: key), presentation.draft != saved else { return }
         var restored = presentation
         _ = restored.send(.typedPrompt(saved))
         presentation = restored

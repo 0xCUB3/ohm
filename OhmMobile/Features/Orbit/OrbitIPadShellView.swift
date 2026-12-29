@@ -403,57 +403,15 @@ private struct OrbitIPadAgentsSidePanel: View {
 
     let model: MobileBrowserRootModel
 
-    private var title: String {
-        guard !model.browser.isPrivateBrowsing, let askStore = model.askStore,
-            let id = model.presentation.threadID
-        else {
-            return String(localized: "Agents")
-        }
-        let hasLocked = model.browser.core.state.workspaces.values.contains {
-            $0.spaces.models.contains(where: model.spaceAccess.isLocked)
-        }
-        return askStore.shellOfferedTitle(for: id, in: model.browser.shownSpace?.id, hasLockedSpace: hasLocked)
-            ?? String(localized: "Agents")
-    }
-
     // MARK: - Body
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 4) {
-                Text(verbatim: title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Spacer(minLength: 8)
-                Button("Open Agents", systemImage: "arrow.up.left.and.arrow.down.right") {
-                    model.showAgents()
-                }
-                .frame(width: 32, height: 32)
-                .contentShape(.circle)
-                .hoverEffect(.highlight)
-                Button("Hide Agents", systemImage: "xmark") {
-                    model.send(.setAgentsBeside(false))
-                }
-                .frame(width: 32, height: 32)
-                .contentShape(.circle)
-                .hoverEffect(.highlight)
+        OrbitMobileAskPane(model: model, placement: .beside)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(OrbitMobileAskPane.ground)
+            .overlay(alignment: .leading) {
+                Divider()
             }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.plain)
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .padding(.leading, 16)
-            .padding(.trailing, 8)
-            .frame(height: 44)
-            Divider()
-            OrbitMobileAskPane(model: model, placement: .beside)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .background(OrbitMobileAskPane.ground)
-        .overlay(alignment: .leading) {
-            Divider()
-        }
     }
 }
 

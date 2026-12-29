@@ -69,8 +69,9 @@ struct OrbitIPhoneBar: View {
         .animation(OhmMotion.resolved(OrbitMobileTokens.contentMotion, reduceMotion: reduceMotion)) {
             $0.opacity(drag.hidesBar ? 0 : 1)
         }
-        .onChange(of: isDragging) { _, isDragging in if !isDragging { endDrag() } }
-        .onChange(of: isOnTop) { endDrag() }.onDisappear { endDrag() }
+        .onChange(of: isDragging) { _, isDragging in if !isDragging { cancelDrag() } }
+        .onChange(of: isOnTop) { cancelDrag() }.onDisappear { cancelDrag() }
+        .onChange(of: model.isSceneActive) { _, active in if !active { cancelDrag() } }
     }
 
     /// Each part keeps its own glass so Back and Agents/Tabs fade cleanly instead of drawing at full strength.
@@ -277,7 +278,17 @@ struct OrbitIPhoneBar: View {
             .onEnded { endDrag(velocity: $0.velocity, translation: $0.translation) }
     }
 
+    private func cancelDrag() {
+        if chatDragOffset != 0 {
+            withAnimation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion)) {
+                chatDragOffset = 0
+            }
+        }
+        drag.cancel()
+    }
+
     private func endDrag(velocity: CGSize = .zero, translation: CGSize = .zero) {
+        guard model.isSceneActive else { return cancelDrag() }
         if isOnAgentsStage {
             let projected = translation.width + velocity.width * 0.16
             if abs(projected) > 48 {

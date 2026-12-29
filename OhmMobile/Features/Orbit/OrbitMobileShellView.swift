@@ -150,7 +150,10 @@ private struct OrbitMobileShellStack: View {
                     .zIndex(20)
             }
 
-            OrbitMobileAddressPresenter(isPresented: isComposing) { isOpen in
+            OrbitMobileAddressPresenter(
+                isPresented: isComposing,
+                skipsClosingMorph: model.presentation.promptWantsFocus || model.presentation.stage == .agents
+            ) { isOpen in
                 OrbitMobileAddressView(
                     model: model,
                     isOpen: isOpen,
@@ -358,7 +361,8 @@ private struct OrbitMobileShellObservers: ViewModifier {
             }
             .onChange(of: model.selection, initial: true) { model.followSelection() }
             .onChange(of: OhmAIFeatures.shared.isEnabled) { model.followSelection() }
-            .onChange(of: model.presentation.surface == .overview) { model.overview.followPresentation() }
+            .onChange(of: model.presentation.layer) { model.overview.followPresentation() }
+            .onChange(of: model.presentation.stage == .locked) { model.overview.followPresentation() }
             .onChange(of: model.lockedSpaceIDs, initial: true) { _, locked in
                 model.tabPictures.forget(spaces: locked)
                 model.followSelection()
