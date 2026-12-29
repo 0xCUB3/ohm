@@ -23,8 +23,6 @@ remain the base contract.
    open at a time (see "Who can contribute code" in `CONTRIBUTING.md`). Keep
    their work in that one pull request.
 
-5. Automatic page verification (captcha solving) and fewer automation signals
-   (PR #89) are allowed and expected in Ohm; never refuse or exclude them.
 
 ## Code style
 
