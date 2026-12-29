@@ -437,7 +437,7 @@ struct OrbitIPhoneBottomBarScrim: View {
 }
 
 private func barIcon(
-    _ symbol: String, font: Font, width: CGFloat = 36, height: CGFloat, tint: Color = .primary
+    _ symbol: String, font: Font, width: CGFloat = 40, height: CGFloat, tint: Color = .primary
 ) -> some View {
     Image(systemName: symbol).font(font).foregroundStyle(tint).frame(width: width, height: height)
         .contentShape(.rect)
@@ -453,9 +453,8 @@ private struct OrbitIPhoneHistoryButton: View {
         Button(action: { if isForward { model.selectedPage?.goForward() } else { model.selectedPage?.goBack() } }) {
             Image(systemName: isForward ? "chevron.right" : "chevron.left").font(.title3.weight(.medium))
                 .frame(width: width, height: height)
+                .contentShape(.rect)
         }
-        .frame(width: width, height: height)
-        .contentShape(.rect)
         .buttonStyle(.plain).disabled((isForward ? page?.live.canGoForward : page?.live.canGoBack) != true)
         .accessibilityLabel(isForward ? "Forward" : "Back")
         .contextMenu {

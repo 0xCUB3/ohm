@@ -3,14 +3,11 @@ import SwiftUI
 /// Private Browsing and every Space in one capsule, as Safari has its tab
 /// groups. A tap goes to one, and a drag along it to the next.
 struct OrbitMobileOverviewSwitcher: View {
-    // MARK: - Static Variables
-
-    private static let height: CGFloat = 46
-
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
     var side: BrowserPresentation.Side = .tabs
+    var height: CGFloat = 44
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var selection
@@ -37,7 +34,7 @@ struct OrbitMobileOverviewSwitcher: View {
                     }
             }
         }
-        .frame(height: Self.height)
+        .frame(height: height)
         .clipShape(.capsule)
         .glassEffect(.regular, in: .capsule)
         .simultaneousGesture(step)
@@ -59,7 +56,7 @@ struct OrbitMobileOverviewSwitcher: View {
                         .foregroundStyle(isSelected ? .primary : .secondary)
                         .lineLimit(1)
                         .padding(.horizontal, 14)
-                        .frame(height: Self.height - 8)
+                        .frame(height: height - 8)
                         .background {
                             if isSelected {
                                 Capsule().fill(.fill.secondary).matchedGeometryEffect(id: "selection", in: selection)

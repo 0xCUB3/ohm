@@ -2,11 +2,12 @@ import OhmCore
 import SwiftUI
 
 /// Compact horizontal chip strip under the Ask header for 1-tap switching between the Space's other active, waiting,
-/// failed, or unread chats, plus a quick New Chat button.
+/// failed, or unread chats.
 struct OrbitMobileAgentStrip: View {
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
+    var edgeInset: CGFloat = 16
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -26,16 +27,17 @@ struct OrbitMobileAgentStrip: View {
         if !summaries.isEmpty {
             let transition: AnyTransition = reduceMotion ? .opacity : OhmMotion.inPlaceTransition
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(summaries) { summary in
-                        chip(for: summary)
-                            .transition(transition)
+                GlassEffectContainer(spacing: 8) {
+                    HStack(spacing: 8) {
+                        ForEach(summaries) { summary in
+                            chip(for: summary)
+                                .transition(transition)
+                        }
                     }
-                    newChatButton
                 }
                 .padding(.vertical, 2)
             }
-            .contentMargins(.horizontal, 16, for: .scrollContent)
+            .contentMargins(.horizontal, edgeInset, for: .scrollContent)
             .scrollClipDisabled()
             .animation(
                 OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion),
@@ -61,14 +63,15 @@ struct OrbitMobileAgentStrip: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(maxWidth: 160)
-                    .fixedSize(horizontal: true, vertical: false)
             }
             .padding(.horizontal, 12)
             .frame(minHeight: 32)
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .padding(.vertical, 6)
             .contentShape(.capsule)
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .capsule)
+        .padding(.vertical, -6)
         .accessibilityLabel(Text(verbatim: title))
         .accessibilityValue(Text(verbatim: state.title))
     }
@@ -83,19 +86,6 @@ struct OrbitMobileAgentStrip: View {
                 .frame(width: 7, height: 7)
                 .accessibilityHidden(true)
         }
-    }
-
-    private var newChatButton: some View {
-        Button("New Chat", systemImage: "plus") {
-            model.startNewChat()
-        }
-        .labelStyle(.iconOnly)
-        .font(.footnote.weight(.semibold))
-        .foregroundStyle(.primary)
-        .frame(width: 32, height: 32)
-        .contentShape(.circle)
-        .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .circle)
     }
 
     // MARK: - Actions

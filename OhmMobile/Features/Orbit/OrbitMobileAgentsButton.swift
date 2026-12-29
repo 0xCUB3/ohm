@@ -55,7 +55,7 @@ struct OrbitMobileAgentsButton: View {
                         .font(.title2)
                         .foregroundStyle(isSelected ? ohmAccent : .primary)
                         .frame(width: size, height: size)
-                        .contentShape(.circle)
+                        .contentShape(.rect)
                     if let state {
                         statusBadge(for: state)
                             .padding(.top, 7)

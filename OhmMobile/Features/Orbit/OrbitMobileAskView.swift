@@ -50,6 +50,7 @@ struct OrbitMobileAskPane: View {
     private var isIPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
     private var isRegular: Bool { horizontalSizeClass == .regular }
     private var usesPopoverSwitcher: Bool { placement == .beside || isRegular }
+    private var horizontalInset: CGFloat { placement == .beside ? 12 : 16 }
     private var composerScratchpadKey: OrbitAskScratchpadStore.Key {
         .init(chatID: model.shownChatID, turnID: nil)
     }
@@ -107,7 +108,7 @@ struct OrbitMobileAskPane: View {
     private var topChrome: some View {
         VStack(spacing: 4) {
             header(for: model.shownChatSummary)
-            OrbitMobileAgentStrip(model: model)
+            OrbitMobileAgentStrip(model: model, edgeInset: horizontalInset)
         }
         .background {
             LinearGradient(
@@ -125,59 +126,68 @@ struct OrbitMobileAskPane: View {
 
     private func header(for shownChatSummary: AskShellThreadSummary?) -> some View {
         let title = shownChatSummary?.title ?? String(localized: "New Chat")
-        return HStack(spacing: 8) {
-            Group {
-                if model.canChat {
-                    OrbitMobileAskChatSwitcher(model: model, title: title, usesPopover: usesPopoverSwitcher)
-                } else {
-                    Text(verbatim: String(localized: "Agents"))
-                        .font(.headline)
-                        .lineLimit(1)
-                        .padding(.horizontal, 4)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if model.canChat {
-                headerButton("New Chat", systemImage: "square.and.pencil") {
-                    model.startNewChat()
-                }
-            }
-            if let summary = shownChatSummary {
-                Menu {
-                    if let chat = model.askStore?.threadContentSnapshot(summary.id) {
-                        OrbitMobileAskChatMenu(model: model, chat: chat, isOpen: true)
-                            .labelStyle(.titleAndIcon)
+        let shownChat = shownChatSummary.flatMap { model.askStore?.threadContentSnapshot($0.id) }
+        let showsActionGroup = model.canChat || shownChat != nil || placement == .beside
+        return GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                Group {
+                    if model.canChat {
+                        OrbitMobileAskChatSwitcher(model: model, title: title, usesPopover: usesPopoverSwitcher)
+                    } else {
+                        Text(verbatim: String(localized: "Agents"))
+                            .font(.headline)
+                            .lineLimit(1)
+                            .padding(.horizontal, 4)
                     }
-                } label: {
-                    Label("More", systemImage: "ellipsis")
-                        .labelStyle(.iconOnly)
-                        .frame(width: 44, height: 44)
-                        .contentShape(.circle)
                 }
-                .glassEffect(.regular.interactive(), in: .circle)
-            }
-            if placement == .beside {
-                headerButton("Open Full Screen", systemImage: "arrow.up.left.and.arrow.down.right") {
-                    model.showAsk(focus: false)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if showsActionGroup {
+                    HStack(spacing: 0) {
+                        if model.canChat {
+                            groupHeaderButton("New Chat", systemImage: "square.and.pencil") {
+                                model.startNewChat()
+                            }
+                        }
+                        if let shownChat {
+                            Menu {
+                                OrbitMobileAskChatMenu(model: model, chat: shownChat, isOpen: true)
+                                    .labelStyle(.titleAndIcon)
+                            } label: {
+                                Label("More", systemImage: "ellipsis")
+                                    .labelStyle(.iconOnly)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(.rect)
+                            }
+                        }
+                        if placement == .beside {
+                            groupHeaderButton("Open Full Screen", systemImage: "arrow.up.left.and.arrow.down.right") {
+                                model.showAsk(focus: false)
+                            }
+                        }
+                    }
+                    .glassEffect(.regular.interactive(), in: .capsule)
                 }
+                Button("Close", systemImage: "xmark", action: closePane)
+                    .labelStyle(.iconOnly)
+                    .frame(width: 44, height: 44)
+                    .contentShape(.circle)
+                    .glassEffect(.regular.interactive(), in: .circle)
             }
-            headerButton("Close", systemImage: "xmark", action: closePane)
         }
         .buttonStyle(.plain)
         .frame(minHeight: 44)
-        .padding(.horizontal, 16)
+        .padding(.horizontal, horizontalInset)
         .padding(.top, 6)
         .padding(.bottom, 2)
     }
 
-    private func headerButton(
+    private func groupHeaderButton(
         _ title: LocalizedStringKey, systemImage: String, action: @escaping () -> Void
     ) -> some View {
         Button(title, systemImage: systemImage, action: action)
             .labelStyle(.iconOnly)
             .frame(width: 44, height: 44)
-            .contentShape(.circle)
-            .glassEffect(.regular.interactive(), in: .circle)
+            .contentShape(.rect)
     }
 
     private func closePane() {
@@ -230,7 +240,9 @@ struct OrbitMobileAskPane: View {
                 card
             } else {
                 // An answer goes with none of them.
-                if model.pendingQuestion == nil { OrbitMobilePromptOptions(model: model, edgeInset: 16) }
+                if model.pendingQuestion == nil {
+                    OrbitMobilePromptOptions(model: model, edgeInset: horizontalInset)
+                }
                 let capsule = RoundedRectangle(cornerRadius: OrbitMobileTokens.iphoneCapsuleHeight / 2)
                 attachDropTarget(shape: capsule) {
                     HStack(alignment: .bottom, spacing: 8) {
@@ -252,7 +264,7 @@ struct OrbitMobileAskPane: View {
         }
         .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: model.pendingQuestion?.id)
         .frame(maxWidth: OrbitMobileAskConversation.readingWidth)
-        .padding(.horizontal, 16)
+        .padding(.horizontal, horizontalInset)
         .padding(.top, 8)
         .padding(.bottom, bottomOverlayInset + bottomClearance)
         .frame(maxWidth: .infinity)
@@ -342,6 +354,8 @@ private struct OrbitMobileAskChatSwitcher: View {
         } label: {
             HStack(spacing: 6) {
                 Text(verbatim: title).font(.headline).lineLimit(1).truncationMode(.tail)
+                OrbitMobileAgentsDot(model: model, isForOtherChats: true)
+                    .allowsHitTesting(false)
                 Image(systemName: "chevron.down").font(.footnote.bold()).foregroundStyle(.secondary)
             }
             .padding(.horizontal, 14)
@@ -351,11 +365,6 @@ private struct OrbitMobileAskChatSwitcher: View {
         .glassEffect(.regular.interactive(), in: .capsule)
         .accessibilityLabel(Text("Chats"))
         .accessibilityValue(Text(verbatim: title))
-        .overlay(alignment: .trailing) {
-            OrbitMobileAgentsDot(model: model, isForOtherChats: true)
-                .padding(.trailing, 6)
-                .allowsHitTesting(false)
-        }
         .ohmPopover(isPresented: $isPresented, arrowEdge: .top) {
             OrbitMobileAskChatList(model: model) { isPresented = false }
                 .padding(.top, 8)
