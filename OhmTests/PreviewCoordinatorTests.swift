@@ -134,6 +134,50 @@ final class PreviewCoordinatorTests: XCTestCase {
         XCTAssertEqual(emitted.count, 1)
         XCTAssertEqual(emitted.first?.contentKey, firstKey)
 
+        // Heartbeat with matching knownKey does zero captures and sends zero bytes.
+        let sessionID = UUID()
+        var heartbeatEmitted: [PreviewImageEvent] = []
+        let resolveHeartbeat: @MainActor (UUID) -> (pageID: UUID?, target: OhmPagePreviewCoordinator.RemoteTarget)? =
+            { _ in
+                (
+                    pageID: page.enginePage.id,
+                    target: .init(
+                        source: .browserPage(page), validate: { true },
+                        emit: { event in
+                            heartbeatEmitted.append(event)
+                            return true
+                        })
+                )
+            }
+        coordinator.updateRemoteChat(
+            peerFingerprint: "peer-b", sessionID: sessionID, chatID: chatID,
+            entries: [PreviewWatchEntry(surfaceID: surfaceID, pixelWidth: 512, pixelHeight: 308)],
+            resolve: resolveHeartbeat)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(heartbeatEmitted.count, 1)
+        let heartbeatKey = try XCTUnwrap(heartbeatEmitted.first?.contentKey)
+        let countAfterHeartbeat = coordinator.captureCount
+
+        try await Task.sleep(for: .seconds(1.05))
+        coordinator.updateRemoteChat(
+            peerFingerprint: "peer-b", sessionID: sessionID, chatID: chatID,
+            entries: [
+                PreviewWatchEntry(surfaceID: surfaceID, pixelWidth: 512, pixelHeight: 308, knownKey: heartbeatKey)
+            ],
+            resolve: resolveHeartbeat)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(coordinator.captureCount, countAfterHeartbeat)
+        XCTAssertEqual(heartbeatEmitted.count, 1)
+
+        // Heartbeat with nil knownKey retries and re-emits when the viewer still has no frame.
+        coordinator.updateRemoteChat(
+            peerFingerprint: "peer-b", sessionID: sessionID, chatID: chatID,
+            entries: [PreviewWatchEntry(surfaceID: surfaceID, pixelWidth: 512, pixelHeight: 308, knownKey: nil)],
+            resolve: resolveHeartbeat)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertGreaterThan(coordinator.captureCount, countAfterHeartbeat)
+        XCTAssertEqual(heartbeatEmitted.count, 2)
+
         // Unregistering stops further captures completely.
         coordinator.unregisterLocal(watchID: watchID)
         coordinator.clearAllRemote()

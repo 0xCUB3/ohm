@@ -177,11 +177,13 @@ final class OhmPagePreviewCoordinator {
             let sizeOrFormatChanged =
                 existing == nil || existing?.pixelWidth != clampedW || existing?.pixelHeight != clampedH
                 || existing?.preferredFormat != format || existing?.pageID != resolved.pageID
-            let knownKey = entry.knownKey ?? (sizeOrFormatChanged ? nil : existing?.lastSentKey)
+            let needsCapture = sizeOrFormatChanged || existing?.lastSentKey == nil || entry.knownKey == nil
+            let nextLastSentKey =
+                (sizeOrFormatChanged || entry.knownKey == nil) ? entry.knownKey : existing?.lastSentKey
             let watch = RemoteWatch(
                 peerFingerprint: peerFingerprint, sessionID: sessionID, chatID: chatID, surfaceID: entry.surfaceID,
                 pageID: resolved.pageID, pixelWidth: clampedW, pixelHeight: clampedH, preferredFormat: format,
-                lastSentKey: sizeOrFormatChanged ? entry.knownKey : (knownKey ?? existing?.lastSentKey),
+                lastSentKey: nextLastSentKey,
                 lastHeartbeat: now, target: resolved.target)
             remoteWatches[key] = watch
             if let oldPID = existing?.pageID, oldPID != resolved.pageID {
@@ -190,8 +192,8 @@ final class OhmPagePreviewCoordinator {
             if let pid = resolved.pageID, case .browserPage(let page) = resolved.target.source {
                 reconcileObserver(for: pid, page: page)
             }
-            // Only capture immediately on new/resized/format-changed watch, never on a pure heartbeat.
-            if sizeOrFormatChanged {
+            // Retry on heartbeats only when no frame was sent yet or the viewer still lacks one.
+            if needsCapture {
                 markDirty(key, force: true)
             }
         }

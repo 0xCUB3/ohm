@@ -49,11 +49,10 @@ struct OrbitAskRemoteSurfaceDeck: View {
         orderedSurfaces.map(\.id)
     }
 
-    /// Only expand the live preview card automatically when the person took over or an app/simulator needs attention.
-    /// Background browser tabs stay tucked into compact chips until tapped.
+    /// Only expand the live preview card automatically when the person took over.
+    /// Background remote tabs, apps and simulators stay tucked into compact chips until tapped.
     private var showsPreviewCard: Bool {
-        guard let active = selectedSurface else { return false }
-        return isExpanded || thread.leaseHeldByUser || active.kind != .tab
+        selectedSurface != nil && (isExpanded || thread.leaseHeldByUser)
     }
 
     private var prefersCornerCard: Bool {
@@ -142,9 +141,7 @@ struct OrbitAskRemoteSurfaceDeck: View {
                     let isSelected = surface.id == selected.id && showsPreviewCard
                     Button {
                         withAnimation(OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion)) {
-                            if selectedID == surface.id, showsPreviewCard, !thread.leaseHeldByUser,
-                                surface.kind == .tab
-                            {
+                            if selectedID == surface.id, showsPreviewCard, !thread.leaseHeldByUser {
                                 isExpanded = false
                             } else {
                                 selectedID = surface.id
