@@ -888,32 +888,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             })
     }
 
-    func fillField(
-        _ id: UUID, ref: String, field: VaultLoginField, into target: VaultTarget
-    ) async throws -> (ok: Bool, filled: [String], missed: [String]) {
-        let action: VaultAuditEntry.Action = field == .code ? .fillTOTP : .fillPassword
-        let credential = try await credential(id, for: target, action: action)
-        let d = credential.descriptor
-        let value: String
-        switch field {
-        case .username:
-            value = d.username
-        case .password:
-            value = credential.password
-        case .code:
-            guard let totp = await codes(of: id) else { return (false, [], ["code"]) }
-            value = totp.generateCode(at: Date())
-        }
-        return try await fill(
-            credential, into: target, action: action,
-            asking: String(localized: "Allow \(agentName) to fill \(field.rawValue) on \(target.origin)"),
-            secret: { value },
-            script: {
-                ProbeScript.vaultFillFieldScript(
-                    ref: ref, value: $0, field: field.rawValue, expectedOrigin: target.origin)
-            })
-    }
-
     func codes(of id: UUID) async -> VaultTOTPConfiguration? {
         (try? await browser.credentialVault.extras(id: id))?.codeLink.flatMap(VaultTOTPConfiguration.init(otpauthURI:))
     }

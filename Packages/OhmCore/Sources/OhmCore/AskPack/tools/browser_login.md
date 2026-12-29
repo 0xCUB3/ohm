@@ -1,1 +1,1 @@
-List first (no id), pick by account, fill once, re-snapshot. Frame forms: ref+field. No fitting passkey: try another way once. Click choosers/consent yourself. Never claim signed in until the page shows it.
+List first (no id), pick by account, call browser_login(id) once to fill and advance through frames, password choices, and TOTP. Hand over only device codes, CAPTCHAs, or passkey prompts. Never retry a rejected password. Never claim signed in until the page shows it.

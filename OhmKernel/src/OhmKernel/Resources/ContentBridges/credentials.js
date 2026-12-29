@@ -166,12 +166,27 @@
     });
   };
 
+  const composedParent = (node) => node ? (node.parentNode || (node instanceof ShadowRoot ? node.host : null)) : null;
+
   const rootFor = (element) => {
     if (element.form) return element.form;
-    const semanticRoot = element.closest("form, [role='form']");
-    if (semanticRoot) return semanticRoot;
-    const treeRoot = element.getRootNode();
-    return treeRoot instanceof ShadowRoot ? treeRoot : document.body;
+    for (let node = composedParent(element); node; node = composedParent(node)) {
+      if (node instanceof HTMLFormElement || (node instanceof Element && node.matches("[role='form']"))) return node;
+    }
+    return document.body || document.documentElement;
+  };
+
+  const walkControls = (root, visit) => {
+    const step = (node) => {
+      if (!node) return true;
+      if (isControl(node)) return visit(node) !== false;
+      if (node.shadowRoot && !step(node.shadowRoot)) return false;
+      for (let child = node.firstElementChild; child; child = child.nextElementSibling) {
+        if (!step(child)) return false;
+      }
+      return true;
+    };
+    step(root);
   };
 
   const pathOf = (event) => typeof event.composedPath === "function" ? event.composedPath() : [];
@@ -191,15 +206,20 @@
     return target?.shadowRoot ? pathOf(event).find(isControl) || null : null;
   };
 
+  let trackedOuterRoots;
+  const trackOuterRoot = (root) => {
+    if (!root || root.getRootNode() === document || trackedOuterRoots?.has(root)) return;
+    (trackedOuterRoots ??= new WeakSet()).add(root);
+    (outerRoots ??= new Set()).add(new WeakRef(root));
+    watchDocument(root);
+  };
+
   const idFor = (root) => {
     let id = idsByRoot?.get(root);
     if (!id) {
       id = `form-${getDocumentToken()}-${nextID++}`;
       (idsByRoot ??= new WeakMap()).set(root, id);
-      if (root.getRootNode() !== document) {
-        (outerRoots ??= new Set()).add(new WeakRef(root));
-        watchDocument(root);
-      }
+      if (root.getRootNode() !== document) trackOuterRoot(root);
     }
     (rootsByID ??= new Map()).set(id, new WeakRef(root));
     return id;
@@ -287,17 +307,24 @@
     return field;
   };
 
-  // The form's readable inputs, in the order the page shows them. A
-  // scope that isn't a form leaves out the inputs of the forms inside it.
-  // A form reads the controls it owns, its form attribute's too; any
-  // other scope reads the inputs inside it.
+  // The form's readable inputs, in the order the page shows them, including
+  // controls inside nested open shadow roots whose enclosing form is `root`.
   const read = (root, focused, rect) => {
-    const controls = root instanceof HTMLFormElement ? root.elements : root.querySelectorAll("input, select, textarea");
     const inputs = [];
-    for (const input of controls) {
-      if (!isReadable(input) || rootFor(input) !== root) continue;
+    const seen = new Set();
+    const visit = (input) => {
+      if (seen.has(input) || !isReadable(input) || rootFor(input) !== root) return true;
+      seen.add(input);
       inputs.push(input);
-      if (inputs.length === maximumFields) break;
+      const treeRoot = input.getRootNode();
+      if (treeRoot instanceof ShadowRoot) trackOuterRoot(treeRoot);
+      return inputs.length < maximumFields;
+    };
+    walkControls(root, visit);
+    if (root instanceof HTMLFormElement && inputs.length < maximumFields) {
+      for (const input of root.elements) {
+        if (isControl(input) && !visit(input)) break;
+      }
     }
     const formID = idFor(root);
     const readingID = takeReadingID();
@@ -374,16 +401,21 @@
       }
       if (isVisible(input)) return true;
     }
-    for (const [id, reference] of rootsByID ?? []) {
+    for (const reference of outerRoots ?? []) {
       const root = reference.deref();
       if (!root || !root.isConnected) {
-        rootsByID?.delete(id);
+        outerRoots?.delete(reference);
         continue;
       }
-      if (root instanceof ShadowRoot
-          && Array.from(root.querySelectorAll("input[type='password']")).some(isVisible)) {
+      let found = false;
+      walkControls(root, (input) => {
+        if (input instanceof HTMLInputElement && input.type === "password" && isVisible(input)) {
+          found = true;
+          return false;
+        }
         return true;
-      }
+      });
+      if (found) return true;
     }
     return false;
   };
@@ -849,9 +881,15 @@
     // chose a login, which fills it. It moves no focus itself.
     offerPasswordStep() {
       if (agentInputs?.size) return false;
-      const input = Array.from(document.querySelectorAll("input[type='password']")).find((field) =>
-        !field.disabled && !field.readOnly && isVisible(field)
-          && !/new-password/i.test(field.getAttribute("autocomplete") || ""));
+      let input = null;
+      walkControls(document.body || document.documentElement, (field) => {
+        if (field instanceof HTMLInputElement && field.type === "password" && !field.disabled && !field.readOnly
+            && isVisible(field) && !/new-password/i.test(field.getAttribute("autocomplete") || "")) {
+          input = field;
+          return false;
+        }
+        return true;
+      });
       return input ? reportFocus(input) : false;
     },
     signInSight() {
@@ -1019,14 +1057,13 @@
         || pressed.closest("form") || (pressed.textContent || "").includes("@") || signIn().mayBeWayIn(pressed))) {
       signIn().reportPress(pressed);
     }
-    const control = target.closest(
-      "button, input[type='submit'], input[type='image'], input[type='button'], [role='button']"
-    );
+    const buttonSelector = "button, input[type='submit'], input[type='image'], input[type='button'], [role='button']";
+    const control = pathOf(event).find((node) => node instanceof Element && node.matches(buttonSelector))
+      || target.closest(buttonSelector);
     if (!control) return;
     const sendsForm = (control instanceof HTMLButtonElement && control.type === "submit")
       || (control instanceof HTMLInputElement && (control.type === "submit" || control.type === "image"));
-    const root = rootFor(control);
-    queueMicrotask(() => capture(root, sendsForm ? "submitControl" : "button", control));
+    capture(rootFor(control), sendsForm ? "submitControl" : "button", control);
   }, { capture: true, passive: true });
 
   // Captured at the window, ahead of the page's document listeners and

@@ -41,7 +41,7 @@ struct OhmVaultRuntimeTests {
         }
 
         private var responses: [VaultLoginResponse] = []
-        private(set) var calls: [(id: UUID, ref: String?, field: VaultLoginField?, allowed: Bool)] = []
+        private(set) var calls: [(id: UUID, allowed: Bool)] = []
         private(set) var shownReasons: [String] = []
 
         func answer(_ responses: [VaultLoginResponse]) {
@@ -54,10 +54,8 @@ struct OhmVaultRuntimeTests {
             responses.isEmpty ? .listed(options: [], hasMatchingPasskey: false) : responses.removeFirst()
         }
 
-        func loginFill(
-            tabID: UUID, id: UUID, ref: String?, field: VaultLoginField?, allowed: Bool
-        ) async throws -> VaultLoginResponse {
-            calls.append((id, ref, field, allowed))
+        func loginFill(tabID: UUID, id: UUID, allowed: Bool) async throws -> VaultLoginResponse {
+            calls.append((id, allowed))
             return responses.removeFirst()
         }
 

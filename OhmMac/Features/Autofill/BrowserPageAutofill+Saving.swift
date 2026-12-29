@@ -34,14 +34,26 @@ extension BrowserPageAutofill {
         let alert = NSAlert()
         alert.messageText = question.title
         alert.informativeText = question.message ?? ""
+        let usernameField: NSTextField? =
+            question.allowsEditingUsername
+            ? {
+                let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+                field.placeholderString = String(localized: "Username")
+                alert.accessoryView = field
+                return field
+            }() : nil
         alert.addButton(withTitle: question.saveTitle)
         alert.addButton(withTitle: String(localized: "Not Now")).keyEquivalent = "\u{1b}"
         if question.offersNever { alert.addButton(withTitle: String(localized: "Never for This Website")) }
         alert.beginSheetModal(for: window) { response in
-            let answers: [NSApplication.ModalResponse: SavePasswordQuestion.Answer] = [
-                .alertFirstButtonReturn: .save, .alertThirdButtonReturn: .never,
-            ]
-            answer(answers[response] ?? .notNow)
+            switch response {
+            case .alertFirstButtonReturn:
+                answer(usernameField.map { .saveAs($0.stringValue) } ?? .save)
+            case .alertThirdButtonReturn:
+                answer(.never)
+            default:
+                answer(.notNow)
+            }
         }
     }
 

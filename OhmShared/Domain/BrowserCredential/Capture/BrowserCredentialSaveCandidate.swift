@@ -34,6 +34,14 @@ struct BrowserCredentialSaveCandidate: Identifiable, Equatable, Sendable, Custom
             accountID: account.id)
     }
 
+    /// The same candidate with `username` supplied by the person or an earlier step.
+    func withUsername(_ username: String) -> BrowserCredentialSaveCandidate {
+        BrowserCredentialSaveCandidate(
+            id: id, origin: origin, topLevelOrigin: topLevelOrigin, username: username, password: password,
+            passwordKind: passwordKind, isCrossOriginFrame: isCrossOriginFrame, submittedAt: submittedAt,
+            currentPassword: currentPassword, accountID: accountID)
+    }
+
     /// The same candidate offered again at `now`, because the person asked to
     /// save it after first answering Not Now.
     func reoffered(at now: Date) -> BrowserCredentialSaveCandidate {

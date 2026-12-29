@@ -7,7 +7,10 @@ struct SavePasswordQuestion {
     // MARK: - Types
 
     enum Answer {
-        case save, notNow, never
+        case save
+        case saveAs(String)
+        case notNow
+        case never
     }
 
     // MARK: - Variables
@@ -17,6 +20,8 @@ struct SavePasswordQuestion {
     let saveTitle: String
     /// Whether the person may ask never to be asked on the site again.
     var offersNever = false
+    /// Whether the sheet offers a field for a username when the form named none.
+    var allowsEditingUsername = false
     /// Asks from the start, by every rule again, for a question that had to
     /// wait before it could show.
     var askAgain: (@MainActor () async -> Void)?
@@ -38,6 +43,7 @@ struct SavePasswordQuestion {
             message = "\(account)\n\n\(promise)"
             saveTitle = String(localized: "Save Password")
             offersNever = true
+            allowsEditingUsername = username.isEmpty
         case .update:
             title = String(
                 localized: "Do you want to update the password saved for “\(candidate.username)” on “\(site)”?")
@@ -61,10 +67,24 @@ extension PageAutofilling {
         guard let browser = store(saving: submitted) else { return }
         if await keepsStrongPassword(submitted, in: browser) { return }
         var candidate = submitted
-        if candidate.needsAccount {
-            guard let account = try? await browser.accountHoldingCurrentPassword(of: candidate, in: page.spaceID)
-            else { return }
+        if candidate.needsAccount,
+            let account = try? await browser.accountHoldingCurrentPassword(of: candidate, in: page.spaceID)
+        {
             candidate = candidate.naming(account)
+        }
+        if candidate.username.isEmpty {
+            let matching = (try? await browser.credentialVault.descriptors(matching: candidate.origin)) ?? []
+            if matching.count == 1 {
+                candidate = candidate.naming(matching[0])
+            } else {
+                for descriptor in matching {
+                    if (try? await browser.credentialVault.credential(id: descriptor.id))?.password
+                        == candidate.password
+                    {
+                        return
+                    }
+                }
+            }
         }
         guard let plan = try? await browser.credentialSavePlan(for: candidate, in: page.spaceID),
             var question = SavePasswordQuestion(plan, for: candidate), store(saving: candidate) === browser
@@ -80,12 +100,22 @@ extension PageAutofilling {
     private func finish(
         _ candidate: BrowserCredentialSaveCandidate, with answer: SavePasswordQuestion.Answer, in browser: BrowserStore
     ) async {
-        guard answer != .notNow, let page else { return }
-        if answer == .never { return browser.neverSaveCredentials(for: candidate.origin, in: page.spaceID) }
-        guard store(saving: candidate) === browser else { return }
+        let toSave: BrowserCredentialSaveCandidate
+        switch answer {
+        case .notNow: return
+        case .never:
+            guard let page else { return }
+            return browser.neverSaveCredentials(for: candidate.origin, in: page.spaceID)
+        case .save:
+            toSave = candidate
+        case .saveAs(let raw):
+            let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            toSave = name.isEmpty ? candidate : candidate.withUsername(name)
+        }
+        guard let page, store(saving: toSave) === browser else { return }
         do {
             // The person may take longer to answer than a submission lasts.
-            try await browser.commitCredentialSave(candidate.reoffered(at: .now), in: page.spaceID)
+            try await browser.commitCredentialSave(toSave.reoffered(at: .now), in: page.spaceID)
         } catch {
             BrowserNoticeCenter.shared.post(
                 BrowserNotice(message: String(localized: "Couldn’t save the password."), systemImage: "key.fill"))
