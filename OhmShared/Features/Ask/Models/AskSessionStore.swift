@@ -1804,7 +1804,8 @@ final class AskSessionStore {
 
     func shellSummary(for id: UUID) -> AskShellThreadSummary? {
         _ = shellStatusVersion
-        return threadIndex(id).map { makeShellSummary(of: _threads[$0]) }
+        guard let index = threadIndex(id), !_threads[index].isEphemeralOffload else { return nil }
+        return makeShellSummary(of: _threads[index])
     }
 
     func shellVisibleSummary(_ id: UUID) -> AskShellThreadSummary? {
@@ -2244,7 +2245,8 @@ final class AskSessionStore {
         #if os(macOS)
             if allowOffload, tries == 0, runsLocally, effectiveRequest.hostDeviceID == nil,
                 !effectiveRequest.isRunningThere, !effectiveRequest.isOffloaded,
-                effectiveRequest.priorTurns.isEmpty,
+                !effectiveRequest.steer, effectiveRequest.priorTurns.isEmpty,
+                (threadMetadata(id)?.turns.count ?? 0) <= 1,
                 // A subagent runs on the Mac it was given to and no other.
                 threadMetadata(id)?.isDelegatedChild != true,
                 !Self.isOnDeviceOnlyProvider(effectiveRequest.providerID),
@@ -3133,10 +3135,11 @@ final class AskSessionStore {
         let incomingTrustCeiling = trustDial ?? (isOffloaded || delegation != nil ? .look : nil)
         let id: UUID
         if let sessionID, let existing = thread(sessionID) {
+            if isEphemeralOffload && !existing.isEphemeralOffload { return nil }
             if let turnID, existing.turns.contains(where: { $0.id == turnID }) { return existing }
             id = sessionID
             if providerID != nil || modelID != nil || effortID != nil
-                || incomingTrustCeiling != nil || delegatedDepth != nil || isEphemeralOffload
+                || incomingTrustCeiling != nil || delegatedDepth != nil
             {
                 update(id, content: false) {
                     if let providerID { $0.providerID = providerID }
@@ -3150,7 +3153,6 @@ final class AskSessionStore {
                     if let delegatedDepth {
                         $0.delegatedDepth = max($0.delegatedDepth, delegatedDepth)
                     }
-                    if isEphemeralOffload { $0.isEphemeralOffload = true }
                 }
             }
         } else {

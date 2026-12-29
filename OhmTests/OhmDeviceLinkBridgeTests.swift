@@ -344,7 +344,9 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
             priorTurns: [BrowserAskTurn(id: UUID(), prompt: "First turn", reply: "First reply", state: .done)],
             isOffloaded: true)
 
-        for await event in OhmRemoteAskBackend(bridge: bridge).run(request) {
+        let backend = OhmRemoteAskBackend(bridge: bridge)
+        _ = try await backend.chats(on: host.deviceID)
+        for await event in backend.run(request) {
             if case .remoteSession = event {
                 await mac.finish(thenRuns: "done")
                 break
@@ -387,9 +389,13 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         }
         let host = OhmMacDeviceLinkHost(
             application: app, bridge: OhmDeviceLinkBridge(), ask: { ask })
-        let listedIDs = Set(host.chats().chats.map(\.id))
+        let list = host.chats()
+        let listedIDs = Set(list.chats.map(\.id))
         XCTAssertTrue(listedIDs.contains(normal.id))
         XCTAssertFalse(listedIDs.contains(ephemeral.id))
+        XCTAssertEqual(list.handoffContextVersion, 1)
+        XCTAssertGreaterThanOrEqual(list.hostLoad?.activeTurns ?? 0, 1)
+        XCTAssertNil(ask.shellSummary(for: ephemeral.id))
     }
 
     func testHoldingEscapeReleasesLocalInputUntilThePictureIsClicked() async throws {
@@ -1340,6 +1346,11 @@ private actor ScriptedMac: LinkTransport {
             let session = LinkSession(channel: channel, grantedScope: .approve)
             await session.register(
                 AgentRelayCapability(
+                    onListChatSessions: {
+                        var list = RemoteChatList([], isComplete: true)
+                        list.handoffContextVersion = 1
+                        return list
+                    },
                     onFetchChatSession: { [weak self] _ in await self?.detail() },
                     onSendChatMessage: { [weak self] request, _ in await self?.take(request) },
                     onRunRemoteAsk: { _, _ in .init(accepted: false, threadLabel: "", summary: "") }))

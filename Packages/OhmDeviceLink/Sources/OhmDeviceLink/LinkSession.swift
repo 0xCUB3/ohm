@@ -546,6 +546,8 @@ public struct RemoteChatList: Codable, Sendable, Equatable {
     public var notificationRoutingVersion: Int?
     /// Nil from a host that would run a delegated chat as one of its own, in a folder of its own choosing.
     public var delegationVersion: Int?
+    /// Non-nil (>= 1) once the host honors out-of-band `RemoteChatSendRequest.handoffContext`.
+    public var handoffContextVersion: Int?
     public var chats: [RemoteChatSessionSummary]
     /// True when omitted chats are deleted (Ohm sets this; `ohmd` knows only its own runs).
     public var isComplete: Bool

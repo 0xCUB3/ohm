@@ -948,7 +948,23 @@ final class OhmDeviceLinkBridge {
         onMediaFrame: (@Sendable (MediaFrame) -> Void)? = nil
     ) async throws -> ScreenShareOpenResponse {
         let pin = try screenSharePin(peerID, grantID: request.grantID, takeoverID: request.takeoverID)
-        let response = try await pin.client.switchScreenShare(request)
+        let previousGeneration = pin.mediaGeneration
+        let nextGeneration: Int?
+        if request.relinquishControl != true {
+            pin.mediaGeneration &+= 1
+            nextGeneration = pin.mediaGeneration
+        } else {
+            nextGeneration = nil
+        }
+        let response: ScreenShareOpenResponse
+        do {
+            response = try await pin.client.switchScreenShare(request)
+        } catch {
+            if let nextGeneration, screenShares[peerID] === pin, pin.mediaGeneration == nextGeneration {
+                pin.mediaGeneration = previousGeneration
+            }
+            throw error
+        }
         guard screenShares[peerID] === pin, response.takeoverID == pin.takeoverID else { throw CancellationError() }
         if request.relinquishControl != true {
             pin.mediaClient?.close()
@@ -975,6 +991,9 @@ final class OhmDeviceLinkBridge {
             host: host, offer: offer, onFrame: onMediaFrame,
             onDisconnect: { [weak self, weak pin] in
                 Task { @MainActor in
+                    // Allow an in-flight control end event (such as .hostStopped) to arrive before falling back
+                    // to a transport .disconnected error.
+                    try? await Task.sleep(for: .milliseconds(250))
                     guard let self, let pin, self.screenShares[peerID] === pin,
                         pin.takeoverID == takeoverID, pin.mediaGeneration == mediaGeneration
                     else { return }

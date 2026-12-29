@@ -914,9 +914,11 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         var chats: [RemoteChatSessionSummary] = []
         var activeShareableTurns = 0
         for thread in store?.threads ?? []
-        where thread.hasTurns && !thread.isEphemeralOffload
-            && (thread.hostDeviceID == nil || store?.passesOn(thread) == true)
-        {
+        where thread.hasTurns && (thread.hostDeviceID == nil || store?.passesOn(thread) == true) {
+            if thread.isEphemeralOffload {
+                if thread.hostDeviceID == nil, thread.isRunning { activeShareableTurns += 1 }
+                continue
+            }
             if store?.touchesPrivateSpace(thread) == true { continue }
             guard isShareableThread(thread) else {
                 var withheld = RemoteChatSessionSummary(id: thread.id, title: "", spaceName: "", preview: "")
@@ -935,6 +937,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         if store != nil {
             list.notificationRoutingVersion = 1
             list.delegationVersion = RemoteChatDelegation.version
+            list.handoffContextVersion = 1
         }
         list.hostLoad = currentHostLoad(activeTurns: activeShareableTurns)
         if let store {

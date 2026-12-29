@@ -169,7 +169,7 @@ final class OhmAskNotifier {
     /// device they show on can't tell whether it is unlocked.
     private func currentRuns() -> [AgentRun] {
         guard OhmAIFeatures.shared.isEnabled, let ask else { return [] }
-        return ask.threads.filter { $0.hostDeviceID == nil }.compactMap { chat in
+        return ask.threads.filter { $0.hostDeviceID == nil && !$0.isEphemeralOffload }.compactMap { chat in
             AgentRun(
                 chat, in: ask, isHidden: OhmMacDeviceLinkHost.takesUnlocking(chat, in: application.browser.core))
         }

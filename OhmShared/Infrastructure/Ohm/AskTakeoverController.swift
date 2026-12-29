@@ -1459,7 +1459,10 @@ final class AskTakeoverController {
             throw AskLiveProblem(String(localized: "Nothing to show on \(mac)"))
         }
         if let source, !sources.contains(source) {
-            // Keep the grant and the menu available, but open nothing until the person chooses.
+            // Keep the grant and the menu available, but clear reconnecting state and stale picture until chosen.
+            (isReconnecting, hasPicture, lastPictureAt) = (false, false, nil)
+            fastMeta.reset()
+            picture.clear()
             phase = .live
             cancelDeadline()
             return
@@ -1590,9 +1593,9 @@ final class AskTakeoverController {
         (pending, held, textInputFocused) = (InputQueue(), HeldInputs(), false)
         clearFieldState()
         (siteHost, siteOrigin, supportsCredentialFill) = (nil, nil, false)
+        fastMeta.reset()
         if !keepingPicture {
             (isReconnecting, lastPictureAt, hasPicture) = (false, nil, false)
-            fastMeta.reset()
             picture.clear()
         }
     }
