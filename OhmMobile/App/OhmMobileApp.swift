@@ -39,6 +39,8 @@ struct OhmMobileApp: App {
             if phase == .active {
                 Self.applyWindowTint(accentColor)
                 launch.value?.warmTailscaleIfNeeded()
+            } else if phase == .background {
+                launch.value?.resetTailscaleWarmThrottle()
             }
             launch.value?.agentRuns.setOnScreen(phase == .active)
         }
@@ -459,6 +461,11 @@ private final class BrowserMobileApplication {
         deviceLink.bridge.warmTailscaleOnDemand()
     }
 
+    /// Resets the warm-probe throttle when backgrounding so returning to Ohm always triggers On Demand.
+    func resetTailscaleWarmThrottle() {
+        ohm.intelligence?.deviceLink.bridge.resetTailscaleWarmThrottle()
+    }
+
     /// Follows the chats of `macs`, and no longer those of any other.
     func follow(_ macs: [UUID]) {
         following?.cancel()
@@ -517,6 +524,7 @@ private final class BrowserMobileApplication {
             self.browser.family.configureSpaceDataCleanup(self.pageStoreRegistry, from: self.browser)
             self.filterLists.start()
             self.ohm.activateIfLinked()
+            self.warmTailscaleIfNeeded()
             if self.browser.core.state.setupCompleted != false {
                 guard (try? await Task.sleep(for: BrowserCloudSyncController.launchDelay)) != nil else { return }
             }

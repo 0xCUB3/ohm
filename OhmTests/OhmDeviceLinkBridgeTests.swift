@@ -37,6 +37,7 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
                 .init(kind: .tailscaleTCP, endpoint: ".ts.net", port: 48_921),
                 .init(kind: .tailscaleTCP, endpoint: "..ts.net", port: 48_921),
                 .init(kind: .tailscaleTCP, endpoint: "https://bad.tail8b9c7.ts.net", port: 48_921),
+                .init(kind: .tailscaleTCP, endpoint: "mini .tail8b9c7.ts.net", port: 48_921),
                 .init(kind: .tailscaleTCP, endpoint: "mini.tail8b9c7.ts.net", port: 50_000),
             ])
         let book = LinkedDevice(
@@ -57,6 +58,9 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
                 .init(host: "m4mbp.tail8b9c7.ts.net", port: LANLinkTransport.defaultPort),
                 .init(host: "badport.tail8b9c7.ts.net", port: LANLinkTransport.defaultPort),
             ])
+        XCTAssertEqual(OhmDeviceLinkBridge.tailnetKey(for: "mini.tail8b9c7.ts.net"), "tail8b9c7.ts.net")
+        XCTAssertEqual(OhmDeviceLinkBridge.tailnetKey(for: "m4mbp.tail8b9c7.ts.net"), "tail8b9c7.ts.net")
+        XCTAssertEqual(OhmDeviceLinkBridge.tailnetKey(for: "short.ts.net"), "short.ts.net")
     }
 
     func testInviteHostNameSanitizesControlsBidiQuotesWhitespaceAndLength() throws {

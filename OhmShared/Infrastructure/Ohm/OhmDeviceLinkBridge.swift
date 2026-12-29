@@ -118,7 +118,7 @@ final class OhmDeviceLinkBridge {
     private static let lastSeenPersistInterval: TimeInterval = 15 * 60
     /// A Mac at full load takes a while to answer, and is there all the same.
     private static let presenceTimeout: Duration = .seconds(10)
-    private static let tailscaleWarmThrottle: Duration = .seconds(60)
+    private static let tailscaleWarmThrottle: Duration = .seconds(5)
     private static let tailscaleWarmDuration: Duration = .seconds(3)
     nonisolated private static let tailscaleWarmQueue = DispatchQueue(
         label: "app.ohm.devicelink.tailscale-warm", qos: .utility)
@@ -361,6 +361,7 @@ final class OhmDeviceLinkBridge {
                     !host.contains(".."),
                     !host.contains("/"),
                     !host.contains(":"),
+                    !host.contains(where: \.isWhitespace),
                     seen.insert(host).inserted
                 else { continue }
                 let port =
@@ -372,7 +373,7 @@ final class OhmDeviceLinkBridge {
         return endpoints
     }
 
-    /// Starts a short-lived `NWConnection` to each paired Mac's MagicDNS (`*.ts.net`) route so iOS VPN On Demand
+    /// Starts one short-lived `NWConnection` per MagicDNS tailnet (`*.ts.net`) from paired Macs so iOS VPN On Demand
     /// sees a matching connection even when Bonjour answers first on the local network.
     func warmTailscaleOnDemand(now: ContinuousClock.Instant = .now) {
         guard !BrowserLaunchEnvironment.current.requiresIsolation else { return }
@@ -385,9 +386,12 @@ final class OhmDeviceLinkBridge {
             if let selfFingerprint, device.publicKeyFingerprint == selfFingerprint { return false }
             return true
         }
+        var warmedTailnets = Set<String>()
         for target in Self.magicDNSHosts(of: macs) {
-            if let last = tailscaleWarmTimes[target.host], now - last < Self.tailscaleWarmThrottle { continue }
-            tailscaleWarmTimes[target.host] = now
+            let tailnetKey = Self.tailnetKey(for: target.host)
+            guard warmedTailnets.insert(tailnetKey).inserted else { continue }
+            if let last = tailscaleWarmTimes[tailnetKey], now - last < Self.tailscaleWarmThrottle { continue }
+            tailscaleWarmTimes[tailnetKey] = now
             guard let port = NWEndpoint.Port(rawValue: target.port) else { continue }
             let probeID = UUID()
             let connection = NWConnection(
@@ -409,11 +413,32 @@ final class OhmDeviceLinkBridge {
         }
     }
 
+    /// Clears the short per-tailnet warm throttle so the next foreground return triggers On Demand immediately.
+    func resetTailscaleWarmThrottle() {
+        tailscaleWarmTimes.removeAll()
+    }
+
+    static func tailnetKey(for host: String) -> String {
+        let labels = host.split(separator: ".")
+        guard labels.count >= 4 else { return host }
+        return labels.suffix(3).joined(separator: ".")
+    }
+
     private func finishTailscaleWarmProbe(_ id: UUID) {
         guard let entry = tailscaleWarmConnections.removeValue(forKey: id) else { return }
         entry.cancelTask.cancel()
         entry.connection.stateUpdateHandler = nil
         entry.connection.cancel()
+    }
+
+    private func cancelTailscaleWarmProbes() {
+        let warmProbes = tailscaleWarmConnections
+        tailscaleWarmConnections.removeAll()
+        for entry in warmProbes.values {
+            entry.cancelTask.cancel()
+            entry.connection.stateUpdateHandler = nil
+            entry.connection.cancel()
+        }
     }
 
     // MARK: - Actions - Answers
@@ -1156,7 +1181,10 @@ final class OhmDeviceLinkBridge {
         }
     }
 
-    isolated deinit { sleepObserverTeardown?() }
+    isolated deinit {
+        sleepObserverTeardown?()
+        cancelTailscaleWarmProbes()
+    }
 
     func setScreenAsleep(_ asleep: Bool) {
         isScreenAsleep = asleep
@@ -1181,16 +1209,10 @@ final class OhmDeviceLinkBridge {
         closeEpoch &+= 1
         let pending = dials
         let open = links
-        let warmProbes = tailscaleWarmConnections
         dials.removeAll()
         links.removeAll()
-        tailscaleWarmConnections.removeAll()
+        cancelTailscaleWarmProbes()
         reachable.removeAll()
-        for entry in warmProbes.values {
-            entry.cancelTask.cancel()
-            entry.connection.stateUpdateHandler = nil
-            entry.connection.cancel()
-        }
         for dial in pending.values { dial.task.cancel() }
         for link in open.values { await link.session.close() }
     }
