@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "compact-tool-outputs-and-signature-discovery",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Made agent tool outputs much leaner with Space-grouped tab listings, merged search hits, bounded reads and fetches, signature-first tool discovery, and fixed snapshot pagination and REPL helper reliability."
+    },
+    {
+      "id": "iphone-120hz-promotion-and-async-tab-restore",
+      "category": "improved",
+      "platforms": ["ios"],
+      "message": "Enabled 120 Hz ProMotion on iPhone, made cold tab restoration non-blocking, and moved iPad scratchpad encoding and autofill focus checks off the main thread."
+    },
+    {
+      "id": "off-main-palette-remote-ask-and-narrow-observation",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "Moved command palette indexing, remote Ask transcript serialization, and restart ledger writes off the main thread, cached tab bar and split geometry, and narrowed workspace observation."
+    }
+  ]
+}

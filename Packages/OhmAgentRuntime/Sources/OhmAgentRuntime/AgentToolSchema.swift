@@ -1479,6 +1479,13 @@ public actor AgentToolDispatcher {
                     throw Self.invalid("Nested tool_call is not allowed.")
                 }
                 guard AgentToolCatalog.askMCPToolNames.contains(innerName) else {
+                    let effectiveAllowed = allowedToolNames.map { $0.subtracting(context.excludedToolNames) }
+                    if let hint = Self.unknownToolHint(
+                        for: innerName, allowedToolNames: effectiveAllowed,
+                        allowInternalAskTools: context.allowInternalAskTools)
+                    {
+                        throw AgentDispatchError.unknownTool("\(innerName). \(hint)")
+                    }
                     throw AgentDispatchError.unknownTool(innerName)
                 }
                 if AgentToolCatalog.selfHealToolNames.contains(innerName), !context.allowInternalAskTools {
