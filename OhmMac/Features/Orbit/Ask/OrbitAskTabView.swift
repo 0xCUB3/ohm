@@ -1413,9 +1413,10 @@ private struct OrbitAskTitleButton<Chats: View>: View {
     // MARK: - Body
 
     var body: some View {
-        let chat = actions.ask.shellCurrentSummary(in: actions.model?.browser.shownSpace?.id)
-        let isWaitedFor = actions.ask.shellStatusSummaries().contains {
-            $0.id != chat?.id && !$0.lifecycleState.showsSpinner
+        let spaceID = actions.model?.browser.shownSpace?.id
+        let chat = actions.ask.shellCurrentSummary(in: spaceID)
+        let isWaitedFor = actions.ask.shellStatusSummaries(in: spaceID).contains {
+            $0.id != chat?.id && $0.lifecycleState == .needsInput
         }
         let title = chat?.title ?? String(localized: "New Chat")
         let height = isInToolbar ? 28 : OrbitTokens.titlebarControlSize

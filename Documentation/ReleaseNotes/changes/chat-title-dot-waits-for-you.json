@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "chat-title-dot-waits-for-you",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "The dot by a chat’s title only shows when another chat in the same Space is waiting for your answer, not for old unread or failed chats."
+    }
+  ]
+}
