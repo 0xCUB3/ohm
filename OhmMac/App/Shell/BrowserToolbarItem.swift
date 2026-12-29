@@ -42,11 +42,11 @@ struct BrowserToolbarItem {
     static let update = BrowserToolbarItem(
         name: "update", title: String(localized: "Software Update"), symbol: "arrow.up.circle",
         isShown: { $0.softwareUpdates?.showsIndicator == true },
-        view: { $0.host(OrbitSoftwareUpdateButton(style: .toolbar, arrowEdge: .bottom)) },
+        view: { $0.host(OrbitSoftwareUpdateButton(arrowEdge: .bottom)) },
         popover: Popover { state, _ in
             state.popover {
                 if let softwareUpdates = state.softwareUpdates {
-                    OrbitSoftwareUpdateButton(style: .toolbar).popover(for: softwareUpdates)
+                    OrbitSoftwareUpdateButton().popover(for: softwareUpdates)
                 }
             }
         })

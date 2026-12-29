@@ -2139,7 +2139,7 @@ private struct OrbitSidebarFooterView: View {
             if showsUpdate || showsViewScreen || downloads.isShown {
                 HStack(spacing: 8) {
                     if showsUpdate {
-                        OrbitSoftwareUpdateButton(style: .sidebar, arrowEdge: .top)
+                        OrbitSoftwareUpdateButton(arrowEdge: .top)
                             .buttonStyle(BrowserFieldButtonStyle.titlebar)
                             .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
                             .transition(OhmMotion.inPlaceTransition)

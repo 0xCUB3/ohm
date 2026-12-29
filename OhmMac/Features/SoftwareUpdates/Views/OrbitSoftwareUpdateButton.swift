@@ -1,18 +1,10 @@
 import SwiftUI
 
-/// Subtle, native update indicator for both the vertical sidebar footer (circular button, like Downloads) and the
-/// horizontal toolbar (compact Liquid Glass capsule). Stays hidden until Sparkle finds or stages an update.
+/// Shows that an update is there, as an icon in the sidebar's footer or the toolbar. The popover says the rest. It
+/// stays hidden until Sparkle finds or stages an update.
 struct OrbitSoftwareUpdateButton: View {
-    // MARK: - Types
-
-    enum Style: Equatable {
-        case sidebar
-        case toolbar
-    }
-
     // MARK: - Variables
 
-    let style: Style
     var arrowEdge: Edge = .bottom
 
     @Environment(BrowserSoftwareUpdateService.self) private var softwareUpdates: BrowserSoftwareUpdateService?
@@ -27,7 +19,7 @@ struct OrbitSoftwareUpdateButton: View {
             Button {
                 isPresented.toggle()
             } label: {
-                buttonLabel(for: softwareUpdates.status)
+                iconView(for: softwareUpdates.status)
             }
             .help(helpText(for: softwareUpdates.status))
             .accessibilityLabel(helpText(for: softwareUpdates.status))
@@ -108,27 +100,6 @@ struct OrbitSoftwareUpdateButton: View {
     }
 
     @ViewBuilder
-    private func buttonLabel(for status: BrowserSoftwareUpdateService.Status) -> some View {
-        switch style {
-        case .sidebar:
-            Label {
-                Text(shortTitle(for: status))
-            } icon: {
-                iconView(for: status)
-            }
-            .labelStyle(.iconOnly)
-
-        case .toolbar:
-            Label {
-                Text(shortTitle(for: status))
-            } icon: {
-                iconView(for: status)
-            }
-            .labelStyle(.titleAndIcon)
-        }
-    }
-
-    @ViewBuilder
     private func iconView(for status: BrowserSoftwareUpdateService.Status) -> some View {
         switch status {
         case .downloading(_, let fraction):
@@ -151,15 +122,6 @@ struct OrbitSoftwareUpdateButton: View {
         case .idle, .checking, .upToDate, .failed:
             Image(systemName: "arrow.up.circle")
                 .font(.system(size: 14, weight: .medium))
-        }
-    }
-
-    private func shortTitle(for status: BrowserSoftwareUpdateService.Status) -> LocalizedStringKey {
-        switch status {
-        case .available: "Update"
-        case .downloading: "Updating…"
-        case .readyToInstall: "Restart to Update"
-        case .idle, .checking, .upToDate, .failed: "Update"
         }
     }
 

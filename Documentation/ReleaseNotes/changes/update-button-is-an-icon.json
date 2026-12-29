@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "update-button-is-an-icon",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "The update button in the toolbar is a small icon. Click it to see the version and restart."
+    }
+  ]
+}
