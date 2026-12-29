@@ -200,9 +200,6 @@ extension AskSessionStore {
         if parent.delegatedTasks.filter(\.isOpen).count >= AgentDelegationLimits.maxActiveSubagents {
             throw AgentDelegationError.tooManyActive(max: AgentDelegationLimits.maxActiveSubagents)
         }
-        if request.readOnly && request.isolation == .worktree {
-            throw AgentDelegationError.invalidTarget("A read-only subagent cannot use worktree isolation.")
-        }
         let host = try resolveHost(named: request.target?.mac, for: parent)
         let sel = try resolveSelection(target: request.target, on: host, fallbackParent: parent)
         let isHere = host.id == parent.hostDeviceID
@@ -239,9 +236,8 @@ extension AskSessionStore {
             throw AgentDelegationError.unavailable
         }
 
-        // Strict privilege bound: child never exceeds parent's trust dial, and readOnly caps it at .look.
-        let parentDial = TrustDialMode.strictest(dial(of: parentThreadID), request.callerTrustDial)
-        let effectiveDial = request.readOnly ? TrustDialMode.strictest(parentDial, .look) : parentDial
+        // It may do what this chat may, no more and no less. One that may only look fails at its first `find`.
+        let effectiveDial = TrustDialMode.strictest(dial(of: parentThreadID), request.callerTrustDial)
         let folderDial = workspacePath.flatMap { isHere ? entry(of: AskFolder(path: $0)).settings.dial : nil }
         var child = BrowserAskThread(
             id: UUID(), title: title, hostDeviceID: host.id, workspacePath: workspacePath,

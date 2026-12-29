@@ -196,7 +196,7 @@ struct OrchestrationAndCodexTests {
         #expect(try Git(nested.path)("log", "-1", "--format=%s") == "detached")
     }
 
-    @Test("delegate_task batches shared context, forwards readOnly, caps batch size, and blocks worktree in Look mode")
+    @Test("delegate_task batches shared context, caps batch size, and blocks worktree in Look mode")
     func delegateTaskBatchingAndGuardrails() async throws {
         actor RecordingHost: AgentOrchestrationHost {
             var requests: [AgentDelegateTaskRequest] = []
@@ -236,10 +236,9 @@ struct OrchestrationAndCodexTests {
 
         let batchArgs = OhmJSON.string([
             "context": "Shared repo rules",
-            "readOnly": true,
             "tasks": [
                 ["task": "Check A", "title": "A", "target": ["model": "haiku"]],
-                ["task": "Check B", "title": "B", "readOnly": false],
+                ["task": "Check B", "title": "B"],
             ],
         ])
         let result = await dispatcher.dispatch(
@@ -251,9 +250,7 @@ struct OrchestrationAndCodexTests {
         #expect(recorded.allSatisfy { $0.mode == .wait }, "A group's results come back together.")
         #expect(recorded.allSatisfy { $0.task.hasPrefix("Shared repo rules\n\nTask:\n") })
         let byTitle = Dictionary(uniqueKeysWithValues: recorded.map { ($0.title ?? "", $0) })
-        #expect(byTitle["A"]?.readOnly == true)
         #expect(byTitle["A"]?.target?.model == "haiku")
-        #expect(byTitle["B"]?.readOnly == false)
 
         // Look mode blocks a batch containing worktree isolation.
         let blocked = await dispatcher.dispatch(

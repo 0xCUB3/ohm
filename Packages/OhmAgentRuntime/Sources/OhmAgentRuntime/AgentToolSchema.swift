@@ -786,11 +786,11 @@ public enum AgentToolCatalog {
                             [
                                 "task": s, "title": s, "role": s,
                                 "target": obj(["provider": s, "model": s, "effort": s, "mac": s, "workspace": s]),
-                                "readOnly": b, "isolation": iso,
+                                "isolation": iso,
                             ], required: ["task"]),
                         "Up to \(AgentDelegationLimits.maxActiveSubagents) parallel subagents"),
                     "target": obj(["provider": s, "model": s, "effort": s, "mac": s, "workspace": s]),
-                    "title": s, "role": s, "readOnly": f, "isolation": iso,
+                    "title": s, "role": s, "isolation": iso,
                     "mode": en(["async", "wait"]), "timeoutMs": int(min: 1_000, max: 45_000),
                 ]),
             ro("task_status", ["taskId": s], required: ["taskId"]),
@@ -4219,7 +4219,6 @@ public actor AgentToolDispatcher {
         let defaultMode =
             (Self.str("mode", args)).flatMap(AgentDelegationMode.init(rawValue:))
             ?? (args["tasks"] is [[String: Any]] ? .wait : .async)
-        let defaultReadOnly = Self.flag("readOnly", args, false)
         let timeoutMs = Self.int("timeoutMs", args)
         func combined(_ task: String) -> String {
             sharedContext.isEmpty ? task : "\(sharedContext)\n\nTask:\n\(task)"
@@ -4237,8 +4236,7 @@ public actor AgentToolDispatcher {
                     title: Self.str("title", item), role: Self.str("role", item) ?? Self.str("role", args),
                     isolation: (Self.str("isolation", item)).flatMap(AgentDelegationIsolation.init(rawValue:))
                         ?? defaultIsolation,
-                    mode: defaultMode, timeoutMs: timeoutMs,
-                    readOnly: (item["readOnly"] as? Bool) ?? defaultReadOnly, callerTrustDial: callerDial)
+                    mode: defaultMode, timeoutMs: timeoutMs, callerTrustDial: callerDial)
             }
             var results: [Result<AgentDelegatedTaskStatus, any Error>?] = Array(repeating: nil, count: requests.count)
             await withTaskGroup(of: (Int, Result<AgentDelegatedTaskStatus, any Error>).self) { group in
@@ -4268,7 +4266,7 @@ public actor AgentToolDispatcher {
             target: defaultTarget,
             title: Self.str("title", args), role: Self.str("role", args),
             isolation: defaultIsolation, mode: defaultMode, timeoutMs: timeoutMs,
-            readOnly: defaultReadOnly, callerTrustDial: callerDial)
+            callerTrustDial: callerDial)
         return try encodeCodable(try await host.delegateTask(req))
     }
     private func enforceTrustDial(toolName: String, mode: TrustDialMode, args: [String: Any] = [:]) throws {

@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "helpers-may-what-the-chat-may",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Agents your chat starts have the same access as the chat, so they no longer fail because a command wasn't allowed."
+    }
+  ]
+}

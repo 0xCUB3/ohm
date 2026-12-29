@@ -196,7 +196,7 @@ public enum AgentThreadSendMode: String, Codable, Sendable, Equatable {
 
 public struct AgentDelegateTaskRequest: Codable, Sendable, Equatable {
     private enum CodingKeys: String, CodingKey {
-        case task, target, title, role, isolation, mode, timeoutMs, readOnly, callerTrustDial
+        case task, target, title, role, isolation, mode, timeoutMs, callerTrustDial
     }
 
     public let task: String
@@ -206,7 +206,6 @@ public struct AgentDelegateTaskRequest: Codable, Sendable, Equatable {
     public let isolation: AgentDelegationIsolation
     public let mode: AgentDelegationMode
     public let timeoutMs: Int?
-    public let readOnly: Bool
     /// Caller's effective trust dial mode so the child can never exceed it.
     public let callerTrustDial: TrustDialMode
 
@@ -218,7 +217,6 @@ public struct AgentDelegateTaskRequest: Codable, Sendable, Equatable {
         isolation: AgentDelegationIsolation = .shared,
         mode: AgentDelegationMode = .async,
         timeoutMs: Int? = nil,
-        readOnly: Bool = false,
         callerTrustDial: TrustDialMode = .ask
     ) {
         self.task = task
@@ -228,7 +226,6 @@ public struct AgentDelegateTaskRequest: Codable, Sendable, Equatable {
         self.isolation = isolation
         self.mode = mode
         self.timeoutMs = timeoutMs
-        self.readOnly = readOnly
         self.callerTrustDial = callerTrustDial
     }
 
@@ -241,7 +238,6 @@ public struct AgentDelegateTaskRequest: Codable, Sendable, Equatable {
         isolation = try container.decodeIfPresent(AgentDelegationIsolation.self, forKey: .isolation) ?? .shared
         mode = try container.decodeIfPresent(AgentDelegationMode.self, forKey: .mode) ?? .async
         timeoutMs = try container.decodeIfPresent(Int.self, forKey: .timeoutMs)
-        readOnly = try container.decodeIfPresent(Bool.self, forKey: .readOnly) ?? false
         callerTrustDial = try container.decodeIfPresent(TrustDialMode.self, forKey: .callerTrustDial) ?? .ask
     }
 }
