@@ -144,8 +144,6 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private var offerListener: (@MainActor (UUID, HarnessOffer) -> Void)?
     var makeOrchestrationHost: (@MainActor (_ threadID: UUID, _ turnID: UUID) -> (any AgentOrchestrationHost)?)?
     var currentCancellationGeneration: (@MainActor (_ threadID: UUID) -> UInt64)?
-    /// The current provider's models shown to a chat's agent for `delegate_task`.
-    var subagentModels: (@MainActor (_ threadID: UUID) -> String?)?
     var enqueueWakeHandler:
         (
             @MainActor (
@@ -494,8 +492,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
             computerUseEnabled: OhmMacComputer.isEnabled, memoryAccess: initialOrigin.access,
             approvalHandler: prewarmHandler)
         let harnessRequest = makeHarnessRequest(
-            threadID: threadID, session: session, prompt: "", dynamicContextPrompt: nil, modelID: modelID,
-            effortID: effortID, compactLimit: browser.compactLimit(of: threadID), policy: prewarmPolicy)
+            threadID: threadID, session: session, hasExplicitFolder: workspacePath != nil, prompt: "",
+            dynamicContextPrompt: nil, modelID: modelID, effortID: effortID,
+            compactLimit: browser.compactLimit(of: threadID), policy: prewarmPolicy)
         await session.active.transport.prewarm(request: harnessRequest)
         if !hasActiveTurn(for: threadID) { hibernateIdleTransports(excluding: []) }
     }
@@ -736,16 +735,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             ? AgentPeerTabs() : Self.peerTabs(for: request, takenOut: browser.takenOut(of: request.threadID))
         var prefetchTask: Task<PrefetchedPageExcerpt?, Never>?
         defer { prefetchTask?.cancel() }
-        let attachedAddresses = Set(
-            ([request.page?.address].compactMap { $0 }) + (request.page?.tabs.map(\.address) ?? []))
-        let allowsRecentContext = !contextIsPrivate && browser.allowsMemory(origin.access)
         async let bundleTask = memory.assembleContext(for: origin.access, query: request.prompt)
-        async let recentContextTask: String? =
-            allowsRecentContext
-            ? browser.proactiveContext(
-                for: request.prompt, access: origin.access, excludingThreadID: request.threadID,
-                excludingAddresses: attachedAddresses, includesFrequentSites: request.priorTurns.isEmpty)
-            : nil
         async let promptTask = Self.prompt(for: request)
         var working: UUID?
         var activated = false
@@ -818,23 +808,18 @@ final class OhmMacAskBackend: BrowserAskBackend {
         else { return }
         let pageExcerpt: PrefetchedPageExcerpt?
         let bundle: OhmTurnMemory
-        let recentContext: String?
         var prompt: String
         if !origin.access.isPrivateSpace && isPageSpaceAllowed(), let prefetchTask {
-            (pageExcerpt, bundle, recentContext, prompt) = await (
-                prefetchTask.value, bundleTask, recentContextTask, promptTask
-            )
+            (pageExcerpt, bundle, prompt) = await (prefetchTask.value, bundleTask, promptTask)
         } else if isOnDevice, !contextIsPrivate, isPageSpaceAllowed(), let targetTabID {
             prefetchTask?.cancel()
             async let onDeviceExcerpt = host.dispatcher.prefetchPageContext(
                 tabID: targetTabID, maxChars: Self.maxOnDevicePageExcerptCharacters, context: policy)
-            (pageExcerpt, bundle, recentContext, prompt) = await (
-                onDeviceExcerpt, bundleTask, recentContextTask, promptTask
-            )
+            (pageExcerpt, bundle, prompt) = await (onDeviceExcerpt, bundleTask, promptTask)
         } else {
             prefetchTask?.cancel()
             pageExcerpt = nil
-            (bundle, recentContext, prompt) = await (bundleTask, recentContextTask, promptTask)
+            (bundle, prompt) = await (bundleTask, promptTask)
         }
         guard canContinue(threadID: request.threadID, turnID: request.turnID), browser.allowsMemory(origin.access)
         else { return }
@@ -955,9 +940,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 tabID: contextIsPrivate ? nil : matchedPeer?.id ?? targetTabID,
                 space: browser.spaceContext(for: request), peerTabs: peerTabs.context, memory: bundle.routed,
                 isPrivateSpace: contextIsPrivate, supportsHandwriting: request.supportsHandwriting,
-                isSnapshotPage: matchedPeer?.isLive == false, hostName: Self.localHostName,
-                subagentModels: subagentModels?(request.threadID))
-            turnContext = Self.joined([told.text, baseContext, contextIsPrivate ? nil : recentContext, steerCue])
+                isSnapshotPage: matchedPeer?.isLive == false, hostName: Self.localHostName)
+            turnContext = Self.joined([told.text, baseContext, steerCue])
         }
         // A private Space's turn carries no context, so the cue goes with the message itself.
         if origin.access.isPrivateSpace, let steerCue {
@@ -965,7 +949,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
             besideCommand = besideCommand.map { "\(steerCue)\n\n\($0)" }
         }
         let harnessRequest = makeHarnessRequest(
-            threadID: request.threadID, session: session, prompt: prompt,
+            threadID: request.threadID, session: session, hasExplicitFolder: request.workspacePath != nil,
+            prompt: prompt,
             command: request.command.flatMap { words in besideCommand.map { (words, $0) } },
             resumeFallbackPrompt: resumeFallbackPrompt,
             dynamicContextPrompt: turnContext,
@@ -1075,6 +1060,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private func makeHarnessRequest(
         threadID: UUID,
         session: PreparedSession,
+        hasExplicitFolder: Bool,
         prompt: String,
         command: (words: String, rest: String)? = nil,
         resumeFallbackPrompt: String? = nil,
@@ -1098,6 +1084,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             fastMode: transports[threadID]?.transport.kind == .codex,
             compactLimit: compactLimit,
             workingDirectory: isOnDevice ? nil : session.folder,
+            includeFolderInstructions: !isOnDevice && hasExplicitFolder,
             policyContext: policy,
             permissionMode: isOnDevice ? .guardMode : session.mode,
             mcpSocketPath: isOnDevice ? nil : session.mcpSocketPath,

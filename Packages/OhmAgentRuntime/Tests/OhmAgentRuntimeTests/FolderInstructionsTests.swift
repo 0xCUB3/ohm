@@ -252,6 +252,43 @@ final class FolderInstructionsTests {
         #expect(!hears(.handsFree, .fullAccess, isPrivate: true))
     }
 
+    @Test("A chat without a chosen project folder skips home rules, model catalog, and recent context")
+    func noFolderSkipsHomeRulesAndContextDumps() throws {
+        let home = root.appending(path: "home", directoryHint: .isDirectory)
+        try write("GLOBAL_HOME_RULE", to: "home/.agents/AGENTS.md")
+        try write("GLOBAL_HOME_CLAUDE", to: "home/.claude/CLAUDE.md")
+        #expect(FolderInstructions(of: home, home: home).isEmpty)
+        #expect(FolderInstructions(of: home, home: home).text == nil)
+        #expect(FolderInstructions.isHomeDirectory(home, home: home))
+
+        let noFolderHome = HarnessRequest(
+            prompt: "what is the weather?",
+            workingDirectory: FileManager.default.homeDirectoryForCurrentUser,
+            includeFolderInstructions: false,
+            policyContext: AgentPolicyContext(isPrivateSpace: false, trustDialMode: .handsFree),
+            permissionMode: .fullAccess,
+            mcpSocketPath: "/tmp/ohm.sock")
+        #expect(noFolderHome.folderInstructions == nil)
+        #expect(noFolderHome.folderBrief == nil)
+        let instructions = try #require(noFolderHome.resolvedSystemInstructions)
+        #expect(!instructions.contains("This chat's folder is"))
+        #expect(!instructions.contains(".agents/AGENTS.md"))
+
+        let implicitHome = HarnessRequest(
+            prompt: "what is the weather?",
+            workingDirectory: FileManager.default.homeDirectoryForCurrentUser,
+            policyContext: AgentPolicyContext(isPrivateSpace: false, trustDialMode: .handsFree),
+            permissionMode: .fullAccess,
+            mcpSocketPath: "/tmp/ohm.sock")
+        #expect(implicitHome.folderInstructions == nil)
+        #expect(implicitHome.folderBrief == nil)
+
+        let turnContext = OhmContextLayer.turnContext(
+            pageTitle: nil, pageAddress: nil, memory: .empty, isPrivateSpace: false, hostName: "Test Mac")
+        #expect(turnContext?.contains("Models for `delegate_task`") == false)
+        #expect(turnContext?.contains("<ohm-recent-context>") == false)
+    }
+
     private func request(
         _ mode: Mode, socket: String?, id: UUID = UUID(), resuming saved: String? = nil, persists: Bool = false
     ) -> HarnessRequest {

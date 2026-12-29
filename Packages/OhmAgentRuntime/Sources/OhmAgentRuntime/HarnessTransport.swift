@@ -1320,6 +1320,7 @@ public struct HarnessRequest: Sendable {
         systemPrompt: String? = nil, dynamicContextPrompt: String? = nil, model: String? = nil,
         reasoningEffort: HarnessReasoningEffort = .low, fastMode: Bool = false, fastTierID: String? = nil,
         compactLimit: AskCompactionLimit? = nil, workingDirectory: URL? = nil,
+        includeFolderInstructions: Bool = true,
         policyContext: AgentPolicyContext = AgentPolicyContext(),
         permissionMode: HarnessPermissionMode = .guardMode, mcpSocketPath: String? = nil,
         mcpNonce: String? = nil, resumeSessionID: String? = nil, persistSession: Bool = false,
@@ -1340,7 +1341,12 @@ public struct HarnessRequest: Sendable {
         (self.workingDirectory, self.policyContext, self.permissionMode, self.mcpSocketPath, self.mcpNonce) = (
             workingDirectory, policyContext, permissionMode, mcpSocketPath, mcpNonce
         )
-        self.folderInstructions = forbidsTools ? nil : workingDirectory.map { FolderInstructions(of: $0) }
+        self.folderInstructions =
+            forbidsTools || !includeFolderInstructions
+            ? nil
+            : workingDirectory.flatMap {
+                FolderInstructions.isHomeDirectory($0) ? nil : FolderInstructions(of: $0)
+            }
         (self.resumeSessionID, self.persistSession, self.command, self.showsSuggestions, self.forbidsTools) = (
             isPrivate ? nil : resumeSessionID, isPrivate ? false : persistSession, command, showsSuggestions,
             forbidsTools
