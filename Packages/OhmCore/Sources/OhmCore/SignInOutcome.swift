@@ -27,11 +27,6 @@ public enum SignInNeed: String, Codable, Sendable {
     }
 }
 
-/// One field a login fill can target directly by snapshot ref.
-public enum VaultLoginField: String, Codable, Equatable, Sendable {
-    case username, password, code
-}
-
 /// Non-secret summary of a saved login or passkey that fits a page or one of its frames.
 public struct VaultLoginOption: Codable, Equatable, Sendable {
     public let id: UUID
@@ -53,6 +48,8 @@ public struct VaultLoginOption: Codable, Equatable, Sendable {
 public enum VaultLoginResponse: Equatable, Sendable {
     case listed(options: [VaultLoginOption], hasMatchingPasskey: Bool)
     case asksFirst(id: UUID, site: String, summary: String)
-    case filled(filled: [String], missed: [String], sent: Bool, urlChanged: Bool, url: String, note: String)
+    case filled(
+        filled: [String], missed: [String], sent: Bool, urlChanged: Bool, url: String, note: String,
+        rejected: Bool = false)
     case passkeyArmed(note: String)
 }

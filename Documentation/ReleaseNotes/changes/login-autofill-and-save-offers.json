@@ -1,0 +1,17 @@
+{
+  "entries": [
+    {
+      "id": "agent-browser-login-multi-step",
+      "category": "improved",
+      "platforms": [
+        "mac"
+      ],
+      "message": "Signing in with a saved login now finds forms inside frames and shadow roots, steps through multi-page, hidden-password, password-choice, and one-time code screens in one call, reports the page's exact state, and never retries a rejected password."
+    },
+    {
+      "id": "autofill-shadow-root-and-save-offers",
+      "category": "fixed",
+      "message": "Suggested new passwords now fill matching fields across web components in the same form, and Ohm offers to save or update passwords after resets, plain-button submissions, and slow sign-ins even when no username is present."
+    }
+  ]
+}

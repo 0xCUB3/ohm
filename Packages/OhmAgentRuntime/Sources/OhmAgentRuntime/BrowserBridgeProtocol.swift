@@ -905,9 +905,7 @@ public protocol OhmBrowserBridge: Sendable {
     /// Never returns secrets.
     func loginList(tabID: UUID) async throws -> VaultLoginResponse
     /// Never returns secrets.
-    func loginFill(
-        tabID: UUID, id: UUID, ref: String?, field: VaultLoginField?, allowed: Bool
-    ) async throws -> VaultLoginResponse
+    func loginFill(tabID: UUID, id: UUID, allowed: Bool) async throws -> VaultLoginResponse
     /// Shows the live tab to the person with a reason without reloading it.
     func showToPerson(tabID: UUID, reason: String?) async throws -> UUID
     /// Never returns the generated password.
@@ -928,9 +926,7 @@ extension OhmBrowserBridge {
     public func loginList(tabID: UUID) async throws -> VaultLoginResponse {
         throw BrowserBridgeError.unsupportedAction("browser_login")
     }
-    public func loginFill(
-        tabID: UUID, id: UUID, ref: String?, field: VaultLoginField?, allowed: Bool
-    ) async throws -> VaultLoginResponse {
+    public func loginFill(tabID: UUID, id: UUID, allowed: Bool) async throws -> VaultLoginResponse {
         throw BrowserBridgeError.unsupportedAction("browser_login")
     }
     public func showToPerson(tabID: UUID, reason: String?) async throws -> UUID { tabID }

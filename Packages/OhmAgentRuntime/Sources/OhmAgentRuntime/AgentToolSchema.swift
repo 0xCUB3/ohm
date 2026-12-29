@@ -724,10 +724,7 @@ public enum AgentToolCatalog {
                 additional: false),
             schema(
                 "browser_login",
-                [
-                    "id": str("Saved login/passkey id"), "ref": str("Frame field ref"),
-                    "field": en(["username", "password", "code"]),
-                ],
+                ["id": str("Saved login/passkey id")],
                 additional: false, tab: true),
             schema(
                 "browser_show",
@@ -4549,19 +4546,9 @@ public actor AgentToolDispatcher {
             return Self.json(answer)
         }
         guard let id = UUID(uuidString: rawID) else { throw Self.invalid("Invalid login `id`") }
-        let ref = Self.optionalNonEmpty(Self.str("ref", args))
-        let field = try Self.optionalNonEmpty(Self.str("field", args)).map { raw -> VaultLoginField in
-            guard let parsed = VaultLoginField(rawValue: raw) else {
-                throw Self.invalid("`field` must be username, password, or code")
-            }
-            return parsed
-        }
-        if (ref == nil) != (field == nil) {
-            throw Self.invalid("Pass both `ref` and `field` to fill a single field")
-        }
         var allowed = false
         while true {
-            let reply = try await bridge.loginFill(tabID: tabID, id: id, ref: ref, field: field, allowed: allowed)
+            let reply = try await bridge.loginFill(tabID: tabID, id: id, allowed: allowed)
             invalidatePendingGrantsOnMutation()
             switch reply {
             case .listed:
@@ -4573,12 +4560,14 @@ public actor AgentToolDispatcher {
                         reversibility: .siteCanUndo, tabID: tabID, targetOrigin: "https://\(site)", kind: .fill),
                     asksAlways: true, context: context)
                 allowed = true
-            case .filled(let filled, let missed, let sent, let urlChanged, let url, let note):
+            case .filled(let filled, let missed, let sent, let urlChanged, let url, let note, let rejected):
                 markCredentialed(origin: Self.strictCanonicalOrigin(forURLString: url))
-                return Self.json([
+                var answer: [String: Any] = [
                     "tabID": tabID.uuidString, "filled": filled, "missed": missed, "sent": sent,
                     "urlChanged": urlChanged, "url": url, "note": note,
-                ])
+                ]
+                if rejected { answer["rejected"] = true }
+                return Self.json(answer)
             case .passkeyArmed(let note):
                 let url = await resolveTabURLString(tabID: tabID, bridge: bridge)
                 markCredentialed(origin: Self.strictCanonicalOrigin(forURLString: url))

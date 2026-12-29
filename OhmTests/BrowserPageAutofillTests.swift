@@ -442,6 +442,125 @@ final class BrowserPageAutofillTests: XCTestCase {
         XCTAssertTrue(saved.isEmpty)
     }
 
+    /// Two new-password fields each in its own shadow root (inside a form and without one) are filled together,
+    /// while a separate form elsewhere on the page is left untouched.
+    func testShadowRootNewPasswordFieldsFillTogetherOnlyWithinTheirForm() async throws {
+        for wrappedInForm in [true, false] {
+            let html = """
+                <!doctype html><style>input{display:block;width:220px;height:32px;}</style>
+                \(wrappedInForm ? "<form id='reset' onsubmit='event.preventDefault()'>" : "")
+                <div id="h1"></div><div id="h2"></div>
+                \(wrappedInForm ? "</form>" : "")
+                <form id="other"><input id="other-pw" type="password" autocomplete="new-password"></form>
+                <script>
+                for (const [hostId, fieldId] of [['h1', 'p1'], ['h2', 'p2']]) {
+                  const sr = document.getElementById(hostId).attachShadow({ mode: 'open' });
+                  sr.innerHTML = `<input id="${fieldId}" type="password" autocomplete="new-password" style="width:220px;height:32px">`;
+                }
+                </script>
+                """
+            let completed = page.completedNavigationCount
+            page.webView.loadSimulatedRequest(URLRequest(url: Self.site), responseHTML: html)
+            try await waitUntil { self.page.completedNavigationCount > completed }
+            _ = try await page.webView.evaluateJavaScript(
+                "const i = document.querySelector('#h1').shadowRoot.querySelector('#p1'); i.blur(); i.focus();")
+            try await waitUntil { self.autofill.choices.contains { $0.id == "strong" } }
+            await autofill.take(try XCTUnwrap(autofill.choices.first { $0.id == "strong" }))
+            let values =
+                try await page.webView.evaluateJavaScript(
+                    """
+                    [
+                      document.querySelector('#h1').shadowRoot.querySelector('#p1').value,
+                      document.querySelector('#h2').shadowRoot.querySelector('#p2').value,
+                      document.querySelector('#other-pw').value
+                    ]
+                    """
+                ) as? [String]
+            let made = try XCTUnwrap(autofill.strongPassword?.password)
+            XCTAssertEqual(values, [made, made, ""], "wrappedInForm=\(wrappedInForm)")
+        }
+    }
+
+    /// A password reset form with no username still offers to save (updating the site's only login,
+    /// or offering Save Password with an editable empty username when none exists).
+    func testPasswordResetWithoutUsernameOffersToSaveOrUpdate() async throws {
+        let window = showPage()
+        defer { window.close() }
+        let origin = try XCTUnwrap(CredentialOrigin(url: Self.site))
+        // Without any saved login, offers Save Password with an editable username field.
+        await autofill.offerSaving(
+            BrowserCredentialSaveCandidate(
+                id: UUID(), origin: origin, topLevelOrigin: origin, username: "", password: "new-secret-value",
+                passwordKind: .new, isCrossOriginFrame: false, submittedAt: .now))
+        let firstSheet = try XCTUnwrap(window.attachedSheet)
+        XCTAssertNotNil(
+            firstSheet.contentView?.subviews.first { ($0 as? NSTextField)?.isEditable == true }
+                ?? firstSheet.contentView.flatMap(Self.findEditableField))
+        window.endSheet(firstSheet, returnCode: .cancel)
+        try await waitUntil { window.attachedSheet == nil }
+
+        // With exactly one saved login for the site, offers to update that account.
+        _ = try await save("ada@ohm.test")
+        await autofill.offerSaving(
+            BrowserCredentialSaveCandidate(
+                id: UUID(), origin: origin, topLevelOrigin: origin, username: "", password: "newer-secret-value",
+                passwordKind: .new, isCrossOriginFrame: false, submittedAt: .now))
+        let secondSheet = try XCTUnwrap(window.attachedSheet)
+        let texts = secondSheet.contentView.map(Self.allText) ?? ""
+        XCTAssertTrue(texts.contains("ada@ohm.test"), texts)
+        window.endSheet(secondSheet, returnCode: .cancel)
+        try await waitUntil { window.attachedSheet == nil }
+
+        // With two saved logins and a password matching one of them, offers nothing (already saved).
+        _ = try await save("grace@ohm.test")
+        await autofill.offerSaving(
+            BrowserCredentialSaveCandidate(
+                id: UUID(), origin: origin, topLevelOrigin: origin, username: "", password: "grace@ohm.test-secret",
+                passwordKind: .new, isCrossOriginFrame: false, submittedAt: .now))
+        XCTAssertNil(window.attachedSheet)
+    }
+
+    /// Clicking a plain button that runs fetch and immediately removes the form still captures the entered password.
+    func testPlainButtonFetchRemovingFormCapturesSaveCandidate() throws {
+        let submitJSON = """
+            {
+              "version": 2, "event": "submit", "trusted": true, "formID": "f1", "readingID": 1,
+              "fields": [
+                { "index": 0, "type": "email", "autocomplete": "username", "visible": true, "hasValue": true, "entered": true },
+                { "index": 1, "type": "password", "autocomplete": "current-password", "visible": true, "hasValue": true, "entered": true }
+              ],
+              "values": { "0": "ada@ohm.test", "1": "fetch-secret" },
+              "submission": { "trigger": "button", "inForm": false, "label": "Done" }
+            }
+            """
+        let stateJSON = """
+            { "version": 2, "event": "documentState", "trusted": false, "hasVisiblePasswordField": false }
+            """
+        let decoder = JSONDecoder()
+        let submit = try decoder.decode(BrowserCredentialFormMessage.self, from: Data(submitJSON.utf8))
+        let state = try decoder.decode(BrowserCredentialFormMessage.self, from: Data(stateJSON.utf8))
+        let origin = try XCTUnwrap(CredentialOrigin(url: Self.site))
+        page.credentialState.receive(
+            submit, frameOrigin: origin, topLevelOrigin: origin, isMainFrame: true, fillTarget: nil)
+        page.credentialState.receive(
+            state, frameOrigin: origin, topLevelOrigin: origin, isMainFrame: true, fillTarget: nil)
+        XCTAssertEqual(page.credentialState.saveCandidate?.username, "ada@ohm.test")
+        XCTAssertEqual(page.credentialState.saveCandidate?.password, "fetch-secret")
+    }
+
+    private static func findEditableField(in view: NSView) -> NSTextField? {
+        if let field = view as? NSTextField, field.isEditable { return field }
+        for sub in view.subviews { if let found = findEditableField(in: sub) { return found } }
+        return nil
+    }
+
+    private static func allText(in view: NSView) -> String {
+        var parts: [String] = []
+        if let field = view as? NSTextField { parts.append(field.stringValue) }
+        for sub in view.subviews { parts.append(allText(in: sub)) }
+        return parts.joined(separator: " ")
+    }
+
     // MARK: - Actions - Order
 
     func testTheBestMatchComesFirst() throws {

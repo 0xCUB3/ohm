@@ -124,6 +124,7 @@ final class OhmAgentVaultController {
     @ObservationIgnored private let approvalStore: any CredentialKeychainStoring
     @ObservationIgnored var spaceLockChecker: (@MainActor (UUID) -> Bool)?
     @ObservationIgnored private var agentTabs: [UUID: AgentTab] = [:]
+    @ObservationIgnored private var rejectedLogins: Set<String> = []
     @ObservationIgnored private var allowed: [UUID: Allowance] = [:]
     private var policyChanges = 0
     @ObservationIgnored private var awaitsSpacePolicies = false
@@ -350,6 +351,14 @@ final class OhmAgentVaultController {
 
     func markVaultFilled(forTab tabID: UUID, documentToken: Int) {
         agentTabs[tabID, default: AgentTab()].filledDocument = documentToken
+    }
+
+    func markLoginRejected(_ id: UUID, origin: String, version: Date) {
+        rejectedLogins.insert("\(id.uuidString)|\(origin)|\(version.timeIntervalSince1970)")
+    }
+
+    func isLoginRejected(_ id: UUID, origin: String, version: Date) -> Bool {
+        rejectedLogins.contains("\(id.uuidString)|\(origin)|\(version.timeIntervalSince1970)")
     }
 
     func isVaultFilledDocument(forTab tabID: UUID, documentToken: Int) -> Bool {

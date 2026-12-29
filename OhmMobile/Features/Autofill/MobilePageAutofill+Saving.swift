@@ -23,7 +23,12 @@ extension MobilePageAutofill {
         if let answersInPlace { return answersInPlace(question, answer) }
         guard page?.webView.window != nil else { return }
         let alert = UIAlertController(title: question.title, message: question.message, preferredStyle: .alert)
-        let save = UIAlertAction(title: question.saveTitle, style: .default) { _ in answer(.save) }
+        if question.allowsEditingUsername {
+            alert.addTextField { $0.placeholder = String(localized: "Username") }
+        }
+        let save = UIAlertAction(title: question.saveTitle, style: .default) { _ in
+            answer(question.allowsEditingUsername ? .saveAs(alert.textFields?.first?.text ?? "") : .save)
+        }
         alert.addAction(save)
         if question.offersNever {
             alert.addAction(
