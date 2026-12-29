@@ -30,7 +30,7 @@ struct AuditRegressionTests {
         let openCount = { openDescriptors(under: dir) }
         let before = openCount()
         for _ in 0..<64 {
-            _ = try? await index.search(query: "anything", isPrivateSpace: false)
+            _ = try? await index.routeCandidates(owners: [.shared], keys: [], query: "anything", now: Date())
         }
         #expect(openCount() - before < 32)
     }
@@ -41,17 +41,19 @@ struct AuditRegressionTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let index = MemorySearchIndex(databaseURL: dir.appendingPathComponent(".index/f.sqlite"))
         let vault = MemoryVault(rootDirectory: dir, searchIndex: index)
-        try await index.seedLegacyCards([("MEMORY.md", "", "c1", "c++ templates and gpt-5.5 notes for 東京 café")])
+        let context = MemoryAccessContext(isPrivateSpace: false)
+        try await vault.rememberNote(
+            "c++ templates and gpt-5.5 notes for 東京 café", kind: .note, scope: .global, context: context, id: "c1")
         let queries = [
             "NOT", "AND", "OR", "NEAR", "NEAR(a b)", "foo:bar", "c++", "\"unclosed", "a-b", "*", "^", "()",
             "🙂", "", "   ", "\u{0301}", "x\u{200B}y", "- NOT c", "{content}: x", "col:*", "'", "\\", "\0",
         ]
         for query in queries {
-            _ = try await vault.search(query: query, isPrivateSpace: false)
+            _ = try await vault.recall(query: query, context: context)
         }
-        #expect(try await vault.search(query: "c++", isPrivateSpace: false).count == 1)
-        #expect(try await vault.search(query: "東京", isPrivateSpace: false).count == 1)
-        #expect(try await vault.search(query: "cafe", isPrivateSpace: false).count == 1)
+        #expect(try await vault.recall(query: "c++", context: context).count == 1)
+        #expect(try await vault.recall(query: "東京", context: context).count == 1)
+        #expect(try await vault.recall(query: "cafe", context: context).count == 1)
     }
 
     // MARK: - MemoryRiskScanner
@@ -396,8 +398,19 @@ struct AuditRegressionTests {
         let dbURL = dir.appendingPathComponent(".index/memory.sqlite")
 
         var index: MemorySearchIndex? = MemorySearchIndex(databaseURL: dbURL)
-        try await index?.seedLegacyCards([("MEMORY.md", "", "b1", "Descriptor cleanup check")])
-        #expect(try await index?.search(query: "cleanup", isPrivateSpace: false).count == 1)
+        let owner = MemoryOwner.shared
+        let now = Date()
+        let stamp = MemoryFileStamp(device: 1, inode: 1, size: 24, modifiedNanoseconds: 1, changedNanoseconds: 1)
+        let note = IndexedNote(
+            id: "b1", owner: owner, kind: .note, scopeJSON: "{}", scopeLabel: "Shared",
+            title: "Descriptor cleanup check", metadataJSON: "{}", excerpt: "Descriptor cleanup check", tokenCost: 4,
+            pin: false, muted: false, approved: true, updatedAt: now, expiresAt: nil, hitCount: 0,
+            routes: [.init(kind: "global", key: "*")])
+        let change = NoteIndexChange.upsert(
+            path: "shared/notes/check.md", stamp: stamp, digest: "d1", note: note)
+        _ = try await index?.applyNoteChanges([change], isPrivateSpace: false)
+        #expect(
+            try await index?.routeCandidates(owners: [owner], keys: [], query: "cleanup", now: now).count == 1)
         #expect(openDescriptors(under: dir) > 0)
 
         index = nil

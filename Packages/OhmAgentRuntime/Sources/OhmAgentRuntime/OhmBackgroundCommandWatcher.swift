@@ -208,7 +208,7 @@ public final class OhmBackgroundCommandWatcher: Sendable {
             guard !s.loaded else { return [] }
             s.loaded = true
             guard let data = try? Data(contentsOf: storeURL),
-                let decoded = try? JSONDecoder.iso8601.decode([OhmWatchedCommand].self, from: data),
+                let decoded = try? OhmJSON.iso8601Decoder().decode([OhmWatchedCommand].self, from: data),
                 !decoded.isEmpty
             else { return [] }
             // Keep nothing pending from a prior process; report every leftover once as interrupted.
@@ -495,41 +495,41 @@ public final class OhmBackgroundCommandWatcher: Sendable {
             if !state.withLock({ _ in entry.stderrClosed }) {
                 drainFD(entry.stderrFD, entry: entry, isStdout: false, source: nil)
             }
-            stdoutSource?.cancel()
-            stderrSource?.cancel()
-            let (outputTail, logFD) = state.withLock { _ -> (String, Int32) in
-                let fd = entry.logFD
-                entry.logFD = -1
-                return (entry.tail.text, fd)
-            }
-            if logFD >= 0 { close(logFD) }
-            if let logPath = entry.watch.logPath { try? FileManager.default.removeItem(atPath: logPath) }
-            if let scratch = entry.watch.scratchPath {
-                SubprocessLifecycle.removePrivateTempDir(URL(fileURLWithPath: scratch, isDirectory: true))
-            }
-            onChange?()
+            let outputTail = cleanupResources(
+                entry: entry, stdoutSource: stdoutSource, stderrSource: stderrSource, onChange: onChange)
             if case .stopped = settlement { return }
             onEvent(Self.makeEvent(watch: entry.watch, settlement: settlement, outputTail: outputTail))
         }
 
         if case .stopped = settlement {
             // Stop must tear down the process group synchronously before returning.
-            stdoutSource?.cancel()
-            stderrSource?.cancel()
-            let logFD = state.withLock { _ -> Int32 in
-                let fd = entry.logFD
-                entry.logFD = -1
-                return fd
-            }
-            if logFD >= 0 { close(logFD) }
-            if let logPath = entry.watch.logPath { try? FileManager.default.removeItem(atPath: logPath) }
-            if let scratch = entry.watch.scratchPath {
-                SubprocessLifecycle.removePrivateTempDir(URL(fileURLWithPath: scratch, isDirectory: true))
-            }
-            onChange?()
+            _ = cleanupResources(
+                entry: entry, stdoutSource: stdoutSource, stderrSource: stderrSource, onChange: onChange)
         } else {
             queue.async(execute: finishCleanup)
         }
+    }
+
+    private func cleanupResources(
+        entry: LiveEntry,
+        stdoutSource: (any DispatchSourceRead)?,
+        stderrSource: (any DispatchSourceRead)?,
+        onChange: (@Sendable () -> Void)?
+    ) -> String {
+        stdoutSource?.cancel()
+        stderrSource?.cancel()
+        let (outputTail, logFD) = state.withLock { _ -> (String, Int32) in
+            let fd = entry.logFD
+            entry.logFD = -1
+            return (entry.tail.text, fd)
+        }
+        if logFD >= 0 { close(logFD) }
+        if let logPath = entry.watch.logPath { try? FileManager.default.removeItem(atPath: logPath) }
+        if let scratch = entry.watch.scratchPath {
+            SubprocessLifecycle.removePrivateTempDir(URL(fileURLWithPath: scratch, isDirectory: true))
+        }
+        onChange?()
+        return outputTail
     }
 
     // MARK: - Actions - Persistence & Formatting
@@ -542,7 +542,7 @@ public final class OhmBackgroundCommandWatcher: Sendable {
             }
             try FileManager.default.createDirectory(
                 at: storeURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let data = try JSONEncoder.iso8601.encode(watches)
+            let data = try OhmJSON.iso8601Encoder().encode(watches)
             try data.write(to: storeURL, options: [.atomic])
             chmod(storeURL.path, 0o600)
         } catch {}
@@ -583,21 +583,5 @@ public final class OhmBackgroundCommandWatcher: Sendable {
             : "\(headline)\nCommand: \(watch.command)\nOutput ends with:\n\(String(trimmed.suffix(2_000)))"
         return OhmWatchedCommandEvent(
             watch: watch, outcome: outcome, exitCode: exitCode, outputTail: trimmed, summary: headline, prompt: body)
-    }
-}
-
-extension JSONEncoder {
-    fileprivate static var iso8601: JSONEncoder {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        return encoder
-    }
-}
-
-extension JSONDecoder {
-    fileprivate static var iso8601: JSONDecoder {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return decoder
     }
 }

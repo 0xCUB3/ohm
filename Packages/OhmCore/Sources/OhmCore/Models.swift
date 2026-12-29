@@ -70,7 +70,6 @@ public enum ModelTier: String, Codable, Sendable, Hashable, CaseIterable {
 
 public enum HarnessKind: String, Codable, Sendable, Hashable, CaseIterable {
     case foundationModels
-    case swiftLite
     case claudeCode
     case codex
     case acp

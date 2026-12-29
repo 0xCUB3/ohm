@@ -545,7 +545,7 @@ public struct DiscoveredHarness: Sendable, Codable, Equatable, Identifiable {
                 extraEnvironment: extraEnvironment)
         case .foundationModels:
             return FoundationModelsHarness()
-        case .acp, .swiftLite:
+        case .acp:
             var (args, resolvedAuth, env, stripped) =
                 (acpArguments, authMethod, extraEnvironment, strippedEnvironmentKeys)
             if isAntigravity {
@@ -1233,7 +1233,7 @@ public enum HarnessDiscovery {
                     timeoutSeconds: answerTimeout), result.exitCode == 0
             else { return nil }
             models = AntigravityProfileSupport.listedModels(from: result.output)
-        case .acp, .pi, .foundationModels, .swiftLite: models = []
+        case .acp, .pi, .foundationModels: models = []
         }
         return models.isEmpty ? nil : models
     }

@@ -1128,15 +1128,6 @@ public struct DeviceLinkClient: Sendable {
         }
     }
 
-    /// Streams live `RemoteAgentStreamEvent` frames pushed from the host for `sessionID` (or all sessions if nil).
-    public func subscribeAgentEvents(sessionID: UUID? = nil) async -> AsyncStream<
-        (sessionID: UUID, event: RemoteAgentStreamEvent)
-    > {
-        await mapEvents(capability: RemoteAgentStreamEvent.capabilityID, sessionID: sessionID) {
-            RemoteAgentStreamEvent.decodeFrame(from: $0).map { ($0.sessionID, $0.event) }
-        }
-    }
-
     // MARK: - Actions - Tabs & Agents
 
     public func listShareableTabs() async throws -> [ShareableTab] { try await call("tabs", "list") }

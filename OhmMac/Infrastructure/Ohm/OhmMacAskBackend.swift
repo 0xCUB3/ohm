@@ -623,11 +623,12 @@ final class OhmMacAskBackend: BrowserAskBackend {
             await host.dispatcher.setOrchestrationHost(makeOrchestrationHost?(request.threadID, request.turnID))
         }
         var pageSteps: [String: UUID?] = [:]
+        var ignoredSawOutput = false
         for await event in stream {
             guard canContinue(threadID: request.threadID, turnID: request.turnID) else { break }
             if forwardNonTerminalEvent(
                 event, continuation: continuation, isPrivateSpace: origin.access.isPrivateSpace,
-                spaceID: origin.spaceID, workingTabID: working, pageSteps: &pageSteps
+                spaceID: origin.spaceID, workingTabID: working, pageSteps: &pageSteps, sawOutput: &ignoredSawOutput
             ) {
                 continue
             }
@@ -698,20 +699,6 @@ final class OhmMacAskBackend: BrowserAskBackend {
             return false
         }
         return true
-    }
-
-    private func forwardNonTerminalEvent(
-        _ event: HarnessEvent,
-        continuation: AsyncStream<BrowserAskEvent>.Continuation,
-        isPrivateSpace: Bool,
-        spaceID: UUID?,
-        workingTabID: UUID?,
-        pageSteps: inout [String: UUID?]
-    ) -> Bool {
-        var ignored = false
-        return forwardNonTerminalEvent(
-            event, continuation: continuation, isPrivateSpace: isPrivateSpace,
-            spaceID: spaceID, workingTabID: workingTabID, pageSteps: &pageSteps, sawOutput: &ignored)
     }
 
     private func run(_ request: BrowserAskTurnRequest, _ continuation: AsyncStream<BrowserAskEvent>.Continuation) async

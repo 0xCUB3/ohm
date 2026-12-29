@@ -203,14 +203,10 @@ public protocol AgentDownloadWatchHost: Sendable {
     func listWatchedDownloads(threadID: UUID) async -> [AgentWatchedDownload]
 }
 
-/// Optional extension for hosts supporting thread fork, merge-back, worktree handoff, and reactive wakes.
+/// Optional extension for hosts supporting reactive wake notifications.
 public protocol AgentThreadLifecycleHost: Sendable {
-    func forkThread(sourceThreadID: UUID, title: String?) async throws -> String
-    func mergeBackThread(sourceThreadID: UUID, targetThreadID: UUID, summary: String) async throws -> String
-    func handoffThreadToWorktree(branch: String) async throws -> (path: String, branch: String)
     func enqueueWake(source: String, outcome: String, summary: String, taskIDs: [String], prompt: String, mode: String)
         async
-    func deliverScheduledWake(taskID: String, title: String, prompt: String, steerIfRunning: Bool) async
 }
 
 /// Ephemeral secret file store for `request_secret`. File deliveries write `0600` files inside a
@@ -283,16 +279,8 @@ public actor EphemeralSecretVault {
                 }
                 created.append(path)
                 defer { Darwin.close(fd) }
-                let bytes = Array(value.utf8)
-                var written = 0
-                while written < bytes.count {
-                    let n = bytes.withUnsafeBytes {
-                        Darwin.write(fd, $0.baseAddress!.advanced(by: written), bytes.count - written)
-                    }
-                    guard n > 0 else {
-                        throw AgentDispatchError.blockedByPolicy("Failed to write secret temp file (\(errno)).")
-                    }
-                    written += n
+                guard PrivateFile.writeAll(Data(value.utf8), to: fd) else {
+                    throw AgentDispatchError.blockedByPolicy("Failed to write secret temp file (\(errno)).")
                 }
                 var st = stat()
                 guard fstat(fd, &st) == 0, (st.st_mode & 0o777) == 0o600, st.st_uid == geteuid() else {
@@ -3436,14 +3424,12 @@ public actor AgentToolDispatcher {
         let access = context.effectiveMemoryAccess
         guard !access.isPrivateSpace, let memoryVault else { return "[]" }
         let limit = min(max(1, Self.int("limit", args) ?? 10), 100)
-        let hits = try await memoryVault.searchWithLegacyFallback(
-            query: try Self.req("query", args), context: access, limit: limit)
+        let hits = try await memoryVault.recall(query: try Self.req("query", args), context: access, limit: limit)
         return OhmJSON.string(
             hits.map { hit in
-                var item = ["path": hit.relativePath, "title": hit.section, "excerpt": hit.snippet]
-                // An older file is read by its path alone, and one in a folder the person added by its ID alone.
-                if MemoryNotePath(relativePath: hit.relativePath) != nil || hit.relativePath.hasPrefix("/") {
-                    item["id"] = hit.blockID
+                var item = ["path": hit.pathOrURL, "title": hit.title, "excerpt": hit.snippet]
+                if hit.id.hasPrefix("memory:") {
+                    item["id"] = String(hit.id.dropFirst("memory:".count))
                 }
                 return item
             }, fallback: "[]")
@@ -3473,15 +3459,12 @@ public actor AgentToolDispatcher {
         guard !trimmed.isEmpty, !trimmed.split(separator: "/", omittingEmptySubsequences: false).contains("..") else {
             throw Self.invalid("Invalid memory path '\(rawPath)'")
         }
-        if let notePath = MemoryNotePath(relativePath: trimmed) {
-            guard let file = try await memoryVault.readApprovedNote(at: notePath.relativePath, context: access) else {
-                throw Self.invalid("No approved memory note \(notePath.relativePath) in this Space")
-            }
-            return Self.encodeNote(file, from: offset)
+        guard let notePath = MemoryNotePath(relativePath: trimmed),
+            let file = try await memoryVault.readApprovedNote(at: notePath.relativePath, context: access)
+        else {
+            throw Self.invalid("No approved memory note \(trimmed) in this Space")
         }
-        let path = try MemoryVault.canonicalizeRelativePath(rawPath)
-        let text = (try await memoryVault.readFile(relativePath: path, isPrivateSpace: false)) ?? ""
-        return Self.encodeNote(["path": path], content: text, from: offset)
+        return Self.encodeNote(file, from: offset)
     }
     private func executeMemoryRemember(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let (memoryVault, access) = try requireMemoryVault(context: context)

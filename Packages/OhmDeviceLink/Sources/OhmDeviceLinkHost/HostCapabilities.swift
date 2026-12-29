@@ -745,11 +745,6 @@ public actor DeviceLinkHostServer {
         }
     }
 
-    public func broadcastAgentEvent(_ event: RemoteAgentStreamEvent, sessionID: UUID) async {
-        guard let wire = try? event.toLinkEvent(sessionID: sessionID) else { return }
-        await broadcastEvent(wire, requiredScope: .approve)
-    }
-
     private func isListening(generation: UInt64) -> Bool {
         !Task.isCancelled && hostingGeneration == generation && listenerTask != nil
     }
