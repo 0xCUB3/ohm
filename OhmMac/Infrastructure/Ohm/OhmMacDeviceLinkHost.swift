@@ -1221,9 +1221,10 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         return await encodedDetail(for: thread, requireShareableAfter: true, request: request)
     }
 
-    private func encodedDetail(
+    func encodedDetail(
         for thread: BrowserAskThread, includeLiveSecretPrompts: Bool = true, requireShareableAfter: Bool = false,
-        request: RemoteChatSessionRequest? = nil
+        request: RemoteChatSessionRequest? = nil, peer: PeerContext? = nil,
+        afterDelta: (@MainActor () async -> Void)? = nil
     ) async -> RemoteChatSessionDetail? {
         // Ask may not have been on yet when hosting began.
         installEventForwarder()
@@ -1248,8 +1249,27 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             }
         }
         guard !Task.isCancelled else { return nil }
+        let delta = await detailEncoder.delta(from: encoded, request: request)
+        if let afterDelta { await afterDelta() }
+        if let peer, !(await isPeerSessionCurrent(peer)) { return nil }
+        // Recheck cancellation, peer grant, and live Space-lock state after the last suspension before returning content.
+        guard !Task.isCancelled else { return nil }
+        if let peer, !isPeerDeviceAuthorized(peer) { return nil }
         if requireShareableAfter, shareableThread(thread.id) == nil { return nil }
-        return await detailEncoder.delta(from: encoded, request: request)
+        return delta
+    }
+
+    private func isPeerDeviceAuthorized(_ peer: PeerContext) -> Bool {
+        guard let device = bridge.device(fingerprint: peer.publicKeyFingerprint),
+            device.id == peer.peerID, device.grantedScope >= .approve
+        else { return false }
+        return true
+    }
+
+    private func isPeerSessionCurrent(_ peer: PeerContext) async -> Bool {
+        guard isPeerDeviceAuthorized(peer) else { return false }
+        return await server?.isSessionCurrent(
+            fingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID) == true
     }
 
     private func hasPendingSecret(_ thread: BrowserAskThread, in ask: AskSessionStore?) -> Bool {
@@ -1345,14 +1365,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         defer { if !adoptedAttachments { Self.removeAttachments(attachments) } }
         guard !Task.isCancelled else { return nil }
         // Re-check live peer scope, authorization, duplicate turn, secret prompt, and Space-lock state after staging off-main.
-        if let peer {
-            guard let device = bridge.device(fingerprint: peer.publicKeyFingerprint),
-                device.id == peer.peerID, device.grantedScope >= .approve,
-                await server?.isSessionCurrent(fingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID)
-                    == true
-            else {
-                return nil
-            }
+        if let peer, !(await isPeerSessionCurrent(peer)) {
+            return nil
         }
         if case .reply(let outcome) = preflightSend(request) { return outcome }
         let core = application.browser.core
@@ -1418,7 +1432,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 isEphemeralOffload: request.isEphemeralOffload ?? request.isOffloaded ?? false)
         else { return nil }
         adoptedAttachments = true
-        return await encodedDetail(for: thread, requireShareableAfter: true)
+        return await encodedDetail(for: thread, requireShareableAfter: true, peer: peer)
     }
 
     /// Runs synchronous authorization and duplicate checks for `send`.

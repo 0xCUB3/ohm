@@ -127,13 +127,12 @@ extension AskSessionStore {
                     }
                     continue
                 }
-                let fetchGen = remoteTurnFetchGenerations[own.id, default: 0] &+ 1
-                remoteTurnFetchGenerations[own.id] = fetchGen
                 do {
-                    let turns = try await remote.turns(of: chat.thread.id, on: mac)
-                    guard isCurrent(mac, generation), remoteTurnFetchGenerations[own.id] == fetchGen else {
-                        continue
-                    }
+                    guard
+                        let turns = try await fetchRemoteTurns(
+                            threadID: own.id, sessionID: chat.thread.id, on: mac,
+                            targetVersion: advertised, generation: generation)
+                    else { continue }
                     take(turns, version: advertised, in: own.id)
                 } catch {
                     guard OhmRemoteAskBackend.isUnanswered(error) else { continue }
@@ -158,28 +157,69 @@ extension AskSessionStore {
     /// whose file here can't be read.
     @discardableResult
     func loadTurns(of id: UUID) async -> AskTurnsLoad {
-        guard let mac = threadMetadataSnapshot(id)?.hostDeviceID,
-            let session = threadMetadataSnapshot(id)?.remoteSessionID
+        guard let initial = threadMetadataSnapshot(id),
+            let mac = initial.hostDeviceID,
+            let session = initial.remoteSessionID
         else { return .loaded }
         let targetVersion = staleRemoteVersions[id]
-        hydrateInPlace(id, evict: false, waitForPendingWrite: true)
+        if initial.isCold {
+            await ensureHydratedAsync(id)
+        }
         guard let thread = threadMetadataSnapshot(id),
             targetVersion != nil || thread.isCold || !thread.hasTurns
         else { return .loaded }
         let generation = macGenerations[mac, default: 0]
         guard isCurrent(mac, generation) else { return .unavailable }
-        let fetchGen = remoteTurnFetchGenerations[id, default: 0] &+ 1
-        remoteTurnFetchGenerations[id] = fetchGen
         do {
-            let turns = try await remote.turns(of: session, on: mac)
-            guard isCurrent(mac, generation) else { return .unavailable }
-            guard remoteTurnFetchGenerations[id] == fetchGen else { return .loaded }
+            guard
+                let turns = try await fetchRemoteTurns(
+                    threadID: id, sessionID: session, on: mac,
+                    targetVersion: targetVersion, generation: generation)
+            else { return .loaded }
             take(turns, version: targetVersion, in: id)
             save()
             return .loaded
         } catch {
             return canReach(mac) ? .failed : .unavailable
         }
+    }
+
+    /// Coalesces concurrent remote turn fetches for the same `(hostDeviceID, sessionID, targetVersion)`.
+    /// Returns `nil` when another caller already applied the fetched result or a newer version superseded it.
+    private func fetchRemoteTurns(
+        threadID id: UUID, sessionID session: UUID, on mac: UUID, targetVersion: String?, generation: Int
+    ) async throws -> [BrowserAskTurn]? {
+        let key = RemoteTurnFetchKey(hostDeviceID: mac, sessionID: session, targetVersion: targetVersion)
+        let entry: InFlightRemoteTurnFetch
+        if let existing = inFlightRemoteTurnFetches[key] {
+            entry = existing
+        } else {
+            let token = UUID()
+            let fetchGen = remoteTurnFetchGenerations[id, default: 0] &+ 1
+            remoteTurnFetchGenerations[id] = fetchGen
+            let remote = self.remote
+            let task = Task { @MainActor in
+                try await remote.turns(of: session, on: mac)
+            }
+            entry = InFlightRemoteTurnFetch(token: token, fetchGen: fetchGen, task: task)
+            inFlightRemoteTurnFetches[key] = entry
+        }
+        let turns: [BrowserAskTurn]
+        do {
+            turns = try await entry.task.value
+        } catch {
+            if inFlightRemoteTurnFetches[key]?.token == entry.token {
+                inFlightRemoteTurnFetches.removeValue(forKey: key)
+            }
+            throw error
+        }
+        if inFlightRemoteTurnFetches[key]?.token == entry.token {
+            inFlightRemoteTurnFetches.removeValue(forKey: key)
+        }
+        guard isCurrent(mac, generation) else { throw CancellationError() }
+        guard remoteTurnFetchGenerations[id] == entry.fetchGen, !entry.didApply else { return nil }
+        entry.didApply = true
+        return turns
     }
 
     /// Looks for chat `id`'s Mac, which had it at work, until it says how that went. A chat that waits for the result
@@ -326,6 +366,11 @@ extension AskSessionStore {
     func forgetChats(of mac: UUID) {
         macGenerations[mac, default: 0] += 1
         macSyncs.removeValue(forKey: mac)?.cancel()
+        let canceledFetches = inFlightRemoteTurnFetches.filter { $0.key.hostDeviceID == mac }
+        for (key, entry) in canceledFetches {
+            entry.task.cancel()
+            inFlightRemoteTurnFetches.removeValue(forKey: key)
+        }
         forgetRemoteProviders(for: mac)
         heardMacs.remove(mac)
         if shownMacID == mac { shownMacID = nil }

@@ -601,6 +601,150 @@ final class AskSessionStoreLazyArchiveTests: XCTestCase {
         XCTAssertEqual(remote.receiptFetchCount, 2)
         XCTAssertNil(store.thread(sessionID)?.turns.first?.memoryReceipts.first?.excerpt)
     }
+
+    func testColdThreadSelectionUsesMetadataWithoutSynchronousDecodeAndHydratesAsync() async throws {
+        let spaceID = UUID()
+        let now = Date()
+        let threads = (0..<10).map { idx in
+            BrowserAskThread(
+                id: UUID(), title: "Thread \(idx)",
+                turns: [
+                    BrowserAskTurn(
+                        id: UUID(), prompt: "Prompt \(idx)", reply: "Reply \(idx)", state: .done,
+                        startedAt: now.addingTimeInterval(Double(-idx * 10)))
+                ],
+                updatedAt: now.addingTimeInterval(Double(-idx * 60)), spaceID: spaceID)
+        }
+        archive.write(threads)
+        let store = makeStore()
+
+        let cold = try XCTUnwrap(store.threads.last)
+        XCTAssertTrue(cold.isCold)
+        XCTAssertTrue(cold.hasTurns)
+        XCTAssertFalse(cold.turns.isEmpty, "Cold populated threads carry a synthetic preview turn.")
+        XCTAssertFalse(store.isThreadHydrated(cold.id))
+        XCTAssertNil(store.hydratedThreadSnapshot(cold.id))
+        XCTAssertEqual(store.visibleThreadMetadata(cold.id)?.isCold, true)
+
+        store.show(cold.id)
+        XCTAssertEqual(store.shown[spaceID], .chat(cold.id))
+        XCTAssertFalse(store.isThreadHydrated(cold.id))
+
+        let deadline = Date().addingTimeInterval(2)
+        while !store.isThreadHydrated(cold.id), Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(store.isThreadHydrated(cold.id))
+        XCTAssertFalse(store.isThreadHydrating(cold.id))
+        XCTAssertEqual(store.hydratedThreadSnapshot(cold.id)?.turns.first?.prompt, "Prompt 9")
+    }
+
+    func testSendingWhileColdOrFailedHydrationDoesNotClearDraftOrReportAccepted() throws {
+        let threads = makeThreads(count: 10)
+        archive.write(threads)
+        let store = makeStore(local: makeBackend(ready: true))
+
+        let cold = try XCTUnwrap(store.threads.last)
+        XCTAssertTrue(cold.isCold)
+        let coldURL = store.threadArchive(for: cold.id).url
+        try Data("{ invalid json".utf8).write(to: coldURL)
+
+        let attachment = BrowserAskAttachment(fileURL: dir.appending(path: "draft.txt"))
+        store.setDraft("Keep this unsent draft", for: cold.id)
+        store.setAttachments([attachment], for: cold.id)
+
+        XCTAssertFalse(store.submit(prompt: "Keep this unsent draft", in: cold.id, attachments: [attachment]))
+        XCTAssertTrue(store.hasHydrationFailure(cold.id))
+        XCTAssertNotNil(store.sendBlocker(in: store.threadMetadataSnapshot(cold.id)))
+        XCTAssertEqual(store.draft(for: cold.id), "Keep this unsent draft")
+        XCTAssertEqual(store.attachments(for: cold.id), [attachment])
+
+        XCTAssertFalse(store.send("Keep this unsent draft", in: cold.id, attachments: [attachment]))
+        XCTAssertEqual(store.draft(for: cold.id), "Keep this unsent draft")
+        XCTAssertEqual(store.attachments(for: cold.id), [attachment])
+    }
+
+    func testConcurrentRemoteDetailFetchesCoalesceIntoSingleTransfer() async throws {
+        let mac = UUID()
+        let spaceID = UUID()
+        let sessionID = UUID()
+        let remote = TestBrowserAskBackend(takesAnswers: true)
+        var fetchCount = 0
+        var releaseFetch: CheckedContinuation<Void, Never>?
+        var didStartFetch: CheckedContinuation<Void, Never>?
+        var fetchedOnce = false
+        let turnID = UUID()
+        let initialTurn = BrowserAskTurn(id: turnID, prompt: "Initial", reply: "v1 reply", state: .done)
+        let updatedTurn = BrowserAskTurn(id: turnID, prompt: "Initial", reply: "v2 reply", state: .done)
+        remote.turnsHandler = { requestedSession, _ in
+            guard requestedSession == sessionID else { return [] }
+            fetchCount += 1
+            if fetchCount == 1 {
+                return [initialTurn]
+            }
+            if !fetchedOnce {
+                fetchedOnce = true
+                didStartFetch?.resume()
+                didStartFetch = nil
+                await withCheckedContinuation { continuation in
+                    releaseFetch = continuation
+                }
+            }
+            return [updatedTurn]
+        }
+
+        let bridge = OhmDeviceLinkBridge()
+        let deviceLink = DeviceLinkSessionStore(bridge: bridge, hosting: nil)
+        bridge.remember(
+            LinkedDevice(
+                id: mac, name: "Mini", kind: .macDesktop, publicKeyFingerprint: "fp-\(mac.uuidString)",
+                publicKeyData: Data([7, 8, 9]), grantedScope: .approve))
+        let store = AskSessionStore(local: nil, remote: remote, deviceLink: deviceLink, archive: archive)
+        store.isSpaceLocked = { _ in false }
+
+        func hosted(version: String) -> BrowserAskHostedChat {
+            var thread = BrowserAskThread(
+                id: sessionID, title: "Remote chat", hostDeviceID: mac, remoteSessionID: sessionID,
+                turns: [],
+                updatedAt: Date(), spaceID: spaceID)
+            thread.remoteVersion = version
+            return BrowserAskHostedChat(thread: thread)
+        }
+
+        remote.hosted = [mac: [hosted(version: "v1")]]
+        await store.syncChats(with: mac)
+        XCTAssertEqual(fetchCount, 1)
+
+        // Advance host to v2 while inactive so opening it triggers stale remote fetch.
+        remote.hosted = [mac: [hosted(version: "v2")]]
+        await store.syncChats(with: mac)
+        XCTAssertEqual(store.staleRemoteVersions[sessionID], "v2")
+        XCTAssertEqual(fetchCount, 1)
+
+        let started = Task { @MainActor in
+            await withCheckedContinuation { continuation in
+                didStartFetch = continuation
+            }
+        }
+        store.show(sessionID)
+        store.setViewedThread(sessionID, forSurface: UUID())
+        let loadA = Task { @MainActor in await store.loadTurns(of: sessionID) }
+        let loadB = Task { @MainActor in await store.loadTurns(of: sessionID) }
+
+        await started.value
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(fetchCount, 2, "Concurrent requests for the same (host, session, version) must coalesce.")
+
+        releaseFetch?.resume()
+        releaseFetch = nil
+        let outcomeA = await loadA.value
+        let outcomeB = await loadB.value
+        XCTAssertEqual(outcomeA, .loaded)
+        XCTAssertEqual(outcomeB, .loaded)
+        XCTAssertNil(store.staleRemoteVersions[sessionID])
+        XCTAssertEqual(store.threadMetadataSnapshot(sessionID)?.turns.last?.reply, "v2 reply")
+        XCTAssertEqual(fetchCount, 2)
+    }
 }
 
 @MainActor

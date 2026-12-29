@@ -79,18 +79,40 @@ struct OrbitMobileAskConversation: View {
                     description: Text("Agents aren’t available in Private Browsing."))
             } else if let intelligence = ohm?.intelligence, model.pairedMacs.isEmpty, !model.canAskLocally {
                 OrbitMobileAskPairingPrompt(deviceLink: intelligence.deviceLink)
-            } else if let ask, let chat = chatID.flatMap(ask.thread), !chat.turns.isEmpty, !awaitsTurns(chat) {
-                VStack(spacing: 0) {
-                    // A stack has its own way back.
-                    OrbitAskParentBar(
-                        ask: ask, chatID: chat.id, margin: margin, showsParent: true,
-                        open: open)
-                    transcript(of: chat, in: ask)
+            } else if let ask, let chatID, let meta = ask.threadMetadata(chatID) {
+                let _ = ask.observeContent(of: chatID)
+                let _ = ask.observeText(of: chatID)
+                let isHydrating = ask.isThreadHydrating(chatID)
+                if let chat = ask.hydratedThreadSnapshot(chatID), !chat.turns.isEmpty, !awaitsTurns(chat) {
+                    VStack(spacing: 0) {
+                        // A stack has its own way back.
+                        OrbitAskParentBar(
+                            ask: ask, chatID: chat.id, margin: margin, showsParent: true,
+                            open: open)
+                        transcript(of: chat, in: ask)
+                    }
+                } else if awaitsTurns(meta) {
+                    missingTurns(of: meta, in: ask)
+                } else if meta.isCold {
+                    if ask.hasHydrationFailure(chatID), !isHydrating {
+                        ContentUnavailableView {
+                            Label("Agents Unavailable", systemImage: "exclamationmark.bubble")
+                        } description: {
+                            Text("Couldn’t open this chat. Try again.")
+                        } actions: {
+                            Button("Try Again") { ask.retryAsyncHydration(chatID) }.buttonStyle(.glass)
+                        }
+                    } else {
+                        OrbitQuietProgressRing(size: 20)
+                            .task(id: chatID) { ask.requestAsyncHydration(chatID) }
+                    }
+                } else if model.canChat, !model.selectedSpaceIsLocked, isNewChat(in: ask) {
+                    starters(in: ask)
+                } else {
+                    Color.clear
                 }
             } else if let ask, model.canChat, !model.selectedSpaceIsLocked, isNewChat(in: ask) {
                 starters(in: ask)
-            } else if let ask, let chat = chatID.flatMap(ask.threadMetadata), awaitsTurns(chat) {
-                missingTurns(of: chat, in: ask)
             } else {
                 Color.clear
             }
@@ -121,7 +143,7 @@ struct OrbitMobileAskConversation: View {
 
     /// Whether a Mac has the chat's turns and this device has none, or only a summary of them.
     private func awaitsTurns(_ chat: BrowserAskThread) -> Bool {
-        chat.hostDeviceID != nil && chat.remoteSessionID != nil && (chat.turns.isEmpty || chat.isCold)
+        chat.hostDeviceID != nil && chat.remoteSessionID != nil && (!chat.hasTurns || chat.isCold)
     }
 
     private func turnsLoad(of id: UUID) -> AskTurnsLoad? { turnsLoad?.chatID == id ? turnsLoad?.outcome : nil }
@@ -160,7 +182,7 @@ struct OrbitMobileAskConversation: View {
     private func missingTurns(of chat: BrowserAskThread, in ask: AskSessionStore) -> some View {
         switch turnsLoad(of: chat.id) {
         case nil, .loaded:
-            ProgressView()
+            OrbitQuietProgressRing(size: 20)
         case .failed:
             ContentUnavailableView {
                 Label("Agents Unavailable", systemImage: "exclamationmark.bubble")
@@ -320,7 +342,7 @@ struct OrbitMobileAskConversation: View {
                                 }
                                 return model.openLink(url, from: page)
                             },
-                            onOpenChat: { ask.visibleThread($0).map(open) },
+                            onOpenChat: { ask.visibleThreadMetadata($0).map(open) },
                             onReportProblem: { model.reportProblem(turn: $0) }
                         )
                         .equatable()
@@ -352,7 +374,7 @@ struct OrbitMobileAskConversation: View {
                         .padding(.top, 4)
                     }
                     OrbitAskWaitingForBackgroundRow(
-                        thread: chat, ask: ask, onOpenChat: { ask.visibleThread($0).map(open) })
+                        thread: chat, ask: ask, onOpenChat: { ask.visibleThreadMetadata($0).map(open) })
                 }
                 .padding(.vertical, 16)
                 .frame(maxWidth: Self.readingWidth, alignment: .leading)

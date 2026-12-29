@@ -1,0 +1,13 @@
+{
+  "entries": [
+    {
+      "id": "cold-chat-async-hydration-and-lock-guard",
+      "category": "fixed",
+      "platforms": [
+        "mac",
+        "ios"
+      ],
+      "message": "Fixed archived chats loading synchronously on selection, prevented draft loss during loading, coalesced duplicate remote chat fetches, and rechecked Space locks before returning Device Link updates."
+    }
+  ]
+}

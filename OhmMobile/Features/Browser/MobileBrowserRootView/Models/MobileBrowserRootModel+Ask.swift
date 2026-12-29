@@ -34,7 +34,7 @@ extension MobileBrowserRootModel {
     var shownChatID: UUID? { shownChatSummary?.id }
     var shownChat: BrowserAskThread? {
         guard !browser.isPrivateBrowsing, let askStore, let id = presentation.threadID,
-            let thread = askStore.thread(id), offers(thread, in: askStore)
+            let thread = askStore.threadMetadata(id), offers(thread, in: askStore)
         else { return nil }
         return thread
     }
@@ -117,7 +117,7 @@ extension MobileBrowserRootModel {
         guard let place = presentation.conversation?.place, place != .list else { return [] }
         var path = [place]
         while case .chat(let id)? = path.first, let ask = askStore,
-            let parent = ask.visibleThread(id).flatMap(ask.origin)?.chat, !path.contains(.chat(parent.id))
+            let parent = ask.visibleThreadMetadata(id).flatMap(ask.origin)?.chat, !path.contains(.chat(parent.id))
         {
             path.insert(.chat(parent.id), at: 0)
         }
@@ -129,7 +129,7 @@ extension MobileBrowserRootModel {
     func showAsk(_ place: AskPlace? = nil, attaching tabID: UUID? = nil, focus: Bool = false) {
         guard OhmAIFeatures.shared.isEnabled, !browser.isPrivateBrowsing else { return }
         _ = ohm?.activate()
-        if case .chat(let id)? = place, let askStore, let chat = askStore.visibleThread(id),
+        if case .chat(let id)? = place, let askStore, let chat = askStore.visibleThreadMetadata(id),
             let spaceID = askStore.spaceID(of: chat), spaceID != browser.shownSpace?.id
         {
             selectSpace(spaceID)
@@ -441,16 +441,16 @@ extension MobileBrowserRootModel {
             guard canAskLocally else { return }
             send(.chooseHost(.thisDevice))
             ensureLocalProvidersLoaded()
-            if let chat = shownChat, !chat.isRunning, chat.turns.isEmpty, chat.hostDeviceID != nil {
+            if let chat = shownChat, !chat.isRunning, !chat.hasTurns, chat.hostDeviceID != nil {
                 askStore.setHost(nil, for: chat.id)
             }
             return
         }
         if presentation.conversation?.host == .thisDevice { send(.chooseHost(.usual)) }
-        if let chat = shownChat, !chat.turns.isEmpty { return askStore.setFolder(folder, for: chat.id) }
+        if let chat = shownChat, chat.hasTurns { return askStore.setFolder(folder, for: chat.id) }
         if pairedMacs.contains(where: { $0.id == mac && $0.isReachable }) {
             if let chat = shownChat {
-                if mac != chat.hostDeviceID, !chat.isRunning, chat.turns.isEmpty { askStore.setHost(mac, for: chat.id) }
+                if mac != chat.hostDeviceID, !chat.isRunning, !chat.hasTurns { askStore.setHost(mac, for: chat.id) }
             } else {
                 send(.chooseHost(.mac(mac)))
             }

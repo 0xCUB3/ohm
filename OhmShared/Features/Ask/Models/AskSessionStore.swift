@@ -494,8 +494,28 @@ final class AskSessionStore {
     @ObservationIgnored let threadArchiveCoordinator = AskThreadArchive()
     /// Thread IDs currently hydrating from disk off the main actor.
     var hydratingThreadIDs: Set<UUID> { threadArchiveCoordinator.hydratingThreadIDs }
+    struct RemoteTurnFetchKey: Hashable, Sendable {
+        let hostDeviceID: UUID
+        let sessionID: UUID
+        let targetVersion: String?
+    }
+
+    final class InFlightRemoteTurnFetch {
+        let token: UUID
+        let fetchGen: Int
+        let task: Task<[BrowserAskTurn], Error>
+        var didApply = false
+
+        init(token: UUID, fetchGen: Int, task: Task<[BrowserAskTurn], Error>) {
+            self.token = token
+            self.fetchGen = fetchGen
+            self.task = task
+        }
+    }
+
     @ObservationIgnored var staleRemoteVersions: [UUID: String] = [:]
     @ObservationIgnored var remoteTurnFetchGenerations: [UUID: Int] = [:]
+    @ObservationIgnored var inFlightRemoteTurnFetches: [RemoteTurnFetchKey: InFlightRemoteTurnFetch] = [:]
     @ObservationIgnored var folderAvailability: [String: Bool] = [:]
     @ObservationIgnored private var pendingFolderChecks: Set<String> = []
     @ObservationIgnored private var dirtyThreadIDs: Set<UUID> = []
@@ -1162,6 +1182,12 @@ final class AskSessionStore {
 
     func sendBlocker(in thread: BrowserAskThread?) -> String? {
         if let id = thread?.id, case .underway(let mac) = moves[id] { return String(localized: "Moving to \(mac)…") }
+        if let thread, thread.isCold, isThreadHydrating(thread.id) {
+            return String(localized: "Loading chat history…")
+        }
+        if let thread, thread.isCold, hasHydrationFailure(thread.id) {
+            return String(localized: "Couldn’t load this chat’s history.")
+        }
         if let thread, host(of: thread)?.isLocal == true, Self.isOnDeviceOnlyProvider(thread.providerID),
             hasFoundProviders, provider(thread.providerID) == nil
         {
@@ -2085,16 +2111,18 @@ final class AskSessionStore {
 
     // MARK: - Actions - Turns
 
+    @discardableResult
     func send(
         _ prompt: String, in id: UUID, page: BrowserAskPageContext? = nil, attachments: [BrowserAskAttachment] = [],
         turnID: UUID? = nil, clearsPendingAttachments: Bool = true, continues: Bool = false,
         supportsHandwriting: Bool = false, wakeNotification: AskWakeNotification? = nil, allowOffload: Bool = true,
         startedBy starterID: UUID? = nil, allowsProviderFallback: Bool = true, handoffContext: String? = nil
-    ) {
+    ) -> Bool {
         let prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard Self.saysSomething(prompt, page, attachments) else { return }
+        guard Self.saysSomething(prompt, page, attachments) else { return false }
+        if let current = threadMetadataSnapshot(id), current.isCold, isThreadHydrating(id) { return false }
         hydrateInPlace(id, waitForPendingWrite: true)
-        guard let thread = threadMetadata(id), !thread.isCold else { return }
+        guard let thread = threadMetadata(id), !thread.isCold else { return false }
         isSuspended = false
         // A chat that wakes itself, or that another one started, is followed from wherever that one is.
         if let starterID = starterID ?? (wakeNotification == nil ? nil : id) {
@@ -2201,6 +2229,7 @@ final class AskSessionStore {
                 trustDial: forwardedTrustDial, delegatedDepth: forwardedDepth, delegation: delegation,
                 compactLimit: compactLimit(of: id), handoffContext: handoffContext),
             allowOffload: allowOffload, allowsProviderFallback: allowsProviderFallback)
+        return true
     }
 
     /// The limit chat `id` runs under: the one its device sent along, which the subagents it starts here share, else
@@ -2502,13 +2531,24 @@ final class AskSessionStore {
         guard Self.saysSomething(trimmed, page, attachments), let existing = threadMetadata(threadID),
             canSubmit(in: existing, page: page, boundTabID: boundTabID)
         else { return false }
-        if let home = spaceID(of: existing), home != existing.spaceID { place(threadID, in: home) }
-        if let boundTabID { bindThread(threadID, toTab: boundTabID) }
-        putBack(page, in: threadID)
-        if existing.isRunning && !steer {
+        if existing.isCold {
+            if isThreadHydrating(threadID) || hasHydrationFailure(threadID) { return false }
+            hydrateInPlace(threadID, waitForPendingWrite: true)
+            guard let hydrated = threadMetadata(threadID), !hydrated.isCold else { return false }
+        }
+        guard let ready = threadMetadata(threadID) else { return false }
+        if ready.isRunning && !steer {
+            if let home = spaceID(of: ready), home != ready.spaceID { place(threadID, in: home) }
+            if let boundTabID { bindThread(threadID, toTab: boundTabID) }
+            putBack(page, in: threadID)
             return enqueue(trimmed, in: threadID, page: page, attachments: attachments)
         }
-        send(trimmed, in: threadID, page: page, attachments: attachments, supportsHandwriting: supportsHandwriting)
+        let sent = send(
+            trimmed, in: threadID, page: page, attachments: attachments, supportsHandwriting: supportsHandwriting)
+        guard sent else { return false }
+        if let home = spaceID(of: ready), home != ready.spaceID { place(threadID, in: home) }
+        if let boundTabID { bindThread(threadID, toTab: boundTabID) }
+        putBack(page, in: threadID)
         return true
     }
 
@@ -2534,8 +2574,7 @@ final class AskSessionStore {
         }
         if let waiting = thread.runningTurn?.pendingApprovals, !waiting.isEmpty {
             for approval in waiting { answer(approval.id, allowed: false) }
-            send(trimmed, in: threadID, page: page, attachments: attachments)
-            return true
+            return send(trimmed, in: threadID, page: page, attachments: attachments)
         }
         if thread.isRunning {
             composers[threadID] = .init(draft: draft(for: threadID))
@@ -2545,8 +2584,7 @@ final class AskSessionStore {
             }
             return true
         }
-        send(trimmed, in: threadID, page: page, attachments: attachments)
-        return true
+        return send(trimmed, in: threadID, page: page, attachments: attachments)
     }
 
     @discardableResult
@@ -2567,8 +2605,12 @@ final class AskSessionStore {
             let item = queuedFollowUps(in: threadID).first(where: { $0.id == itemID }),
             canAutoDispatchQueued(item, in: thread), canSubmit(in: thread, page: item.page)
         else { return false }
+        guard
+            send(
+                item.prompt, in: threadID, page: item.page, attachments: item.attachments,
+                clearsPendingAttachments: false)
+        else { return false }
         removeQueuedFollowUp(item.id, in: threadID)
-        send(item.prompt, in: threadID, page: item.page, attachments: item.attachments, clearsPendingAttachments: false)
         return true
     }
 
@@ -3844,6 +3886,55 @@ final class AskSessionStore {
     /// Reads thread metadata without registering a SwiftUI observation dependency on `\.threads`.
     func threadMetadataSnapshot(_ id: UUID) -> BrowserAskThread? {
         threadIndex(id).map { _threads[$0] }
+    }
+
+    /// Whether thread `id` is currently hydrated in memory (not a cold summary stub).
+    func isThreadHydrated(_ id: UUID) -> Bool {
+        guard let meta = threadMetadataSnapshot(id) else { return false }
+        return !meta.isCold
+    }
+
+    /// Whether thread `id` is currently hydrating from disk off the main actor.
+    /// Observes `threadArchiveCoordinator.hydratingThreadIDs` so views update when hydration completes.
+    func isThreadHydrating(_ id: UUID) -> Bool {
+        hydratingThreadIDs.contains(id)
+    }
+
+    /// Returns the thread only if already hydrated in memory or present in the cold read cache.
+    /// Never decodes the archive synchronously on the main actor.
+    func hydratedThreadSnapshot(_ id: UUID) -> BrowserAskThread? {
+        guard let index = threadIndex(id) else { return nil }
+        let current = _threads[index]
+        guard current.isCold else {
+            touchHydrated(id)
+            return current
+        }
+        guard let cached = threadArchiveCoordinator.cachedTurns(for: id) else { return nil }
+        var hydrated = current
+        hydrated.turns = cached
+        hydrated.coldSummary = nil
+        return hydrated
+    }
+
+    /// Clears any prior hydration failure for cold thread `id` and starts async hydration again.
+    func retryAsyncHydration(_ id: UUID) {
+        clearHydrationFailure(id)
+        requestAsyncHydration(id)
+    }
+
+    /// Requests off-main hydration for cold thread `id` and suspends until it finishes.
+    func ensureHydratedAsync(_ id: UUID) async {
+        guard let current = threadMetadataSnapshot(id), current.isCold,
+            !dirtyThreadIDs.contains(id), !threadArchiveCoordinator.hasFailed(id)
+        else { return }
+        if threadArchiveCoordinator.hasCachedTurns(id) {
+            hydrateInPlace(id, evict: false)
+            return
+        }
+        requestAsyncHydration(id)
+        while !Task.isCancelled, isThreadHydrating(id) {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
     }
 
     /// Reads the thread (hydrating cold turns without mutating `\.threads`) without registering `\.threads`.
