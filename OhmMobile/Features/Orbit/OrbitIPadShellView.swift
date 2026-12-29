@@ -447,7 +447,7 @@ private struct OrbitIPadAgentsSidePanel: View {
             .padding(.trailing, 8)
             .frame(height: 44)
             Divider()
-            OrbitMobileAskView(model: model)
+            OrbitMobileAskPane(model: model, placement: .beside)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(OrbitMobileAskPane.ground)

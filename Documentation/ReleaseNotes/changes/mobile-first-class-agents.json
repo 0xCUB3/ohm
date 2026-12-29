@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "mobile-first-class-agents-and-switcher",
+      "category": "improved",
+      "platforms": ["ios"],
+      "message": "Made Agents first-class on iPhone and iPad with a dedicated Agents button, 1-tap Ask about Page, a two-sided Tabs and Agents switcher, an in-chat Agent strip, an iPad side panel, and a single interruptible overview animation."
+    }
+  ]
+}

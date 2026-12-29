@@ -55,7 +55,7 @@ struct OrbitMobileTabOverview: View {
                 OrbitMobileOverviewEmptyState(model: model, sync: sync, query: query)
             }
             if overview.phase != .closed, showsAgentsSide {
-                OrbitMobileAskChatList(model: model, isPage: false) {
+                OrbitMobileAskChatList(model: model) {
                     model.showAsk(focus: false)
                 }
                 .accessibilityHidden(overview.phase == .closing)
