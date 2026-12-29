@@ -124,7 +124,7 @@ final class MobileAskPicturesTests: XCTestCase {
 }
 
 @MainActor
-private final class CapturingAskBackend: BrowserAskBackend {
+final class CapturingAskBackend: BrowserAskBackend {
     private let holdsOpen: Bool
     private var continuations: [AsyncStream<BrowserAskEvent>.Continuation] = []
     private(set) var requests: [BrowserAskTurnRequest] = []

@@ -446,9 +446,12 @@ private struct OrbitAskTurnLayout: Layout {
             ? cache.heights : arrange(subviews, in: bounds.width)
         var top = bounds.minY
         for (subview, height) in zip(subviews, heights) {
+            // Offered what it was measured with. Offered its height, a turn with a table takes more than it said, and
+            // the next one lies over its end.
+            let isReal = subview[TurnKey.self]?.isReal == true
             subview.place(
                 at: CGPoint(x: bounds.minX, y: top), anchor: .topLeading,
-                proposal: ProposedViewSize(width: bounds.width, height: height))
+                proposal: ProposedViewSize(width: bounds.width, height: isReal ? nil : height))
             top += height + spacing
         }
     }

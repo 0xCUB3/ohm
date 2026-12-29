@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "id": "messages-stay-below-tables",
+      "category": "fixed",
+      "message": "Your next message no longer lies over the end of a reply with tables."
+    }
+  ]
+}
