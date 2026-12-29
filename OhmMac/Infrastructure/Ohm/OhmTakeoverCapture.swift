@@ -481,7 +481,107 @@ final class OhmTakeoverCapture {
         }
     }
 
+    /// Thread-safe async signal waking the capture loop immediately when QUIC send capacity returns or stops.
+    private final class CapacitySignal: Sendable {
+        private enum WaitSlot {
+            case pending
+            case waiting(CheckedContinuation<Void, Never>)
+            case done
+        }
+
+        private struct State {
+            var signaled = false
+            var nextID: UInt64 = 0
+            var waiters: [UInt64: WaitSlot] = [:]
+        }
+
+        private let state = Mutex(State())
+
+        func clear() {
+            state.withLock { $0.signaled = false }
+        }
+
+        func signal() {
+            let continuations = state.withLock { s -> [CheckedContinuation<Void, Never>] in
+                if s.waiters.isEmpty {
+                    s.signaled = true
+                    return []
+                }
+                s.signaled = false
+                var ready: [CheckedContinuation<Void, Never>] = []
+                for (id, slot) in s.waiters {
+                    switch slot {
+                    case .waiting(let continuation):
+                        ready.append(continuation)
+                        s.waiters[id] = .done
+                    case .pending:
+                        s.waiters[id] = .done
+                    case .done:
+                        break
+                    }
+                }
+                return ready
+            }
+            for continuation in continuations { continuation.resume() }
+        }
+
+        func wait(upTo timeout: Duration) async {
+            let registration: UInt64? = state.withLock { s in
+                if s.signaled || Task.isCancelled {
+                    s.signaled = false
+                    return nil
+                }
+                s.nextID &+= 1
+                let id = s.nextID
+                s.waiters[id] = .pending
+                return id
+            }
+            guard let id = registration else { return }
+            let timer = Task<Void, Never> { [weak self] in
+                try? await Task.sleep(for: timeout)
+                self?.resumeWaiter(id)
+            }
+            defer {
+                timer.cancel()
+                state.withLock { _ = $0.waiters.removeValue(forKey: id) }
+            }
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    let shouldResumeNow = state.withLock { s -> Bool in
+                        guard case .pending = s.waiters[id] else { return true }
+                        if Task.isCancelled {
+                            s.waiters[id] = .done
+                            return true
+                        }
+                        s.waiters[id] = .waiting(continuation)
+                        return false
+                    }
+                    if shouldResumeNow { continuation.resume() }
+                }
+            } onCancel: { [weak self] in
+                self?.resumeWaiter(id)
+            }
+        }
+
+        private func resumeWaiter(_ id: UInt64) {
+            let continuation: CheckedContinuation<Void, Never>? = state.withLock { s in
+                switch s.waiters[id] {
+                case .waiting(let current):
+                    s.waiters[id] = .done
+                    return current
+                case .pending:
+                    s.waiters[id] = .done
+                    return nil
+                case .done, nil:
+                    return nil
+                }
+            }
+            continuation?.resume()
+        }
+    }
+
     private let forceKey = ForceKeyFlag()
+    private let capacitySignal = CapacitySignal()
     var onFailure: (@MainActor () -> Void)?
     private var maxWidth: CGFloat
     private var maxHeight: CGFloat?
@@ -630,6 +730,7 @@ final class OhmTakeoverCapture {
 
     nonisolated func signalCapacity() {
         outputBox.withLock { $0 }?.wake.continuation.yield()
+        capacitySignal.signal()
     }
 
     private func streamFailed() {
@@ -916,16 +1017,22 @@ final class OhmTakeoverCapture {
         emitFast: @escaping @Sendable (OhmTakeoverEncoder.EncodedFrame) -> Bool
     ) async {
         let activeInterval: Duration = .nanoseconds(16_666_667)
+        let initialCapacityBackoff: Duration = .milliseconds(8)
+        let maximumCapacityBackoff: Duration = .milliseconds(100)
+        var capacityBackoff = initialCapacityBackoff
         var sentFirst = false
         var paintoverDue: ContinuousClock.Instant?
         var lastCGImage: CGImage?
         var lastSample: OhmTakeoverEncoder.DesktopSample?
 
         while !Task.isCancelled && !isStopped {
+            capacitySignal.clear()
             if !hasCapacity() {
-                try? await Task.sleep(for: .milliseconds(4))
+                await capacitySignal.wait(upTo: capacityBackoff)
+                capacityBackoff = min(maximumCapacityBackoff, capacityBackoff * 2)
                 continue
             }
+            capacityBackoff = initialCapacityBackoff
             let started = ContinuousClock.now
             let captureNs = DispatchTime.now().uptimeNanoseconds
             let currentBounds = bounds

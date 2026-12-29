@@ -3,6 +3,65 @@ import Darwin
 import Observation
 import SwiftUI
 
+// MARK: - Types
+
+struct OrbitPaletteSectionModel: Identifiable {
+    let id: String
+    let title: String?
+    let rows: [OrbitPaletteRowModel]
+}
+
+struct OrbitPaletteRowModel: Identifiable {
+    enum Action {
+        case navigation(OrbitPaletteNavigationAction)
+        case command(OrbitPaletteBrowserCommand)
+        case ask
+        case openChat(UUID)
+        case restoreClosed(tabID: UUID, spaceID: UUID, fallbackURL: String?)
+    }
+
+    let id: String
+    let title: String
+    var subtitle: String? = nil
+    let symbol: String
+    var faviconData: Data? = nil
+    var shortcut: String? = nil
+    var isChecked = false
+    let action: Action
+}
+
+struct OrbitPaletteSectionCacheKey: Equatable {
+    let query: String
+    let mode: OrbitCommandBarMode
+    let forDisplay: Bool
+    let floating: Bool
+    let sessionRevision: BrowserSessionRevision
+    let spaceID: UUID?
+    let isPrivate: Bool
+    let isLocked: Bool
+    let lockedSpaceIDs: Set<UUID>
+    let shownTabID: UUID?
+    let activePageID: UUID?
+    let canUseAsk: Bool
+    let hasAttachedWebPage: Bool
+    let allowsInlineCompletion: Bool
+    let askModifiersRaw: UInt
+    let selectedAskHostID: UUID?
+    let askHostsFingerprint: Int
+    let chatIndexRevision: Int
+    let chatThreadsFingerprint: Int
+    let rankedFingerprint: Int
+    let completion: AddressCompletion?
+    let commandContextFingerprint: Int
+    let timeBucket: Int
+}
+
+struct OrbitPaletteCachedSections {
+    let key: OrbitPaletteSectionCacheKey
+    let sections: [OrbitPaletteSectionModel]
+    let flatRows: [OrbitPaletteRowModel]
+}
+
 /// Window-scoped state for Orbit's Safari-style address bar editing and Ask switcher.
 @MainActor
 @Observable
@@ -35,18 +94,72 @@ final class OrbitCommandPaletteController {
     /// True only when opened with prefilled text (such as `⌘L` editing the current URL).
     private(set) var selectAllOnFocus: Bool = false
 
+    /// Incremented whenever an off-main Ask text index build finishes so open overlays refresh.
+    private(set) var chatIndexRevision: Int = 0
+
     @ObservationIgnored private weak var previousResponder: NSResponder?
     @ObservationIgnored private weak var previousWindow: NSWindow?
     @ObservationIgnored private weak var paletteTextField: NSTextField?
     @ObservationIgnored private var cachedHostFavicons: (spaceID: UUID?, tabCount: Int, map: [String: Data])?
     @ObservationIgnored private var cachedHistoryMeta:
         (spaceID: UUID?, count: Int, firstID: UUID?, map: [String: OrbitPaletteHistoryMetadata])?
-    @ObservationIgnored private var cachedChats: ChatSearchIndex?
+    @ObservationIgnored private var chatIndex: ChatSearchIndex?
+    @ObservationIgnored private var chatIndexSpaceID: UUID?
+    @ObservationIgnored private var chatIndexGeneration: Int = 0
+    @ObservationIgnored private var pendingChatIndexRevision: ChatIndexRevision?
+    @ObservationIgnored private var chatIndexTask: Task<Void, Never>?
+    @ObservationIgnored private var cachedDisplaySections: OrbitPaletteCachedSections?
+    @ObservationIgnored private var cachedCommitSections: OrbitPaletteCachedSections?
 
-    /// Pre-lowercased index of visible chats so typing matches titles and turn words without rescanning full text.
-    private struct ChatSearchIndex {
-        struct Entry {
-            let thread: BrowserAskThread
+    private struct ThreadContentRevision: Equatable, Sendable {
+        let id: UUID
+        let updatedAt: Date
+        let title: String
+        let contextLabel: String?
+        let isCold: Bool
+        let isListedChat: Bool
+        let hasTurns: Bool
+        let turnCount: Int
+        let lastTurnID: UUID?
+        let lastPromptLength: Int
+        let lastReplyLength: Int
+
+        init(_ thread: BrowserAskThread) {
+            id = thread.id
+            updatedAt = thread.updatedAt
+            title = thread.title
+            contextLabel = thread.contextLabel
+            isCold = thread.isCold
+            isListedChat = thread.isListedChat
+            hasTurns = thread.hasTurns
+            turnCount = thread.turnCount
+            if thread.isCold {
+                lastTurnID = thread.activeColdSummary?.stubTurnID
+                lastPromptLength = thread.activeColdSummary?.lastPrompt?.utf8.count ?? 0
+                lastReplyLength = thread.activeColdSummary?.lastPreview?.utf8.count ?? 0
+            } else {
+                let lastTurn = thread.turns.last
+                lastTurnID = lastTurn?.id
+                lastPromptLength = lastTurn?.prompt.utf8.count ?? 0
+                lastReplyLength = lastTurn?.reply.utf8.count ?? 0
+            }
+        }
+    }
+
+    private struct ChatIndexRevision: Equatable, Sendable {
+        let spaceID: UUID?
+        let threads: [ThreadContentRevision]
+
+        static func make(threads: [BrowserAskThread], spaceID: UUID?) -> Self {
+            Self(spaceID: spaceID, threads: threads.map(ThreadContentRevision.init))
+        }
+    }
+
+    /// Pre-lowercased index of visible chats built incrementally off-main from immutable thread snapshots.
+    private struct ChatSearchIndex: Sendable {
+        struct Entry: Sendable {
+            let threadID: UUID
+            let revision: ThreadContentRevision
             let title: String
             let titleBytes: [UInt8]
             let contextBytes: [UInt8]
@@ -55,41 +168,52 @@ final class OrbitCommandPaletteController {
         }
 
         let spaceID: UUID?
-        let count: Int
-        let latestUpdatedAt: Date?
+        let revision: ChatIndexRevision
         let entries: [Entry]
+        let entriesByID: [UUID: Entry]
 
-        init(threads: [BrowserAskThread], spaceID: UUID?) {
-            self.spaceID = spaceID
-            self.count = threads.count
-            self.latestUpdatedAt = threads.map(\.updatedAt).max()
-            self.entries = threads.compactMap { thread in
-                guard thread.isListedChat else { return nil }
-                let hasWords = thread.hasTurns || thread.contextLabel != nil
-                guard hasWords else { return nil }
-                let title = thread.title.lowercased()
-                let context = thread.contextLabel?.lowercased() ?? ""
-                let words: String
-                if thread.isCold {
-                    let parts = [thread.activeColdSummary?.lastPrompt, thread.activeColdSummary?.lastPreview]
-                        .compactMap { $0 }
-                    words = parts.joined(separator: " ").lowercased()
+        static func build(
+            from threads: [BrowserAskThread], revision: ChatIndexRevision, reusing previous: Self?
+        ) -> Self {
+            let priorByID = previous?.spaceID == revision.spaceID ? previous?.entriesByID : nil
+            var entries: [Entry] = []
+            entries.reserveCapacity(threads.count)
+            var entriesByID: [UUID: Entry] = [:]
+            entriesByID.reserveCapacity(threads.count)
+
+            for (thread, threadRev) in zip(threads, revision.threads) {
+                guard threadRev.isListedChat, threadRev.hasTurns || threadRev.contextLabel != nil else { continue }
+                let entry: Entry
+                if let existing = priorByID?[threadRev.id], existing.revision == threadRev {
+                    entry = existing
                 } else {
-                    var buffer = ""
-                    for turn in thread.turns {
-                        if !buffer.isEmpty { buffer.append(" ") }
-                        buffer.append(turn.prompt)
-                        if !turn.reply.isEmpty {
-                            buffer.append(" ")
-                            buffer.append(turn.reply)
+                    let title = threadRev.title.lowercased()
+                    let context = threadRev.contextLabel?.lowercased() ?? ""
+                    let words: String
+                    if threadRev.isCold {
+                        let parts = [thread.activeColdSummary?.lastPrompt, thread.activeColdSummary?.lastPreview]
+                            .compactMap { $0 }
+                        words = parts.joined(separator: " ").lowercased()
+                    } else {
+                        var buffer = ""
+                        for turn in thread.turns {
+                            if !buffer.isEmpty { buffer.append(" ") }
+                            buffer.append(turn.prompt)
+                            if !turn.reply.isEmpty {
+                                buffer.append(" ")
+                                buffer.append(turn.reply)
+                            }
                         }
+                        words = buffer.lowercased()
                     }
-                    words = buffer.lowercased()
+                    entry = Entry(
+                        threadID: threadRev.id, revision: threadRev, title: title, titleBytes: Array(title.utf8),
+                        contextBytes: Array(context.utf8), words: Array(words.utf8), updatedAt: threadRev.updatedAt)
                 }
-                return Entry(
-                    thread: thread, title: title, titleBytes: Array(title.utf8), contextBytes: Array(context.utf8),
-                    words: Array(words.utf8), updatedAt: thread.updatedAt)
+                entries.append(entry)
+                entriesByID[entry.threadID] = entry
             }
+            return Self(spaceID: revision.spaceID, revision: revision, entries: entries, entriesByID: entriesByID)
         }
 
         private static func contains(_ haystack: [UInt8], needle: [UInt8]) -> Bool {
@@ -102,7 +226,9 @@ final class OrbitCommandPaletteController {
             }
         }
 
-        func matches(for rawQuery: String, limit: Int) -> [(thread: BrowserAskThread, score: Int)] {
+        func matches(
+            for rawQuery: String, threadsByID: [UUID: BrowserAskThread], limit: Int
+        ) -> [(thread: BrowserAskThread, score: Int)] {
             let lowered = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             guard !lowered.isEmpty, limit > 0 else { return [] }
             let terms = lowered.split(whereSeparator: \.isWhitespace).map { Array($0.utf8) }
@@ -110,6 +236,7 @@ final class OrbitCommandPaletteController {
             var found: [(thread: BrowserAskThread, score: Int, updatedAt: Date)] = []
             found.reserveCapacity(min(limit * 2, entries.count))
             for entry in entries {
+                guard let thread = threadsByID[entry.threadID], thread.isListedChat else { continue }
                 let score: Int
                 if entry.title == lowered {
                     score = 400
@@ -133,7 +260,7 @@ final class OrbitCommandPaletteController {
                 } else {
                     continue
                 }
-                found.append((entry.thread, score, entry.updatedAt))
+                found.append((thread, score, entry.updatedAt))
             }
             found.sort { $0.score != $1.score ? $0.score > $1.score : $0.updatedAt > $1.updatedAt }
             return found.prefix(limit).map { ($0.thread, $0.score) }
@@ -240,30 +367,75 @@ final class OrbitCommandPaletteController {
         invalidateResultCaches()
     }
 
-    /// Drops cached host favicons and normalized history metadata for the current palette session.
+    /// Drops cached host favicons, normalized history metadata, displayed sections, and Ask index for this session.
     func invalidateResultCaches() {
         cachedHostFavicons = nil
         cachedHistoryMeta = nil
-        cachedChats = nil
+        cachedDisplaySections = nil
+        cachedCommitSections = nil
+        resetChatIndex()
     }
 
-    /// Searches visible chats by title, site context, and turn words using a session-scoped pre-lowercased index.
+    private func resetChatIndex() {
+        chatIndexTask?.cancel()
+        chatIndexTask = nil
+        chatIndexGeneration &+= 1
+        chatIndexSpaceID = nil
+        pendingChatIndexRevision = nil
+        chatIndex = nil
+    }
+
+    func cachedSections(for key: OrbitPaletteSectionCacheKey) -> OrbitPaletteCachedSections? {
+        let slot = key.forDisplay ? cachedDisplaySections : cachedCommitSections
+        guard let slot, slot.key == key else { return nil }
+        return slot
+    }
+
+    func storeSections(_ value: OrbitPaletteCachedSections) {
+        if value.key.forDisplay {
+            cachedDisplaySections = value
+        } else {
+            cachedCommitSections = value
+        }
+    }
+
+    /// Searches visible chats using an incrementally built off-main index keyed by content revision.
     func matchingChats(
         for query: String, in threads: [BrowserAskThread], spaceID: UUID?, limit: Int
     ) -> [(thread: BrowserAskThread, score: Int)] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, limit > 0 else { return [] }
-        let latest = threads.map(\.updatedAt).max()
-        let index: ChatSearchIndex
-        if let cached = cachedChats, cached.spaceID == spaceID, cached.count == threads.count,
-            cached.latestUpdatedAt == latest
-        {
-            index = cached
-        } else {
-            index = ChatSearchIndex(threads: threads, spaceID: spaceID)
-            cachedChats = index
+        if chatIndexSpaceID != spaceID {
+            resetChatIndex()
+            chatIndexSpaceID = spaceID
         }
-        return index.matches(for: trimmed, limit: limit)
+        let revision = ChatIndexRevision.make(threads: threads, spaceID: spaceID)
+        if chatIndex?.revision != revision, pendingChatIndexRevision != revision {
+            chatIndexTask?.cancel()
+            chatIndexGeneration &+= 1
+            let generation = chatIndexGeneration
+            let previous = chatIndex
+            let snapshot = threads
+            pendingChatIndexRevision = revision
+            chatIndexTask = Task.detached(priority: .userInitiated) { [weak self] in
+                let built = ChatSearchIndex.build(from: snapshot, revision: revision, reusing: previous)
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard let self, !Task.isCancelled, self.chatIndexGeneration == generation,
+                        self.chatIndexSpaceID == spaceID
+                    else { return }
+                    self.chatIndex = built
+                    self.pendingChatIndexRevision = nil
+                    self.chatIndexTask = nil
+                    self.chatIndexRevision &+= 1
+                }
+            }
+        }
+        guard let index = chatIndex, index.spaceID == spaceID else { return [] }
+        var threadsByID: [UUID: BrowserAskThread] = [:]
+        threadsByID.reserveCapacity(threads.count)
+        for thread in threads { threadsByID[thread.id] = thread }
+        return index.matches(for: trimmed, threadsByID: threadsByID, limit: limit)
     }
 
     /// Returns cached host->favicon data for the open session, rebuilding only when Space or tab count changes.

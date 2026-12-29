@@ -650,9 +650,21 @@ final class BrowserWebHostView: NSView {
     }
     private func layoutHostedWebView() {
         guard !bounds.isEmpty, let hostedWebView, hostedWebView.superview === self else { return }
-        let place = pageHold.map { convert($0.place, from: nil) } ?? bounds
+        let place = pixelAligned(pageHold.map { convert($0.place, from: nil) } ?? bounds)
         if hostedWebView.frame != place { hostedWebView.frame = place }
-        for case let picture as PagePicture in subviews { picture.frame = convert(picture.place, from: nil) }
+        for case let picture as PagePicture in subviews {
+            let nextFrame = pixelAligned(convert(picture.place, from: nil))
+            if picture.frame != nextFrame { picture.frame = nextFrame }
+        }
+    }
+
+    private func pixelAligned(_ rect: NSRect) -> NSRect {
+        guard let scale = window?.backingScaleFactor, scale > 0 else { return rect }
+        let minX = (rect.minX * scale).rounded() / scale
+        let minY = (rect.minY * scale).rounded() / scale
+        let maxX = (rect.maxX * scale).rounded() / scale
+        let maxY = (rect.maxY * scale).rounded() / scale
+        return NSRect(x: minX, y: minY, width: max(0, maxX - minX), height: max(0, maxY - minY))
     }
 
     // MARK: - Actions - Window

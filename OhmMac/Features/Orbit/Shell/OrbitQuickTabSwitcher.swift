@@ -17,10 +17,25 @@ final class OrbitQuickTabSwitcherController {
         let image: NSImage
     }
 
+    private struct CaptureTicket: Equatable {
+        let tabID: UUID
+        let spaceID: UUID
+        let url: URL?
+        let navigationCount: Int
+        let generation: Int
+    }
+
+    private struct PendingCapture {
+        let ticket: CaptureTicket
+        weak var page: BrowserPage?
+        weak var model: BrowserRootModel?
+    }
+
     // MARK: - Static Variables
 
     private static let revealDelay: Duration = .milliseconds(140)
     private static let maxCachedSnapshots = 12
+    private static let maxConcurrentCaptures = 2
     private static let snapshotWidth: CGFloat = 384
 
     // MARK: - Variables
@@ -39,6 +54,9 @@ final class OrbitQuickTabSwitcherController {
     /// Where the pointer last was. The strip coming up or scrolling under it there chooses nothing.
     @ObservationIgnored private var pointerAtRest = CGPoint.zero
     @ObservationIgnored private var revealTask: Task<Void, Never>?
+    @ObservationIgnored private var captureGenerations: [UUID: Int] = [:]
+    @ObservationIgnored private var inFlightCaptures: [UUID: CaptureTicket] = [:]
+    @ObservationIgnored private var queuedCaptures: [PendingCapture] = []
 
     // MARK: - Actions - Switching
 
@@ -116,23 +134,42 @@ final class OrbitQuickTabSwitcherController {
     }
 
     /// Pictures the page of `tabID` as the person leaves it, or as the switcher comes up over it.
+    /// Bounds concurrent captures, coalesces duplicate requests for the same tab state, and guards
+    /// completion with per-tab generations so stale frames never overwrite newer snapshots.
     func capture(_ tabID: UUID, in model: BrowserRootModel) {
-        guard let page = model.pages.host.page(for: tabID), !page.isPrivateBrowsing,
-            Self.mayPicture(tabID, in: page.spaceID, of: model),
-            let window = page.nativeView.window, window.isVisible, !window.isMiniaturized,
-            window.occlusionState.contains(.visible),
-            page.nativeView.bounds.width >= 100, page.nativeView.bounds.height >= 100
+        guard let page = model.pages.host.page(for: tabID),
+            Self.mayCapture(page, tabID: tabID, in: model)
         else { return }
-        let (spaceID, url) = (page.spaceID, page.live.displayURL)
-        page.captureViewport(width: Self.snapshotWidth) { [weak self, weak model] image in
-            // The tab may have closed, or its Space locked, while the engine drew.
-            guard let self, let model, let image, image.size.width > 0, image.size.height > 0,
-                Self.mayPicture(tabID, in: spaceID, of: model)
-            else { return }
-            cachedSnapshots.removeAll { $0.tabID == tabID }
-            cachedSnapshots.append(CachedSnapshot(tabID: tabID, spaceID: spaceID, url: url, image: image))
-            if cachedSnapshots.count > Self.maxCachedSnapshots { cachedSnapshots.removeFirst() }
-            watchMemoryPressure()
+        let spaceID = page.spaceID
+        let url = page.live.displayURL
+        let navigationCount = page.committedNavigationCount
+
+        // Coalesce duplicates when the exact same page state is already capturing or queued.
+        if let active = inFlightCaptures[tabID],
+            active.generation == captureGenerations[tabID],
+            active.spaceID == spaceID, active.url == url, active.navigationCount == navigationCount
+        {
+            return
+        }
+        if queuedCaptures.contains(where: {
+            let ticket = $0.ticket
+            return ticket.tabID == tabID && ticket.generation == captureGenerations[tabID]
+                && ticket.spaceID == spaceID && ticket.url == url && ticket.navigationCount == navigationCount
+        }) {
+            return
+        }
+
+        let generation = nextGeneration(for: tabID)
+        queuedCaptures.removeAll { $0.ticket.tabID == tabID }
+        let request = PendingCapture(
+            ticket: CaptureTicket(
+                tabID: tabID, spaceID: spaceID, url: url, navigationCount: navigationCount, generation: generation),
+            page: page, model: model)
+        if inFlightCaptures.count < Self.maxConcurrentCaptures, inFlightCaptures[tabID] == nil {
+            startCapture(request)
+        } else {
+            queuedCaptures.append(request)
+            if queuedCaptures.count > Self.maxCachedSnapshots { queuedCaptures.removeFirst() }
         }
     }
 
@@ -144,6 +181,81 @@ final class OrbitQuickTabSwitcherController {
     func forgetSnapshots(of tabIDs: Set<UUID>) {
         guard !tabIDs.isEmpty else { return }
         cachedSnapshots.removeAll { tabIDs.contains($0.tabID) }
+        queuedCaptures.removeAll { tabIDs.contains($0.ticket.tabID) }
+        for tabID in tabIDs { _ = nextGeneration(for: tabID) }
+    }
+
+    private func nextGeneration(for tabID: UUID) -> Int {
+        let next = (captureGenerations[tabID] ?? 0) &+ 1
+        captureGenerations[tabID] = next
+        return next
+    }
+
+    private func isCurrent(_ ticket: CaptureTicket, page: BrowserPage?, model: BrowserRootModel?) -> Bool {
+        guard captureGenerations[ticket.tabID] == ticket.generation,
+            let model, let page,
+            !page.isPrivateBrowsing,
+            page.spaceID == ticket.spaceID,
+            page.live.displayURL == ticket.url,
+            page.committedNavigationCount == ticket.navigationCount,
+            Self.mayPicture(ticket.tabID, in: ticket.spaceID, of: model)
+        else { return false }
+        return true
+    }
+
+    private func startCapture(_ request: PendingCapture) {
+        let ticket = request.ticket
+        guard let model = request.model, let page = request.page,
+            Self.mayCapture(page, tabID: ticket.tabID, in: model),
+            isCurrent(ticket, page: page, model: model)
+        else {
+            drainCaptureQueue()
+            return
+        }
+        inFlightCaptures[ticket.tabID] = ticket
+        page.captureViewport(
+            width: Self.snapshotWidth,
+            shouldDecode: { [weak self, weak page, weak model] in
+                guard let self else { return false }
+                return self.isCurrent(ticket, page: page, model: model)
+            },
+            completion: { [weak self, weak page, weak model] image in
+                guard let self else { return }
+                if self.inFlightCaptures[ticket.tabID]?.generation == ticket.generation {
+                    self.inFlightCaptures.removeValue(forKey: ticket.tabID)
+                }
+                defer { self.drainCaptureQueue() }
+                // The tab may have closed, navigated, changed privacy, or locked while the engine drew.
+                guard let image, image.size.width > 0, image.size.height > 0,
+                    self.isCurrent(ticket, page: page, model: model)
+                else { return }
+                self.cachedSnapshots.removeAll { $0.tabID == ticket.tabID }
+                self.cachedSnapshots.append(
+                    CachedSnapshot(tabID: ticket.tabID, spaceID: ticket.spaceID, url: ticket.url, image: image))
+                if self.cachedSnapshots.count > Self.maxCachedSnapshots { self.cachedSnapshots.removeFirst() }
+                self.watchMemoryPressure()
+            }
+        )
+    }
+
+    private func drainCaptureQueue() {
+        queuedCaptures.removeAll { captureGenerations[$0.ticket.tabID] != $0.ticket.generation }
+        while inFlightCaptures.count < Self.maxConcurrentCaptures,
+            let index = queuedCaptures.firstIndex(where: { inFlightCaptures[$0.ticket.tabID] == nil })
+        {
+            let next = queuedCaptures.remove(at: index)
+            startCapture(next)
+        }
+    }
+
+    private static func mayCapture(_ page: BrowserPage, tabID: UUID, in model: BrowserRootModel) -> Bool {
+        guard !page.isPrivateBrowsing,
+            mayPicture(tabID, in: page.spaceID, of: model),
+            let window = page.nativeView.window, window.isVisible, !window.isMiniaturized,
+            window.occlusionState.contains(.visible),
+            page.nativeView.bounds.width >= 100, page.nativeView.bounds.height >= 100
+        else { return false }
+        return true
     }
 
     /// Whether `tabID` is an open web tab of a Space that is neither private nor locked.
@@ -158,7 +270,12 @@ final class OrbitQuickTabSwitcherController {
         guard pressureSource == nil else { return }
         let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
         source.setEventHandler { [weak self] in
-            MainActor.assumeIsolated { self?.cachedSnapshots.removeAll() }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.cachedSnapshots.removeAll()
+                self.queuedCaptures.removeAll()
+                for tabID in self.inFlightCaptures.keys { _ = self.nextGeneration(for: tabID) }
+            }
         }
         pressureSource = source
         source.resume()

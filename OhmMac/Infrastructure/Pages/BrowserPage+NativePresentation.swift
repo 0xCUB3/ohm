@@ -9,10 +9,19 @@ extension BrowserPage {
 
     /// Issue synchronously so drag pickup can request the current frame before
     /// changing its presentation. A missing image never reveals another page.
+    /// When `shouldDecode` returns false at completion, raw bytes are dropped
+    /// without decoding an `NSImage`.
     func captureViewport(
         width: CGFloat? = nil,
+        shouldDecode: (@MainActor () -> Bool)? = nil,
         completion: @escaping @MainActor (NSImage?) -> Void
     ) {
-        enginePage.capture(width: width) { completion($0.flatMap(NSImage.init(data:))) }
+        enginePage.capture(width: width) { data in
+            guard shouldDecode?() ?? true else {
+                completion(nil)
+                return
+            }
+            completion(data.flatMap(NSImage.init(data:)))
+        }
     }
 }
