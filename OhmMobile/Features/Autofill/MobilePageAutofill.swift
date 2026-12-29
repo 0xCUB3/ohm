@@ -16,7 +16,6 @@ final class MobilePageAutofill: PageAutofilling {
     // MARK: - Static Variables
 
     private static let margin: CGFloat = 8
-    private static let watchInterval = Duration.milliseconds(500)
     private static let focusScript = """
         let field = document.activeElement;
         while (field?.shadowRoot?.activeElement) field = field.shadowRoot.activeElement;
@@ -47,10 +46,17 @@ final class MobilePageAutofill: PageAutofilling {
     private var group: UIBarButtonItemGroup?
     private var isFilling = false
     private var loading: Task<Void, Never>?
+    private var recheckTask: Task<Void, Never>?
+    private var watchedOfferID: UUID?
+    private nonisolated(unsafe) var watchObservers: [NSObjectProtocol] = []
 
     // MARK: - Initializers
 
     init(page: MobileBrowserPage) { self.page = page }
+
+    deinit {
+        for observer in watchObservers { NotificationCenter.default.removeObserver(observer) }
+    }
 
     // MARK: - Actions - Following
 
@@ -72,6 +78,7 @@ final class MobilePageAutofill: PageAutofilling {
         guard request?.id != requestID else { return }
         requestID = request?.id
         loading?.cancel()
+        stopWatching()
         guard let request, let browser = store(offering: request) else { return hide() }
         loading = Task { [weak self] in await self?.offer(request, from: browser) }
     }
@@ -89,16 +96,78 @@ final class MobilePageAutofill: PageAutofilling {
         guard !Task.isCancelled, requestID == request.id, store(offering: request) != nil else { return }
         guard holdsFocus else { return hide() }
         offer = found
-        while !Task.isCancelled {
-            try? await Task.sleep(for: Self.watchInterval)
-            guard !Task.isCancelled, !isFilling else { continue }
-            if store(offering: request) == nil { return hide() }
-            if await !self.holdsFocus(in: frame, marks: false), !Task.isCancelled, !isFilling {
-                hide()
+        watchOffer(request)
+    }
+
+    private func watchOffer(_ request: BrowserCredentialFillRequest) {
+        stopWatching()
+        watchedOfferID = request.id
+        watchStore(for: request)
+        let center = NotificationCenter.default
+        watchObservers = [
+            center.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main) {
+                [weak self] _ in
+                Task { @MainActor [weak self] in self?.recheckFocus(for: request) }
+            },
+            center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) {
+                [weak self] _ in
+                Task { @MainActor [weak self] in self?.recheckFocus(for: request) }
+            },
+            center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) {
+                [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.watchedOfferID == request.id else { return }
+                    if self.page?.webView.window == nil || self.store(offering: request) == nil {
+                        self.hide()
+                        self.page?.credentialState.dismissFillRequest()
+                    }
+                }
+            },
+        ]
+    }
+
+    private func watchStore(for request: BrowserCredentialFillRequest) {
+        guard watchedOfferID == request.id, offer != nil else { return }
+        var isAllowed = false
+        withObservationTracking {
+            isAllowed = store(offering: request) != nil
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.watchStore(for: request)
+            }
+        }
+        if !isAllowed {
+            hide()
+            page?.credentialState.dismissFillRequest()
+        }
+    }
+
+    private func recheckFocus(for request: BrowserCredentialFillRequest) {
+        recheckTask?.cancel()
+        recheckTask = Task { @MainActor [weak self] in
+            guard let self, self.watchedOfferID == request.id, !self.isFilling, let page = self.page else { return }
+            guard page.webView.window != nil, self.store(offering: request) != nil,
+                let frame = page.credentialState.fillTarget(for: request.id)?.frame
+            else {
+                self.hide()
                 page.credentialState.dismissFillRequest()
                 return
             }
+            let stillFocused = await self.holdsFocus(in: frame, marks: false)
+            guard !Task.isCancelled, self.watchedOfferID == request.id, !self.isFilling else { return }
+            if !stillFocused {
+                self.hide()
+                page.credentialState.dismissFillRequest()
+            }
         }
+    }
+
+    private func stopWatching() {
+        watchedOfferID = nil
+        recheckTask?.cancel()
+        recheckTask = nil
+        for observer in watchObservers { NotificationCenter.default.removeObserver(observer) }
+        watchObservers.removeAll()
     }
 
     private func found(for request: BrowserCredentialFillRequest, from browser: BrowserStore) async -> Offer {
@@ -144,6 +213,7 @@ final class MobilePageAutofill: PageAutofilling {
         guard !isFilling, let request = page?.credentialState.fillRequest else { return }
         isFilling = true
         defer { isFilling = false }
+        guard await validateFillTarget(for: request) else { return }
         do {
             switch account.mark {
             case .passkey: try await sign(with: account.id, for: request)
@@ -162,12 +232,26 @@ final class MobilePageAutofill: PageAutofilling {
         guard !isFilling, let request = page?.credentialState.fillRequest, takesNewPassword(request) else { return }
         isFilling = true
         defer { isFilling = false }
+        guard await validateFillTarget(for: request) else { return }
         do {
             try await fillStrongPassword(for: request)
             hide()
         } catch {
             postFailure()
         }
+    }
+
+    private func validateFillTarget(for request: BrowserCredentialFillRequest) async -> Bool {
+        guard let page, page.webView.window != nil,
+            let frame = page.credentialState.fillTarget(for: request.id)?.frame,
+            store(offering: request) != nil,
+            await holdsFocus(in: frame, marks: false)
+        else {
+            hide()
+            self.page?.credentialState.dismissFillRequest()
+            return false
+        }
+        return true
     }
 
     /// Opens the person's saved passwords, by the rules the bar itself was offered under.
@@ -271,7 +355,10 @@ final class MobilePageAutofill: PageAutofilling {
         return UIBarButtonItem(customView: button)
     }
 
-    func hide() { offer = nil }
+    func hide() {
+        stopWatching()
+        offer = nil
+    }
 }
 
 struct MobileAutofillBar: View {

@@ -28,17 +28,23 @@ final class OrbitAskScratchpadStore {
     // MARK: - Static Variables
 
     static let shared = OrbitAskScratchpadStore()
-    static let defaultHeight: CGFloat = 220
+    nonisolated static let defaultHeight: CGFloat = 220
     static let maxHeight: CGFloat = 720
     static let maxExportDimension: CGFloat = 1_600
-    static let maxExportBytes = 900_000
+    nonisolated static let maxExportBytes = 900_000
     private static let margin: CGFloat = 24
     private static let growthThreshold: CGFloat = 56
     private static let growthStep: CGFloat = 120
+    private static let saveDebounce: Duration = .milliseconds(350)
 
     // MARK: - Variables
 
     @ObservationIgnored private let archive: OhmLocalArchive<PersistedState>
+    @ObservationIgnored private var encodedDrawings: [Key: Data] = [:]
+    @ObservationIgnored private var dirtyDrawings: Set<Key> = []
+    @ObservationIgnored private var drawingRevisions: [Key: UInt64] = [:]
+    @ObservationIgnored private var persistGeneration: UInt64 = 0
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
     private var drawings: [Key: PKDrawing] = [:]
     private var heights: [Key: CGFloat] = [:]
     private var openComposerChats: Set<UUID?> = []
@@ -53,6 +59,7 @@ final class OrbitAskScratchpadStore {
             guard let drawing = try? PKDrawing(data: entry.drawing), !drawing.strokes.isEmpty else { continue }
             let key = Key(chatID: entry.chatID, turnID: entry.turnID)
             drawings[key] = drawing
+            encodedDrawings[key] = entry.drawing
             heights[key] = min(Self.maxHeight, max(Self.defaultHeight, entry.height))
         }
         openComposerChats = Set(saved.openComposerChats)
@@ -62,29 +69,41 @@ final class OrbitAskScratchpadStore {
     // MARK: - Actions - State
 
     func drawing(for key: Key) -> PKDrawing { drawings[key] ?? PKDrawing() }
+    func revision(for key: Key) -> UInt64 { drawingRevisions[key] ?? 0 }
     func height(for key: Key) -> CGFloat { heights[key] ?? Self.defaultHeight }
     func isComposerOpen(for chatID: UUID?) -> Bool { openComposerChats.contains(chatID) }
     func isTurnDismissed(_ turnID: UUID) -> Bool { dismissedTurns.contains(turnID) }
-    func setDrawing(_ drawing: PKDrawing, for key: Key) {
-        if drawing.strokes.isEmpty { return clear(key) }
+    @discardableResult
+    func setDrawing(_ drawing: PKDrawing, for key: Key) -> UInt64 {
+        if drawing.strokes.isEmpty {
+            clear(key)
+            return revision(for: key)
+        }
         drawings[key] = drawing
+        dirtyDrawings.insert(key)
+        let next = (drawingRevisions[key] ?? 0) &+ 1
+        drawingRevisions[key] = next
         let needed = drawing.bounds.maxY + Self.growthThreshold
         let current = heights[key] ?? Self.defaultHeight
         if needed > current { heights[key] = min(Self.maxHeight, max(current + Self.growthStep, needed)) }
-        saveSoon()
+        scheduleSave()
+        return next
     }
     func clear(_ key: Key) {
         drawings.removeValue(forKey: key)
+        encodedDrawings.removeValue(forKey: key)
+        dirtyDrawings.remove(key)
         heights.removeValue(forKey: key)
-        saveSoon()
+        drawingRevisions[key] = (drawingRevisions[key] ?? 0) &+ 1
+        scheduleSave()
     }
     func setComposerOpen(_ isOpen: Bool, for chatID: UUID?) {
         if isOpen { openComposerChats.insert(chatID) } else { openComposerChats.remove(chatID) }
-        saveSoon()
+        scheduleSave()
     }
     func dismissTurn(_ turnID: UUID) {
         dismissedTurns.insert(turnID)
-        saveSoon()
+        scheduleSave()
     }
     /// Moves any unsent strokes from an inline turn pad into the manual composer pad so only one pad shows.
     func adoptDrawing(from source: Key, to destination: Key) {
@@ -93,33 +112,159 @@ final class OrbitAskScratchpadStore {
         }
         if drawings[destination]?.strokes.isEmpty ?? true {
             drawings[destination] = sourceDrawing
+            if let sourceData = encodedDrawings[source], !dirtyDrawings.contains(source) {
+                encodedDrawings[destination] = sourceData
+                dirtyDrawings.remove(destination)
+            } else {
+                dirtyDrawings.insert(destination)
+            }
+            drawingRevisions[destination] = (drawingRevisions[destination] ?? 0) &+ 1
             if let sourceHeight = heights[source] { heights[destination] = sourceHeight }
         }
         clear(source)
     }
-    /// Every change is already on its way to the file, so this only waits for it.
-    func saveNow() { archive.flush() }
-    private func saveSoon() {
+
+    /// Synchronously persists any dirty drawings and waits for queued archive writes (used on app background/exit).
+    func saveNow() {
+        saveTask?.cancel()
+        saveTask = nil
+        persistGeneration &+= 1
+        guard !dirtyDrawings.isEmpty else {
+            archive.flush()
+            return
+        }
+        for key in dirtyDrawings {
+            if let drawing = drawings[key], !drawing.strokes.isEmpty {
+                encodedDrawings[key] = drawing.dataRepresentation()
+            } else {
+                encodedDrawings.removeValue(forKey: key)
+            }
+        }
+        dirtyDrawings.removeAll()
+        archive.write(currentPersistedState())
+    }
+
+    private func scheduleSave() {
+        persistGeneration &+= 1
+        saveTask?.cancel()
+        saveTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: Self.saveDebounce) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.saveTask = nil
+            await self.persistDirtyChanges()
+        }
+    }
+
+    private func captureSaveSnapshot() -> (
+        generation: UInt64,
+        dirty: [(key: Key, revision: UInt64, data: @Sendable () -> Data?)],
+        encoded: [Key: Data],
+        heights: [Key: CGFloat],
+        openComposerChats: [UUID?],
+        dismissedTurns: [UUID]
+    ) {
+        let dirtySnapshot = dirtyDrawings.map { key -> (key: Key, revision: UInt64, data: @Sendable () -> Data?) in
+            let drawing = drawings[key]
+            let revision = drawingRevisions[key] ?? 0
+            return (
+                key: key,
+                revision: revision,
+                data: {
+                    guard let drawing, !drawing.strokes.isEmpty else { return nil }
+                    return drawing.dataRepresentation()
+                }
+            )
+        }
+        return (
+            generation: persistGeneration,
+            dirty: dirtySnapshot,
+            encoded: encodedDrawings,
+            heights: heights,
+            openComposerChats: Array(openComposerChats),
+            dismissedTurns: Array(dismissedTurns)
+        )
+    }
+
+    private func persistDirtyChanges() async {
+        let snapshot = captureSaveSnapshot()
+        let encodedResults = await Task.detached(priority: .utility) {
+            Self.encodeDirty(snapshot.dirty)
+        }.value
+        guard !Task.isCancelled, snapshot.generation == persistGeneration else { return }
+        applyEncodedResults(encodedResults)
+        archive.writeSoon(currentPersistedState())
+    }
+
+    private func applyEncodedResults(_ results: [(key: Key, revision: UInt64, data: Data?)]) {
+        for item in results where (drawingRevisions[item.key] ?? 0) == item.revision {
+            if let data = item.data {
+                encodedDrawings[item.key] = data
+            } else {
+                encodedDrawings.removeValue(forKey: item.key)
+            }
+            dirtyDrawings.remove(item.key)
+        }
+    }
+
+    private func currentPersistedState() -> PersistedState {
         let entries = drawings.compactMap { key, drawing -> PersistedState.Entry? in
-            guard !drawing.strokes.isEmpty else { return nil }
+            guard !drawing.strokes.isEmpty, let data = encodedDrawings[key] else { return nil }
             return .init(
-                chatID: key.chatID, turnID: key.turnID, drawing: drawing.dataRepresentation(),
+                chatID: key.chatID, turnID: key.turnID, drawing: data,
                 height: heights[key] ?? Self.defaultHeight)
         }
-        archive.writeSoon(
-            .init(entries: entries, openComposerChats: Array(openComposerChats), dismissedTurns: Array(dismissedTurns)))
+        return .init(
+            entries: entries, openComposerChats: Array(openComposerChats), dismissedTurns: Array(dismissedTurns))
+    }
+
+    nonisolated private static func encodeDirty(
+        _ items: [(key: Key, revision: UInt64, data: @Sendable () -> Data?)]
+    ) -> [(key: Key, revision: UInt64, data: Data?)] {
+        items.map { ($0.key, $0.revision, $0.data()) }
     }
 
     // MARK: - Actions - Exporting
 
-    /// Renders a trimmed white-background image (<= 1,600 px, <= 900 KB) into the caches folder.
-    func exportImage(for key: Key) -> URL? {
+    /// Flushes unsent drawing state and renders a trimmed white-background image (<= 1,600 px, <= 900 KB) off main.
+    func exportImage(for key: Key) async -> URL? {
         let drawing = drawing(for: key)
         guard !drawing.strokes.isEmpty, drawing.bounds.width > 0, drawing.bounds.height > 0 else { return nil }
+        saveTask?.cancel()
+        saveTask = nil
+        persistGeneration &+= 1
+        let snapshot = captureSaveSnapshot()
+        let archive = self.archive
         let padded = drawing.bounds.insetBy(dx: -Self.margin, dy: -Self.margin)
         let crop = CGRect(
             origin: padded.origin, size: CGSize(width: max(32, padded.width), height: max(32, padded.height)))
         let scale = min(2.0, Self.maxExportDimension / max(crop.width, crop.height))
+        let result = await Task.detached(priority: .userInitiated) {
+            let encodedResults = Self.encodeDirty(snapshot.dirty)
+            var mergedEncoded = snapshot.encoded
+            for item in encodedResults {
+                if let data = item.data {
+                    mergedEncoded[item.key] = data
+                } else {
+                    mergedEncoded.removeValue(forKey: item.key)
+                }
+            }
+            let entries = mergedEncoded.compactMap { entryKey, data -> PersistedState.Entry? in
+                PersistedState.Entry(
+                    chatID: entryKey.chatID, turnID: entryKey.turnID, drawing: data,
+                    height: snapshot.heights[entryKey] ?? Self.defaultHeight)
+            }
+            archive.write(
+                PersistedState(
+                    entries: entries, openComposerChats: snapshot.openComposerChats,
+                    dismissedTurns: snapshot.dismissedTurns))
+            let url = Self.renderAndStageImage(drawing: drawing, crop: crop, scale: scale)
+            return (url: url, encodedResults: encodedResults)
+        }.value
+        applyEncodedResults(result.encodedResults)
+        return result.url
+    }
+
+    nonisolated private static func renderAndStageImage(drawing: PKDrawing, crop: CGRect, scale: CGFloat) -> URL? {
         let format = UIGraphicsImageRendererFormat()
         format.scale = scale
         format.opaque = true
@@ -170,6 +315,7 @@ struct OrbitAskScratchpadView: View {
     let onSend: (URL) -> Void
     @State private var store = OrbitAskScratchpadStore.shared
     @State private var canvasReference = CanvasBox()
+    @State private var isExporting = false
     private var hasDrawing: Bool { !store.drawing(for: key).strokes.isEmpty }
     private var canvasHeight: CGFloat { store.height(for: key) }
 
@@ -179,7 +325,9 @@ struct OrbitAskScratchpadView: View {
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         VStack(spacing: 0) {
             OrbitAskScratchpadCanvas(
-                drawing: Binding(get: { store.drawing(for: key) }, set: { store.setDrawing($0, for: key) }),
+                drawing: store.drawing(for: key),
+                revision: store.revision(for: key),
+                onDrawingChanged: { store.setDrawing($0, for: key) },
                 box: canvasReference
             )
             .frame(height: canvasHeight).animation(OhmMotion.micro, value: canvasHeight)
@@ -189,7 +337,7 @@ struct OrbitAskScratchpadView: View {
                     canvasReference.canvas?.drawing = PKDrawing()
                     store.clear(key)
                 }
-                .frame(width: 34, height: 34).contentShape(Circle()).disabled(!hasDrawing)
+                .frame(width: 34, height: 34).contentShape(Circle()).disabled(!hasDrawing || isExporting)
                 Spacer(minLength: 0)
                 if let onClose {
                     Button("Close", systemImage: "xmark") {
@@ -199,13 +347,18 @@ struct OrbitAskScratchpadView: View {
                     .frame(width: 34, height: 34).contentShape(Circle())
                 }
                 Button("Send", systemImage: "arrow.up") {
-                    guard let url = store.exportImage(for: key) else { return }
-                    canvasReference.putToolsAway()
-                    onSend(url)
+                    guard !isExporting else { return }
+                    isExporting = true
+                    Task { @MainActor in
+                        defer { isExporting = false }
+                        guard let url = await store.exportImage(for: key) else { return }
+                        canvasReference.putToolsAway()
+                        onSend(url)
+                    }
                 }
                 .font(.footnote.weight(.bold)).frame(width: 30, height: 30).foregroundStyle(.white)
                 .background(Color.black.opacity(hasDrawing && canSend ? 1 : 0.25), in: .circle)
-                .contentShape(.circle.inset(by: -7)).disabled(!hasDrawing || !canSend)
+                .contentShape(.circle.inset(by: -7)).disabled(!hasDrawing || !canSend || isExporting)
             }
             .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(Color.black.opacity(0.75))
             .padding(.horizontal, 10).padding(.vertical, 6).background(Color(white: 0.97))
@@ -245,7 +398,9 @@ private final class CanvasBox {
 private struct OrbitAskScratchpadCanvas: UIViewRepresentable {
     // MARK: - Variables
 
-    @Binding var drawing: PKDrawing
+    let drawing: PKDrawing
+    let revision: UInt64
+    let onDrawingChanged: (PKDrawing) -> UInt64
     let box: CanvasBox
 
     // MARK: - Actions
@@ -268,7 +423,7 @@ private struct OrbitAskScratchpadCanvas: UIViewRepresentable {
         tap.cancelsTouchesInView = false
         tap.delegate = context.coordinator
         canvas.addGestureRecognizer(tap)
-        context.coordinator.lastDrawingData = drawing.dataRepresentation()
+        context.coordinator.lastStoreRevision = revision
         box.canvas = canvas
         DispatchQueue.main.async { [box] in box.showTools() }
         return canvas
@@ -276,11 +431,10 @@ private struct OrbitAskScratchpadCanvas: UIViewRepresentable {
     func updateUIView(_ canvas: PKCanvasView, context: Context) {
         context.coordinator.parent = self
         box.canvas = canvas
-        let incoming = drawing.dataRepresentation()
-        guard incoming != context.coordinator.lastDrawingData else { return }
+        guard revision != context.coordinator.lastStoreRevision else { return }
         context.coordinator.isUpdatingFromBinding = true
         canvas.drawing = drawing
-        context.coordinator.lastDrawingData = incoming
+        context.coordinator.lastStoreRevision = revision
         context.coordinator.isUpdatingFromBinding = false
     }
     static func dismantleUIView(_ canvas: PKCanvasView, coordinator: Coordinator) {
@@ -292,7 +446,7 @@ private struct OrbitAskScratchpadCanvas: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, PKCanvasViewDelegate, UIGestureRecognizerDelegate {
         var parent: OrbitAskScratchpadCanvas
-        var lastDrawingData = Data()
+        var lastStoreRevision: UInt64 = 0
         var isUpdatingFromBinding = false
         init(parent: OrbitAskScratchpadCanvas) { self.parent = parent }
         @objc func handleTap(_ recognizer: UITapGestureRecognizer) { parent.box.showTools() }
@@ -302,8 +456,7 @@ private struct OrbitAskScratchpadCanvas: UIViewRepresentable {
         ) -> Bool { true }
         func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
             guard !isUpdatingFromBinding else { return }
-            lastDrawingData = canvasView.drawing.dataRepresentation()
-            parent.drawing = canvasView.drawing
+            lastStoreRevision = parent.onDrawingChanged(canvasView.drawing)
         }
         func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) { parent.box.showTools() }
     }

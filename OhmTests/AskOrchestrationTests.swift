@@ -579,6 +579,33 @@ final class AskOrchestrationTests: XCTestCase {
             OhmRemoteAskBackend.isSafeToFallbackLocally(DeviceLinkError.transportClosed, enteredSend: true))
         XCTAssertFalse(
             OhmRemoteAskBackend.isSafeToFallbackLocally(DeviceLinkError.handshakeFailed("post"), enteredSend: true))
+
+        // Healthy ordered live streams reconcile gently; gaps, terminal events, and disconnects recover immediately.
+        XCTAssertEqual(
+            OhmRemoteAskBackend.pollDelay(
+                hasGap: false, hasTerminalEvent: false, liveStreamActive: true, sawLiveFrame: true,
+                sawSequencedLiveFrame: true),
+            .seconds(10))
+        XCTAssertEqual(
+            OhmRemoteAskBackend.pollDelay(
+                hasGap: false, hasTerminalEvent: false, liveStreamActive: true, sawLiveFrame: true,
+                sawSequencedLiveFrame: false),
+            .seconds(2))
+        XCTAssertEqual(
+            OhmRemoteAskBackend.pollDelay(
+                hasGap: true, hasTerminalEvent: false, liveStreamActive: true, sawLiveFrame: true,
+                sawSequencedLiveFrame: true),
+            .milliseconds(100))
+        XCTAssertEqual(
+            OhmRemoteAskBackend.pollDelay(
+                hasGap: false, hasTerminalEvent: true, liveStreamActive: true, sawLiveFrame: true,
+                sawSequencedLiveFrame: true),
+            .milliseconds(100))
+        XCTAssertEqual(
+            OhmRemoteAskBackend.pollDelay(
+                hasGap: false, hasTerminalEvent: false, liveStreamActive: false, sawLiveFrame: true,
+                sawSequencedLiveFrame: true),
+            .milliseconds(700))
     }
 
     func testOffloadFailsClosedOnUnresolvedSpaceOwnership() async throws {

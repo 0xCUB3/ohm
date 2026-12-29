@@ -44,6 +44,71 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         }
     }
 
+    private struct DetailRequestKey: Equatable {
+        let threadID: UUID
+        let session: RemoteChatSessionSummary
+        let turnsPointer: UnsafeRawPointer?
+        let turnsCount: Int
+    }
+
+    private struct InFlightDetail {
+        let token: UUID
+        let key: DetailRequestKey
+        /// Held alive so `key.turnsPointer` cannot be freed or mutated via CoW while this request runs.
+        let turns: [BrowserAskTurn]
+        let task: Task<RemoteChatSessionDetail, Never>
+    }
+
+    /// Converts, caches settled turns for, JSON-encodes, and size-bounds session details off the main actor.
+    private actor SessionDetailEncoder {
+        private struct CachedTurn {
+            let turn: BrowserAskTurn
+            let prompt: RemoteChatMessage
+            let reply: RemoteChatMessage
+        }
+
+        private static let maxCachedTurns = 256
+        private var settledTurns: [UUID: CachedTurn] = [:]
+        private var insertionOrder: [UUID] = []
+
+        func encode(session: RemoteChatSessionSummary, turns: [BrowserAskTurn]) -> RemoteChatSessionDetail {
+            var messages: [RemoteChatMessage] = []
+            messages.reserveCapacity(turns.count * 2)
+            for turn in turns {
+                if let cached = settledTurns[turn.id], cached.turn == turn {
+                    messages.append(cached.prompt)
+                    messages.append(cached.reply)
+                    continue
+                }
+                let (prompt, reply) = OhmMacDeviceLinkHost.messages(for: turn)
+                if !turn.state.isRunning {
+                    cache(turn: turn, prompt: prompt, reply: reply)
+                } else {
+                    settledTurns.removeValue(forKey: turn.id)
+                }
+                messages.append(prompt)
+                messages.append(reply)
+            }
+            return RemoteChatSessionDetail(session: session, messages: messages).boundedForTransport()
+        }
+
+        func clear() {
+            settledTurns.removeAll()
+            insertionOrder.removeAll()
+        }
+
+        private func cache(turn: BrowserAskTurn, prompt: RemoteChatMessage, reply: RemoteChatMessage) {
+            if settledTurns[turn.id] == nil {
+                insertionOrder.append(turn.id)
+            }
+            settledTurns[turn.id] = CachedTurn(turn: turn, prompt: prompt, reply: reply)
+            while insertionOrder.count > Self.maxCachedTurns {
+                let evicted = insertionOrder.removeFirst()
+                settledTurns.removeValue(forKey: evicted)
+            }
+        }
+    }
+
     // MARK: - Static Variables
 
     nonisolated private static let logger = Logger(subsystem: "app.ohm.browser", category: "DeviceLinkHost")
@@ -77,6 +142,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     private var foldersRead: Set<String> = []
     /// The worktrees being made for chats of other devices, by chat, since a device that hears nothing asks again.
     private var worktrees: [UUID: Task<(path: String, branch: String), any Error>] = [:]
+    private let detailEncoder = SessionDetailEncoder()
+    private var inFlightDetails: [UUID: InFlightDetail] = [:]
     private(set) var isHosting = false
     private(set) var listeningPort: UInt16?
     private(set) var connected: Set<UUID> = []
@@ -145,6 +212,10 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         await takeover.stopAll(reason: .hostStopped)
         for client in remoteBrowserClients.values { client.end() }
         remoteBrowserClients.removeAll()
+        for entry in inFlightDetails.values { entry.task.cancel() }
+        inFlightDetails.removeAll()
+        let encoder = detailEncoder
+        Task { await encoder.clear() }
         stopStream(&eventContinuation, &eventBroadcastTask)
         stopStream(&chatsContinuation, &chatsTask)
         for report in reports.values { ended(report.peer.sessionID, on: report.peer.peerID) }
@@ -1031,7 +1102,40 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         return shared
     }
 
-    private func detail(_ id: UUID) -> RemoteChatSessionDetail? { shareableThread(id).map { detail($0.thread) } }
+    private func detail(_ id: UUID) async -> RemoteChatSessionDetail? {
+        guard let (_, thread) = shareableThread(id) else { return nil }
+        return await encodedDetail(for: thread, requireShareableAfter: true)
+    }
+
+    private func encodedDetail(
+        for thread: BrowserAskThread, includeLiveSecretPrompts: Bool = true, requireShareableAfter: Bool = false
+    ) async -> RemoteChatSessionDetail? {
+        // Ask may not have been on yet when hosting began.
+        installEventForwarder()
+        let turns = thread.turns
+        let session = detailSummary(thread, includeLiveSecretPrompts: includeLiveSecretPrompts)
+        let key = DetailRequestKey(
+            threadID: thread.id,
+            session: session,
+            turnsPointer: turns.withUnsafeBufferPointer { UnsafeRawPointer($0.baseAddress) },
+            turnsCount: turns.count)
+        let encoded: RemoteChatSessionDetail
+        if let existing = inFlightDetails[thread.id], existing.key == key {
+            encoded = await existing.task.value
+        } else {
+            let token = UUID()
+            let encoder = detailEncoder
+            let task = Task { await encoder.encode(session: session, turns: turns) }
+            inFlightDetails[thread.id] = InFlightDetail(token: token, key: key, turns: turns, task: task)
+            encoded = await task.value
+            if inFlightDetails[thread.id]?.token == token {
+                inFlightDetails.removeValue(forKey: thread.id)
+            }
+        }
+        guard !Task.isCancelled else { return nil }
+        if requireShareableAfter, shareableThread(thread.id) == nil { return nil }
+        return encoded
+    }
 
     private func hasPendingSecret(_ thread: BrowserAskThread, in ask: AskSessionStore?) -> Bool {
         thread.hasPendingSecretPrompt || ask?.pendingSecretPrompts[thread.id] != nil
@@ -1041,22 +1145,22 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     /// worktree, and where that can't be had, or its folder is gone, it says so instead of working anywhere else.
     private func receive(_ request: RemoteChatSendRequest, from peer: PeerContext) async -> RemoteChatSessionDetail? {
         guard let delegation = request.delegation, let id = request.sessionID, let ask = ask(), ask.thread(id) == nil
-        else { return send(request, from: peer) }
+        else { return await send(request, from: peer) }
         guard let folder = request.workspacePath else {
             return delegation.usesWorktree
                 ? refusal(of: request, message: String(localized: "A worktree needs a folder to make it from."))
-                : send(request, from: peer)
+                : await send(request, from: peer)
         }
         guard AskSessionStore.isFolder(folder) else {
             return refusal(of: request, message: String(localized: "The folder \(folder) isn’t on this Mac."))
         }
-        guard delegation.usesWorktree else { return send(request, from: peer) }
+        guard delegation.usesWorktree else { return await send(request, from: peer) }
         let making = worktrees[id] ?? Task { try await ask.createWorktree(for: delegation, in: folder) }
         worktrees[id] = making
         defer { worktrees[id] = nil }
         do {
             let worktree = try await making.value
-            let answer = send(request, from: peer, worktree: worktree)
+            let answer = await send(request, from: peer, worktree: worktree)
             if ask.thread(id) == nil {
                 await AgentWorktreeManager.removeWorktree(at: worktree.path, repoRoot: folder, branch: worktree.branch)
             }
@@ -1066,58 +1170,44 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         }
     }
 
+    private enum SendPreflight {
+        case proceed
+        case reply(RemoteChatSessionDetail?)
+    }
+
     func send(
         _ request: RemoteChatSendRequest, from peer: PeerContext? = nil,
         worktree: (path: String, branch: String)? = nil
-    ) -> RemoteChatSessionDetail? {
-        // A device that never heard back sends the same turn again.
-        if let turnID = request.turnID.flatMap(UUID.init(uuidString:)),
-            let (_, thread) = request.sessionID.flatMap({ shareableThread($0) }),
-            thread.turns.contains(where: { $0.id == turnID })
-        {
-            return detail(thread)
+    ) async -> RemoteChatSessionDetail? {
+        if case .reply(let rejected) = preflightSend(request) { return rejected }
+        let incomingAttachments = request.attachments ?? []
+        let attachments: [BrowserAskAttachment]
+        if incomingAttachments.isEmpty {
+            attachments = []
+        } else {
+            guard
+                let staged = await Task.detached(
+                    priority: .userInitiated,
+                    operation: {
+                        Self.writeAttachments(incomingAttachments)
+                    }
+                ).value
+            else {
+                Self.logger.warning("Rejected remote prompt with invalid attachment payload")
+                return nil
+            }
+            attachments = staged
         }
+        var adoptedAttachments = false
+        defer { if !adoptedAttachments { Self.removeAttachments(attachments) } }
+        guard !Task.isCancelled else { return nil }
+        // Re-check authorization, duplicate turn, secret prompt, and Space-lock state after staging off-main.
+        if case .reply(let outcome) = preflightSend(request) { return outcome }
         let core = application.browser.core
-        if let incomingDepth = request.delegatedDepth,
-            incomingDepth < 0 || incomingDepth > AgentDelegationLimits.maxDepth
+        if let existingID = request.sessionID, let existing = ask()?.thread(existingID),
+            let spaceID = request.spaceID, let own = existing.spaceID, core.state.space(own) == nil
         {
-            Self.logger.warning(
-                "Rejected remote send with out-of-range delegatedDepth \(incomingDepth, privacy: .public)")
-            return refusal(
-                of: request,
-                message: String(
-                    localized:
-                        "Maximum delegation depth (\(AgentDelegationLimits.maxDepth)) reached. Do the work yourself instead of delegating further."
-                ))
-        }
-        if let spaceID = request.spaceID,
-            !Self.isShareableSpace(spaceID, in: core, spaceAccess: application.spaceAccess)
-        {
-            return refusal(of: request)
-        }
-        if let side = request.sideContext {
-            for sideSpaceID in side.spaceIDs {
-                if !Self.isShareableSpace(sideSpaceID, in: core, spaceAccess: application.spaceAccess) {
-                    return refusal(of: request)
-                }
-            }
-        }
-        if let existingID = request.sessionID, let existing = ask()?.thread(existingID) {
-            guard isShareableThread(existing) else { return nil }
-            if hasPendingSecret(existing, in: ask()) {
-                Self.logger.warning(
-                    "Rejected remote send for chat \(existingID.uuidString, privacy: .public) while waiting for a private secret"
-                )
-                return refusal(
-                    of: request, hasPendingSecretPrompt: true,
-                    message: String(
-                        localized:
-                            "This chat is waiting for a private secret on your Mac. Respond or cancel it on your Mac first."
-                    ))
-            }
-            if let spaceID = request.spaceID, let own = existing.spaceID, core.state.space(own) == nil {
-                ask()?.place(existingID, in: spaceID)
-            }
+            ask()?.place(existingID, in: spaceID)
         }
         var page = page(request.activeTabURL, title: request.activeTabTitle)
         if let quotes = request.quotes, !quotes.isEmpty {
@@ -1150,10 +1240,6 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 if entry.address == page?.address { putBackTabs.insert(entry.id) }
             }
         }
-        guard let attachments = Self.writeAttachments(request.attachments ?? []) else {
-            Self.logger.warning("Rejected remote prompt with invalid attachment payload")
-            return nil
-        }
         guard
             let thread = ask()?.hostTurn(
                 sessionID: request.sessionID,
@@ -1169,11 +1255,65 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 delegation: request.delegation, worktree: worktree, isOffloaded: request.isOffloaded == true,
                 compactLimit: AskCompactionLimit(tokens: request.compactLimit))
         else { return nil }
-        return detail(thread)
+        adoptedAttachments = true
+        return await encodedDetail(for: thread, requireShareableAfter: true)
+    }
+
+    /// Runs synchronous authorization and duplicate checks for `send`.
+    private func preflightSend(_ request: RemoteChatSendRequest) -> SendPreflight {
+        // A device that never heard back sends the same turn again.
+        if let turnID = request.turnID.flatMap(UUID.init(uuidString:)),
+            let (_, thread) = request.sessionID.flatMap({ shareableThread($0) }),
+            thread.turns.contains(where: { $0.id == turnID })
+        {
+            return .reply(detail(thread))
+        }
+        let core = application.browser.core
+        if let incomingDepth = request.delegatedDepth,
+            incomingDepth < 0 || incomingDepth > AgentDelegationLimits.maxDepth
+        {
+            Self.logger.warning(
+                "Rejected remote send with out-of-range delegatedDepth \(incomingDepth, privacy: .public)")
+            let reply = refusal(
+                of: request,
+                message: String(
+                    localized:
+                        "Maximum delegation depth (\(AgentDelegationLimits.maxDepth)) reached. Do the work yourself instead of delegating further."
+                ))
+            return .reply(reply)
+        }
+        if let spaceID = request.spaceID,
+            !Self.isShareableSpace(spaceID, in: core, spaceAccess: application.spaceAccess)
+        {
+            return .reply(refusal(of: request))
+        }
+        if let side = request.sideContext {
+            for sideSpaceID in side.spaceIDs {
+                if !Self.isShareableSpace(sideSpaceID, in: core, spaceAccess: application.spaceAccess) {
+                    return .reply(refusal(of: request))
+                }
+            }
+        }
+        if let existingID = request.sessionID, let existing = ask()?.thread(existingID) {
+            guard isShareableThread(existing) else { return .reply(nil) }
+            if hasPendingSecret(existing, in: ask()) {
+                Self.logger.warning(
+                    "Rejected remote send for chat \(existingID.uuidString, privacy: .public) while waiting for a private secret"
+                )
+                let reply = refusal(
+                    of: request, hasPendingSecretPrompt: true,
+                    message: String(
+                        localized:
+                            "This chat is waiting for a private secret on your Mac. Respond or cancel it on your Mac first."
+                    ))
+                return .reply(reply)
+            }
+        }
+        return .proceed
     }
 
     /// Validates incoming remote image attachments and writes them where the Mac keeps Ask attachments.
-    static func writeAttachments(_ incoming: [RemoteChatAttachment]) -> [BrowserAskAttachment]? {
+    nonisolated static func writeAttachments(_ incoming: [RemoteChatAttachment]) -> [BrowserAskAttachment]? {
         guard !incoming.isEmpty else { return [] }
         guard RemoteChatAttachment.areValid(incoming) else { return nil }
         let fm = FileManager.default
@@ -1196,6 +1336,15 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             }
         }
         return written
+    }
+
+    nonisolated private static func removeAttachments(_ attachments: [BrowserAskAttachment]) {
+        guard !attachments.isEmpty else { return }
+        let fm = FileManager.default
+        for attachment in attachments {
+            let folder = URL(filePath: attachment.path).deletingLastPathComponent()
+            try? fm.removeItem(at: folder)
+        }
     }
 
     private func refusal(
@@ -1356,7 +1505,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         return summary
     }
 
-    static func record(of turn: BrowserAskTurn) -> Data? {
+    nonisolated static func record(of turn: BrowserAskTurn) -> Data? {
         var turn = turn
         turn.prompt = ""
         turn.reply = ""
@@ -1366,32 +1515,47 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         return try? DeviceLinkCodec.encode(turn)
     }
 
+    nonisolated private static func messages(for turn: BrowserAskTurn) -> (
+        prompt: RemoteChatMessage, reply: RemoteChatMessage
+    ) {
+        var reply = RemoteChatMessage(
+            id: turn.id, role: "assistant", text: turn.linkingPlaces(in: turn.reply), timestamp: turn.startedAt,
+            isStreaming: turn.state.isRunning, routeLabel: turn.modelTitle,
+            errorMessage: turn.state.failureMessage, wasStopped: turn.state.endedEarly,
+            memoryReceipts: turn.memoryReceipts.isEmpty ? nil : turn.memoryReceipts.map(receipt),
+            pendingApprovals: turn.pendingApprovals.isEmpty ? nil : turn.pendingApprovals.map(approval),
+            actionReceipts: turn.actionReceipts.isEmpty ? nil : turn.actionReceipts.map(actionReceipt))
+        reply.record = record(of: turn)
+        let prompt = RemoteChatMessage(
+            id: promptID(turn.id), role: "user", text: turn.prompt, timestamp: turn.startedAt)
+        return (prompt, reply)
+    }
+
+    private func detailSummary(
+        _ thread: BrowserAskThread, includeLiveSecretPrompts: Bool = true
+    ) -> RemoteChatSessionSummary {
+        var session = summary(thread, includeLiveSecretPrompts: includeLiveSecretPrompts)
+        if let sent = streamSequenceByThread[thread.id], sent.turnID == thread.runningTurn?.id {
+            session.streamSequence = sent.sequence
+        }
+        return session
+    }
+
     private func detail(_ thread: BrowserAskThread, includeLiveSecretPrompts: Bool = true) -> RemoteChatSessionDetail {
         // Ask may not have been on yet when hosting began.
         installEventForwarder()
         var messages: [RemoteChatMessage] = []
         messages.reserveCapacity(thread.turns.count * 2)
         for turn in thread.turns {
-            var reply = RemoteChatMessage(
-                id: turn.id, role: "assistant", text: turn.linkingPlaces(in: turn.reply), timestamp: turn.startedAt,
-                isStreaming: turn.state.isRunning, routeLabel: turn.modelTitle,
-                errorMessage: turn.state.failureMessage, wasStopped: turn.state.endedEarly,
-                memoryReceipts: turn.memoryReceipts.isEmpty ? nil : turn.memoryReceipts.map(Self.receipt),
-                pendingApprovals: turn.pendingApprovals.isEmpty ? nil : turn.pendingApprovals.map(Self.approval),
-                actionReceipts: turn.actionReceipts.isEmpty ? nil : turn.actionReceipts.map(Self.actionReceipt))
-            reply.record = Self.record(of: turn)
-            messages.append(
-                .init(id: Self.promptID(turn.id), role: "user", text: turn.prompt, timestamp: turn.startedAt))
-            messages.append(reply)
+            let pair = Self.messages(for: turn)
+            messages.append(pair.prompt)
+            messages.append(pair.reply)
         }
-        var session = summary(thread, includeLiveSecretPrompts: includeLiveSecretPrompts)
-        if let sent = streamSequenceByThread[thread.id], sent.turnID == thread.runningTurn?.id {
-            session.streamSequence = sent.sequence
-        }
+        let session = detailSummary(thread, includeLiveSecretPrompts: includeLiveSecretPrompts)
         return RemoteChatSessionDetail(session: session, messages: messages).boundedForTransport()
     }
 
-    private static func approval(_ a: BrowserAskApproval) -> RemoteChatApproval {
+    nonisolated private static func approval(_ a: BrowserAskApproval) -> RemoteChatApproval {
         .init(
             id: a.id, summary: a.summary, site: a.site, toolName: a.toolName, kind: a.kind.rawValue,
             candidatePath: a.candidatePath, detail: a.detail, fieldDiffs: a.fieldDiffs.isEmpty ? nil : a.fieldDiffs,
@@ -1400,13 +1564,13 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             opensSettings: a.app?.opensSettings, canTakeover: a.canTakeover ? true : nil)
     }
 
-    private static func actionReceipt(_ r: BrowserAskActionReceipt) -> RemoteChatActionReceipt {
+    nonisolated private static func actionReceipt(_ r: BrowserAskActionReceipt) -> RemoteChatActionReceipt {
         .init(
             id: r.id, outcome: r.outcome.rawValue, summary: r.summary, detail: r.detail,
             folderPath: r.folderPath, timestamp: r.timestamp)
     }
 
-    private static func receipt(_ r: BrowserAskMemoryReceipt) -> RemoteChatMemoryReceipt {
+    nonisolated private static func receipt(_ r: BrowserAskMemoryReceipt) -> RemoteChatMemoryReceipt {
         .init(
             id: r.id, title: r.title, filePath: r.filePath, scopeLabel: r.scopeLabel,
             matchReason: r.matchReason, score: r.score, excerpt: r.excerpt ?? "", tokenCost: r.tokenCost)
@@ -1483,7 +1647,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         return true
     }
 
-    private static func promptID(_ id: UUID) -> UUID {
+    nonisolated private static func promptID(_ id: UUID) -> UUID {
         var bytes = id.uuid
         bytes.15 ^= 0xFF
         return UUID(uuid: bytes)
