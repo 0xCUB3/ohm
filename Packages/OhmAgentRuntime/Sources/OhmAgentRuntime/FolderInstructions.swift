@@ -47,11 +47,23 @@ public struct FolderInstructions: Sendable, Equatable {
         files.isEmpty ? nil : files.map { "Contents of \($0.path):\n\n\($0.text)" }.joined(separator: "\n\n")
     }
 
+    // MARK: - Actions - Paths
+
+    /// Whether `url` resolves to `home`, which is never treated as a chosen project folder.
+    public static func isHomeDirectory(
+        _ url: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> Bool {
+        let target = OhmWorkspaceService.canonicalPath(url.path) ?? url.path
+        let resolvedHome = OhmWorkspaceService.canonicalPath(home.path) ?? home.path
+        return target == resolvedHome
+    }
+
     // MARK: - Initializers
 
     public init(of folder: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser) {
         self.folder = OhmWorkspaceService.canonicalPath(folder.path) ?? folder.path
         let home = OhmWorkspaceService.canonicalPath(home.path) ?? home.path
+        guard self.folder != home else { return }
         let homeFolder = home as NSString
         for name in Self.globalRuleFiles {
             _ = take(homeFolder.appendingPathComponent(name))

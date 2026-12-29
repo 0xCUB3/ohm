@@ -408,6 +408,88 @@ struct AgentRuntimeHardeningTests {
         #expect(second.logs == ["eval2"])
     }
 
+    @Test("OhmJSREPL gate timeout does not leak the lock and stalled closeTab cannot hang evaluate")
+    func replGateTimeoutAndStalledCloseTabDoNotHang() async throws {
+        // 1. Concurrent waiter timing out on the gate leaves it usable after the first evaluation completes.
+        actor GateLatch {
+            var started = false
+            var startedWaiter: CheckedContinuation<Void, Never>?
+            var releaseWaiter: CheckedContinuation<Void, Never>?
+            func markStarted() async {
+                started = true
+                startedWaiter?.resume()
+                startedWaiter = nil
+                await withCheckedContinuation { releaseWaiter = $0 }
+            }
+            func waitStarted() async {
+                if started { return }
+                await withCheckedContinuation { startedWaiter = $0 }
+            }
+            func release() {
+                releaseWaiter?.resume()
+                releaseWaiter = nil
+            }
+        }
+        actor OpenTabBridge: StubOhmBrowserBridge {
+            let tabID = UUID()
+            func activeTabID() async -> UUID? { tabID }
+            func listTabs(includePrivate: Bool) async -> [AgentTabSummary] {
+                [
+                    AgentTabSummary(
+                        id: tabID, title: "Open", urlString: "https://example.com",
+                        isPrivate: false, isActive: true, engine: .webkit)
+                ]
+            }
+        }
+        let openLatch = GateLatch()
+        let openRepl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: OpenTabBridge()), timeoutSeconds: 0.25)
+        let pausePolicy = AgentPolicyContext(
+            trustDialMode: .ask,
+            approvalHandler: { _ in
+                await openLatch.markStarted()
+                return false
+            })
+        let holder = Task {
+            try await openRepl.evaluate(
+                "await attachActiveBrowserTab(); await navigate('https://example.com/checkout');",
+                context: pausePolicy)
+        }
+        await openLatch.waitStarted()
+        let secondError = await #expect(throws: OhmJSREPLError.self) {
+            try await openRepl.evaluate("return 42;")
+        }
+        if case .executionTimedOut(_, let pending, _) = secondError {
+            #expect(pending == ["waiting for previous browser_repl"])
+        }
+        await openLatch.release()
+        _ = await holder.result
+        let recovered = try await openRepl.evaluate("return 1 + 2;")
+        #expect(recovered.valueJSON == "3")
+
+        // 2. A stalled closeTab on an owned tab after a script succeeds does not hang evaluate() or block the next call.
+        actor StalledCloseTabBridge: StubOhmBrowserBridge {
+            func openTab(url: URL, background: Bool) async throws -> AgentTabSummary {
+                AgentTabSummary(
+                    id: UUID(), title: "Opened", urlString: url.absoluteString,
+                    isPrivate: false, isActive: false, engine: .webkit)
+            }
+            func closeTab(id: UUID) async -> Bool {
+                try? await Task.sleep(for: .seconds(10))
+                return true
+            }
+        }
+        let closeRepl = OhmJSREPL(
+            dispatcher: AgentToolDispatcher(bridge: StalledCloseTabBridge()), timeoutSeconds: 0.25)
+        let start = ContinuousClock.now
+        let result = try await closeRepl.evaluate(
+            "closeTabsOnExit(); await openTab('https://example.com'); return 'ok';")
+        let elapsed = start.duration(to: .now)
+        #expect(result.valueJSON == "\"ok\"")
+        #expect(elapsed < .seconds(2))
+        let followUp = try await closeRepl.evaluate("return 'after';")
+        #expect(followUp.valueJSON == "\"after\"")
+    }
+
     // MARK: - Workspace Read Overflow Guard
 
     @Test("OhmWorkspaceService.read clamps Int.min startLine without trapping")

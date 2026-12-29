@@ -70,6 +70,40 @@ struct AgentWorkReaderTests {
         #expect(starts == 1)
     }
 
+    @Test("Codex native subAgentActivity maps to agent timeline steps with short name, status, and model")
+    func codexSubAgentActivity() {
+        let started = object(
+            #"{"id":"sa-1","type":"subAgentActivity","kind":"started","agentPath":"/root/twitter","agentThreadId":"thr-1","model":"gpt-6.3-astra"}"#
+        )
+        let interacted = object(
+            #"{"id":"sa-2","type":"SubAgentActivity","kind":"interacted","agentPath":"/root/forums","agentThreadId":"thr-2"}"#
+        )
+        let completed = object(
+            #"{"id":"sa-3","type":"subAgentActivity","kind":"completed","agentPath":"/root/benchmarks","agentThreadId":"thr-3","model":"gpt-6.3-astra","summary":"Done benchmarking"}"#
+        )
+        let bare = object(#"{"id":"sa-4","type":"subAgentActivity"}"#)
+
+        let d1 = CodexHarness.codexToolDetail(itemType: "subAgentActivity", item: started)
+        #expect(d1?.name == "agent" && d1?.kind == .agent && d1?.target == "twitter · started · gpt-6.3-astra")
+        let d2 = CodexHarness.codexToolDetail(itemType: "SubAgentActivity", item: interacted)
+        #expect(d2?.name == "agent" && d2?.kind == .agent && d2?.target == "forums · interacted")
+        let d3 = CodexHarness.codexToolDetail(itemType: "subAgentActivity", item: completed)
+        #expect(
+            d3?.name == "agent_wait" && d3?.kind == .agent
+                && d3?.target == "benchmarks · completed · gpt-6.3-astra")
+        let d4 = CodexHarness.codexToolDetail(itemType: "subAgentActivity", item: bare)
+        #expect(d4?.name == "agent" && d4?.kind == .agent && d4?.target == "Subagent")
+
+        var reader = AgentWorkReader()
+        let events =
+            reader.codex("item/started", ["item": started])
+            + reader.codex("item/started", ["item": interacted])
+            + reader.codex("item/completed", ["item": completed])
+        #expect(work(of: "sa-1", in: events).input == "twitter · started · gpt-6.3-astra (thr-1)")
+        #expect(work(of: "sa-2", in: events).input == "forums · interacted (thr-2)")
+        #expect(work(of: "sa-3", in: events).output == "Done benchmarking")
+    }
+
     @Test("A file written over shows what changed in it")
     func writtenOver() {
         var reader = AgentWorkReader()

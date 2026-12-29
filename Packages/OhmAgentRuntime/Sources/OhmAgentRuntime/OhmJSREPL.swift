@@ -94,27 +94,39 @@ private let jscTerminateCallback: @convention(c) (JSContextRef?, UnsafeMutableRa
 }
 
 private final class EvaluationGate: Sendable {
+    private enum AcquireOutcome: Sendable {
+        case acquired
+        case cancelled
+        case timedOut
+    }
+
     private struct State: Sendable {
         var isLocked = false
         var nextID: UInt64 = 0
-        var waiters: [(id: UInt64, continuation: CheckedContinuation<Bool, Never>)] = []
+        var waiters: [(id: UInt64, continuation: CheckedContinuation<AcquireOutcome, Never>)] = []
     }
 
     private let state = Mutex(State())
 
-    func acquire() async throws {
+    func acquire(timeout: TimeInterval) async throws {
         try Task.checkCancellation()
         let waiterID = state.withLock { s -> UInt64 in
             s.nextID += 1
             return s.nextID
         }
-        let acquired = await withTaskCancellationHandler {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-                let immediate = state.withLock { s -> Bool? in
-                    if Task.isCancelled { return false }
+        let timer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(timeout))
+            guard !Task.isCancelled else { return }
+            self?.finishWaiter(id: waiterID, outcome: .timedOut)
+        }
+        defer { timer.cancel() }
+        let outcome = await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<AcquireOutcome, Never>) in
+                let immediate = state.withLock { s -> AcquireOutcome? in
+                    if Task.isCancelled { return .cancelled }
                     if !s.isLocked {
                         s.isLocked = true
-                        return true
+                        return .acquired
                     }
                     s.waiters.append((waiterID, continuation))
                     return nil
@@ -122,25 +134,36 @@ private final class EvaluationGate: Sendable {
                 if let immediate { continuation.resume(returning: immediate) }
             }
         } onCancel: {
-            state.withLock { s in
-                s.waiters.firstIndex { $0.id == waiterID }.map { s.waiters.remove(at: $0).continuation }
-            }?.resume(returning: false)
+            finishWaiter(id: waiterID, outcome: .cancelled)
         }
-        guard acquired else { throw CancellationError() }
-        if Task.isCancelled {
-            release()
+        switch outcome {
+        case .acquired:
+            if Task.isCancelled {
+                release()
+                throw CancellationError()
+            }
+        case .cancelled:
             throw CancellationError()
+        case .timedOut:
+            throw OhmJSREPLError.executionTimedOut(
+                seconds: timeout, pending: ["waiting for previous browser_repl"])
         }
     }
 
+    private func finishWaiter(id: UInt64, outcome: AcquireOutcome) {
+        state.withLock { s in
+            s.waiters.firstIndex { $0.id == id }.map { s.waiters.remove(at: $0).continuation }
+        }?.resume(returning: outcome)
+    }
+
     func release() {
-        state.withLock { s -> CheckedContinuation<Bool, Never>? in
+        state.withLock { s -> CheckedContinuation<AcquireOutcome, Never>? in
             guard !s.waiters.isEmpty else {
                 s.isLocked = false
                 return nil
             }
             return s.waiters.removeFirst().continuation
-        }?.resume(returning: true)
+        }?.resume(returning: .acquired)
     }
 }
 
@@ -359,12 +382,17 @@ public final class OhmJSREPL: @unchecked Sendable {
         let token: REPLEvaluationToken
         let dispatcher: AgentToolDispatcher
         let hostTimer: DispatchSourceTimer
+        let closeTimeoutSeconds: TimeInterval
         private let state = Mutex(State.running(nil))
 
-        init(token: REPLEvaluationToken, dispatcher: AgentToolDispatcher, hostTimer: DispatchSourceTimer) {
+        init(
+            token: REPLEvaluationToken, dispatcher: AgentToolDispatcher, hostTimer: DispatchSourceTimer,
+            closeTimeoutSeconds: TimeInterval
+        ) {
             self.token = token
             self.dispatcher = dispatcher
             self.hostTimer = hostTimer
+            self.closeTimeoutSeconds = closeTimeoutSeconds
         }
 
         func attach(_ continuation: CheckedContinuation<JSREPLResult, Error>) {
@@ -400,16 +428,37 @@ public final class OhmJSREPL: @unchecked Sendable {
                 continuation.resume(with: result)
                 return
             }
-            // Timeouts and cancellations report immediately and then clean up; otherwise tabs are gone on return.
+            // Timeouts and cancellations report immediately and then clean up; otherwise wait briefly so tabs are
+            // gone on return without letting a stalled closeTab hold the REPL gate open forever.
             let resumeImmediately =
                 switch result {
                 case .failure(OhmJSREPLError.executionTimedOut), .failure(is CancellationError): true
                 default: false
                 }
-            if resumeImmediately { continuation.resume(with: result) }
-            Task { [dispatcher, resumeImmediately] in
+            if resumeImmediately {
+                continuation.resume(with: result)
+                Task { [dispatcher] in await dispatcher.closeOwnedTabs(leftover) }
+                return
+            }
+            let answered = Mutex(false)
+            let finish: @Sendable () -> Void = {
+                guard
+                    answered.withLock({
+                        defer { $0 = true }
+                        return !$0
+                    })
+                else { return }
+                continuation.resume(with: result)
+            }
+            let closeLimit = closeTimeoutSeconds
+            let guardTask = Task {
+                try? await Task.sleep(for: .seconds(closeLimit))
+                finish()
+            }
+            Task { [dispatcher] in
                 await dispatcher.closeOwnedTabs(leftover)
-                if !resumeImmediately { continuation.resume(with: result) }
+                guardTask.cancel()
+                finish()
             }
         }
     }
@@ -481,16 +530,7 @@ public final class OhmJSREPL: @unchecked Sendable {
             } else {
                 self.timeoutSeconds
             }
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask { try await self.evaluationGate.acquire() }
-            group.addTask {
-                try await Task.sleep(for: .seconds(timeout))
-                throw OhmJSREPLError.executionTimedOut(
-                    seconds: timeout, pending: ["waiting for previous browser_repl"])
-            }
-            defer { group.cancelAll() }
-            try await group.next()
-        }
+        try await evaluationGate.acquire(timeout: timeout)
         defer { evaluationGate.release() }
         try Task.checkCancellation()
         let pollLimit = min(timeout, 0.05)
@@ -498,7 +538,8 @@ public final class OhmJSREPL: @unchecked Sendable {
         let terminateFlag = TerminateFlag(deadline: Date().addingTimeInterval(timeout), pollLimit: pollLimit)
         let token = REPLEvaluationToken(policyContext: policyContext, terminateFlag: terminateFlag)
         let hostTimer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInitiated))
-        let controller = EvaluationController(token: token, dispatcher: dispatcher, hostTimer: hostTimer)
+        let controller = EvaluationController(
+            token: token, dispatcher: dispatcher, hostTimer: hostTimer, closeTimeoutSeconds: min(timeout, 5))
 
         hostTimer.schedule(deadline: .now() + timeout)
         hostTimer.setEventHandler {
@@ -1233,7 +1274,7 @@ public final class OhmJSREPL: @unchecked Sendable {
             else { return }
             let ctx = self.box.context
             self.runWithExecutionLimit(
-                in: ctx, terminateFlag: token.terminateFlag, pollLimit: min(self.timeoutSeconds, 0.05)
+                in: ctx, terminateFlag: token.terminateFlag, pollLimit: token.terminateFlag.pollLimit
             ) {
                 _ = function.value?.call(withArguments: [make() as Any])
             }

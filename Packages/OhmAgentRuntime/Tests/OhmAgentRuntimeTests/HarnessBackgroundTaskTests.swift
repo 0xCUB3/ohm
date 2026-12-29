@@ -434,6 +434,37 @@ struct HarnessOutlivingCallTests {
         await fake.end()
     }
 
+    @Test("Codex subagents ending interrupted or cancelled never trigger a stale wake turn")
+    func codexInterruptedSubagentDoesNotWake() async throws {
+        let fake = try FakeAgent(
+            .codex,
+            """
+            if text == "delegate":
+                notify("item/started", item={"type": "subAgentActivity", "id": "s1", "kind": "started", "agentThreadId": "alt", "agentPath": "/root/alternatives"})
+                notify("item/started", item={"type": "subAgentActivity", "id": "s2", "kind": "started", "agentThreadId": "idle-alt", "agentPath": "/root/idle-alt"})
+                notify("turn/started", threadId="alt", turn={"id": "alt-turn"})
+                notify("turn/started", threadId="idle-alt", turn={"id": "idle-alt-turn"})
+            if text == "stop-alt":
+                notify("turn/completed", threadId="alt", turn={"id": "alt-turn", "status": "interrupted"})
+                later("idle-interrupt", lambda: notify("turn/completed", threadId="idle-alt", turn={"id": "idle-alt-turn", "status": "interrupted"}))
+            """)
+        let news = JobNews(fake.harness)
+        let session = UUID()
+        await fake.run("delegate", in: session)
+        #expect(await eventually { Set(fake.harness.pendingBackgroundTasks.map(\.id)) == ["alt", "idle-alt"] })
+
+        // Interrupted during the parent turn: cleared with no wake after the turn ends.
+        await fake.run("stop-alt", in: session)
+        #expect(await eventually { fake.harness.pendingBackgroundTasks.map(\.id) == ["idle-alt"] })
+
+        // Interrupted while parked/idle: also cleared with no wake.
+        try fake.signal("idle-interrupt")
+        #expect(await eventually { fake.harness.pendingBackgroundTasks.isEmpty })
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(news.completions.isEmpty)
+        await fake.end()
+    }
+
     @Test("A call from a chat's past, which an agent repeats as it starts, is no job")
     func acpPastCall() async throws {
         let fake = try FakeAgent(.acp, "pass")

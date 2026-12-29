@@ -624,9 +624,12 @@ public actor CodexHarness: WarmSessionHarness {
             return true
         case ("turn/completed", false):
             let turn = params["turn"] as? [String: Any]
+            let outcome = turn?["status"] as? String ?? "completed"
+            let wasInterrupted = ["interrupted", "cancelled"].contains(outcome.lowercased())
             let answer = (turn?["items"] as? [[String: Any]])?.last { $0["type"] as? String == "agentMessage" }
             backgroundTasks.ended(
-                thread, outcome: turn?["status"] as? String ?? "completed", summary: answer?["text"] as? String)
+                thread, outcome: outcome, summary: answer?["text"] as? String,
+                wasStopped: wasInterrupted, suppressWake: wasInterrupted)
             return true
         case ("item/started", true):
             if let job = item.flatMap({ Self.job(from: $0, inThread: threadID) }) { backgroundTasks.callBegan(job) }
@@ -647,11 +650,10 @@ public actor CodexHarness: WarmSessionHarness {
 
     private static func job(from item: [String: Any], inThread threadID: String) -> HarnessBackgroundJob? {
         guard let id = item["id"] as? String, let type = item["type"] as? String else { return nil }
-        if type == "subAgentActivity", item["kind"] as? String == "started",
+        if isSubAgentActivity(type), (item["kind"] as? String)?.lowercased() == "started",
             let thread = item["agentThreadId"] as? String
         {
-            let name = (item["agentPath"] as? String)?.split(separator: "/").last.map(String.init)
-            return HarnessBackgroundJob(id: thread, title: name ?? "Subagent", kind: "subagent", stop: nil)
+            return HarnessBackgroundJob(id: thread, title: subAgentName(from: item), kind: "subagent", stop: nil)
         }
         guard jobItemTypes.contains(type), item["status"] as? String ?? "inProgress" == "inProgress" else { return nil }
         let rawCommand = item["command"] as? String
@@ -1521,6 +1523,25 @@ public actor CodexHarness: WarmSessionHarness {
         return joined.isEmpty ? nil : joined
     }
 
+    static func isSubAgentActivity(_ itemType: String) -> Bool {
+        itemType == "subAgentActivity" || itemType == "SubAgentActivity"
+    }
+
+    static func subAgentName(from item: [String: Any]) -> String {
+        (item["agentPath"] as? String)?
+            .split(separator: "/")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .last { !$0.isEmpty } ?? "Subagent"
+    }
+
+    static func subAgentLabel(from item: [String: Any]) -> String {
+        [
+            subAgentName(from: item),
+            SubprocessLifecycle.sanitizedNonEmpty(item["kind"] as? String)?.lowercased(),
+            SubprocessLifecycle.sanitizedNonEmpty(item["model"] as? String),
+        ].compactMap(\.self).joined(separator: " · ")
+    }
+
     static func codexToolDetail(itemType: String, item: [String: Any]) -> ToolDetail? {
         switch itemType {
         case "command_execution", "commandExecution":
@@ -1578,6 +1599,9 @@ public actor CodexHarness: WarmSessionHarness {
             case "wait": return ("agent_wait", .agent, nil, nil)
             default: return nil
             }
+        case "subAgentActivity", "SubAgentActivity":
+            let isDone = (item["kind"] as? String)?.lowercased() == "completed"
+            return (isDone ? "agent_wait" : "agent", .agent, subAgentLabel(from: item), nil)
         case "contextCompaction": return ("compact", .other, nil, nil)
         case "imageView": return ("read", .read, item["path"] as? String, nil)
         case "imageGeneration": return ("image_generation", .other, nil, nil)
