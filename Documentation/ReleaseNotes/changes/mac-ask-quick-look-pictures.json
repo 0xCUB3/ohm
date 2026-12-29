@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "mac-ask-quick-look-pictures",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Clicking a picture in an Ask chat now opens the picture in Quick Look instead of showing No items selected."
+    }
+  ]
+}

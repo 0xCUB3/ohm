@@ -1,5 +1,4 @@
 import AppKit
-import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -708,7 +707,7 @@ struct OrbitDownloadsButton: View {
         if let space = unlockedSpace {
             OrbitDownloadsPopoverView(
                 downloads: model.selectedUtilityDownloads, downloadCenter: model.pages.downloadCenter,
-                profileID: space.profileID, previewURL: Bindable(model.chrome).downloadPreviewURL,
+                profileID: space.profileID, previewDownload: model.chrome.previewDownload,
                 canAccessFiles: { canAccessDownloads(spaceID: space.id, profileID: space.profileID) })
         }
     }
@@ -821,7 +820,7 @@ private struct OrbitDownloadsPopoverView: View {
     let downloads: [DownloadState]
     let downloadCenter: BrowserDownloadCenter
     let profileID: UUID
-    @Binding var previewURL: URL?
+    let previewDownload: ((URL?) -> Void)?
     let canAccessFiles: () -> Bool
     @State private var cachedIcons: [String: NSImage] = [:]
     @State private var existingFilePaths: Set<String> = []
@@ -860,7 +859,7 @@ private struct OrbitDownloadsPopoverView: View {
                                 item: item, downloadCenter: downloadCenter, canAccessFiles: canAccessFiles,
                                 cachedIcon: path.flatMap { cachedIcons[$0] },
                                 isKnownExisting: path.map { existingFilePaths.contains($0) } ?? false,
-                                onProbeFile: probeFile, onQuickLook: { previewURL = $0 })
+                                onProbeFile: probeFile, onQuickLook: { previewDownload?($0) })
                         }
                     }
                     .padding(OrbitFlyout.inset)
@@ -908,7 +907,7 @@ private struct OrbitDownloadsPopoverView: View {
     private func clearCaches(preview: Bool = false) {
         cachedIcons.removeAll()
         existingFilePaths.removeAll()
-        if preview { previewURL = nil }
+        if preview { previewDownload?(nil) }
     }
 }
 

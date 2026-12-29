@@ -44,8 +44,8 @@ final class BrowserChromeState {
     var isHistoryPresented = false
     /// The report the window's sheet shows.
     var problemReport: ProblemReportDraft?
-    /// The download shown in Quick Look, which goes when its Space locks or another shows.
-    var downloadPreviewURL: URL?
+    /// Opens a download in the window's Quick Look panel, or nil to close it.
+    @ObservationIgnored var previewDownload: ((URL?) -> Void)?
     var isAskDrawerPresented = false
     /// Whether the window's Agents tab lists its chats beside the one it shows, or nil where it has no room to.
     var showsChatList: Bool?
@@ -62,6 +62,8 @@ final class BrowserChromeState {
     init(sidebarIsPresented: Bool = true) {
         columnVisibilityStorage = sidebarIsPresented ? .all : .detailOnly
     }
+
+    func dismissDownloadPreview() { previewDownload?(nil) }
 
     func toggleSidebar() { sidebarToggles &+= 1 }
 

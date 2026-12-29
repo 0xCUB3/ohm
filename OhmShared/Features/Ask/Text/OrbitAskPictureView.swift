@@ -33,9 +33,30 @@ struct OrbitAskHostFiles: Equatable {
     }
 }
 
+/// Presents selected files in the window's shared Quick Look panel.
+/// Held as a stable reference so SwiftUI environment dependents do not invalidate on every shell update.
+@MainActor
+final class OrbitQuickLookPreview {
+    private var handler: ((URL, [URL]) -> Void)?
+
+    func connect(_ handler: @escaping (URL, [URL]) -> Void) {
+        self.handler = handler
+    }
+
+    func disconnect() {
+        handler = nil
+    }
+
+    func callAsFunction(_ selected: URL, in items: [URL]) {
+        handler?(selected, items)
+    }
+}
+
 extension EnvironmentValues {
     /// Nil where a turn's files are on this device.
     @Entry var orbitAskHostFiles: OrbitAskHostFiles?
+    /// Nil on iOS, where Quick Look views fall back to SwiftUI's `.quickLookPreview`.
+    @Entry var orbitQuickLookPreview: OrbitQuickLookPreview?
 }
 
 /// One picture shown in a chat: inspected by an agent, attached, made, captured from a page, or linked in a reply.
@@ -125,6 +146,7 @@ struct OrbitAskPictureView: View {
     @Environment(\.orbitAskHostFiles) private var files
     @Environment(\.openURL) private var openURL
     @Environment(\.orbitAskLinks) private var links
+    @Environment(\.orbitQuickLookPreview) private var quickLookPreview
     @State private var load = Load.waiting
     @State private var previewed: URL?
     @State private var hasStarted = false
@@ -271,6 +293,8 @@ struct OrbitAskPictureView: View {
                     guard let file = await enlarged() else { return }
                     if let onOpen {
                         onOpen(file, files)
+                    } else if let quickLookPreview {
+                        quickLookPreview(file, in: [file])
                     } else {
                         previewed = file
                     }
@@ -284,7 +308,7 @@ struct OrbitAskPictureView: View {
                         ?? NSItemProvider()
                 }
             #endif
-            .quickLookPreview($previewed)
+            .askQuickLookPreview($previewed, isEnabled: onOpen == nil)
             .contextMenu {
                 Group {
                     if let page { Button("Open Page", systemImage: "safari") { openURL(page) } }
@@ -487,6 +511,7 @@ struct OrbitAskViewedImagesView: View {
     var hasCaption = false
     var spacing: CGFloat = 8
 
+    @Environment(\.orbitQuickLookPreview) private var quickLookPreview
     @State private var previewed: URL?
     @State private var previewItems: [URL] = []
 
@@ -507,7 +532,7 @@ struct OrbitAskViewedImagesView: View {
             }
         }
         .padding(.vertical, 2)
-        .quickLookPreview($previewed, in: previewItems)
+        .askQuickLookPreview($previewed, in: previewItems)
     }
 
     @MainActor
@@ -534,8 +559,12 @@ struct OrbitAskViewedImagesView: View {
             }
         }
         if !items.contains(resolved) { items.append(resolved) }
-        previewItems = items
-        previewed = resolved
+        if let quickLookPreview {
+            quickLookPreview(resolved, in: items)
+        } else {
+            previewItems = items
+            previewed = resolved
+        }
     }
 }
 
@@ -612,6 +641,23 @@ extension View {
             .overlay {
                 OrbitAskPictureView.edgeShape.strokeBorder(.separator, lineWidth: 0.5).allowsHitTesting(false)
             }
+    }
+
+    @ViewBuilder
+    fileprivate func askQuickLookPreview(
+        _ item: Binding<URL?>, isEnabled: Bool = true, in items: [URL]? = nil
+    ) -> some View {
+        #if os(macOS)
+            self
+        #else
+            if !isEnabled {
+                self
+            } else if let items {
+                quickLookPreview(item, in: items)
+            } else {
+                quickLookPreview(item)
+            }
+        #endif
     }
 }
 
