@@ -27,6 +27,7 @@ final class MobileTabPictures {
     private static var work = ImageWork()
     private static let liveInstances = NSHashTable<MobileTabPictures>.weakObjects()
     private static var pressureSource: (any DispatchSourceMemoryPressure)?
+    private static var memoryPressureActive = false
 
     // MARK: - Types
 
@@ -66,12 +67,15 @@ final class MobileTabPictures {
 
     // MARK: - Variables
 
-    private(set) var pendingTabID: UUID?
-    private var pictures: [UUID: Picture] = [:]
+    @ObservationIgnored private(set) var pendingTabID: UUID?
+    @ObservationIgnored private var pictures: [UUID: Picture] = [:]
+    private var membershipVersion = 0
     @ObservationIgnored private var order: [UUID] = []
     /// Queued work holds IDs only. New requests from visible cells go first.
     @ObservationIgnored private var wanted: [UUID] = []
     @ObservationIgnored private var captures: [UUID: (space: UUID, request: UUID)] = [:]
+
+    var isUnderMemoryPressure: Bool { Self.memoryPressureActive }
 
     // MARK: - Initializers
 
@@ -82,15 +86,21 @@ final class MobileTabPictures {
 
     private static func startPressureMonitorIfNeeded() {
         guard pressureSource == nil else { return }
-        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        let source = DispatchSource.makeMemoryPressureSource(
+            eventMask: [.warning, .critical, .normal], queue: .main)
         source.setEventHandler {
             MainActor.assumeIsolated {
                 guard let source = Self.pressureSource else { return }
                 let event = source.data
                 if event.contains(.critical) {
+                    memoryPressureActive = true
                     for instance in liveInstances.allObjects { instance.forgetAll() }
                 } else if event.contains(.warning) {
+                    memoryPressureActive = true
                     for instance in liveInstances.allObjects { instance.dropDecoded() }
+                } else if event.contains(.normal) {
+                    memoryPressureActive = false
+                    startWork()
                 }
             }
         }
@@ -102,7 +112,10 @@ final class MobileTabPictures {
 
     /// The tab's picture, when it can be drawn at once.
     subscript(tabID: UUID) -> UIImage? {
-        guard let picture = pictures[tabID] else { return nil }
+        guard let picture = pictures[tabID] else {
+            _ = membershipVersion
+            return nil
+        }
         _ = picture.revision
         return picture.image
     }
@@ -113,6 +126,7 @@ final class MobileTabPictures {
     func isKept(_ tabID: UUID) -> Bool { pictures[tabID]?.jpeg != nil }
 
     func prefetch(_ tabIDs: [UUID]) {
+        guard !Self.memoryPressureActive else { return }
         for id in tabIDs.reversed() {
             guard let picture = pictures[id], picture.image == nil, picture.jpeg != nil,
                 picture.task?.isCancelled != false
@@ -179,7 +193,11 @@ final class MobileTabPictures {
 
     /// Evicting an older picture must not invalidate a fresh capture.
     private func evict(_ tabID: UUID) {
-        pictures.removeValue(forKey: tabID)?.task?.cancel()
+        if let removed = pictures.removeValue(forKey: tabID) {
+            removed.task?.cancel()
+            removed.revision &+= 1
+            membershipVersion &+= 1
+        }
         order.removeAll { $0 == tabID }
         wanted.removeAll { $0 == tabID }
     }
@@ -194,9 +212,10 @@ final class MobileTabPictures {
             if picture.jpeg == nil {
                 forget(tab: id)
             } else {
+                let hadDecoded = picture.image != nil
                 picture.task?.cancel()
                 picture.image = nil
-                picture.revision &+= 1
+                if hadDecoded { picture.revision &+= 1 }
             }
         }
     }
@@ -204,15 +223,21 @@ final class MobileTabPictures {
     func forgetAll() {
         captures.removeAll()
         pendingTabID = nil
-        for picture in pictures.values { picture.task?.cancel() }
+        let hadPictures = !pictures.isEmpty
+        for picture in pictures.values {
+            picture.task?.cancel()
+            picture.revision &+= 1
+        }
         pictures.removeAll()
         order.removeAll()
         wanted.removeAll()
+        if hadPictures { membershipVersion &+= 1 }
     }
 
     // MARK: - Actions - Keeping
 
     private func keep(_ image: UIImage, band: CGFloat, for tabID: UUID, spaceID: UUID) {
+        let hadExisting = pictures[tabID] != nil
         evict(tabID)
         guard Self.makeRoom(for: Self.imageCost(image)) else { return }
         let pixels = image.size.width * image.scale
@@ -220,6 +245,7 @@ final class MobileTabPictures {
         let size = CGSize(width: width, height: (image.size.height * width / image.size.width).rounded())
         pictures[tabID] = Picture(spaceID: spaceID, band: band, image: image, cardSize: size)
         order.append(tabID)
+        if !hadExisting { membershipVersion &+= 1 }
         if order.count > Self.capacity { evict(order[0]) }
     }
 
@@ -251,6 +277,7 @@ final class MobileTabPictures {
                 else { continue }
                 excess -= imageCost(image)
                 picture.image = nil
+                picture.revision &+= 1
                 if excess <= 0 { return true }
             }
         }
@@ -268,6 +295,7 @@ final class MobileTabPictures {
     // MARK: - Actions - Image work
 
     private static func startWork() {
+        guard !memoryPressureActive else { return }
         for scene in liveInstances.allObjects {
             while true {
                 if let id = scene.wanted.last {
@@ -321,13 +349,16 @@ final class MobileTabPictures {
             picture.task = nil
             guard let self, pictures[id] === picture, !Task.isCancelled else { return }
             guard let image, let jpeg else { return evict(id) }
+            let imageChanged = picture.image !== image
             picture.jpeg = jpeg
             picture.image = image
             if !Self.makeRoom(for: 0, keeping: picture) {
                 picture.image = nil
                 if !Self.makeRoom(for: 0, keeping: picture) { return evict(id) }
+                picture.revision &+= 1
+            } else if imageChanged {
+                picture.revision &+= 1
             }
-            picture.revision &+= 1
         }
         return true
     }

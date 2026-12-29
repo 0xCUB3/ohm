@@ -10,6 +10,7 @@ struct OrbitMobileOverviewSwitcher: View {
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
+    var side: BrowserPresentation.Side = .tabs
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var selection
@@ -84,7 +85,9 @@ struct OrbitMobileOverviewSwitcher: View {
         case .space(let id):
             if let space = model.space(id) {
                 let isLocked = model.spaceAccess.isLocked(space)
-                let count = isSelected && !isLocked ? OrbitUnboxedTabListView.openTabs(in: space).count : 0
+                let count =
+                    side == .tabs && isSelected && !isLocked
+                    ? OrbitUnboxedTabListView.openTabs(in: space).count : 0
                 HStack(spacing: 5) {
                     if isLocked { Image(systemName: "lock.fill").font(.caption) }
                     Text(verbatim: space.settings.name)

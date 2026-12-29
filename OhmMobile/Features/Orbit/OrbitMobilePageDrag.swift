@@ -87,8 +87,16 @@ final class OrbitMobilePageDrag {
     @ObservationIgnored let drawn = Drawn()
     /// Where the pages and the finger were as the drag began.
     @ObservationIgnored private var start: (place: Place, finger: CGSize)?
+    /// Cached neighbors for the active drag so every tick avoids linear scanning.
+    @ObservationIgnored private var cachedNeighbors: CachedNeighbors?
     /// Counts the drags, so only the last one's end clears the pages.
     @ObservationIgnored private var generation = 0
+
+    private struct CachedNeighbors {
+        let shownID: UUID?
+        let previous: TabStateModel?
+        let next: TabStateModel?
+    }
 
     var isMoving: Bool { phase != .resting }
     var outgoingID: UUID? { outgoing?.id }
@@ -108,6 +116,19 @@ final class OrbitMobilePageDrag {
             slots.append(slot)
         }
         return slots
+    }
+
+    /// The tab before (-1) or after (1) the shown one, cached during an active drag gesture.
+    func neighbor(_ direction: Int, of shown: TabStateModel?, in tabs: [TabStateModel]) -> TabStateModel? {
+        if let cached = cachedNeighbors, isMoving, cached.shownID == shown?.id {
+            return direction < 0 ? cached.previous : cached.next
+        }
+        let previous = Self.neighbor(-1, of: shown, in: tabs)
+        let next = Self.neighbor(1, of: shown, in: tabs)
+        if isMoving {
+            cachedNeighbors = CachedNeighbors(shownID: shown?.id, previous: previous, next: next)
+        }
+        return direction < 0 ? previous : next
     }
 
     /// The tab before (-1) or after (1) the shown one.
@@ -247,6 +268,7 @@ final class OrbitMobilePageDrag {
     private func rest() {
         (phase, settling) = (.resting, nil)
         (outgoing, showsNewTab) = (nil, false)
+        cachedNeighbors = nil
         place = Place()
     }
 
