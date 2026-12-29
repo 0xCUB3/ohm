@@ -82,103 +82,38 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
 
     @MainActor
     private final class Stream {
-        let id: UUID
-        let input = OhmTakeoverInput()
-        let target: OhmTakeoverInput.Target
-        let capture: OhmTakeoverCapture
+        let live: OhmLiveStream
         let eligible: @MainActor () -> Bool
-        var generation: Int
-        var credits = TakeoverCreditWindow()
-        var heartbeat = ContinuousClock.now
-        var size: CGSize
-        var applying = false
-        var applyWaiters: [CheckedContinuation<Void, Never>] = []
         var desktop: DesktopProtection?
-        let fastState = OhmTakeoverCapture.FastMediaState()
-        var usesQUIC = false
         var safetyTask: Task<Void, Never>?
-        private(set) var focus: OhmTakeoverFocus?
+
+        var id: UUID { live.id }
+        var input: OhmTakeoverInput { live.input }
+        var target: OhmTakeoverInput.Target { live.target }
+        var capture: OhmTakeoverCapture { live.capture }
+        var generation: Int { live.generation }
+        var size: CGSize { live.lastContentSize }
+        var applying: Bool { live.isApplying }
+        var heartbeat: ContinuousClock.Instant {
+            get { live.lastHeartbeat }
+            set { live.lastHeartbeat = newValue }
+        }
 
         init(
             id: UUID, generation: Int, target: OhmTakeoverInput.Target, capture: OhmTakeoverCapture,
             eligible: @escaping @MainActor () -> Bool
         ) {
-            self.id = id
-            self.generation = generation
-            self.target = target
-            self.capture = capture
+            self.live = OhmLiveStream(id: id, generation: generation, target: target, capture: capture)
             self.eligible = eligible
-            size = Self.contentSize(target)
-            fastState.setGeneration(generation)
-            guard case .browserPage(let page) = target else { return }
-            let focus = OhmTakeoverFocus(
-                document: { page.committedNavigationCount },
-                look: { [input] in await input.focusedField(on: .browserPage(page)) })
-            focus.onChange = { [weak self, weak capture] in
-                guard let self else { return }
-                self.fastState.setFocused(self.focus?.current != nil)
-                capture?.requestKeyFrame()
-            }
-            self.focus = focus
         }
 
-        static func contentSize(_ target: OhmTakeoverInput.Target) -> CGSize {
-            switch target {
-            case .display(let display): return CGDisplayBounds(display).size
-            case .appWindow(let window): return window.boundsNow.size
-            case .device(let device): return device.size
-            case .browserPage(let page):
-                let size = page.viewportSize
-                return size.width > 0 && size.height > 0 ? size : CGSize(width: 1280, height: 800)
-            }
-        }
-
-        var currentSiteHost: String? {
-            guard case .browserPage(let page) = target else { return nil }
-            return page.live.documentURL?.host()
-        }
-
-        var currentSiteOrigin: String? {
-            guard case .browserPage(let page) = target else { return nil }
-            return page.live.documentURL.flatMap(CredentialOrigin.init(url:))?.description
-        }
-
-        var supportsCredentialFill: Bool {
-            if case .browserPage = target { return true }
-            return false
-        }
-
-        func accepted() -> TakeoverUpdateResponse {
-            let field = focus?.current
-            let blocked = input.isSecureInputBlocked(on: target)
-            return TakeoverUpdateResponse(
-                accepted: true, geometryGeneration: generation, textInputFocused: field != nil,
-                textInputPoint: field?.point, textInputRect: field?.rect, textInputKind: field?.kind,
-                textInputHasUsername: field?.hasUsername, textInputHasPassword: field?.hasPassword,
-                textInputBlocked: blocked ? true : nil, siteHost: currentSiteHost, siteOrigin: currentSiteOrigin,
-                supportsCredentialFill: supportsCredentialFill ? true : nil)
-        }
-
-        func checkSize() {
-            let current = Self.contentSize(target)
-            guard size != current else { return }
-            size = current
-            generation += 1
-            fastState.setGeneration(generation)
-            capture.requestKeyFrame()
-        }
+        func accepted() -> TakeoverUpdateResponse { live.accepted() }
+        func checkSize() { live.checkSize() }
 
         func close() {
-            fastState.revoke()
             safetyTask?.cancel()
             safetyTask = nil
-            if usesQUIC { MediaQUICHost.shared.closeSession() }
-            focus?.stop()
-            input.releaseHeldInputs(on: target)
-            capture.stop()
-            let waiters = applyWaiters
-            applyWaiters.removeAll()
-            for waiter in waiters { waiter.resume() }
+            live.close()
         }
     }
 
@@ -358,15 +293,13 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         if let window = normalWindows.first(where: { $0.isVisible && $0.attachedSheet == nil })
             ?? normalWindows.first(where: { $0.attachedSheet == nil })
         {
+            let copy = OhmScreenControlPrompt(peerName: peer.peerName)
             let alert = NSAlert()
-            alert.messageText = String(localized: "Allow \(peer.peerName) to control this Mac?")
-            alert.informativeText = String(
-                localized:
-                    "This lets \(peer.peerName) use your mouse and keyboard during Screen Sharing. You can turn it off any time in Settings > Devices."
-            )
-            alert.addButton(withTitle: String(localized: "Always Allow"))
-            alert.addButton(withTitle: String(localized: "Allow Once"))
-            let decline = alert.addButton(withTitle: String(localized: "Decline"))
+            alert.messageText = copy.title
+            alert.informativeText = copy.message
+            alert.addButton(withTitle: copy.alwaysAllow)
+            alert.addButton(withTitle: copy.allowOnce)
+            let decline = alert.addButton(withTitle: copy.decline)
             decline.keyEquivalent = "\u{1b}"
             consentSheet = alert
             if !window.isVisible { window.makeKeyAndOrderFront(nil) }
@@ -425,9 +358,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
     // MARK: - Actions - Discovery
 
     private var spaces: [SpaceModel] {
-        application.browser.core.state.workspaces.values
-            .filter { $0.kind.keepsAppPreferences && !$0.kind.isPrivate }
-            .flatMap(\.spaces.models).filter { !application.spaceAccess.isLocked($0) }
+        OhmLiveStream.unlockedShareableSpaces(in: application.browser.core, spaceAccess: application.spaceAccess)
     }
 
     private func page(tabID: UUID, spaceID: UUID) -> BrowserPage? {
@@ -664,8 +595,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         else { throw ScreenShareAvailability.staleCatalog }
         // Releasing the previous hold can immediately evict an overdue tab.
         let capture = OhmTakeoverCapture(
-            source: source, maxWidth: CGFloat(request.viewportWidth), maxHeight: CGFloat(request.viewportHeight),
-            prefersH264: true)
+            source: source, maxWidth: CGFloat(request.viewportWidth), maxHeight: CGFloat(request.viewportHeight))
         guard capture.isActive else { throw ScreenShareAvailability.targetUnavailable }
         previous?.close()
         let stream = Stream(
@@ -686,49 +616,43 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             guard let self, let stream, active === stream else { return }
             end(.hostStopped)
         }
-        let mediaOffer: MediaSessionOffer?
-        if (request.mediaVersion ?? 0) >= MediaWire.version,
-            let offer = await capture.startMediaSession(
-                requestedMaxFPS: request.maxFPS, fastState: stream.fastState,
+        guard (request.mediaVersion ?? 0) >= MediaWire.version,
+            let mediaOffer = await stream.live.startQUIC(
+                requestedMaxFPS: request.maxFPS,
                 onClosed: { [weak self, weak stream] in
                     Task { @MainActor in
-                        guard let self, let stream, self.active === stream, stream.usesQUIC else { return }
+                        guard let self, let stream, self.active === stream, stream.live.usesQUIC else { return }
                         self.end(.disconnected)
                     }
                 })
-        {
-            stream.usesQUIC = true
-            mediaOffer = offer
-            if stream.desktop != nil {
-                stream.safetyTask = Task { [weak self, weak stream] in
-                    while !Task.isCancelled {
-                        try? await Task.sleep(for: .milliseconds(200))
-                        guard let self, let stream, self.active === stream else { return }
-                        if !unlocked || !stream.eligible() {
-                            stream.fastState.revoke()
-                            MediaQUICHost.shared.closeSession()
-                            self.end(.permissionRevoked)
-                            return
-                        }
+        else {
+            end(.hostStopped)
+            throw ScreenShareAvailability.targetUnavailable
+        }
+        // Immediately halt QUIC when a shared tab's Space locks.
+        if case .tab(_, let spaceID) = handle {
+            stream.live.observeAccess(
+                allowed: { [weak self, weak stream] in
+                    guard let self, let stream, self.active === stream else { return false }
+                    return self.spaces.contains { $0.id == spaceID }
+                },
+                onRevoked: { [weak self, weak stream] in
+                    guard let self, let stream, self.active === stream else { return }
+                    self.end(.spaceLocked)
+                })
+        }
+        if stream.desktop != nil {
+            stream.safetyTask = Task { [weak self, weak stream] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(200))
+                    guard let self, let stream, self.active === stream else { return }
+                    if !unlocked || !stream.eligible() {
+                        stream.live.haltQUIC()
+                        self.end(.permissionRevoked)
+                        return
                     }
                 }
             }
-        } else {
-            mediaOffer = nil
-            capture.start(
-                hasCredit: { [weak self, weak stream] in
-                    guard let self, let stream, active === stream else { return false }
-                    if stream.desktop != nil && (!unlocked || !stream.eligible()) {
-                        end(.permissionRevoked)
-                        return false
-                    }
-                    return stream.credits.hasCredit
-                },
-                onFrame: {
-                    [weak self, weak stream, weak owner] frame, _ in
-                    guard let self, let stream, let owner else { return false }
-                    return await emit(frame, stream: stream, owner: owner)
-                })
         }
         return .init(
             takeoverID: stream.id, geometryGeneration: stream.generation, contentWidth: Int(stream.size.width),
@@ -801,34 +725,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         }
     }
 
-    // MARK: - Actions - Delivery
-
-    private func emit(_ frame: OhmTakeoverEncoder.EncodedFrame, stream: Stream, owner: Grant) async -> Bool {
-        let peer = owner.peer
-        let live = await current(peer)
-        guard active === stream, stream.capture.isActive, let server else { return false }
-        guard authorized(owner, peer: peer, current: live, eligible: stream.eligible()) else {
-            end(.permissionRevoked)
-            return false
-        }
-        stream.checkSize()
-        guard stream.capture.frameIsCurrent else { return false }
-        guard let sequence = stream.credits.consumeCredit(isKeyFrame: frame.isKeyFrame) else { return false }
-        let event = TakeoverFrameEvent(
-            takeoverID: stream.id, sequence: sequence, geometryGeneration: stream.generation,
-            encoding: frame.encoding, isKeyFrame: frame.isKeyFrame, width: frame.width, height: frame.height,
-            sps: frame.sps, pps: frame.pps, payload: frame.payload,
-            textInputFocused: stream.focus?.current != nil)
-        guard let wire = try? ScreenShareWire.encodeFrame(event),
-            await server.emitUnicastEvent(
-                wire, toPeerFingerprint: peer.publicKeyFingerprint,
-                sessionID: peer.sessionID, permission: .screenShare)
-        else {
-            if active === stream { end(.disconnected) }
-            return false
-        }
-        return true
-    }
+    // MARK: - Actions - Updates
 
     func update(_ request: TakeoverUpdateRequest, peer: PeerContext) async -> TakeoverUpdateResponse {
         let denied = TakeoverUpdateResponse(accepted: false, geometryGeneration: 0)
@@ -849,11 +746,6 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             return .init(accepted: false, geometryGeneration: stream.generation, rejectedStaleGeometry: true)
         }
         stream.heartbeat = .now
-        if let ack = request.ackedFrameSequence, ack <= stream.credits.lastSentSequence {
-            let blocked = !stream.credits.hasCredit
-            stream.credits.acknowledge(ack)
-            if blocked && stream.credits.hasCredit { stream.capture.creditAvailable() }
-        }
         if let width = request.viewportWidth {
             stream.capture.updateViewport(width: CGFloat(width), height: request.viewportHeight.map(CGFloat.init))
         }
@@ -869,45 +761,39 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             else {
                 return .init(accepted: false, geometryGeneration: stream.generation)
             }
-            // Serialize concurrent input batches strictly in arrival order (baton passing) instead of dropping events.
-            if stream.applying {
-                await withCheckedContinuation { stream.applyWaiters.append($0) }
-            } else {
-                stream.applying = true
-            }
-            defer {
-                if !stream.applyWaiters.isEmpty {
-                    stream.applyWaiters.removeFirst().resume()
-                } else {
-                    stream.applying = false
+            return await stream.live.withSerializedInput {
+                let stillLive = await current(peer)
+                guard active === stream, !owner.changing,
+                    authorized(owner, peer: peer, current: stillLive, eligible: stream.eligible()),
+                    gate.allowsInput(
+                        authorized: stillLive, control: owner.mode == .control,
+                        authenticated: owner.authenticated && hasAccessibility, sameStream: active === stream,
+                        sameGeneration: request.geometryGeneration == stream.generation)
+                else {
+                    return .init(accepted: false, geometryGeneration: stream.generation)
                 }
+                let applied = await stream.input.apply(request.events, to: stream.target) {
+                    stream.checkSize()
+                    guard self.active === stream, !owner.changing, owner.mode == .control,
+                        owner.authenticated, self.hasAccessibility, stream.generation == request.geometryGeneration
+                    else { return false }
+                    return self.unlocked && self.permitted(peer) && (stream.desktop != nil || stream.eligible())
+                }
+                guard applied else {
+                    if active === stream, !stream.eligible() { end(.permissionRevoked) }
+                    stream.input.releaseActiveInputs(on: stream.target)
+                    return .init(
+                        accepted: false, geometryGeneration: stream.generation,
+                        rejectedStaleGeometry: stream.generation != request.geometryGeneration)
+                }
+                if request.events.contains(where: OhmTakeoverInput.canMoveFocus) {
+                    stream.live.focus?.inputMovedFocus()
+                }
+                stream.capture.nudge()
+                return active === stream
+                    ? stream.accepted()
+                    : .init(accepted: false, geometryGeneration: stream.generation)
             }
-            let stillLive = await current(peer)
-            guard active === stream, !owner.changing,
-                authorized(owner, peer: peer, current: stillLive, eligible: stream.eligible()),
-                gate.allowsInput(
-                    authorized: stillLive, control: owner.mode == .control,
-                    authenticated: owner.authenticated && hasAccessibility, sameStream: active === stream,
-                    sameGeneration: request.geometryGeneration == stream.generation)
-            else {
-                return .init(accepted: false, geometryGeneration: stream.generation)
-            }
-            let applied = await stream.input.apply(request.events, to: stream.target) {
-                stream.checkSize()
-                guard self.active === stream, !owner.changing, owner.mode == .control,
-                    owner.authenticated, self.hasAccessibility, stream.generation == request.geometryGeneration
-                else { return false }
-                return self.unlocked && self.permitted(peer) && (stream.desktop != nil || stream.eligible())
-            }
-            guard applied else {
-                if active === stream, !stream.eligible() { end(.permissionRevoked) }
-                stream.input.releaseActiveInputs(on: stream.target)
-                return .init(
-                    accepted: false, geometryGeneration: stream.generation,
-                    rejectedStaleGeometry: stream.generation != request.geometryGeneration)
-            }
-            if request.events.contains(where: OhmTakeoverInput.canMoveFocus) { stream.focus?.inputMovedFocus() }
-            stream.capture.nudge()
         }
         return active === stream
             ? stream.accepted()
@@ -1011,29 +897,43 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
     }
 }
 
+private struct OhmScreenControlPrompt {
+    let peerName: String
+
+    var title: String { String(localized: "Allow \(peerName) to control this Mac?") }
+    var message: String {
+        String(
+            localized:
+                "This lets \(peerName) use your mouse and keyboard during Screen Sharing. You can turn it off any time in Settings > Devices."
+        )
+    }
+    var alwaysAllow: String { String(localized: "Always Allow") }
+    var allowOnce: String { String(localized: "Allow Once") }
+    var decline: String { String(localized: "Decline") }
+}
+
 private struct OhmScreenControlPromptView: View {
     let peerName: String
     let onResponse: (NSApplication.ModalResponse) -> Void
 
     var body: some View {
+        let copy = OhmScreenControlPrompt(peerName: peerName)
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Allow \(peerName) to control this Mac?")
+                Text(copy.title)
                     .font(.headline)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(
-                    "This lets \(peerName) use your mouse and keyboard during Screen Sharing. You can turn it off any time in Settings > Devices."
-                )
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+                Text(copy.message)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 8) {
-                Button("Decline") { onResponse(.alertThirdButtonReturn) }
+                Button(copy.decline) { onResponse(.alertThirdButtonReturn) }
                     .keyboardShortcut(.cancelAction)
                 Spacer(minLength: 0)
-                Button("Allow Once") { onResponse(.alertSecondButtonReturn) }
-                Button("Always Allow") { onResponse(.alertFirstButtonReturn) }
+                Button(copy.allowOnce) { onResponse(.alertSecondButtonReturn) }
+                Button(copy.alwaysAllow) { onResponse(.alertFirstButtonReturn) }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
             }

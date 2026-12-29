@@ -205,12 +205,11 @@ public struct ScreenShareOpenResponse: Codable, Sendable, Equatable {
     public let contentHeight: Int
     public let title: String
     public let mode: ScreenShareMode
-    public let initialCredits: Int
     public let media: MediaSessionOffer?
 
     public init(
         takeoverID: UUID, geometryGeneration: Int, contentWidth: Int, contentHeight: Int, title: String,
-        mode: ScreenShareMode, initialCredits: Int = TakeoverWire.maxUnackedFrames, media: MediaSessionOffer? = nil
+        mode: ScreenShareMode, media: MediaSessionOffer? = nil
     ) {
         self.takeoverID = takeoverID
         self.geometryGeneration = geometryGeneration
@@ -218,7 +217,6 @@ public struct ScreenShareOpenResponse: Codable, Sendable, Equatable {
         self.contentHeight = contentHeight
         self.title = title
         self.mode = mode
-        self.initialCredits = initialCredits
         self.media = media
     }
 }
@@ -421,18 +419,6 @@ public enum ScreenShareWire {
     public static let frameKind = "screenShare.frame"
     public static let endedKind = "screenShare.ended"
 
-    public static func encodeFrame(_ frame: TakeoverFrameEvent) throws -> LinkStreamEvent {
-        guard frame.payload.count <= TakeoverWire.maxFramePayloadBytes else {
-            throw DeviceLinkError.frameTooLarge(size: frame.payload.count, max: TakeoverWire.maxFramePayloadBytes)
-        }
-        // Preserve the compressed binary data inside the outer Device Link JSON envelope.
-        let encoder = PropertyListEncoder()
-        encoder.outputFormat = .binary
-        return LinkStreamEvent(
-            capability: capabilityID, sessionID: frame.takeoverID, kind: frameKind,
-            payload: try encoder.encode(frame), sequence: frame.sequence)
-    }
-
     public static func encodeEnded(_ ended: TakeoverEndedEvent) throws -> LinkStreamEvent {
         LinkStreamEvent(
             capability: capabilityID, sessionID: ended.takeoverID, kind: endedKind,
@@ -440,22 +426,11 @@ public enum ScreenShareWire {
     }
 
     public static func decode(_ wire: LinkStreamEvent) -> TakeoverStreamEvent? {
-        guard wire.capability == capabilityID else { return nil }
-        if wire.kind == frameKind,
-            wire.payload.count <= TakeoverWire.maxFramePayloadBytes + 16_384,
-            let frame = try? PropertyListDecoder().decode(TakeoverFrameEvent.self, from: wire.payload),
-            frame.takeoverID == wire.sessionID, frame.sequence == wire.sequence, frame.follows(0),
-            frame.geometryGeneration > 0, frame.width <= 2560, frame.hasValidMediaSize
-        {
-            return .frame(frame)
-        }
-        if wire.kind == endedKind,
+        guard wire.capability == capabilityID, wire.kind == endedKind,
             let ended = try? DeviceLinkCodec.decode(TakeoverEndedEvent.self, from: wire.payload),
             ended.takeoverID == wire.sessionID
-        {
-            return .ended(ended)
-        }
-        return nil
+        else { return nil }
+        return .ended(ended)
     }
 }
 

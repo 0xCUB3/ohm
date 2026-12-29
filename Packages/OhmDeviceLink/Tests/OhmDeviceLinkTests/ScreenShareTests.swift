@@ -7,14 +7,12 @@ import Testing
 struct ScreenShareTests {
     // MARK: - Actions - Media
 
-    @Test func wireAndViewerRejectInvalidOrReplayedSequences() throws {
+    @Test func viewerRejectsInvalidOrReplayedSequences() throws {
         for sequence in [-1, 0, Int.max] {
             let invalid = frame(sequence: sequence)
-            #expect(try ScreenShareWire.decode(ScreenShareWire.encodeFrame(invalid)) == nil)
             #expect(!invalid.follows(0))
         }
         let last = frame(sequence: Int.max - 1)
-        #expect(try ScreenShareWire.decode(ScreenShareWire.encodeFrame(last)) == .frame(last))
         #expect(last.follows(Int.max - 2))
         #expect(!last.follows(Int.max - 1))
         #expect(!frame(sequence: 1).follows(Int.max))

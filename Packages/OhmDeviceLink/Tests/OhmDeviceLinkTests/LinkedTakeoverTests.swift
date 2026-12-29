@@ -206,11 +206,8 @@ struct LinkedTakeoverTests {
         #expect(openReply.takeoverID == takeoverID)
         let owningContext = try #require(openedPeerContext.withLock { $0 })
 
-        let frame = TakeoverFrameEvent(
-            takeoverID: takeoverID, sequence: 1, geometryGeneration: 1,
-            encoding: .jpeg, isKeyFrame: true, width: 640, height: 480,
-            payload: Data([0xFF, 0xD8, 0xFF, 0xD9]))
-        let wire = try TakeoverWire.encodeFrame(frame)
+        let ended = TakeoverEndedEvent(takeoverID: takeoverID, reason: .hostStopped)
+        let wire = try TakeoverWire.encodeEnded(ended)
 
         let sent = await server.emitUnicastEvent(
             wire,
@@ -219,12 +216,19 @@ struct LinkedTakeoverTests {
         )
         #expect(sent)
 
-        // Peer A1 receives the frame.
+        // Peer A1 receives the unicast ended event.
         var iterA1 = eventsA1.makeAsyncIterator()
         let firstA1 = await iterA1.next()
-        #expect(firstA1 == .frame(frame))
+        #expect(firstA1 == .ended(ended))
 
-        // Peer B MUST NOT receive Peer A1's unicast frame.
+        // Legacy takeover frame events are ignored.
+        #expect(
+            TakeoverWire.decode(
+                .init(
+                    capability: TakeoverWire.capabilityID, sessionID: takeoverID,
+                    kind: TakeoverWire.frameKind, payload: Data([0xFF, 0xD8, 0xFF, 0xD9]), sequence: 1)) == nil)
+
+        // Peer B MUST NOT receive Peer A1's unicast event.
         let receivedOnB = await withTaskGroup(of: Bool.self) { group in
             group.addTask {
                 var iter = eventsB.makeAsyncIterator()
@@ -433,25 +437,8 @@ struct LinkedTakeoverTests {
             try JSONDecoder().decode(RemoteAgentSurfacesRequest.self, from: Data(older.utf8)).acceptsDevices == nil)
     }
 
-    @Test("Credit backpressure bounds unacked frames and validates normalized coordinates and approval SignInNeed")
-    func creditWindowAndDTOValidation() throws {
-        var credits = TakeoverCreditWindow(maxInFlight: 3)
-        let seq1 = credits.consumeCredit(isKeyFrame: true)
-        #expect(seq1 == 1 && !credits.needsKeyFrame)
-        let seq2 = credits.consumeCredit(isKeyFrame: false)
-        #expect(seq2 == 2)
-        let seq3 = credits.consumeCredit(isKeyFrame: false)
-        #expect(seq3 == 3)
-        // 4th frame blocked until an ack arrives.
-        let seq4Blocked = credits.consumeCredit(isKeyFrame: false)
-        #expect(seq4Blocked == nil)
-        credits.requestKeyFrame()
-        #expect(credits.needsKeyFrame)
-        credits.acknowledge(2)
-        #expect(credits.inFlightCount == 1)
-        let seq4 = credits.consumeCredit(isKeyFrame: true)
-        #expect(seq4 == 4 && !credits.needsKeyFrame)
-
+    @Test("Takeover DTOs validate normalized coordinates and approval SignInNeed")
+    func takeoverDTOValidation() throws {
         // Coordinate boundary validation.
         #expect(TakeoverInputEvent(kind: .pointerDown, u: 0.5, v: 0.5).hasValidNormalizedPoint)
         #expect(!TakeoverInputEvent(kind: .pointerDown, u: -0.01, v: 0.5).hasValidNormalizedPoint)

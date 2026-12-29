@@ -456,10 +456,17 @@ struct AskTakeoverInput: Sendable {
 
 // MARK: - Live Picture
 
-/// Reads the stills the other Mac sends: a surface's preview, and a frame its encoder couldn't compress.
+/// Reads the stills the other Mac sends for surface previews.
 enum AskTakeoverDecoder {
     static func decodeJPEG(_ data: Data) -> CGImage? {
-        decodeJPEG(data, frame: nil)
+        guard data.count <= TakeoverWire.maxFramePayloadBytes,
+            let source = CGImageSourceCreateWithData(data as CFData, nil),
+            CGImageSourceGetType(source) as String? == "public.jpeg",
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+            let width = properties[kCGImagePropertyPixelWidth] as? Int, (1...8192).contains(width),
+            let height = properties[kCGImagePropertyPixelHeight] as? Int, (1...8192).contains(height)
+        else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     }
 
     static func decodePreview(_ data: Data, format: PreviewImageFormat) -> CGImage? {
@@ -474,10 +481,6 @@ enum AskTakeoverDecoder {
         return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     }
 
-    @concurrent static func decodeStill(_ frame: TakeoverFrameEvent) async -> CGImage? {
-        decodeJPEG(frame.payload, frame: frame)
-    }
-
     /// A still's width over its height, read without decoding it.
     static func aspect(of data: Data) -> CGFloat? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
@@ -487,22 +490,10 @@ enum AskTakeoverDecoder {
         else { return nil }
         return CGFloat(width) / CGFloat(height)
     }
-
-    private static func decodeJPEG(_ data: Data, frame: TakeoverFrameEvent?) -> CGImage? {
-        guard data.count <= TakeoverWire.maxFramePayloadBytes,
-            let source = CGImageSourceCreateWithData(data as CFData, nil),
-            CGImageSourceGetType(source) as String? == "public.jpeg",
-            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-            let width = properties[kCGImagePropertyPixelWidth] as? Int, (1...8192).contains(width),
-            let height = properties[kCGImagePropertyPixelHeight] as? Int, (1...8192).contains(height),
-            frame == nil || (frame?.width == width && frame?.height == height)
-        else { return nil }
-        return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
-    }
 }
 
-/// Where incoming frames are drawn. Compressed H.264 goes to the display layer as it arrived, so the media engine
-/// decodes it and the window server composites it: no pixel is copied, converted or handed to SwiftUI.
+/// Where incoming QUIC frames are drawn. Compressed H.264/HEVC goes straight to the display layer so the media
+/// engine decodes it and the window server composites it: no pixel is copied, converted or handed to SwiftUI.
 @MainActor
 final class AskLivePicture {
     // MARK: - Static Variables
@@ -521,11 +512,8 @@ final class AskLivePicture {
             paramSets: [] as [Data],
             needsKey: true
         ))
-    private var format: CMVideoFormatDescription?
-    private var parameterSets: [Data] = []
-    private var lastSequence = 0
-    /// Whether what comes next can't be decoded without a key frame.
-    private(set) var needsKeyFrame = true
+    /// Whether the next frame requires a key frame before decoding can resume.
+    var needsKeyFrame: Bool { fastState.withLock { $0.needsKey } }
 
     // MARK: - Initializers
 
@@ -559,46 +547,13 @@ final class AskLivePicture {
         layer.add(move, forKey: Self.moveKey)
     }
 
-    /// Admit stills and video in wire order, including while a still is being decoded.
-    func accept(_ frame: TakeoverFrameEvent) -> Bool {
-        guard frame.follows(lastSequence) else {
-            needsKeyFrame = true
-            return false
-        }
-        let (next, overflow) = lastSequence.addingReportingOverflow(1)
-        if overflow || next != frame.sequence || frame.encoding == .jpeg { needsKeyFrame = true }
-        lastSequence = frame.sequence
-        return true
-    }
-
     /// Also check on heartbeat, since an asynchronous failure can follow the last frame on an idle screen.
     @discardableResult
     func recoverRenderer() -> Bool {
         let renderer = video.sampleBufferRenderer
         guard renderer.status == .failed || renderer.requiresFlushToResumeDecoding else { return false }
         renderer.flush()
-        needsKeyFrame = true
-        return true
-    }
-
-    /// Queue only complete dependency chains. A failed enqueue leaves the decoder waiting for an IDR.
-    func show(_ frame: TakeoverFrameEvent) -> Bool {
-        recoverRenderer()
-        let renderer = video.sampleBufferRenderer
-        let decodable = frame.isKeyFrame || !needsKeyFrame
-        needsKeyFrame = true
-        guard decodable, renderer.isReadyForMoreMediaData, frame.hasValidAVCC else { return false }
-        if let sps = frame.sps, let pps = frame.pps, parameterSets != [sps, pps] {
-            guard let made = try? CMVideoFormatDescription(h264ParameterSets: [sps, pps], nalUnitHeaderLength: 4)
-            else { return false }
-            if format != nil { renderer.flush() }
-            (format, parameterSets) = (made, [sps, pps])
-        }
-        guard let format, format.dimensions.width == frame.width, format.dimensions.height == frame.height,
-            let sample = Self.sample(of: frame, format: format), renderer.isReadyForMoreMediaData
-        else { return false }
-        renderer.enqueue(sample)
-        needsKeyFrame = false
+        fastState.withLock { $0.needsKey = true }
         return true
     }
 
@@ -608,7 +563,7 @@ final class AskLivePicture {
         still.contents = image
         CATransaction.commit()
         video.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
-        needsKeyFrame = true
+        fastState.withLock { $0.needsKey = true }
     }
 
     /// Direct off-main-actor decode & display into `AVSampleBufferDisplayLayer` with `displayImmediately = true`.
@@ -667,7 +622,6 @@ final class AskLivePicture {
     func clear() {
         still.contents = nil
         video.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
-        (format, parameterSets, lastSequence, needsKeyFrame) = (nil, [], 0, true)
         fastState.withLock { $0 = (nil, .h264, [], true) }
     }
 
@@ -692,12 +646,6 @@ final class AskLivePicture {
         sample.sampleAttachments[0][.displayImmediately] = true
         if !isKeyFrame { sample.sampleAttachments[0][.notSync] = true }
         return sample
-    }
-
-    nonisolated private static func sample(of frame: TakeoverFrameEvent, format: CMVideoFormatDescription)
-        -> CMSampleBuffer?
-    {
-        sample(of: frame.payload, isKeyFrame: frame.isKeyFrame, format: format)
     }
 }
 
@@ -963,12 +911,7 @@ final class AskTakeoverController {
     /// The new source's generation, once the other Mac said it switched.
     @ObservationIgnored private var awaitedGeneration: Int?
     private var shownGeneration = 0
-    @ObservationIgnored private var lastSequence = 0
-    /// Tells a still that was decoded too late from the newest frame.
-    @ObservationIgnored private var frameCount = 0
     @ObservationIgnored private(set) var lastPictureAt: ContinuousClock.Instant?
-    @ObservationIgnored private var latestStill: TakeoverFrameEvent?
-    @ObservationIgnored private var decodingStill = false
     @ObservationIgnored private var viewport = CGSize(width: 1440, height: 900)
     /// The size the other Mac was last asked for, and nil before a stream is open.
     @ObservationIgnored private var sentSize: WireSize?
@@ -983,10 +926,6 @@ final class AskTakeoverController {
     @ObservationIgnored private var resizing: Task<Void, Never>?
     private(set) var refreshing = false
     @ObservationIgnored private var pictureDeadline: Task<Void, Never>?
-    @ObservationIgnored private var acknowledging: Task<Void, Never>?
-    @ObservationIgnored private var credits = TakeoverWire.maxUnackedFrames
-    @ObservationIgnored private var ackSent = 0
-    @ObservationIgnored private var keyFrameRequested = false
     @ObservationIgnored private var noticing: Task<Void, Never>?
     @ObservationIgnored private var waitingToResume: Task<Void, Never>?
     @ObservationIgnored private var focusPoll: Task<Void, Never>?
@@ -1430,7 +1369,7 @@ final class AskTakeoverController {
             (response, events) = try await bridge.openTakeover(
                 TakeoverOpenRequest(
                     target: request.wireTarget, viewportWidth: size.width, viewportHeight: size.height,
-                    prefersH264: true, mediaVersion: MediaWire.version, maxFPS: Self.viewerMaxFPS),
+                    mediaVersion: MediaWire.version, maxFPS: Self.viewerMaxFPS),
                 on: request.hostDeviceID,
                 onMediaFrame: makeMediaHandler())
         } catch {
@@ -1445,18 +1384,19 @@ final class AskTakeoverController {
                 TakeoverStopRequest(takeoverID: response.takeoverID, personDone: false), on: request.hostDeviceID)
             return
         }
+        guard response.media != nil else {
+            try? await bridge.stopTakeover(
+                TakeoverStopRequest(takeoverID: response.takeoverID, personDone: false), on: request.hostDeviceID)
+            throw Self.mediaUnavailableProblem(hostName: request.hostName)
+        }
         isWaitingApproval = response.isWaitingApproval
         siteHost = response.siteHost.nilIfEmpty
         opened(
             response.takeoverID, generation: response.geometryGeneration, width: response.contentWidth,
-            height: response.contentHeight, credits: response.initialCredits)
+            height: response.contentHeight)
         for await event in events {
             guard !Task.isCancelled, takeoverID == response.takeoverID else { return }
-            switch event {
-            case .frame(let frame): receive(frame)
-            case .ended(let ended): finish(ended.reason, of: ended.takeoverID)
-            case .preview: break
-            }
+            if case .ended(let ended) = event { finish(ended.reason, of: ended.takeoverID) }
         }
         if !Task.isCancelled { finish(.disconnected, of: response.takeoverID) }
     }
@@ -1537,18 +1477,27 @@ final class AskTakeoverController {
                 grantID: grant, catalogID: catalogID, target: chosen.target, viewportWidth: size.width,
                 viewportHeight: size.height, mediaVersion: MediaWire.version, maxFPS: Self.viewerMaxFPS),
             onMediaFrame: makeMediaHandler(),
-            onFrame: { [weak self] in self?.receive($0) },
+            onFrame: { _ in },
             onEnded: { [weak self] in self?.finish($0.reason, of: $0.takeoverID) })
         try Task.checkCancellation()
+        guard response.media != nil else {
+            await bridge.stopScreenShare(on: host, takeoverID: response.takeoverID)
+            throw Self.mediaUnavailableProblem(hostName: session.hostName)
+        }
         source = chosen
         phase = .connecting
         opened(
             response.takeoverID, generation: response.geometryGeneration, width: response.contentWidth,
-            height: response.contentHeight, credits: response.initialCredits)
+            height: response.contentHeight)
     }
 
-    private func opened(_ id: UUID, generation: Int, width: Int, height: Int, credits: Int) {
-        self.credits = max(1, min(credits, TakeoverWire.maxUnackedFrames))
+    private static func mediaUnavailableProblem(hostName: String) -> AskLiveProblem {
+        AskLiveProblem(
+            String(localized: "Couldn’t start the live video stream from \(hostName)."),
+            detail: String(localized: "Make sure Ohm is up to date on \(hostName) and try again."))
+    }
+
+    private func opened(_ id: UUID, generation: Int, width: Int, height: Int) {
         (takeoverID, self.generation) = (id, generation)
         remoteSize = CGSize(width: max(1, width), height: max(1, height))
         waitForPicture()
@@ -1574,8 +1523,6 @@ final class AskTakeoverController {
     }
 
     private func interruptPicture(requestFrame: Bool = true) {
-        frameCount &+= 1
-        latestStill = nil
         guard !isReconnecting else { return }
         isReconnecting = true
         releaseInputs(discardPending: true)
@@ -1620,13 +1567,13 @@ final class AskTakeoverController {
     private func forgetStream(keepingPicture: Bool = false) {
         inputGeneration &+= 1
         for task in [
-            run, heartbeat, sending, switching, resizing, downgrading, pictureDeadline, acknowledging,
+            run, heartbeat, sending, switching, resizing, downgrading, pictureDeadline,
             waitingToResume, focusPoll, reconnectTask,
         ] {
             task?.cancel()
         }
-        (pictureDeadline, acknowledging, waitingToResume, focusPoll, reconnectTask) = (nil, nil, nil, nil, nil)
-        (ackSent, keyFrameRequested, refreshing, coalescing) = (0, false, false, false)
+        (pictureDeadline, waitingToResume, focusPoll, reconnectTask) = (nil, nil, nil, nil)
+        (refreshing, coalescing) = (false, false)
         if !keepingPicture {
             sources = []
             notice = nil
@@ -1637,13 +1584,11 @@ final class AskTakeoverController {
         (run, heartbeat, sending, switching, resizing) = (nil, nil, nil, nil, nil)
         (takeoverID, grantID, catalogID) = (nil, nil, nil)
         canControl = true
-        (generation, firstGeneration, shownGeneration, lastSequence) = (0, 0, 0, 0)
+        (generation, firstGeneration, shownGeneration) = (0, 0, 0)
         (awaitedGeneration, sentSize) = (nil, nil)
         (pending, held, textInputFocused) = (InputQueue(), HeldInputs(), false)
         clearFieldState()
         (siteHost, siteOrigin, supportsCredentialFill) = (nil, nil, false)
-        frameCount &+= 1
-        latestStill = nil
         if !keepingPicture {
             (isReconnecting, lastPictureAt, hasPicture) = (false, nil, false)
             fastMeta.reset()
@@ -1905,7 +1850,9 @@ final class AskTakeoverController {
         clearFieldState()
         (siteHost, siteOrigin, supportsCredentialFill) = (nil, nil, false)
         remoteSize = CGSize(width: max(1, response.contentWidth), height: max(1, response.contentHeight))
-        credits = max(1, min(response.initialCredits, TakeoverWire.maxUnackedFrames))
+        guard response.media != nil else {
+            throw Self.mediaUnavailableProblem(hostName: session.hostName)
+        }
         firstGeneration = response.geometryGeneration
         generation = max(generation, response.geometryGeneration)
         // Its first frame can come before this answer does.
@@ -1913,79 +1860,13 @@ final class AskTakeoverController {
             goLive()
         } else {
             awaitedGeneration = firstGeneration
-            resetAcknowledgments()
             hasPicture = false
-            frameCount &+= 1
-            latestStill = nil
+            fastMeta.reset()
             picture.clear()
         }
     }
 
     // MARK: - Actions - Frames
-
-    private func receive(_ frame: TakeoverFrameEvent) {
-        guard frame.takeoverID == takeoverID, frame.geometryGeneration >= max(firstGeneration, generation) else {
-            return
-        }
-        if phase == .switching, awaitedGeneration == nil, frame.geometryGeneration > generation {
-            // The replacement stream can send sequence one before the switch reply arrives.
-            resetAcknowledgments()
-            picture.clear()
-        }
-        guard picture.accept(frame) else { return interruptPicture() }
-        if generation != frame.geometryGeneration, phase == .live {
-            releaseInputs(discardPending: true)
-            waitForPicture()
-        }
-        if generation != frame.geometryGeneration { generation = frame.geometryGeneration }
-        frameCount &+= 1
-        latestStill = nil
-        switch frame.encoding {
-        case .h264AVCC:
-            if picture.show(frame) { shown(frame) } else { acknowledge(frame, needsKeyFrame: true) }
-        case .jpeg:
-            latestStill = frame
-            if !decodingStill {
-                decodingStill = true
-                Task { [weak self] in await self?.decodeStills() }
-            }
-        }
-        if textInputFocused != frame.textInputFocused {
-            textInputFocused = frame.textInputFocused
-            scheduleFocusPoll(delay: .zero)
-        }
-    }
-
-    /// One worker survives source changes. Only the latest pending still retains its bytes.
-    private func decodeStills() async {
-        defer { decodingStill = false }
-        while let frame = latestStill {
-            latestStill = nil
-            let count = frameCount
-            let image = await AskTakeoverDecoder.decodeStill(frame)
-            guard frameCount == count, takeoverID == frame.takeoverID, generation == frame.geometryGeneration
-            else { continue }
-            guard let image else {
-                acknowledge(frame, needsKeyFrame: true)
-                continue
-            }
-            picture.show(image)
-            shown(frame)
-        }
-    }
-
-    private func shown(_ frame: TakeoverFrameEvent) {
-        lastPictureAt = .now
-        if isReconnecting { isReconnecting = false }
-        if shownGeneration != frame.geometryGeneration { shownGeneration = frame.geometryGeneration }
-        let size = CGSize(width: max(1, frame.width), height: max(1, frame.height))
-        if pictureSize != size { pictureSize = size }
-        if !hasPicture { hasPicture = true }
-        // While switching, only the new source's own picture gives input back.
-        if phase == .connecting || awaitedGeneration.map({ shownGeneration >= $0 }) == true { goLive() }
-        if phase == .live { cancelDeadline() }
-        acknowledge(frame, needsKeyFrame: false)
-    }
 
     private func cancelDeadline() {
         pictureDeadline?.cancel()
@@ -2021,28 +1902,6 @@ final class AskTakeoverController {
                 }
             }
         }
-    }
-
-    private func acknowledge(_ frame: TakeoverFrameEvent, needsKeyFrame: Bool) {
-        if needsKeyFrame { interruptPicture(requestFrame: false) }
-        lastSequence = frame.sequence
-        keyFrameRequested = keyFrameRequested || needsKeyFrame
-        guard acknowledging == nil else { return }
-        acknowledging = Task { [weak self] in
-            guard let self else { return }
-            while !Task.isCancelled, lastSequence > ackSent || keyFrameRequested {
-                let request = keyFrameRequested
-                keyFrameRequested = false
-                await send(needsKeyFrame: request)
-            }
-            if !Task.isCancelled { acknowledging = nil }
-        }
-    }
-
-    private func resetAcknowledgments() {
-        acknowledging?.cancel()
-        acknowledging = nil
-        (lastSequence, ackSent, keyFrameRequested) = (0, 0, false)
     }
 
     // MARK: - Actions - Input
@@ -2209,9 +2068,8 @@ final class AskTakeoverController {
         let size = resizing == nil && wanted != sentSize ? wanted : nil
         if let size { sentSize = size }
         let request = TakeoverUpdateRequest(
-            takeoverID: id, geometryGeneration: generation, ackedFrameSequence: lastSequence > 0 ? lastSequence : nil,
+            takeoverID: id, geometryGeneration: generation,
             viewportWidth: size?.width, viewportHeight: size?.height, events: events, requestKeyFrame: needsKeyFrame)
-        ackSent = lastSequence
         let response: TakeoverUpdateResponse
         do {
             response =

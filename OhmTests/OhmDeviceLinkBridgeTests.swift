@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import CoreVideo
 import Foundation
+import Observation
 import OhmCore
 import OhmDeviceLink
 import OhmDeviceLinkHost
@@ -396,16 +397,16 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         output.store(sample)
         let initial = try XCTUnwrap(output.takeMarked(force: false))
         XCTAssertFalse(initial.paintover)
-        XCTAssertNotNil(output.take(force: true))
-        XCTAssertNil(output.take(force: false))
+        XCTAssertNotNil(output.takeMarked(force: true))
+        XCTAssertNil(output.takeMarked(force: false))
         try await Task.sleep(for: .milliseconds(180))
         let refined = try XCTUnwrap(output.takeMarked(force: false))
         XCTAssertTrue(refined.paintover)
         output.invalidate()
         output.store(sample)
         try await Task.sleep(for: .milliseconds(180))
-        XCTAssertNil(output.take(force: false))
-        XCTAssertNil(output.take(force: true))
+        XCTAssertNil(output.takeMarked(force: false))
+        XCTAssertNil(output.takeMarked(force: true))
     }
 
     func testVideoRecoveryRequiresAValidKeyFrameAfterARejectedFrame() async throws {
@@ -414,12 +415,10 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
                 data: nil, width: 640, height: 360, bitsPerComponent: 8, bytesPerRow: 0,
                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
         let image = try XCTUnwrap(context.makeImage())
-        let frame = await Task.detached {
-            OhmTakeoverEncoder().encode(image: image, prefersH264: true, forceKeyFrame: true)
-        }.value
-        let encoded = try XCTUnwrap(frame)
-        let sps = try XCTUnwrap(encoded.sps)
-        let pps = try XCTUnwrap(encoded.pps)
+        let maybeEncoded = await OhmTakeoverEncoder().encodeImage(image, forceKeyFrame: true)
+        let encoded = try XCTUnwrap(maybeEncoded)
+        let sps = try XCTUnwrap(encoded.parameterSets.first)
+        let pps = try XCTUnwrap(encoded.parameterSets.dropFirst().first)
         let id = UUID()
         func key(_ sequence: Int, width: Int = 640, sequenceSet: Data? = nil, pictureSet: Data? = nil)
             -> TakeoverFrameEvent
@@ -434,20 +433,65 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
             XCTAssertFalse(key(1, pictureSet: invalid).hasValidAVCC)
         }
         let picture = AskLivePicture()
-        XCTAssertTrue(picture.accept(key(1)))
-        XCTAssertTrue(picture.show(key(1)))
+        let keyFrame = MediaFrame(
+            codec: .h264, isKeyFrame: true, width: 640, height: 360, geometryGeneration: 1, sequence: 1,
+            captureHostTimeNs: encoded.captureHostTimeNs, parameterSets: encoded.parameterSets,
+            payload: encoded.payload)
+        XCTAssertTrue(picture.showFast(keyFrame))
         XCTAssertFalse(picture.needsKeyFrame)
-        let malformed = TakeoverFrameEvent(
-            takeoverID: id, sequence: 2, geometryGeneration: 1, encoding: .h264AVCC, isKeyFrame: false,
-            width: 640, height: 360, payload: Data([0, 0, 0, 20, 1]))
-        XCTAssertTrue(picture.accept(malformed))
-        XCTAssertFalse(picture.show(malformed))
+        let wrongSize = MediaFrame(
+            codec: .h264, isKeyFrame: false, width: 638, height: 360, geometryGeneration: 1, sequence: 2,
+            captureHostTimeNs: encoded.captureHostTimeNs, parameterSets: [], payload: Data([0, 0, 0, 2, 0x41, 0x80]))
+        XCTAssertFalse(picture.showFast(wrongSize))
         XCTAssertTrue(picture.needsKeyFrame)
-        XCTAssertFalse(picture.accept(key(1)))
-        XCTAssertFalse(picture.accept(key(Int.max)))
-        XCTAssertTrue(picture.accept(key(3)))
-        XCTAssertTrue(picture.show(key(3)))
+        XCTAssertTrue(picture.showFast(keyFrame))
         XCTAssertFalse(picture.needsKeyFrame)
+    }
+
+    func testAPictureTooBigForAnotherMacGoesAlongSmaller() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        // Noise, which no format makes small.
+        let side = 2_000
+        var bytes = [UInt8](repeating: 0, count: side * side * 4)
+        arc4random_buf(&bytes, bytes.count)
+        let provider = try XCTUnwrap(CGDataProvider(data: Data(bytes) as CFData))
+        let image = try XCTUnwrap(
+            CGImage(
+                width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: provider,
+                decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+        let shot = folder.appending(path: "Pasted Image.png")
+        try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])).write(to: shot)
+        let notes = folder.appending(path: "notes.txt")
+        try Data("words".utf8).write(to: notes)
+
+        let sent = await RemoteChatAttachment.pictures(
+            of: [shot, shot, notes].map { BrowserAskAttachment(fileURL: $0) })
+        XCTAssertEqual(sent.map(\.filename), ["Pasted Image.jpg", "Pasted Image.jpg"])
+        XCTAssertTrue(RemoteChatAttachment.areValid(sent), "What goes along must be what the other Mac takes.")
+    }
+
+    func testLiveStreamHaltsImmediatelyWhenObservedAccessChanges() async {
+        let flag = TestAccessFlag()
+        let window = OhmMacComputerWindow(
+            id: 0, pid: 0, layer: 0, bounds: CGRect(x: 0, y: 0, width: 320, height: 240),
+            title: nil, isOnScreen: false)
+        let stream = OhmLiveStream(
+            id: UUID(), target: .appWindow(window),
+            capture: OhmTakeoverCapture(source: .appWindow(nil, window), maxWidth: 320))
+        defer { stream.close() }
+        let revoked = expectation(description: "Revoked promptly without waiting for watchdog")
+        let started = ContinuousClock.now
+        stream.observeAccess(
+            allowed: { flag.allowed },
+            onRevoked: { revoked.fulfill() })
+        try? await Task.sleep(for: .milliseconds(30))
+        flag.allowed = false
+        await fulfillment(of: [revoked], timeout: 0.5)
+        XCTAssertLessThan(ContinuousClock.now - started, .milliseconds(500))
     }
 
     func testDelayedKeysExpireOnReleaseDowngradeAndStreamTeardown() async {
@@ -1220,32 +1264,23 @@ private actor ScriptedMac: LinkTransport {
         else { return }
         try? await session?.emit(event: wire, requiredScope: .approve)
     }
+}
 
-    func testAPictureTooBigForAnotherMacGoesAlongSmaller() async throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        // Noise, which no format makes small.
-        let side = 2_000
-        var bytes = [UInt8](repeating: 0, count: side * side * 4)
-        arc4random_buf(&bytes, bytes.count)
-        let provider = try XCTUnwrap(CGDataProvider(data: Data(bytes) as CFData))
-        let image = try XCTUnwrap(
-            CGImage(
-                width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side * 4,
-                space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: provider,
-                decode: nil, shouldInterpolate: false, intent: .defaultIntent))
-        let shot = folder.appending(path: "Pasted Image.png")
-        try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])).write(to: shot)
-        let notes = folder.appending(path: "notes.txt")
-        try Data("words".utf8).write(to: notes)
+@Observable
+@MainActor
+private final class TestAccessFlag {
+    var allowed = true
+}
 
-        let sent = await RemoteChatAttachment.pictures(
-            of: [shot, shot, notes].map { BrowserAskAttachment(fileURL: $0) })
-        XCTAssertEqual(sent.map(\.filename), ["Pasted Image.jpg", "Pasted Image.jpg"])
-        XCTAssertTrue(RemoteChatAttachment.areValid(sent), "What goes along must be what the other Mac takes.")
-    }
+private final class LoopbackLinkPipe: LinkPipe {
+    let inner: InMemoryLinkPipe
+    nonisolated var routeKind: LinkRouteKind { .bonjourLAN }
+    nonisolated var maxFrameBytes: Int { inner.maxFrameBytes }
+    nonisolated var remoteHost: String? { "127.0.0.1" }
+    init(_ inner: InMemoryLinkPipe) { self.inner = inner }
+    func sendFrame(_ data: Data) async throws { try await inner.sendFrame(data) }
+    func receiveFrame() async throws -> Data { try await inner.receiveFrame() }
+    func close() async { await inner.close() }
 }
 
 private actor StopCounter {
@@ -1315,23 +1350,27 @@ private actor ScriptedDeviceMac: LinkTransport {
         let width = frame?.width ?? 402
         let height = frame?.height ?? 874
         await opened.open()
-        if let frame {
+        var offer: MediaSessionOffer?
+        if let frame, let image = AskTakeoverDecoder.decodeJPEG(frame.data),
+            let encoded = await OhmTakeoverEncoder().encodeImage(image, forceKeyFrame: true)
+        {
             sequence += 1
-            let event = TakeoverFrameEvent(
-                takeoverID: id, sequence: sequence, geometryGeneration: 1, encoding: .jpeg,
-                isKeyFrame: true, width: frame.width, height: frame.height, payload: frame.data)
-            let session = self.session
-            Task {
-                try? await Task.sleep(for: .milliseconds(40))
-                if let session, let wire = try? TakeoverWire.encodeFrame(event) {
-                    try? await session.emit(event: wire, requiredScope: .approve)
-                }
-            }
+            let seq = UInt32(sequence)
+            offer = await MediaQUICHost.shared.openSession(
+                maxFPS: 60, codec: .h264,
+                onConnected: {
+                    let mediaFrame = MediaFrame(
+                        codec: .h264, isKeyFrame: true, width: encoded.width, height: encoded.height,
+                        geometryGeneration: 1, sequence: seq, captureHostTimeNs: encoded.captureHostTimeNs,
+                        parameterSets: encoded.parameterSets, payload: encoded.payload)
+                    _ = MediaQUICHost.shared.sendFrame(mediaFrame)
+                },
+                onFeedback: { _ in })
         }
         return TakeoverOpenResponse(
             takeoverID: id, geometryGeneration: 1, contentWidth: width, contentHeight: height,
             siteHost: "iPhone 17", title: "iPhone 17", hostName: host.name,
-            isWaitingApproval: false, targetKind: .device)
+            isWaitingApproval: false, targetKind: .device, media: offer)
     }
 
     func dial(_: OhmCore.LinkRoute) async throws -> any LinkPipe {
@@ -1354,13 +1393,14 @@ private actor ScriptedDeviceMac: LinkTransport {
                         TakeoverUpdateResponse(accepted: true, geometryGeneration: request.geometryGeneration)
                     },
                     onStop: { _ in
+                        MediaQUICHost.shared.closeSession()
                         await stopCounter.increment()
                         return true
                     }))
             await session.start()
             await owner.setSession(session)
         }
-        return client
+        return LoopbackLinkPipe(client)
     }
 
     private func setSession(_ session: LinkSession) { self.session = session }

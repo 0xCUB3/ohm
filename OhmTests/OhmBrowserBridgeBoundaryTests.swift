@@ -110,8 +110,8 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         bridge.releaseRenderingHolds()
         XCTAssertFalse(try unloaded())
         app.browser.selectTab(id)
-        let capture = OhmTakeoverCapture(source: .browserPage(page), maxWidth: 640, prefersH264: false)
-        capture.start(hasCredit: { false }, onFrame: { _, _ in false })
+        let capture = OhmTakeoverCapture(source: .browserPage(page), maxWidth: 640)
+        capture.startFast(targetFPS: 60, hasCapacity: { false }, onFrame: { _ in false })
         defer { capture.stop() }
         app.browser.selectTab(other)
         bridge.release()

@@ -77,16 +77,15 @@ public struct TakeoverOpenRequest: Codable, Sendable, Equatable {
     public let target: TakeoverTargetRef
     public let viewportWidth: Int
     public let viewportHeight: Int
-    public let prefersH264: Bool
     public let mediaVersion: Int?
     public let maxFPS: Int?
 
     public init(
-        target: TakeoverTargetRef, viewportWidth: Int, viewportHeight: Int, prefersH264: Bool = true,
+        target: TakeoverTargetRef, viewportWidth: Int, viewportHeight: Int,
         mediaVersion: Int? = MediaWire.version, maxFPS: Int? = 60
     ) {
-        (self.target, self.viewportWidth, self.viewportHeight, self.prefersH264, self.mediaVersion, self.maxFPS) = (
-            target, viewportWidth, viewportHeight, prefersH264, mediaVersion, maxFPS
+        (self.target, self.viewportWidth, self.viewportHeight, self.mediaVersion, self.maxFPS) = (
+            target, viewportWidth, viewportHeight, mediaVersion, maxFPS
         )
     }
 }
@@ -102,21 +101,19 @@ public struct TakeoverOpenResponse: Codable, Sendable, Equatable {
     public let isWaitingApproval: Bool
     public let signInNeed: SignInNeed?
     public let targetKind: RemoteAgentSurface.Kind
-    public let initialCredits: Int
     public let media: MediaSessionOffer?
 
     public init(
         takeoverID: UUID, geometryGeneration: Int, contentWidth: Int, contentHeight: Int, siteHost: String,
         title: String, hostName: String, isWaitingApproval: Bool, signInNeed: SignInNeed? = nil,
-        targetKind: RemoteAgentSurface.Kind = .tab, initialCredits: Int = TakeoverWire.maxUnackedFrames,
-        media: MediaSessionOffer? = nil
+        targetKind: RemoteAgentSurface.Kind = .tab, media: MediaSessionOffer? = nil
     ) {
         (
             self.takeoverID, self.geometryGeneration, self.contentWidth, self.contentHeight, self.siteHost, self.title,
-            self.hostName, self.isWaitingApproval, self.signInNeed, self.targetKind, self.initialCredits, self.media
+            self.hostName, self.isWaitingApproval, self.signInNeed, self.targetKind, self.media
         ) = (
             takeoverID, geometryGeneration, contentWidth, contentHeight, siteHost, title, hostName, isWaitingApproval,
-            signInNeed, targetKind, initialCredits, media
+            signInNeed, targetKind, media
         )
     }
 }
@@ -211,20 +208,19 @@ public struct TakeoverInputEvent: Codable, Sendable, Equatable {
 public struct TakeoverUpdateRequest: Codable, Sendable, Equatable {
     public let takeoverID: UUID
     public let geometryGeneration: Int
-    public let ackedFrameSequence: Int?
     public let viewportWidth: Int?
     public let viewportHeight: Int?
     public let events: [TakeoverInputEvent]
     public let requestKeyFrame: Bool
 
     public init(
-        takeoverID: UUID, geometryGeneration: Int, ackedFrameSequence: Int? = nil, viewportWidth: Int? = nil,
+        takeoverID: UUID, geometryGeneration: Int, viewportWidth: Int? = nil,
         viewportHeight: Int? = nil, events: [TakeoverInputEvent] = [], requestKeyFrame: Bool = false
     ) {
         (
-            self.takeoverID, self.geometryGeneration, self.ackedFrameSequence, self.viewportWidth, self.viewportHeight,
+            self.takeoverID, self.geometryGeneration, self.viewportWidth, self.viewportHeight,
             self.events, self.requestKeyFrame
-        ) = (takeoverID, geometryGeneration, ackedFrameSequence, viewportWidth, viewportHeight, events, requestKeyFrame)
+        ) = (takeoverID, geometryGeneration, viewportWidth, viewportHeight, events, requestKeyFrame)
     }
 }
 
@@ -481,17 +477,10 @@ public enum TakeoverWire {
     public static let previewKind = "takeover.preview"
     public static let maxFramePayloadBytes = 512 * 1024
     public static let maxPreviewPayloadBytes = 128 * 1024
-    public static let maxUnackedFrames = 3
     public static let heartbeatInterval: Duration = .seconds(2)
     public static let leaseTimeout: Duration = .seconds(8)
     public static let previewHeartbeatInterval: Duration = .seconds(15)
     public static let previewLeaseTimeout: Duration = .seconds(45)
-
-    public static func encodeFrame(_ frame: TakeoverFrameEvent) throws -> LinkStreamEvent {
-        LinkStreamEvent(
-            capability: capabilityID, sessionID: frame.takeoverID, kind: frameKind,
-            payload: try DeviceLinkCodec.encode(frame), sequence: frame.sequence)
-    }
 
     public static func encodeEnded(_ ended: TakeoverEndedEvent) throws -> LinkStreamEvent {
         LinkStreamEvent(
@@ -508,45 +497,12 @@ public enum TakeoverWire {
     public static func decode(_ event: LinkStreamEvent) -> TakeoverStreamEvent? {
         guard event.capability == capabilityID else { return nil }
         switch event.kind {
-        case frameKind:
-            return (try? DeviceLinkCodec.decode(TakeoverFrameEvent.self, from: event.payload)).map { .frame($0) }
         case endedKind:
             return (try? DeviceLinkCodec.decode(TakeoverEndedEvent.self, from: event.payload)).map { .ended($0) }
         case previewKind:
             return (try? DeviceLinkCodec.decode(PreviewImageEvent.self, from: event.payload)).map { .preview($0) }
         default: return nil
         }
-    }
-}
-
-/// Credit-based flow controller bounding unacknowledged frames per takeover stream.
-public struct TakeoverCreditWindow: Sendable, Equatable {
-    // MARK: - Variables
-
-    public let maxInFlight: Int
-    public private(set) var lastSentSequence: Int = 0
-    public private(set) var lastAckedSequence: Int = 0
-    public private(set) var needsKeyFrame: Bool = true
-    public var inFlightCount: Int { max(0, lastSentSequence - lastAckedSequence) }
-    public var hasCredit: Bool { inFlightCount < maxInFlight }
-
-    // MARK: - Initializers
-
-    public init(maxInFlight: Int = TakeoverWire.maxUnackedFrames) { self.maxInFlight = max(1, maxInFlight) }
-
-    // MARK: - Actions
-
-    public mutating func acknowledge(_ sequence: Int) {
-        if sequence > lastAckedSequence { lastAckedSequence = min(sequence, lastSentSequence) }
-    }
-
-    public mutating func requestKeyFrame() { needsKeyFrame = true }
-
-    public mutating func consumeCredit(isKeyFrame: Bool) -> Int? {
-        guard hasCredit else { return nil }
-        lastSentSequence += 1
-        if isKeyFrame { needsKeyFrame = false }
-        return lastSentSequence
     }
 }
 

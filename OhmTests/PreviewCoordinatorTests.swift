@@ -2,6 +2,7 @@ import AppKit
 import OhmCore
 import OhmDeviceLink
 import OhmDeviceLinkHost
+import Synchronization
 import WebKit
 import XCTest
 
@@ -209,22 +210,22 @@ final class PreviewCoordinatorTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(600))
         // The second one finds the page watched before.
         for _ in 0..<2 {
-            var frames = 0
+            let frames = Mutex(0)
             let capture = OhmTakeoverCapture(
-                source: .browserPage(page), maxWidth: 800, maxHeight: 600, prefersH264: false)
-            capture.start(
-                hasCredit: { true },
-                onFrame: { _, _ in
-                    frames += 1
+                source: .browserPage(page), maxWidth: 800, maxHeight: 600)
+            capture.startFast(
+                targetFPS: 60, hasCapacity: { true },
+                onFrame: { _ in
+                    frames.withLock { $0 += 1 }
                     return true
                 })
             try await Task.sleep(for: .milliseconds(900))
-            XCTAssertEqual(frames, 1, "A page that stands still goes out once.")
+            XCTAssertLessThanOrEqual(frames.withLock { $0 }, 2, "A page that stands still settles after a paintover.")
             for _ in 0..<10 {
                 _ = try await page.webKitView?.evaluateJavaScript("draw(); 0")
                 try await Task.sleep(for: .milliseconds(150))
             }
-            XCTAssertGreaterThan(frames, 5, "A canvas says nothing of what it draws, and still shows.")
+            XCTAssertGreaterThan(frames.withLock { $0 }, 5, "A canvas says nothing of what it draws, and still shows.")
             capture.stop()
         }
     }
