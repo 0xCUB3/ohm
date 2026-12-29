@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "repl-open-tab-stays-background",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Research tabs opened by agent scripts stay in the background by default instead of taking over the active tab bar, and queued scripts time out cleanly instead of stalling."
+    },
+    {
+      "id": "quic-stream-immediate-lock-halt",
+      "category": "fixed",
+      "platforms": ["mac", "ios"],
+      "message": "Locking a Space or revoking access immediately stops active live screen sharing streams, and closed previewed tabs release their preview watchers."
+    },
+    {
+      "id": "tier1-tier2-cleanup",
+      "category": "internal",
+      "platforms": ["mac", "ios"],
+      "message": "Removed legacy pre-QUIC video streaming, v1 memory search fallback, dead runtime/UI helpers, duplicated FoundationModels and mobile code, and redundant tests."
+    }
+  ]
+}
