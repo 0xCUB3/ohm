@@ -72,7 +72,9 @@ enum OrbitMobileTokens {
 
     // MARK: - Tab Filtering & Titles
 
-    @MainActor static func isVisibleMobileTab(_ tab: TabStateModel) -> Bool { tab.nativeView != .gettingStarted }
+    @MainActor static func isVisibleMobileTab(_ tab: TabStateModel) -> Bool {
+        tab.nativeView != .gettingStarted && !(OhmAIFeatures.shared.isEnabled && tab.nativeView == .ask)
+    }
     @MainActor static func isStartSurface(_ tab: TabStateModel) -> Bool {
         tab.surface == .startPage || tab.nativeView == .gettingStarted
     }

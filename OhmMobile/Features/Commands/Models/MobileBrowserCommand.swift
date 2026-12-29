@@ -114,7 +114,7 @@ struct MobileBrowserCommand {
             run: { $0.model.showAsk(focus: true) }),
         .askAboutPage: .init(
             isAvailable: { !$0.isPrivate && OhmAIFeatures.shared.isEnabled }, isEnabled: hasTabPage,
-            run: { $0.model.showAsk(attaching: $0.browser.shownTab?.id, focus: true) }),
+            run: { $0.model.askAboutPage() }),
     ]
 
     private static let hasPage = { @MainActor (context: Context) in context.page != nil }

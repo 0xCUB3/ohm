@@ -48,7 +48,7 @@ extension MobileBrowserRootModel {
             && !isImportingAttachments && askIsReady
     }
     var askIsReadyForScratchpad: Bool { askIsReady && !askUsesLocal }
-    private var trimmedDraft: String { presentation.draft.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var trimmedDraft: String { askDraft.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var askUsesLocal: Bool { shownChat.map { $0.hostDeviceID == nil } ?? (askMac == nil) }
     private var askIsReady: Bool {
         guard let askStore else { return false }
@@ -122,6 +122,37 @@ extension MobileBrowserRootModel {
         followSelection()
     }
 
+    /// Navigates directly to Agents, opening the most urgent waiting/failed/unread/running thread in the Space if one
+    /// needs attention, else the last thread, else a new chat — without attaching the current web page and without
+    /// forcing the keyboard up. Tapping again while already in Agents returns to the previous web page.
+    func showAgents() {
+        guard OhmAIFeatures.shared.isEnabled, !browser.isPrivateBrowsing else { return }
+        _ = ohm?.activate()
+        guard !selectedSpaceIsLocked else { return }
+        if presentation.stage == .agents { return leaveAsk() }
+        showAsk(urgentOrLastAgentPlace(), attaching: nil, focus: false)
+    }
+
+    /// Attaches the current web page context. On regular-width iPad it sets `showsAgentsBeside = true` so the page
+    /// stays visible beside the agent; on compact iPhone it navigates to Agents with the page context attached.
+    func askAboutPage() {
+        guard OhmAIFeatures.shared.isEnabled, !browser.isPrivateBrowsing else { return }
+        _ = ohm?.activate()
+        guard !selectedSpaceIsLocked else { return }
+        let pageTabID =
+            browser.shownTab.flatMap { attachableTab($0.id)?.id }
+            ?? presentedSplitMembers.lazy.compactMap { self.attachableTab($0.id)?.id }.first
+        guard let pageTabID else { return showAgents() }
+        if isWide {
+            let place = chatPlace(about: pageTabID)
+            guard prepare(place) else { return }
+            send(.ask(at: place, about: pageTabID, takesKeyboard: canChat))
+            send(.setAgentsBeside(true))
+        } else {
+            showAsk(attaching: pageTabID, focus: true)
+        }
+    }
+
     /// Asks from wherever the window is: in the chat on screen, or about the page on screen, which goes along unless
     /// Settings says otherwise, or else in a new chat.
     func askOhm() {
@@ -129,6 +160,17 @@ extension MobileBrowserRootModel {
         guard let page = browser.shownTab.flatMap({ attachableTab($0.id) }) else { return showAsk(.new, focus: true) }
         showAsk(attaching: page.id, focus: true)
         send(.attachPage(nil))
+    }
+
+    private func urgentOrLastAgentPlace() -> AskPlace {
+        guard let askStore, let spaceID = browser.shownSpace?.id else { return .new }
+        let summaries = askStore.shellStatusSummaries(in: spaceID)
+        if let urgent = summaries.first(where: { $0.lifecycleState != .failed || $0.hasUnread }) {
+            return .chat(urgent.id)
+        }
+        if let current = askStore.current(in: spaceID) { return .chat(current.id) }
+        if let last = askStore.chats(in: spaceID).first { return .chat(last.id) }
+        return .new
     }
 
     /// Takes Ask to `place`, without showing its tab.
