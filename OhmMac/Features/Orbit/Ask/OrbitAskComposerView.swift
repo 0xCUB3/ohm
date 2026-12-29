@@ -528,8 +528,7 @@ struct OrbitAskComposerView: View {
             .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 8)
             .frame(minWidth: 0, maxWidth: readingWidth)
             .background {
-                Color.clear.orbitFloatingSurface(in: cardShape, prominence: nil)
-                    .shadow(color: .black.opacity(0.1), radius: 12, y: 4)
+                Color.clear.orbitFloatingSurface(in: cardShape, prominence: .pill)
             }
             .overlay {
                 if isDropTargeted {
@@ -547,7 +546,7 @@ struct OrbitAskComposerView: View {
                     let dropdownShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
                     OrbitAskSuggestionList(rows: rows, selectedID: $selectedRowID, onSelect: executeRow)
                         .frame(maxWidth: readingWidth).clipShape(dropdownShape)
-                        .background { Color.clear.orbitFloatingSurface(in: dropdownShape, prominence: nil) }
+                        .background { Color.clear.orbitFloatingSurface(in: dropdownShape, prominence: .popover) }
                         .offset(y: presentsCommandListBelow ? (composerCardHeight + 6) : -(composerCardHeight + 6))
                         .transition(.opacity)
                 }

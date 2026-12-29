@@ -27,11 +27,9 @@ struct OrbitAskFolderPicker: View {
     #if os(macOS)
         private static let widthWithRail: CGFloat = 380
         private static let widthWithoutRail: CGFloat = 320
-        private static let height: CGFloat = 340
     #else
         private static let widthWithRail: CGFloat = 360
         private static let widthWithoutRail: CGFloat = 320
-        private static let height: CGFloat = 330
     #endif
 
     // MARK: - Variables
@@ -57,7 +55,9 @@ struct OrbitAskFolderPicker: View {
     var onDismiss: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.ohmAccent) private var ohmAccent
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("ohm.ask.favoriteFolders") private var favoriteIDs = ""
     @State private var shelf: Shelf?
     @State private var query = ""
@@ -90,7 +90,7 @@ struct OrbitAskFolderPicker: View {
         OrbitFlyoutRailPicker(
             showsRail: showsRail,
             width: showsRail ? Self.widthWithRail : Self.widthWithoutRail,
-            height: Self.height,
+            height: OrbitFlyout.pickerHeight,
             searchPrompt: "Search folders",
             query: $query,
             isSubmitting: $isSubmitting,
@@ -136,10 +136,19 @@ struct OrbitAskFolderPicker: View {
                             .foregroundStyle(muted ? .tertiary : .primary)
                             .overlay(alignment: .bottomTrailing) {
                                 if let dotColor {
+                                    let cutout: Color = {
+                                        #if os(macOS)
+                                            Color(nsColor: .windowBackgroundColor)
+                                        #else
+                                            OrbitGround.popover(for: colorScheme)
+                                        #endif
+                                    }()
                                     Circle()
                                         .fill(dotColor)
                                         .frame(width: 6, height: 6)
-                                        .offset(x: 3, y: 2)
+                                        .padding(1.5)
+                                        .background(cutout, in: .circle)
+                                        .offset(x: 4, y: 3)
                                 }
                             }
                     }
@@ -192,13 +201,18 @@ struct OrbitAskFolderPicker: View {
                                 Divider().padding(.horizontal, 10).padding(.vertical, 4)
                             }
                             if showsViewScreenRow, let shownHost, let id = shownHost.id {
+                                let viewScreenHovered = hoveredID == "__view_screen__"
                                 OrbitViewScreenButton(macID: id, macName: shownHost.name)
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(OrbitFlyoutPressStyle())
                                     .padding(.horizontal, 10)
                                     .frame(maxWidth: .infinity, minHeight: OrbitFlyout.rowHeight, alignment: .leading)
                                     .background(
-                                        hoveredID == "__view_screen__" ? OrbitFlyout.hoverFill : .clear,
+                                        viewScreenHovered ? OrbitFlyout.hoverFill : .clear,
                                         in: RoundedRectangle(cornerRadius: OrbitFlyout.rowRadius, style: .continuous)
+                                    )
+                                    .animation(
+                                        OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion),
+                                        value: viewScreenHovered
                                     )
                                     .contentShape(.rect)
                                     .onHover { isInside in
@@ -215,7 +229,7 @@ struct OrbitAskFolderPicker: View {
                                     close()
                                     onConnectMac()
                                 } leading: {
-                                    Image(systemName: "desktopcomputer")
+                                    Image(systemName: "desktopcomputer").frame(width: OrbitFlyout.leadingIconWidth)
                                     Text("Connect to a Mac").lineLimit(1)
                                 } trailing: {
                                     EmptyView()
@@ -238,7 +252,7 @@ struct OrbitAskFolderPicker: View {
             ask.move(chatID, to: host)
             close()
         } leading: {
-            Image(systemName: "arrow.left.arrow.right")
+            Image(systemName: "arrow.left.arrow.right").frame(width: OrbitFlyout.leadingIconWidth)
             Text("Move “\(ask.name(of: current))” Here").lineLimit(1)
         } trailing: {
             EmptyView()
@@ -256,7 +270,7 @@ struct OrbitAskFolderPicker: View {
             onSelect(AskFolder(hostID: nil))
             close()
         } leading: {
-            Image(systemName: host.symbol)
+            Image(systemName: host.symbol).frame(width: OrbitFlyout.leadingIconWidth)
             Text(verbatim: host.name).lineLimit(1)
         } trailing: {
             if !isSelected { OrbitFlyoutCheckmarkSpace() }
@@ -278,12 +292,14 @@ struct OrbitAskFolderPicker: View {
         let place = folder.place
         let hostNote = showsHost ? choice.host.name : nil
         let subtitle = [hostNote, place.isEmpty ? nil : place].compactMap(\.self).joined(separator: " · ")
-        let helpText = [name, AskFolder.short(folder.path ?? ""), hostNote].compactMap(\.self).joined(separator: "\n")
+        let helpText = [name, folder.path.map(AskFolder.short), hostNote]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
         return OrbitFlyoutRow(isSelected: isSelected, isHighlighted: isHighlighted && !isDisabled) {
             guard !isDisabled else { return }
             choose(choice)
         } leading: {
             OrbitAskFolderIcon(entry: ask.entry(of: folder))
+                .frame(width: OrbitFlyout.leadingIconWidth)
             VStack(alignment: .leading, spacing: 1) {
                 Text(verbatim: name).lineLimit(1).truncationMode(.tail)
                 if !subtitle.isEmpty {
@@ -296,7 +312,7 @@ struct OrbitAskFolderPicker: View {
             }
             .padding(.vertical, subtitle.isEmpty ? 0 : 2)
         } trailing: {
-            OrbitFlyoutShortcutLabel(index: index)
+            if !isDisabled { OrbitFlyoutShortcutLabel(index: index) }
             Color.clear.frame(width: OrbitFlyout.starWidth, height: 1)
             if !isSelected { OrbitFlyoutCheckmarkSpace() }
         }
@@ -345,69 +361,33 @@ struct OrbitAskFolderPicker: View {
         let isDeviceOnly = showsViewScreen && target?.id == nil && target != nil
         let isNoFolderSelected = target.map { current.hostID == $0.id && current.path == nil } ?? false
         let isTargetUnavailable = target.map(isUnavailable) ?? true
-        let rowShape = RoundedRectangle(cornerRadius: OrbitFlyout.rowRadius, style: .continuous)
         return HStack(spacing: 4) {
-            Button {
+            footerButton(
+                id: "__no_folder__",
+                title: isDeviceOnly
+                    ? (target?.name ?? String(localized: "This Device")) : String(localized: "No Folder"),
+                symbol: isDeviceOnly ? (target?.symbol ?? "iphone") : "circle.slash",
+                isSelected: isNoFolderSelected,
+                isDisabled: target == nil || isTargetUnavailable
+            ) {
                 guard let target, !isTargetUnavailable else { return }
                 onSelect(AskFolder(hostID: target.id))
                 close()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: isDeviceOnly ? (target?.symbol ?? "iphone") : "circle.slash")
-                        .imageScale(.small)
-                    Text(
-                        isDeviceOnly
-                            ? (target?.name ?? String(localized: "This Device")) : String(localized: "No Folder")
-                    )
-                    .lineLimit(1)
-                    if isNoFolderSelected {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(ohmAccent)
-                    }
-                }
-                .padding(.horizontal, 8)
-                .frame(height: OrbitFlyout.rowHeight)
-                .background(
-                    isNoFolderSelected
-                        ? OrbitFlyout.selectionFill(accent: ohmAccent)
-                        : hoveredID == "__no_folder__" && !isTargetUnavailable ? OrbitFlyout.hoverFill : .clear,
-                    in: rowShape
-                )
-                .contentShape(rowShape)
-            }
-            .buttonStyle(.plain)
-            .disabled(target == nil || isTargetUnavailable)
-            .opacity(target == nil || isTargetUnavailable ? 0.5 : 1)
-            .onHover { isInside in
-                hoveredID = isInside ? "__no_folder__" : hoveredID == "__no_folder__" ? nil : hoveredID
             }
 
             Spacer(minLength: 4)
 
             if let target, !isDeviceOnly {
-                let chooseButton = Button {
+                let chooseButton = footerButton(
+                    id: "__choose_other__",
+                    title: String(localized: "Choose Other…"),
+                    symbol: "folder.badge.plus",
+                    isSelected: false,
+                    isDisabled: isTargetUnavailable
+                ) {
                     guard !isTargetUnavailable else { return }
                     close()
                     onChooseOther(target)
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "folder.badge.plus").imageScale(.small)
-                        Text("Choose Other…").lineLimit(1)
-                    }
-                    .padding(.horizontal, 8)
-                    .frame(height: OrbitFlyout.rowHeight)
-                    .background(
-                        hoveredID == "__choose_other__" && !isTargetUnavailable ? OrbitFlyout.hoverFill : .clear,
-                        in: rowShape
-                    )
-                    .contentShape(rowShape)
-                }
-                .buttonStyle(.plain)
-                .disabled(isTargetUnavailable)
-                .opacity(isTargetUnavailable ? 0.5 : 1)
-                .onHover { isInside in
-                    hoveredID = isInside ? "__choose_other__" : hoveredID == "__choose_other__" ? nil : hoveredID
                 }
                 #if os(macOS)
                     chooseButton.keyboardShortcut("o")
@@ -417,6 +397,40 @@ struct OrbitAskFolderPicker: View {
             }
         }
         .padding(OrbitFlyout.inset)
+    }
+
+    private func footerButton(
+        id: String, title: String, symbol: String, isSelected: Bool, isDisabled: Bool, action: @escaping () -> Void
+    ) -> some View {
+        let rowShape = RoundedRectangle(cornerRadius: OrbitFlyout.rowRadius, style: .continuous)
+        let isHovered = hoveredID == id && !isDisabled
+        return Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: symbol).imageScale(.small)
+                Text(verbatim: title).lineLimit(1)
+                if isSelected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(ohmAccent)
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(height: OrbitFlyout.rowHeight)
+            .background(
+                isSelected
+                    ? OrbitFlyout.selectionFill(accent: ohmAccent)
+                    : isHovered ? OrbitFlyout.hoverFill : .clear,
+                in: rowShape
+            )
+            .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: isHovered)
+            .contentShape(rowShape)
+        }
+        .buttonStyle(OrbitFlyoutPressStyle())
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.5 : 1)
+        .onHover { isInside in
+            hoveredID = isInside ? id : hoveredID == id ? nil : hoveredID
+        }
     }
 
     // MARK: - Actions

@@ -86,8 +86,8 @@ struct OrbitAskModelPicker: View {
         let highlighted = highlighted(in: choices)
         OrbitFlyoutRailPicker(
             showsRail: true,
-            width: 340,
-            height: 330,
+            width: 360,
+            height: OrbitFlyout.pickerHeight,
             searchPrompt: "Search models",
             query: $query,
             isSubmitting: $isSubmitting,
@@ -126,14 +126,20 @@ struct OrbitAskModelPicker: View {
             },
             footer: {
                 if let onOpenSettings {
-                    Button("Agents Settings…", systemImage: "gearshape") {
-                        close()
-                        onOpenSettings(nil)
+                    VStack(spacing: 0) {
+                        Divider().padding(.horizontal, 8)
+                        OrbitFlyoutRailTile(
+                            title: String(localized: "Agents Settings…"),
+                            isSelected: false,
+                            action: {
+                                close()
+                                onOpenSettings(nil)
+                            }
+                        ) {
+                            Image(systemName: "gearshape").foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, OrbitFlyout.railInset)
                     }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
-                    .frame(height: OrbitFlyout.rowHeight)
-                    .help("Agents Settings…")
                 }
             })
     }
@@ -149,6 +155,8 @@ struct OrbitAskModelPicker: View {
                         close()
                         onOpenSettings(shownProvider.id)
                     }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 }
                 #if !os(macOS)
                     if needsMac { linkMacNote.multilineTextAlignment(.center) }
@@ -233,11 +241,14 @@ struct OrbitAskModelPicker: View {
 
     private func row(_ choice: Choice, index: Int, isHighlighted: Bool) -> some View {
         let isSelected = choice.id == selectedID
+        let helpText = [choice.model.title, shownProvider == nil ? choice.provider.title : nil, choice.vendor]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
         return OrbitFlyoutRow(isSelected: isSelected, isHighlighted: isHighlighted) {
             choose(choice)
         } leading: {
             if shownProvider == nil {
                 OrbitProviderIcon(providerID: choice.provider.id, fallbackSymbol: choice.provider.symbol)
+                    .frame(width: OrbitFlyout.leadingIconWidth)
             }
             Text(verbatim: choice.model.title).lineLimit(1)
             if let vendor = choice.vendor {
@@ -249,7 +260,7 @@ struct OrbitAskModelPicker: View {
             if !isSelected { OrbitFlyoutCheckmarkSpace() }
         }
         .keyboardShortcut(OrbitFlyoutShortcutLabel.shortcut(at: index))
-        .help(Text(verbatim: [choice.model.title, choice.vendor].compactMap(\.self).joined(separator: "\n")))
+        .help(Text(verbatim: helpText))
         // Over the row rather than in it, since a button in a button's label can't be told apart by VoiceOver.
         .overlay(alignment: .trailing) {
             OrbitFlyoutFavoriteOverlay(id: choice.id, isHovered: hoveredID == choice.id, favoriteIDs: $favoriteIDs)
