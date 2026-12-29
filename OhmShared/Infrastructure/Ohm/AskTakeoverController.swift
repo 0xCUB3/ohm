@@ -656,6 +656,8 @@ final class AskTakeoverController {
         let contentKey: String
         let width: Int
         let height: Int
+        let requestedWidth: Int
+        let requestedHeight: Int
         let image: CGImage
         let data: Data
     }
@@ -933,10 +935,13 @@ final class AskTakeoverController {
             AskTakeoverDecoder.decodePreview(event.payload, format: event.format)
         }.value
         guard let decoded else { return }
-        for (key, _) in matches where previewInterests[key] != nil {
+        for (key, matched) in matches where previewInterests[key] != nil {
+            let liveMatches = previewInterests[key] == matched
             previewSnapshots[key] = PreviewSnapshot(
-                contentKey: event.contentKey, width: event.width, height: event.height, image: decoded,
-                data: event.payload)
+                contentKey: event.contentKey, width: event.width, height: event.height,
+                requestedWidth: liveMatches ? matched.pixelWidth : 0,
+                requestedHeight: liveMatches ? matched.pixelHeight : 0,
+                image: decoded, data: event.payload)
         }
     }
 
@@ -957,14 +962,14 @@ final class AskTakeoverController {
             guard interest.hostDeviceID == hostDeviceID, interest.remoteSessionID == chatID else { return nil }
             let existing = previewSnapshots[key]
             let knownKey =
-                (existing?.width == interest.pixelWidth && existing?.height == interest.pixelHeight)
+                (existing?.requestedWidth == interest.pixelWidth && existing?.requestedHeight == interest.pixelHeight)
                 ? existing?.contentKey : nil
             return PreviewWatchEntry(
                 surfaceID: key.surfaceID, pixelWidth: interest.pixelWidth, pixelHeight: interest.pixelHeight,
                 knownKey: knownKey, preferredFormat: .jpeg)
         }
         if !entries.isEmpty {
-            ensurePreviewStream(forHost: hostDeviceID)
+            await ensurePreviewStream(forHost: hostDeviceID)
             ensurePreviewHeartbeat(forHost: hostDeviceID)
         } else {
             stopPreviewStreamIfIdle(forHost: hostDeviceID)
@@ -981,17 +986,18 @@ final class AskTakeoverController {
         }
     }
 
-    private func ensurePreviewStream(forHost hostDeviceID: UUID) {
+    private func ensurePreviewStream(forHost hostDeviceID: UUID) async {
         guard previewStreamTasks[hostDeviceID] == nil else { return }
+        guard let stream = try? await bridge.subscribePreviewEvents(on: hostDeviceID) else { return }
+        guard previewStreamTasks[hostDeviceID] == nil,
+            previewInterests.values.contains(where: { $0.hostDeviceID == hostDeviceID })
+        else { return }
         previewStreamTasks[hostDeviceID] = Task { [weak self] in
             guard let self else { return }
-            do {
-                let stream = try await self.bridge.subscribePreviewEvents(on: hostDeviceID)
-                for await event in stream {
-                    guard !Task.isCancelled else { break }
-                    await self.applyPreviewEvent(event, on: hostDeviceID)
-                }
-            } catch {}
+            for await event in stream {
+                guard !Task.isCancelled else { break }
+                await self.applyPreviewEvent(event, on: hostDeviceID)
+            }
             self.previewStreamTasks[hostDeviceID] = nil
         }
     }

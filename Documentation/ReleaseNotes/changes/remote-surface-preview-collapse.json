@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "remote-surface-preview-collapse",
+      "category": "fixed",
+      "platforms": ["mac", "ios"],
+      "message": "Any missed previews will retry on their own, and other apps from another Mac (as well as background simulators) stay folded in chips until you open them."
+    }
+  ]
+}
