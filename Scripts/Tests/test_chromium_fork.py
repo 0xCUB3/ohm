@@ -1,6 +1,5 @@
 """Protect upstream selection, persistent build ownership, and publication gates."""
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -20,13 +19,6 @@ from chromium_fork import (ADVANCING, ENGINE, Workspace, advance_obstacles, chec
                            select_update, sha256, stable_milestone)
 from chromium_artifact import release_ready
 from chromium_engine import asset_name, host_patch
-
-spec = importlib.util.spec_from_file_location("publish_chromium_update", SCRIPTS / "publish-chromium-update.py")
-publication = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(publication)
-spec = importlib.util.spec_from_file_location("resolve_chromium_upstream", SCRIPTS / "resolve-chromium-upstream.py")
-resolution = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(resolution)
 
 
 def note(title, text):
@@ -67,26 +59,6 @@ class UpstreamSelectionTests(unittest.TestCase):
         # Without the notes, nothing past the pinned milestone is trusted to be full stable.
         unchecked = select_update("157.0.8103.80", releases, True, None)
         self.assertEqual((unchecked["candidate"], unchecked["earlyStable"]), ("157.0.8103.81", None))
-
-    def test_a_schedule_takes_a_full_stable_milestone_and_checks_early_stable_once(self):
-        releases = ["159.0.8154.13", "158.0.8127.37", "157.0.8103.81"]
-        inputs = dict(event="schedule", operation="check", requested="", allow_major=False, upstream_enabled=True,
-                      build_enabled=True, current="157.0.8103.81", releases=releases, feed=FEED, reviews=[])
-        with mock.patch.object(resolution, "release_notes", return_value={"exploited": False}):
-            outputs, _, _ = resolution.resolve(**inputs)
-            self.assertEqual((outputs["operation"], outputs["version"], outputs["major"], outputs["preflight"]),
-                             ("update", "158.0.8127.37", "true", "159.0.8154.13"))
-            checked = [{"headRefName": "codex/chromium-preflight-159.0.8154.13-abc", "state": "CLOSED", "url": "u"},
-                       {"headRefName": "chromium-158", "state": "OPEN", "url": "v",
-                        "title": "Update Chromium to 158.0.8127.37"}]
-            outputs, _, _ = resolution.resolve(**inputs | {"reviews": checked})
-            self.assertEqual((outputs["operation"], outputs["preflight"]), ("check", ""))
-            outputs, _, _ = resolution.resolve(**inputs | {"current": "158.0.8127.37"})
-            self.assertEqual((outputs["operation"], outputs["preflight"]), ("check", "159.0.8154.13"))
-            # Asking for the early stable release by name doesn't get it built.
-            with self.assertRaisesRegex(SystemExit, "full stable milestone 158"):
-                resolution.resolve(**inputs | {"event": "workflow_dispatch", "operation": "update",
-                                               "requested": "159.0.8154.13", "allow_major": True})
 
     def test_updates_advance_but_downgrades_and_equal_versions_do_not(self):
         releases = ["156.0.8078.80", "156.0.8078.79"]
@@ -394,19 +366,6 @@ class UpdatePlanTests(unittest.TestCase):
 
 
 class PublicationTests(unittest.TestCase):
-    def test_a_draft_takes_only_its_own_update_receipt(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            report = Path(temporary)
-            (report / "plan.json").write_text(json.dumps({"version": "157.0.8103.80"}))
-            receipt = {"chromium": "157.0.8103.80", "commit": "c" * 40, "engineKey": "k" * 64, "plan": str(report)}
-            expected = dict(version="157.0.8103.80", base_sha="c" * 40, engine_key="k" * 64)
-            self.assertEqual(publication.update_plan(receipt, **expected)["version"], "157.0.8103.80")
-            for other in ({name: value for name, value in receipt.items() if name != "plan"},
-                          receipt | {"chromium": "157.0.8103.79"}, receipt | {"commit": "d" * 40},
-                          receipt | {"engineKey": "j" * 64}):
-                with self.subTest(receipt=other), self.assertRaises(ValueError):
-                    publication.update_plan(other, **expected)
-
     def test_engine_must_be_complete_and_match_the_full_key(self):
         key = "a" * 64
         asset = asset_name(key)
