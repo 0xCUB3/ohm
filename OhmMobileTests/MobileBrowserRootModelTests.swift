@@ -165,6 +165,83 @@ final class MobileBrowserRootModelTests: XCTestCase {
         await host.shutdown()
     }
 
+    func testShowAgentsOpensMostUrgentThreadWithoutAttachingOrFocusAndTogglesBack() async throws {
+        var space = makeSpace(index: 67)
+        let page = TabState.Seed(
+            id: UUID(fixed: 679), title: "Notes", url: URL(string: "https://notes.example"), placement: .current)
+        space.tabs.append(page)
+        let (fixture, host, chats) = makeAsking(in: space, chatCount: 3)
+        let model = fixture.model
+        let ask = host.activate().ask
+
+        // chats[0] = unreadDone (rank 3), chats[1] = unread failed (rank 2), chats[2] = running (rank 1)
+        ask.threads[0].hasUnread = true
+        ask.threads[1].turns = [.init(id: UUID(), prompt: "Run", reply: "", state: .failed("boom"))]
+        ask.threads[1].hasUnread = true
+        ask.threads[2].turns = [.init(id: UUID(), prompt: "Work", reply: "", state: .running)]
+        // Refresh shellStatusSummaries snapshot
+        let updated = ask.threads
+        ask.threads = updated
+
+        // Start on the web page tab (makeFixture selects the Space's first tab, the Start Page).
+        model.selectTab(page.id)
+        model.followSelection()
+        XCTAssertEqual(model.presentation.stage, .page(page.id))
+
+        model.showAgents()
+        XCTAssertEqual(model.presentation.stage, .agents)
+        XCTAssertEqual(model.shownChat?.id, chats[2], "Most urgent running thread opens first.")
+        XCTAssertNil(model.askPageContext, "showAgents must not attach the current page.")
+        XCTAssertFalse(model.presentation.promptWantsFocus, "showAgents must not force the keyboard up.")
+        XCTAssertFalse(model.presentation.showsAgentsBeside)
+
+        // Calling showAgents again while on .agents returns to the previous web page.
+        model.showAgents()
+        XCTAssertEqual(fixture.browser.shownTab?.id, page.id)
+        XCTAssertEqual(model.presentation.stage, .page(page.id))
+
+        // With no threads needing attention or active, falls back to a new chat without attaching.
+        ask.threads = []
+        model.showAgents()
+        XCTAssertEqual(model.presentation.stage, .agents)
+        XCTAssertEqual(model.presentation.conversation?.place, .new)
+        XCTAssertNil(model.askPageContext)
+        XCTAssertFalse(model.presentation.promptWantsFocus)
+        await host.shutdown()
+    }
+
+    func testAskAboutPageSplitsSidePanelOnWideAndNavigatesOnCompact() async throws {
+        var space = makeSpace(index: 68)
+        let page = TabState.Seed(
+            id: UUID(fixed: 689), title: "Spec", url: URL(string: "https://spec.example"), placement: .current)
+        space.tabs.append(page)
+        let (fixture, host, _) = makeAsking(in: space, chatCount: 0)
+        let model = fixture.model
+
+        // Start on the web page tab (makeFixture selects the Space's first tab, the Start Page).
+        model.selectTab(page.id)
+        model.followSelection()
+
+        // Wide (iPad): keeps the page visible and opens the side panel.
+        model.isWide = true
+        model.askAboutPage()
+        XCTAssertEqual(model.presentation.stage, .page(page.id))
+        XCTAssertEqual(fixture.browser.shownTab?.id, page.id)
+        XCTAssertTrue(model.presentation.showsAgentsBeside)
+        XCTAssertEqual(model.askPageContext?.tabID, page.id)
+        XCTAssertTrue(model.attachesPage)
+
+        // Compact (iPhone): navigates to Agents with page context attached.
+        model.isWide = false
+        model.send(.setAgentsBeside(false))
+        model.askAboutPage()
+        XCTAssertEqual(model.presentation.stage, .agents)
+        XCTAssertFalse(model.presentation.showsAgentsBeside)
+        XCTAssertEqual(model.askPageContext?.tabID, page.id)
+        XCTAssertTrue(model.attachesPage)
+        await host.shutdown()
+    }
+
     func testMissingNotificationChatClearsTheRequestAndShowsANotice() async {
         let previous = MobileAgentRuns.current
         let answer = AgentAnswerIntent.answer

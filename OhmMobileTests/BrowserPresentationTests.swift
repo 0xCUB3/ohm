@@ -131,7 +131,7 @@ final class BrowserPresentationTests: XCTestCase {
         XCTAssertEqual(window.draft, "summarize")
     }
 
-    // MARK: - Sheets
+    // MARK: - Sheets & Modals
 
     func testALateDismissalLeavesTheSheetThatReplacedItUp() {
         var window = asking(in: work, typing: "")
@@ -141,6 +141,86 @@ final class BrowserPresentationTests: XCTestCase {
         XCTAssertEqual(window.sheet, .history)
         run(&window, .dismissed(.history))
         XCTAssertEqual(window.surface, .browsing(isCollapsed: false))
+    }
+
+    func testSheetOpenedFromSwitcherReturnsToSwitcherOnDismiss() {
+        var window = browsing(in: work)
+        run(&window, .openSwitcher(.tabs))
+        XCTAssertEqual(window.layer, .switcher(.tabs))
+        XCTAssertEqual(window.surface, .overview)
+
+        run(&window, .present(.sheet(.settings(.general))))
+        XCTAssertEqual(window.modal, .sheet(.settings(.general)))
+        XCTAssertEqual(window.layer, .switcher(.tabs))
+
+        run(&window, .dismissModal)
+        XCTAssertNil(window.modal)
+        XCTAssertEqual(window.layer, .switcher(.tabs))
+        XCTAssertEqual(window.surface, .overview)
+
+        run(&window, .present(.history))
+        XCTAssertEqual(window.modal, .sheet(.history))
+        XCTAssertEqual(window.layer, .switcher(.tabs))
+
+        run(&window, .dismissed(.history))
+        XCTAssertNil(window.modal)
+        XCTAssertEqual(window.layer, .switcher(.tabs))
+        XCTAssertEqual(window.surface, .overview)
+    }
+
+    func testLiveModalOpenedFromAgentsSwitcherPreservesLayerOnDismiss() {
+        let session = UUID(fixed: 55)
+        var window = browsing(in: work)
+        run(&window, .openSwitcher(.agents))
+        XCTAssertEqual(window.layer, .switcher(.agents))
+
+        run(&window, .present(.live(session)))
+        XCTAssertEqual(window.modal, .live(session))
+        XCTAssertEqual(window.layer, .switcher(.agents))
+
+        run(&window, .dismissModal)
+        XCTAssertNil(window.modal)
+        XCTAssertEqual(window.layer, .switcher(.agents))
+    }
+
+    func testAgentsBesideOnlyLivesOnPageAndClearsOnAgentsOrLock() {
+        var window = browsing(in: work)
+        run(&window, .setAgentsBeside(true))
+        XCTAssertEqual(window.stage, .page(tab))
+        XCTAssertTrue(window.showsAgentsBeside)
+
+        run(&window, .moved(to: .init(spaceID: work, tabID: tab, isLocked: false, canAsk: true, isAgents: true)))
+        XCTAssertEqual(window.stage, .agents)
+        XCTAssertFalse(window.showsAgentsBeside)
+
+        run(&window, .setAgentsBeside(true))
+        XCTAssertFalse(window.showsAgentsBeside, "Side panel cannot activate on the full Agents stage.")
+
+        run(&window, .moved(to: place(work)))
+        run(&window, .setAgentsBeside(true))
+        XCTAssertTrue(window.showsAgentsBeside)
+
+        run(&window, .moved(to: place(work, isLocked: true)))
+        XCTAssertEqual(window.stage, .locked)
+        XCTAssertFalse(window.showsAgentsBeside)
+        XCTAssertEqual(window.layer, .none)
+        XCTAssertNil(window.modal)
+    }
+
+    func testOpenSwitcherTogglesAndSwitchSideRespectsCanAsk() {
+        var window = browsing(in: work)
+        run(&window, .openSwitcher(.tabs))
+        XCTAssertEqual(window.layer, .switcher(.tabs))
+        run(&window, .switchSide(.agents))
+        XCTAssertEqual(window.layer, .switcher(.agents))
+        run(&window, .openSwitcher(.agents))
+        XCTAssertEqual(window.layer, .none)
+
+        run(&window, .moved(to: .init(spaceID: work, tabID: tab, isLocked: false, canAsk: false)))
+        run(&window, .openSwitcher(.agents))
+        XCTAssertEqual(window.layer, .switcher(.tabs))
+        run(&window, .switchSide(.agents))
+        XCTAssertEqual(window.layer, .switcher(.tabs))
     }
 
     // MARK: - Laws
@@ -156,7 +236,7 @@ final class BrowserPresentationTests: XCTestCase {
             for _ in 0..<60 {
                 let before = window
                 let event = randomEvent(sent: sent, using: &random)
-                let effects = window.apply(event)
+                let effects = window.send(event)
                 let prompts = effects.compactMap { effect -> BrowserPresentation.Prompt? in
                     if case .ask(let prompt) = effect { return prompt }
                     return nil
@@ -166,8 +246,29 @@ final class BrowserPresentationTests: XCTestCase {
 
                 XCTAssertLessThanOrEqual(sent.count, taps)
                 XCTAssertTrue(prompts.allSatisfy { $0.spaceID == window.place.spaceID })
+                XCTAssertEqual(window.stage == .locked, window.place.isLocked)
                 XCTAssertEqual(window.surface == .locked, window.place.isLocked)
-                XCTAssertTrue(!window.place.isLocked || window.draft.isEmpty && window.threadID == nil)
+                if window.stage == .locked {
+                    XCTAssertEqual(window.layer, .none)
+                    XCTAssertNil(window.modal)
+                    XCTAssertFalse(window.showsAgentsBeside)
+                    XCTAssertTrue(window.draft.isEmpty && window.threadID == nil)
+                }
+                if window.showsAgentsBeside {
+                    if case .page = window.stage {
+                        XCTAssertTrue(window.place.canAsk)
+                    } else {
+                        XCTFail("showsAgentsBeside may only be true on .page(_), got \(window.stage)")
+                    }
+                }
+                if window.stage != .locked, before.stage != .locked {
+                    switch event {
+                    case .present, .dismissModal, .dismissed:
+                        XCTAssertEqual(window.layer, before.layer, "\(event) must leave layer untouched.")
+                    default:
+                        break
+                    }
+                }
                 XCTAssertTrue(!window.isFieldFocused || window.isComposing)
             }
         }
@@ -185,7 +286,8 @@ final class BrowserPresentationTests: XCTestCase {
             spaceID: [work, home].randomElement(using: &random)!,
             tabID: UUID(fixed: 20 + .random(in: 0..<3, using: &random)),
             isLocked: Int.random(in: 0..<4, using: &random) == 0,
-            canAsk: Int.random(in: 0..<8, using: &random) != 0)
+            canAsk: Int.random(in: 0..<8, using: &random) != 0,
+            isAgents: Int.random(in: 0..<5, using: &random) == 0)
         let prompt = sent.randomElement(using: &random)?.id ?? UUID(fixed: 99)
         let events: [BrowserPresentation.Event] = [
             .moved(to: place), .moved(to: place), .scrolled(isCollapsed: isOn), .keyboardChanged(isShown: isOn),
@@ -197,7 +299,9 @@ final class BrowserPresentationTests: XCTestCase {
             .accepted(prompt, threadID: UUID(fixed: 12)), .refused(prompt), .started(threadID: UUID(fixed: 12)),
             .goTo(isOn ? .list : .new), .goTo(.chat(UUID(fixed: 10))), .chooseHost(.mac(UUID(fixed: 30))),
             .attachPage(isOn), .focusChanged(isOn), .promptWantsFocus(isOn), .findChanged(isPresented: isOn),
-            .showOverview, .present(isOn ? .downloads : .history), .dismissed(isOn ? .downloads : .history), .close,
+            .openSwitcher(isOn ? .tabs : .agents), .switchSide(isOn ? .tabs : .agents), .setAgentsBeside(isOn),
+            .showOverview, .present(isOn ? .downloads : .history), .present(.live(UUID(fixed: 55))),
+            .dismissModal, .dismissed(isOn ? .downloads : .history), .close,
         ]
         return events.randomElement(using: &random)!
     }
