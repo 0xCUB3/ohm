@@ -55,8 +55,8 @@ extension MobileBrowserRootModel {
     var hasPrompt: Bool { !quotes.isEmpty || !trimmedDraft.isEmpty || hasDraftAttachments }
     /// The question the shown chat waits on, unless its Space is locked.
     var pendingQuestion: UserQuestionRequest? {
-        guard let askStore, let summary = shownChatSummary, summary.lifecycleState == .needsInput,
-            let thread = askStore.threadMetadata(summary.id), askStore.isVisible(thread)
+        guard let askStore, let id = shownChatID,
+            let thread = askStore.threadMetadata(id), askStore.isVisible(thread)
         else { return nil }
         return thread.pendingQuestion
     }

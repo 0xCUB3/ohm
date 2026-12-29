@@ -42,7 +42,7 @@ final class OrbitMobileOverviewTransition {
     @ObservationIgnored private var pageBarViews = NSHashTable<UIView>.weakObjects()
     @ObservationIgnored private var overviewBarViews = NSHashTable<UIView>.weakObjects()
     @ObservationIgnored private var isApplyingPresentation = false
-    @ObservationIgnored private var capturedForOpen = false
+    @ObservationIgnored private var capturedPageTabID: UUID?
     @ObservationIgnored private var generation = 0
     private(set) var phase: Phase
     private(set) var hiddenTabID: UUID?
@@ -104,7 +104,7 @@ final class OrbitMobileOverviewTransition {
             generation += 1
             if let page = model.selectedPage {
                 model.tabPictures.capture(page)
-                capturedForOpen = true
+                capturedPageTabID = page.tabID
             }
             if model.browser.shownTab?.surface != .webPage { heldPicture = pagePicture() }
             phase = .interactive
@@ -184,6 +184,10 @@ final class OrbitMobileOverviewTransition {
             } else {
                 card?.alpha = 0
             }
+        }
+        if let page = model.selectedPage, capturedPageTabID != page.tabID {
+            model.tabPictures.capture(page)
+            capturedPageTabID = page.tabID
         }
     }
 
@@ -299,10 +303,7 @@ final class OrbitMobileOverviewTransition {
         focus?.clear()
         grid?.applyVisibility(for: end)
         placeGrid(isBack: false, alpha: 1)
-        if end == .open, !capturedForOpen, let page = model.selectedPage {
-            model.tabPictures.capture(page)
-        }
-        capturedForOpen = false
+        capturedPageTabID = nil
     }
 
     private func placeGrid(isBack: Bool, alpha: CGFloat) {
