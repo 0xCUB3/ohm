@@ -131,7 +131,7 @@ struct OrbitSettingsView: View {
                     [
                         "appearance", "theme", "dark", "light", "accent", "highlight", "color", "colour", "search",
                         "search engine", "suggestions", "working", "thread rows", "startup", "new tab", "private",
-                        "icon",
+                        "icon", "import", "safari", "bookmarks", "history",
                     ]
                 case .adBlocker:
                     [
@@ -389,7 +389,7 @@ struct OrbitSettingsView: View {
         @ViewBuilder
         private func iosSectionView(for section: SectionID) -> some View {
             switch section {
-            case .general: OrbitGeneralSettingsPane(searchCatalog: searchCatalog, core: browser.core)
+            case .general: OrbitGeneralSettingsPane(searchCatalog: searchCatalog, browser: browser)
             case .adBlocker:
                 OrbitAdBlockerSettingsPane(
                     browser: browser, core: browser.core, spaceAccess: spaceAccess,
@@ -402,7 +402,7 @@ struct OrbitSettingsView: View {
                 if aiFeatures.isEnabled {
                     OrbitAIMemorySettingsPane(browser: browser, ohm: ohm, onOpenDevices: { splitSelection = .devices })
                 } else {
-                    OrbitGeneralSettingsPane(searchCatalog: searchCatalog, core: browser.core)
+                    OrbitGeneralSettingsPane(searchCatalog: searchCatalog, browser: browser)
                 }
             case .devices: OrbitDevicesSettingsPane(ohm: ohm)
             case .passwords: OrbitVaultSettingsPane(browser: browser, spaceAccess: spaceAccess)

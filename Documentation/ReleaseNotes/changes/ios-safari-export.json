@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "ios-safari-export",
+      "category": "new",
+      "platforms": ["ios"],
+      "message": "You can now import your Safari bookmarks and history during setup as well as in the app's Settings."
+    }
+  ]
+}
