@@ -201,6 +201,9 @@ struct OrbitSidebarAgents: View {
             .listStyle(.plain).scrollContentBackground(.hidden)
             #if os(iOS)
                 .scrollDismissesKeyboard(.interactively)
+            #else
+                // AppKit reserves one extra point on the trailing side of a plain list.
+                .padding(.trailing, -1)
             #endif
             .environment(\.defaultMinListRowHeight, height)
             .onChange(of: selectedID, initial: true) { _, id in

@@ -748,6 +748,12 @@ struct OrbitMacShellView: View {
         let pinned = items.filter(\.isPinned)
         return OrbitPageToolbar(navigation: pageNavigation, palette: paletteController) {
             BrowserLocationButton(model: model, floating: true)
+                .onGeometryChange(for: CGRect.self) {
+                    $0.frame(in: .named(shellSpace))
+                } action: {
+                    detail.address = $0
+                }
+                .onDisappear { detail.address = nil }
         } actions: {
             if !model.selectedSpaceIsLocked, actions.hasCommandPage || canUseAsk || !items.isEmpty {
                 ViewThatFits(in: .horizontal) {
@@ -2468,6 +2474,7 @@ private struct OrbitStartPageToolbarBackground: View {
 @MainActor
 final class OrbitShellDetail {
     var frame = CGRect(x: 0, y: 0, width: 800, height: 600)
+    var address: CGRect?
     @ObservationIgnored var paneWidth: CGFloat = 0
 }
 
