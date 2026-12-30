@@ -113,7 +113,14 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     var homeSpaceID: UUID?
     var isAsk: Bool { agentClient == nil }
     var isPersonHere: Bool { application.ohm.intelligence?.ask.isPersonHere(for: agentID) ?? true }
+    /// Even one-shot commands sharing tab ownership get separate sign-in approvals.
+    private let vaultClientID = UUID()
     var vaultAsker: VaultAsker {
+        if agentClient == "ohm-cli" {
+            let dial = OhmAskTrust.saved.dial
+            guard OhmMacExternalAgentHost.isEnabled, dial != .look else { return .agent }
+            return .local(clientID: vaultClientID, hasFullAccess: dial == .handsFree)
+        }
         guard isAsk else { return .agent }
         let hasFullAccess = hasFullAccess
         guard isPersonHere else { return .linkedDevice(hasFullAccess: hasFullAccess) }

@@ -691,7 +691,7 @@ final class OhmAgentVaultControllerTests: XCTestCase {
     }
 
     /// Which saved ways in an agent finds for a page: the site's own, on any of its hosts, that the person didn't keep
-    /// from it, and what they used last first. Only Ask may ask for one they chose nothing for.
+    /// from it, and what they used last first. Each external client needs its own approval.
     func testAnAgentFindsOnlyTheSitesOwnSignInsItMayUse() async throws {
         let controller = OhmAgentVaultController(isolated: true, defaults: try preferences())
         let browser = BrowserStore(
@@ -715,6 +715,15 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         XCTAssertTrue(asksOnce)
         let others = try await found(asker: .agent)
         XCTAssertEqual(others, [], "Another agent can't ask.")
+        let client = VaultAsker.local(clientID: UUID(), hasFullAccess: false)
+        let other = VaultAsker.local(clientID: UUID(), hasFullAccess: false)
+        controller.allow(ada.id, for: client)
+        let firstNeedsApproval = await controller.asksFirst(for: ada.id, asker: client)
+        let otherNeedsApproval = await controller.asksFirst(for: ada.id, asker: other)
+        let askNeedsApproval = await controller.asksFirst(for: ada.id, asker: .ask)
+        XCTAssertFalse(firstNeedsApproval)
+        XCTAssertTrue(otherNeedsApproval && askNeedsApproval)
+        XCTAssertFalse(controller.stillAllows(ada.id, under: .whileUnlocked, asker: other))
         controller.allow(ada.id)
         let asksAgain = await controller.asksFirst(for: ada.id, asker: .ask)
         XCTAssertFalse(asksAgain)

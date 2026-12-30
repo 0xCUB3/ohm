@@ -30,7 +30,6 @@ public struct OhmSocketClient: Sendable {
     public var timeoutSeconds: Int
     public var socketIsExplicit: Bool
     public var keyFileURL: URL?
-    public var chatID: UUID?
     public var spaceID: UUID?
 
     public init(
@@ -42,8 +41,8 @@ public struct OhmSocketClient: Sendable {
         (socketPath, socketIsExplicit) = (resolved, explicit != nil)
         // Only inherit `OHM_MCP_NONCE` when paired with an explicit socket; default `mcp.sock` uses `mcp.key`.
         let envNonce = explicit != nil ? environment["OHM_MCP_NONCE"] : nil
-        (nonce, self.timeoutSeconds, chatID, spaceID) = (
-            target.nonce ?? envNonce, timeoutSeconds, target.chatID, target.spaceID
+        (nonce, self.timeoutSeconds, spaceID) = (
+            target.nonce ?? envNonce, timeoutSeconds, target.spaceID
         )
         keyFileURL =
             (nonce ?? "").isEmpty
@@ -74,13 +73,6 @@ public struct OhmSocketClient: Sendable {
 
     public func ping() throws { _ = try call(method: "ping", params: [:]) }
     public func statusInfo() throws -> [String: Any] { try call(method: "ping", params: [:]) }
-
-    /// Returns the socket path for `chatID` once Ohm acknowledges removed pages; nil if unreachable and pages remain.
-    public func socket(forChat chatID: UUID, takenOutPages pages: [String]) -> String? {
-        let params: [String: Any] = ["chatID": chatID.uuidString, "pages": pages]
-        return (try? call(method: OhmMCPProtocol.chatPagesMethod, params: params)) != nil || pages.isEmpty
-            ? socketPath : nil
-    }
 
     public func callTool(_ name: String, arguments: [String: Any] = [:]) throws -> String {
         let result = try call(
@@ -133,7 +125,7 @@ public struct OhmSocketClient: Sendable {
         if let nonce = resolvedNonce() {
             try OhmMCPStdioBridge.authenticate(
                 fd: fd, id: 0, nonce: nonce, clientName: MCPClientIdentity.commandName, clientVersion: nil,
-                clientPID: Int(getpid()), chatID: chatID, spaceID: spaceID, rejectedError: .rejectedSessionKey)
+                clientPID: Int(getpid()), spaceID: spaceID, rejectedError: .rejectedSessionKey)
         }
         // Tool calls may wait on the person; closing Ohm drops the socket.
         if method == "tools/call" { OhmMCPStdioBridge.setReceiveTimeout(fd: fd, seconds: 0) }
@@ -161,7 +153,6 @@ public enum OhmMCPStdioBridge {
         public var launchApp: (@Sendable () -> Bool)?
         public var launchTimeoutSeconds: TimeInterval
         public var authTimeoutSeconds: Int
-        public var chatID: UUID?
         public var spaceID: UUID?
 
         public init(
@@ -183,7 +174,6 @@ public enum OhmMCPStdioBridge {
                 socketPath: client.socketPath, socketIsExplicit: client.socketIsExplicit, nonce: client.nonce,
                 keyFileURL: client.keyFileURL,
                 launchApp: client.socketIsExplicit ? nil : OhmMCPStdioBridge.backgroundLauncher)
-            chatID = client.chatID
             spaceID = client.spaceID
         }
     }
@@ -302,12 +292,11 @@ public enum OhmMCPStdioBridge {
 
     fileprivate static func authenticate(
         fd: Int32, id: Any, nonce: String, clientName: String?, clientVersion: String?, clientPID: Int,
-        chatID: UUID?, spaceID: UUID?, rejectedError: OhmSocketClientError
+        spaceID: UUID?, rejectedError: OhmSocketClientError
     ) throws {
         var params: [String: Any] = ["nonce": nonce, "clientPID": clientPID]
         if let clientName { params["clientName"] = clientName }
         if let clientVersion { params["clientVersion"] = clientVersion }
-        if let chatID { params["chatID"] = chatID.uuidString }
         if let spaceID { params["spaceID"] = spaceID.uuidString }
         guard
             let body = try? JSONSerialization.data(withJSONObject: [
@@ -530,7 +519,7 @@ private final class StdioSession {
         try OhmMCPStdioBridge.authenticate(
             fd: fd, id: "__ohm_auth__", nonce: nonce,
             clientName: clientName ?? MCPClientIdentity.detectAncestorClientName(), clientVersion: clientVersion,
-            clientPID: Int(getppid()), chatID: options.chatID, spaceID: options.spaceID, rejectedError: rejected)
+            clientPID: Int(getppid()), spaceID: options.spaceID, rejectedError: rejected)
     }
 
     /// Relays Ohm's replies to stdout; when Ohm hangs up, every request still waiting gets an error reply.

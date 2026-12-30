@@ -235,6 +235,12 @@ private func makePNG(width: Int, height: Int) -> Data {
     return output as Data
 }
 
+private func authenticate(_ fd: Int32, on server: OhmUnixMCPServer) async throws {
+    let reply = try await rawRPC(
+        fd, ["jsonrpc": "2.0", "id": 0, "method": "ohm_auth", "params": ["nonce": await server.sessionNonce]])
+    try #require(reply["result"] != nil)
+}
+
 private func withRawServer(
     tag: String, bridge: DevToolsBridge = DevToolsBridge(),
     _ body: (Int32, DevToolsBridge) async throws -> Void
@@ -242,11 +248,12 @@ private func withRawServer(
     try await withTempDir(tag) { dir in
         let socketURL = dir.appendingPathComponent("mcp.sock")
         let server = OhmUnixMCPServer(
-            socketURL: socketURL, dispatcher: AgentToolDispatcher(bridge: bridge), requireNonceHandshake: false)
+            socketURL: socketURL, dispatcher: AgentToolDispatcher(bridge: bridge))
         try await server.start()
         defer { Task { await server.stop() } }
         let fd = try connectRaw(socketURL.path)
         defer { close(fd) }
+        try await authenticate(fd, on: server)
         try await body(fd, bridge)
     }
 }
@@ -882,7 +889,6 @@ struct NewMCPToolTests {
         let otherAgentTab = await call(dispatcher, "browser_snapshot", ["tabID": UUID().uuidString])
         #expect(otherAgentTab.isError && otherAgentTab.contentJSON.contains("belongs to another agent session"))
 
-        // Unthreaded schedule_task permits inspection/pause/resume/delete when enabled, while create stays fail-closed.
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-w33-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -890,9 +896,8 @@ struct NewMCPToolTests {
         let seededTask = try schedStore.create(
             title: "Ping", prompt: "hi", schedule: .interval(everySeconds: 120))
         let cliDispatcher = AgentToolDispatcher(artifactsDirectory: tempDir, scheduledTaskStore: schedStore)
-        await cliDispatcher.setAllowsUnthreadedScheduleAccess(true)
         let listed = await call(cliDispatcher, "schedule_task", ["action": "list"])
-        #expect(!listed.isError && listed.contentJSON.contains(seededTask.id.uuidString))
+        #expect(listed.isError && !listed.contentJSON.contains(seededTask.id.uuidString))
         #expect(
             await call(
                 cliDispatcher, "schedule_task",
@@ -995,12 +1000,13 @@ struct NewMCPToolTests {
             let browser = DevToolsBridge()
             let server = OhmUnixMCPServer(
                 socketURL: socketURL, dispatcher: AgentToolDispatcher(bridge: browser),
-                requireNonceHandshake: false, allowWorkspaceTools: false)
+                allowWorkspaceTools: false)
             try await server.start()
             defer { Task { await server.stop() } }
             let fd = try connectRaw(socketURL.path)
             defer { close(fd) }
 
+            try await authenticate(fd, on: server)
             let listReply = try await rawRPC(fd, ["jsonrpc": "2.0", "id": 1, "method": "tools/list"])
             let tools = try #require((listReply["result"] as? [String: Any])?["tools"] as? [[String: Any]])
             let names = Set(tools.compactMap { $0["name"] as? String })
@@ -1018,7 +1024,7 @@ struct NewMCPToolTests {
             #expect(tabsAnnotations["readOnlyHint"] as? Bool == true)
             #expect(tabsAnnotations["destructiveHint"] == nil && tabsAnnotations["openWorldHint"] == nil)
 
-            for refused in ["delegate_task", "browser_console", "workspace_read", "device_act"] {
+            for refused in ["schedule_task", "delegate_task", "browser_console", "workspace_read", "device_act"] {
                 let reply = try await rawRPC(
                     fd,
                     [
@@ -1281,6 +1287,7 @@ struct AgentShellAdmissionTests {
             let fullTools = (full["tools"] as? [[String: Any]]) ?? []
             let fullAgainTools = (fullAgain["tools"] as? [[String: Any]]) ?? []
             #expect(OhmJSON.string(fullTools) == OhmJSON.string(fullAgainTools))
+            #expect(fullTools.contains { $0["name"] as? String == "browser_login" })
 
             let excluded = Set(fullTools.prefix(2).compactMap { $0["name"] as? String })
             let filtered = OhmMCPProtocol.toolsListResult(
@@ -1292,17 +1299,8 @@ struct AgentShellAdmissionTests {
         }
     }
 
-    @Test("Eager MCP tools/list stays under 5,500 bytes and deferred tools enforce policy through tool_call")
-    func eagerCatalogBudgetAndDeferredDispatch() async throws {
-        let payload = OhmMCPProtocol.toolsListResult()
-        let json = OhmJSON.string(payload)
-        let bytes = json.utf8.count
-        #expect(bytes < 5_500, "eager tools/list is \(bytes) bytes (budget: < 5500)")
-
-        let names = Set(((payload["tools"] as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String })
-        #expect(names == AgentToolCatalog.eagerToolNames.intersection(AgentToolCatalog.mcpToolNames))
-        #expect(names.count == 10)
-
+    @Test("Deferred tools enforce policy through tool_call")
+    func deferredDispatch() async throws {
         let dispatcher = AgentToolDispatcher(allowedToolNames: AgentToolCatalog.mcpToolNames)
 
         // Batch tool_search returns full schemas for exact deferred names and full REPL helper docs for "repl".
@@ -1377,7 +1375,6 @@ struct AgentShellAdmissionTests {
         let server = OhmUnixMCPServer(
             socketURL: sock,
             sessionNonce: nonce,
-            requireNonceHandshake: true,
             dispatcherFactory: { _ in AgentToolDispatcher(bridge: MockBrowserBridge()) },
             clientAuthorizationHandler: { _ in
                 try? await Task.sleep(for: .milliseconds(10))

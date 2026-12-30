@@ -54,11 +54,12 @@ extension OhmOhmBrowserBridge {
     }
 
     func loginFill(tabID: UUID, id: UUID, allowed: Bool) async throws -> VaultLoginResponse {
+        let mainTarget = try committedVaultTarget(tabID: tabID)
         if allowed {
             application.vault.allow(
-                id, asOwner: OwnersYesCheck().stands(isPersonHere: isPersonHere, hasFullAccess: hasFullAccess))
+                id, for: vaultAsker,
+                asOwner: OwnersYesCheck().stands(isPersonHere: isPersonHere, hasFullAccess: hasFullAccess))
         }
-        let mainTarget = try committedVaultTarget(tabID: tabID)
         try await takeTurn(on: mainTarget.page, tabID: tabID)
         defer {
             endTurn(tabID)

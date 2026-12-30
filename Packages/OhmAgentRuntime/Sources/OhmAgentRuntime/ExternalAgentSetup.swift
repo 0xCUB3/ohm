@@ -395,53 +395,99 @@ public struct ExternalAgentSetup: Sendable {
     public func install(client: ExternalAgentClient, scope: ExternalAgentScope = .user, binaryPath: String) throws
         -> ExternalAgentInstallResult
     {
-        let expected = [binaryPath] + Self.serverArguments
-        let urls = try resolvedTargetURLs(for: client, scope: scope)
-        let primaryExisting = try registeredCommand(for: client, at: urls[0])
-        var changed = false
-        for url in urls.dropFirst() where try registeredCommand(for: client, at: url) != expected {
-            try writeEntry(for: client, scope: scope, at: url, binaryPath: binaryPath)
-            changed = true
-        }
-        if primaryExisting == expected { return changed ? .updated : .alreadyInstalled }
-        try writeEntry(for: client, scope: scope, at: urls[0], binaryPath: binaryPath)
-        return primaryExisting == nil ? .installed : .updated
+        try updateRegistration(client, scope: scope, binaryPath: expand(binaryPath)) ?? .alreadyInstalled
     }
 
     /// Removes the `ohm` entry; returns false when there was none.
     @discardableResult
     public func uninstall(client: ExternalAgentClient, scope: ExternalAgentScope = .user) throws -> Bool {
-        var removed = false
-        for url in try resolvedTargetURLs(for: client, scope: scope)
-        where try registeredCommand(for: client, at: url) != nil {
-            try writeEntry(for: client, scope: scope, at: url, binaryPath: nil)
-            removed = true
+        try updateRegistration(client, scope: scope, binaryPath: nil) != nil
+    }
+
+    private func updateRegistration(
+        _ client: ExternalAgentClient, scope: ExternalAgentScope, binaryPath: String?
+    ) throws -> ExternalAgentInstallResult? {
+        let expected = binaryPath.map { [$0] + Self.serverArguments }
+        let urls = try resolvedTargetURLs(for: client, scope: scope)
+        var result: ExternalAgentInstallResult?
+        for url in urls {
+            let current = try registeredCommand(for: client, at: url)
+            guard current != expected else { continue }
+            try writeEntry(for: client, scope: scope, at: url, binaryPath: binaryPath)
+            if result == nil { result = current == nil && url == urls.first ? .installed : .updated }
         }
-        return removed
+        return result
     }
 
     // MARK: - Actions - Unified Connect / Disconnect / Doctor
+
+    /// Repairs a missing CLI and refreshes only registrations Ohm manages. A current command can still
+    /// have an older skill, and the person may have edited or removed either one independently.
+    public func refreshConnections(bundledBinaryPath: String, known: Set<String>?) -> [ExternalAgentClientStatus] {
+        let binary = expand(bundledBinaryPath)
+        let link = expand(Self.defaultCLILinkPath)
+        switch cliSymlinkHealth(expectedTarget: binary) {
+        case .missing, .linkedElsewhere(_, true):
+            _ = try? installCLISymlink(from: binary)
+        case .linked, .linkedElsewhere(_, false), .foreign, .occupied:
+            break
+        }
+        let clients = detectClients()
+        guard clients.contains(where: \.isRegistered) else { return clients }
+        var connected = Set<ExternalAgentClient>()
+        for status in clients where status.isDetected {
+            if status.isRegistered {
+                connected.insert(status.client)
+                guard let command = status.registeredCommand?.first else { continue }
+                let path = expand(command)
+                guard path != link, path != binary, Self.isBundledCLI(path),
+                    (try? ownsRegistration(status.client, binaryPath: command)) == true
+                else { continue }
+            } else if known?.contains(status.client.rawValue) != false {
+                continue
+            }
+            _ = try? connect(target: .client(status.client), bundledBinaryPath: binary, reinstallRemovedSkills: false)
+        }
+        // Auto refresh respects the manifest even when a new client shares the same skill folder.
+        _ = try? Self.installSkillsAuto(homeDirectory: homeDirectory, detectedAgents: connected)
+        return clients
+    }
+
+    /// An old bundle path alone doesn't make a custom server entry ours to rewrite.
+    private func ownsRegistration(_ client: ExternalAgentClient, binaryPath: String) throws -> Bool {
+        for url in try resolvedTargetURLs(for: client, scope: .user)
+        where FileManager.default.fileExists(atPath: url.path) {
+            if client == .codex {
+                let lines = Self.lines(try readText(url))
+                guard let block = Self.codexBlockRange(in: lines) else { return false }
+                return lines[block].elementsEqual(Self.lines(Self.codexBlock(binaryPath: binaryPath)).dropLast())
+            }
+            let root = try readJSONObject(url)
+            let servers = root[client.jsonSectionKey] as? [String: Any]
+            guard let entry = servers?[Self.serverName] as? NSDictionary,
+                entry.isEqual(to: Self.jsonEntry(for: client, binaryPath: binaryPath))
+            else { return false }
+        }
+        return true
+    }
 
     /// Links the CLI (for user scope), writes MCP config(s), and installs `SKILL.md` in one rollback-safe operation.
     @discardableResult
     public func connect(
         target: ExternalAgentTarget, scope: ExternalAgentScope = .user, bundledBinaryPath: String,
-        linkDestination: String = ExternalAgentSetup.defaultCLILinkPath, manifestURL: URL? = nil
+        linkDestination: String = ExternalAgentSetup.defaultCLILinkPath, manifestURL: URL? = nil,
+        reinstallRemovedSkills: Bool = true
     ) throws -> ExternalAgentConnectResult {
         let clients = try resolveClients(for: target, scope: scope, installing: true)
         let linkPath = expand(linkDestination)
         let previousLink = cliSymlinkHealth(at: linkPath, expectedTarget: bundledBinaryPath)
-        let resolvedBinary: String
+        var resolvedBinary = expand(bundledBinaryPath)
         if scope == .user {
             do {
-                resolvedBinary =
-                    try installCLISymlink(from: bundledBinaryPath, to: linkPath) == .linked
-                    ? linkPath : expand(bundledBinaryPath)
+                if try installCLISymlink(from: resolvedBinary, to: linkPath) == .linked { resolvedBinary = linkPath }
             } catch ExternalAgentSetupError.pathOccupied {
-                resolvedBinary = expand(bundledBinaryPath)
+                // A foreign link or file belongs to the person. Register the bundled tool directly.
             }
-        } else {
-            resolvedBinary = expand(bundledBinaryPath)
         }
         let snapshots = snapshotConfigs(for: clients, scope: scope, manifestURL: manifestURL)
         do {
@@ -455,7 +501,7 @@ public struct ExternalAgentSetup: Sendable {
                 ? try Self.mutateSkills(
                     targetIDs: skillTargetIDs(for: clients, includeShared: true),
                     homeDirectory: homeDirectory, detectedAgents: Set(clients), manifestURL: manifestURL,
-                    install: true, allowReinstallRemoved: true)
+                    install: true, allowReinstallRemoved: reinstallRemovedSkills)
                 : Self.skillsStatus(homeDirectory: homeDirectory, manifestURL: manifestURL)
             return ExternalAgentConnectResult(
                 binaryPath: resolvedBinary, cliLink: cliSymlinkHealth(at: linkPath, expectedTarget: bundledBinaryPath),
@@ -812,11 +858,7 @@ public struct ExternalAgentSetup: Sendable {
     private func snapshotConfigs(for clients: [ExternalAgentClient], scope: ExternalAgentScope, manifestURL: URL?)
         -> [FileSnapshot]
     {
-        var urls: [URL] = []
-        for client in clients {
-            if let url = try? configURL(for: client, scope: scope).resolvingSymlinksInPath() { urls.append(url) }
-            if let legacy = legacyURL(for: client, scope: scope)?.resolvingSymlinksInPath() { urls.append(legacy) }
-        }
+        var urls = clients.flatMap { (try? resolvedTargetURLs(for: $0, scope: scope)) ?? [] }
         if scope == .user { urls.append(skillManifestURL(manifestURL)) }
         let fm = FileManager.default
         return urls.map { url in

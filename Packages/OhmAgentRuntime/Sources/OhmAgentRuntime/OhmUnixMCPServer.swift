@@ -176,7 +176,7 @@ public enum MCPJSONRPCFraming {
 
 /// Zero-TCP `AF_UNIX` MCP JSON-RPC 2.0 server listening only on a `0600` socket inside an
 /// owner-only `0700` directory. Verifies peer UID via `getpeereid` + `LOCAL_PEERPID` + `LOCAL_PEERTOKEN`
-/// and requires a 256-bit key handshake (`ohm_auth`) when enabled.
+/// and requires a 256-bit key handshake (`ohm_auth`).
 ///
 /// Two modes:
 /// - Shared dispatcher (`init(socketURL:dispatcher:...)`): every connection drives one `AgentToolDispatcher`
@@ -206,13 +206,7 @@ public actor OhmUnixMCPServer {
     // MARK: - Variables
 
     public let socketURL: URL
-    /// The shared dispatcher, or nil when each client gets its own from `dispatcherFactory`.
-    public let dispatcher: AgentToolDispatcher?
     public var sessionNonce: String { serveContext.expectedNonce }
-    public var requireNonceHandshake: Bool { serveContext.requireNonceHandshake }
-    public var preAuthTimeoutSeconds: TimeInterval { serveContext.preAuthTimeoutSeconds }
-    /// Serves the Ask orchestration tools and `ask_question`. Only Ohm's per-thread Ask sockets set this.
-    public var allowWorkspaceTools: Bool { serveContext.allowWorkspaceTools }
     private let serveContext: ServeContext
     private let acceptQueue = DispatchQueue(label: "ohm.unix.mcp.accept", attributes: .concurrent)
     private let registry = ClientRegistry()
@@ -234,30 +228,6 @@ public actor OhmUnixMCPServer {
 
     // MARK: - Initializers
 
-    private init(
-        socketURL: URL, dispatcher: AgentToolDispatcher?, dispatcherSource: DispatcherSource,
-        sessionNonce: String, requireNonceHandshake: Bool, preAuthTimeoutSeconds: TimeInterval,
-        allowWorkspaceTools: Bool,
-        excludedToolNamesProvider: @escaping @Sendable () async -> Set<String>,
-        policyContextProvider: @escaping @Sendable () async -> AgentPolicyContext,
-        targetTabPolicyContextProvider: (@Sendable (UUID?) async -> AgentPolicyContext)?,
-        clientAuthorizationHandler: (@Sendable (MCPClientIdentity) async -> MCPClientAuthDecision)?,
-        onClientConnectionsChanged: (@Sendable ([MCPConnectedClient]) -> Void)?,
-        onChatPages: (@Sendable (_ chatID: UUID, _ takenOut: [String]) async -> Void)?
-    ) {
-        self.socketURL = socketURL.standardizedFileURL
-        self.dispatcher = dispatcher
-        self.serveContext = ServeContext(
-            registry: registry, acceptQueue: acceptQueue, dispatcherSource: dispatcherSource,
-            allowWorkspaceTools: allowWorkspaceTools,
-            excludedToolNamesProvider: excludedToolNamesProvider, expectedNonce: sessionNonce,
-            requireNonceHandshake: requireNonceHandshake, preAuthTimeoutSeconds: max(0.05, preAuthTimeoutSeconds),
-            policyContextProvider: policyContextProvider,
-            targetTabPolicyContextProvider: targetTabPolicyContextProvider,
-            clientAuthorizationHandler: clientAuthorizationHandler,
-            onClientConnectionsChanged: onClientConnectionsChanged, onChatPages: onChatPages)
-    }
-
     public init(
         socketURL: URL = OhmUnixMCPServer.defaultSocketURL,
         dispatcher: AgentToolDispatcher,
@@ -265,21 +235,19 @@ public actor OhmUnixMCPServer {
         requireNonceHandshake: Bool = true,
         preAuthTimeoutSeconds: TimeInterval = 5.0,
         policyContextProvider: @escaping @Sendable () async -> AgentPolicyContext = { AgentPolicyContext() },
-        targetTabPolicyContextProvider: (@Sendable (UUID?) async -> AgentPolicyContext)? = nil,
         clientAuthorizationHandler: (@Sendable (MCPClientIdentity) async -> MCPClientAuthDecision)? = nil,
         onClientConnectionsChanged: (@Sendable ([MCPConnectedClient]) -> Void)? = nil,
         allowWorkspaceTools: Bool = false,
         excludedToolNamesProvider: @escaping @Sendable () async -> Set<String> = { [] }
     ) {
-        self.init(
-            socketURL: socketURL, dispatcher: dispatcher, dispatcherSource: .shared(dispatcher),
-            sessionNonce: sessionNonce, requireNonceHandshake: requireNonceHandshake,
-            preAuthTimeoutSeconds: preAuthTimeoutSeconds, allowWorkspaceTools: allowWorkspaceTools,
-            excludedToolNamesProvider: excludedToolNamesProvider,
-            policyContextProvider: policyContextProvider,
-            targetTabPolicyContextProvider: targetTabPolicyContextProvider,
-            clientAuthorizationHandler: clientAuthorizationHandler,
-            onClientConnectionsChanged: onClientConnectionsChanged, onChatPages: nil)
+        precondition(requireNonceHandshake, "Every MCP socket requires authentication.")
+        self.socketURL = socketURL.standardizedFileURL
+        serveContext = ServeContext(
+            registry: registry, acceptQueue: acceptQueue, dispatcherSource: .shared(dispatcher),
+            allowWorkspaceTools: allowWorkspaceTools, excludedToolNamesProvider: excludedToolNamesProvider,
+            expectedNonce: sessionNonce, preAuthTimeoutSeconds: max(0.05, preAuthTimeoutSeconds),
+            policyContextProvider: policyContextProvider, clientAuthorizationHandler: clientAuthorizationHandler,
+            onClientConnectionsChanged: onClientConnectionsChanged)
     }
 
     /// Per-client mode for external apps. Binding allocates no dispatcher, REPL, or memory state; `dispatcherFactory`
@@ -288,24 +256,19 @@ public actor OhmUnixMCPServer {
     public init(
         socketURL: URL = OhmUnixMCPServer.defaultSocketURL,
         sessionNonce: String,
-        requireNonceHandshake: Bool = true,
         preAuthTimeoutSeconds: TimeInterval = 5.0,
         dispatcherFactory: @escaping @Sendable (_ clientInfo: MCPClientIdentity) async -> AgentToolDispatcher,
         clientAuthorizationHandler: (@Sendable (MCPClientIdentity) async -> MCPClientAuthDecision)? = nil,
         onClientConnectionsChanged: (@Sendable ([MCPConnectedClient]) -> Void)? = nil,
-        onChatPages: (@Sendable (_ chatID: UUID, _ takenOut: [String]) async -> Void)? = nil,
-        policyContextProvider: @escaping @Sendable () async -> AgentPolicyContext = { AgentPolicyContext() },
-        targetTabPolicyContextProvider: (@Sendable (UUID?) async -> AgentPolicyContext)? = nil
+        policyContextProvider: @escaping @Sendable () async -> AgentPolicyContext = { AgentPolicyContext() }
     ) {
-        self.init(
-            socketURL: socketURL, dispatcher: nil, dispatcherSource: .factory(dispatcherFactory),
-            sessionNonce: sessionNonce, requireNonceHandshake: requireNonceHandshake,
-            preAuthTimeoutSeconds: preAuthTimeoutSeconds, allowWorkspaceTools: false,
-            excludedToolNamesProvider: { [] },
-            policyContextProvider: policyContextProvider,
-            targetTabPolicyContextProvider: targetTabPolicyContextProvider,
-            clientAuthorizationHandler: clientAuthorizationHandler,
-            onClientConnectionsChanged: onClientConnectionsChanged, onChatPages: onChatPages)
+        self.socketURL = socketURL.standardizedFileURL
+        serveContext = ServeContext(
+            registry: registry, acceptQueue: acceptQueue, dispatcherSource: .factory(dispatcherFactory),
+            allowWorkspaceTools: false, excludedToolNamesProvider: { [] },
+            expectedNonce: sessionNonce, preAuthTimeoutSeconds: max(0.05, preAuthTimeoutSeconds),
+            policyContextProvider: policyContextProvider, clientAuthorizationHandler: clientAuthorizationHandler,
+            onClientConnectionsChanged: onClientConnectionsChanged)
     }
 
     // MARK: - Actions - Persistent Key
@@ -597,11 +560,7 @@ public actor OhmUnixMCPServer {
             }
         }
 
-        var isAuthenticated = initialAuthenticated || !context.requireNonceHandshake
-        if isAuthenticated && !initialAuthenticated {
-            session.authenticate(MCPClientIdentity(connectionID: session.id, peerPID: session.peerPID))
-            context.notifyClientsChanged()
-        }
+        var isAuthenticated = initialAuthenticated
         let authDeadline = Date().addingTimeInterval(context.preAuthTimeoutSeconds)
         var buffer = initialBuffer
         var chunk = [UInt8](repeating: 0, count: 8_192)
@@ -669,7 +628,6 @@ public actor OhmUnixMCPServer {
                         clientVersion: nonEmptyPrefix(params?["clientVersion"], 60),
                         clientPID: (params?["clientPID"] as? NSNumber)?.int32Value,
                         peerPID: session.peerPID,
-                        chatID: (params?["chatID"] as? String).flatMap(UUID.init(uuidString:)),
                         spaceID: (params?["spaceID"] as? String).flatMap(UUID.init(uuidString:)))
                     let sendAuthOK: @Sendable () -> Void = {
                         session.authenticate(identity)
@@ -762,12 +720,6 @@ public actor OhmUnixMCPServer {
         case "ping":
             let mode = await context.policyContextProvider().currentPermissions().mode
             return OhmMCPProtocol.result(id: id, ["permissionMode": mode.rawValue, "permissionTitle": mode.title])
-        case OhmMCPProtocol.chatPagesMethod where context.onChatPages != nil:
-            guard let chatID = (params?["chatID"] as? String).flatMap(UUID.init(uuidString:)),
-                let pages = params?["pages"] as? [String]
-            else { return OhmMCPProtocol.error(id: id, code: -32602, message: "Missing chatID or pages") }
-            await context.onChatPages?(chatID, pages)
-            return OhmMCPProtocol.result(id: id, [String: Any]())
         case "tools/list":
             let excluded = await context.excludedToolNamesProvider()
             return OhmMCPProtocol.result(
@@ -786,7 +738,7 @@ public actor OhmUnixMCPServer {
             let excluded = await context.excludedToolNamesProvider()
             let isAllowed: (String) -> Bool = { context.toolNames.contains($0) && !excluded.contains($0) }
             func unknownToolError(_ unknown: String) async -> [String: Any] {
-                let policy = await context.policy(targetTabID: nil)
+                let policy = await context.policy()
                 let hint =
                     excluded.contains(unknown)
                     ? nil
@@ -802,7 +754,6 @@ public actor OhmUnixMCPServer {
                 return OhmMCPProtocol.stoppedReply(id: id, method: method)
             }
             var args = (params?["arguments"] as? [String: Any]) ?? [:]
-            var targetArgs = args
             // MCP clients get compact JPEG screenshots unless they ask for PNG (including through `tool_call`).
             if name == AgentToolCatalog.toolCallToolName,
                 let nestedName = (args["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -819,17 +770,13 @@ public actor OhmUnixMCPServer {
                     nestedArgs["format"] = "jpeg"
                     args["arguments"] = nestedArgs
                 }
-                targetArgs = nestedArgs
             } else if name == "browser_screenshot"
                 || (name == "device" && (args["action"] as? String)?.lowercased() == "screenshot"),
                 args["format"] == nil
             {
                 args["format"] = "jpeg"
-                targetArgs = args
             }
-            let targetTabID = ((targetArgs["tabID"] ?? targetArgs["tabId"] ?? targetArgs["tab_id"]) as? String).flatMap(
-                UUID.init(uuidString:))
-            let policy = await context.policy(targetTabID: targetTabID).withExcludedToolNames(excluded)
+            let policy = await context.policy(excluding: excluded)
             let dispatcher = await session.dispatcher(from: context.dispatcherSource)
             if !context.allowWorkspaceTools { await dispatcher.restrictTools(to: context.toolNames) }
             let result = await dispatcher.dispatch(
@@ -843,7 +790,7 @@ public actor OhmUnixMCPServer {
             guard let uri = params?["uri"] as? String, !uri.isEmpty else {
                 return OhmMCPProtocol.error(id: id, code: -32602, message: "Missing resource uri")
             }
-            let policy = await context.policy(targetTabID: AgentToolDispatcher.tabID(inResourceURI: uri))
+            let policy = await context.policy()
             let dispatcher = await session.dispatcher(from: context.dispatcherSource)
             do {
                 let content = try await dispatcher.readResource(uri: uri, context: policy)
@@ -883,13 +830,10 @@ private struct ServeContext: Sendable {
     let allowWorkspaceTools: Bool
     let excludedToolNamesProvider: @Sendable () async -> Set<String>
     let expectedNonce: String
-    let requireNonceHandshake: Bool
     let preAuthTimeoutSeconds: TimeInterval
     let policyContextProvider: @Sendable () async -> AgentPolicyContext
-    let targetTabPolicyContextProvider: (@Sendable (UUID?) async -> AgentPolicyContext)?
     let clientAuthorizationHandler: (@Sendable (MCPClientIdentity) async -> MCPClientAuthDecision)?
     let onClientConnectionsChanged: (@Sendable ([MCPConnectedClient]) -> Void)?
-    let onChatPages: (@Sendable (_ chatID: UUID, _ takenOut: [String]) async -> Void)?
 
     /// What this socket says its tools do: a chat's own pack, or the current one for other apps.
     var pack: AskPack {
@@ -906,28 +850,8 @@ private struct ServeContext: Sendable {
 
     // MARK: - Actions - Policy & Notifications
 
-    func policy(targetTabID: UUID?) async -> AgentPolicyContext {
-        let base: AgentPolicyContext
-        if let targetTabPolicyContextProvider {
-            base = await targetTabPolicyContextProvider(targetTabID)
-        } else {
-            base = await policyContextProvider()
-        }
-        return AgentPolicyContext(
-            isPrivateSpace: base.isPrivateSpace,
-            trustDialMode: base.trustDialMode,
-            autoStartDriving: base.autoStartDriving,
-            isHumanDirectAction: base.isHumanDirectAction,
-            computerUseEnabled: base.computerUseEnabled,
-            allowInternalAskTools: allowWorkspaceTools && base.allowInternalAskTools,
-            memoryAccess: base.memoryAccess,
-            approvalHandler: base.approvalHandler,
-            workspaceApprovalHandler: base.workspaceApprovalHandler,
-            onWorkspaceBound: base.onWorkspaceBound,
-            permissions: base.permissions,
-            onVaultUsed: base.onVaultUsed,
-            excludedToolNames: base.excludedToolNames
-        )
+    func policy(excluding excluded: Set<String> = []) async -> AgentPolicyContext {
+        await policyContextProvider().forSocket(allowWorkspaceTools: allowWorkspaceTools, excluding: excluded)
     }
 
     func notifyClientsChanged() { onClientConnectionsChanged?(registry.connectedClients()) }

@@ -1,13 +1,12 @@
 ---
 name: ohm
-description: Browse and automate Ohm Browser, Spaces, Mac apps, and simulators via Ohm MCP or `ohm` CLI.
+description: Browse and automate Ohm Browser, Spaces, Mac apps and simulators via MCP or the ohm CLI.
 ---
 
-# Ohm Browser
+Prefer Ohm MCP. Private windows are off limits. `mac` selects a paired Mac.
 
-Prefer Ohm MCP; private windows excluded.
-
-- Eager: `browser_tabs`, `browser_open`, `browser_snapshot`, `browser_act`, `browser_read`, `browser_fetch`, `browser_search`, `browser_repl` (`batch`, `copy`, `evaluate`, `console`, `network`, `inspect`, `transcript`, `media`, `menu`, `focus`, `spaces`, `adblock`). `mac` picks a paired Mac.
-- More (`tool_search`/`tool_call`): `browser_close`, `browser_navigate`, `browser_screenshot`, `browser_login`, `browser_show`, `computer`, `device`, `memory`, `activity`, `request_secret`.
-- Chromium: `browser_navigate(action:"reload",engine:"compatibility")`.
-- CLI: `ohm tabs|open|read|act`, `ohm snapshot`, `ohm browse script -e '...'`.
+- Start with `browser_tabs`, `browser_open`, `browser_snapshot`, `browser_act`, `browser_read`, `browser_fetch`, `browser_search` or `browser_repl`.
+- At sign-in, call `browser_login` without `id` first. Pick the matching account and call once with its `id`. Ohm handles saved passwords, TOTP and passkeys. Never retry a rejected password. Only use `browser_show(reason)` and stop if no login fits or a CAPTCHA, device code or passkey prompt needs the person.
+- Discover more with `tool_search` and `tool_call`.
+- For Chromium, use `browser_navigate(action:"reload",engine:"compatibility")`.
+- Try `ohm snapshot` or `ohm browse script -e '...'`.

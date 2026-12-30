@@ -10,10 +10,18 @@ import OhmPageProbe
 /// Who asks to use a saved sign-in the person chose nothing for.
 enum VaultAsker: Equatable, Sendable {
     case agent
-    case ask
-    case fullAccess
+    /// Only Ask shares its temporary approvals with chats followed from a linked device.
+    case local(clientID: UUID?, hasFullAccess: Bool)
     /// Ask, in a chat the person follows from a linked device. Nobody is at this one to give a touch or a password.
     case linkedDevice(hasFullAccess: Bool)
+
+    static let ask = Self.local(clientID: nil, hasFullAccess: false)
+    static let fullAccess = Self.local(clientID: nil, hasFullAccess: true)
+
+    var clientID: UUID? {
+        guard case .local(let id, _) = self else { return nil }
+        return id
+    }
 }
 
 /// Has the person pick among the passkeys a page takes, and says where that page is by the time they did.
@@ -75,6 +83,11 @@ final class OhmAgentVaultController {
         let recordedAt: Date
     }
 
+    private struct ApprovalKey: Hashable {
+        let loginID: UUID
+        let clientID: UUID?
+    }
+
     /// The person's yes to one saved sign-in, for a while.
     private struct Allowance {
         let expiresAt: Date
@@ -125,7 +138,7 @@ final class OhmAgentVaultController {
     @ObservationIgnored var spaceLockChecker: (@MainActor (UUID) -> Bool)?
     @ObservationIgnored private var agentTabs: [UUID: AgentTab] = [:]
     @ObservationIgnored private var rejectedLogins: Set<String> = []
-    @ObservationIgnored private var allowed: [UUID: Allowance] = [:]
+    @ObservationIgnored private var allowed: [ApprovalKey: Allowance] = [:]
     private var policyChanges = 0
     @ObservationIgnored private var awaitsSpacePolicies = false
     @ObservationIgnored var isDeviceUnlocked: @Sendable () -> Bool = { OhmAgentVaultController.isSessionUnlocked() }
@@ -207,8 +220,9 @@ final class OhmAgentVaultController {
             return policyChoice(for: id, kept: kept) == .always ? .always : .whileUnlocked
         }
         if let choice = policyChoice(for: id, kept: kept) { return choice }
-        if asker != .agent, isAllowed(id), isDeviceUnlocked() { return .whileUnlocked }
-        guard asker == .fullAccess, await fullAccess.ensure() else { return .never }
+        guard case .local(_, let hasFullAccess) = asker else { return .never }
+        if hasApproval(for: id, from: asker), isDeviceUnlocked() { return .whileUnlocked }
+        guard hasFullAccess, await fullAccess.ensure() else { return .never }
         return policyChoice(for: id, kept: kept) ?? .whileUnlocked
     }
 
@@ -232,7 +246,8 @@ final class OhmAgentVaultController {
 
     /// Whether they gave it. A sign-in that always asks takes the owner's yes to that sign-in, and no other.
     private func hasYes(_ id: UUID, kept: VaultAgentPolicy?) -> Bool {
-        isAllowed(id) && (policyChoice(for: id, kept: kept) != .ask || allowed[id]?.isOwners == true)
+        guard let allowance = allowance(for: id, from: .ask) else { return false }
+        return policyChoice(for: id, kept: kept) != .ask || allowance.isOwners
     }
 
     private func allowsLinkedDevice(_ id: UUID, asker: VaultAsker, kept: VaultAgentPolicy?) -> Bool {
@@ -253,11 +268,10 @@ final class OhmAgentVaultController {
 
     private func standsIn(for asker: VaultAsker, using id: UUID) -> Bool {
         guard isDeviceUnlocked() else { return false }
-        return switch asker {
-        case .agent: false
-        case .ask: isAllowed(id)
-        case .fullAccess, .linkedDevice(hasFullAccess: true): fullAccess.stands || isAllowed(id)
-        case .linkedDevice(hasFullAccess: false): isAllowed(id)
+        switch asker {
+        case .agent: return false
+        case .local(_, let hasFullAccess), .linkedDevice(let hasFullAccess):
+            return (hasFullAccess && fullAccess.stands) || hasApproval(for: id, from: asker)
         }
     }
 
@@ -517,8 +531,9 @@ final class OhmAgentVaultController {
     /// nothing, so none is asked for.
     func asksFirst(for id: UUID, kept: VaultAgentPolicy? = nil, asker: VaultAsker) async -> Bool {
         switch asker {
-        case .agent, .fullAccess: return false
-        case .ask: return policyChoice(for: id, kept: kept) == nil && !isAllowed(id)
+        case .agent: return false
+        case .local(_, let hasFullAccess):
+            return !hasFullAccess && policyChoice(for: id, kept: kept) == nil && !hasApproval(for: id, from: asker)
         case .linkedDevice(let hasFullAccess):
             if hasFullAccess { _ = await fullAccess.recall() }
             return isDeviceUnlocked() && takesYes(id, asker: asker, kept: kept) && !hasYes(id, kept: kept)
@@ -526,10 +541,25 @@ final class OhmAgentVaultController {
     }
 
     /// Keeps the person's yes to `id`, which with `asOwner` they gave to this sign-in as a linked device's owner.
-    func allow(_ id: UUID, asOwner: Bool = false) {
-        allowed[id] = Allowance(expiresAt: Date().addingTimeInterval(Self.allowanceLifetime), isOwners: asOwner)
+    func allow(_ id: UUID, for asker: VaultAsker = .ask, asOwner: Bool = false) {
+        guard asker != .agent else { return }
+        let now = Date()
+        allowed = allowed.filter { $0.value.expiresAt > now }
+        allowed[ApprovalKey(loginID: id, clientID: asker.clientID)] = Allowance(
+            expiresAt: now.addingTimeInterval(Self.allowanceLifetime), isOwners: asOwner)
     }
-    private func isAllowed(_ id: UUID) -> Bool { allowed[id].map { $0.expiresAt > Date() } ?? false }
+
+    private func allowance(for id: UUID, from asker: VaultAsker) -> Allowance? {
+        let key = ApprovalKey(loginID: id, clientID: asker.clientID)
+        guard let allowance = allowed[key], allowance.expiresAt > Date() else { return nil }
+        return allowance
+    }
+
+    private func hasApproval(for id: UUID, from asker: VaultAsker) -> Bool {
+        // A local client's Auto approval cannot take the place of the device owner's Full Access check.
+        if case .local(.some, true) = asker { return false }
+        return allowance(for: id, from: asker) != nil
+    }
 
     func lastAgentUse(of credentialID: UUID) async -> Date? {
         await auditLog.recent(limit: 500).first {

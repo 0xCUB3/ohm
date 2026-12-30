@@ -62,6 +62,7 @@ final class OhmMacExternalAgentHost {
     private static let artifactsMarkerName = ".ohm-artifacts"
     private nonisolated(unsafe) static let isoFormatter = ISO8601DateFormatter()
     static let enabledKey = "ohm.cli.isEnabled"
+    static var isEnabled: Bool { wantedSocket != nil }
 
     /// Socket to listen on now. Normal launches default to enabled; isolated launches require an explicit custom path.
     private static var wantedSocket: URL? {
@@ -88,7 +89,6 @@ final class OhmMacExternalAgentHost {
     private var clients: [UUID: Client] = [:]
     /// What one-shot commands were shown, which outlives each one's connection.
     private let commandOutlines = OhmOhmBrowserBridge.Outlines()
-    private var takenOut: [UUID: [String: Set<UUID>]] = [:]
     private var socket: URL?
     private var startedSocket: (path: String, dev: dev_t, ino: ino_t)?
     private var ownedArtifacts: (url: URL, dev: dev_t, ino: ino_t)?
@@ -152,19 +152,7 @@ final class OhmMacExternalAgentHost {
         do {
             if isDefaultFolder {
                 chmod(folder.path, 0o700)
-                let bundled =
-                    Bundle.main.url(forResource: "ohm", withExtension: nil, subdirectory: "Helpers")?.path
-                    ?? Bundle.main.bundleURL.appending(path: "Contents/Helpers/ohm").path
-                let setup = ExternalAgentSetup()
-                if FileManager.default.isExecutableFile(atPath: bundled) {
-                    Task.detached(priority: .utility) { OhmConnectedAgents.keepUp(binary: bundled) }
-                    switch setup.cliSymlinkHealth(expectedTarget: bundled) {
-                    case .missing, .linked(_, true), .linkedElsewhere(_, true):
-                        _ = try? setup.installCLISymlink(from: bundled)
-                    case .linked(_, false), .linkedElsewhere(_, false), .foreign, .occupied:
-                        break
-                    }
-                }
+                Task.detached(priority: .utility) { OhmConnectedAgents.keepUp() }
             }
             let key = try OhmUnixMCPServer.loadOrCreatePersistentKey(at: folder.appending(path: "mcp.key"))
             guard mkdir(artifacts.path, 0o700) == 0 else { throw permError(artifacts.path, errno) }
@@ -189,7 +177,6 @@ final class OhmMacExternalAgentHost {
                 onClientConnectionsChanged: { [weak self] _ in
                     Task { @MainActor in self?.releaseDisconnectedClients() }
                 },
-                onChatPages: { [weak self] in await self?.takeOut($1, of: $0) },
                 policyContextProvider: { [weak self] in
                     await self?.policy() ?? AgentPolicyContext(isPrivateSpace: true, trustDialMode: .look)
                 })
@@ -314,12 +301,6 @@ final class OhmMacExternalAgentHost {
             keepsBackgroundAgentTabs: identity.isOneCommand,
             sharing: identity.isOneCommand ? commandOutlines : nil)
         bridge.homeSpaceID = identity.spaceID
-        if let chatID = identity.chatID {
-            bridge.takenOut = { [weak self, unowned application] in
-                self?.takenOut[chatID].map { $0.values.reduce(into: []) { $0.formUnion($1) } }
-                    ?? Set(OhmMacDeviceLinkHost.openPages(in: application.browser.core).map(\.id))
-            }
-        }
         let isIsolated =
             BrowserLaunchEnvironment.current.requiresIsolation
             && ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"] == nil
@@ -346,30 +327,12 @@ final class OhmMacExternalAgentHost {
                 return false
             }
         }
-        await client.dispatcher.setAllowsUnthreadedScheduleAccess(true) { [weak self] in
-            await MainActor.run {
-                guard let self else { return [] }
-                return Set(OhmOhmBrowserBridge(application: self.application).spaces().map(\.id))
-            }
-        }
-        await client.dispatcher.setScheduledTaskStoreProvider { [weak self] in
-            await MainActor.run { self?.application.ohm.activate().ask.scheduledTaskStore }
-        }
         await client.dispatcher.setREPLEvaluator { [weak client] code, policy, timeoutSeconds in
             guard let client else { throw AgentDispatchError.replUnavailable }
             return try await client.run(
                 code, policy, isOneCommand: identity.isOneCommand, timeoutSeconds: timeoutSeconds)
         }
         return client.dispatcher
-    }
-
-    private func takeOut(_ pages: [String], of chatID: UUID) {
-        let earlier = takenOut[chatID] ?? [:]
-        let open = pages.isEmpty ? [] : OhmMacDeviceLinkHost.openPages(in: application.browser.core)
-        takenOut[chatID] = Set(pages).reduce(into: [:]) { result, page in
-            result[page] = (earlier[page] ?? []).union(
-                open.filter { BrowserAskPageContext.fingerprint(of: $0.address) == page }.map(\.id))
-        }
     }
 
     private func releaseDisconnectedClients() {
@@ -403,12 +366,12 @@ final class OhmMacExternalAgentHost {
         return (names.count == 1 ? names.first : nil) ?? String(localized: "A command line agent")
     }
 
-    private func askApproval(_ action: BrowserAgentAction, onAlwaysAllow: @MainActor () -> Void = {}) async -> Bool {
-        let id = ObjectIdentifier(Question())
+    private func askApproval(_ action: BrowserAgentAction) async -> Bool {
+        let question = Question()
         return await withTaskCancellationHandler {
-            await approvals.allows(action, for: id, onAlwaysAllow: onAlwaysAllow)
+            await approvals.allows(action, for: ObjectIdentifier(question))
         } onCancel: {
-            Task { @MainActor [approvals] in approvals.withdraw(id) }
+            Task { @MainActor [approvals] in approvals.withdraw(ObjectIdentifier(question)) }
         }
     }
 
@@ -421,8 +384,7 @@ final class OhmMacExternalAgentHost {
 
     private func approves(_ request: AgentApprovalRequest) async -> Bool {
         guard !Task.isCancelled else { return false }
-        let signsIn = request.toolName == AgentToolDispatcher.signInTool
-        if !signsIn, request.computer != nil {
+        if request.computer != nil {
             switch OhmAskTrust.saved.decision(on: request) {
             case .allow: return true
             case .block: return false
@@ -432,15 +394,10 @@ final class OhmMacExternalAgentHost {
         let action = BrowserAgentAction(
             agentName: askingAgent,
             summary: request.computer?.agentPrompt
-                ?? [request.actionSummary, signsIn ? nil : request.reason].compactMap(\.self)
+                ?? [request.actionSummary, request.reason].compactMap(\.self)
                 .joined(separator: "\n\n"),
-            site: request.domain, isUndoable: !signsIn && request.proposedAction.tier < .tier2Irreversible,
-            isThePersons: signsIn)
+            site: request.domain, isUndoable: request.proposedAction.tier < .tier2Irreversible)
         let isAllowed = await askApproval(action)
-        if isAllowed, signsIn, let tabID = request.tabID {
-            _ = await OhmOhmBrowserBridge(application: application).focusTab(id: tabID)
-            while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
-        }
         if isAllowed, let question = request.computer { ComputerAppGrants.saved.allowInChat(question) }
         return isAllowed
     }

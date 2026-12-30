@@ -161,12 +161,13 @@ struct MemoryRecallToolTests {
         let socket = fixture.root.appending(path: "mcp.sock")
         chmod(fixture.root.path, 0o700)
         let server = OhmUnixMCPServer(
-            socketURL: socket, dispatcher: fixture.dispatcher, requireNonceHandshake: false,
+            socketURL: socket, dispatcher: fixture.dispatcher,
             policyContextProvider: { Fixture.turn("space-a", isPrivate: isPrivate.withLock { $0 }) },
             allowWorkspaceTools: false)
         try await server.start()
         defer { Task { await server.stop() } }
-        let client = OhmSocketClient(target: OhmLiveTarget(socketPath: socket.path), timeoutSeconds: 20)
+        let client = OhmSocketClient(
+            target: OhmLiveTarget(socketPath: socket.path, nonce: await server.sessionNonce), timeoutSeconds: 20)
         func ask(_ action: String, _ arguments: [String: any Sendable]) async throws -> String {
             // The client waits for its answer on a thread of its own.
             let args = arguments.merging(["action": action]) { $1 }

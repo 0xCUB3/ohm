@@ -194,11 +194,33 @@ struct ExternalCLISetupAndScriptTests {
             to: manifest, atomically: true, encoding: .utf8)
         let before = ExternalAgentSetup.skillsStatus(homeDirectory: home, detectedAgents: agents)
         #expect(states(before)["claude"] == .stale && states(before)["claude"]?.isOutdated == true)
-        #expect(try install()["claude"] == .installed)
+        // Launch refreshes the managed skill even with a current absolute link and leaves custom commands alone.
+        let setup = ExternalAgentSetup(homeDirectory: home, searchPaths: [])
+        let binary = home.appendingPathComponent("Ohm.app/Contents/Helpers/ohm").path
+        let link = home.appendingPathComponent(".local/bin/ohm").path
+        try setup.install(client: .claude, binaryPath: link)
+        try setup.install(client: .codex, binaryPath: "/custom/wrapper")
+        func refresh() {
+            _ = setup.refreshConnections(bundledBinaryPath: binary, known: nil)
+        }
+        refresh()
         #expect(try String(contentsOf: claude, encoding: .utf8) == skill)
+        #expect(setup.status(for: .claude).isCurrent(binaryPath: link))
+        #expect(setup.status(for: .codex).isCurrent(binaryPath: "/custom/wrapper"))
 
         try Data("my own notes".utf8).write(to: claude)
         try FileManager.default.removeItem(at: codex)
+        let old = "/Old/Ohm.app/Contents/Helpers/ohm"
+        try setup.install(client: .codex, binaryPath: old)
+        let config = try setup.configURL(for: .codex, scope: .user)
+        let original = try String(contentsOf: config, encoding: .utf8)
+        let edited = original + "enabled = false\n"
+        try edited.write(to: config, atomically: true, encoding: .utf8)
+        refresh()
+        #expect(try String(contentsOf: config, encoding: .utf8) == edited)
+        try original.write(to: config, atomically: true, encoding: .utf8)
+        refresh()
+        #expect(setup.status(for: .codex).isCurrent(binaryPath: link))
         #expect(
             try install() == [
                 "agents": .installed, "claude": .edited, "codex": .removedByUser, "antigravity": .agentNotDetected,

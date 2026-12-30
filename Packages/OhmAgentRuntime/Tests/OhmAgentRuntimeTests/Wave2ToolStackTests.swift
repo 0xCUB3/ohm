@@ -106,14 +106,14 @@ struct Wave2ToolStackTests {
         func snapCount() -> Int { snapshotCallCount }
     }
 
-    @Test("Eager tools/list stays at or under 4,500 bytes")
+    @Test("Eager tools/list stays at or under 5,100 bytes")
     func eagerToolsListBudget() throws {
         let payload = OhmMCPProtocol.toolsListResult()
         let data = try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
-        #expect(data.count <= 4_500, "Eager tools/list is \(data.count) bytes (max 4500)")
+        #expect(data.count <= 5_100, "Eager tools/list is \(data.count) bytes (max 5100)")
         let names = Set(((payload["tools"] as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String })
         #expect(names == AgentToolCatalog.eagerToolNames.intersection(AgentToolCatalog.mcpToolNames))
-        #expect(names.count == 10)
+        #expect(names.count == 11)
     }
 
     @Test("browser_snapshot pagination never skips or duplicates lines across an oversized line")
