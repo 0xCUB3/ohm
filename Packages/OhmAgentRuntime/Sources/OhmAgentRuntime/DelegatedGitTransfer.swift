@@ -1,4 +1,5 @@
 import Foundation
+import OhmCore
 
 /// Pure-Git commit inspection and incremental bundle transfer for multi-Mac delegation.
 ///
@@ -39,7 +40,6 @@ public enum DelegatedGitTransfer {
     // MARK: - Static Variables
 
     public static let defaultMaxBundleBytes = 16 * 1024 * 1024
-    private static let allowedRefPrefix = "refs/ohm/"
     private static let exportRefPrefix = "refs/ohm/export/"
 
     // MARK: - Actions - Inspection
@@ -61,19 +61,27 @@ public enum DelegatedGitTransfer {
         } catch {
             throw Failure.commitNotFound("HEAD")
         }
-        guard isValidCommitSHA(sha) else { throw Failure.invalidCommitSHA(sha) }
+        guard GitName.isCommitSHA(sha) else { throw Failure.invalidCommitSHA(sha) }
         return sha
     }
 
     /// Returns true when `sha` is a valid commit SHA and exists as a commit object in `repoPath`.
     public static func hasCommit(_ sha: String, in repoPath: String) async -> Bool {
-        guard isValidCommitSHA(sha), let git = try? await repositoryGit(for: repoPath) else { return false }
+        guard GitName.isCommitSHA(sha), let git = try? await repositoryGit(for: repoPath) else { return false }
         return (try? await git.runAsync(["cat-file", "-e", "\(sha)^{commit}"])) != nil
+    }
+
+    /// The newest `limit` commits of any branch, which another Mac needn't send again.
+    public static func recentCommits(_ limit: Int, in repoPath: String) async -> [String] {
+        guard let git = try? await repositoryGit(for: repoPath),
+            let output = try? await git.runAsync(["rev-list", "--max-count=\(limit)", "--all"])
+        else { return [] }
+        return output.split(whereSeparator: \.isNewline).map(String.init).filter(GitName.isCommitSHA)
     }
 
     /// Fetches `origin` without touching the primary working tree or current branch, then re-checks `hasCommit`.
     public static func fetchCommitFromOrigin(_ sha: String, in repoPath: String) async -> Bool {
-        guard isValidCommitSHA(sha), let git = try? await repositoryGit(for: repoPath) else { return false }
+        guard GitName.isCommitSHA(sha), let git = try? await repositoryGit(for: repoPath) else { return false }
         if await hasCommit(sha, in: repoPath) { return true }
         _ = try? await git.runAsync(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "origin"])
         if await hasCommit(sha, in: repoPath) { return true }
@@ -83,7 +91,7 @@ public enum DelegatedGitTransfer {
 
     /// Returns `git diff --shortstat` between two exact commit SHAs, or nil if invalid or identical.
     public static func diffStat(base: String, head: String, in repoPath: String) async -> String? {
-        guard isValidCommitSHA(base), isValidCommitSHA(head),
+        guard GitName.isCommitSHA(base), GitName.isCommitSHA(head),
             let git = try? await repositoryGit(for: repoPath),
             let output = try? await git.runAsync([
                 "diff", "--shortstat", "--no-ext-diff", "--no-color", "\(base)..\(head)",
@@ -111,7 +119,7 @@ public enum DelegatedGitTransfer {
         in repoPath: String,
         maxBytes: Int = defaultMaxBundleBytes
     ) async throws -> Data {
-        guard isValidCommitSHA(head) else { throw Failure.invalidCommitSHA(head) }
+        guard GitName.isCommitSHA(head) else { throw Failure.invalidCommitSHA(head) }
         guard maxBytes >= 0 else { throw Failure.bundleTooLarge(actualBytes: 0, maxBytes: maxBytes) }
         let git = try await repositoryGit(for: repoPath)
         guard (try? await git.runAsync(["cat-file", "-e", "\(head)^{commit}"])) != nil else {
@@ -121,7 +129,7 @@ public enum DelegatedGitTransfer {
         var uniqueKnown: [String] = []
         var seenKnown = Set<String>()
         for known in knownCommits {
-            guard isValidCommitSHA(known) else { throw Failure.invalidCommitSHA(known) }
+            guard GitName.isCommitSHA(known) else { throw Failure.invalidCommitSHA(known) }
             if known == head { return Data() }
             if seenKnown.insert(known).inserted { uniqueKnown.append(known) }
         }
@@ -167,8 +175,8 @@ public enum DelegatedGitTransfer {
         intoRef refName: String,
         in repoPath: String
     ) async throws -> String {
-        guard isValidCommitSHA(expectedHead) else { throw Failure.invalidCommitSHA(expectedHead) }
-        guard isValidTargetRef(refName) else { throw Failure.invalidRefName(refName) }
+        guard GitName.isCommitSHA(expectedHead) else { throw Failure.invalidCommitSHA(expectedHead) }
+        guard GitName.isOhmRef(refName) else { throw Failure.invalidRefName(refName) }
         guard !data.isEmpty else { throw Failure.emptyBundle }
 
         let git = try await repositoryGit(for: repoPath)
@@ -216,36 +224,7 @@ public enum DelegatedGitTransfer {
         return resolved
     }
 
-    // MARK: - Actions - Validation
-
-    /// Returns true strictly for 40-character lowercase hexadecimal Git commit SHAs.
-    public static func isValidCommitSHA(_ sha: String) -> Bool {
-        guard sha.utf8.count == 40 else { return false }
-        return sha.utf8.allSatisfy { byte in
-            (byte >= 0x30 && byte <= 0x39) || (byte >= 0x61 && byte <= 0x66)
-        }
-    }
-
-    /// Returns true strictly for safe namespaced target refs under `refs/ohm/`.
-    public static func isValidTargetRef(_ refName: String) -> Bool {
-        guard refName.hasPrefix(allowedRefPrefix), refName.count > allowedRefPrefix.count else { return false }
-        return hasSafeRefSyntax(refName)
-    }
-
-    static func hasSafeRefSyntax(_ ref: String) -> Bool {
-        guard !ref.isEmpty, !ref.hasPrefix("-"), !ref.hasPrefix("/"), !ref.hasSuffix("/") else { return false }
-        guard !ref.contains(".."), !ref.contains("//"), !ref.contains("@{") else { return false }
-        let allowed = ref.utf8.allSatisfy { byte in
-            (byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x5A)
-                || (byte >= 0x61 && byte <= 0x7A) || byte == 0x2D || byte == 0x2E
-                || byte == 0x2F || byte == 0x5F
-        }
-        guard allowed else { return false }
-        return ref.split(separator: "/", omittingEmptySubsequences: false).allSatisfy { component in
-            !component.isEmpty && !component.hasPrefix(".") && !component.hasSuffix(".")
-                && !component.hasSuffix(".lock")
-        }
-    }
+    // MARK: - Actions - Reading
 
     private static func matchingBundleRef(in headsOutput: String, for expectedHead: String) -> String? {
         for line in headsOutput.split(whereSeparator: \.isNewline) {
@@ -254,7 +233,7 @@ public enum DelegatedGitTransfer {
             let sha = String(fields[0])
             let ref = String(fields[1])
             guard sha == expectedHead else { continue }
-            if ref == "HEAD" || (ref.hasPrefix("refs/") && hasSafeRefSyntax(ref)) {
+            if ref == "HEAD" || (ref.hasPrefix("refs/") && GitName.isSafeRef(ref)) {
                 return ref
             }
         }

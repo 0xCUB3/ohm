@@ -105,7 +105,7 @@ public struct WorkspaceFolderFacts: Codable, Sendable, Hashable {
         else { return nil }
         return output.split(whereSeparator: \.isNewline)
             .map(String.init)
-            .filter(DelegatedGitTransfer.isValidCommitSHA)
+            .filter(GitName.isCommitSHA)
             .sorted()
             .first
     }

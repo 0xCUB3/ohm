@@ -138,10 +138,12 @@ public struct ActivePairingCeremony: Sendable, Equatable {
     }
 }
 
-/// What pasted text names: an invite link, or a Tailscale HTTPS, LAN or WSS address.
+/// What pasted text names.
 public enum ParsedLinkInput: Sendable, Equatable {
     case invite(DeviceInvitePayload)
     case directRoute(LinkRoute)
+    /// A web address, which no device can be reached at.
+    case webAddress
 }
 
 public enum UniversalLinkInputParser {
@@ -154,7 +156,7 @@ public enum UniversalLinkInputParser {
             return .invite(invite)
         }
 
-        // 2. Direct Tailscale TCP/HTTPS or LAN/WSS address (`mini.tailnet.ts.net`, `100.104.44.70`, `https://mini.tailnet.ts.net`, `wss://...`)
+        // 2. Tailscale or LAN address (`mini.tailnet.ts.net`, `100.104.44.70`, `mini.local`)
         let hasExplicitScheme = trimmed.contains("://")
         let candidateStr = hasExplicitScheme ? trimmed : "https://\(trimmed)"
         guard let url = URL(string: candidateStr),
@@ -168,17 +170,12 @@ public enum UniversalLinkInputParser {
         if !hasExplicitScheme && tailscaleCandidate.staysInOwnNetworks {
             return .directRoute(tailscaleCandidate)
         }
-        if host.hasSuffix(".ts.net") || host.hasSuffix(".tailscale.net") {
-            return .directRoute(LinkRoute(kind: .tailscaleHTTPS, endpoint: url.absoluteString, port: url.port))
-        }
         if host.hasSuffix(".local") || host == "localhost" || host == "127.0.0.1" || host.hasPrefix("192.168.")
             || host.hasPrefix("10.")
         {
             return .directRoute(LinkRoute(kind: .bonjourLAN, endpoint: host, port: url.port ?? 48_921))
         }
-        if scheme == "https" || scheme == "wss" {
-            return .directRoute(LinkRoute(kind: .directURL, endpoint: url.absoluteString, port: url.port))
-        }
-        return nil
+        let isTailnet = host.hasSuffix(".ts.net") || host.hasSuffix(".tailscale.net")
+        return isTailnet || scheme == "https" || scheme == "wss" ? .webAddress : nil
     }
 }

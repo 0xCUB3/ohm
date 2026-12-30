@@ -8,6 +8,13 @@ import OhmDeviceLink
 final class DelegatedRepoHost {
     // MARK: - Types
 
+    /// Why a device doesn't get what it asked for, in words it can show.
+    private struct Refusal: LocalizedError {
+        let errorDescription: String?
+
+        init(_ reason: String) { errorDescription = reason }
+    }
+
     struct AuthorizationCheck: Sendable {
         let isPeerActive: @MainActor @Sendable (_ peer: PeerContext) async -> Bool
         let isWorkspaceAllowed: @MainActor @Sendable (_ canonicalTopLevel: String) -> Bool
@@ -16,60 +23,56 @@ final class DelegatedRepoHost {
         let approveTemporaryWorktree:
             @MainActor @Sendable (_ path: String) async -> (canonical: String, addedApproval: Bool)?
         let revokeTemporaryApproval: @MainActor @Sendable (_ canonical: String) -> Void
+
+        /// Throws `reason` unless `peer` may still have what `allows` looks at. Access can end while anything is waited
+        /// for, so this is asked again after each wait.
+        @MainActor
+        fileprivate func recheck(
+            _ peer: PeerContext, or reason: String = "Session is no longer authorized.",
+            allows: @MainActor () -> Bool = { true }
+        ) async throws {
+            guard !Task.isCancelled, await isPeerActive(peer), allows() else { throw Refusal(reason) }
+        }
     }
 
-    struct PreparedWorktree: Sendable {
-        let path: String
+    /// A worktree made for one delegated task, from its preparation until its chat takes it over.
+    struct Worktree: Sendable {
+        let taskID: UUID
+        let peer: PeerContext
+        let repoPath: String
+        let baseCommit: String
         let branch: String
-        let repoPath: String
-        let baseCommit: String
-        let peerID: UUID
-        let peerFingerprint: String
-        let sessionID: UUID
-        let taskID: UUID
-        let addedTemporaryApproval: Bool
-        let createdAt: ContinuousClock.Instant
-    }
+        fileprivate(set) var path: String
+        /// Takes back the approval the worktree's folder got for the task. Nil when it had one already.
+        fileprivate var revokeApproval: (@MainActor @Sendable (String) -> Void)?
+        fileprivate var expiresAt = ContinuousClock.now
 
-    struct OwnedWorktree: Sendable {
-        let taskID: UUID
-        let canonicalPath: String
-        let repoPath: String
-        let baseCommit: String
-        let peerID: UUID
-        let peerFingerprint: String
+        fileprivate func remove() async {
+            await AgentWorktreeManager.removeWorktree(at: path, repoRoot: repoPath, branch: branch)
+        }
     }
 
     private struct PendingUpload {
-        let id: UUID
         let taskID: UUID
+        let peer: PeerContext
         let repoPath: String
         let baseCommit: String
-        let peerID: UUID
-        let peerFingerprint: String
-        let sessionID: UUID
         let fileURL: URL
         var receivedBytes = 0
         var isComplete = false
-        let createdAt = ContinuousClock.now
+        let expiresAt = ContinuousClock.now + transferTTL
     }
 
     private struct PendingExport {
-        let id: UUID
         let taskID: UUID
+        let peer: PeerContext
         let workspacePath: String
-        let peerID: UUID
-        let peerFingerprint: String
-        let sessionID: UUID
         let data: Data
-        let createdAt = ContinuousClock.now
+        let expiresAt = ContinuousClock.now + transferTTL
     }
 
     private struct InFlightPreparation {
-        let peerID: UUID
-        let peerFingerprint: String
-        let sessionID: UUID
-        let taskID: UUID
+        let peer: PeerContext
         let task: Task<DelegatedRepoSyncResponse, Never>
     }
 
@@ -78,7 +81,7 @@ final class DelegatedRepoHost {
     static let maxActiveUploads = 8
     static let maxActiveExports = 8
     static let maxPreparedWorktreesPerPeer = 8
-    static let transferTTL: Duration = .seconds(600)
+    nonisolated static let transferTTL: Duration = .seconds(600)
     static let preparedWorktreeTTL: Duration = .seconds(300)
 
     // MARK: - Variables
@@ -87,12 +90,12 @@ final class DelegatedRepoHost {
     private var uploads: [UUID: PendingUpload] = [:]
     private var exports: [UUID: PendingExport] = [:]
     private var reservedExports = 0
-    private var preparedWorktrees: [UUID: PreparedWorktree] = [:]
-    private var ownedWorktrees: [UUID: OwnedWorktree] = [:]
+    /// By task, the worktrees no chat has taken over yet.
+    private var preparedWorktrees: [UUID: Worktree] = [:]
+    /// By task, every worktree made here, which only the device it was made for may have results from.
+    private var ownedWorktrees: [UUID: Worktree] = [:]
     private var inFlightPreparations: [UUID: InFlightPreparation] = [:]
     private var cachedRootCommits: [String: String] = [:]
-    private var cleanupTasks: Set<UUID> = []
-    private var revokeApprovalHandler: (@MainActor @Sendable (String) -> Void)?
 
     // MARK: - Initializers
 
@@ -111,7 +114,7 @@ final class DelegatedRepoHost {
 
     func rootCommitSHA(for path: String) -> String? { cachedRootCommits[path] }
 
-    func ownedWorktree(for taskID: UUID) -> OwnedWorktree? { ownedWorktrees[taskID] }
+    func ownedWorktree(for taskID: UUID) -> Worktree? { ownedWorktrees[taskID] }
 
     func cacheRootCommitSHA(for paths: [String]) async {
         for path in paths where cachedRootCommits[path] == nil {
@@ -123,132 +126,67 @@ final class DelegatedRepoHost {
 
     // MARK: - Actions - Lifecycle
 
-    func handleSessionEnded(sessionID: UUID, peerID: UUID) {
-        let droppedPreparations = inFlightPreparations.filter {
-            $0.value.sessionID == sessionID || $0.value.peerID == peerID
-        }
-        for (id, entry) in droppedPreparations {
+    /// Drops what one session began. A device that reconnected has another by now, whose transfers go on.
+    func handleSessionEnded(_ sessionID: UUID) { discard { peer, _ in peer.sessionID == sessionID } }
+
+    func handlePeerRevoked(peerID: UUID) { discard { peer, _ in peer.peerID == peerID } }
+
+    func cancelAll() { discard { _, _ in true } }
+
+    private func pruneExpired() {
+        let now = ContinuousClock.now
+        discard { _, expiresAt in expiresAt.map { now > $0 } ?? false }
+    }
+
+    /// Ends each preparation and transfer, and removes each worktree no chat took over, that `isOver` says is over.
+    private func discard(where isOver: (_ peer: PeerContext, _ expiresAt: ContinuousClock.Instant?) -> Bool) {
+        for (id, preparation) in inFlightPreparations where isOver(preparation.peer, nil) {
             inFlightPreparations.removeValue(forKey: id)
-            entry.task.cancel()
+            preparation.task.cancel()
         }
-        let droppedUploads = uploads.filter { $0.value.sessionID == sessionID || $0.value.peerID == peerID }
-        for (id, upload) in droppedUploads {
-            uploads.removeValue(forKey: id)
-            try? FileManager.default.removeItem(at: upload.fileURL)
-        }
-        exports = exports.filter { $0.value.sessionID != sessionID && $0.value.peerID != peerID }
-        let droppedWorktrees = preparedWorktrees.filter {
-            $0.value.sessionID == sessionID || $0.value.peerID == peerID
-        }
-        for (taskID, worktree) in droppedWorktrees {
-            preparedWorktrees.removeValue(forKey: taskID)
-            ownedWorktrees.removeValue(forKey: taskID)
-            scheduleCleanup(of: worktree, revokeApproval: revokeApprovalHandler)
+        for (id, upload) in uploads where isOver(upload.peer, upload.expiresAt) { discardUpload(id) }
+        for (id, export) in exports where isOver(export.peer, export.expiresAt) { exports.removeValue(forKey: id) }
+        for (taskID, worktree) in preparedWorktrees where isOver(worktree.peer, worktree.expiresAt) {
+            discardPreparedWorktree(for: taskID)
         }
     }
 
-    func handlePeerRevoked(peerID: UUID) {
-        let droppedPreparations = inFlightPreparations.filter { $0.value.peerID == peerID }
-        for (id, entry) in droppedPreparations {
-            inFlightPreparations.removeValue(forKey: id)
-            entry.task.cancel()
-        }
-        let droppedUploads = uploads.filter { $0.value.peerID == peerID }
-        for (id, upload) in droppedUploads {
-            uploads.removeValue(forKey: id)
-            try? FileManager.default.removeItem(at: upload.fileURL)
-        }
-        exports = exports.filter { $0.value.peerID != peerID }
-        let droppedWorktrees = preparedWorktrees.filter { $0.value.peerID == peerID }
-        for (taskID, worktree) in droppedWorktrees {
-            preparedWorktrees.removeValue(forKey: taskID)
-            ownedWorktrees.removeValue(forKey: taskID)
-            scheduleCleanup(of: worktree, revokeApproval: revokeApprovalHandler)
-        }
+    private func discardUpload(_ id: UUID) {
+        guard let upload = uploads.removeValue(forKey: id) else { return }
+        try? FileManager.default.removeItem(at: upload.fileURL)
     }
 
-    func cancelAll() {
-        for entry in inFlightPreparations.values { entry.task.cancel() }
-        inFlightPreparations.removeAll()
-        for upload in uploads.values { try? FileManager.default.removeItem(at: upload.fileURL) }
-        uploads.removeAll()
-        exports.removeAll()
-        let droppedWorktrees = Array(preparedWorktrees.values)
-        preparedWorktrees.removeAll()
-        for worktree in droppedWorktrees {
-            ownedWorktrees.removeValue(forKey: worktree.taskID)
-            scheduleCleanup(of: worktree, revokeApproval: revokeApprovalHandler)
-        }
+    private func discardPreparedWorktree(for taskID: UUID) {
+        guard let worktree = preparedWorktrees.removeValue(forKey: taskID) else { return }
+        disown(worktree)
+        Task { await worktree.remove() }
+    }
+
+    private func disown(_ worktree: Worktree) {
+        ownedWorktrees.removeValue(forKey: worktree.taskID)
+        worktree.revokeApproval?(worktree.path)
     }
 
     func consumePreparedWorktree(
         for taskID: UUID, peer: PeerContext, expectedBaseCommit: String? = nil,
         auth: AuthorizationCheck? = nil
-    ) -> PreparedWorktree? {
+    ) -> Worktree? {
         pruneExpired()
-        guard let worktree = preparedWorktrees[taskID],
-            worktree.peerID == peer.peerID,
-            worktree.peerFingerprint == peer.publicKeyFingerprint,
-            worktree.sessionID == peer.sessionID
-        else { return nil }
-        if let expectedBaseCommit, worktree.baseCommit != expectedBaseCommit {
-            preparedWorktrees.removeValue(forKey: taskID)
-            ownedWorktrees.removeValue(forKey: taskID)
-            scheduleCleanup(of: worktree, revokeApproval: auth?.revokeTemporaryApproval ?? revokeApprovalHandler)
-            return nil
-        }
-        if let auth, !auth.isWorkspaceAllowed(worktree.repoPath) {
-            preparedWorktrees.removeValue(forKey: taskID)
-            ownedWorktrees.removeValue(forKey: taskID)
-            scheduleCleanup(of: worktree, revokeApproval: auth.revokeTemporaryApproval)
+        guard let worktree = preparedWorktrees[taskID], worktree.peer.isSameSession(as: peer) else { return nil }
+        guard expectedBaseCommit == nil || worktree.baseCommit == expectedBaseCommit,
+            auth?.isWorkspaceAllowed(worktree.repoPath) != false
+        else {
+            discardPreparedWorktree(for: taskID)
             return nil
         }
         preparedWorktrees.removeValue(forKey: taskID)
         return worktree
     }
 
-    func rollbackPreparedWorktree(
-        _ worktree: PreparedWorktree,
-        revokeApproval: (@MainActor @Sendable (String) -> Void)? = nil
-    ) async {
-        ownedWorktrees.removeValue(forKey: worktree.taskID)
-        let revoke = revokeApproval ?? revokeApprovalHandler
-        if worktree.addedTemporaryApproval {
-            revoke?(worktree.path)
-        }
-        await AgentWorktreeManager.removeWorktree(
-            at: worktree.path, repoRoot: worktree.repoPath, branch: worktree.branch)
-    }
-
-    func pruneExpired(now: ContinuousClock.Instant = .now) {
-        let expiredUploads = uploads.filter { now - $0.value.createdAt > Self.transferTTL }
-        for (id, upload) in expiredUploads {
-            uploads.removeValue(forKey: id)
-            try? FileManager.default.removeItem(at: upload.fileURL)
-        }
-        exports = exports.filter { now - $0.value.createdAt <= Self.transferTTL }
-        let expiredWorktrees = preparedWorktrees.filter { now - $0.value.createdAt > preparedWorktreeTTL }
-        for (taskID, worktree) in expiredWorktrees {
-            preparedWorktrees.removeValue(forKey: taskID)
-            ownedWorktrees.removeValue(forKey: taskID)
-            scheduleCleanup(of: worktree, revokeApproval: revokeApprovalHandler)
-        }
-    }
-
-    private func scheduleCleanup(
-        of worktree: PreparedWorktree,
-        revokeApproval: (@MainActor @Sendable (String) -> Void)?
-    ) {
-        if worktree.addedTemporaryApproval {
-            revokeApproval?(worktree.path)
-        }
-        let token = UUID()
-        cleanupTasks.insert(token)
-        Task { @MainActor [weak self] in
-            await AgentWorktreeManager.removeWorktree(
-                at: worktree.path, repoRoot: worktree.repoPath, branch: worktree.branch)
-            self?.cleanupTasks.remove(token)
-        }
+    /// Removes a worktree whose chat didn't start after all.
+    func rollbackPreparedWorktree(_ worktree: Worktree) async {
+        disown(worktree)
+        await worktree.remove()
     }
 
     // MARK: - Actions - Prepare & Import Base
@@ -260,26 +198,27 @@ final class DelegatedRepoHost {
         worktreesRoot: URL,
         auth: AuthorizationCheck
     ) async -> DelegatedRepoSyncResponse {
-        revokeApprovalHandler = auth.revokeTemporaryApproval
         pruneExpired()
         guard peer.effectiveScope >= .approve else {
             return .init(status: .refused, message: "Requires Run Agents & Tabs access.")
         }
-        guard DelegatedGitWire.isValidCommitSHA(request.baseCommit) else {
+        guard GitName.isCommitSHA(request.baseCommit) else {
             return .init(status: .refused, message: "Invalid base commit SHA.")
         }
-        if let branch = request.branch, !DelegatedGitWire.hasSafeRefSyntax(branch) {
+        if let branch = request.branch, !GitName.isSafeRef(branch) {
             return .init(status: .refused, message: "Invalid branch name.")
         }
         let prepToken = UUID()
         let task = Task { @MainActor [weak self] () -> DelegatedRepoSyncResponse in
-            guard let self else { return .init(status: .refused, message: "Host is unavailable.") }
-            return await self.performPrepareRepo(
-                request, from: peer, candidateRepos: candidateRepos, worktreesRoot: worktreesRoot, auth: auth)
+            do {
+                guard let self else { throw Refusal("Host is unavailable.") }
+                return try await self.performPrepareRepo(
+                    request, from: peer, candidateRepos: candidateRepos, worktreesRoot: worktreesRoot, auth: auth)
+            } catch {
+                return .init(status: .refused, message: error.localizedDescription)
+            }
         }
-        inFlightPreparations[prepToken] = InFlightPreparation(
-            peerID: peer.peerID, peerFingerprint: peer.publicKeyFingerprint,
-            sessionID: peer.sessionID, taskID: request.taskID, task: task)
+        inFlightPreparations[prepToken] = InFlightPreparation(peer: peer, task: task)
         defer { inFlightPreparations.removeValue(forKey: prepToken) }
         return await withTaskCancellationHandler {
             await task.value
@@ -294,41 +233,31 @@ final class DelegatedRepoHost {
         candidateRepos: [String],
         worktreesRoot: URL,
         auth: AuthorizationCheck
-    ) async -> DelegatedRepoSyncResponse {
-        guard !Task.isCancelled, await auth.isPeerActive(peer) else {
-            return .init(status: .refused, message: "Session is no longer authorized.")
+    ) async throws -> DelegatedRepoSyncResponse {
+        try await auth.recheck(peer)
+        if !request.identity.isEmpty, let root = request.identity.rootCommitSHA, !GitName.isCommitSHA(root) {
+            throw Refusal("Invalid root commit SHA.")
         }
+        let target = WorkspaceFolderFacts(
+            repositoryFingerprint: request.identity.repositoryFingerprint,
+            rootCommitSHA: request.identity.rootCommitSHA)
 
         let repoPath: String
         if let explicit = request.workspacePath?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+            let unauthorized = "The requested folder isn’t authorized on this Mac."
             let canonical = AgentWorktreeManager.canonicalPath(explicit)
-            guard AskSessionStore.isFolder(canonical) else {
-                return .init(status: .refused, message: "The requested folder isn’t authorized on this Mac.")
-            }
+            guard AskSessionStore.isFolder(canonical) else { throw Refusal(unauthorized) }
             guard let topLevel = await DelegatedGitTransfer.gitTopLevel(of: canonical) else {
-                return .init(status: .refused, message: "The requested folder isn’t a Git repository.")
+                throw Refusal("The requested folder isn’t a Git repository.")
             }
             guard AgentWorktreeManager.isInsideOrEqual(topLevel, root: canonical) else {
-                return .init(
-                    status: .refused,
-                    message:
-                        "The requested folder is a subfolder of a Git repository; authorize the repository root instead."
-                )
+                throw Refusal(
+                    "The requested folder is a subfolder of a Git repository; authorize the repository root instead.")
             }
-            guard !Task.isCancelled, await auth.isPeerActive(peer), auth.isWorkspaceAllowed(topLevel) else {
-                return .init(status: .refused, message: "The requested folder isn’t authorized on this Mac.")
-            }
+            try await auth.recheck(peer, or: unauthorized) { auth.isWorkspaceAllowed(topLevel) }
             if !request.identity.isEmpty {
-                if let root = request.identity.rootCommitSHA, !DelegatedGitWire.isValidCommitSHA(root) {
-                    return .init(status: .refused, message: "Invalid root commit SHA.")
-                }
-                let target = WorkspaceFolderFacts(
-                    repositoryFingerprint: request.identity.repositoryFingerprint,
-                    rootCommitSHA: request.identity.rootCommitSHA)
                 let destinationIdentity = await WorkspaceFolderFacts.identity(of: topLevel)
-                guard !Task.isCancelled, await auth.isPeerActive(peer), auth.isWorkspaceAllowed(topLevel) else {
-                    return .init(status: .refused, message: "Session is no longer authorized.")
-                }
+                try await auth.recheck(peer) { auth.isWorkspaceAllowed(topLevel) }
                 guard destinationIdentity.matchesRepository(target) else {
                     return .init(
                         status: .noMatch,
@@ -338,103 +267,59 @@ final class DelegatedRepoHost {
             repoPath = topLevel
         } else {
             guard !request.identity.isEmpty else {
-                return .init(status: .refused, message: "Repository identity is required when no folder is named.")
+                throw Refusal("Repository identity is required when no folder is named.")
             }
-            if let root = request.identity.rootCommitSHA, !DelegatedGitWire.isValidCommitSHA(root) {
-                return .init(status: .refused, message: "Invalid root commit SHA.")
-            }
-            let target = WorkspaceFolderFacts(
-                repositoryFingerprint: request.identity.repositoryFingerprint,
-                rootCommitSHA: request.identity.rootCommitSHA)
             let matches = await Self.matchingRepositories(
                 for: target, among: candidateRepos, isWorkspaceAllowed: auth.isWorkspaceAllowed)
-            guard !Task.isCancelled, await auth.isPeerActive(peer) else {
-                return .init(status: .refused, message: "Session is no longer authorized.")
-            }
-            if matches.isEmpty {
+            try await auth.recheck(peer)
+            guard let match = matches.first else {
                 return .init(
                     status: .noMatch,
                     message: "No folder chats use on this Mac matches that repository.")
             }
-            if matches.count > 1 {
+            guard matches.count == 1 else {
                 return .init(
                     status: .ambiguous,
                     message:
                         "Several folders on this Mac match that repository: \(matches.joined(separator: ", ")).")
             }
-            guard auth.isWorkspaceAllowed(matches[0]) else {
-                return .init(status: .refused, message: "The matched repository isn’t authorized on this Mac.")
-            }
-            repoPath = matches[0]
+            repoPath = match
         }
 
-        guard !Task.isCancelled, await auth.isPeerActive(peer), auth.isWorkspaceAllowed(repoPath) else {
-            return .init(status: .refused, message: "Session is no longer authorized.")
-        }
+        func recheck() async throws { try await auth.recheck(peer) { auth.isWorkspaceAllowed(repoPath) } }
+        try await recheck()
 
         if let transferID = request.transferID {
             guard let upload = uploads[transferID],
-                upload.peerID == peer.peerID,
-                upload.peerFingerprint == peer.publicKeyFingerprint,
-                upload.sessionID == peer.sessionID,
+                upload.peer.isSameSession(as: peer),
                 upload.taskID == request.taskID,
                 upload.repoPath == repoPath,
                 upload.baseCommit == request.baseCommit,
                 upload.isComplete
-            else {
-                return .init(status: .refused, message: "Bundle upload is missing or incomplete.")
-            }
+            else { throw Refusal("Bundle upload is missing or incomplete.") }
             uploads.removeValue(forKey: transferID)
             defer { try? FileManager.default.removeItem(at: upload.fileURL) }
-            do {
-                let data = try Data(contentsOf: upload.fileURL)
-                guard data.count <= DelegatedGitWire.maxBundleBytes else {
-                    return .init(status: .refused, message: "Uploaded Git bundle exceeds the 32 MiB limit.")
-                }
-                guard !Task.isCancelled, await auth.isPeerActive(peer), auth.isWorkspaceAllowed(repoPath) else {
-                    return .init(status: .refused, message: "Session is no longer authorized.")
-                }
-                let baseRef = DelegatedGitWire.baseRef(for: request.taskID)
-                try await DelegatedGitTransfer.importBundle(
-                    data, expectedHead: request.baseCommit, intoRef: baseRef, in: repoPath)
-            } catch {
-                return .init(status: .refused, message: error.localizedDescription)
+            let data = try Data(contentsOf: upload.fileURL)
+            guard data.count <= DelegatedGitWire.maxBundleBytes else {
+                throw Refusal("Uploaded Git bundle exceeds the 32 MiB limit.")
             }
+            try await recheck()
+            try await DelegatedGitTransfer.importBundle(
+                data, expectedHead: request.baseCommit, intoRef: DelegatedGitWire.baseRef(for: request.taskID),
+                in: repoPath)
         } else {
-            let hasLocal = await DelegatedGitTransfer.hasCommit(request.baseCommit, in: repoPath)
-            guard !Task.isCancelled, await auth.isPeerActive(peer), auth.isWorkspaceAllowed(repoPath) else {
-                return .init(status: .refused, message: "Session is no longer authorized.")
+            var hasBase = await DelegatedGitTransfer.hasCommit(request.baseCommit, in: repoPath)
+            try await recheck()
+            if !hasBase {
+                hasBase = await DelegatedGitTransfer.fetchCommitFromOrigin(request.baseCommit, in: repoPath)
+                try await recheck()
             }
-            if !hasLocal {
-                let fetched = await DelegatedGitTransfer.fetchCommitFromOrigin(request.baseCommit, in: repoPath)
-                guard !Task.isCancelled, await auth.isPeerActive(peer), auth.isWorkspaceAllowed(repoPath) else {
-                    return .init(status: .refused, message: "Session is no longer authorized.")
-                }
-                if !fetched {
-                    pruneExpired()
-                    guard uploads.count < Self.maxActiveUploads else {
-                        return .init(status: .refused, message: "Too many concurrent Git transfers on this Mac.")
-                    }
-                    let transferID = UUID()
-                    let fileURL = FileManager.default.temporaryDirectory
-                        .appending(path: "ohm-delegated-upload-\(transferID.uuidString.lowercased()).bundle")
-                    guard FileManager.default.createFile(atPath: fileURL.path, contents: Data()) else {
-                        return .init(status: .refused, message: "Could not stage incoming Git bundle.")
-                    }
-                    uploads[transferID] = PendingUpload(
-                        id: transferID, taskID: request.taskID, repoPath: repoPath,
-                        baseCommit: request.baseCommit, peerID: peer.peerID,
-                        peerFingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID, fileURL: fileURL)
-                    let known = await Self.recentKnownCommits(in: repoPath)
-                    guard !Task.isCancelled, await auth.isPeerActive(peer), auth.isWorkspaceAllowed(repoPath) else {
-                        uploads.removeValue(forKey: transferID)
-                        try? FileManager.default.removeItem(at: fileURL)
-                        return .init(status: .refused, message: "Session is no longer authorized.")
-                    }
-                    return .init(
-                        status: .needsBundle, workspacePath: repoPath, baseCommit: request.baseCommit,
-                        transferID: transferID, knownCommits: known)
-                }
+            if !hasBase {
+                let known = await DelegatedGitTransfer.recentCommits(DelegatedGitWire.maxKnownCommits, in: repoPath)
+                try await recheck()
+                return .init(
+                    status: .needsBundle, workspacePath: repoPath, baseCommit: request.baseCommit,
+                    transferID: try beginUpload(for: request, into: repoPath, from: peer), knownCommits: known)
             }
         }
 
@@ -443,61 +328,59 @@ final class DelegatedRepoHost {
         }
 
         pruneExpired()
-        if let existing = preparedWorktrees.removeValue(forKey: request.taskID) {
-            ownedWorktrees.removeValue(forKey: request.taskID)
-            scheduleCleanup(of: existing, revokeApproval: auth.revokeTemporaryApproval)
-        }
-        let peerPreparedCount = preparedWorktrees.values.count { $0.peerID == peer.peerID }
-        guard peerPreparedCount < Self.maxPreparedWorktreesPerPeer else {
-            return .init(status: .refused, message: "Too many prepared worktrees for this Mac.")
-        }
-        guard !Task.isCancelled, await auth.isPeerActive(peer), auth.isWorkspaceAllowed(repoPath) else {
-            return .init(status: .refused, message: "Session is no longer authorized.")
-        }
+        discardPreparedWorktree(for: request.taskID)
+        guard
+            preparedWorktrees.values.count(where: { $0.peer.peerID == peer.peerID }) < Self.maxPreparedWorktreesPerPeer
+        else { throw Refusal("Too many prepared worktrees for this Mac.") }
+        try await recheck()
 
-        let created: String
+        let folderName = "task-\(request.taskID.uuidString.lowercased().prefix(12))"
+        let created = try await FolderMover(elsewhere: worktreesRoot).createWorktree(
+            in: repoPath, baseCommit: request.baseCommit, branch: request.branch, name: folderName)
+        var worktree = Worktree(
+            taskID: request.taskID, peer: peer, repoPath: repoPath, baseCommit: request.baseCommit,
+            branch: request.branch ?? "HEAD", path: created)
         do {
-            let folderName = "task-\(request.taskID.uuidString.lowercased().prefix(12))"
-            created = try await FolderMover(elsewhere: worktreesRoot).createWorktree(
-                in: repoPath, baseCommit: request.baseCommit, branch: request.branch, name: folderName)
+            try await recheck()
+            guard let approved = await auth.approveTemporaryWorktree(created) else {
+                throw Refusal("Created worktree path failed authorization.")
+            }
+            worktree.path = approved.canonical
+            worktree.revokeApproval = approved.addedApproval ? auth.revokeTemporaryApproval : nil
+            try await recheck()
         } catch {
-            return .init(status: .refused, message: error.localizedDescription)
-        }
-
-        let branchName = request.branch ?? "HEAD"
-        guard !Task.isCancelled, await auth.isPeerActive(peer), auth.isWorkspaceAllowed(repoPath) else {
-            await AgentWorktreeManager.removeWorktree(at: created, repoRoot: repoPath, branch: branchName)
-            return .init(status: .refused, message: "Session is no longer authorized.")
-        }
-        guard let approved = await auth.approveTemporaryWorktree(created) else {
-            await AgentWorktreeManager.removeWorktree(at: created, repoRoot: repoPath, branch: branchName)
-            return .init(status: .refused, message: "Created worktree path failed authorization.")
-        }
-        guard !Task.isCancelled, await auth.isPeerActive(peer), auth.isWorkspaceAllowed(repoPath) else {
-            if approved.addedApproval { auth.revokeTemporaryApproval(approved.canonical) }
-            await AgentWorktreeManager.removeWorktree(at: created, repoRoot: repoPath, branch: branchName)
-            return .init(status: .refused, message: "Session is no longer authorized.")
+            worktree.revokeApproval?(worktree.path)
+            await worktree.remove()
+            throw error
         }
 
         pruneExpired()
-        if let replaced = preparedWorktrees.removeValue(forKey: request.taskID) {
-            ownedWorktrees.removeValue(forKey: request.taskID)
-            scheduleCleanup(of: replaced, revokeApproval: auth.revokeTemporaryApproval)
-        }
-        let prepared = PreparedWorktree(
-            path: approved.canonical, branch: branchName, repoPath: repoPath,
-            baseCommit: request.baseCommit, peerID: peer.peerID,
-            peerFingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID,
-            taskID: request.taskID, addedTemporaryApproval: approved.addedApproval,
-            createdAt: .now)
-        preparedWorktrees[request.taskID] = prepared
-        ownedWorktrees[request.taskID] = OwnedWorktree(
-            taskID: request.taskID, canonicalPath: approved.canonical, repoPath: repoPath,
-            baseCommit: request.baseCommit, peerID: peer.peerID,
-            peerFingerprint: peer.publicKeyFingerprint)
+        discardPreparedWorktree(for: request.taskID)
+        worktree.expiresAt = .now + preparedWorktreeTTL
+        preparedWorktrees[request.taskID] = worktree
+        ownedWorktrees[request.taskID] = worktree
         return .init(
-            status: .ready, workspacePath: approved.canonical, branch: request.branch,
+            status: .ready, workspacePath: worktree.path, branch: request.branch,
             baseCommit: request.baseCommit)
+    }
+
+    /// Makes room for the bundle that brings the base commit of `request`.
+    private func beginUpload(
+        for request: DelegatedRepoSyncRequest, into repoPath: String, from peer: PeerContext
+    ) throws -> UUID {
+        pruneExpired()
+        guard uploads.count < Self.maxActiveUploads else {
+            throw Refusal("Too many concurrent Git transfers on this Mac.")
+        }
+        let transferID = UUID()
+        let fileURL = FileManager.default.temporaryDirectory
+            .appending(path: "ohm-delegated-upload-\(transferID.uuidString.lowercased()).bundle")
+        guard FileManager.default.createFile(atPath: fileURL.path, contents: Data()) else {
+            throw Refusal("Could not stage incoming Git bundle.")
+        }
+        uploads[transferID] = PendingUpload(
+            taskID: request.taskID, peer: peer, repoPath: repoPath, baseCommit: request.baseCommit, fileURL: fileURL)
+        return transferID
     }
 
     func receiveUploadChunk(
@@ -506,9 +389,7 @@ final class DelegatedRepoHost {
         pruneExpired()
         guard peer.effectiveScope >= .approve,
             var upload = uploads[chunk.transferID],
-            upload.peerID == peer.peerID,
-            upload.peerFingerprint == peer.publicKeyFingerprint,
-            upload.sessionID == peer.sessionID,
+            upload.peer.isSameSession(as: peer),
             !upload.isComplete,
             chunk.offset == upload.receivedBytes,
             chunk.data.count <= DelegatedGitWire.maxChunkBytes,
@@ -524,8 +405,7 @@ final class DelegatedRepoHost {
             uploads[chunk.transferID] = upload
             return DelegatedBundleChunkAck(receivedBytes: upload.receivedBytes)
         } catch {
-            uploads.removeValue(forKey: chunk.transferID)
-            try? FileManager.default.removeItem(at: upload.fileURL)
+            discardUpload(chunk.transferID)
             return nil
         }
     }
@@ -537,83 +417,74 @@ final class DelegatedRepoHost {
         from peer: PeerContext,
         auth: AuthorizationCheck
     ) async -> DelegatedResultExportResponse {
-        pruneExpired()
-        guard peer.effectiveScope >= .approve, await auth.isPeerActive(peer) else {
-            return .init(status: .refused, message: "Requires Run Agents & Tabs access.")
-        }
-        guard DelegatedGitWire.isValidCommitSHA(request.baseCommit) else {
-            return .init(status: .refused, message: "Invalid base commit SHA.")
-        }
-        let canonical = AgentWorktreeManager.canonicalPath(request.workspacePath)
-        guard AskSessionStore.isFolder(canonical),
-            let topLevel = await DelegatedGitTransfer.gitTopLevel(of: canonical),
-            AgentWorktreeManager.isInsideOrEqual(topLevel, root: canonical)
-        else {
-            return .init(status: .refused, message: "The requested worktree isn’t authorized on this Mac.")
-        }
-        guard !Task.isCancelled, await auth.isPeerActive(peer),
-            auth.isTaskWorktreeAllowed(request.taskID, topLevel, peer)
-        else {
-            return .init(status: .refused, message: "The requested worktree isn’t authorized on this Mac.")
-        }
         do {
-            let headCommit = try await DelegatedGitTransfer.headCommit(in: topLevel)
-            if headCommit == request.baseCommit {
-                return .init(status: .noChanges, headCommit: headCommit, totalBytes: 0)
-            }
-            pruneExpired()
-            guard exports.count + reservedExports < Self.maxActiveExports else {
-                return .init(status: .refused, message: "Too many concurrent result exports on this Mac.")
-            }
-            reservedExports += 1
-            defer { reservedExports -= 1 }
-            let bundle = try await DelegatedGitTransfer.exportIncrementalBundle(
-                head: headCommit, excluding: [request.baseCommit], in: topLevel,
-                maxBytes: DelegatedGitWire.maxBundleBytes)
-            guard !Task.isCancelled, await auth.isPeerActive(peer),
-                auth.isTaskWorktreeAllowed(request.taskID, topLevel, peer)
-            else {
-                return .init(status: .refused, message: "The requested worktree isn’t authorized on this Mac.")
-            }
-            if bundle.isEmpty {
-                return .init(status: .noChanges, headCommit: headCommit, totalBytes: 0)
-            }
-            let diffStat = await DelegatedGitTransfer.diffStat(
-                base: request.baseCommit, head: headCommit, in: topLevel)
-            guard !Task.isCancelled, await auth.isPeerActive(peer),
-                auth.isTaskWorktreeAllowed(request.taskID, topLevel, peer)
-            else {
-                return .init(status: .refused, message: "The requested worktree isn’t authorized on this Mac.")
-            }
-            let transferID = UUID()
-            exports[transferID] = PendingExport(
-                id: transferID, taskID: request.taskID, workspacePath: topLevel,
-                peerID: peer.peerID, peerFingerprint: peer.publicKeyFingerprint,
-                sessionID: peer.sessionID, data: bundle)
-            return .init(
-                status: .exported, transferID: transferID, headCommit: headCommit,
-                totalBytes: bundle.count, diffStat: diffStat)
+            return try await performExportResult(request, from: peer, auth: auth)
         } catch {
             return .init(status: .refused, message: error.localizedDescription)
         }
     }
 
+    private func performExportResult(
+        _ request: DelegatedResultExportRequest,
+        from peer: PeerContext,
+        auth: AuthorizationCheck
+    ) async throws -> DelegatedResultExportResponse {
+        pruneExpired()
+        try await auth.recheck(peer, or: "Requires Run Agents & Tabs access.") { peer.effectiveScope >= .approve }
+        guard GitName.isCommitSHA(request.baseCommit) else { throw Refusal("Invalid base commit SHA.") }
+        let unauthorized = "The requested worktree isn’t authorized on this Mac."
+        let canonical = AgentWorktreeManager.canonicalPath(request.workspacePath)
+        guard AskSessionStore.isFolder(canonical),
+            let topLevel = await DelegatedGitTransfer.gitTopLevel(of: canonical),
+            AgentWorktreeManager.isInsideOrEqual(topLevel, root: canonical)
+        else { throw Refusal(unauthorized) }
+        func recheck() async throws {
+            try await auth.recheck(peer, or: unauthorized) {
+                auth.isTaskWorktreeAllowed(request.taskID, topLevel, peer)
+            }
+        }
+        try await recheck()
+        let headCommit = try await DelegatedGitTransfer.headCommit(in: topLevel)
+        if headCommit == request.baseCommit {
+            return .init(status: .noChanges, headCommit: headCommit, totalBytes: 0)
+        }
+        pruneExpired()
+        guard exports.count + reservedExports < Self.maxActiveExports else {
+            throw Refusal("Too many concurrent result exports on this Mac.")
+        }
+        reservedExports += 1
+        defer { reservedExports -= 1 }
+        let bundle = try await DelegatedGitTransfer.exportIncrementalBundle(
+            head: headCommit, excluding: [request.baseCommit], in: topLevel,
+            maxBytes: DelegatedGitWire.maxBundleBytes)
+        try await recheck()
+        if bundle.isEmpty {
+            return .init(status: .noChanges, headCommit: headCommit, totalBytes: 0)
+        }
+        let diffStat = await DelegatedGitTransfer.diffStat(base: request.baseCommit, head: headCommit, in: topLevel)
+        try await recheck()
+        let transferID = UUID()
+        exports[transferID] = PendingExport(
+            taskID: request.taskID, peer: peer, workspacePath: topLevel, data: bundle)
+        return .init(
+            status: .exported, transferID: transferID, headCommit: headCommit,
+            totalBytes: bundle.count, diffStat: diffStat)
+    }
+
     func fetchResultChunk(
         _ request: DelegatedResultChunkRequest, from peer: PeerContext,
-        auth: AuthorizationCheck? = nil
+        auth: AuthorizationCheck
     ) -> DelegatedResultChunkResponse? {
         pruneExpired()
         guard peer.effectiveScope >= .approve,
             let export = exports[request.transferID],
-            export.peerID == peer.peerID,
-            export.peerFingerprint == peer.publicKeyFingerprint,
-            export.sessionID == peer.sessionID,
+            export.peer.isSameSession(as: peer),
             request.offset >= 0,
             request.offset <= export.data.count,
             request.maxBytes > 0,
             request.maxBytes <= DelegatedGitWire.maxChunkBytes
         else { return nil }
-        if let auth, !auth.isTaskWorktreeAllowed(export.taskID, export.workspacePath, peer) {
+        guard auth.isTaskWorktreeAllowed(export.taskID, export.workspacePath, peer) else {
             exports.removeValue(forKey: request.transferID)
             return nil
         }
@@ -648,41 +519,6 @@ final class DelegatedRepoHost {
             }
         }
         return matches
-    }
-
-    /// Reads up to `DelegatedGitWire.maxKnownCommits` valid commit SHAs already present in `repoPath`
-    /// so the coordinator can produce a small incremental bundle.
-    private static func recentKnownCommits(in repoPath: String) async -> [String] {
-        await Task.detached(priority: .utility) {
-            let process = Process()
-            process.executableURL = URL(filePath: "/usr/bin/git")
-            process.arguments = [
-                "-C", repoPath,
-                "-c", "core.hooksPath=/dev/null",
-                "-c", "core.fsmonitor=false",
-                "rev-list", "--max-count=\(DelegatedGitWire.maxKnownCommits)", "--all",
-            ]
-            var env = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("GIT_") }
-            env["GIT_TERMINAL_PROMPT"] = "0"
-            env["GIT_ASKPASS"] = ""
-            env["SSH_ASKPASS"] = ""
-            process.environment = env
-            let out = Pipe()
-            process.standardOutput = out
-            process.standardError = FileHandle.nullDevice
-            do {
-                try process.run()
-                let data = out.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
-                guard process.terminationStatus == 0 else { return [] }
-                return String(decoding: data, as: UTF8.self)
-                    .split(whereSeparator: \.isNewline)
-                    .map(String.init)
-                    .filter(DelegatedGitWire.isValidCommitSHA)
-            } catch {
-                return []
-            }
-        }.value
     }
 }
 
@@ -743,24 +579,16 @@ extension OhmMacDeviceLinkHost {
         return delegation.fetchResultChunk(request, from: peer, auth: delegatedAuthorizationCheck())
     }
 
-    func isDelegatedPeerAuthorized(_ peer: PeerContext) async -> Bool {
-        guard peer.effectiveScope >= .approve,
-            let device = bridge.device(fingerprint: peer.publicKeyFingerprint),
-            device.id == peer.peerID,
-            device.grantedScope >= .approve,
-            await server?.isSessionCurrent(fingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID) == true
-        else { return false }
-        return true
+    private func isDelegatedPeerAuthorized(_ peer: PeerContext) async -> Bool {
+        guard peer.effectiveScope >= .approve else { return false }
+        return await isPeerSessionCurrent(peer)
     }
 
     func isApprovedAndShareableWorkspace(_ canonicalPath: String) -> Bool {
-        guard ask() != nil else { return false }
-        let approvedRoots = UserDefaultsWorkspaceApprovalStore().approvedPaths().map(
-            AgentWorktreeManager.canonicalPath)
-        guard approvedRoots.contains(where: { AgentWorktreeManager.isInsideOrEqual(canonicalPath, root: $0) }) else {
-            return false
+        let isApproved = UserDefaultsWorkspaceApprovalStore().approvedPaths().contains {
+            AgentWorktreeManager.isInsideOrEqual(canonicalPath, root: AgentWorktreeManager.canonicalPath($0))
         }
-        return !hasLockedOrPrivateThread(touching: canonicalPath)
+        return ask() != nil && isApproved && !hasLockedOrPrivateThread(touching: canonicalPath)
     }
 
     private func hasLockedOrPrivateThread(touching canonicalPath: String) -> Bool {
@@ -783,18 +611,10 @@ extension OhmMacDeviceLinkHost {
     private func isDelegatedTaskWorktreeAuthorized(
         taskID: UUID, canonicalWorktree: String, peer: PeerContext
     ) -> Bool {
-        guard let store = ask() else { return false }
-        let approvedRoots = UserDefaultsWorkspaceApprovalStore().approvedPaths().map(
-            AgentWorktreeManager.canonicalPath)
-        let worktreeApproved = approvedRoots.contains {
-            AgentWorktreeManager.isInsideOrEqual(canonicalWorktree, root: $0)
-        }
-        guard worktreeApproved, !hasLockedOrPrivateThread(touching: canonicalWorktree) else { return false }
+        guard let store = ask(), isApprovedAndShareableWorkspace(canonicalWorktree) else { return false }
 
         if let owned = delegation.ownedWorktree(for: taskID) {
-            guard owned.peerID == peer.peerID,
-                owned.peerFingerprint == peer.publicKeyFingerprint,
-                owned.canonicalPath == canonicalWorktree,
+            guard owned.peer.isSameDevice(as: peer), owned.path == canonicalWorktree,
                 isApprovedAndShareableWorkspace(owned.repoPath)
             else { return false }
             if let hosted = store.threads.first(where: { $0.hostDeviceID == nil && $0.delegatedTaskID == taskID }) {

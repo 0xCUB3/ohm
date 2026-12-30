@@ -408,31 +408,6 @@ public struct SendTabRequest: Codable, Sendable, Equatable {
     public init(urlString: String, title: String?) { (self.urlString, self.title) = (urlString, title) }
 }
 
-public struct RemoteAskRequest: Codable, Sendable, Equatable {
-    public let prompt: String
-    public let activeTabURL: String?
-    public let activeTabTitle: String?
-    public let workspacePath: String?
-
-    public init(
-        prompt: String, activeTabURL: String? = nil, activeTabTitle: String? = nil, workspacePath: String? = nil
-    ) {
-        (self.prompt, self.activeTabURL, self.activeTabTitle, self.workspacePath) = (
-            prompt, activeTabURL, activeTabTitle, workspacePath
-        )
-    }
-}
-
-public struct RemoteAskResponse: Codable, Sendable, Equatable {
-    public let accepted: Bool
-    public let threadLabel: String
-    public let summary: String
-
-    public init(accepted: Bool, threadLabel: String, summary: String) {
-        (self.accepted, self.threadLabel, self.summary) = (accepted, threadLabel, summary)
-    }
-}
-
 /// A generic pending background task keeping a hosted chat in the Waiting state.
 public struct RemotePendingBackgroundTask: Identifiable, Codable, Sendable, Equatable, Hashable {
     public let id: String
@@ -572,7 +547,7 @@ public struct RemoteChatList: Codable, Sendable, Equatable {
     /// Non-nil (>= 1) once the host supports incremental session deltas and unchanged checks.
     public var deltaSyncVersion: Int?
     public var chats: [RemoteChatSessionSummary]
-    /// True when omitted chats are deleted (Ohm sets this; `ohmd` knows only its own runs).
+    /// True when omitted chats are deleted (Ohm sets this; `ohmd` has no chats to list).
     public var isComplete: Bool
     public var spaceIDs: [UUID]
     public var folders: [ChatFolder]?
@@ -685,33 +660,8 @@ private struct DeviceLinkFNV64 {
         withUnsafeBytes(of: &little) { mix($0) }
     }
 
-    mutating func mix(_ value: Bool) { mix(byte: value ? 1 : 0) }
-
-    mutating func mix(_ text: String) {
-        let utf8 = text.utf8
-        mix(UInt64(utf8.count))
-        mix(utf8)
-    }
-
-    mutating func mix(_ optional: String?) {
-        guard let optional else { return mix(byte: 0) }
-        mix(byte: 1)
-        mix(optional)
-    }
-
     mutating func mix(_ id: UUID) {
         withUnsafeBytes(of: id.uuid) { mix($0) }
-    }
-
-    mutating func mix(_ date: Date) {
-        mix(date.timeIntervalSinceReferenceDate.bitPattern)
-    }
-
-    mutating func mix(_ data: Data?) {
-        guard let data else { return mix(byte: 0) }
-        mix(byte: 1)
-        mix(UInt64(data.count))
-        mix(data)
     }
 }
 
@@ -759,82 +709,7 @@ public struct RemoteChatMessage: Identifiable, Codable, Sendable, Equatable, Has
     /// Deterministic content digest over every wire field of this message.
     public var contentDigest: UInt64 {
         var hash = DeviceLinkFNV64()
-        hash.mix(id)
-        hash.mix(role)
-        hash.mix(text)
-        hash.mix(timestamp)
-        hash.mix(isStreaming)
-        hash.mix(routeLabel)
-        hash.mix(errorMessage)
-        hash.mix(wasStopped.map { $0 ? UInt64(2) : UInt64(1) } ?? UInt64(0))
-        if let memoryReceipts {
-            hash.mix(byte: 1)
-            hash.mix(UInt64(memoryReceipts.count))
-            for item in memoryReceipts {
-                hash.mix(item.id)
-                hash.mix(item.title)
-                hash.mix(item.filePath)
-                hash.mix(item.scopeLabel)
-                hash.mix(item.matchReason)
-                hash.mix(item.score.bitPattern)
-                hash.mix(item.excerpt)
-                hash.mix(UInt64(bitPattern: Int64(item.tokenCost)))
-            }
-        } else {
-            hash.mix(byte: 0)
-        }
-        if let pendingApprovals {
-            hash.mix(byte: 1)
-            hash.mix(UInt64(pendingApprovals.count))
-            for item in pendingApprovals {
-                hash.mix(item.id)
-                hash.mix(item.summary)
-                hash.mix(item.site)
-                hash.mix(item.toolName)
-                hash.mix(item.kind)
-                hash.mix(item.candidatePath)
-                hash.mix(item.detail)
-                hash.mix(item.actionVerb)
-                hash.mix(item.isUndoable.map { $0 ? UInt64(2) : UInt64(1) } ?? UInt64(0))
-                hash.mix(item.reason)
-                hash.mix(item.alwaysTitle)
-                hash.mix(item.appName)
-                hash.mix(item.opensSettings.map { $0 ? UInt64(2) : UInt64(1) } ?? UInt64(0))
-                hash.mix(item.canTakeover.map { $0 ? UInt64(2) : UInt64(1) } ?? UInt64(0))
-                if let diffs = item.fieldDiffs {
-                    hash.mix(byte: 1)
-                    hash.mix(UInt64(diffs.count))
-                    for key in diffs.keys.sorted() {
-                        hash.mix(key)
-                        hash.mix(diffs[key])
-                    }
-                } else {
-                    hash.mix(byte: 0)
-                }
-                if let signIn = item.signInNeed, let encoded = try? DeviceLinkCodec.encode(signIn) {
-                    hash.mix(encoded)
-                } else {
-                    hash.mix(byte: 0)
-                }
-            }
-        } else {
-            hash.mix(byte: 0)
-        }
-        if let actionReceipts {
-            hash.mix(byte: 1)
-            hash.mix(UInt64(actionReceipts.count))
-            for item in actionReceipts {
-                hash.mix(item.id)
-                hash.mix(item.outcome)
-                hash.mix(item.summary)
-                hash.mix(item.detail)
-                hash.mix(item.folderPath)
-                hash.mix(item.timestamp)
-            }
-        } else {
-            hash.mix(byte: 0)
-        }
-        hash.mix(record)
+        hash.mix((try? DeviceLinkCodec.sortedEncoder.encode(self)) ?? Data())
         return hash.value
     }
 }
@@ -852,7 +727,7 @@ public struct RemoteChatSessionDetail: Codable, Sendable, Equatable {
     /// Message IDs removed on the host when `isIncremental == true`.
     public var removedMessageIDs: [UUID]?
 
-    /// Whether each reply has its turn's ID, as Ohm's do and `ohmd`'s don't. A prompt alone can't tell a turn from an
+    /// Whether each reply has its turn's ID, as Ohm's do and those of an older `ohmd` don't. A prompt alone can't tell a turn from an
     /// earlier one that said the same.
     public var namesTurns: Bool { messages.contains { $0.role == "assistant" && $0.record != nil } }
 
@@ -1365,9 +1240,6 @@ public struct DeviceLinkClient: Sendable {
     public func listShareableTabs() async throws -> [ShareableTab] { try await call("tabs", "list") }
     public func sendTab(urlString: String, title: String?) async throws {
         try await send("tabs", "send", SendTabRequest(urlString: urlString, title: title))
-    }
-    public func runRemoteAsk(_ req: RemoteAskRequest) async throws -> RemoteAskResponse {
-        try await call("agents", "run", req)
     }
     public func listChatSessions() async throws -> RemoteChatList { try await call("agents", "sessions") }
     public func fetchChatSession(

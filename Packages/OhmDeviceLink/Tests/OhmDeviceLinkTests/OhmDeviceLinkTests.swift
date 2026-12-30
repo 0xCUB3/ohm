@@ -180,14 +180,16 @@ struct OhmDeviceLinkTests {
         async let cChTask = SecureChannel.establish(over: cPipe, localIdentity: phoneID, isInitiator: true)
         let (sCh, cCh) = try await (sChTask, cChTask)
 
-        // Peer granted Tabs Only -> agents.run, approvals.respond & approvals.answer MUST be blocked!
+        // Peer granted Tabs Only -> agents.send, approvals.respond & approvals.answer MUST be blocked!
         let hostSession = LinkSession(channel: sCh, grantedScope: .tabsOnly)
         let clientSession = LinkSession(channel: cCh, grantedScope: .tabsOnly)
 
         await hostSession.register(
-            AgentRelayCapability { req, _ in
-                RemoteAskResponse(accepted: true, threadLabel: "Mac mini", summary: "Ran: \(req.prompt)")
-            })
+            RelayStub(onSendChatMessage: { request, _ in
+                RemoteChatSessionDetail(
+                    session: .init(id: UUID(), title: "Ran: \(request.prompt)", spaceName: "", preview: ""),
+                    messages: [])
+            }).capability)
         let question = RemoteQuestionAnswerRequest(
             requestID: UUID(),
             response: UserQuestionResponse(
@@ -202,35 +204,34 @@ struct OhmDeviceLinkTests {
 
         // 1. Tabs Only cannot run agents.
         do {
-            _ = try await client.runRemoteAsk(RemoteAskRequest(prompt: "Check Stripe"))
+            _ = try await client.sendChatMessage(RemoteChatSendRequest(prompt: "Check Stripe"))
             Issue.record("Tabs Only peer must not run remote agents")
         } catch {
-            #expect(error.localizedDescription.contains("Full Control"))
+            #expect(error.localizedDescription.contains("Requires Run Agents & Tabs"))
         }
         await #expect(throws: (any Error).self) {
             try await client.answerQuestion(question.requestID, with: question.response)
         }
 
-        // 2. Approve answers questions, and still can't do what needs Full Control.
+        // 2. Approve runs agents and answers questions. What an older device calls by a retired name runs nothing.
         await hostSession.updateScope(.approve)
+        let answer = try await client.sendChatMessage(RemoteChatSendRequest(prompt: "Check Stripe"))
+        #expect(answer.session.title == "Ran: Check Stripe")
+        #expect(try await clientSession.invoke(capability: "agents", method: "run").ok == false)
         try await client.respondApproval(approvalID: UUID(), approved: true)
         try await client.answerQuestion(question.requestID, with: question.response)
         await #expect(throws: (any Error).self, "Nobody waits for it any more.") {
             try await client.answerQuestion(UUID(), with: .cancelled)
         }
-        await #expect(throws: (any Error).self) {
-            try await client.runRemoteAsk(RemoteAskRequest(prompt: "Check Stripe"))
-        }
 
-        // 3. Full Control does.
+        // 3. Full Control, which older pairings may still hold, covers the same.
         await hostSession.updateScope(.fullControl)
-        let res = try await client.runRemoteAsk(RemoteAskRequest(prompt: "Check Stripe"))
-        #expect(res.accepted)
+        _ = try await client.sendChatMessage(RemoteChatSendRequest(prompt: "Check Stripe"))
 
         // 4. Instant revoke drops the session immediately!
         await hostSession.revokeAndClose()
         do {
-            _ = try await client.runRemoteAsk(RemoteAskRequest(prompt: "After revoke"))
+            _ = try await client.sendChatMessage(RemoteChatSendRequest(prompt: "After revoke"))
             Issue.record("Revoked peer must not invoke capabilities")
         } catch {
             // Expected closed/revoked error
@@ -256,13 +257,9 @@ struct OhmDeviceLinkTests {
         let decoded = try #require(DeviceInvitePayload.fromUniversalURL(url))
         #expect(decoded == ceremony.invite)
 
-        // Universal paste parser recognizes an invite link and a Tailscale HTTPS address.
+        // Universal paste parser recognizes an invite link, and an address that can't be linked with.
         #expect(UniversalLinkInputParser.parse(url.absoluteString) == .invite(ceremony.invite))
-        if case .directRoute(let route)? = UniversalLinkInputParser.parse("https://mini.tailnet.ts.net") {
-            #expect(route.kind == .tailscaleHTTPS)
-        } else {
-            Issue.record("Expected Tailscale direct route")
-        }
+        #expect(UniversalLinkInputParser.parse("https://mini.tailnet.ts.net") == .webAddress)
         if case .directRoute(let tcpDNS)? = UniversalLinkInputParser.parse("mini.tailnet.ts.net") {
             #expect(tcpDNS.kind == .tailscaleTCP && tcpDNS.endpoint == "mini.tailnet.ts.net" && tcpDNS.port == 48_921)
         } else {
@@ -523,28 +520,33 @@ struct OhmDeviceLinkTests {
         await buffer.finish(throwing: nil)
     }
 
-    @Test("PairedDevicesFileLock serializes concurrent read-modify-write updates")
-    func pairedDevicesFileLockSerializesUpdates() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-lock-\(UUID().uuidString)")
+    @Test("Stores of one file, as Ohm and ohmd have, keep each other's devices, private to the person")
+    func pairedDeviceStoresShareOneFile() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-paired-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let fileURL = dir.appendingPathComponent("paired.json")
-        let iterations = 20
-
-        await withTaskGroup(of: Void.self) { group in
-            for _ in 0..<iterations {
-                group.addTask {
-                    try? PairedDevicesFileLock.withExclusiveLock(for: fileURL) {
-                        let current =
-                            (try? Data(contentsOf: fileURL))
-                            .flatMap { String(data: $0, encoding: .utf8) }
-                            .flatMap(Int.init) ?? 0
-                        try Data(String(current + 1).utf8).write(to: fileURL, options: .atomic)
-                    }
-                }
-            }
+        let url = dir.appendingPathComponent("paired.json")
+        let devices = (0..<20).map {
+            LinkedDevice(
+                name: "Mac \($0)", kind: .macDesktop, publicKeyFingerprint: "key-\($0)", grantedScope: .approve)
         }
-        let finalValue = try Int(String(decoding: Data(contentsOf: fileURL), as: UTF8.self))
-        #expect(finalValue == iterations)
+        let observer = PairedDeviceStore(url: url)
+        #expect(observer.devices.isEmpty)
+
+        await withTaskGroup(of: Bool.self) { group in
+            for device in devices { group.addTask { PairedDeviceStore(url: url).remember(device) } }
+            for await saved in group { #expect(saved) }
+        }
+        #expect(observer.reload())
+        #expect(Set(observer.devices.map(\.id)) == Set(devices.map(\.id)))
+        let mode = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
+        #expect(mode == 0o600)
+
+        // What can't be read lets nobody in, and is never written over.
+        let broken = Data("{".utf8)
+        try broken.write(to: url)
+        #expect(observer.device(fingerprint: "key-0") == nil)
+        #expect(!observer.remember(devices[0]) && observer.lastError != nil)
+        #expect(try Data(contentsOf: url) == broken)
     }
 
     @Test("Host close reports transportClosed on client while revokeAndClose reports peerRevoked")

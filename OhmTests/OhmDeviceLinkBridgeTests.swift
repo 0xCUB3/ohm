@@ -1549,9 +1549,7 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
             isWorkspaceAllowed: { $0 == canonicalRepo },
             isTaskWorktreeAllowed: { taskID, canonicalWT, peer in
                 guard let owned = host.ownedWorktree(for: taskID) else { return false }
-                return owned.peerID == peer.peerID
-                    && owned.peerFingerprint == peer.publicKeyFingerprint
-                    && owned.canonicalPath == canonicalWT
+                return owned.peer.isSameDevice(as: peer) && owned.path == canonicalWT
             },
             approveTemporaryWorktree: { (AgentWorktreeManager.canonicalPath($0), true) },
             revokeTemporaryApproval: { revokedPaths.append($0) })
@@ -1575,6 +1573,53 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         host.handlePeerRevoked(peerID: peerA.peerID)
         XCTAssertNil(host.consumePreparedWorktree(for: taskID, peer: peerA))
         XCTAssertEqual(revokedPaths, [wtPath])
+    }
+
+    /// A Mac that reconnects has its new session before the old one is told of as ended.
+    func testDelegatedRepoHostKeepsTheTransfersOfAReconnectedMac() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "ohm-delegation-reconnect-\(UUID().uuidString.lowercased())", directoryHint: .isDirectory)
+        let repo = root.appending(path: "repo", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        try runGit(["init", "-q"], in: repo.path)
+        let canonicalRepo = AgentWorktreeManager.canonicalPath(repo.path)
+
+        let host = DelegatedRepoHost()
+        let macID = UUID()
+        func session() -> PeerContext {
+            PeerContext(
+                peerID: macID, peerName: "Mac", peerKind: .macDesktop, publicKeyFingerprint: "fp",
+                effectiveScope: .approve)
+        }
+        let auth = DelegatedRepoHost.AuthorizationCheck(
+            isPeerActive: { _ in true },
+            isWorkspaceAllowed: { $0 == canonicalRepo },
+            isTaskWorktreeAllowed: { _, _, _ in false },
+            approveTemporaryWorktree: { _ in nil },
+            revokeTemporaryApproval: { _ in })
+        func beginUpload(over peer: PeerContext) async throws -> UUID {
+            let reply = await host.prepareRepo(
+                DelegatedRepoSyncRequest(
+                    taskID: UUID(), identity: .init(), baseCommit: String(repeating: "a", count: 40),
+                    workspacePath: canonicalRepo),
+                from: peer, candidateRepos: [], worktreesRoot: root, auth: auth)
+            XCTAssertEqual(reply.status, .needsBundle)
+            return try XCTUnwrap(reply.transferID)
+        }
+        func sendChunk(_ transferID: UUID, over peer: PeerContext) -> DelegatedBundleChunkAck? {
+            host.receiveUploadChunk(
+                .init(transferID: transferID, offset: 0, data: Data([1]), isLast: false), from: peer)
+        }
+
+        let (earlier, current) = (session(), session())
+        let abandoned = try await beginUpload(over: earlier)
+        let underway = try await beginUpload(over: current)
+        host.handleSessionEnded(earlier.sessionID)
+        XCTAssertNil(sendChunk(abandoned, over: earlier))
+        XCTAssertNil(sendChunk(underway, over: earlier), "A transfer stays with the session it began in.")
+        XCTAssertNotNil(sendChunk(underway, over: current))
+        host.cancelAll()
     }
 
     func testDelegatedRepoHostEnforcesMaxActiveExportsCap() async throws {
@@ -1602,9 +1647,7 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
             isWorkspaceAllowed: { $0 == canonicalRepo },
             isTaskWorktreeAllowed: { taskID, canonicalWT, caller in
                 guard let owned = host.ownedWorktree(for: taskID) else { return false }
-                return owned.peerID == caller.peerID
-                    && owned.peerFingerprint == caller.publicKeyFingerprint
-                    && owned.canonicalPath == canonicalWT
+                return owned.peer.isSameDevice(as: caller) && owned.path == canonicalWT
             },
             approveTemporaryWorktree: { (AgentWorktreeManager.canonicalPath($0), true) },
             revokeTemporaryApproval: { _ in })
@@ -1721,7 +1764,7 @@ private final class GatedDirectTransport: LinkTransport, @unchecked Sendable {
 }
 
 /// A Mac with one chat, which loses answers, frames and links when told to.
-private actor ScriptedMac: LinkTransport {
+private actor ScriptedMac: LinkTransport, AgentRelayHosting {
     nonisolated let supportedKinds: Set<LinkRouteKind> = [.bonjourLAN]
     nonisolated let sessionID = UUID()
     private let host: DeviceIdentity
@@ -1741,15 +1784,7 @@ private actor ScriptedMac: LinkTransport {
             let channel = try await SecureChannel.establish(over: server, localIdentity: host, isInitiator: false)
             let session = LinkSession(channel: channel, grantedScope: .approve)
             await session.register(
-                AgentRelayCapability(
-                    onListChatSessions: {
-                        var list = RemoteChatList([], isComplete: true)
-                        list.handoffContextVersion = 1
-                        return list
-                    },
-                    onFetchChatSession: { [weak self] _ in await self?.detail() },
-                    onSendChatMessage: { [weak self] request, _ in await self?.take(request) },
-                    onRunRemoteAsk: { _, _ in .init(accepted: false, threadLabel: "", summary: "") }))
+                AgentRelayCapability { [weak self] in self })
             await session.start()
             self.session = session
         }
@@ -1780,7 +1815,15 @@ private actor ScriptedMac: LinkTransport {
         add(prompt, reply: "Another turn", turnID: UUID(), isStreaming: true)
     }
 
-    private func take(_ request: RemoteChatSendRequest) async -> RemoteChatSessionDetail? {
+    func listChatSessions() -> RemoteChatList {
+        var list = RemoteChatList([], isComplete: true)
+        list.handoffContextVersion = 1
+        return list
+    }
+
+    func fetchChatSession(_: RemoteChatSessionRequest) -> RemoteChatSessionDetail? { detail() }
+
+    func sendChatMessage(_ request: RemoteChatSendRequest, from _: PeerContext) async -> RemoteChatSessionDetail? {
         if let refusal {
             received.append(request)
             var summary = RemoteChatSessionSummary(
@@ -2078,7 +2121,7 @@ private actor ScriptedScreenShareMac: LinkTransport {
     private func setSession(_ session: LinkSession) { self.session = session }
 }
 
-private actor DeltaScriptedMac: LinkTransport {
+private actor DeltaScriptedMac: LinkTransport, AgentRelayHosting {
     nonisolated let supportedKinds: Set<LinkRouteKind> = [.bonjourLAN]
     private let host: DeviceIdentity
     private let sessionID: UUID
@@ -2114,7 +2157,7 @@ private actor DeltaScriptedMac: LinkTransport {
 
     func corruptNextIncrementalRevision() { corruptNextRevision = true }
 
-    private func handleList() -> RemoteChatList {
+    func listChatSessions() -> RemoteChatList {
         let digests = messages.map { RemoteChatMessageDigest(id: $0.id, digest: $0.contentDigest) }
         var summary = RemoteChatSessionSummary(
             id: sessionID, title: "Delta chat", spaceName: "Work", preview: "Done",
@@ -2125,7 +2168,7 @@ private actor DeltaScriptedMac: LinkTransport {
         return list
     }
 
-    private func handleSession(_ req: RemoteChatSessionRequest) -> RemoteChatSessionDetail {
+    func fetchChatSession(_ req: RemoteChatSessionRequest) -> RemoteChatSessionDetail? {
         lastRequest = req
         let digests = messages.map { RemoteChatMessageDigest(id: $0.id, digest: $0.contentDigest) }
         let rev = RemoteChatSessionDetail.revision(of: digests)
@@ -2166,10 +2209,7 @@ private actor DeltaScriptedMac: LinkTransport {
             else { return }
             let session = LinkSession(channel: channel, grantedScope: .approve)
             await session.register(
-                AgentRelayCapability(
-                    onListChatSessions: { await owner.handleList() },
-                    onFetchChatSessionRequest: { req in await owner.handleSession(req) },
-                    onRunRemoteAsk: { _, _ in .init(accepted: false, threadLabel: "", summary: "") }))
+                AgentRelayCapability { owner })
             await session.start()
             await owner.setSession(session)
         }

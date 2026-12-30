@@ -1,0 +1,21 @@
+{
+  "entries": [
+    {
+      "id": "device-link-reconnect-keeps-transfers",
+      "category": "fixed",
+      "message": "Fixed work given to another Mac failing when the Macs lost their connection and linked again while its files were on the way.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "device-link-cleanup",
+      "category": "internal",
+      "message": "Removed the headless chat runner and unused Device Link paths, and moved paired devices, chat relay and session encoding to one implementation each.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    }
+  ]
+}

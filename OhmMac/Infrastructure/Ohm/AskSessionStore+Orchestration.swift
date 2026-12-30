@@ -674,7 +674,7 @@ extension AskSessionStore {
                 switch export.status {
                 case .exported:
                     if let bundle, !bundle.isEmpty, let headCommit = export.headCommit,
-                        DelegatedGitWire.isValidCommitSHA(headCommit)
+                        GitName.isCommitSHA(headCommit)
                     {
                         guard !Task.isCancelled,
                             self.orchestration.resultImportTokens[task.id] == importToken,

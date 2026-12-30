@@ -520,8 +520,8 @@ public struct DiscoveredHarness: Sendable, Codable, Equatable, Identifiable {
             gcpLocation: gcpLocation, hasAPIKey: hasAPIKey, environmentDigest: Data(hasher.finalize()))
     }
 
-    /// Constructs the on-demand CLI transport for this harness so `OhmMacAskBackend`, `ohm`, and `ohmd` share one factory.
-    /// `ohmMCPBaseArgs` starts the agent's own `ohm`, such as for one chat of `ohmd`.
+    /// Constructs the on-demand CLI transport for this harness so `OhmMacAskBackend` and `ohm` share one factory.
+    /// `ohmMCPBaseArgs` starts the agent's own `ohm`.
     public func makeTransport(
         ohmBinaryPath: String = OhmCLIArgParser.currentExecutablePath(), ohmMCPBaseArgs: [String] = ["mcp"]
     ) -> any HarnessTransport {

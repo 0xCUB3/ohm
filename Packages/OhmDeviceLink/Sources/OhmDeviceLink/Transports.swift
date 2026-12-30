@@ -381,66 +381,6 @@ public final class LANLinkTransport: LinkListenerTransport, @unchecked Sendable 
     }
 }
 
-/// WebSocket-over-HTTPS transport for Tailscale Serve and direct `wss://` endpoints.
-/// `SecureChannel` runs its own E2EE session above this pipe so TLS terminators cannot read frames.
-public actor WebSocketLinkPipe: LinkPipe {
-    public let routeKind: LinkRouteKind
-    private let session: URLSession
-    private let task: URLSessionWebSocketTask
-    private var isClosed = false
-
-    public init(url: URL, routeKind: LinkRouteKind) {
-        self.routeKind = routeKind
-        let session = URLSession(configuration: .ephemeral)
-        self.session = session
-        self.task = session.webSocketTask(with: url)
-        self.task.maximumMessageSize = 4 * 1024 * 1024
-        self.task.resume()
-    }
-
-    public func sendFrame(_ data: Data) async throws {
-        guard !isClosed else { throw DeviceLinkError.transportClosed }
-        try await task.send(.data(data))
-    }
-
-    public func receiveFrame() async throws -> Data {
-        guard !isClosed else { throw DeviceLinkError.transportClosed }
-        switch try await task.receive() {
-        case .data(let data): return data
-        case .string(let text): return Data(text.utf8)
-        @unknown default: throw DeviceLinkError.invalidFrame("unknown websocket message")
-        }
-    }
-
-    public func close() async {
-        guard !isClosed else { return }
-        isClosed = true
-        task.cancel(with: .normalClosure, reason: nil)
-        session.invalidateAndCancel()
-    }
-}
-
-public final class DirectURLLinkTransport: LinkTransport, @unchecked Sendable {
-    public let supportedKinds: Set<LinkRouteKind> = [.tailscaleHTTPS, .directURL]
-
-    public init() {}
-
-    public func dial(_ route: LinkRoute) async throws -> any LinkPipe {
-        var raw = route.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-        if raw.hasPrefix("https://") {
-            raw = "wss://" + raw.dropFirst("https://".count)
-        } else if raw.hasPrefix("http://") {
-            raw = "ws://" + raw.dropFirst("http://".count)
-        }
-        guard var comps = URLComponents(string: raw) else {
-            throw DeviceLinkError.invalidInvite("bad endpoint \(route.endpoint)")
-        }
-        if comps.path.isEmpty || comps.path == "/" { comps.path = "/ohm-link/v1" }
-        guard let url = comps.url else { throw DeviceLinkError.invalidInvite("bad URL \(raw)") }
-        return WebSocketLinkPipe(url: url, routeKind: route.kind)
-    }
-}
-
 /// Deterministic in-memory bidirectional pipe pair for end-to-end encrypted tests & wire canaries.
 public actor InMemoryLinkPipe: LinkPipe {
     public let routeKind: LinkRouteKind = .bonjourLAN

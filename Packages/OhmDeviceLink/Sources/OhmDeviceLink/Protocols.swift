@@ -3,13 +3,19 @@ import Foundation
 import OhmCore
 import Security
 
-// MARK: - Shared Device Link Codecs & File Stamp
+// MARK: - Shared Device Link Codecs
 
 /// Shared immutable JSON codecs and reply helpers avoiding per-frame encoder/decoder allocation.
 public enum DeviceLinkCodec {
     // MARK: - Static Variables
 
     public static let encoder = JSONEncoder()
+    /// The same words for the same value on every device, for digests.
+    static let sortedEncoder: JSONEncoder = {
+        let e = JSONEncoder()
+        e.outputFormatting = .sortedKeys
+        return e
+    }()
     public static let decoder = JSONDecoder()
     public static let iso8601Encoder: JSONEncoder = {
         let e = JSONEncoder()
@@ -45,25 +51,6 @@ public enum DeviceLinkCodec {
     }
 }
 
-/// Lightweight POSIX `stat` stamp used to skip re-reading unchanged `paired.json`.
-public struct PairedArchiveStamp: Equatable, Sendable {
-    // MARK: - Variables
-
-    public let inode: ino_t
-    public let size: off_t
-    public let mtimeSec: Int
-    public let mtimeNsec: Int
-
-    // MARK: - Actions
-
-    public static func read(path: String) -> PairedArchiveStamp? {
-        var st = stat()
-        guard stat(path, &st) == 0 else { return nil }
-        return PairedArchiveStamp(
-            inode: st.st_ino, size: st.st_size, mtimeSec: st.st_mtimespec.tv_sec, mtimeNsec: st.st_mtimespec.tv_nsec)
-    }
-}
-
 // MARK: - Modular Device Link Protocol Boundaries
 
 public enum DeviceLinkError: Error, Sendable, Equatable, LocalizedError {
@@ -76,7 +63,6 @@ public enum DeviceLinkError: Error, Sendable, Equatable, LocalizedError {
     case privateSpaceBlocked
     case unknownCapability(String)
     case pairingExpired
-    case invalidInvite(String)
     case transportClosed
     case invalidFrame(String)
     case frameTooLarge(size: Int, max: Int)
@@ -96,7 +82,6 @@ public enum DeviceLinkError: Error, Sendable, Equatable, LocalizedError {
         case .privateSpaceBlocked: return "Private windows stay on their device."
         case .unknownCapability(let cap): return "Unsupported device capability: \(cap)"
         case .pairingExpired: return "That invite link expired. Copy a new one on the Mac."
-        case .invalidInvite(let msg): return "Invalid link invite: \(msg)"
         case .transportClosed:
             return
                 "Lost connection to the linked Mac. Make sure Ohm is open on that Mac and both devices are on the same network."
@@ -173,7 +158,7 @@ public protocol LinkDiscovery: Sendable {
     func candidates() -> AsyncStream<[LinkCandidate]>
 }
 
-/// Swappable untrusted transport (LAN TCP, Tailscale Serve HTTPS/WSS, direct URL, or future CloudKit mailbox).
+/// Swappable untrusted transport, such as TCP over the local network or Tailscale.
 public protocol LinkTransport: Sendable {
     var supportedKinds: Set<LinkRouteKind> { get }
     func dial(_ route: LinkRoute) async throws -> any LinkPipe
@@ -246,6 +231,16 @@ public struct PeerContext: Sendable, Equatable {
             peerID, peerName, peerKind, publicKeyFingerprint, effectiveScope, sessionID, allowsRemoteTakeover,
             allowsScreenSharing, allowsScreenControl && allowsScreenSharing
         )
+    }
+
+    /// Whether both are the same device by its ID and key, over whichever session.
+    public func isSameDevice(as other: PeerContext) -> Bool {
+        peerID == other.peerID && publicKeyFingerprint == other.publicKeyFingerprint
+    }
+
+    /// Whether both are one session of the same device. Access may change during a session, so it doesn't count.
+    public func isSameSession(as other: PeerContext) -> Bool {
+        isSameDevice(as: other) && sessionID == other.sessionID
     }
 }
 
@@ -329,36 +324,6 @@ public enum LinkWireMessage: Codable, Sendable, Equatable {
     case pong(Date)
     case goodbye(reason: String)
     case link(LinkRequestMessage)
-}
-
-/// Interprocess exclusive `flock` wrapper protecting shared `paired.json` updates across `Ohm.app` and `ohmd`.
-public enum PairedDevicesFileLock {
-    public static func withExclusiveLock<T>(for fileURL: URL, _ body: () throws -> T) throws -> T {
-        let dir = fileURL.deletingLastPathComponent()
-        let dirExisted = FileManager.default.fileExists(atPath: dir.path)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        if !dirExisted { chmod(dir.path, 0o700) }
-        let lockURL = fileURL.appendingPathExtension("lock")
-        let fd = open(lockURL.path, O_CREAT | O_RDWR, 0o600)
-        guard fd >= 0 else {
-            throw posixError(errno, "Failed to open paired devices lock file at \(lockURL.path)")
-        }
-        while flock(fd, LOCK_EX) != 0 {
-            if errno == EINTR { continue }
-            let code = errno
-            close(fd)
-            throw posixError(code, "Failed to acquire paired devices lock at \(lockURL.path)")
-        }
-        defer {
-            _ = flock(fd, LOCK_UN)
-            close(fd)
-        }
-        return try body()
-    }
-
-    private static func posixError(_ code: Int32, _ message: String) -> NSError {
-        NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [NSLocalizedDescriptionKey: message])
-    }
 }
 
 /// Canonical Device Link storage shared by `Ohm.app` and headless `ohmd`.

@@ -1,5 +1,6 @@
 import Foundation
 import OhmAgentRuntime
+import OhmCore
 import OhmDeviceLink
 import OhmDeviceLinkHost
 import Testing
@@ -8,7 +9,7 @@ import Testing
 struct DelegationExchangeTests {
     // MARK: - Helpers
 
-    private actor FakeHostState {
+    private actor FakeHostState: AgentRelayHosting {
         var uploads:
             [UUID: (taskID: UUID, baseCommit: String, repoPath: String, peerID: UUID, data: Data, complete: Bool)] =
                 [:]
@@ -21,8 +22,10 @@ struct DelegationExchangeTests {
             self.worktreesRoot = worktreesRoot
         }
 
-        func prepare(_ request: DelegatedRepoSyncRequest, peer: PeerContext) async -> DelegatedRepoSyncResponse {
-            guard DelegatedGitWire.isValidCommitSHA(request.baseCommit) else {
+        func prepareDelegatedRepo(
+            _ request: DelegatedRepoSyncRequest, from peer: PeerContext
+        ) async -> DelegatedRepoSyncResponse {
+            guard GitName.isCommitSHA(request.baseCommit) else {
                 return .init(status: .refused, message: "Invalid base commit SHA.")
             }
             if let transferID = request.transferID {
@@ -62,7 +65,9 @@ struct DelegationExchangeTests {
             }
         }
 
-        func uploadChunk(_ chunk: DelegatedBundleChunkRequest, peer: PeerContext) -> DelegatedBundleChunkAck? {
+        func receiveDelegatedBundleChunk(
+            _ chunk: DelegatedBundleChunkRequest, from peer: PeerContext
+        ) -> DelegatedBundleChunkAck? {
             guard var upload = uploads[chunk.transferID],
                 upload.peerID == peer.peerID,
                 !upload.complete,
@@ -74,10 +79,10 @@ struct DelegationExchangeTests {
             return DelegatedBundleChunkAck(receivedBytes: upload.data.count)
         }
 
-        func exportResult(
-            _ request: DelegatedResultExportRequest, peer: PeerContext
+        func exportDelegatedResult(
+            _ request: DelegatedResultExportRequest, from peer: PeerContext
         ) async -> DelegatedResultExportResponse {
-            guard DelegatedGitWire.isValidCommitSHA(request.baseCommit) else {
+            guard GitName.isCommitSHA(request.baseCommit) else {
                 return .init(status: .refused, message: "Invalid base commit SHA.")
             }
             do {
@@ -103,7 +108,9 @@ struct DelegationExchangeTests {
             }
         }
 
-        func fetchChunk(_ request: DelegatedResultChunkRequest, peer: PeerContext) -> DelegatedResultChunkResponse? {
+        func fetchDelegatedResultChunk(
+            _ request: DelegatedResultChunkRequest, from peer: PeerContext
+        ) -> DelegatedResultChunkResponse? {
             guard let export = exports[request.transferID],
                 export.peerID == peer.peerID,
                 request.offset >= 0,
@@ -130,12 +137,7 @@ struct DelegationExchangeTests {
         let host = LinkSession(channel: sCh, grantedScope: scope)
         let clientSession = LinkSession(channel: cCh, grantedScope: scope)
         await host.register(
-            AgentRelayCapability(
-                onPrepareDelegatedRepo: { req, peer in await state.prepare(req, peer: peer) },
-                onUploadDelegatedChunk: { chunk, peer in await state.uploadChunk(chunk, peer: peer) },
-                onExportDelegatedResult: { req, peer in await state.exportResult(req, peer: peer) },
-                onFetchDelegatedChunk: { req, peer in await state.fetchChunk(req, peer: peer) },
-                onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "", summary: "") }))
+            AgentRelayCapability { state })
         await host.start()
         await clientSession.start()
         return (host, clientSession, DeviceLinkClient(session: clientSession))
@@ -318,23 +320,6 @@ struct DelegationExchangeTests {
             _ = try await client.fetchDelegatedResultChunk(
                 DelegatedResultChunkRequest(transferID: UUID(), offset: 0, maxBytes: 1024))
         }
-    }
-
-    @Test("Validation enforces 40-char SHAs, refs/ohm/ prefix, and bundle bounds")
-    func validatesWireConstraints() {
-        let validSHA = "0123456789abcdef0123456789abcdef01234567"
-        #expect(DelegatedGitWire.isValidCommitSHA(validSHA))
-        #expect(!DelegatedGitWire.isValidCommitSHA("0123456789ABCDEF0123456789abcdef01234567"))
-        #expect(!DelegatedGitWire.isValidCommitSHA("deadbeef"))
-        #expect(!DelegatedGitWire.isValidCommitSHA(validSHA + "0"))
-
-        #expect(DelegatedGitWire.isValidOhmRef("refs/ohm/results/1234"))
-        #expect(!DelegatedGitWire.isValidOhmRef("refs/heads/main"))
-        #expect(!DelegatedGitWire.isValidOhmRef("refs/ohm/../heads/main"))
-        #expect(!DelegatedGitWire.isValidOhmRef("refs/ohm/"))
-
-        #expect(DelegatedGitWire.maxChunkBytes == 512 * 1024)
-        #expect(DelegatedGitWire.maxBundleBytes == 32 * 1024 * 1024)
     }
 
     @Test("Older peer JSON without delegatedGitVersion or baseCommit decodes cleanly")

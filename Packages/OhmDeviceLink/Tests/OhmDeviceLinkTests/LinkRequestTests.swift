@@ -34,7 +34,7 @@ struct LinkRequestTests {
             try await DeviceLinkRouteDialer.dial(
                 routes: [LinkRoute(kind: .bonjourLAN, endpoint: "Mac mini", serviceName: "Mac mini")],
                 localIdentity: device, expectedPeerFingerprint: nil, preSharedSecret: secret, asksToLink: secret == nil,
-                lanTransport: listener, directTransport: listener
+                transport: listener
             ).channel
         }
 
@@ -237,8 +237,7 @@ struct LinkRequestTests {
         await server.startHosting()
         let channel = try await DeviceLinkRouteDialer.dial(
             routes: [LinkRoute(kind: .bonjourLAN, endpoint: "Mac mini", serviceName: "Mac mini")],
-            localIdentity: phone, expectedPeerFingerprint: nil, asksToLink: true, lanTransport: listener,
-            directTransport: listener
+            localIdentity: phone, expectedPeerFingerprint: nil, asksToLink: true, transport: listener
         ).channel
         _ = try await channel.askToLink()
         try await channel.confirmLink()
@@ -273,7 +272,7 @@ struct LinkRequestTests {
         _ = await server.startPairingCeremony(routes: [])
         let channel = try await DeviceLinkRouteDialer.dial(
             routes: [LinkRoute(kind: .bonjourLAN, endpoint: "Mac mini", serviceName: "Mac mini")],
-            localIdentity: phone, expectedPeerFingerprint: nil, lanTransport: listener, directTransport: listener
+            localIdentity: phone, expectedPeerFingerprint: nil, transport: listener
         ).channel
         await #expect(throws: (any Error).self) { _ = try await channel.receive(timeout: .seconds(3)) }
         #expect(lookups.value == 2 && kept.value.isEmpty)
