@@ -3529,6 +3529,7 @@ final class BrowserAskArchiveTests: XCTestCase {
             id: "claude", title: "Claude", symbol: "sparkles", models: [sonnet, opus], isReady: true)
         let localBackend = TestBrowserAskBackend(providers: [claude], takesAnswers: true)
         let store = makeStore(local: localBackend)
+        store.isSpaceLocked = { _ in false }
         await store.refreshProviders()
         XCTAssertEqual(store.defaultProviderID, "claude")
         XCTAssertEqual(store.defaultModelID, "sonnet")

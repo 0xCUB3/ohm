@@ -545,6 +545,12 @@ extension MobileBrowserRootModel {
                     sideQuestion.words, beside: thread.id, page: context, attachments: mergedAttachments)
             else { return false }
             submittedID = side.id
+        } else if let fork = AskForkCommand(prompt) {
+            guard
+                let forked = askStore.forkChat(
+                    thread.id, saying: fork.words, page: context, attachments: mergedAttachments)
+            else { return false }
+            submittedID = forked.id
         } else {
             guard
                 askStore.submit(

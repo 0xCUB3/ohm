@@ -992,7 +992,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         case .stopped: return .stopped
         case .previewTabs, .leftToPerson, .reply, .workSynced, .approvalResolved, .approvalExpired, .approvalsSynced,
             .questionSynced,
-            .actionReceiptsSynced, .workspacePathSynced, .spaceSynced, .workspaceBound, .signInUsed,
+            .acknowledged, .actionReceiptsSynced, .workspacePathSynced, .spaceSynced, .workspaceBound, .signInUsed,
             .memoryUsed, .pageRead,
             .remoteSession, .steeredLive, .offloadUnavailable, .lost:
             return nil
@@ -1009,7 +1009,10 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         var chats: [RemoteChatSessionSummary] = []
         var activeShareableTurns = 0
         for thread in store?.threads ?? []
-        where thread.hasTurns && (thread.hostDeviceID == nil || store?.passesOn(thread) == true) {
+        // One rewound to its start stays listed, so that the devices with a copy of it drop its turns and not the chat.
+        where (thread.hasTurns || !thread.rewoundTurnIDs.isEmpty)
+            && (thread.hostDeviceID == nil || store?.passesOn(thread) == true)
+        {
             if thread.isEphemeralOffload {
                 if thread.hostDeviceID == nil, thread.isRunning { activeShareableTurns += 1 }
                 continue
@@ -1429,7 +1432,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 delegation: request.delegation, worktree: worktree, isOffloaded: request.isOffloaded == true,
                 compactLimit: AskCompactionLimit(tokens: request.compactLimit),
                 handoffContext: effectiveHandoffContext,
-                isEphemeralOffload: request.isEphemeralOffload ?? request.isOffloaded ?? false)
+                isEphemeralOffload: request.isEphemeralOffload ?? request.isOffloaded ?? false,
+                forkedFrom: request.forkedFromSessionID)
         else { return nil }
         adoptedAttachments = true
         return await encodedDetail(for: thread, requireShareableAfter: true, peer: peer)
@@ -1462,6 +1466,14 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             !Self.isShareableSpace(spaceID, in: core, spaceAccess: application.spaceAccess)
         {
             return .reply(refusal(of: request))
+        }
+        // The new chat takes its name and limits from the one it was forked from, and without that one has none.
+        if let sourceID = request.forkedFromSessionID, request.sessionID.flatMap({ ask()?.threadMetadata($0) }) == nil {
+            guard let source = ask()?.threadMetadata(sourceID) else {
+                let message = String(localized: "The chat this one was forked from is no longer on your Mac.")
+                return .reply(refusal(of: request, message: message))
+            }
+            guard isShareableThread(source) else { return .reply(refusal(of: request)) }
         }
         if let side = request.sideContext {
             for sideSpaceID in side.spaceIDs {
@@ -1539,7 +1551,10 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                         "Your Mac can’t use this Space. Unlock it there, or sync Spaces with your Mac, then try again.")
         )
         chat.turns = [turn]
-        return detail(chat, includeLiveSecretPrompts: false)
+        let shown = detail(chat, includeLiveSecretPrompts: false)
+        var session = shown.session
+        session.wasRefused = true
+        return RemoteChatSessionDetail(session: session, messages: shown.messages)
     }
 
     static func openPages(in core: OhmKernel) -> [(id: UUID, address: String)] {
@@ -1665,6 +1680,11 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         summary.delegatedFrom = thread.delegatedFrom
         summary.delegatedTaskID = thread.delegatedTaskID
         summary.delegatedRole = thread.delegatedRole
+        summary.forkedFromThreadID = thread.forkedFromThreadID
+        summary.isFolderAgents = thread.isFolderAgents ? true : nil
+        summary.delegatedTrustCeiling = thread.delegatedTrustCeiling
+        summary.delegatedDepth = thread.delegatedDepth > 0 ? thread.delegatedDepth : nil
+        summary.rewoundTurnIDs = thread.rewoundTurnIDs.isEmpty ? nil : thread.rewoundTurnIDs
         if let store = ask() {
             let subagents = store.subagentSummary(for: thread.id)
             summary.isWaitingForBackgroundWork = subagents.isWaitingForBackground ? true : nil

@@ -265,11 +265,15 @@ struct OrbitAskComposerView: View {
     private var sideQuestion: AskSideQuestion? {
         thread?.hasTurns == true && !isShutOut ? AskSideQuestion(trimmedPrompt) : nil
     }
-    /// Ohm's own command, once there is a chat to ask beside, and then the agent's.
+    /// What the message goes on with in a fork of the chat, and nothing while there is no chat to fork.
+    private var fork: AskForkCommand? {
+        thread?.hasTurns == true && !isShutOut ? AskForkCommand(trimmedPrompt) : nil
+    }
+    /// Ohm's own commands, once there is a chat they are about, and then the agent's.
     private var commands: [HarnessCommand] {
         guard thread?.hasTurns == true, !isShutOut else { return offer.commands }
-        let own = AskSideQuestion.command
-        return [own] + offer.commands.filter { !own.isRun(by: "/" + $0.name) }
+        let own = [AskSideQuestion.command, AskForkCommand.command]
+        return own + offer.commands.filter { command in !own.contains { $0.isRun(by: "/" + command.name) } }
     }
     private var resolvedBlocker: BrowserAskReadiness? {
         if let thread { return ask.blocker(in: thread) }
@@ -1492,7 +1496,7 @@ struct OrbitAskComposerView: View {
     private func submitButton(activeRow: OrbitAskSuggestion?, sendEnabled: Bool) -> some View {
         let isRunning = thread?.isRunning == true
         let isStop = isRunning && hasNothingToSend
-        let isFollowUp = isRunning && !isCommandQuery && !isStop && sideQuestion == nil
+        let isFollowUp = isRunning && !isCommandQuery && !isStop && sideQuestion == nil && fork == nil
         let behavior = followUpBehavior
         let symbol =
             isStop ? "stop.fill" : isFollowUp ? behavior.symbol : activeRow == nil ? "arrow.up" : "return"
@@ -1595,7 +1599,7 @@ struct OrbitAskComposerView: View {
     private func submitAsk(steer: Bool = false) {
         quoting.save()
         guard canSubmitAsk else { return }
-        let sideQuestion = sideQuestion
+        let (sideQuestion, fork) = (sideQuestion, fork)
         // The command alone shows what to write after it.
         if sideQuestion?.words.isEmpty == true { return replaceDraft("/\(AskSideQuestion.command.name) ") }
         let (pendingID, typedPrompt, quotes, pageTab, pageErrors) = (
@@ -1622,7 +1626,7 @@ struct OrbitAskComposerView: View {
                     ?? String(localized: "What’s in the attached files?")
         let isOwnTab = !active.turns.isEmpty && pageTab?.id == active.boundTabID && active.hostDeviceID == nil
         var page = ask.attachedPage(for: active.id)
-        if page == nil, !isOwnTab || !tabs.isEmpty || sideQuestion != nil {
+        if page == nil, !isOwnTab || !tabs.isEmpty || sideQuestion != nil || fork?.words.isEmpty == false {
             page = pageTab.flatMap { model?.askPageContext($0.id) }
         }
         if !tabs.isEmpty {
@@ -1645,6 +1649,8 @@ struct OrbitAskComposerView: View {
         let isSent =
             if let sideQuestion {
                 ask.startSideChat(sideQuestion.words, beside: active.id, page: page, attachments: files) != nil
+            } else if let fork {
+                ask.forkChat(active.id, saying: fork.words, page: page, attachments: files) != nil
             } else {
                 ask.submit(
                     prompt: prompt, steer: steer, in: active.id, page: page, attachments: files,
@@ -1656,6 +1662,8 @@ struct OrbitAskComposerView: View {
             ask.setQuotes([], for: pendingID)
             ask.setElements([], for: pendingID)
             ask.setPageErrors(nil, for: pendingID)
+        } else if fork != nil {
+            BrowserNoticeCenter.shared.post(.failure(String(localized: "There’s no finished reply to fork from yet.")))
         }
     }
 }

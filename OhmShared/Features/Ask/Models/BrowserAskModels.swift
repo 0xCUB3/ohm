@@ -970,6 +970,14 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var wakes: [AskWake] = []
     var settledOverride: String? = nil
     var lastVisitedAt: Date? = nil
+    /// The chat this one was forked from, and what that one was called then.
+    var forkedFromThreadID: UUID? = nil
+    var forkedFromTitle: String? = nil
+    /// What its Mac calls the chat it goes back to, of those that Mac has: the one it was forked from, or where that one
+    /// was itself a fork the Mac never heard of, the one before it.
+    var forkedFromRemoteSessionID: UUID? = nil
+    /// The turns a rewind took out of this chat, which devices that keep a copy of it drop as well.
+    var rewoundTurnIDs: [UUID] = []
     struct ColdSummary: Hashable, Sendable, Codable {
         struct AttachedPlace: Hashable, Sendable, Codable {
             let tabID: UUID
@@ -1216,7 +1224,7 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
             isPinned, settledAt, hasUnread, leaseHeldByUser, awaitsTitle, omitsPage, takenOut, queue, isQueuePaused,
             parentThreadID, delegatedFrom, delegatedTaskID, delegatedRole, delegatedDepth, delegatedWorktreePath,
             delegatedBranch, delegatedTrustCeiling, delegatedTasks, wakes, settledOverride, lastVisitedAt,
-            hasPendingSecretPrompt
+            forkedFromThreadID, forkedFromTitle, forkedFromRemoteSessionID, rewoundTurnIDs, hasPendingSecretPrompt
     }
 }
 
@@ -1261,6 +1269,10 @@ extension BrowserAskThread {
         wakes = try c.val(.wakes, [])
         settledOverride = try c.opt(.settledOverride)
         lastVisitedAt = try c.opt(.lastVisitedAt)
+        forkedFromThreadID = try c.opt(.forkedFromThreadID)
+        forkedFromTitle = try c.opt(.forkedFromTitle)
+        forkedFromRemoteSessionID = try c.opt(.forkedFromRemoteSessionID)
+        rewoundTurnIDs = try c.val(.rewoundTurnIDs, [])
         hasPendingSecretPrompt = try c.val(.hasPendingSecretPrompt, false)
     }
 
@@ -1304,6 +1316,10 @@ extension BrowserAskThread {
         if !wakes.isEmpty { try c.encode(wakes, forKey: .wakes) }
         try c.encodeIfPresent(settledOverride, forKey: .settledOverride)
         try c.encodeIfPresent(lastVisitedAt, forKey: .lastVisitedAt)
+        try c.encodeIfPresent(forkedFromThreadID, forKey: .forkedFromThreadID)
+        try c.encodeIfPresent(forkedFromTitle, forKey: .forkedFromTitle)
+        try c.encodeIfPresent(forkedFromRemoteSessionID, forKey: .forkedFromRemoteSessionID)
+        if !rewoundTurnIDs.isEmpty { try c.encode(rewoundTurnIDs, forKey: .rewoundTurnIDs) }
         if hasPendingSecretPrompt { try c.encode(true, forKey: .hasPendingSecretPrompt) }
     }
 }
@@ -1713,6 +1729,8 @@ struct BrowserAskTurnRequest: Sendable {
     var compactLimit: AskCompactionLimit? = nil
     /// Out-of-band prior-conversation history delivered to the harness without polluting `turn.prompt`.
     var handoffContext: String? = nil
+    /// The chat of the same Mac that a chat it hasn't heard of yet was forked from.
+    var forkedFromSessionID: UUID? = nil
 }
 
 struct BrowserAskHostedChats: Sendable {
@@ -1733,6 +1751,8 @@ struct BrowserAskHostedChat: Sendable {
 enum BrowserAskEvent: Sendable {
     case textDelta(String)
     case reply(String, messageID: UUID?)
+    /// The Mac that runs the turn has it, as this message.
+    case acknowledged(UUID)
     case reasoningDelta(String)
     /// What the turn thought and did so far, as the Mac that runs it has it.
     case workSynced(reasoning: String, steps: [BrowserAskStep])
@@ -1798,6 +1818,9 @@ protocol BrowserAskBackend: AnyObject {
     func view(_ sessionID: UUID?, on hostDeviceID: UUID) async
     func shutdown() async
     func forget(threadID: UUID)
+    /// Has the next turn of a chat start a session of its own, which knows only the turns the chat still has. Unlike
+    /// `forget(threadID:)`, the chat keeps its tabs and devices.
+    func resetSession(threadID: UUID)
     func prewarm(
         threadID: UUID, providerID: String?, modelID: String?, effortID: String?, workspacePath: String?,
         page: BrowserAskPageContext?, boundTabID: UUID?, spaceID: UUID?
@@ -1844,6 +1867,7 @@ extension BrowserAskBackend {
     func view(_: UUID?, on _: UUID) async {}
     func keepAnswer(approvalID _: UUID, always _: Bool) {}
     func forget(threadID _: UUID) {}
+    func resetSession(threadID _: UUID) {}
     func prewarm(
         threadID _: UUID, providerID _: String?, modelID _: String?, effortID _: String?, workspacePath _: String?,
         page _: BrowserAskPageContext?, boundTabID _: UUID?, spaceID _: UUID?

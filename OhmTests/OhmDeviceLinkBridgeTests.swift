@@ -296,8 +296,10 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
 
         var reply = ""
         var outcomes: [String] = []
+        var acknowledged: [UUID] = []
         for await event in OhmRemoteAskBackend(bridge: bridge).run(request) {
             switch event {
+            case .acknowledged(let id): acknowledged.append(id)
             case .textDelta(let text): reply += text
             case .reply(let text, _): reply = text
             case .completed: outcomes.append("completed")
@@ -321,9 +323,80 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         }
         XCTAssertEqual(reply, "One two three four ")
         XCTAssertEqual(outcomes, ["completed"])
+        XCTAssertEqual(acknowledged, [request.turnID], "Whether or not a snapshot brings words of its own.")
         let taken = await mac.taken
         XCTAssertEqual(taken, [request.turnID.uuidString], "Sent again after a lost answer, it runs once")
         await bridge.closeAll()
+    }
+
+    func testAChatItsMacRefusedStartsAnewWithAllOfItsFirstMessage() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "ohm-remote-refusal-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let host = DeviceIdentity(name: "Mini", kind: .macDesktop, isIsolated: true)
+        let mac = ScriptedMac(host: host)
+        let bridge = OhmDeviceLinkBridge(archive: .init(url: dir.appending(path: "paired.json")), lanTransport: mac)
+        bridge.remember(
+            LinkedDevice(
+                id: host.deviceID, name: host.name, kind: host.kind, publicKeyFingerprint: host.fingerprint,
+                publicKeyData: host.publicKeyData, grantedScope: .approve))
+        let store = AskSessionStore(
+            local: nil, remote: OhmRemoteAskBackend(bridge: bridge),
+            deviceLink: DeviceLinkSessionStore(bridge: bridge, hosting: nil),
+            archive: OhmLocalArchive(url: dir.appending(path: "threads.json")))
+        store.isSpaceLocked = { _ in false }
+        let source = store.startThread(in: UUID(), on: host.deviceID)
+        let session = UUID()
+        store.update(source.id) {
+            $0.turns = [BrowserAskTurn(id: UUID(), prompt: "One", reply: "Yes.", state: .done)]
+            $0.remoteSessionID = session
+        }
+        let fork = try XCTUnwrap(store.forkThread(source.id))
+        await mac.refuse("Unlock it")
+        store.send("Go on", in: fork.id)
+        while store.thread(fork.id)?.isRunning == true { try await Task.sleep(for: .milliseconds(5)) }
+        let refused = try XCTUnwrap(store.thread(fork.id))
+        XCTAssertEqual(refused.turns.last?.state, .failed("Unlock it"))
+        XCTAssertNil(refused.remoteSessionID)
+        XCTAssertNil(refused.turns.last?.remoteMessageID)
+
+        store.retry(try XCTUnwrap(refused.turns.last?.id), in: fork.id)
+        while store.thread(fork.id)?.isRunning == true { try await Task.sleep(for: .milliseconds(5)) }
+        let received = await mac.received
+        XCTAssertEqual(received.map(\.forkedFromSessionID), [session, session])
+        await bridge.closeAll()
+    }
+
+    func testAMacRefusesAForkOfAChatThatIsLockedOrThatItDoesNotHave() async throws {
+        let app = try BrowserMacApplication()
+        let ask = app.ohm.activate().ask
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let source = BrowserAskThread(
+            id: UUID(), title: "Bank",
+            turns: [BrowserAskTurn(id: UUID(), prompt: "Secret", reply: "Top secret", state: .done)],
+            spaceID: space.id)
+        ask.threads.append(source)
+        XCTAssertNil(app.browser.setSpaceLock(true, in: space.id))
+        app.spaceAccess.lock(space.id)
+        defer {
+            ask.threads.removeAll { $0.id == source.id }
+            _ = app.browser.setSpaceLock(false, in: space.id)
+        }
+        let host = OhmMacDeviceLinkHost(application: app, bridge: OhmDeviceLinkBridge(), ask: { ask })
+        for sourceID in [source.id, UUID()] {
+            let forkID = UUID()
+            let answer = await host.send(
+                RemoteChatSendRequest(
+                    sessionID: forkID, prompt: "Go on", turnID: UUID().uuidString, forkedFromSessionID: sourceID))
+            XCTAssertEqual(answer?.session.wasRefused, true)
+            XCTAssertNotNil(answer?.messages.last?.errorMessage)
+            XCTAssertNotEqual(answer?.session.title, "Bank fork")
+            XCTAssertNil(ask.threadMetadata(forkID))
+        }
+        XCTAssertNil(
+            ask.hostTurn(
+                sessionID: UUID(), prompt: "Go on", steer: false, workspacePath: nil, clearWorkspace: false, page: nil,
+                forkedFrom: UUID()))
     }
 
     func testRemoteOffloadSendsCleanPromptOutOfBandHandoffAndEphemeralFlag() async throws {
@@ -384,9 +457,13 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
             turns: [BrowserAskTurn(id: UUID(), prompt: "Offloaded", reply: "", state: .running)],
             spaceID: space.id)
         ephemeral.isEphemeralOffload = true
-        ask.threads.append(contentsOf: [normal, ephemeral])
+        // Devices drop the turns of a chat rewound to its start, and keep the chat.
+        var rewound = BrowserAskThread(id: UUID(), title: "Rewound chat", spaceID: space.id)
+        rewound.rewoundTurnIDs = [UUID()]
+        (rewound.delegatedTrustCeiling, rewound.delegatedDepth) = (.look, 2)
+        ask.threads.append(contentsOf: [normal, ephemeral, rewound])
         defer {
-            ask.threads.removeAll { $0.id == normal.id || $0.id == ephemeral.id }
+            ask.threads.removeAll { [normal.id, ephemeral.id, rewound.id].contains($0.id) }
         }
         let host = OhmMacDeviceLinkHost(
             application: app, bridge: OhmDeviceLinkBridge(), ask: { ask })
@@ -394,6 +471,13 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         let listedIDs = Set(list.chats.map(\.id))
         XCTAssertTrue(listedIDs.contains(normal.id))
         XCTAssertFalse(listedIDs.contains(ephemeral.id))
+        let summary = try DeviceLinkCodec.decode(
+            RemoteChatList.self, from: DeviceLinkCodec.encode(list)
+        ).chats.first { $0.id == rewound.id }
+        let copy = OhmRemoteAskBackend.chat(try XCTUnwrap(summary), on: UUID()).thread
+        XCTAssertEqual(copy.rewoundTurnIDs, rewound.rewoundTurnIDs)
+        XCTAssertEqual(copy.delegatedTrustCeiling, .look, "A fork made on the device is held to it as well.")
+        XCTAssertEqual(copy.delegatedDepth, 2)
         XCTAssertEqual(list.handoffContextVersion, 1)
         XCTAssertGreaterThanOrEqual(list.hostLoad?.activeTurns ?? 0, 1)
         XCTAssertNil(ask.shellSummary(for: ephemeral.id))
@@ -1645,6 +1729,7 @@ private actor ScriptedMac: LinkTransport {
     private var messages: [RemoteChatMessage] = []
     private var sequence = 0
     private var dropsAnswer = false
+    private var refusal: String?
     private(set) var taken: [String] = []
     private(set) var received: [RemoteChatSendRequest] = []
 
@@ -1676,6 +1761,8 @@ private actor ScriptedMac: LinkTransport {
         add(prompt, reply: "An older answer", turnID: UUID(), isStreaming: false)
     }
 
+    func refuse(_ reason: String) { refusal = reason }
+
     func say(_ text: String, isLost: Bool = false) async {
         update { $0 + text }
         sequence += 1
@@ -1694,6 +1781,15 @@ private actor ScriptedMac: LinkTransport {
     }
 
     private func take(_ request: RemoteChatSendRequest) async -> RemoteChatSessionDetail? {
+        if let refusal {
+            received.append(request)
+            var summary = RemoteChatSessionSummary(
+                id: request.sessionID ?? UUID(), title: "", spaceName: "", preview: "")
+            summary.wasRefused = true
+            return RemoteChatSessionDetail(
+                session: summary,
+                messages: [RemoteChatMessage(role: "assistant", text: "", errorMessage: refusal)])
+        }
         guard let turnID = request.turnID, !taken.contains(turnID) else {
             Task { await say("One ") }
             return detail()

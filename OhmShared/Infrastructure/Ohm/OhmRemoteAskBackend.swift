@@ -219,7 +219,8 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             isOffloaded: request.isOffloaded ? true : nil, compactLimit: request.compactLimit?.tokens,
             attachedTabs: attachedTabs.isEmpty ? nil : attachedTabs,
             handoffContext: wireHandoffContext,
-            isEphemeralOffload: request.isOffloaded ? true : nil)
+            isEphemeralOffload: request.isOffloaded ? true : nil,
+            forkedFromSessionID: request.forkedFromSessionID)
         let sendStartEpoch = liveApprovalEpoch
         let sendStartStep = stepsStarted
         let enteredSend = OSAllocatedUnfairLock(initialState: false)
@@ -259,6 +260,14 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             }
             return
         }
+        if detail.session.wasRefused == true {
+            // The Mac has no such chat, so the next try starts it anew, with all that the first message of one says.
+            guard activeTurnsBySession[plannedSessionID] == turnID else { return }
+            if request.remoteSessionID == nil { sessionByThread.removeValue(forKey: request.threadID) }
+            let reason = detail.messages.last { $0.role == "assistant" }?.errorMessage
+            continuation.yield(.failed(reason ?? String(localized: "Your Mac didn’t take this message.")))
+            return
+        }
         cacheDeltaSnapshot(detail, sessionID: detail.session.id, on: host)
         var detailEpoch = sendStartEpoch
         var detailStep = sendStartStep
@@ -293,6 +302,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             }
         }
 
+        var acknowledgedID: UUID?
         /// Yields the steps a snapshot tells of. False when it has nothing newer to say.
         func syncWork(of message: RemoteChatMessage?) -> Bool {
             guard liveTerminalEvent == nil, let record = message?.record,
@@ -315,6 +325,11 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             let isTaken =
                 !isStreaming || isNews
                 || sequence == nil && !isBehind && (readsReply || !sawLiveFrame || !liveStreamActive)
+            // Live frames may bring every word, and then no reply says that the Mac has the turn.
+            if let last, last.id != acknowledgedID {
+                acknowledgedID = last.id
+                continuation.yield(.acknowledged(last.id))
+            }
             defer {
                 if isStreaming, sequence != nil || !isTaken { for frame in frames { show(frame.event) } }
             }
@@ -452,6 +467,9 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         }
         sessionDeltaOrder.removeAll { sessionDeltaCache[$0] == nil }
     }
+
+    /// A chat of this device may have had its first turn run on another Mac, whose session goes with that turn.
+    func resetSession(threadID: UUID) { forget(threadID: threadID) }
 
     private func releaseTurn(_ turnID: UUID, for sessionID: UUID, cancelSubscription: Bool = false) {
         if activeTurnsBySession[sessionID] == turnID { activeTurnsBySession.removeValue(forKey: sessionID) }
@@ -701,7 +719,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         }
     }
 
-    private static func chat(_ summary: RemoteChatSessionSummary, on mac: UUID) -> BrowserAskHostedChat {
+    static func chat(_ summary: RemoteChatSessionSummary, on mac: UUID) -> BrowserAskHostedChat {
         var thread = BrowserAskThread(
             id: summary.id, title: summary.title, hostDeviceID: mac, remoteSessionID: summary.id,
             workspacePath: summary.workspacePath, providerID: summary.providerID, modelID: summary.modelID,
@@ -716,6 +734,11 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         thread.delegatedTaskID = summary.delegatedTaskID
         thread.remoteIsWorking = summary.isRunning
         thread.delegatedRole = summary.delegatedRole
+        thread.forkedFromThreadID = summary.forkedFromThreadID
+        thread.isFolderAgents = summary.isFolderAgents ?? false
+        thread.delegatedTrustCeiling = summary.delegatedTrustCeiling
+        thread.delegatedDepth = max(0, summary.delegatedDepth ?? 0)
+        thread.rewoundTurnIDs = summary.rewoundTurnIDs ?? []
         thread.remoteIsWaitingForBackgroundWork = summary.isWaitingForBackgroundWork ?? false
         thread.remoteWaitingSince = summary.waitingSince
         thread.remoteHasChildPendingApproval = summary.hasChildPendingApproval ?? false

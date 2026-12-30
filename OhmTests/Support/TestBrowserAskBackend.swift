@@ -31,6 +31,7 @@ final class TestBrowserAskBackend: BrowserAskBackend {
 
     private(set) var requests: [BrowserAskTurnRequest] = []
     private(set) var forgottenThreadIDs: [UUID] = []
+    private(set) var resetThreadIDs: [UUID] = []
     private(set) var stopsAsked: [UUID] = []
     private(set) var answers: [Bool] = []
     private(set) var titleRequests: [ChatTitleRequest] = []
@@ -124,6 +125,10 @@ final class TestBrowserAskBackend: BrowserAskBackend {
 
     func forget(threadID: UUID) {
         forgottenThreadIDs.append(threadID)
+    }
+
+    func resetSession(threadID: UUID) {
+        resetThreadIDs.append(threadID)
     }
 
     func chats(on macID: UUID) async throws -> BrowserAskHostedChats {

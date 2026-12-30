@@ -210,6 +210,7 @@
         }
       }
     },
+    "%@ fork": {},
     "%@ from %@": {
       "localizations": {
         "en": {
@@ -2867,6 +2868,7 @@
     "Can’t connect to %@": {},
     "Can’t reach iCloud right now. Ohm will try again.": {},
     "Can’t reach “%@”. On that Mac, open Ohm Settings > Devices and turn on Let other devices connect. Both devices need to be on the same Wi-Fi.": {},
+    "Can’t undo, because this chat has moved on.": {},
     "Capitalize": {},
     "Capsule": {},
     "Capture": {},
@@ -4411,6 +4413,7 @@
     "Edit Top Actions": {},
     "Edit and Resend": {},
     "Edit follow-up": {},
+    "Edit from Here": {},
     "Edited": {},
     "Edited file": {},
     "Editing": {},
@@ -4981,6 +4984,9 @@
     "Forgotten memory": {},
     "Fork": {},
     "Fork Chat": {},
+    "Fork from Here": {},
+    "Fork from This Response": {},
+    "Forked from %@": {},
     "Form": {},
     "Forward": {
       "localizations": {
@@ -5092,6 +5098,7 @@
         }
       }
     },
+    "Go on in a new chat": {},
     "Go to %@": {},
     "Go to Page": {},
     "Go to Quote": {},
@@ -6121,6 +6128,7 @@
     "Memory remember recall forget facts preferences routines learned history Ask AI personal context review edit delete clear": {},
     "Mentions paying or sending something": {},
     "Menu": {},
+    "message": {},
     "Messaged chat": {},
     "Messages": {},
     "Messaging chat": {},
@@ -6380,7 +6388,6 @@
     "New": {},
     "New Blank Window": {},
     "New Chat": {},
-    "New Chat from Here": {},
     "New Chat in This Folder": {},
     "New Chats": {},
     "New Current Tabs Folder": {},
@@ -7427,6 +7434,7 @@
     "Open the update's release notes": {},
     "Open this “%@” link in another app?": {},
     "Open window": {},
+    "Open “%@”": {},
     "Opened hidden copy": {},
     "Opened in %@": {},
     "Opened in %@ for protected video": {},
@@ -8919,6 +8927,7 @@
         }
       }
     },
+    "Rewound to Earlier Message": {},
     "Ribbon": {},
     "Ring": {
       "extractionState": "manual"
@@ -10721,6 +10730,7 @@
     "The chat can’t move now.": {},
     "The chat can’t move while its agent works.": {},
     "The chat didn’t arrive whole.": {},
+    "The chat this one was forked from is no longer on your Mac.": {},
     "The chat went on while it was moving.": {},
     "The checkpoint could not be restored. Your original files have been preserved.": {},
     "The cleared tabs are no longer in the Archive.": {},
@@ -10852,6 +10862,7 @@
     "There are more records than sync keeps.": {},
     "There are no filter rules in this.": {},
     "There isn’t enough disk space to save the file.": {},
+    "There’s no finished reply to fork from yet.": {},
     "There’s nothing to export.": {},
     "There’s nothing to remember in that text.": {},
     "These apps and websites are never recorded.": {},
@@ -12112,6 +12123,7 @@
     "Your Lists": {},
     "Your Mac": {},
     "Your Mac can’t use this Space. Unlock it there, or sync Spaces with your Mac, then try again.": {},
+    "Your Mac didn’t take this message.": {},
     "Your Mac is offline. Try again when it connects.": {},
     "Your Mac’s Screen, Anywhere": {},
     "Your Space": {

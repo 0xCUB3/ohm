@@ -513,6 +513,8 @@ public struct RemoteChatSessionSummary: Identifiable, Codable, Sendable, Equatab
     public var takesUnlocking: Bool?
     /// True when the chat exists but the host withholds its details (e.g., locked Space).
     public var isWithheld: Bool?
+    /// True when the host took no message and has no such chat for it, only the reason to show. Never set in a list.
+    public var wasRefused: Bool?
     /// True while waiting for a local private secret prompt on the host Mac.
     public var hasPendingSecretPrompt: Bool?
     /// The question the chat waits on, which a device that may approve can answer.
@@ -532,6 +534,15 @@ public struct RemoteChatSessionSummary: Identifiable, Codable, Sendable, Equatab
     public var hasChildPendingApproval: Bool?
     /// Generic pending background items (schedules, watches, timers) keeping this chat waiting.
     public var pendingBackgroundTasks: [RemotePendingBackgroundTask]?
+    /// The chat of the same host that this one was forked from.
+    public var forkedFromThreadID: UUID?
+    /// Whether an agent rather than the person chose the chat's folder, which bounds what the chat may do there.
+    public var isFolderAgents: Bool?
+    /// The furthest the chat may go on its own, and how deep it is among subagents, which hold for its forks as well.
+    public var delegatedTrustCeiling: TrustDialMode?
+    public var delegatedDepth: Int?
+    /// The turns a rewind took out of the chat, for a device that keeps a copy of it to drop (nil from older hosts).
+    public var rewoundTurnIDs: [UUID]?
     /// Deterministic content revision over the session's messages (nil from older hosts).
     public var sessionRevision: Int?
     /// The last live frame of the running turn that a snapshot of the chat already tells of. Never set in a list.
@@ -1132,6 +1143,8 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
     public let handoffContext: String?
     /// True when the receiving Mac should run this thread without listing it in sidebars, shells, or peer lists.
     public let isEphemeralOffload: Bool?
+    /// The host's chat that this new one was forked from, whose limits hold for it. A host without it refuses.
+    public let forkedFromSessionID: UUID?
 
     public init(
         sessionID: UUID? = nil, prompt: String, steer: Bool = false, activeTabURL: String? = nil,
@@ -1142,7 +1155,7 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         supportsHandwriting: Bool? = nil, attachments: [RemoteChatAttachment]? = nil,
         trustDial: TrustDialMode? = nil, delegatedDepth: Int? = nil, delegation: RemoteChatDelegation? = nil,
         isOffloaded: Bool? = nil, compactLimit: Int? = nil, attachedTabs: [RemoteChatAttachedTab]? = nil,
-        handoffContext: String? = nil, isEphemeralOffload: Bool? = nil
+        handoffContext: String? = nil, isEphemeralOffload: Bool? = nil, forkedFromSessionID: UUID? = nil
     ) {
         (self.sessionID, self.prompt, self.steer) = (sessionID, prompt, steer)
         (self.activeTabURL, self.activeTabTitle, self.workspacePath) = (activeTabURL, activeTabTitle, workspacePath)
@@ -1154,6 +1167,7 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         (self.trustDial, self.delegatedDepth, self.isOffloaded) = (trustDial, delegatedDepth, isOffloaded)
         (self.delegation, self.compactLimit, self.attachedTabs) = (delegation, compactLimit, attachedTabs)
         (self.handoffContext, self.isEphemeralOffload) = (handoffContext, isEphemeralOffload)
+        self.forkedFromSessionID = forkedFromSessionID
     }
 
     public init(from decoder: Decoder) throws {
@@ -1183,6 +1197,7 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         attachedTabs = try c.decodeIfPresent([RemoteChatAttachedTab].self, forKey: .attachedTabs)
         handoffContext = try c.decodeIfPresent(String.self, forKey: .handoffContext)
         isEphemeralOffload = try c.decodeIfPresent(Bool.self, forKey: .isEphemeralOffload)
+        forkedFromSessionID = try c.decodeIfPresent(UUID.self, forKey: .forkedFromSessionID)
     }
 }
 

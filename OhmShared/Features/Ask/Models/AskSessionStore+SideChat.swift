@@ -89,10 +89,10 @@ struct BrowserAskSideContext: Hashable, Sendable, Codable {
 }
 
 extension BrowserAskThread {
-    /// The chat it was asked beside.
-    var sideOriginID: UUID? { turns.first?.attachedPage?.side?.chatID }
-    /// The chat this one came from: the one that gave it its task, or the one it was asked beside.
-    var originChatID: UUID? { parentThreadID ?? delegatedFrom?.threadID ?? sideOriginID }
+    /// The chat it was asked beside. A fork of a side chat has that one's first turn, but stands by itself.
+    var sideOriginID: UUID? { isFork ? nil : turns.first?.attachedPage?.side?.chatID }
+    /// The chat this one came from: the one that gave it its task, that it was asked beside or that it was forked from.
+    var originChatID: UUID? { parentThreadID ?? delegatedFrom?.threadID ?? sideOriginID ?? forkedFromThreadID }
 }
 
 extension AskSessionStore {
@@ -103,7 +103,7 @@ extension AskSessionStore {
     func origin(of chat: BrowserAskThread) -> (chat: BrowserAskThread?, title: String?)? {
         guard let id = chat.originChatID else { return nil }
         guard let origin = threadMetadata(id) ?? threads.first(where: { $0.remoteSessionID == id }) else {
-            return (nil, chat.delegatedFrom?.title)
+            return (nil, chat.delegatedFrom?.title ?? chat.forkedFromTitle)
         }
         return isVisible(origin) && !origin.isArchived ? (origin, origin.title) : (nil, nil)
     }

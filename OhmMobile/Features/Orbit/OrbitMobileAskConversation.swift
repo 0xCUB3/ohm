@@ -148,9 +148,11 @@ struct OrbitMobileAskConversation: View {
         } ?? false
     }
 
-    /// Whether a Mac has the chat's turns and this device has none, or only a summary of them.
+    /// Whether a Mac has the chat's turns and this device has none, or only a summary of them. One rewound to its start
+    /// has none anywhere.
     private func awaitsTurns(_ chat: BrowserAskThread) -> Bool {
-        chat.hostDeviceID != nil && chat.remoteSessionID != nil && (!chat.hasTurns || chat.isCold)
+        chat.hostDeviceID != nil && chat.remoteSessionID != nil
+            && (chat.isCold || !chat.hasTurns && chat.rewoundTurnIDs.isEmpty)
     }
 
     private func turnsLoad(of id: UUID) -> AskTurnsLoad? { turnsLoad?.chatID == id ? turnsLoad?.outcome : nil }
@@ -302,6 +304,7 @@ struct OrbitMobileAskConversation: View {
             chatID: chat.id, hostDeviceID: chat.hostDeviceID, remoteSessionID: chat.remoteSessionID,
             isRunning: chat.isRunning, isActive: isRemoteActive)
         let totalTurns = chat.turns.count
+        let rewinds = ask.offersRewind(in: chat)
         return GeometryReader { proxy in
             let textWidth = min(Self.readingWidth, max(0, proxy.size.width - 2 * margin))
             OrbitAskTranscriptScrollView(
@@ -333,6 +336,7 @@ struct OrbitMobileAskConversation: View {
                             found: model.askFinder.found(in: turn),
                             isCompact: horizontalSizeClass != .regular,
                             bodyFontSize: bodySize,
+                            rewinds: rewinds,
                             onEditAndResend: { edit($0, in: chat) },
                             onOpenSettings: { model.openSettings(section: .devices) },
                             onOpenLink: { url, page in
