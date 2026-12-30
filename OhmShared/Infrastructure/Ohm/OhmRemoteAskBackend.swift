@@ -523,7 +523,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         let list = try await bridge.call(hostDeviceID, retryOnTransportError: true) { try await $0.listChatSessions() }
         guard list.isComplete else { throw CancellationError() }
         supportsHandoffContextByHost[hostDeviceID] = (list.handoffContextVersion ?? 0) >= 1
-        supportsDeltaSyncByHost[hostDeviceID] = (list.deltaSyncVersion ?? 0) >= 1
+        supportsDeltaSyncByHost[hostDeviceID] = list.deltaSyncVersion == RemoteChatList.currentDeltaSyncVersion
         bridge.negotiateNotifications(with: hostDeviceID, version: list.notificationRoutingVersion)
         return .init(
             chats: list.chats.map { Self.chat($0, on: hostDeviceID) }, spaceIDs: list.spaceIDs,
@@ -537,52 +537,42 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         return await Self.decodeTurns(from: detail, on: hostDeviceID)
     }
 
-    /// Fetches a remote session using negotiated incremental deltas when the host advertises `deltaSyncVersion >= 1`.
+    /// Fetches a remote session using negotiated incremental deltas when the host digests messages as this
+    /// device does, and full snapshots otherwise.
     /// Falls back transparently to a full snapshot if the cache drifts or a revision mismatch occurs.
     func fetchSessionDetail(_ sessionID: UUID, on hostDeviceID: UUID) async throws -> RemoteChatSessionDetail {
-        let key = SessionCacheKey(hostID: hostDeviceID, sessionID: sessionID)
-        let usesDelta = supportsDeltaSyncByHost[hostDeviceID] == true
-        let cached = usesDelta ? sessionDeltaCache[key] : nil
-        let response = try await bridge.call(hostDeviceID, retryOnTransportError: true) {
-            try await $0.fetchChatSession(
-                sessionID, sinceRevision: cached?.revision, knownMessageDigests: cached?.digests)
-        }
-        if response.unchanged == true {
-            if let cached {
-                touchCachedSession(key)
-                return RemoteChatSessionDetail(session: response.session, messages: cached.messages)
-            }
+        func fetchFull() async throws -> RemoteChatSessionDetail {
             let full = try await bridge.call(hostDeviceID, retryOnTransportError: true) {
                 try await $0.fetchChatSession(sessionID)
             }
             cacheDeltaSnapshot(full, sessionID: sessionID, on: hostDeviceID)
             return full
         }
-        if response.isIncremental == true {
-            guard let cached else {
-                let full = try await bridge.call(hostDeviceID, retryOnTransportError: true) {
-                    try await $0.fetchChatSession(sessionID)
-                }
-                cacheDeltaSnapshot(full, sessionID: sessionID, on: hostDeviceID)
-                return full
-            }
-            let merged = Self.mergeIncremental(response, onto: cached.messages)
-            let digests = merged.map { RemoteChatMessageDigest(id: $0.id, digest: $0.contentDigest) }
-            let computedRevision = RemoteChatSessionDetail.revision(of: digests)
-            if let expected = response.session.sessionRevision, expected != computedRevision {
-                removeCachedSession(key)
-                let full = try await bridge.call(hostDeviceID, retryOnTransportError: true) {
-                    try await $0.fetchChatSession(sessionID)
-                }
-                cacheDeltaSnapshot(full, sessionID: sessionID, on: hostDeviceID)
-                return full
-            }
-            storeCachedSession(
-                CachedRemoteSession(revision: computedRevision, messages: merged, digests: digests), for: key)
-            return RemoteChatSessionDetail(session: response.session, messages: merged)
+        let key = SessionCacheKey(hostID: hostDeviceID, sessionID: sessionID)
+        let usesDelta = supportsDeltaSyncByHost[hostDeviceID] == true
+        guard let cached = usesDelta ? sessionDeltaCache[key] : nil else { return try await fetchFull() }
+        let response = try await bridge.call(hostDeviceID, retryOnTransportError: true) {
+            try await $0.fetchChatSession(
+                sessionID, sinceRevision: cached.revision, knownMessageDigests: cached.digests)
         }
-        cacheDeltaSnapshot(response, sessionID: sessionID, on: hostDeviceID)
-        return response
+        if response.unchanged == true {
+            touchCachedSession(key)
+            return RemoteChatSessionDetail(session: response.session, messages: cached.messages)
+        }
+        guard response.isIncremental == true else {
+            cacheDeltaSnapshot(response, sessionID: sessionID, on: hostDeviceID)
+            return response
+        }
+        let merged = Self.mergeIncremental(response, onto: cached.messages)
+        let digests = merged.map { RemoteChatMessageDigest(id: $0.id, digest: $0.contentDigest) }
+        let computedRevision = RemoteChatSessionDetail.revision(of: digests)
+        if let expected = response.session.sessionRevision, expected != computedRevision {
+            removeCachedSession(key)
+            return try await fetchFull()
+        }
+        storeCachedSession(
+            CachedRemoteSession(revision: computedRevision, messages: merged, digests: digests), for: key)
+        return RemoteChatSessionDetail(session: response.session, messages: merged)
     }
 
     private func cacheDeltaSnapshot(_ detail: RemoteChatSessionDetail, sessionID: UUID, on hostDeviceID: UUID) {
@@ -825,7 +815,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         case .frameTooLarge, .unauthorizedScope, .privateSpaceBlocked, .unknownCapability:
             return true
         case .timeout, .transportClosed, .notResponding, .invalidFrame, .peerRevoked, .handshakeFailed,
-            .requestFailed, .pairingExpired, .invalidInvite:
+            .requestFailed, .pairingExpired:
             return false
         }
     }
@@ -840,7 +830,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         switch linkError {
         case .timeout, .transportClosed, .notResponding, .invalidFrame: return true
         case .frameTooLarge, .unauthorizedScope, .privateSpaceBlocked, .unknownCapability, .peerRevoked,
-            .handshakeFailed, .requestFailed, .pairingExpired, .invalidInvite:
+            .handshakeFailed, .requestFailed, .pairingExpired:
             return false
         }
     }

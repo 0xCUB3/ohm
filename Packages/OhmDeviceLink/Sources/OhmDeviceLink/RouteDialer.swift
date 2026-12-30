@@ -1,7 +1,7 @@
 import Foundation
 import OhmCore
 
-// MARK: - Happy-Eyeballs Multi-Route Dialer (Bonjour LAN + Tailscale TCP/HTTPS)
+// MARK: - Happy-Eyeballs Multi-Route Dialer (Bonjour LAN + Tailscale TCP)
 
 /// Races only the raw transport connection (`transport.dial`) with Happy-Eyeballs staggering,
 /// closes every losing pipe cleanly, and runs ONE Noise handshake on the winning pipe so the
@@ -20,20 +20,6 @@ public enum DeviceLinkRouteDialer {
     public static let defaultBonjourHeadStart: Duration = .milliseconds(400)
     public static let defaultAttemptTimeout: Duration = .seconds(6)
 
-    public static func sortRoutes(_ routes: [LinkRoute]) -> [LinkRoute] {
-        routes.sorted { rank($0.kind) < rank($1.kind) }
-    }
-
-    public static func rank(_ kind: LinkRouteKind) -> Int {
-        switch kind {
-        case .bonjourLAN: 0
-        case .tailscaleTCP: 1
-        case .tailscaleHTTPS: 2
-        case .directURL: 3
-        case .cloudMailbox: 4
-        }
-    }
-
     /// Connects the fastest reachable route, closes all losing pipes, and establishes a single
     /// authenticated, key-pinned `SecureChannel` on the winner.
     public static func dial(
@@ -42,22 +28,20 @@ public enum DeviceLinkRouteDialer {
         expectedPeerFingerprint: String?,
         preSharedSecret: Data? = nil,
         asksToLink: Bool = false,
-        lanTransport: any LinkTransport,
-        directTransport: any LinkTransport,
+        transport: any LinkTransport,
         bonjourHeadStart: Duration = defaultBonjourHeadStart,
         attemptTimeout: Duration = defaultAttemptTimeout,
         handshakeTimeout: Duration? = nil
     ) async throws -> EstablishedLink {
-        let routes = sortRoutes(rawRoutes).filter { route in
-            transport(for: route.kind, lan: lanTransport, direct: directTransport) != nil
-        }
+        let reachable = rawRoutes.filter { transport.supportedKinds.contains($0.kind) }
+        let routes =
+            reachable.filter { $0.kind == .bonjourLAN } + reachable.filter { $0.kind != .bonjourLAN }
         guard !routes.isEmpty else { throw DeviceLinkError.transportClosed }
 
-        // Step 1: Race only raw TCP/WebSocket connections so the host never sees two Noise handshakes.
+        // Step 1: Race only raw connections so the host never sees two Noise handshakes.
         let winningPipe = try await racePipes(
             routes: routes,
-            lanTransport: lanTransport,
-            directTransport: directTransport,
+            transport: transport,
             bonjourHeadStart: bonjourHeadStart,
             attemptTimeout: attemptTimeout
         )
@@ -76,14 +60,12 @@ public enum DeviceLinkRouteDialer {
 
     private static func racePipes(
         routes: [LinkRoute],
-        lanTransport: any LinkTransport,
-        directTransport: any LinkTransport,
+        transport: any LinkTransport,
         bonjourHeadStart: Duration,
         attemptTimeout: Duration
     ) async throws -> ConnectedPipe {
         if routes.count == 1 {
             let route = routes[0]
-            let transport = transport(for: route.kind, lan: lanTransport, direct: directTransport)!
             let pipe = try await dialPipeWithTimeout(route: route, transport: transport, timeout: attemptTimeout)
             return ConnectedPipe(pipe: pipe, route: route)
         }
@@ -93,9 +75,6 @@ public enum DeviceLinkRouteDialer {
 
         return try await withThrowingTaskGroup(of: ConnectedPipe.self) { group in
             for (index, route) in routes.enumerated() {
-                guard let transport = transport(for: route.kind, lan: lanTransport, direct: directTransport) else {
-                    continue
-                }
                 let delay: Duration
                 if hasBonjour && hasRemote && route.kind != .bonjourLAN {
                     let remoteIndex = routes[..<index].filter { $0.kind != .bonjourLAN }.count
@@ -191,15 +170,5 @@ public enum DeviceLinkRouteDialer {
         } catch DeviceLinkError.timeout {
             throw DeviceLinkError.notResponding
         }
-    }
-
-    private static func transport(
-        for kind: LinkRouteKind,
-        lan: any LinkTransport,
-        direct: any LinkTransport
-    ) -> (any LinkTransport)? {
-        if lan.supportedKinds.contains(kind) { return lan }
-        if direct.supportedKinds.contains(kind) { return direct }
-        return nil
     }
 }

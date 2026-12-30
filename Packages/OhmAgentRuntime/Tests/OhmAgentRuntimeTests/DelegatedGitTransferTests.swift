@@ -192,7 +192,7 @@ struct DelegatedGitTransferTests {
             "--upload-pack=sh", "\(commit)^{commit}", "\(commit)\n",
         ]
         for bad in badSHAs {
-            #expect(!DelegatedGitTransfer.isValidCommitSHA(bad))
+            #expect(!GitName.isCommitSHA(bad))
             #expect(await !DelegatedGitTransfer.hasCommit(bad, in: repos.source.path))
             #expect(await DelegatedGitTransfer.diffStat(base: bad, head: commit, in: repos.source.path) == nil)
             await #expect(throws: DelegatedGitTransfer.Failure.invalidCommitSHA(bad)) {
@@ -212,7 +212,7 @@ struct DelegatedGitTransferTests {
             "refs/ohm/results//double", "--upload-pack=sh",
         ]
         for badRef in badRefs {
-            #expect(!DelegatedGitTransfer.isValidTargetRef(badRef))
+            #expect(!GitName.isOhmRef(badRef))
             await #expect(throws: DelegatedGitTransfer.Failure.invalidRefName(badRef)) {
                 try await DelegatedGitTransfer.importBundle(
                     validBundle, expectedHead: commit, intoRef: badRef, in: repos.target.path)

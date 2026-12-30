@@ -28,7 +28,7 @@ extension OhmDeviceLinkBridge {
         bundleProvider: @Sendable (_ knownCommits: [String]) async throws -> Data,
         on id: UUID
     ) async throws -> DelegatedRepoSyncResponse {
-        guard DelegatedGitWire.isValidCommitSHA(baseCommit) else {
+        guard GitName.isCommitSHA(baseCommit) else {
             return DelegatedRepoSyncResponse(status: .refused, message: "Invalid base commit SHA.")
         }
         let initial = DelegatedRepoSyncRequest(
@@ -65,7 +65,7 @@ extension OhmDeviceLinkBridge {
     func fetchDelegatedResult(
         taskID: UUID, baseCommit: String, workspacePath: String, on id: UUID
     ) async throws -> (response: DelegatedResultExportResponse, bundle: Data?) {
-        guard DelegatedGitWire.isValidCommitSHA(baseCommit) else {
+        guard GitName.isCommitSHA(baseCommit) else {
             return (DelegatedResultExportResponse(status: .refused, message: "Invalid base commit SHA."), nil)
         }
         let request = DelegatedResultExportRequest(

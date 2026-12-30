@@ -304,7 +304,7 @@ public actor FolderMover {
         branch: String? = nil,
         name folderName: String? = nil
     ) async throws -> String {
-        guard DelegatedGitTransfer.isValidCommitSHA(baseCommit) else {
+        guard GitName.isCommitSHA(baseCommit) else {
             throw Failure.refused("Invalid commit SHA: “\(baseCommit)”.")
         }
         guard OhmWorkspaceService.isDirectory(repoPath) else {
@@ -321,7 +321,7 @@ public actor FolderMover {
             throw Failure.refused("Commit \(baseCommit.prefix(12)) isn’t available in “\(name(repository.folder))”.")
         }
         if let branch {
-            guard DelegatedGitTransfer.hasSafeRefSyntax(branch), branch != "HEAD",
+            guard GitName.isSafeRef(branch), branch != "HEAD",
                 (try? await repository.runAsync(["check-ref-format", "refs/heads/\(branch)"])) != nil
             else {
                 throw Failure.refused("Invalid branch name: “\(branch)”.")

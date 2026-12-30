@@ -193,195 +193,130 @@ public final class BrowserToolsLinkCapability: LinkCapability {
     }
 }
 
+/// What a host does for the `"agents"` calls of its linked devices, each of which has the access its method needs.
+/// A host answers the calls it has something to say to, and the rest are unavailable on it.
+public protocol AgentRelayHosting: Sendable {
+    // MARK: - Actions - Chats
+
+    func listChatSessions() async -> RemoteChatList
+    func fetchChatSession(_ request: RemoteChatSessionRequest) async -> RemoteChatSessionDetail?
+    func fetchStepWork(_ request: RemoteStepWorkRequest) async -> AgentStepWork?
+    func fetchFile(_ request: ChatFileRequest) async -> ChatFilePiece?
+    func sendChatMessage(_ request: RemoteChatSendRequest, from peer: PeerContext) async -> RemoteChatSessionDetail?
+    func stopChatSession(_ id: UUID, turnID: String?) async -> Bool
+    func revokeLease(of id: UUID) async -> Bool
+    func restoreLease(of id: UUID) async -> Bool
+    func changeChat(_ id: UUID, _ change: ChatChange) async -> Bool
+    func writeChatTitle(_ request: ChatTitleRequest) async -> String?
+
+    // MARK: - Actions - Folders & Moves
+
+    func changeFolder(_ path: String, _ settings: ChatFolderSettings) async -> Bool
+    func browseFolders(_ request: FolderBrowseRequest) async -> FolderListing?
+    func moveChat(_ request: ChatMoveRequest, for peer: PeerContext) async -> ChatMoveAnswer?
+    func takePiece(_ piece: ChatMovePiece) async -> Bool
+    func takeChat(_ arrival: ChatMoveArrival) async -> ChatMoveAnswer?
+
+    // MARK: - Actions - Devices
+
+    func hearRoutes(_ routes: [LinkRoute], from peer: PeerContext) async
+    func provideRoutes() async -> [LinkRoute]
+    func hearPresence(_ report: DevicePresenceReport, from peer: PeerContext) async
+    func hearReceipt(_ receipt: AgentNotificationReceipt, from peer: PeerContext) async
+    func viewChat(_ id: UUID?, from peer: PeerContext) async
+    func requestAskAccess(from peer: PeerContext) async -> RemoteAccessUpgradeResponse
+
+    // MARK: - Actions - Provider Settings
+
+    func fetchProviderSettings(forceRefresh: Bool) async -> RemoteProviderSettingsSnapshot?
+    func updateProviderSettings(
+        _ patch: RemoteProviderSettingsPatch, from peer: PeerContext
+    ) async -> RemoteProviderSettingsSnapshot?
+
+    // MARK: - Actions - Delegated Repositories
+
+    func prepareDelegatedRepo(
+        _ request: DelegatedRepoSyncRequest, from peer: PeerContext
+    ) async -> DelegatedRepoSyncResponse
+    func receiveDelegatedBundleChunk(
+        _ chunk: DelegatedBundleChunkRequest, from peer: PeerContext
+    ) async -> DelegatedBundleChunkAck?
+    func exportDelegatedResult(
+        _ request: DelegatedResultExportRequest, from peer: PeerContext
+    ) async -> DelegatedResultExportResponse
+    func fetchDelegatedResultChunk(
+        _ request: DelegatedResultChunkRequest, from peer: PeerContext
+    ) async -> DelegatedResultChunkResponse?
+}
+
+extension AgentRelayHosting {
+    public func listChatSessions() async -> RemoteChatList { RemoteChatList([]) }
+    public func fetchChatSession(_: RemoteChatSessionRequest) async -> RemoteChatSessionDetail? { nil }
+    public func fetchStepWork(_: RemoteStepWorkRequest) async -> AgentStepWork? { nil }
+    public func fetchFile(_: ChatFileRequest) async -> ChatFilePiece? { nil }
+    public func sendChatMessage(_: RemoteChatSendRequest, from _: PeerContext) async -> RemoteChatSessionDetail? { nil }
+    public func stopChatSession(_: UUID, turnID _: String?) async -> Bool { false }
+    public func revokeLease(of _: UUID) async -> Bool { false }
+    public func restoreLease(of _: UUID) async -> Bool { false }
+    public func changeChat(_: UUID, _: ChatChange) async -> Bool { false }
+    public func writeChatTitle(_: ChatTitleRequest) async -> String? { nil }
+    public func changeFolder(_: String, _: ChatFolderSettings) async -> Bool { false }
+    public func browseFolders(_: FolderBrowseRequest) async -> FolderListing? { nil }
+    public func moveChat(_: ChatMoveRequest, for _: PeerContext) async -> ChatMoveAnswer? { nil }
+    public func takePiece(_: ChatMovePiece) async -> Bool { false }
+    public func takeChat(_: ChatMoveArrival) async -> ChatMoveAnswer? { nil }
+    public func hearRoutes(_: [LinkRoute], from _: PeerContext) async {}
+    public func provideRoutes() async -> [LinkRoute] { [] }
+    public func hearPresence(_: DevicePresenceReport, from _: PeerContext) async {}
+    public func hearReceipt(_: AgentNotificationReceipt, from _: PeerContext) async {}
+    public func viewChat(_: UUID?, from _: PeerContext) async {}
+    public func requestAskAccess(from peer: PeerContext) async -> RemoteAccessUpgradeResponse {
+        .init(
+            approved: false, grantedScope: peer.effectiveScope,
+            message: "Agents access requests aren’t supported on this host.")
+    }
+    public func fetchProviderSettings(forceRefresh _: Bool) async -> RemoteProviderSettingsSnapshot? { nil }
+    public func updateProviderSettings(
+        _: RemoteProviderSettingsPatch, from _: PeerContext
+    ) async -> RemoteProviderSettingsSnapshot? { nil }
+    public func prepareDelegatedRepo(
+        _: DelegatedRepoSyncRequest, from _: PeerContext
+    ) async -> DelegatedRepoSyncResponse {
+        .init(status: .refused, message: "Delegated repository sync isn’t supported on this host.")
+    }
+    public func receiveDelegatedBundleChunk(
+        _: DelegatedBundleChunkRequest, from _: PeerContext
+    ) async -> DelegatedBundleChunkAck? { nil }
+    public func exportDelegatedResult(
+        _: DelegatedResultExportRequest, from _: PeerContext
+    ) async -> DelegatedResultExportResponse {
+        .init(status: .refused, message: "Delegated result export isn’t supported on this host.")
+    }
+    public func fetchDelegatedResultChunk(
+        _: DelegatedResultChunkRequest, from _: PeerContext
+    ) async -> DelegatedResultChunkResponse? { nil }
+}
+
 /// Agent Relay capability routing remote Ask chats into the Mac's native Ask/Harness execution path.
 /// Listing and reading chats needs `.tabsOnly`; chatting, steering, stopping and Ask's settings need `.approve`
-/// (the Mac's permission mode holds what its agents then do, whoever asked); one-shot `run` keeps requiring `.fullControl`.
-public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
+/// (the Mac's permission mode holds what its agents then do, whoever asked).
+public final class AgentRelayCapability: LinkCapability {
+    // MARK: - Static Variables
+
     private static let unavailable = "Chat unavailable on this Mac"
     private static let settingsUnavailable = "Provider settings unavailable on this Mac"
 
-    public let id = "agents"
-    private let handler: @Sendable (LinkCall, PeerContext) async throws -> LinkReply
+    // MARK: - Variables
 
-    public init(
-        onListChatSessions: @escaping @Sendable () async -> RemoteChatList = { RemoteChatList([]) },
-        onFetchChatSession: @escaping @Sendable (UUID) async -> RemoteChatSessionDetail? = { _ in nil },
-        onFetchChatSessionRequest: (@Sendable (RemoteChatSessionRequest) async -> RemoteChatSessionDetail?)? = nil,
-        onFetchStepWork: @escaping @Sendable (RemoteStepWorkRequest) async -> AgentStepWork? = { _ in nil },
-        onFetchFile: @escaping @Sendable (ChatFileRequest) async -> ChatFilePiece? = { _ in nil },
-        onSendChatMessage: @escaping @Sendable (RemoteChatSendRequest, PeerContext) async -> RemoteChatSessionDetail? =
-            { _, _ in nil },
-        onStopChatSession: @escaping @Sendable (UUID, String?, PeerContext) async -> Bool = { _, _, _ in false },
-        onRevokeLease: @escaping @Sendable (UUID, PeerContext) async -> Bool = { _, _ in false },
-        onRestoreLease: @escaping @Sendable (UUID, PeerContext) async -> Bool = { _, _ in false },
-        onChangeChat: @escaping @Sendable (UUID, ChatChange) async -> Bool = { _, _ in false },
-        onChangeFolder: @escaping @Sendable (String, ChatFolderSettings) async -> Bool = { _, _ in false },
-        onBrowseFolders: @escaping @Sendable (FolderBrowseRequest) async -> FolderListing? = { _ in nil },
-        onMoveChat: @escaping @Sendable (ChatMoveRequest, PeerContext) async -> ChatMoveAnswer? = { _, _ in nil },
-        onTakePiece: @escaping @Sendable (ChatMovePiece) async -> Bool = { _ in false },
-        onTakeChat: @escaping @Sendable (ChatMoveArrival) async -> ChatMoveAnswer? = { _ in nil },
-        onHearRoutes: @escaping @Sendable ([LinkRoute], PeerContext) async -> Void = { _, _ in },
-        onProvideRoutes: @escaping @Sendable () async -> [LinkRoute] = { [] },
-        onPresence: @escaping @Sendable (DevicePresenceReport, PeerContext) async -> Void = { _, _ in },
-        onReceipt: @escaping @Sendable (AgentNotificationReceipt, PeerContext) async -> Void = { _, _ in },
-        onViewChat: @escaping @Sendable (UUID?, PeerContext) async -> Void = { _, _ in },
-        onFetchProviderSettings: @escaping @Sendable (Bool) async -> RemoteProviderSettingsSnapshot? = { _ in nil },
-        onUpdateProviderSettings:
-            @escaping @Sendable (RemoteProviderSettingsPatch, PeerContext) async -> RemoteProviderSettingsSnapshot? = {
-                _, _ in nil
-            },
-        onWriteTitle: @escaping @Sendable (ChatTitleRequest) async -> String? = { _ in nil },
-        onPrepareDelegatedRepo:
-            @escaping @Sendable (DelegatedRepoSyncRequest, PeerContext) async -> DelegatedRepoSyncResponse = { _, _ in
-                DelegatedRepoSyncResponse(
-                    status: .refused, message: "Delegated repository sync isn’t supported on this host.")
-            },
-        onUploadDelegatedChunk:
-            @escaping @Sendable (DelegatedBundleChunkRequest, PeerContext) async -> DelegatedBundleChunkAck? = {
-                _, _ in nil
-            },
-        onExportDelegatedResult:
-            @escaping @Sendable (DelegatedResultExportRequest, PeerContext) async -> DelegatedResultExportResponse = {
-                _, _ in
-                DelegatedResultExportResponse(
-                    status: .refused, message: "Delegated result export isn’t supported on this host.")
-            },
-        onFetchDelegatedChunk:
-            @escaping @Sendable (DelegatedResultChunkRequest, PeerContext) async -> DelegatedResultChunkResponse? = {
-                _, _ in nil
-            },
-        onRequestAskAccess: @escaping @Sendable (PeerContext) async -> RemoteAccessUpgradeResponse = { peer in
-            RemoteAccessUpgradeResponse(
-                approved: peer.effectiveScope >= .approve, grantedScope: peer.effectiveScope,
-                message: peer.effectiveScope >= .approve
-                    ? nil : "Agents access requests aren’t supported on this host.")
-        },
-        onRunRemoteAsk: @escaping @Sendable (RemoteAskRequest, PeerContext) async -> RemoteAskResponse
-    ) {
-        self.handler = { call, peer in
-            switch call.method {
-            case "run":
-                let response = await onRunRemoteAsk(try DeviceLinkCodec.decode(RemoteAskRequest.self, from: call), peer)
-                return LinkReply(
-                    callID: call.callID, ok: response.accepted, payload: try DeviceLinkCodec.encode(response))
-            case "sessions":
-                var list = await onListChatSessions()
-                list.allowsRemoteTakeover = peer.allowsRemoteTakeover
-                return try DeviceLinkCodec.reply(call, list)
-            case "session":
-                return try await Self.optional(call, RemoteChatSessionRequest.self) { req in
-                    if let onFetchChatSessionRequest {
-                        return await onFetchChatSessionRequest(req)
-                    }
-                    return await onFetchChatSession(req.sessionID)
-                }
-            case "work": return try await Self.optional(call, RemoteStepWorkRequest.self, onFetchStepWork)
-            case "file": return try await Self.optional(call, ChatFileRequest.self, onFetchFile)
-            case "send":
-                return try await Self.optional(call, RemoteChatSendRequest.self) { await onSendChatMessage($0, peer) }
-            case "stop": return try await Self.bool(call) { await onStopChatSession($0.sessionID, $0.turnID, peer) }
-            case "revokeLease": return try await Self.bool(call) { await onRevokeLease($0.sessionID, peer) }
-            case "restoreLease": return try await Self.bool(call) { await onRestoreLease($0.sessionID, peer) }
-            case "change":
-                return try await Self.ack(call, RemoteChatChangeRequest.self) {
-                    await onChangeChat($0.sessionID, $0.change)
-                }
-            case "changeFolder":
-                return try await Self.ack(call, RemoteFolderChangeRequest.self) {
-                    await onChangeFolder($0.path, $0.settings)
-                }
-            case "browseFolders": return try await Self.optional(call, FolderBrowseRequest.self, onBrowseFolders)
-            case "moveChat": return try await Self.optional(call, ChatMoveRequest.self) { await onMoveChat($0, peer) }
-            case "movePiece": return try await Self.ack(call, ChatMovePiece.self, onTakePiece)
-            case "takeChat": return try await Self.optional(call, ChatMoveArrival.self, onTakeChat)
-            case "routes":
-                let safe = Self.safeRoutes(try DeviceLinkCodec.decode([LinkRoute].self, from: call))
-                if !safe.isEmpty { await onHearRoutes(safe, peer) }
-                return try DeviceLinkCodec.reply(call, Self.safeRoutes(await onProvideRoutes()))
-            case AgentNotificationEvent.presenceMethod:
-                await onPresence(try DeviceLinkCodec.decode(DevicePresenceReport.self, from: call), peer)
-                return LinkReply(callID: call.callID)
-            case AgentNotificationEvent.receiptMethod:
-                await onReceipt(try DeviceLinkCodec.decode(AgentNotificationReceipt.self, from: call), peer)
-                return LinkReply(callID: call.callID)
-            case "view":
-                await onViewChat(try DeviceLinkCodec.decode(UUID?.self, from: call), peer)
-                return LinkReply(callID: call.callID)
-            case "settings":
-                let req = (try? DeviceLinkCodec.decode(RemoteProviderSettingsRequest.self, from: call)) ?? .init()
-                return try DeviceLinkCodec.optionalReply(
-                    call, await onFetchProviderSettings(req.forceRefresh)?.redactedForRemote(),
-                    unavailable: Self.settingsUnavailable)
-            case "updateSettings":
-                let patch = try DeviceLinkCodec.decode(RemoteProviderSettingsPatch.self, from: call)
-                let localOnly = patch.localOnlyRemoteFields
-                guard localOnly.isEmpty else {
-                    return .failure(
-                        callID: call.callID,
-                        message: "Modifying \(localOnly.joined(separator: ", ")) can only be changed on that Mac.")
-                }
-                return try DeviceLinkCodec.optionalReply(
-                    call, await onUpdateProviderSettings(patch, peer)?.redactedForRemote(),
-                    unavailable: Self.settingsUnavailable)
-            case "title":
-                let req = try DeviceLinkCodec.decode(ChatTitleRequest.self, from: call)
-                return try DeviceLinkCodec.reply(call, await onWriteTitle(req))
-            case DelegatedGitWire.prepareMethod:
-                guard peer.effectiveScope >= .approve else {
-                    return .failure(
-                        callID: call.callID,
-                        message: DeviceLinkError.unauthorizedScope(required: .approve, granted: peer.effectiveScope)
-                            .localizedDescription)
-                }
-                let req = try DeviceLinkCodec.decode(DelegatedRepoSyncRequest.self, from: call)
-                return try DeviceLinkCodec.reply(call, await onPrepareDelegatedRepo(req, peer))
-            case DelegatedGitWire.uploadChunkMethod:
-                guard peer.effectiveScope >= .approve else {
-                    return .failure(
-                        callID: call.callID,
-                        message: DeviceLinkError.unauthorizedScope(required: .approve, granted: peer.effectiveScope)
-                            .localizedDescription)
-                }
-                let chunk = try DeviceLinkCodec.decode(DelegatedBundleChunkRequest.self, from: call)
-                guard chunk.offset >= 0, chunk.data.count <= DelegatedGitWire.maxChunkBytes,
-                    chunk.offset <= DelegatedGitWire.maxBundleBytes - chunk.data.count
-                else {
-                    return .failure(callID: call.callID, message: "Bundle chunk exceeds allowed bounds.")
-                }
-                return try DeviceLinkCodec.optionalReply(
-                    call, await onUploadDelegatedChunk(chunk, peer), unavailable: "Bundle transfer unavailable.")
-            case DelegatedGitWire.fetchResultMethod:
-                guard peer.effectiveScope >= .approve else {
-                    return .failure(
-                        callID: call.callID,
-                        message: DeviceLinkError.unauthorizedScope(required: .approve, granted: peer.effectiveScope)
-                            .localizedDescription)
-                }
-                let req = try DeviceLinkCodec.decode(DelegatedResultExportRequest.self, from: call)
-                return try DeviceLinkCodec.reply(call, await onExportDelegatedResult(req, peer))
-            case DelegatedGitWire.fetchResultChunkMethod:
-                guard peer.effectiveScope >= .approve else {
-                    return .failure(
-                        callID: call.callID,
-                        message: DeviceLinkError.unauthorizedScope(required: .approve, granted: peer.effectiveScope)
-                            .localizedDescription)
-                }
-                let req = try DeviceLinkCodec.decode(DelegatedResultChunkRequest.self, from: call)
-                guard req.offset >= 0, req.maxBytes > 0, req.maxBytes <= DelegatedGitWire.maxChunkBytes else {
-                    return .failure(callID: call.callID, message: "Bundle chunk request exceeds allowed bounds.")
-                }
-                return try DeviceLinkCodec.optionalReply(
-                    call, await onFetchDelegatedChunk(req, peer), unavailable: "Bundle export unavailable.")
-            case "requestAccess":
-                let response =
-                    peer.effectiveScope >= .approve
-                    ? RemoteAccessUpgradeResponse(approved: true, grantedScope: peer.effectiveScope)
-                    : await onRequestAskAccess(peer)
-                return try DeviceLinkCodec.reply(call, response)
-            default: return .failure(callID: call.callID, message: "Unknown agents method '\(call.method)'")
-            }
-        }
-    }
+    public let id = "agents"
+    private let host: @Sendable () -> (any AgentRelayHosting)?
+
+    // MARK: - Initializers
+
+    /// `host` may answer nil once the host is gone, so one that keeps this capability isn't kept by it.
+    public init(host: @escaping @Sendable () -> (any AgentRelayHosting)?) { self.host = host }
+
+    // MARK: - Actions
 
     public func minimumScope(for method: String) -> DeviceLinkScope {
         switch method {
@@ -392,28 +327,125 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
             DelegatedGitWire.fetchResultMethod, DelegatedGitWire.fetchResultChunkMethod:
             .approve
         case AgentNotificationEvent.presenceMethod, AgentNotificationEvent.receiptMethod: AgentNotificationEvent.scope
-        case "run": .fullControl
-        default: .tabsOnly  // The handler rejects unknown methods at every scope.
+        default: .tabsOnly  // `serve` rejects unknown methods at every scope.
         }
     }
 
-    public func serve(_ call: LinkCall, peer: PeerContext) async throws -> LinkReply { try await handler(call, peer) }
+    public func serve(_ call: LinkCall, peer: PeerContext) async throws -> LinkReply {
+        let required = minimumScope(for: call.method)
+        guard peer.effectiveScope >= required else {
+            return .failure(
+                callID: call.callID,
+                message: DeviceLinkError.unauthorizedScope(required: required, granted: peer.effectiveScope)
+                    .localizedDescription)
+        }
+        guard let host = host() else { return .failure(callID: call.callID, message: Self.unavailable) }
+        switch call.method {
+        case "sessions":
+            var list = await host.listChatSessions()
+            list.allowsRemoteTakeover = peer.allowsRemoteTakeover
+            return try DeviceLinkCodec.reply(call, list)
+        case "session": return try await Self.optional(call, host.fetchChatSession)
+        case "work": return try await Self.optional(call, host.fetchStepWork)
+        case "file": return try await Self.optional(call, host.fetchFile)
+        case "send": return try await Self.optional(call) { await host.sendChatMessage($0, from: peer) }
+        case "stop": return try await Self.bool(call) { await host.stopChatSession($0.sessionID, turnID: $0.turnID) }
+        case "revokeLease": return try await Self.bool(call) { await host.revokeLease(of: $0.sessionID) }
+        case "restoreLease": return try await Self.bool(call) { await host.restoreLease(of: $0.sessionID) }
+        case "change":
+            return try await Self.ack(call) { (request: RemoteChatChangeRequest) in
+                await host.changeChat(request.sessionID, request.change)
+            }
+        case "changeFolder":
+            return try await Self.ack(call) { (request: RemoteFolderChangeRequest) in
+                await host.changeFolder(request.path, request.settings)
+            }
+        case "browseFolders": return try await Self.optional(call, host.browseFolders)
+        case "moveChat": return try await Self.optional(call) { await host.moveChat($0, for: peer) }
+        case "movePiece": return try await Self.ack(call, host.takePiece)
+        case "takeChat": return try await Self.optional(call, host.takeChat)
+        case "routes":
+            let safe = Self.safeRoutes(try DeviceLinkCodec.decode([LinkRoute].self, from: call))
+            if !safe.isEmpty { await host.hearRoutes(safe, from: peer) }
+            return try DeviceLinkCodec.reply(call, Self.safeRoutes(await host.provideRoutes()))
+        case AgentNotificationEvent.presenceMethod:
+            await host.hearPresence(try DeviceLinkCodec.decode(DevicePresenceReport.self, from: call), from: peer)
+            return LinkReply(callID: call.callID)
+        case AgentNotificationEvent.receiptMethod:
+            await host.hearReceipt(try DeviceLinkCodec.decode(AgentNotificationReceipt.self, from: call), from: peer)
+            return LinkReply(callID: call.callID)
+        case "view":
+            await host.viewChat(try DeviceLinkCodec.decode(UUID?.self, from: call), from: peer)
+            return LinkReply(callID: call.callID)
+        case "settings":
+            let request = (try? DeviceLinkCodec.decode(RemoteProviderSettingsRequest.self, from: call)) ?? .init()
+            return try DeviceLinkCodec.optionalReply(
+                call, await host.fetchProviderSettings(forceRefresh: request.forceRefresh)?.redactedForRemote(),
+                unavailable: Self.settingsUnavailable)
+        case "updateSettings":
+            let patch = try DeviceLinkCodec.decode(RemoteProviderSettingsPatch.self, from: call)
+            let localOnly = patch.localOnlyRemoteFields
+            guard localOnly.isEmpty else {
+                return .failure(
+                    callID: call.callID,
+                    message: "Modifying \(localOnly.joined(separator: ", ")) can only be changed on that Mac.")
+            }
+            return try DeviceLinkCodec.optionalReply(
+                call, await host.updateProviderSettings(patch, from: peer)?.redactedForRemote(),
+                unavailable: Self.settingsUnavailable)
+        case "title":
+            let request = try DeviceLinkCodec.decode(ChatTitleRequest.self, from: call)
+            return try DeviceLinkCodec.reply(call, await host.writeChatTitle(request))
+        case DelegatedGitWire.prepareMethod:
+            let request = try DeviceLinkCodec.decode(DelegatedRepoSyncRequest.self, from: call)
+            return try DeviceLinkCodec.reply(call, await host.prepareDelegatedRepo(request, from: peer))
+        case DelegatedGitWire.uploadChunkMethod:
+            let chunk = try DeviceLinkCodec.decode(DelegatedBundleChunkRequest.self, from: call)
+            guard chunk.offset >= 0, chunk.data.count <= DelegatedGitWire.maxChunkBytes,
+                chunk.offset <= DelegatedGitWire.maxBundleBytes - chunk.data.count
+            else {
+                return .failure(callID: call.callID, message: "Bundle chunk exceeds allowed bounds.")
+            }
+            return try DeviceLinkCodec.optionalReply(
+                call, await host.receiveDelegatedBundleChunk(chunk, from: peer),
+                unavailable: "Bundle transfer unavailable.")
+        case DelegatedGitWire.fetchResultMethod:
+            let request = try DeviceLinkCodec.decode(DelegatedResultExportRequest.self, from: call)
+            return try DeviceLinkCodec.reply(call, await host.exportDelegatedResult(request, from: peer))
+        case DelegatedGitWire.fetchResultChunkMethod:
+            let request = try DeviceLinkCodec.decode(DelegatedResultChunkRequest.self, from: call)
+            guard request.offset >= 0, request.maxBytes > 0, request.maxBytes <= DelegatedGitWire.maxChunkBytes else {
+                return .failure(callID: call.callID, message: "Bundle chunk request exceeds allowed bounds.")
+            }
+            return try DeviceLinkCodec.optionalReply(
+                call, await host.fetchDelegatedResultChunk(request, from: peer),
+                unavailable: "Bundle export unavailable.")
+        case "requestAccess":
+            let response =
+                peer.effectiveScope >= .approve
+                ? RemoteAccessUpgradeResponse(approved: true, grantedScope: peer.effectiveScope)
+                : await host.requestAskAccess(from: peer)
+            return try DeviceLinkCodec.reply(call, response)
+        default: return .failure(callID: call.callID, message: "Unknown agents method '\(call.method)'")
+        }
+    }
 
     private static func safeRoutes(_ routes: [LinkRoute]) -> [LinkRoute] {
         Array(routes.lazy.filter(\.staysInOwnNetworks).prefix(8))
     }
 
     private static func optional<Req: Decodable, Res: Encodable>(
-        _ call: LinkCall, _ type: Req.Type, _ body: (Req) async -> Res?
+        _ call: LinkCall, _ body: (Req) async -> Res?
     ) async throws -> LinkReply {
-        let value = await body(try DeviceLinkCodec.decode(type, from: call))
+        let value = await body(try DeviceLinkCodec.decode(Req.self, from: call))
         return try DeviceLinkCodec.optionalReply(call, value, unavailable: unavailable)
     }
 
     private static func ack<Req: Decodable>(
-        _ call: LinkCall, _ type: Req.Type, _ body: (Req) async -> Bool
+        _ call: LinkCall, _ body: (Req) async -> Bool
     ) async throws -> LinkReply {
-        try DeviceLinkCodec.ack(call, await body(DeviceLinkCodec.decode(type, from: call)), unavailable: unavailable)
+        DeviceLinkCodec.ack(
+            call, await body(try DeviceLinkCodec.decode(Req.self, from: call)), unavailable: unavailable)
     }
 
     private static func bool(
@@ -480,68 +512,6 @@ public final class ApprovalsLinkCapability: LinkCapability, @unchecked Sendable 
             return LinkReply(callID: call.callID, ok: ok, errorMessage: ok ? nil : "Question no longer pending")
         default: return .failure(callID: call.callID, message: "Unknown approvals method '\(call.method)'")
         }
-    }
-}
-
-/// Tracks pending remote tool approvals synchronously inside one owning actor.
-public final class RemoteApprovalLedger {
-    // MARK: - Types
-    private struct Entry {
-        let sessionID: UUID
-        let turnID: UUID
-        let messageID: UUID
-        let continuation: CheckedContinuation<Bool, Never>
-        var timeoutTask: Task<Void, Never>?
-    }
-    // MARK: - Variables
-    public let timeout: Duration
-    private var entries: [UUID: Entry] = [:]
-    // MARK: - Initializers
-    public init(timeout: Duration = .seconds(180)) { self.timeout = timeout }
-    // MARK: - Actions
-    public func register(
-        approvalID: UUID, sessionID: UUID, turnID: UUID, messageID: UUID,
-        continuation: CheckedContinuation<Bool, Never>, onTimeout: @escaping @Sendable (UUID) async -> Void
-    ) {
-        if let displaced = entries.removeValue(forKey: approvalID) { finish(displaced, returning: false) }
-        let timeoutDuration = timeout
-        let timeoutTask = Task {
-            do { try await Task.sleep(for: timeoutDuration) } catch { return }
-            guard !Task.isCancelled else { return }
-            await onTimeout(approvalID)
-        }
-        entries[approvalID] = Entry(
-            sessionID: sessionID, turnID: turnID, messageID: messageID,
-            continuation: continuation, timeoutTask: timeoutTask)
-    }
-    public func isPending(_ approvalID: UUID) -> Bool { entries[approvalID] != nil }
-    public func resolve(
-        approvalID: UUID, approved: Bool, isTurnActive: (UUID, UUID) -> Bool = { _, _ in true }
-    ) -> (answered: Bool, sessionID: UUID, messageID: UUID)? {
-        guard let entry = entries.removeValue(forKey: approvalID) else { return nil }
-        let active = isTurnActive(entry.sessionID, entry.turnID)
-        finish(entry, returning: active ? approved : false)
-        return (active, entry.sessionID, entry.messageID)
-    }
-    public func cancel(approvalID: UUID) -> (sessionID: UUID, messageID: UUID)? {
-        guard let entry = entries.removeValue(forKey: approvalID) else { return nil }
-        finish(entry, returning: false)
-        return (entry.sessionID, entry.messageID)
-    }
-    public func denyAll(sessionID: UUID, turnID: UUID?) -> [(approvalID: UUID, sessionID: UUID, messageID: UUID)] {
-        guard !entries.isEmpty else { return [] }
-        let cleared = entries.compactMap { id, entry -> (approvalID: UUID, sessionID: UUID, messageID: UUID)? in
-            entry.sessionID == sessionID && (turnID == nil || entry.turnID == turnID)
-                ? (id, entry.sessionID, entry.messageID) : nil
-        }
-        for item in cleared {
-            if let entry = entries.removeValue(forKey: item.approvalID) { finish(entry, returning: false) }
-        }
-        return cleared
-    }
-    private func finish(_ entry: Entry, returning value: Bool) {
-        entry.timeoutTask?.cancel()
-        entry.continuation.resume(returning: value)
     }
 }
 

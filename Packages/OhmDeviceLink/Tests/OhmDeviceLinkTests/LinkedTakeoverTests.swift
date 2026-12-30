@@ -351,17 +351,16 @@ struct LinkedTakeoverTests {
             onPeerPaired: { _ in }
         )
         await server.register(
-            AgentRelayCapability(
-                onRevokeLease: { id, _ in
+            RelayStub(
+                onRevokeLease: { id in
                     leaseActions.withLock { $0.append("revoke:\(id.uuidString)") }
                     return id == targetSessionID
                 },
-                onRestoreLease: { id, _ in
+                onRestoreLease: { id in
                     leaseActions.withLock { $0.append("restore:\(id.uuidString)") }
                     return id == targetSessionID
-                },
-                onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "", summary: "") }
-            )
+                }
+            ).capability
         )
         await server.startHosting()
         defer { Task { await server.stopHosting() } }

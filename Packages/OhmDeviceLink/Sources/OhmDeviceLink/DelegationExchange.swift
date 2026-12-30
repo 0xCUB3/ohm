@@ -1,6 +1,6 @@
 import Foundation
 
-// MARK: - Constants & Validation
+// MARK: - Constants
 
 /// Wire contract for exact-commit multi-Mac Git delegation over Device Link.
 ///
@@ -20,43 +20,12 @@ public enum DelegatedGitWire {
     public static let maxKnownCommits = 16
     public static let resultRefPrefix = "refs/ohm/results/"
     public static let baseRefPrefix = "refs/ohm/base/"
-    private static let allowedRefPrefix = "refs/ohm/"
 
     public static let methods: Set<String> = [
         prepareMethod, uploadChunkMethod, fetchResultMethod, fetchResultChunkMethod,
     ]
 
-    // MARK: - Actions - Validation
-
-    /// Returns true strictly for 40-character lowercase hexadecimal Git commit SHAs.
-    public static func isValidCommitSHA(_ sha: String) -> Bool {
-        guard sha.utf8.count == 40 else { return false }
-        return sha.utf8.allSatisfy { byte in
-            (byte >= 0x30 && byte <= 0x39) || (byte >= 0x61 && byte <= 0x66)
-        }
-    }
-
-    /// Returns true strictly for safe namespaced target refs under `refs/ohm/`.
-    public static func isValidOhmRef(_ refName: String) -> Bool {
-        guard refName.hasPrefix(allowedRefPrefix), refName.count > allowedRefPrefix.count else { return false }
-        return hasSafeRefSyntax(refName)
-    }
-
-    /// Returns true strictly for safe Git ref syntax without traversal, lock suffixes, or option prefixes.
-    public static func hasSafeRefSyntax(_ ref: String) -> Bool {
-        guard !ref.isEmpty, !ref.hasPrefix("-"), !ref.hasPrefix("/"), !ref.hasSuffix("/") else { return false }
-        guard !ref.contains(".."), !ref.contains("//"), !ref.contains("@{") else { return false }
-        let allowed = ref.utf8.allSatisfy { byte in
-            (byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x5A)
-                || (byte >= 0x61 && byte <= 0x7A) || byte == 0x2D || byte == 0x2E
-                || byte == 0x2F || byte == 0x5F
-        }
-        guard allowed else { return false }
-        return ref.split(separator: "/", omittingEmptySubsequences: false).allSatisfy { component in
-            !component.isEmpty && !component.hasPrefix(".") && !component.hasSuffix(".")
-                && !component.hasSuffix(".lock")
-        }
-    }
+    // MARK: - Actions - Refs
 
     /// Canonical result ref imported on the coordinator repo for a delegated task.
     public static func resultRef(for taskID: UUID) -> String {
