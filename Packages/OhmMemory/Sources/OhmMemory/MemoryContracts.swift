@@ -267,7 +267,7 @@ public struct MemoryAccessContext: Sendable, Equatable, Hashable, Codable {
         get { lockedSpace == true }
         set { lockedSpace = newValue }
     }
-    var blocked: Bool { isPrivateSpace || isLockedSpace }
+    public var blocked: Bool { isPrivateSpace || isLockedSpace }
     public var origin: String?
     public var host: String?
     public var projectSlug: String?
@@ -482,7 +482,6 @@ public enum MemoryNoteError: Error, Sendable, Equatable {
     case blockNotFound(String)
     case notVisible(String)
     case invalidNote(String)
-    case legacyBlockReadOnly(String)
     case digestMismatch(expected: String, actual: String)
     case refusedContent
     case transactionNotFound(String)

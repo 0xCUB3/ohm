@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// A plain editor for filter rules: the person's own, or a list they added as
 /// text. It names each line Ohm can't use and why, and leads to it, and takes
@@ -16,7 +15,7 @@ struct OrbitFilterRulesEditor: View {
     @State private var shownLine: Int?
     @State private var failure: String?
     @State private var choosesFile = false
-    @State private var export: OrbitFilterFile?
+    @State private var export: OrbitSettingsExport?
     private let saved: String
 
     @Environment(\.dismiss) private var dismiss
@@ -46,7 +45,7 @@ struct OrbitFilterRulesEditor: View {
             .fileImporter(isPresented: $choosesFile, allowedContentTypes: [.plainText, .data]) { result in
                 do { try append(contentsOf: result.get()) } catch { failure = error.localizedDescription }
             }
-            .orbitFilterFileExporter($export)
+            .orbitSettingsExporter($export, failure: $failure)
             .interactiveDismissDisabled(text != saved)
     }
 
@@ -142,47 +141,12 @@ struct OrbitFilterRulesEditor: View {
     }
 
     private func append(contentsOf file: URL) throws {
-        let isScoped = file.startAccessingSecurityScopedResource()
-        defer { if isScoped { file.stopAccessingSecurityScopedResource() } }
-        let added = String(decoding: try Data(contentsOf: file), as: UTF8.self)
+        let added = try file.readPickedText()
         text += (text.isEmpty || text.hasSuffix("\n") ? "" : "\n") + added
         failure = nil
     }
 
     private func exportFile() {
-        export = OrbitFilterFile(text: text, type: .plainText, name: title)
-    }
-}
-
-/// A text file the ad blocker's screens export.
-struct OrbitFilterFile: FileDocument {
-    static let readableContentTypes: [UTType] = []
-    static let writableContentTypes: [UTType] = [.plainText, .json]
-
-    let text: String
-    let type: UTType
-    let name: String
-
-    init(text: String, type: UTType, name: String) {
-        self.text = text
-        self.type = type
-        self.name = name
-    }
-
-    init(configuration: ReadConfiguration) throws { throw CocoaError(.featureUnsupported) }
-
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: Data(text.utf8))
-    }
-}
-
-extension View {
-    /// Asks where to put `file`, while there is one.
-    func orbitFilterFileExporter(_ file: Binding<OrbitFilterFile?>) -> some View {
-        fileExporter(
-            isPresented: Binding(get: { file.wrappedValue != nil }, set: { if !$0 { file.wrappedValue = nil } }),
-            document: file.wrappedValue, contentType: file.wrappedValue?.type ?? .plainText,
-            defaultFilename: file.wrappedValue?.name
-        ) { _ in }
+        export = OrbitSettingsExport(Data(text.utf8), type: .plainText, name: title)
     }
 }

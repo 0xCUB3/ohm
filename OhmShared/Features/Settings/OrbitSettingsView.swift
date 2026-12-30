@@ -266,6 +266,11 @@ struct OrbitSettingsView: View {
             .scrollBounceBehavior(.basedOnSize)
             .scrollIndicators(.never)
             .orbitWhatsNew(isPresented: $showsWhatsNew)
+            .sheet(isPresented: Bindable(OhmMenuBarWatcher.shared).showsSettings) {
+                OrbitSettingsSheet(height: nil) {
+                    OrbitSettingsForm(margin: 0) { OrbitActivityWatcherSettingsRows() }
+                }
+            }
             .onChange(of: showsWhatsNew) { reportHeight() }
             .onChange(of: sectionSelection) { showsWhatsNew = false }
             .onChange(of: aiFeatures.isEnabled, initial: true) { _, enabled in

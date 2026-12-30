@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 
 // MARK: - Types
 
@@ -68,20 +67,14 @@ extension MemoryVault {
     /// Read-only notes from the folders the person added that match `query`. Zero I/O in a Private Space.
     func externalCandidates(context: MemoryAccessContext, query: String, limit: Int) async -> [MemoryRouteCandidate] {
         guard let (index, folders) = externalNotes(for: context) else { return [] }
-        return await index.candidates(in: folders, query: query, limit: limit, pins: usesSessionPins ? [:] : nil)
+        return await index.candidates(in: folders, query: query, limit: limit)
     }
-    /// Those notes as a listing shows them: matches of `query` best first, or all of them, newest first.
+    /// Every note in those folders as a listing shows it, newest first.
     public func externalNoteSummaries(
-        context: MemoryAccessContext, query: String? = nil, limit: Int = 200
+        context: MemoryAccessContext, limit: Int = 200
     ) async -> [MemoryNoteSummary] {
         guard let (index, folders) = externalNotes(for: context) else { return [] }
-        let found =
-            if let query {
-                await index.candidates(in: folders, query: query, limit: limit, pins: usesSessionPins ? [:] : nil)
-            } else {
-                await index.notes(in: folders, limit: limit)
-            }
-        return found.map {
+        return await index.notes(in: folders, limit: limit).map {
             MemoryNoteSummary(
                 id: $0.id, owner: $0.owner, relativePath: $0.file, kind: .note, title: $0.title,
                 scopeLabel: $0.scopeLabel, excerpt: $0.excerpt, tokenCost: $0.tokenCost, isPinned: false,
@@ -115,6 +108,7 @@ extension MemoryVault {
             externalIndex
             ?? ExternalMemoryIndex(
                 databaseURL: externalIndexDatabaseURL,
+                pinSuite: externalPinSuite,
                 foldersProvider: externalFoldersProvider)
         externalIndex = index
         return (index, folders)
@@ -180,36 +174,26 @@ extension MemoryVault {
 
 extension MemorySearchIndex {
     func noteSummaries(owners: [MemoryOwner], query: String?, limit: Int) throws -> [MemoryNoteSummary] {
-        let handle = try openIfNeeded()
+        let handle = try open()
         let columns =
             "b.id, b.file, b.kind, b.title, b.scope_label, b.excerpt, b.token_cost, b.pin, b.muted, b.approved, b.updated_at, \(Self.effectiveExpiry), b.hit_count, b.last_used_at, b.status"
         let expressions = query.map { Self.matchExpressions(for: $0, columns: "{title excerpt}") } ?? []
         var found: [(summary: MemoryNoteSummary, rank: Double)] = []
         for owner in owners {
-            let row = { (stmt: OpaquePointer) in (self.summary(stmt, owner: owner), sqlite3_column_double(stmt, 15)) }
+            let read = { (row: SQLiteHandleBox.Row) in (Self.summary(row, owner: owner), row.real(15)) }
             guard !expressions.isEmpty else {
-                found += try queryRows(
-                    handle,
+                found += try handle.rows(
                     "SELECT \(columns), 0 FROM blocks b WHERE b.owner = ?1 ORDER BY b.pin DESC, b.updated_at DESC, b.id LIMIT ?2",
-                    bind: {
-                        self.bindText($0, 1, owner.rawValue)
-                        sqlite3_bind_int($0, 2, Int32(limit))
-                    }, row: row)
+                    [.text(owner.rawValue), .number(Int64(limit))], read)
                 continue
             }
-            guard let fts = try knownFTSTable(handle, for: owner) else { continue }
+            guard let fts = try knownFTSTable(for: owner) else { continue }
             for expression in expressions {
-                let rows = try queryRows(
-                    handle,
+                let rows = try handle.rows(
                     """
                     SELECT \(columns), bm25(\(fts), 3.0, 1.0) FROM \(fts) JOIN blocks b ON b.rid = \(fts).rowid
                     WHERE \(fts) MATCH ?1 AND b.owner = ?2 ORDER BY bm25(\(fts), 3.0, 1.0) LIMIT ?3
-                    """,
-                    bind: {
-                        self.bindText($0, 1, expression)
-                        self.bindText($0, 2, owner.rawValue)
-                        sqlite3_bind_int($0, 3, Int32(limit))
-                    }, row: row)
+                    """, [.text(expression), .text(owner.rawValue), .number(Int64(limit))], read)
                 found += rows
                 if !rows.isEmpty { break }
             }
@@ -225,40 +209,22 @@ extension MemorySearchIndex {
     }
 
     func blockCounts(owners: [MemoryOwner]) throws -> [MemoryOwner: Int] {
-        let handle = try openIfNeeded()
+        let handle = try open()
         var counts: [MemoryOwner: Int] = [:]
         for owner in owners {
-            counts[owner] = try queryRows(
-                handle, "SELECT COUNT(*) FROM blocks WHERE owner = ?1",
-                bind: { self.bindText($0, 1, owner.rawValue) }, row: { Int(sqlite3_column_int64($0, 0)) }
-            ).first
+            counts[owner] = Int(
+                try handle.scalar("SELECT COUNT(*) FROM blocks WHERE owner = ?1", [.text(owner.rawValue)]))
         }
         return counts
     }
 
-    private func summary(_ stmt: OpaquePointer, owner: MemoryOwner) -> MemoryNoteSummary {
-        let expiresAt: Date? =
-            sqlite3_column_type(stmt, 11) == SQLITE_NULL
-            ? nil
-            : Date(timeIntervalSince1970: sqlite3_column_double(stmt, 11))
-        return MemoryNoteSummary(
-            id: textColumn(stmt, 0),
-            owner: owner,
-            relativePath: textColumn(stmt, 1),
-            kind: MemoryBlockMetadata.Kind(rawValue: textColumn(stmt, 2)) ?? .note,
-            title: textColumn(stmt, 3),
-            scopeLabel: textColumn(stmt, 4),
-            excerpt: textColumn(stmt, 5),
-            tokenCost: Int(sqlite3_column_int64(stmt, 6)),
-            isPinned: sqlite3_column_int(stmt, 7) != 0,
-            isMuted: sqlite3_column_int(stmt, 8) != 0,
-            isApproved: sqlite3_column_int(stmt, 9) != 0,
-            updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 10)),
-            expiresAt: expiresAt,
-            hitCount: Int(sqlite3_column_int64(stmt, 12)),
-            lastUsedAt: sqlite3_column_type(stmt, 13) == SQLITE_NULL
-                ? nil : Date(timeIntervalSince1970: sqlite3_column_double(stmt, 13)),
-            status: MemoryFactStatus(rawValue: textColumn(stmt, 14)) ?? .archived
-        )
+    private static func summary(_ row: SQLiteHandleBox.Row, owner: MemoryOwner) -> MemoryNoteSummary {
+        MemoryNoteSummary(
+            id: row.text(0), owner: owner, relativePath: row.text(1),
+            kind: MemoryBlockMetadata.Kind(rawValue: row.text(2)) ?? .note, title: row.text(3),
+            scopeLabel: row.text(4), excerpt: row.text(5), tokenCost: Int(row.number(6)), isPinned: row.flag(7),
+            isMuted: row.flag(8), isApproved: row.flag(9), updatedAt: row.date(10), expiresAt: row.optionalDate(11),
+            hitCount: Int(row.number(12)), lastUsedAt: row.optionalDate(13),
+            status: MemoryFactStatus(rawValue: row.text(14)) ?? .archived)
     }
 }

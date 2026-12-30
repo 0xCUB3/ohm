@@ -30,6 +30,8 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate, NSToolbar
     private weak var core: OhmKernel?
     /// The height of the pane shown, as it last laid out.
     private var paneHeight: CGFloat = 0
+    /// Whether Context Awareness waits for another sheet to go.
+    private var awaitsContextAwareness = false
     private var toolbarItems: [OrbitSettingsView.SectionID: NSToolbarItem] = [:]
 
     // MARK: - Initializers
@@ -144,6 +146,13 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate, NSToolbar
         settingsWindow.makeKeyAndOrderFront(nil)
     }
 
+    /// Shows Context Awareness over Settings, or once the sheet that is there now is done.
+    func showContextAwareness() {
+        guard let window, !OhmMenuBarWatcher.shared.showsSettings else { return }
+        awaitsContextAwareness = window.attachedSheet != nil
+        if !awaitsContextAwareness { OhmMenuBarWatcher.shared.showsSettings = true }
+    }
+
     // MARK: - Actions - Selection
 
     private var panes: [OrbitSettingsView.SectionID] {
@@ -231,11 +240,19 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate, NSToolbar
         saveTopLeft(from: notification)
     }
 
+    func windowDidEndSheet(_ notification: Notification) {
+        guard awaitsContextAwareness, (notification.object as? NSWindow) === window else { return }
+        // The sheet is still attached while AppKit says so.
+        Task { if awaitsContextAwareness { showContextAwareness() } }
+    }
+
     func windowWillClose(_ notification: Notification) {
         guard (notification.object as? NSWindow) === window else { return }
         saveTopLeft(from: notification)
         let closing = window
         window = nil
+        awaitsContextAwareness = false
+        (OhmMenuBarWatcher.shared.showsSettings, OhmMenuBarWatcher.shared.episodeToShow) = (false, nil)
         toolbarItems.removeAll()
         Task { @MainActor [closing] in
             closing?.contentViewController = nil

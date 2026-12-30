@@ -217,34 +217,19 @@ public enum MemoryRiskScanner {
     /// Invisible characters are removed first, so a zero-width space can neither split a token past the rules nor
     /// smuggle hidden text into memory.
     public static func scrubSecrets(_ text: String) -> (scrubbed: String, detectedKinds: [String]) {
-        let (scrubbed, counts) = scrubSecretsCounting(text)
-        return (scrubbed, counts.map(\.kind))
-    }
-
-    /// `scrubSecrets` with the number of redactions per kind, in first-detected order, for import previews.
-    public static func scrubSecretsCounting(
-        _ text: String
-    ) -> (scrubbed: String, counts: [(kind: String, count: Int)]) {
         let stripped =
             text.unicodeScalars.contains(where: isInvisible)
             ? String(String.UnicodeScalarView(text.unicodeScalars.filter { !isInvisible($0) }))
             : text
         let mutable = NSMutableString(string: stripped)
-        var counts: [(kind: String, count: Int)] = []
-        var changed = false
+        var kinds: [String] = []
         for rule in compiled.secretRules {
             let range = NSRange(location: 0, length: mutable.length)
             let matches = rule.regex.replaceMatches(
                 in: mutable, options: [], range: range, withTemplate: rule.replacement)
-            guard matches > 0 else { continue }
-            changed = true
-            if let index = counts.firstIndex(where: { $0.kind == rule.kind }) {
-                counts[index].count += matches
-            } else {
-                counts.append((rule.kind, matches))
-            }
+            if matches > 0, !kinds.contains(rule.kind) { kinds.append(rule.kind) }
         }
-        return (changed ? (mutable as String) : stripped, counts)
+        return (kinds.isEmpty ? stripped : mutable as String, kinds)
     }
 
     /// Drops assistant refusal boilerplate and meta-chatter sentence by sentence, so a refusal can never become a
@@ -274,12 +259,6 @@ public enum MemoryRiskScanner {
             }
         }
         return (kept.joined(separator: "\n"), removed)
-    }
-
-    /// True when nothing durable remains once refusals and meta-chatter are dropped.
-    public static func isRefusalOrMetaChatter(_ text: String) -> Bool {
-        let (stripped, removed) = stripRefusals(text)
-        return removed > 0 && stripped.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private static func splitSentences(_ text: Substring) -> [String] {

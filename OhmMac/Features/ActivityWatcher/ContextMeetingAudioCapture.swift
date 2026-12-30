@@ -1,6 +1,4 @@
-import AVFoundation
 import Foundation
-import Speech
 
 /// Turns a meeting into text on this Mac, from the moment a person presses Record Meeting until they stop, for Context
 /// Awareness: what they say into the microphone, and what the others say through this Mac's sound.
@@ -38,7 +36,8 @@ final class ContextMeetingAudioCapture {
 
     private enum Phase {
         case idle
-        case starting
+        /// Each attempt has its own ID, so one that was stopped can't end or fail the next.
+        case starting(UUID)
         case recording(since: Date)
         case paused(after: TimeInterval)
         case finishing
@@ -101,57 +100,33 @@ final class ContextMeetingAudioCapture {
         return finished ?? transcript(of: channels.flatMap { $0.recent(Self.shownStretches) })
     }
 
-    static var hasMicrophone: Bool { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized }
-    static var hasSpeechRecognition: Bool { SFSpeechRecognizer.authorizationStatus() == .authorized }
-
-    /// Whether macOS still asks the person, rather than only taking the answer in System Settings.
-    static var canAskForMicrophone: Bool { AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined }
-    static var canAskForSpeechRecognition: Bool { SFSpeechRecognizer.authorizationStatus() == .notDetermined }
-
     // MARK: - Initializers
 
     init(record: @escaping @MainActor (_ text: String, _ isWhole: Bool) async -> Void) { self.record = record }
 
     // MARK: - Actions - Permissions
 
-    /// Asks for what listening needs, which macOS does once each. Only a person's own click or keys lead here.
-    static func authorize() async throws(Failure) {
-        guard await requestMicrophone() else { throw .microphoneOff }
-        guard await requestSpeechRecognition() else { throw .speechRecognitionOff }
-    }
-
-    /// Asks for the microphone, which macOS does once. Only a person's own click leads here.
-    static func requestMicrophone() async -> Bool {
-        if canAskForMicrophone {
-            _ = await AVCaptureDevice.requestAccess(for: .audio)
+    /// Asks for what listening needs, which macOS does once each. Only a person's own click or keys lead here. Nothing
+    /// more is asked, or said to be missing, once `isWanted` no longer holds.
+    static func authorize(while isWanted: () -> Bool) async throws(Failure) {
+        for (permission, failure) in [
+            (BrowserSystemPermission.microphone, Failure.microphoneOff), (.speechRecognition, .speechRecognitionOff),
+        ] where isWanted() {
+            let isAllowed = await BrowserSystemPermissionMonitor.shared.ask(permission)
+            if !isAllowed, isWanted() { throw failure }
         }
-        return hasMicrophone
-    }
-
-    /// Asks for speech recognition, which macOS does once. A build that doesn't say why it asks would be ended for it.
-    static func requestSpeechRecognition() async -> Bool {
-        if canAskForSpeechRecognition,
-            Bundle.main.object(forInfoDictionaryKey: "NSSpeechRecognitionUsageDescription") != nil
-        {
-            await askForSpeechRecognition()
-        }
-        return hasSpeechRecognition
-    }
-
-    /// Off the main actor, since macOS answers on a queue of its own.
-    private nonisolated static func askForSpeechRecognition() async {
-        await withCheckedContinuation { done in SFSpeechRecognizer.requestAuthorization { _ in done.resume() } }
     }
 
     // MARK: - Actions - Recording
 
     func start(with preferences: OhmVoicePreferences) async {
         guard !isActive, !isBusy else { return }
-        phase = .starting
+        let attempt = UUID()
+        phase = .starting(attempt)
         do throws(Failure) {
-            try await Self.authorize()
+            try await Self.authorize { isStarting(attempt) }
             // Stopped while macOS asked.
-            guard case .starting = phase else { return }
+            guard isStarting(attempt) else { return }
             (self.preferences, finished, channels) = (preferences, nil, [])
             systemAudio = !preferences.capturesSystemAudio ? .off : OhmSystemAudioTap.isAllowed ? .on : .notAllowed
             let you = try channel(for: .you)
@@ -163,9 +138,14 @@ final class ContextMeetingAudioCapture {
             try listen()
             phase = .recording(since: Date())
         } catch {
+            guard isStarting(attempt) else { return }
             silence()
             (channels, microphone, systemTap, phase) = ([], nil, nil, .failed(error))
         }
+    }
+
+    private func isStarting(_ attempt: UUID) -> Bool {
+        if case .starting(attempt) = phase { true } else { false }
     }
 
     func pause() {
@@ -238,7 +218,7 @@ final class ContextMeetingAudioCapture {
     private func fail(_ failure: Failure) {
         Task {
             await stop()
-            phase = .failed(failure)
+            if case .idle = phase { phase = .failed(failure) }
         }
     }
 

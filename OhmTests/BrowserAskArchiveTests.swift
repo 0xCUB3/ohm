@@ -3660,10 +3660,6 @@ private final class StubMemoryBackend: BrowserMemoryBackend {
         return nextSummary
     }
 
-    func blocks(matching _: String, scope _: BrowserMemoryScope?, for _: BrowserMemoryAccess) async throws
-        -> [BrowserMemoryBlockRow]
-    { [] }
-
     func forget(_: String, for _: BrowserMemoryAccess) async throws -> String? { nil }
     func approve(_: String, expectedDigest _: String, for _: BrowserMemoryAccess) async throws {}
     func reject(_: String, expectedDigest _: String, for _: BrowserMemoryAccess) async throws {}

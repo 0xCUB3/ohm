@@ -51,17 +51,16 @@ struct ExternalFolderScalingTests {
         let (defaults, suite) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         ExternalMemoryPreferences.save([vaultDir.path], to: defaults, notify: false)
-        let pins = ExternalMemoryPreferences.loadPins(from: defaults)
 
         let dbURL = root.appendingPathComponent("external-folders.sqlite")
-        let index = ExternalMemoryIndex(databaseURL: dbURL)
+        let index = ExternalMemoryIndex(databaseURL: dbURL, pinSuite: suite)
 
         let indexStart = ContinuousClock.now
         let initialHits = await index.candidates(
-            in: [vaultDir.path], query: "hyperbolic quantum lattice", limit: 5, pins: pins)
+            in: [vaultDir.path], query: "hyperbolic quantum lattice", limit: 5)
         let indexElapsed = ContinuousClock.now - indexStart
 
-        #expect(await index.indexedFileCount(in: [vaultDir.path]) == totalFiles)
+        #expect(tableCount(dbURL: dbURL, table: "ext_files") == totalFiles)
         #expect(await index.scanCount == 1)
         #expect(await index.fileIndexCount == totalFiles)
         #expect(initialHits.count >= 1)
@@ -80,7 +79,7 @@ struct ExternalFolderScalingTests {
         ]
         for query in queries {
             let start = ContinuousClock.now
-            let found = await index.candidates(in: [vaultDir.path], query: query, limit: 5, pins: pins)
+            let found = await index.candidates(in: [vaultDir.path], query: query, limit: 5)
             let elapsed = ContinuousClock.now - start
             #expect(!found.isEmpty)
             let (sec, atto) = elapsed.components
@@ -98,9 +97,9 @@ struct ExternalFolderScalingTests {
 
         // Warm reload against the persisted SQLite DB reconciles the manifest via stat scan without re-reading unchanged files.
         await index.close()
-        let reloaded = ExternalMemoryIndex(databaseURL: dbURL)
+        let reloaded = ExternalMemoryIndex(databaseURL: dbURL, pinSuite: suite)
         let reloadedHits = await reloaded.candidates(
-            in: [vaultDir.path], query: "hyperbolic quantum lattice", limit: 5, pins: pins)
+            in: [vaultDir.path], query: "hyperbolic quantum lattice", limit: 5)
         #expect(reloadedHits.first?.title == "Hyperbolic Quantum Lattice")
         #expect(await reloaded.fileIndexCount == 0)
         #expect(await reloaded.scanCount == 1)
@@ -127,13 +126,12 @@ struct ExternalFolderScalingTests {
         let (defaults, suite) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         ExternalMemoryPreferences.save([vaultDir.path], to: defaults, notify: false)
-        let pins = ExternalMemoryPreferences.loadPins(from: defaults)
 
         let dbURL = root.appendingPathComponent("external-folders.sqlite")
-        let index = ExternalMemoryIndex(databaseURL: dbURL)
+        let index = ExternalMemoryIndex(databaseURL: dbURL, pinSuite: suite)
 
         let initial = await index.candidates(
-            in: [vaultDir.path], query: "obsidianbeaconalpha", limit: 5, pins: pins)
+            in: [vaultDir.path], query: "obsidianbeaconalpha", limit: 5)
         #expect(initial.count == 1)
         #expect(await index.scanCount == 1)
         #expect(await index.fileIndexCount == totalFiles)
@@ -150,24 +148,24 @@ struct ExternalFolderScalingTests {
         try FileManager.default.removeItem(at: deleteURL)
 
         let afterModify = await index.candidates(
-            in: [vaultDir.path], query: "zirconhelixbeta", limit: 5, pins: pins)
+            in: [vaultDir.path], query: "zirconhelixbeta", limit: 5)
         #expect(afterModify.count == 1)
         #expect(afterModify[0].title == "Target Note")
 
         let afterOldTerm = await index.candidates(
-            in: [vaultDir.path], query: "obsidianbeaconalpha", limit: 5, pins: pins)
+            in: [vaultDir.path], query: "obsidianbeaconalpha", limit: 5)
         #expect(afterOldTerm.isEmpty)
 
         let afterAdd = await index.candidates(
-            in: [vaultDir.path], query: "emeraldprismgamma", limit: 5, pins: pins)
+            in: [vaultDir.path], query: "emeraldprismgamma", limit: 5)
         #expect(afterAdd.count == 1)
         #expect(afterAdd[0].title == "Added Note")
 
         let afterDelete = await index.candidates(
-            in: [vaultDir.path], query: "filler content number 410", limit: 5, pins: pins)
+            in: [vaultDir.path], query: "filler content number 410", limit: 5)
         #expect(afterDelete.allSatisfy { !$0.file.hasSuffix("item-0410.md") })
 
-        #expect(await index.indexedFileCount(in: [vaultDir.path]) == totalFiles)
+        #expect(tableCount(dbURL: dbURL, table: "ext_files") == totalFiles)
         // Only the modified and added files should have been read; unchanged 518+ notes were untouched.
         #expect(await index.fileIndexCount <= totalFiles + 4)
         await index.close()
@@ -193,10 +191,10 @@ struct ExternalFolderScalingTests {
             let (defaults, suite) = makeDefaults()
             defer { defaults.removePersistentDomain(forName: suite) }
             ExternalMemoryPreferences.save([vaultDir.path], to: defaults, notify: false)
-            let pins = ExternalMemoryPreferences.loadPins(from: defaults)
 
-            let index = ExternalMemoryIndex()
-            let warm = await index.candidates(in: [vaultDir.path], query: "stable body text 10", limit: 5, pins: pins)
+            let dbURL = root.appendingPathComponent("external-folders.sqlite")
+            let index = ExternalMemoryIndex(databaseURL: dbURL, pinSuite: suite)
+            let warm = await index.candidates(in: [vaultDir.path], query: "stable body text 10", limit: 5)
             #expect(!warm.isEmpty)
             #expect(await index.scanCount == 1)
             #expect(await index.fileIndexCount == totalFiles)
@@ -210,8 +208,8 @@ struct ExternalFolderScalingTests {
 
             var foundUpdated = false
             for _ in 0..<60 {
-                let hits = await index.candidates(in: [vaultDir.path], query: "fseventsignalzeta", limit: 5, pins: pins)
-                let count = await index.indexedFileCount(in: [vaultDir.path])
+                let hits = await index.candidates(in: [vaultDir.path], query: "fseventsignalzeta", limit: 5)
+                let count = tableCount(dbURL: dbURL, table: "ext_files")
                 if hits.count == 1 && count == totalFiles - 1 {
                     foundUpdated = true
                     break
@@ -224,9 +222,9 @@ struct ExternalFolderScalingTests {
             #expect(await index.incrementalUpdateCount >= 1)
 
             // Removing the folder tears down the watcher cleanly and drops its rows.
-            let empty = await index.candidates(in: [], query: "fseventsignalzeta", limit: 5, pins: pins)
+            let empty = await index.candidates(in: [], query: "fseventsignalzeta", limit: 5)
             #expect(empty.isEmpty)
-            #expect(await index.indexedFileCount() == 0)
+            #expect(tableCount(dbURL: dbURL, table: "ext_files") == 0)
             await index.close()
         }
     #endif
@@ -260,11 +258,10 @@ struct ExternalFolderScalingTests {
         let (defaults, suite) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         ExternalMemoryPreferences.save([vaultDir.path], to: defaults, notify: false)
-        let pins = ExternalMemoryPreferences.loadPins(from: defaults)
 
-        let index = ExternalMemoryIndex()
+        let index = ExternalMemoryIndex(pinSuite: suite)
         let deepHits = await index.candidates(
-            in: [vaultDir.path], query: "titaniumneedle99", limit: 5, pins: pins)
+            in: [vaultDir.path], query: "titaniumneedle99", limit: 5)
         #expect(deepHits.count == 1)
         #expect(deepHits[0].excerpt.contains("titaniumneedle99"))
         #expect(deepHits[0].excerpt.count <= ExternalMemoryIndex.maxExcerptChars)
@@ -272,14 +269,14 @@ struct ExternalFolderScalingTests {
         #expect(deepHits[0].excerpt.contains("[REDACTED:github_token]"))
 
         let beyondHits = await index.candidates(
-            in: [vaultDir.path], query: "unreachablehorizon88", limit: 5, pins: pins)
+            in: [vaultDir.path], query: "unreachablehorizon88", limit: 5)
         #expect(beyondHits.isEmpty)
 
         let escapeHits = await index.candidates(
-            in: [vaultDir.path], query: "escapeclue77", limit: 5, pins: pins)
+            in: [vaultDir.path], query: "escapeclue77", limit: 5)
         #expect(escapeHits.isEmpty)
 
-        let fullRead = await index.note(id: deepHits[0].id, in: [vaultDir.path], pins: pins)
+        let fullRead = await index.note(id: deepHits[0].id, in: [vaultDir.path])
         let readBody = try #require(fullRead?.body)
         #expect(!readBody.contains(secret))
         #expect(readBody.contains("[REDACTED:github_token]"))
@@ -291,7 +288,7 @@ struct ExternalFolderScalingTests {
         try "# Internal\nHidden workspaceclue55 data.".write(
             to: hiddenDir.appendingPathComponent("workspace.md"), atomically: true, encoding: .utf8)
         let hiddenHits = await index.candidates(
-            in: [vaultDir.path], query: "workspaceclue55", limit: 5, pins: pins)
+            in: [vaultDir.path], query: "workspaceclue55", limit: 5)
         #expect(hiddenHits.isEmpty)
         await index.close()
     }
@@ -319,12 +316,11 @@ struct ExternalFolderScalingTests {
         let (defaults, suite) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         ExternalMemoryPreferences.save([vaultDir.path], to: defaults, notify: false)
-        let pins = ExternalMemoryPreferences.loadPins(from: defaults)
         let dbURL = root.appendingPathComponent("external-folders.sqlite")
 
-        let first = ExternalMemoryIndex(databaseURL: dbURL)
+        let first = ExternalMemoryIndex(databaseURL: dbURL, pinSuite: suite)
         let initialHits = await first.candidates(
-            in: [vaultDir.path], query: "offlineoldquartz5", limit: 5, pins: pins)
+            in: [vaultDir.path], query: "offlineoldquartz5", limit: 5)
         #expect(initialHits.count == 1)
         #expect(await first.fileIndexCount == totalFiles)
         await first.close()
@@ -344,13 +340,13 @@ struct ExternalFolderScalingTests {
         #expect(afterStat.st_mtimespec.tv_nsec == beforeStat.st_mtimespec.tv_nsec)
 
         // Reopen: manifest stat scan runs once, detects BOTH offline edits, and reads ONLY those 2 files.
-        let reopened = ExternalMemoryIndex(databaseURL: dbURL)
+        let reopened = ExternalMemoryIndex(databaseURL: dbURL, pinSuite: suite)
         let editedHits = await reopened.candidates(
-            in: [vaultDir.path], query: "offlineamberbeacon", limit: 5, pins: pins)
+            in: [vaultDir.path], query: "offlineamberbeacon", limit: 5)
         let addedHits = await reopened.candidates(
-            in: [vaultDir.path], query: "offlinecobaltprism", limit: 5, pins: pins)
+            in: [vaultDir.path], query: "offlinecobaltprism", limit: 5)
         let staleHits = await reopened.candidates(
-            in: [vaultDir.path], query: "offlineoldquartz5", limit: 5, pins: pins)
+            in: [vaultDir.path], query: "offlineoldquartz5", limit: 5)
         #expect(editedHits.count == 1)
         #expect(addedHits.count == 1)
         #expect(staleHits.isEmpty)
@@ -378,15 +374,15 @@ struct ExternalFolderScalingTests {
 
         let dbURL = root.appendingPathComponent("external-folders.sqlite")
         let index = ExternalMemoryIndex(
-            databaseURL: dbURL,
+            databaseURL: dbURL, pinSuite: suite,
             foldersProvider: {
                 ExternalMemoryPreferences.load(from: UserDefaults(suiteName: suite) ?? .standard)
             })
 
         let initialA = await index.candidates(
-            in: [vaultA.path, vaultB.path], query: "alphaprunetoken", limit: 5, defaultsSuite: suite)
+            in: [vaultA.path, vaultB.path], query: "alphaprunetoken", limit: 5)
         let initialB = await index.candidates(
-            in: [vaultA.path, vaultB.path], query: "betaprunetoken", limit: 5, defaultsSuite: suite)
+            in: [vaultA.path, vaultB.path], query: "betaprunetoken", limit: 5)
         #expect(initialA.count == 1)
         #expect(initialB.count == 1)
         #if os(macOS)
@@ -447,33 +443,16 @@ struct ExternalFolderScalingTests {
     }
 
     private func tableCount(dbURL: URL, table: String) -> Int {
-        var handle: OpaquePointer?
-        guard sqlite3_open_v2(dbURL.path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let handle else {
-            sqlite3_close(handle)
-            return -1
-        }
-        defer { sqlite3_close(handle) }
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(handle, "SELECT COUNT(*) FROM \(table)", -1, &stmt, nil) == SQLITE_OK, let stmt
-        else { return -1 }
-        defer { sqlite3_finalize(stmt) }
-        return sqlite3_step(stmt) == SQLITE_ROW ? Int(sqlite3_column_int64(stmt, 0)) : -1
+        scalar("SELECT COUNT(*) FROM \(table)", in: dbURL)
     }
 
     private func ftsMatchCount(dbURL: URL, query: String) -> Int {
-        var handle: OpaquePointer?
-        guard sqlite3_open_v2(dbURL.path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let handle else {
-            sqlite3_close(handle)
-            return -1
-        }
-        defer { sqlite3_close(handle) }
-        var stmt: OpaquePointer?
-        guard
-            sqlite3_prepare_v2(handle, "SELECT COUNT(*) FROM ext_fts WHERE ext_fts MATCH ?1", -1, &stmt, nil)
-                == SQLITE_OK, let stmt
-        else { return -1 }
-        defer { sqlite3_finalize(stmt) }
-        SQLiteHandleBox.bindText(stmt, 1, query)
-        return sqlite3_step(stmt) == SQLITE_ROW ? Int(sqlite3_column_int64(stmt, 0)) : -1
+        scalar("SELECT COUNT(*) FROM ext_fts WHERE ext_fts MATCH ?1", [.text(query)], in: dbURL)
+    }
+
+    private func scalar(_ sql: String, _ values: [SQLiteHandleBox.Value] = [], in dbURL: URL) -> Int {
+        let handle = SQLiteHandleBox()
+        guard (try? handle.connect(to: dbURL.path, flags: SQLITE_OPEN_READONLY)) != nil else { return -1 }
+        return (try? handle.scalar(sql, values)).map { Int($0) } ?? -1
     }
 }

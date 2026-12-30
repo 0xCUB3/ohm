@@ -35,9 +35,9 @@ struct ExternalMemoryFoldersTests {
         let savedPin = try #require(pins[notesDir.path])
         #expect(savedPin.matches(path: notesDir.path))
 
-        let index = ExternalMemoryIndex()
+        let index = ExternalMemoryIndex(pinSuite: suite)
         let initial = await index.candidates(
-            in: [notesDir.path], query: "alpha architecture", limit: 5, pins: pins)
+            in: [notesDir.path], query: "alpha architecture", limit: 5)
         #expect(initial.count == 1)
         #expect(initial[0].excerpt.contains("Important alpha"))
 
@@ -47,7 +47,7 @@ struct ExternalMemoryFoldersTests {
 
         #expect(!savedPin.matches(path: notesDir.path))
         let afterSymlink = await index.candidates(
-            in: [notesDir.path], query: "alpha decoy", limit: 5, pins: pins)
+            in: [notesDir.path], query: "alpha decoy", limit: 5)
         #expect(afterSymlink.isEmpty)
     }
 
@@ -66,9 +66,8 @@ struct ExternalMemoryFoldersTests {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         ExternalMemoryPreferences.save([notesDir.path], to: defaults, notify: false)
-        let pins = ExternalMemoryPreferences.loadPins(from: defaults)
-        let index = ExternalMemoryIndex()
-        let first = await index.candidates(in: [notesDir.path], query: "beta", limit: 5, pins: pins)
+        let index = ExternalMemoryIndex(pinSuite: suite)
+        let first = await index.candidates(in: [notesDir.path], query: "beta", limit: 5)
         #expect(first.count == 1)
 
         // Move away and recreate a distinct directory at the same path.
@@ -78,7 +77,7 @@ struct ExternalMemoryFoldersTests {
         try "# Beta\nSwapped beta note".write(
             to: notesDir.appendingPathComponent("beta.md"), atomically: true, encoding: .utf8)
 
-        let afterSwap = await index.candidates(in: [notesDir.path], query: "beta swapped", limit: 5, pins: pins)
+        let afterSwap = await index.candidates(in: [notesDir.path], query: "beta swapped", limit: 5)
         #expect(afterSwap.isEmpty)
     }
 
@@ -100,9 +99,9 @@ struct ExternalMemoryFoldersTests {
         defaults.set([notesDir.path], forKey: ExternalMemoryPreferences.foldersKey)
         #expect(ExternalMemoryPreferences.loadPins(from: defaults).isEmpty)
 
-        let firstIndex = ExternalMemoryIndex()
+        let firstIndex = ExternalMemoryIndex(pinSuite: suite)
         let first = await firstIndex.candidates(
-            in: [notesDir.path], query: "gamma", limit: 5, defaultsSuite: suite)
+            in: [notesDir.path], query: "gamma", limit: 5)
         #expect(first.count == 1)
         let persistedPin = try #require(ExternalMemoryPreferences.loadPins(from: defaults)[notesDir.path])
         #expect(persistedPin.matches(path: notesDir.path))
@@ -114,11 +113,68 @@ struct ExternalMemoryFoldersTests {
         try "# Gamma\nSubstituted gamma note".write(
             to: notesDir.appendingPathComponent("gamma.md"), atomically: true, encoding: .utf8)
 
-        let reloadedIndex = ExternalMemoryIndex()
+        let reloadedIndex = ExternalMemoryIndex(pinSuite: suite)
         let afterReload = await reloadedIndex.candidates(
-            in: [notesDir.path], query: "gamma substituted", limit: 5, defaultsSuite: suite)
+            in: [notesDir.path], query: "gamma substituted", limit: 5)
         #expect(afterReload.isEmpty)
     }
+
+    @Test("A vault of a named profile refuses a replaced folder after its index was let go")
+    func vaultKeepsPinsAcrossIndexes() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ohm-ext-vault-\(UUID().uuidString)", isDirectory: true)
+        let folder = root.appendingPathComponent("notes", isDirectory: true)
+        let note = folder.appendingPathComponent("delta.md")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try "# Delta\nApproved delta note".write(to: note, atomically: true, encoding: .utf8)
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        ExternalMemoryPreferences.save([folder.path], to: defaults, notify: false)
+        func vault(_ name: String, pinSuite: String?) -> MemoryVault {
+            let home = root.appendingPathComponent(name, isDirectory: true)
+            return MemoryVault(
+                rootDirectory: home,
+                searchIndex: MemorySearchIndex(databaseURL: home.appendingPathComponent(".index/memory.sqlite")),
+                externalFoldersProvider: { [folder.path] }, externalPinSuite: pinSuite)
+        }
+        let context = MemoryAccessContext(isPrivateSpace: false)
+        let profile = vault("profile", pinSuite: suite)
+        let id = try #require(await profile.externalNoteSummaries(context: context).first?.id)
+
+        // A vault that names no suite leaves the person's own preferences alone.
+        #expect(await vault("other", pinSuite: nil).externalNoteSummaries(context: context).count == 1)
+        #expect(ExternalMemoryPreferences.loadPins()[folder.path] == nil)
+
+        await profile.relieveMemoryPressure()
+        try FileManager.default.moveItem(at: folder, to: root.appendingPathComponent("moved"))
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try "# Delta\nSubstituted delta note".write(to: note, atomically: true, encoding: .utf8)
+        #expect(await profile.externalNoteSummaries(context: context).isEmpty)
+        #expect(await profile.readExternalNote(id: id, context: context) == nil)
+        #expect(try await profile.recall(query: "delta", context: context).isEmpty)
+    }
+
+    #if os(macOS)
+        @Test("An event that comes late never hides a note added since")
+        func lateEventKeepsNewNote() async throws {
+            let root = FileManager.default.temporaryDirectory
+                .appendingPathComponent("ohm-ext-late-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try "# Alpha\nFirst".write(
+                to: root.appendingPathComponent("alpha.md"), atomically: true, encoding: .utf8)
+            let index = ExternalMemoryIndex()
+            #expect(await index.candidates(in: [root.path], query: "alpha", limit: 5).count == 1)
+
+            try "# Epsilon\nSecond".write(
+                to: root.appendingPathComponent("epsilon.md"), atomically: true, encoding: .utf8)
+            // The callback of an earlier change runs before macOS says anything about this one.
+            await index.drainPendingEvents(for: root.path)
+            #expect(await index.candidates(in: [root.path], query: "epsilon", limit: 5).count == 1)
+            await index.close()
+        }
+    #endif
 
     @Test("Isolated sessions route ExternalMemoryPreferences to an isolated defaults suite")
     func isolatedSessionDefaultsSuite() {
@@ -175,16 +231,15 @@ struct ExternalMemoryFoldersTests {
         let (defaults, suite) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         ExternalMemoryPreferences.save([notesDir.path], to: defaults, notify: false)
-        let pins = ExternalMemoryPreferences.loadPins(from: defaults)
 
-        let index = ExternalMemoryIndex()
-        let first = await index.candidates(in: [notesDir.path], query: "alpha guidance", limit: 5, pins: pins)
+        let index = ExternalMemoryIndex(pinSuite: suite)
+        let first = await index.candidates(in: [notesDir.path], query: "alpha guidance", limit: 5)
         #expect(first.count == 1)
         #expect(first[0].verifiedOnDisk)
         #expect(await index.scanCount == 1)
 
         // Second query with unchanged directory tree reuses the cached scan without re-enumerating.
-        let cached = await index.candidates(in: [notesDir.path], query: "alpha guidance", limit: 5, pins: pins)
+        let cached = await index.candidates(in: [notesDir.path], query: "alpha guidance", limit: 5)
         #expect(cached.count == 1)
         #expect(cached[0].verifiedOnDisk)
         #expect(await index.scanCount == 1)
@@ -192,7 +247,7 @@ struct ExternalMemoryFoldersTests {
         // Adding a file in root is picked up immediately without re-reading unchanged files.
         try "# Beta\nFresh beta note".write(
             to: notesDir.appendingPathComponent("beta.md"), atomically: true, encoding: .utf8)
-        let afterAdd = await index.candidates(in: [notesDir.path], query: "fresh beta", limit: 5, pins: pins)
+        let afterAdd = await index.candidates(in: [notesDir.path], query: "fresh beta", limit: 5)
         #expect(afterAdd.count == 1)
 
         // Adding a file in a nested subdirectory is picked up incrementally by FSEvents (or subdir stamps off-macOS).
@@ -201,7 +256,7 @@ struct ExternalMemoryFoldersTests {
         var afterNested: [MemoryRouteCandidate] = []
         for _ in 0..<40 {
             afterNested = await index.candidates(
-                in: [notesDir.path], query: "deep nested delta", limit: 5, pins: pins)
+                in: [notesDir.path], query: "deep nested delta", limit: 5)
             if !afterNested.isEmpty { break }
             try await Task.sleep(for: .milliseconds(25))
         }
@@ -211,7 +266,7 @@ struct ExternalMemoryFoldersTests {
         try Data("# Alpha\nUpdated in-place zirconium note".utf8).write(to: alphaURL, options: [])
         var afterModify: [MemoryRouteCandidate] = []
         for _ in 0..<40 {
-            afterModify = await index.candidates(in: [notesDir.path], query: "zirconium", limit: 5, pins: pins)
+            afterModify = await index.candidates(in: [notesDir.path], query: "zirconium", limit: 5)
             if !afterModify.isEmpty { break }
             try await Task.sleep(for: .milliseconds(25))
         }
@@ -222,7 +277,7 @@ struct ExternalMemoryFoldersTests {
         try FileManager.default.removeItem(at: notesDir)
         try FileManager.default.createSymbolicLink(atPath: notesDir.path, withDestinationPath: decoyDir.path)
         let afterSymlink = await index.candidates(
-            in: [notesDir.path], query: "alpha decoy zirconium", limit: 5, pins: pins)
+            in: [notesDir.path], query: "alpha decoy zirconium", limit: 5)
         #expect(afterSymlink.isEmpty)
     }
 }

@@ -177,17 +177,6 @@ extension MemoryVault {
         }
         return records
     }
-    /// Recent undoable transactions, newest last, for the bounded undo window.
-    public func recentTransactions(context: MemoryAccessContext) throws -> [MemoryJournalTransaction] {
-        let owners = context.visibleOwners
-        guard !owners.isEmpty else { return [] }
-        return try journal.transactions().filter { transaction in
-            transaction.entries.allSatisfy { entry in
-                guard let path = MemoryNotePath(relativePath: entry.relativePath) else { return false }
-                return owners.contains(path.owner)
-            }
-        }
-    }
 
     // MARK: - Per-block actions
 
@@ -630,7 +619,7 @@ extension MemoryVault {
     {
         do {
             return try await orderedIndexValue(operation)
-        } catch let error as MemorySearchIndexError where error.isCorruption && !isRebuildingIndex {
+        } catch let error as MemoryDatabaseError where error.isCorruption && !isRebuildingIndex {
             isRebuildingIndex = true
             defer { isRebuildingIndex = false }
             try await orderedIndexValue { await $0.discard() }

@@ -201,9 +201,7 @@ struct OrbitFilterListAdder: View {
         failure = nil
         var added: UUID?
         for file in files {
-            let isScoped = file.startAccessingSecurityScopedResource()
-            defer { if isScoped { file.stopAccessingSecurityScopedResource() } }
-            let text = String(decoding: try Data(contentsOf: file), as: UTF8.self)
+            let text = try file.readPickedText()
             let name = file.deletingPathExtension().lastPathComponent
             guard
                 let id = self.added({ () throws(OhmKernel.FilterListFailure) in

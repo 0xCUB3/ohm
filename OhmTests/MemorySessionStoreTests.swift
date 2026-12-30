@@ -49,7 +49,7 @@ final class MemorySessionStoreTests: XCTestCase {
         store.access = BrowserMemoryAccess(spaceID: space, isPrivate: false)
         await store.refresh()
         XCTAssertEqual(store.summary?.sharedNotes, 1)
-        let rows = await store.blocks(matching: "paragraphs")
+        let rows = try await backend.blocks(matching: "paragraphs", scope: nil, for: store.access)
         let note = try XCTUnwrap(rows.first)
         XCTAssertTrue(note.isApproved)
         let bundle = await backend.assembleContext(
@@ -276,9 +276,9 @@ final class MemorySessionStoreTests: XCTestCase {
     ) -> ContextEntry {
         let start = Self.day.start
         return ContextEntry(
-            id: .revision(id), app: ActivityApp(bundleID: "test.\(app)", name: app), kind: kind, title: title, url: url,
+            id: id, app: ActivityApp(bundleID: "test.\(app)", name: app), kind: kind, title: title, url: url,
             documentPath: nil, preview: text, capturedAt: start.addingTimeInterval((first ?? minute) * 60),
-            lastSeenAt: start.addingTimeInterval(minute * 60), seenCount: 1, dwellSeconds: dwell, sourceID: id)
+            lastSeenAt: start.addingTimeInterval(minute * 60), seenCount: 1, dwellSeconds: dwell)
     }
 
     private func page(_ id: Int64, at minute: Double, from first: Double? = nil, _ title: String) -> ContextEntry {

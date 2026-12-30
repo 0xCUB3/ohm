@@ -255,7 +255,12 @@ struct ContextBlockStoreTests {
         #expect(try await store.record(capture("oldmarker")) == nil)
         #expect(try await store.search(query: "oldmarker", context: context).isEmpty)
         #expect(try await store.stats().blockCount == 1)
-        try await store.forgetSource(id: current.sourceID)
+        // Earlier versions could forget a whole source, and what they forgot stays out.
+        let earlier = SQLiteHandleBox()
+        try earlier.connect(to: store.databaseURL.path, flags: SQLITE_OPEN_READWRITE)
+        try earlier.exec("INSERT INTO context_tombstone SELECT source_key,0 FROM context_source")
+        earlier.close()
+        try await store.forgetRevision(id: current.id)
         await store.relieveMemoryPressure()
         #expect(try await store.record(capture("newmarker")) == nil)
         #expect(try await store.stats().blockCount == 0)
@@ -263,6 +268,14 @@ struct ContextBlockStoreTests {
         #expect(try await store.record(capture("currentmarker", spaceID: space)) != nil)
         try await store.delete(since: nil)
         #expect(try await store.record(capture("oldmarker")) != nil)
+    }
+
+    @Test func textPastANULSurvives() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = store()
+        let revision = try #require(try await store.record(capture("before\0aftermarker", title: "Head\0Tail")))
+        #expect(revision.title == "Head\0Tail" && revision.previewText == "before\0aftermarker")
+        #expect(try await store.search(query: "aftermarker", context: context).map(\.revision.id) == [revision.id])
     }
 
     @Test func partialCapturesAndDwell() async throws {

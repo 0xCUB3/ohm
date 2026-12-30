@@ -53,9 +53,8 @@ struct ActivityWatcherGateTests {
             let accessibilityTextRequiresAll =
                 !gate.lastAccessibilityTextAllowed
                 || (gate.lastCaptureAllowed && gate.screenTextEnabled && gate.accessibilityGranted)
-            let privateQueryBlocks = !gate.queryIsPrivateSpace || (!gate.lastQueryAllowed && !gate.storeOpened)
             return disabledBlocks && pausedBlocks && screenBlocks && spaceBlocks && secureBlocks && excludedBlocks
-                && screenTextRequiresAll && accessibilityTextRequiresAll && privateQueryBlocks
+                && screenTextRequiresAll && accessibilityTextRequiresAll
         }
 
         // Sweep all meaningful configuration, environment, capture, and query combinations.
@@ -99,17 +98,6 @@ struct ActivityWatcherGateTests {
                                             }
                                         }
                                     }
-                                    let privateAllowed = gate.evaluateQuery(isPrivateSpace: true)
-                                    #expect(!privateAllowed)
-                                    #expect(!gate.storeOpened && !gate.lastQueryAllowed)
-                                    #expect(verifyLaws(gate))
-                                    let ordinaryAllowed = gate.evaluateQuery(isPrivateSpace: false)
-                                    #expect(ordinaryAllowed)
-                                    #expect(gate.storeOpened && gate.lastQueryAllowed)
-                                    #expect(verifyLaws(gate))
-                                    gate.closeStore()
-                                    #expect(!gate.storeOpened)
-                                    #expect(verifyLaws(gate))
                                 }
                             }
                         }
