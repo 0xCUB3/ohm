@@ -13,6 +13,10 @@ final class BrowserMacWindowCoordinator {
     /// Where every window's utility lists keep the person's choices.
     private let utilityDefaults: UserDefaults?
     @ObservationIgnored private var windows: [UUID: BrowserMacWindowModel] = [:]
+    /// Front-to-back order of managed browser windows maintained in-process from AppKit focus notifications so
+    /// hot callers (like WebKit extension lookups) never trigger synchronous `NSApp.orderedWindows` WindowServer IPC.
+    @ObservationIgnored private var windowOrder: [UUID] = []
+    @ObservationIgnored private nonisolated(unsafe) var focusObservers: [NSObjectProtocol] = []
     /// Temporary windows that closed or whose transfer was canceled. They are
     /// never restored, so a scene that asks for one again once it went, as
     /// SwiftUI does while it tears a window down, gets nothing instead of a
@@ -28,6 +32,25 @@ final class BrowserMacWindowCoordinator {
         self.spaceAccess = spaceAccess
         self.windowLayouts = windowLayouts
         self.utilityDefaults = utilityDefaults
+        let center = NotificationCenter.default
+        let names: [Notification.Name] = [NSWindow.didBecomeKeyNotification, NSWindow.didBecomeMainNotification]
+        focusObservers = names.map { name in
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
+                guard let window = notification.object as? NSWindow else { return }
+                MainActor.assumeIsolated {
+                    self?.noteWindowFocused(window)
+                }
+            }
+        }
+    }
+
+    deinit {
+        let observers = focusObservers
+        if !observers.isEmpty {
+            DispatchQueue.main.async {
+                for observer in observers { NotificationCenter.default.removeObserver(observer) }
+            }
+        }
     }
 
     func existingModel(for id: UUID) -> BrowserMacWindowModel? { windows[id] }
@@ -35,15 +58,34 @@ final class BrowserMacWindowCoordinator {
     /// The page pool of each open window.
     var openWindowPages: [BrowserPagePool] { windows.values.map(\.pages) }
 
+    /// Managed window IDs ordered frontmost first without querying WindowServer.
+    var orderedWindowIDs: [UUID] {
+        guard windows.count > 1 else { return Array(windows.keys) }
+        var seen = Set<UUID>()
+        var ordered: [UUID] = []
+        ordered.reserveCapacity(windows.count)
+        for id in windowOrder where windows[id] != nil && seen.insert(id).inserted {
+            ordered.append(id)
+        }
+        for id in windows.keys where seen.insert(id).inserted {
+            ordered.append(id)
+        }
+        return ordered
+    }
+
     /// The same, with the window in front first.
     var orderedWindowPages: [BrowserPagePool] {
-        // The window server knows the order, and answers in milliseconds.
-        guard windows.count > 1 else { return openWindowPages }
-        let order = NSApp.orderedWindows
-        let place = { (pool: BrowserPagePool) in
-            pool.presentationWindow.flatMap { order.firstIndex(of: $0) } ?? order.endIndex
-        }
-        return openWindowPages.sorted { place($0) < place($1) }
+        orderedWindowIDs.compactMap { windows[$0]?.pages }
+    }
+
+    private func bringToFront(_ id: UUID) {
+        windowOrder.removeAll { $0 == id }
+        windowOrder.insert(id, at: 0)
+    }
+
+    private func noteWindowFocused(_ window: NSWindow) {
+        guard let id = windows.first(where: { $0.value.window === window })?.key else { return }
+        bringToFront(id)
     }
 
     func preparePresentation(_ window: NSWindow, for id: UUID) {
@@ -91,10 +133,12 @@ final class BrowserMacWindowCoordinator {
         model.window = window
         model.pages.bindNativeWindow(window)
         model.browser.closesWithLastTab = { [weak window] in window?.performClose(nil) }
+        bringToFront(id)
         return windows[id] === model
     }
 
     func closeWindow(_ id: UUID) {
+        windowOrder.removeAll { $0 == id }
         guard let model = windows.removeValue(forKey: id) else { return }
         if model.isTemporary {
             model.pages.closeWindowWorkspace()
@@ -195,6 +239,7 @@ final class BrowserMacWindowCoordinator {
         destination.pages.select()
         destination.pages.setWindowFocused(true)
         destination.window?.makeKeyAndOrderFront(nil)
+        bringToFront(destination.id)
         return true
     }
 }

@@ -95,14 +95,18 @@ final class BrowserMacApplication {
         }
     }
 
-    /// Browser window IDs ordered frontmost first, followed by any omitted from `NSApp.orderedWindows`.
+    /// Browser window IDs ordered frontmost first without synchronous WindowServer queries.
     var stackedWindowIDs: [UUID] {
-        let windows = ([privatePages] + windowCoordinator.openWindowPages).compactMap { pool in
-            pool.presentationWindow.map { (window: $0, id: pool.windowID) }
+        var ids = windowCoordinator.orderedWindowIDs
+        if let privateWindow = privatePages.presentationWindow {
+            let privateID = privatePages.windowID
+            if NSApp.keyWindow === privateWindow || NSApp.mainWindow === privateWindow {
+                ids.insert(privateID, at: 0)
+            } else {
+                ids.append(privateID)
+            }
         }
-        let stacked = NSApp.orderedWindows.compactMap { window in windows.first { $0.window === window }?.id }
-        let stackedSet = Set(stacked)
-        return stacked + windows.map(\.id).filter { !stackedSet.contains($0) }
+        return ids
     }
 
     init(

@@ -29,6 +29,7 @@ final class WebKitExtensionProfile {
     private(set) var lastManifestError: String?
     @ObservationIgnored private(set) var tabs: [UUID: WebKitExtensionTab] = [:]
     @ObservationIgnored private var windows: [UUID: WebKitExtensionWindow] = [:]
+    @ObservationIgnored private var windowByPageID: [UUID: WebKitExtensionWindow] = [:]
     @ObservationIgnored private var activeTabs: [UUID: UUID] = [:]
     @ObservationIgnored private var follows = 0
     @ObservationIgnored private var starts: [String: ContinuousClock.Instant] = [:]
@@ -280,6 +281,7 @@ final class WebKitExtensionProfile {
         }
     }
     func closed(_ pageID: UUID) {
+        windowByPageID.removeValue(forKey: pageID)
         if let tab = tabs.removeValue(forKey: pageID) { controller.didCloseTab(tab, windowIsClosing: false) }
     }
     func changed(_ property: WKWebExtension.TabChangedProperties, of tab: WebKitExtensionTab) {
@@ -310,7 +312,15 @@ final class WebKitExtensionProfile {
         }
     }
     func window(holding tab: WebKitExtensionTab) -> WebKitExtensionWindow? {
-        openWindows.first { $0.model(of: tab) != nil }
+        if let cached = windowByPageID[tab.pageID], cached.pool != nil, cached.model(of: tab) != nil {
+            return cached
+        }
+        if let found = openWindows.first(where: { $0.model(of: tab) != nil }) {
+            windowByPageID[tab.pageID] = found
+            return found
+        }
+        windowByPageID.removeValue(forKey: tab.pageID)
+        return nil
     }
     func activeTab(in pool: BrowserPlatformPagePool?) -> WebKitExtensionTab? {
         pool?.activePage.flatMap { tabs[$0.corePage.id] }
@@ -329,6 +339,7 @@ final class WebKitExtensionProfile {
         let ids = Set(windows(of: pools).compactMap(\.pool?.windowID))
         for (windowID, window) in windows where !ids.contains(windowID) {
             windows[windowID] = nil
+            windowByPageID = windowByPageID.filter { $0.value !== window }
             controller.didCloseWindow(window)
         }
         for (windowID, pageID) in shown where activeTabs[windowID] != pageID {

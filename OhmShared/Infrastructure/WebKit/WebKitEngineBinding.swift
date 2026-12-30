@@ -204,8 +204,14 @@ final class WebKitEngineBinding: EngineBinding {
         pages[page.id] = entry
         pageIDsByView[entry.webViewID] = page.id
         sweepReleasedPagesIfNeeded()
-        extensions?.opened(page)
+        if allowsExtensions(for: page.id) { extensions?.opened(page) }
         return page
+    }
+
+    private func allowsExtensions(for pageID: UUID) -> Bool {
+        // Hidden transient copies (tabID == nil) never belong to a window and must not flood WebExtensionContext.
+        guard let core else { return true }
+        return core.state.pagesStorage[pageID]?.tabID != nil
     }
 
     @discardableResult
@@ -251,7 +257,9 @@ final class WebKitEngineBinding: EngineBinding {
                 self?.mediaActivityMayHaveChanged(in: message.webView)
             }
             if !creation.isPrivate {
-                extensions?.prepare(configuration, for: creation.profileID, store: store)
+                if allowsExtensions(for: creation.pageID) {
+                    extensions?.prepare(configuration, for: creation.profileID, store: store)
+                }
                 #if os(macOS)
                     if let space { BrowserVisitedLinkStyler.share(in: space.id, configuration) }
                 #endif

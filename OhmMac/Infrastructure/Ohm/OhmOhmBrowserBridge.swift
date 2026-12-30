@@ -59,7 +59,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     static var renderingHoldIdleTimeout: Duration = .seconds(6)
     private static let patience: Duration = .seconds(8)
     private static let maxWarmAgentTabs = 6
+    private static let maxGlobalWarmAgentTabs = 12
     private static let maxKeptWarmAgentTabs = 12
+    private static let pageLoadGate = OhmHiddenCopies.LoadGate(limit: 6)
     private static let idleAgentTabTTL: Duration = .seconds(600)
     private static let freshAgentTabGrace: Duration = .seconds(30)
     private static let customScriptMessage =
@@ -370,6 +372,42 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             }
             if closedAny { application.pages.reconcile() }
         }
+        if !aggressively, unusedSince == nil {
+            reapGlobalAgentTabOverflow(keeping: keepID)
+        }
+    }
+
+    /// Enforces a process-wide warm `.agent` tab budget across all parallel subagents so fan-out research never
+    /// leaves dozens of idle WebContent processes resident simultaneously.
+    private func reapGlobalAgentTabOverflow(keeping keepID: UUID?) {
+        let now = ContinuousClock.now
+        var globalCandidates: [(space: SpaceModel, tab: TabStateModel)] = []
+        for targetSpace in spaces() {
+            for tab in targetSpace.tabs.models
+            where tab.placement == .agent && tab.id != keepID && !isShown(tab.id) && !Self.isTabInUse(tab.id)
+                && !Self.keptWarm.contains(tab.id)
+            {
+                globalCandidates.append((targetSpace, tab))
+            }
+        }
+        let overflow = globalCandidates.count - Self.maxGlobalWarmAgentTabs
+        guard overflow > 0 else { return }
+        globalCandidates.sort {
+            (Self.lastTouchedByTab[$0.tab.id] ?? now) < (Self.lastTouchedByTab[$1.tab.id] ?? now)
+        }
+        var closedAny = false
+        for (targetSpace, tab) in globalCandidates.prefix(overflow) {
+            if store(for: targetSpace)?.closeSessionTab(tab.id, in: targetSpace.id) == true {
+                Self.lastTouchedByTab.removeValue(forKey: tab.id)
+                Self.keptWarm.remove(tab.id)
+                residency[tab.id] = nil
+                releaseRenderingHold(for: tab.id)
+                forget(tab.id)
+                application.vault.clearTrackedSecrets(forTab: tab.id)
+                closedAny = true
+            }
+        }
+        if closedAny { application.pages.reconcile() }
     }
 
     private func isUsing(_ tabID: UUID) -> Bool {
@@ -457,26 +495,33 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             reapIdleAgentTabs(in: space, keeping: reusable.id)
             return summary(of: reusable, in: space, activeID: await activeTabID())
         }
-        guard let id = store.openAgentTab(url, for: agentID, in: space.id) else {
-            throw BrowserBridgeError.navigationFailed(url.absoluteString)
-        }
-        touchAgentTab(id)
-        opening.insert(id)
-        defer { opening.remove(id) }
-        let opened = try? page(id)
-        if !background { _ = await focusTab(id: id) }
-        if let opened {
-            await settle(opened)
-            if background, opened.committedNavigationCount == 0, opened.live.failure != nil {
-                let reason = Self.loadNote(for: opened)
-                _ = await closeTab(id: id)
-                throw BrowserBridgeError.navigationFailed(
-                    reason.map { "\(url.absoluteString) did not load: \($0)" }
-                        ?? "\(url.absoluteString) did not load.")
+        let openAndSettle: () async throws -> UUID = {
+            guard !self.isReleased else { throw CancellationError() }
+            guard !self.hasEnded, let currentSpace = self.workingSpace,
+                !self.application.spaceAccess.isLocked(currentSpace),
+                let currentStore = self.store(for: currentSpace),
+                let id = currentStore.openAgentTab(url, for: self.agentID, in: currentSpace.id)
+            else { throw BrowserBridgeError.navigationFailed(url.absoluteString) }
+            self.touchAgentTab(id)
+            self.opening.insert(id)
+            defer { self.opening.remove(id) }
+            let opened = try? self.page(id)
+            if !background { _ = await self.focusTab(id: id) }
+            if let opened {
+                await self.settle(opened)
+                if background, opened.committedNavigationCount == 0, opened.live.failure != nil {
+                    let reason = Self.loadNote(for: opened)
+                    _ = await self.closeTab(id: id)
+                    throw BrowserBridgeError.navigationFailed(
+                        reason.map { "\(url.absoluteString) did not load: \($0)" }
+                            ?? "\(url.absoluteString) did not load.")
+                }
             }
+            if !background, !self.isRunningScript { self.keep(id, in: currentSpace) }
+            if background { self.reapIdleAgentTabs(in: currentSpace, keeping: id) }
+            return id
         }
-        if !background, !isRunningScript { keep(id, in: space) }
-        if background { reapIdleAgentTabs(in: space, keeping: id) }
+        let id = background ? try await Self.pageLoadGate.withSlot(openAndSettle) : try await openAndSettle()
         return try await summary(ofTab: id)
     }
 
@@ -487,26 +532,31 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     func openHiddenCopy(of url: URL, like source: UUID?) async throws -> AgentTabSummary {
-        let space = source.flatMap(self.space(of:)) ?? workingSpace
-        guard !hasEnded, let space, !application.spaceAccess.isLocked(space),
-            !frontmostWindowIsPrivate || source != nil,
-            let id = hiddenCopies.open(
-                url, in: space, pool: normalWindowModels(over: space).first?.pages ?? application.pages,
-                like: source.flatMap { application.pages.residentPage(ofTab: $0) })
-        else { throw BrowserBridgeError.navigationFailed(url.absoluteString) }
-        do {
-            let copy = try page(id)
-            await settle(copy)
-            await silence(copy)
-            guard copy.committedNavigationCount > 0 || copy.live.failure == nil else {
-                throw BrowserBridgeError.navigationFailed("\(url.absoluteString) did not load.")
+        try await OhmHiddenCopies.loadGate.withSlot {
+            let space = source.flatMap(self.space(of:)) ?? self.workingSpace
+            guard !self.isReleased else { throw CancellationError() }
+            guard !self.hasEnded, let space, !self.application.spaceAccess.isLocked(space),
+                !self.frontmostWindowIsPrivate || source != nil,
+                let id = self.hiddenCopies.open(
+                    url, in: space, pool: self.normalWindowModels(over: space).first?.pages ?? self.application.pages,
+                    like: source.flatMap { self.application.pages.residentPage(ofTab: $0) })
+            else { throw BrowserBridgeError.navigationFailed(url.absoluteString) }
+            self.hiddenCopies.setInFlight(id, true)
+            defer { self.hiddenCopies.setInFlight(id, false) }
+            do {
+                let copy = try self.page(id)
+                await self.settle(copy)
+                await self.silence(copy)
+                guard copy.committedNavigationCount > 0 || copy.live.failure == nil else {
+                    throw BrowserBridgeError.navigationFailed("\(url.absoluteString) did not load.")
+                }
+            } catch {
+                self.closeCopy(id)
+                throw error
             }
-        } catch {
-            closeCopy(id)
-            throw error
+            guard let summary = self.copySummary(id) else { throw BrowserBridgeError.tabNotFound(id) }
+            return summary
         }
-        guard let summary = copySummary(id) else { throw BrowserBridgeError.tabNotFound(id) }
-        return summary
     }
 
     func searchAddress(for query: String) async -> URL? {

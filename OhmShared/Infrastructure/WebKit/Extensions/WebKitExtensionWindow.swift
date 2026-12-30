@@ -19,7 +19,12 @@ final class WebKitExtensionWindow: NSObject, WKWebExtensionWindow {
     // MARK: - Actions - State
 
     func model(of tab: WebKitExtensionTab) -> TabStateModel? {
-        pool?.browser.shownSpace?.tabs.models.first { pool?.residentPage(ofTab: $0.id)?.corePage.id == tab.pageID }
+        guard let pool, let space = pool.browser.shownSpace else { return nil }
+        if let tabID = pool.browser.core.state.pagesStorage[tab.pageID]?.tabID {
+            guard pool.residentPage(ofTab: tabID)?.corePage.id == tab.pageID else { return nil }
+            return space.shownTab(tabID)
+        }
+        return nil
     }
 
     /// The tabs with a live page. One that is unloaded has none to show an extension.
