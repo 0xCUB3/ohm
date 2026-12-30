@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
+IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/" version="2.0">
+  <channel>
+    <title>Ohm Development Updates</title>
+    <link>https://github.com/0xCUB3/ohm/releases/tag/v0.11.222-build192</link>
+    <description>Signed development builds of Ohm for macOS.</description>
+    <language>en</language>
+    <item>
+      <title>Ohm 0.11.222 (Build 192)</title>
+      <pubDate>Wed, 30 Dec 2026 22:45:41 +0000</pubDate>
+      <sparkle:version>192</sparkle:version>
+      <sparkle:shortVersionString>0.11.222</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<ul><li>Compact tabs now match Safari on macOS across single-tab, multi-tab, narrow-active, icon-only, pinned, audio, and right-to-left states, with a persistent Page Menu button and private-tab favicon protection.</li><li>Fixed WebKit Ad Blocker rules and scriptlets staying active after pausing Ad Blocker on a site, with isolated popup content controllers.</li><li>Reasoning effort levels, live model defaults, and Claude plan tiers now pass through dynamically from installed providers, including Codex ultra/persistent and Pi sparse effort maps.</li><li>Deduplicated linked images already embedded in Ask replies, and limited the agent page card spinner to active browser tool work.</li><li>Includes the earlier Build 189–191 fixes: Context Awareness private/incognito exclusions, external agent saved-login parity, drag-to-split in compact mode, T3-style message rewind/fork, and 3-wave codebase consolidation.</li></ul>]]></description>
+      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/v0.11.222-build192/Ohm-0.11.222-b192-6e2735e7-arm64.dmg" sparkle:edSignature="MAUBOSG2PvCxgt9zzKUB8Hbc1+329R9iS4TEw0yaXzsBb9guT/9kvbAh6W6/KrZahAIb1sAvzzrVhTXQmcwFBQ==" length="241047119" type="application/octet-stream"></enclosure>
+    </item>
+    <item>
+      <title>Ohm 0.11.196 (Build 184)</title>
+      <pubDate>Tue, 29 Dec 2026 23:43:41 +0000</pubDate>
+      <sparkle:version>184</sparkle:version>
+      <sparkle:shortVersionString>0.11.196</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<ul><li>Agents start with a much smaller 10-tool MCP catalog (down about 84% in size) with on-demand tool discovery, leaner outputs, standalone Gemini CLI setup, and fixed async IIFE support in the JS REPL.</li><li>Memory dreaming is now durable and incremental with a 4-second foreground budget and zero token use when nothing changed. Linked Obsidian and Git note vaults scale with incremental full-text search and live file watching.</li><li>Scheduled routines now support quiet checks, staying silent unless something actually needs your attention.</li><li>Multi-Mac delegation can auto-route same-repo tasks across paired Macs with incremental Git bundle sync and isolated worktrees, cleaner remote handoffs without duplicate chats, and Offload When Busy set to opt-in.</li><li>Agents are now first-class on iPhone and iPad with a fixed one-tap Agents button, a two-sided Tabs and Agents switcher, a live agent strip, and 120 Hz ProMotion on iPhone.</li><li>Eliminated iPhone scroll-tuck, keyboard, and iPad side-panel jitter, moved cold chat hydration and tab restoration off the main thread, cut Device Link sync deltas by over 99%, and fixed Mac-to-Mac 120 fps screen sharing hangs.</li><li>Removed the recurring "Ask is using this page" popup, cleaned up Mac New Chat into a single centered composer, and polished Liquid Glass legibility, contrast, alignment, and touch targets across Mac, iPhone, and iPad.</li><li>Removed over 186,000 net lines of dead and legacy code and reduced idle memory usage by about 26%.</li></ul>]]></description>
+      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/experimental-0.11.196-2026-12-29-f1dec20c/Ohm-0.11.196-b184-f1dec20c-arm64.dmg" sparkle:edSignature="hUIJC3sGX828CZChwPktRSva8qecepkqm1Dk5oVF0I4m2Fb6+95ADcBPuGwYhoajxGYF2lTWm0gWj9T8R71PBA==" length="241332507" type="application/octet-stream"></enclosure>
+    </item>
+    <item>
+      <title>Ohm 0.11.165 (Build 180)</title>
+      <pubDate>Tue, 29 Dec 2026 10:52:24 +0000</pubDate>
+      <sparkle:version>180</sparkle:version>
+      <sparkle:shortVersionString>0.11.165</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<ul><li>Common page verification challenges, including Turnstile, reCAPTCHA, hCaptcha and text challenges, are handled automatically.</li><li>Fewer Ohm-specific page details are exposed, so pages are less likely to treat the browser as automated.</li></ul>]]></description>
+      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/experimental-0.11.165-2026-12-29-5ca9c03b/Ohm-0.11.165-b180-5ca9c03b-arm64.dmg" sparkle:edSignature="fgXW+2VDvQ3lQ/MI8AkyQz8oWqpzaA+vVgI41lnL0DGPIbeb/TkJqxrDEzM1TWxM3PVQSyMo7QshD3qrZ7hyCQ==" length="238307542" type="application/octet-stream"></enclosure>
+    </item>
+    <item>
+      <title>Ohm 0.11.165 (Build 179)</title>
+      <pubDate>Tue, 29 Dec 2026 01:31:12 GMT</pubDate>
+      <sparkle:version>179</sparkle:version>
+      <sparkle:shortVersionString>0.11.165</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<ul><li>Agents can run after a restart and notify you on your phone when they need you for a step, with direct access to all 26 agent tools and faster parallel page reads. You can also chat while an agent is working and autofill saved passwords and codes during View Screen and Live Page handoffs.</li><li>Added a dictation button next to Send on Mac, richer local file links with Quick Look and Open in Editor, remote simulators in the device panel, and photo and screenshot attachments on iPhone and iPad.</li><li>Lower background CPU and iCloud usage across Mac and iPhone, idle-silent preview cards and Live Page views, and blocked stray x-safari popups.</li></ul>]]></description>
+      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/experimental-0.11.165-2026-12-28-114e7b5f/Ohm-0.11.165-b179-114e7b5f-arm64.dmg" sparkle:edSignature="MyN8P2cYArqHRxMyF9qVcPclZvteK1TutqKMXPCdoCSHavzUjAEyVb3fgsEHe7jyeBkmX4Eqe1Yfarcnzq63AQ==" length="238281479" type="application/octet-stream"></enclosure>
+    </item>
+    <item>
+      <title>Ohm 0.11.165 (Build 177)</title>
+      <pubDate>Mon, 28 Dec 2026 16:07:17 GMT</pubDate>
+      <sparkle:version>177</sparkle:version>
+      <sparkle:shortVersionString>0.11.165</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<ul><li>View Screen now opens a Mac picker if more than one Mac is paired and will let you share browser tabs even without Screen Recording access.</li><li>Remote Mac permissions will no longer show a button to go to local System Settings and will be checked the same way on both macOS and iOS.</li><li>Same-chat background watchers and one-shot timers will show a waiting indicator, and daily routines will continue running even if the original chat is deleted.</li></ul>]]></description>
+      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/experimental-0.11.165-2026-12-28-35cb9772/Ohm-0.11.165-b177-35cb9772-arm64.dmg" sparkle:edSignature="zx2cArPb4+GPa2RvvIJUxHbfODP26hC5lD04mSe/zorshrrK+XMqS99omny7DXgmNrJbfCdWhNrWmT/RlO25Aw==" length="240717886" type="application/octet-stream"></enclosure>
+    </item>
+    <item>
+      <title>Ohm 0.11.165 (Build 176)</title>
+      <pubDate>Mon, 28 Dec 2026 14:49:39 +0000</pubDate>
+      <sparkle:version>176</sparkle:version>
+      <sparkle:shortVersionString>0.11.165</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[
+        <ul>
+          <li>Live Activities will show a summary of what your agent is doing, pause the timer when waiting for input, and clear when chat is opened.</li>
+          <li>Memory in Ask timelines will no longer be shown by default, the labels for checking pages will be clearer, and background mobile tab previews will be collapsed into chips.</li>
+          <li>Multi-step browser scripts default to 120s and can go up to 300s per call.</li>
+          <li>You will now be able to run ohm CLI commands in Ask threads and they will authenticate.</li>
+          <li>Tasks that run once a day will no longer leave a chat stuck in a waiting state.</li>
+        </ul>
+      ]]></description>
+      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/experimental-0.11.165-2026-12-28-53892e77/Ohm-0.11.165-b176-53892e77-arm64.dmg" length="240304740" type="application/octet-stream" sparkle:edSignature="2N0b+u7QyMqA76cYTUzAfUIadfz0qy99x5jLoA2G0X/egsA0JTUMnwlYLiUgr+nfFBJlbvNJe90Gr1GH/mB2CQ=="></enclosure>
+    </item>
+    <item>
+      <title>Ohm 0.11.165 (Build 175)</title>
+      <pubDate>Mon, 28 Dec 2026 13:36:50 +0000</pubDate>
+      <sparkle:version>175</sparkle:version>
+      <sparkle:shortVersionString>0.11.165</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[
+        <ul>
+          <li>Native Liquid Glass agent question cards across Mac, iPhone, and iPad.</li>
+          <li>Instant iPhone/iPad-to-Mac tab handoff with page text and video transcripts.</li>
+          <li>Agents can add and remove Ad Blocker My Filters rules directly (synced via iCloud).</li>
+          <li>One-click View Screen button in the Mac sidebar footer and toolbar.</li>
+          <li>Start Page Recent Chats settling, faster script timeouts, and host self-identity fix.</li>
+        </ul>
+      ]]></description>
+      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/experimental-0.11.165-2026-12-28-24a605f1/Ohm-0.11.165-b175-24a605f1-arm64.dmg" length="239753738" type="application/octet-stream" sparkle:edSignature="ZJL0wWOG6B8R2kFy+Xjo+BPDZgHWAzcw/9PDAS2KDxssJsP4ZixZfvfX+5nYrVdoHAy8+ANX42+G78x9ki3CDA=="></enclosure>
+    </item>
+    <item>
+      <title>Ohm 0.11.165 (174)</title>
+      <pubDate>Mon, 28 Dec 2026 00:05:21 +0000</pubDate>
+      <sparkle:version>174</sparkle:version>
+      <sparkle:shortVersionString>0.11.165</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.1</sparkle:minimumSystemVersion>
+      <description><![CDATA[<ul><li>Vertical sidebar Tabs/Agents switcher now slides and swipes with a native Liquid Glass thumb.</li><li>Subtle in-window update indicator in the sidebar footer and horizontal toolbar, plus a gentle update notice.</li></ul>]]></description>
+      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/experimental-0.11.165-2026-12-27-3dc2225f/Ohm-0.11.165-b174-3dc2225f-arm64.dmg" sparkle:edSignature="ISaplk2DkjlAvfBlxcCPH1XNsCJ5IRfypjfD2xYA3ZV+aSrHuN0UVPtcwzUygjoGdt+D0GEggeAWGy4Pyw29Bg==" length="240444864" type="application/octet-stream"></enclosure>
+    </item>
+  </channel>
+</rss><!-- sparkle-signatures:
+edSignature: WpZorkShV6v/zKfBOzrlPqZ3Ux03x/W863Pw81eDT5q5sEkyOBJTb1eUBt1BBPUesvPk6jukZsN+TfZjaMx0Cw==
+length: 11414
+-->
