@@ -8,7 +8,6 @@ import Foundation
 struct CoreChangeBatch {
     /// The navigations and icons the core recorded from pages' reports.
     var pageRecords = Engines.PageRecords()
-    var deviceAppearance: DeviceAppearance?
     var permissionChanges: [SitePermissionsChanged] = []
     /// The site zoom each profile keeps that the batch changed.
     var siteZoomChanges: [SiteZoomChanged] = []

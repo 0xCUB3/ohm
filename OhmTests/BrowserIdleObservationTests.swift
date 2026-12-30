@@ -55,14 +55,14 @@ final class BrowserIdleObservationTests: XCTestCase {
         }
 
         // Mutate unrelated tab's favicon, title, and load progress.
-        browser.setTabFavicon(Data([0x89, 0x50, 0x4E, 0x47]), iconAccent: nil, for: secondTabID, in: space.id)
+        try browser.seedTabFavicon(Data([0x89, 0x50, 0x4E, 0x47]), for: secondTabID, in: space.id)
         secondPage.estimatedProgress = 0.5
-        browser.setTabCustomTitle("Beta Updated", for: secondTabID, in: space.id)
+        try browser.seedTabTitle("Beta Updated", for: secondTabID, in: space.id)
         XCTAssertEqual(
             invalidations.withLock { $0 }, 0, "Unrelated tab updates must not invalidate tab A observers.")
 
         // Sanity check: mutating tab A's own favicon does invalidate its observer.
-        browser.setTabFavicon(Data([0x89, 0x50, 0x4E, 0x47, 0x0D]), iconAccent: nil, for: firstTabID, in: space.id)
+        try browser.seedTabFavicon(Data([0x89, 0x50, 0x4E, 0x47, 0x0D]), for: firstTabID, in: space.id)
         XCTAssertEqual(invalidations.withLock { $0 }, 1, "Tab A favicon update must still invalidate tab A's observer.")
     }
 
@@ -116,15 +116,15 @@ final class BrowserIdleObservationTests: XCTestCase {
         }
 
         // Updating a non-resident tab's title or favicon must not invalidate any observer.
-        browser.setTabCustomTitle("Cold Updated", for: coldTabID, in: space.id)
-        browser.setTabFavicon(Data([0x89, 0x50, 0x4E, 0x47, 0x01]), iconAccent: nil, for: coldTabID, in: space.id)
+        try browser.seedTabTitle("Cold Updated", for: coldTabID, in: space.id)
+        try browser.seedTabFavicon(Data([0x89, 0x50, 0x4E, 0x47, 0x01]), for: coldTabID, in: space.id)
         XCTAssertEqual(structureInvalidations.withLock { $0 }, 0)
         XCTAssertEqual(metadataInvalidations.withLock { $0 }, 0)
         XCTAssertEqual(iconInvalidations.withLock { $0 }, 0)
 
         // Updating a resident background tab's title or favicon must not invalidate structural reconciliation.
-        browser.setTabCustomTitle("Beta Updated", for: secondTabID, in: space.id)
-        browser.setTabFavicon(Data([0x89, 0x50, 0x4E, 0x47, 0x02]), iconAccent: nil, for: secondTabID, in: space.id)
+        try browser.seedTabTitle("Beta Updated", for: secondTabID, in: space.id)
+        try browser.seedTabFavicon(Data([0x89, 0x50, 0x4E, 0x47, 0x02]), for: secondTabID, in: space.id)
         XCTAssertEqual(
             structureInvalidations.withLock { $0 }, 0,
             "Title and favicon changes must not trigger structural reconciliation.")

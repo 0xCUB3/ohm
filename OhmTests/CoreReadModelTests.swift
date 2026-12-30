@@ -11,7 +11,7 @@ import XCTest
 @MainActor
 final class CoreReadModelTests: XCTestCase {
 
-    /// The window's model is written by hand for its per-tab slots, so it must
+    /// The window's model is written by hand for its per-Space slots, so it must
     /// carry every field of the core's `WindowState`: each one is stored, and
     /// a value that differs in every field reads back whole.
     func testTheWindowModelCarriesEveryFieldOfItsRecord() {
@@ -31,9 +31,11 @@ final class CoreReadModelTests: XCTestCase {
             id: value.id, workspaceID: UUID(), shownSpaceID: UUID(),
             shownTabs: [ShownTab(spaceID: UUID(), tabID: nil)], splitColumnShares: [], cards: [],
             unavailableCommands: [.reloadPage])
-        model.update(next)
+        assertStoredFirst(
+            "ObservedSet", reading: { model.unavailableCommands.contains(.duplicateTab) },
+            after: { model.update(next) })
         XCTAssertEqual(model.value, next)
-        XCTAssertFalse(model.shownTabIDs.contains(value.shownTabs[0].tabID ?? UUID()))
+        XCTAssertNil(model.shownTabID(in: value.shownTabs[0].spaceID))
     }
 
     /// SwiftUI can render while a change is being announced, and a view it
@@ -57,10 +59,10 @@ final class CoreReadModelTests: XCTestCase {
         let page = try XCTUnwrap(store.openReportingPage(for: pinned.id, in: space.id))
         let pageState = try XCTUnwrap(page.state)
 
-        assertStoredFirst(
+        try assertStoredFirst(
             "TabStateModel", reading: { pinned.customTitle },
             after: {
-                store.setTabCustomTitle("Stored", for: pinned.id, in: space.id)
+                try store.seedTabTitle("Stored", for: pinned.id, in: space.id)
             })
         assertStoredFirst(
             "FolderStateModel", reading: { folder.isCollapsed },
@@ -78,7 +80,7 @@ final class CoreReadModelTests: XCTestCase {
                 store.activateSessionTab(nextPinned.id, in: space.id)
             })
         assertStoredFirst(
-            "ObservedSet", reading: { window.shownTabIDs.contains(pinned.id) },
+            "Window selection", reading: { window.shownTabID(in: space.id) },
             after: {
                 store.activateSessionTab(pinned.id, in: space.id)
             })
@@ -97,15 +99,16 @@ final class CoreReadModelTests: XCTestCase {
             after: {
                 _ = store.moveSessionTab(nextPinned.id, in: space.id, to: .pinned, before: pinned.id)
             })
-        assertStoredFirst(
+        try assertStoredFirst(
             "FaviconAssets", reading: { state.favicons.image(of: current.id) },
             after: {
-                store.setTabFavicon(Data([2]), iconAccent: nil, for: current.id, in: space.id)
+                try store.seedTabFavicon(Data([2]), for: current.id, in: space.id)
             })
         assertStoredFirst(
             "WorkspaceModel", reading: { workspace.defaultSpaceID },
             after: {
-                store.setDefaultSpace(workspace.defaultSpaceID == other.id ? space.id : other.id)
+                let id = workspace.defaultSpaceID == other.id ? space.id : other.id
+                store.sendSpaceSettings(SetDefaultSpace(workspaceID: workspace.id, spaceID: id))
             })
         assertStoredFirst(
             "HistoryModel", reading: { space.history.entries.count },
@@ -206,17 +209,17 @@ final class CoreReadModelTests: XCTestCase {
             [groupVisit.absoluteString, ownVisit.absoluteString])
     }
 
-    // MARK: - Helpers
+    // MARK: - Actions - Observation
 
     /// Changes something with `change` and asserts that a reader told of the
     /// change, while it is announced, reads what `read` reads after it.
     private func assertStoredFirst<Value: Equatable>(
-        _ kind: String, reading read: @escaping @MainActor () -> Value, after change: () -> Void,
+        _ kind: String, reading read: @escaping @MainActor () -> Value, after change: () throws -> Void,
         file: StaticString = #filePath, line: UInt = #line
-    ) {
+    ) rethrows {
         let before = read()
         let announcement = Announcement(reading: read)
-        change()
+        try change()
         let after = read()
         XCTAssertNotEqual(after, before, "\(kind): the change changed nothing.", file: file, line: line)
         XCTAssertEqual(

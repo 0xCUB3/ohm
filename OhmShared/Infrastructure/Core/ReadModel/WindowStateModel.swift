@@ -1,13 +1,9 @@
 import Foundation
 import Observation
 
-/// What one open window shows, as the read model keeps it: each field of the
-/// core's `WindowState` observed on its own, and the tabs it shows as a set
-/// observed tab by tab, so a sidebar row reads only whether its own tab is
-/// shown and showing another tab redraws two rows and no list. Written by
-/// hand for those slots; `CoreReadModelTests` fails when `WindowState` gains
-/// a field this model does not carry. Each value is stored before it is
-/// announced; see `BrowserStoreFirstObservable`.
+/// A window's fields are observed separately. Each Space also has its own
+/// slots for the selected tab and cards. `CoreReadModelTests` checks that
+/// the model carries every field of `WindowState`.
 @MainActor
 @Observable
 final class WindowStateModel: ObservedModel, Identifiable {
@@ -34,8 +30,7 @@ final class WindowStateModel: ObservedModel, Identifiable {
         set { publish(newValue, into: \.shownSpaceIDStorage, as: \.shownSpaceID) }
     }
     @ObservationIgnored private var shownSpaceIDStorage: UUID
-    /// The tab the window shows in each Space it has shown. Reading it
-    /// observes every Space's; a row reads `shownTabIDs` instead.
+    /// Reading this observes all selections. Use `shownTabID(in:)` for one Space.
     private(set) var shownTabs: [ShownTab] {
         get { observed(\.shownTabsStorage, as: \.shownTabs) }
         set { publish(newValue, into: \.shownTabsStorage, as: \.shownTabs) }
@@ -56,10 +51,6 @@ final class WindowStateModel: ObservedModel, Identifiable {
     @ObservationIgnored private var tabsBySpace: [UUID: ShownTab]
     @ObservationIgnored private var cardsBySpace: [UUID: ShownCards]
     @ObservationIgnored private var spacePresentations: [UUID: SpacePresentation] = [:]
-    /// The tabs the window shows, one per Space it has shown, each observed
-    /// on its own. A tab lives in one Space, so a row of any Space's sidebar
-    /// is shown exactly when its tab is here.
-    let shownTabIDs: ObservedSet<UUID>
     /// The commands the window cannot run now, each observed on its own, so a
     /// menu item redraws only when its own command changes.
     let unavailableCommands: ObservedSet<ShortcutCommand>
@@ -82,7 +73,6 @@ final class WindowStateModel: ObservedModel, Identifiable {
         cardsStorage = value.cards
         tabsBySpace = Self.index(value.shownTabs, by: \.spaceID)
         cardsBySpace = Self.index(value.cards, by: \.spaceID)
-        shownTabIDs = ObservedSet(Set(value.shownTabs.compactMap(\.tabID)))
         unavailableCommands = ObservedSet(Set(value.unavailableCommands))
     }
 
@@ -129,10 +119,7 @@ final class WindowStateModel: ObservedModel, Identifiable {
         if cardsChanged { cardsBySpace = Self.index(value.cards, by: \.spaceID) }
         workspaceID = value.workspaceID
         shownSpaceID = value.shownSpaceID
-        if tabsChanged {
-            shownTabs = value.shownTabs
-            shownTabIDs.replace(with: Set(value.shownTabs.lazy.compactMap(\.tabID)))
-        }
+        if tabsChanged { shownTabs = value.shownTabs }
         splitColumnShares = value.splitColumnShares
         if cardsChanged { cards = value.cards }
         unavailableCommands.replace(with: Set(value.unavailableCommands))

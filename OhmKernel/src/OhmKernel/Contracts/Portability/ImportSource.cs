@@ -16,11 +16,9 @@ namespace OhmKernel.Contracts;
 ///
 /// A source travels as its index in `All`, so `All` is append-only.
 ///
-/// The browsers built on Chromium keep Chrome's layout, each in its own
-/// folder and Keychain item. `OtherChromium` stands for one such browser Ohm
-/// does not list, which setup finds by looking: the platform names and shows
-/// it as that browser, and reads it where the core found its data. Its
-/// passwords stay where they are, since no Keychain item is known for it.
+/// Chromium browsers use Chrome's layout, each with its own folder and
+/// Keychain item. `OtherChromium` keeps its index in `All` for unlisted
+/// browsers. It has no known Keychain item, so it imports no passwords.
 public sealed class ImportSource {
     #region Static Variables
 
@@ -151,8 +149,7 @@ public sealed class ImportSource {
     /// each of its profiles.
     public bool NamesItsSpaces => SpaceName is not null;
 
-    /// Setup lists the browser by name and finds its data in a folder of its
-    /// own; `OtherChromium` stands for any browser setup finds by looking.
+    /// Whether setup lists the browser by name.
     public bool IsListed { get; }
 
     #endregion

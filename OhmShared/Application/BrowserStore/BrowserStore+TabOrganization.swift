@@ -11,11 +11,6 @@ extension BrowserStore {
         return true
     }
 
-    func pinTab(_ id: UUID) {
-        guard let tab = shownSpace?.shownTab(id), tab.placement != .pinned else { return }
-        _ = try? togglePin(id)
-    }
-
     @discardableResult
     func moveTab(
         _ id: UUID, from sourceSpaceID: UUID? = nil, to placement: TabPlacement,

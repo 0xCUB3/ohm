@@ -14,8 +14,8 @@ public sealed record ImportExtensionInstall(string ExtensionId, string Name, str
 /// choices, the pinned tabs that move to a saved folder because their
 /// destination holds no more, the Space the person is looking at, what the
 /// read left out, and `SpaceRoom`, how many new Spaces the workspace has room
-/// for before the review brings any. `BrowserTitle` names a browser setup
-/// found by looking, which `Source` only stands for.
+/// for before the review brings any. `BrowserTitle` overrides the title
+/// of `Source` for an unlisted browser.
 public sealed partial record SetupImportReview(ImportSource Source, IReadOnlyList<SetupReviewSpace> Spaces, IReadOnlyList<Guid> OverflowTabIds,
     Guid? ShownSpaceId, IReadOnlyList<ImportLeftOut> LeftOut, int SpaceRoom, string? BrowserTitle = null) {
     #region Variables

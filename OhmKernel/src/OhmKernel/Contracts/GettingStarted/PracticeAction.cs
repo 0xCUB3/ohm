@@ -14,8 +14,8 @@ public sealed class PracticeAction {
     private const string WeekendsFolderTitle = "Weekends";
     private const string IdeasFolderTitle = "Ideas";
 
-    /// Pins the practice Gmail tab, matching `BrowserGettingStartedPinAction`
-    /// and `BrowserStore.pinTab(_:)`. Refused with `UnknownTab` when Gmail is gone.
+    /// Pins the practice Gmail tab if it is still unpinned. Refused with
+    /// `UnknownTab` when Gmail is gone.
     public static readonly PracticeAction PinMail = new(
         name: "pinMail",
         title: "Pin Gmail",

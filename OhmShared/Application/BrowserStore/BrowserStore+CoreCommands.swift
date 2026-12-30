@@ -3,41 +3,12 @@ import Foundation
 // Store commands use the owned core session: they send intent and name this
 // window, which the core's device moves when the command commits.
 extension BrowserStore {
+    // MARK: - Static Variables
+
     /// The name a new folder takes, in the app's language.
     static var newFolderTitle: String { String(localized: "New Folder") }
 
-    /// The name a new group takes, in the app's language.
-    static var newGroupTitle: String { String(localized: "New Group") }
-
-    /// Puts open tabs in a new folder, or a new group when `isGroup`, and
-    /// answers its identity, or nil when the core refused it.
-    func createSessionTabFolder(
-        _ tabIDs: [UUID], in spaceID: UUID,
-        detachesSplitMembers: Bool, isGroup: Bool = false
-    ) -> UUID? {
-        guard !tabIDs.isEmpty else { return nil }
-        let id = UUID()
-        let creation = CreateFolder(
-            workspaceID: family.workspaceID, spaceID: spaceID, folderID: id, placement: .current,
-            parentID: nil, title: isGroup ? Self.newGroupTitle : Self.newFolderTitle, color: BrandColor.folderDefault,
-            symbol: FolderState.defaultSymbol, tabIDs: tabIDs, leavesSplits: detachesSplitMembers, isGroup: isGroup)
-        guard family.send(creation, from: self) else { return nil }
-        return spaceModel(spaceID)?.folders.contains(id) == true ? id : nil
-    }
-
-    /// Chooses how a tab's icon is filled, and answers whether the core
-    /// accepted the choice. A pulled icon wears `faviconData`, the image this
-    /// platform holds for the page, so it needs one.
-    func setSessionTabIcon(
-        _ mode: TabIconMode, emoji: String? = nil, faviconData: Data? = nil,
-        iconAccent: BrowserTabIconAccent? = nil, tabID: UUID, in spaceID: UUID
-    ) -> Bool {
-        guard !mode.requiresFavicon || faviconData?.isEmpty == false else { return false }
-        let choice = ChooseTabIcon(
-            workspaceID: family.workspaceID, spaceID: spaceID, tabID: tabID, mode: mode, emoji: emoji,
-            accent: iconAccent.map { TabIconAccent(red: $0.red, green: $0.green, blue: $0.blue) })
-        return family.perform(choice, from: self, offering: faviconData) != nil
-    }
+    // MARK: - Actions - Tabs
 
     /// Keeps a Quick Window's or Peek's page as a new tab of `spaceID` at the
     /// address the page shows, which this window then shows, and answers the
@@ -149,51 +120,6 @@ extension BrowserStore {
             RestoreClearedTabs(
                 workspaceID: family.workspaceID, windowID: windowID, spaceID: clearing.space.spaceID,
                 clearID: clearing.id),
-            from: self)
-    }
-
-    func renameSessionTab(_ title: String?, tabID: UUID, in spaceID: UUID) -> Bool {
-        family.send(
-            RenameTab(workspaceID: family.workspaceID, spaceID: spaceID, tabID: tabID, title: title),
-            from: self)
-    }
-
-    func renameSessionFolder(_ id: UUID, in spaceID: UUID, title: String) -> Bool {
-        family.send(
-            RenameFolder(
-                workspaceID: family.workspaceID, spaceID: spaceID, folderID: id, title: title),
-            from: self)
-    }
-
-    func collapseSessionFolder(_ id: UUID, in spaceID: UUID, isCollapsed: Bool) -> Bool {
-        family.send(
-            CollapseFolder(
-                workspaceID: family.workspaceID, spaceID: spaceID, folderID: id,
-                collapsed: isCollapsed),
-            from: self)
-    }
-
-    func collapseAllSessionFolders(in spaceID: UUID) -> Bool {
-        family.send(CollapseAllFolders(workspaceID: family.workspaceID, spaceID: spaceID), from: self)
-    }
-
-    func deleteSessionFolder(_ id: UUID, in spaceID: UUID) -> Bool {
-        family.send(
-            DeleteFolder(workspaceID: family.workspaceID, spaceID: spaceID, folderID: id),
-            from: self)
-    }
-
-    func fileSessionTabs(
-        _ ids: [UUID], in spaceID: UUID, into folderID: UUID?,
-        location: BrowserFolderLocation, before anchor: UUID? = nil, beforeFolderID: UUID? = nil,
-        detachesSplitMembers: Bool = false
-    ) -> Bool {
-        family.send(
-            FileTabs(
-                workspaceID: family.workspaceID, windowID: windowID, spaceID: spaceID,
-                selection: TabSelection(tabIDs: ids, folderIDs: [], memberTabIDs: ids),
-                placement: location.tabPlacement, folderID: folderID, beforeTabID: anchor,
-                beforeFolderID: beforeFolderID, leavesSplits: detachesSplitMembers),
             from: self)
     }
 }

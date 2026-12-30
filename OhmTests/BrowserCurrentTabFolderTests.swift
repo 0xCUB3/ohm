@@ -11,7 +11,13 @@ final class BrowserCurrentTabFolderTests: XCTestCase {
         let space = try XCTUnwrap(browser.shownSpace)
         let firstCurrent = try XCTUnwrap(space.currentTabs.first?.id)
         let saved = try XCTUnwrap(browser.addFolder(title: "Saved", in: space.id))
-        let current = try XCTUnwrap(browser.createTabFolder([firstCurrent], in: space.id))
+        let current = UUID()
+        try browser.family.commit(
+            CreateFolder(
+                workspaceID: browser.family.workspaceID, spaceID: space.id, folderID: current, placement: .current,
+                parentID: nil, title: "Current", color: .folderDefault, symbol: FolderState.defaultSymbol,
+                tabIDs: [firstCurrent], leavesSplits: false, isGroup: false),
+            from: browser)
         // A device that does not sync its current tabs.
         let device = try BrowserStoredSessionHarness(
             seed: browser.sessionSeed,

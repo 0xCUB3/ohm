@@ -110,18 +110,6 @@ public sealed partial record SetupImportReview {
     internal SetupImportReview IncludingPasswords(Guid sourceId, bool included, SessionState session) =>
         Editing(sourceId, session, space => space with { IncludesPasswords = included });
 
-    /// `review` installing the extension `extensionId` that `sourceId` offers,
-    /// or leaving it out. An extension the Space does not offer changes nothing.
-    internal SetupImportReview IncludingExtension(Guid sourceId, string extensionId, bool included,
-        SessionState session) {
-        ArgumentNullException.ThrowIfNull(extensionId);
-        return Editing(sourceId, session, space => {
-            if (space.Extensions.All(extension => extension.ExtensionId != extensionId)) return space;
-            var kept = space.IncludedExtensionIds.Where(id => id != extensionId);
-            return space with { IncludedExtensionIds = [.. included ? kept.Append(extensionId) : kept] };
-        });
-    }
-
     /// `review` with `sourceId` taking the name and look of `customization`,
     /// its look kept within the ranges every device draws.
     internal SetupImportReview Customizing(Guid sourceId, SpaceCustomization customization,

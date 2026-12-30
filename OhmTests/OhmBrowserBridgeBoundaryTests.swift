@@ -185,7 +185,7 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
             let pinnedID = try Self.openTab(
                 "https://video.example/pinned", in: space, of: model.browser, selecting: false)
             model.browser.selectSpace(space.id)
-            model.browser.pinTab(pinnedID)
+            XCTAssertTrue(try model.browser.togglePin(pinnedID))
             XCTAssertEqual(space.tabs.model(pinnedID)?.placement, .pinned)
             let beforeIDs = Set(model.browser.spaceModels.map(\.id))
             try model.browser.addSpace(sharingWith: space.id)

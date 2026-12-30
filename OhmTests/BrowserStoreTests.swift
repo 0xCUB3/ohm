@@ -78,7 +78,7 @@ final class BrowserStoreTests: XCTestCase {
             seed: session, syncDeviceID: UUID(uuidString: "00000000-0000-0000-0000-000000000002")!)
         let store = harness.store
 
-        store.clearHistory()
+        XCTAssertTrue(store.clearHistory(in: store.selectedSpaceID))
         await store.flushPendingSyncPersistence()
 
         let record = try XCTUnwrap(try harness.storedJournal().record(.history, historyID))
@@ -155,13 +155,9 @@ final class BrowserStoreTests: XCTestCase {
         let secondWindow = firstWindow.makeWindowStore()
         let existingTab = try XCTUnwrap(secondWindow.shownTab)
 
-        XCTAssertTrue(
-            secondWindow.setTabCustomTitle(
-                "Queued before the pinned tab",
-                for: existingTab.id,
-                in: secondWindow.selectedSpaceID
-            )
-        )
+        let title = "Queued before the pinned tab"
+        try secondWindow.seedTabTitle(title, for: existingTab.id, in: secondWindow.selectedSpaceID)
+        XCTAssertEqual(existingTab.customTitle, title)
         let pinnedTabID = try XCTUnwrap(
             firstWindow.openSessionTab(
                 .page(try XCTUnwrap(URL(string: "https://pinned.ohm.test")), title: "Pinned"),
@@ -233,7 +229,6 @@ final class BrowserStoreMutationTests: XCTestCase {
         let laterSelectedSpace = try XCTUnwrap(
             store.spaceModels.first { $0.id != initiatingSpace.id }
         )
-        let assignment = BrowserSpaceRuntimeAssignment(space: initiatingSpace)
         store.seedVisit(
             to: try XCTUnwrap(URL(string: "https://example.com/initiating")),
             titled: "Initiating"
@@ -245,7 +240,7 @@ final class BrowserStoreMutationTests: XCTestCase {
         )
 
         store.selectSpace(laterSelectedSpace.id)
-        XCTAssertTrue(store.clearHistory(matching: assignment))
+        XCTAssertTrue(store.clearHistory(in: initiatingSpace.id))
 
         XCTAssertEqual(store.selectedSpaceID, laterSelectedSpace.id)
         XCTAssertTrue(
