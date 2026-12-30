@@ -11,9 +11,10 @@ extension OrbitMobileOverviewGridController {
         return UIMenu(
             children: [
                 readerItems(for: page),
-                sharingItems(for: tab, at: url, title: page?.live.title ?? tab.displayTitle, from: source),
+                sharingItems(at: url, title: page?.live.title ?? tab.displayTitle, from: source)
+                    + [element(OrbitTabMenuActions(tab: tab, space: space, model: model).pin)],
                 url.map { pageItems(for: tab, on: page, at: $0, in: space) } ?? [],
-                tabItems(for: tab, in: space),
+                model.tabMenuItems(for: tab, in: space, offersSplit: model.isWide).map(element),
             ].map { UIMenu(options: .displayInline, children: $0) })
     }
 
@@ -23,21 +24,23 @@ extension OrbitMobileOverviewGridController {
         UIAction(title: title, image: UIImage(systemName: symbol), attributes: attributes) { _ in perform() }
     }
 
+    private func element(_ item: OrbitTabMenuItem) -> UIMenuElement {
+        guard item.children.isEmpty else {
+            return UIMenu(
+                title: item.title, image: UIImage(systemName: item.symbol), children: item.children.map(element))
+        }
+        return self.item(
+            item.title, item.symbol, attributes: item.isDestructive ? .destructive : [], perform: item.perform)
+    }
+
     private func readerItems(for page: MobileBrowserPage?) -> [UIMenuElement] {
         guard let page, page.readerModeState.canToggle else { return [] }
         return [item(String(localized: page.readerModeState.actionTitle), "text.page", perform: page.toggleReaderMode)]
     }
 
-    private func sharingItems(
-        for tab: TabStateModel, at url: URL?, title: String, from source: UIView?
-    ) -> [UIMenuElement] {
-        let isPinned = tab.placement == .pinned
-        let pin = item(
-            isPinned ? String(localized: "Unpin Favorite") : String(localized: "Pin to Favorites"),
-            isPinned ? "star.slash" : "star"
-        ) { [model] in _ = try? model.browser.togglePin(tab.id) }
+    private func sharingItems(at url: URL?, title: String, from source: UIView?) -> [UIMenuElement] {
         guard let copied = url.map({ model.browser.core.linkToCopy($0, title: title) }), let link = copied.url else {
-            return [pin]
+            return []
         }
         return [
             item(String(localized: "Share"), "square.and.arrow.up") { [weak self] in
@@ -46,7 +49,6 @@ extension OrbitMobileOverviewGridController {
                 self?.present(sheet, animated: true)
             },
             item(String(localized: "Copy Link"), "doc.on.doc") { BrowserPageLinkClipboard.copy(copied) },
-            pin,
         ]
     }
 
@@ -107,64 +109,5 @@ extension OrbitMobileOverviewGridController {
                     String(localized: "Translate to \(BrowserPageTranslation.name(of: language))"), "translate"
                 ) { translation.translate(to: language) }
             }
-    }
-
-    private func tabItems(for tab: TabStateModel, in space: SpaceModel) -> [UIMenuElement] {
-        let browser = model.browser
-        let isShown = tab.id == browser.shownTab?.id
-        var items: [UIMenuElement] = []
-        let assignment = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
-        if let audio = model.pages.mediaSession(matching: assignment), audio.isAudible || audio.isMuted {
-            items.append(
-                item(
-                    audio.isMuted ? String(localized: "Unmute Tab") : String(localized: "Mute Tab"),
-                    audio.isMuted ? "speaker.wave.2" : "speaker.slash"
-                ) { [model] in model.pages.setMuted(!audio.isMuted, matching: assignment) })
-        }
-        if tab.surface == .webPage {
-            items.append(
-                item(String(localized: "Duplicate Tab"), "plus.square.on.square") { [model] in
-                    _ = browser.duplicateTab(tab.id, in: space.id)
-                    model.pages.select()
-                })
-            if !isShown {
-                items.append(
-                    item(String(localized: "Reload"), "arrow.clockwise") { [model] in model.reloadTab(tab.id) })
-            }
-        }
-        if model.isWide,
-            browser.canSplitTabWithSelectedTab(tab.id, matching: BrowserSpaceRuntimeAssignment(space: space))
-        {
-            items.append(
-                item(String(localized: "Split with Current Tab"), "rectangle.split.2x1") { [model] in
-                    model.splitWithShownTab(tab.id)
-                    model.overview.close()
-                })
-        }
-        if tab.splitGroupID != nil, !isShown || browser.allows(.separateSplitTabs) {
-            items.append(
-                item(String(localized: "Separate Tabs"), "rectangle.split.2x1.slash") { [model] in
-                    model.separateSplit(containing: tab.id)
-                })
-        }
-        let destinations = model.moveDestinations(for: tab)
-        if !destinations.isEmpty {
-            items.append(
-                UIMenu(
-                    title: String(localized: "Move to Space"), image: UIImage(systemName: "arrow.right.square"),
-                    children: destinations.map { destination in
-                        item(
-                            destination.settings.name,
-                            OrbitSpacePicker.symbolName(for: destination, isLocked: false)
-                        ) { [model] in model.moveTab(tab.id, to: destination) }
-                    }))
-        }
-        if !tab.placement.isDurable {
-            items.append(
-                item(String(localized: "Close Tab"), "xmark", attributes: .destructive) { [model] in
-                    model.closeTab(tab.id)
-                })
-        }
-        return items
     }
 }

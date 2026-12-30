@@ -410,9 +410,8 @@ struct OrbitQuickTabSwitcherOverlay: View {
         let isLocked = space.map(model.spaceAccess.isLocked) ?? false
         let tab = isLocked ? nil : space?.shownTab(item.focusedTabID)
         let title: String = {
-            if isLocked { return space?.settings.name ?? String(localized: "Untitled") }
-            let resolved = tab?.shownTitle(in: model.browser.core.state) ?? ""
-            return resolved.isEmpty ? String(localized: "Untitled") : resolved
+            if let tab { return tab.listedTitle(in: model.browser.core.state) }
+            return isLocked ? space?.settings.name ?? String(localized: "Untitled") : String(localized: "Untitled")
         }()
         let currentURL = tab.flatMap { model.pages.host.page(for: $0.id)?.live.displayURL ?? $0.address }
         let snapshot = tab.flatMap {

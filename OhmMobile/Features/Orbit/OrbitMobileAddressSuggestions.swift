@@ -247,18 +247,7 @@ struct OrbitMobileAddressSuggestions {
     }
 
     private func canOpenInSplit(_ action: OrbitPaletteNavigationAction) -> Bool {
-        guard supportsSplit, let space = browser.shownSpace, !model.spaceAccess.isLocked(space),
-            let shown = browser.shownTab, !shown.isStartPage
-        else { return false }
-        let assignment = BrowserSpaceRuntimeAssignment(space: space)
-        switch action {
-        case .switchToTab(let tabID):
-            return browser.canSplitTabWithSelectedTab(tabID, matching: assignment)
-        case .commitPick, .openAddress:
-            return browser.canOpenLinkInSplit(joining: shown.id, matching: assignment)
-        case .copyText, .switchToSpace, .commitDirect:
-            return false
-        }
+        supportsSplit && action.canOpenInSplit(in: browser, access: model.spaceAccess)
     }
 
     private func findRow(_ query: String) -> [Row] {
@@ -329,7 +318,7 @@ struct OrbitMobileAddressSuggestions {
                 })
             rows.append(cmd("reload", "arrow.clockwise", String(localized: "Reload Page")) { page.reload() })
         }
-        for space in browser.spaceModels where space.id != browser.selectedSpaceID {
+        for space in browser.availableSpaces where space.id != browser.selectedSpaceID {
             rows.append(
                 cmd(
                     "space-\(space.id)",
@@ -386,19 +375,12 @@ struct OrbitMobileAddressSuggestions {
     private func openAddress(_ input: String, opening: PaletteOpening) {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return model.send(.close) }
-        if opening == .splitView, let space = browser.shownSpace, !model.spaceAccess.isLocked(space),
-            let shown = browser.shownTab
+        if opening == .splitView, !model.selectedSpaceIsLocked, let url = browser.resolvedAddress(trimmed),
+            browser.openBesideShownTab(url)
         {
-            let query = ResolveAddress(
-                workspaceID: browser.family.workspaceID, spaceID: space.id, input: trimmed)
-            if let url = (try? browser.core.query(query))?.url.flatMap(URL.init(string:)),
-                browser.openLinkInSplit(
-                    url: url, joining: shown.id, matching: BrowserSpaceRuntimeAssignment(space: space)) != nil
-            {
-                model.send(.opened)
-                model.prepareSplitCardPages()
-                return
-            }
+            model.send(.opened)
+            model.prepareSplitCardPages()
+            return
         }
         if opening == .newTab {
             model.send(.opened)

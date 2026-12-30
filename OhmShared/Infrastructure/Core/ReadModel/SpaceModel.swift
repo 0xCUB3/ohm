@@ -128,6 +128,30 @@ final class SpaceModel: ObservedModel, Identifiable {
         return source.sidebar.section(.pinned).rows.compactMap { source.tabs.model($0.id) }
     }
 
+    /// The tabs and splits of `rows` in order, with each folder's own in its place, however deep. It stops once it has
+    /// `limit` of them. `onFolder` hears each folder it opens, with what lies directly in it.
+    func leafRows(
+        of rows: [SidebarRow], limit: Int = .max, onFolder: (UUID, [SidebarRow]) -> Void = { _, _ in }
+    ) -> [SidebarRow] {
+        var leaves: [SidebarRow] = []
+        var opened: Set<UUID> = []
+        func collect(_ rows: [SidebarRow]) {
+            for row in rows {
+                guard leaves.count < limit else { return }
+                guard row.kind.opensList else {
+                    leaves.append(row)
+                    continue
+                }
+                guard opened.insert(row.id).inserted else { continue }
+                let inside = sidebar.inside(row.id).rows
+                onFolder(row.id, inside)
+                collect(inside)
+            }
+        }
+        collect(rows)
+        return leaves
+    }
+
     // MARK: - Actions - Changes
 
     func apply(_ change: SpaceSettingsChanged) {

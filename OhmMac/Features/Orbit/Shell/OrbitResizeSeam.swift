@@ -141,41 +141,7 @@ struct OrbitResizeSeam: View {
 
     // MARK: - Initializers
 
-    /// Unified closure-based initializer for any vertical seam (sidebars, drawers, split dividers).
-    init(
-        restingEvaluation: DragEvaluation,
-        minimumDistance: CGFloat = 1,
-        adjustStep: CGFloat = 0.05,
-        accessibilityLabel: String,
-        accessibilityIdentifier: String? = nil,
-        anchor: @escaping () -> CGFloat = { 0 },
-        evaluate: @escaping (_ anchor: CGFloat, _ translation: CGFloat) -> DragEvaluation,
-        onDragChanged: @escaping (_ anchor: CGFloat, _ translation: CGFloat) -> Void,
-        onDragEnded:
-            @escaping (
-                _ anchor: CGFloat, _ translation: CGFloat, _ evaluation: DragEvaluation, _ reduceMotion: Bool
-            ) -> Void,
-        onDragCancelled: @escaping (_ reduceMotion: Bool) -> Void = { _ in },
-        onAdjust: @escaping (CGFloat) -> Void,
-        onDoubleClick: @escaping () -> Void
-    ) {
-        self.init(
-            restingEvaluation: restingEvaluation,
-            minimumDistance: minimumDistance,
-            adjustStep: adjustStep,
-            accessibilityLabel: accessibilityLabel,
-            accessibilityIdentifier: accessibilityIdentifier,
-            anchor: anchor,
-            evaluate: evaluate,
-            onDragChanged: { anchor, translation, _ in onDragChanged(anchor, translation) },
-            onDragEnded: onDragEnded,
-            onDragCancelled: onDragCancelled,
-            onAdjust: onAdjust,
-            onDoubleClick: onDoubleClick
-        )
-    }
-
-    /// Initializer that forwards the already-evaluated drag result to `onDragChanged` to avoid double evaluation.
+    /// Any vertical seam, such as a split's divider.
     init(
         restingEvaluation: DragEvaluation,
         minimumDistance: CGFloat = 1,
@@ -210,11 +176,14 @@ struct OrbitResizeSeam: View {
     /// Panel-width convenience initializer owning rubber-band limits, magnetic default snap,
     /// and animated double-click reset.
     ///
-    /// - Parameter currentWidth: Must be the resting/stored width, excluding any live drag override.
+    /// - Parameters:
+    ///   - currentWidth: Must be the resting/stored width, excluding any live drag override.
+    ///   - edge: The panel's side the seam lies on, which a drag moves away from the panel to widen it.
     init(
         width: Binding<Double>,
         currentWidth: CGFloat,
         range: ClosedRange<Double>,
+        edge: HorizontalEdge = .trailing,
         defaultWidth: Double,
         liveWidth: Binding<Double?>,
         accessibilityLabel: String,
@@ -225,7 +194,7 @@ struct OrbitResizeSeam: View {
         let evalPanel: (CGFloat, CGFloat) -> OrbitResizePhysics.PanelEvaluation = { start, translation in
             OrbitResizePhysics.evaluatePanelWidth(
                 start: start,
-                translation: translation,
+                translation: edge == .trailing ? translation : -translation,
                 range: cgRange,
                 defaultWidth: CGFloat(defaultWidth)
             )

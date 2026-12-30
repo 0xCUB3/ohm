@@ -16,6 +16,13 @@ final class ArchiveModel {
     }
     @ObservationIgnored private var entriesStorage: [ArchivedTabState]
 
+    /// The closed pages a person can reopen, newest first, as every Recently Closed list shows them. A tab they deleted
+    /// for good isn't one.
+    var recentlyClosed: [ArchivedTabState] {
+        entries.filter { !$0.reason.isExplicitDeletion && $0.tab.surface.showsPage }
+            .sorted { $0.archivedAt > $1.archivedAt }
+    }
+
     // MARK: - Initializers
 
     init(_ entries: [ArchivedTabState]) {

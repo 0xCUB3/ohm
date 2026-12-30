@@ -48,4 +48,10 @@ extension TabStateModel {
         else { return shownTitle }
         return domain
     }
+
+    /// `shownTitle(in:)`, or a stand-in for a tab without one.
+    func listedTitle(in state: CoreState?) -> String {
+        let title = shownTitle(in: state)
+        return title.isEmpty ? String(localized: "Untitled") : title
+    }
 }

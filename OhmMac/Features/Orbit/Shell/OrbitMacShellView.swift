@@ -107,9 +107,7 @@ struct OrbitMacShellView: View {
         OhmAIFeatures.shared.isEnabled
     }
 
-    private var canUseAsk: Bool {
-        aiEnabled && !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil
-    }
+    private var canUseAsk: Bool { model.canUseAsk(through: ohm) }
 
     private var canShowAskDrawer: Bool {
         canUseAsk && !model.isShowingAskSurface
@@ -248,7 +246,6 @@ struct OrbitMacShellView: View {
             .onChange(of: aiEnabled) { _, enabled in
                 guard !enabled else { return }
                 if showsAskDrawer { closeAskDrawer(restorePageFocus: false) }
-                deviceDock.close()
                 agentBeads.close()
                 if paletteController.mode == .ask { paletteController.mode = .search }
             }
@@ -382,25 +379,11 @@ struct OrbitMacShellView: View {
                 }
                 if focusesOpenAskDrawer() { askFocusRequest &+= 1 } else { toggleAskDrawer() }
             }
-            .onReceive(NotificationCenter.default.publisher(for: .orbitToggleAgents)) { note in
-                if note.object as? UUID == model.windowID { toggleAsk(in: .tab) }
+            .onChange(of: model.chrome.shellRequest, initial: true) { _, request in
+                guard let request else { return }
+                model.chrome.shellRequest = nil
+                perform(request)
             }
-            .onReceive(NotificationCenter.default.publisher(for: .orbitToggleReaderFocus)) { note in
-                // A window ID names one window; without one only the focused window answers.
-                if let windowID = note.object as? UUID {
-                    guard windowID == model.windowID else { return }
-                } else {
-                    guard model.isWindowFocused else { return }
-                }
-                setReaderFocusMode(!isReaderFocusMode)
-            }
-            .modifier(
-                OrbitDiagnosticsNotificationBridge(
-                    isWindowFocused: model.isWindowFocused,
-                    onFixSite: diagnoseActiveSite,
-                    onOpenHealth: { windows?.openHealthCheck() }
-                )
-            )
             .onChange(of: isAskDrawerVisible, initial: true) { _, visible in
                 if model.chrome.isAskDrawerPresented != visible {
                     model.chrome.isAskDrawerPresented = visible
@@ -834,7 +817,6 @@ struct OrbitMacShellView: View {
                     model: model,
                     transientBrowsing: transientBrowsing,
                     isOverlayActive: showsLiveSession,
-                    isCommandPalettePresented: false,
                     onAskAboutSelection: canShowAskDrawer ? { askAboutSelection($0) } : nil,
                     onOpenCommandPalette: { model.chrome.openLocation() },
                     onOpenSettings: openSettingsDestination,
@@ -926,6 +908,22 @@ struct OrbitMacShellView: View {
         }
         // What comes with a tab is there with it. Sliding in instead has the toolbar make room again and again.
         .transaction { if arrivingThreadID != nil { $0.disablesAnimations = true } }
+    }
+
+    // MARK: - Actions - Requests
+
+    private func perform(_ request: BrowserShellRequest) {
+        switch request {
+        case .toggleAgents: toggleAsk(in: .tab)
+        case .toggleReaderFocus: setReaderFocusMode(!isReaderFocusMode)
+        case .toggleDeviceDock:
+            // A page that fills the screen leaves no room for the dock.
+            guard !isContentFullscreen else { return }
+            withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring) {
+                deviceDock.toggle(in: model, ask: ohm?.intelligence?.ask)
+            }
+        case .fixSite: diagnoseActiveSite()
+        }
     }
 
     // MARK: - Actions - Page selection
@@ -1061,7 +1059,8 @@ struct OrbitMacShellView: View {
             }
             return
         }
-        var ordered = Array(zip(cards, splitShares(for: cards)))
+        guard let spaceID = model.browser.shownSpace?.id else { return }
+        var ordered = Array(zip(cards, model.browser.splitShares(of: cards.count, in: spaceID)))
         if layoutDirection == .rightToLeft { ordered.reverse() }
         for (card, share) in ordered {
             let right = totalChange * share - left
@@ -1069,19 +1068,6 @@ struct OrbitMacShellView: View {
                 insetBy: NSEdgeInsets(top: change.top, left: left, bottom: change.bottom, right: right))
             left = -right
         }
-    }
-
-    private func splitShares(for cards: [TabStateModel]) -> [CGFloat] {
-        guard cards.count > 1 else { return cards.isEmpty ? [] : [1] }
-        if let spaceID = model.browser.shownSpace?.id,
-            let settled = model.browser.windowModel?.cards(in: spaceID),
-            settled.columnShares.count == cards.count
-        {
-            let values = settled.columnShares.map { CGFloat($0) }
-            let sum = values.reduce(0, +)
-            if sum > 0.01 { return values.map { $0 / sum } }
-        }
-        return Array(repeating: 1 / CGFloat(cards.count), count: cards.count)
     }
 
     private func beginSettling(insetBy change: EdgeInsets, alignment: Alignment) {
@@ -1489,10 +1475,6 @@ struct OrbitMacShellView: View {
 // MARK: - Notifications
 
 extension Notification.Name {
-    /// Goes to the Agents tab of a window's Space, or back from it (`object`: the window's `UUID`).
-    static let orbitToggleAgents = Notification.Name("ohm.agents.toggle")
-    /// Toggles the single-window Device Simulator dock. Optional `object`: target window `UUID`.
-    static let orbitDeviceDockToggle = Notification.Name("ohm.deviceDock.toggle")
     /// Opens the Device Simulator dock for a device ID (`object: String`, optional `userInfo["windowID"]`).
     static let orbitDeviceDockOpen = Notification.Name("ohm.deviceDock.open")
 }
@@ -1555,17 +1537,21 @@ private struct OrbitShellEventBridge: View {
         return page
     }
 
-    private var hasEscapeDismissTarget: Bool {
-        paletteController.isPresented
-            || activePicker != nil
-            || elementPage != nil
-            || activeFindPage != nil
-            || activePeekRequest != nil
-            || isAskDrawerVisible
-            || isAskPeekShown
-            || isReaderFocusMode
-            || activeReaderPage != nil
+    /// What Escape does now, to the topmost thing it puts away. Ask's drawer is one only while it `ownsDrawer`.
+    private func escapeAction(ownsDrawer: Bool) -> (() -> Void)? {
+        if paletteController.isPresented { return { paletteController.dismiss() } }
+        if let activePeekRequest { return { dismissPeek(activePeekRequest) } }
+        if let activePicker { return { activePicker.escape() } }
+        if let elementPage { return { elementPage.cancelElementPicking() } }
+        if isAskPeekShown { return onCloseAskPeek }
+        if ownsDrawer { return onCloseAskDrawer }
+        if let activeFindPage { return { activeFindPage.dismissFind() } }
+        if isReaderFocusMode { return onExitReaderFocus }
+        if let activeReaderPage { return { activeReaderPage.toggleReaderMode() } }
+        return nil
     }
+
+    private var hasEscapeAction: Bool { escapeAction(ownsDrawer: isAskDrawerVisible) != nil }
 
     var body: some View {
         Color.clear
@@ -1668,55 +1654,26 @@ private struct OrbitShellEventBridge: View {
                 model.pages.retainPeekPages(for: transientBrowsing.peekRequests)
             }
             .orbitEscapeMonitor(
-                isActive: hasEscapeDismissTarget,
-                shouldHandle: canHandleOrderedEscape,
-                perform: handleOrderedEscape
+                isActive: hasEscapeAction,
+                shouldHandle: canHandleEscape,
+                perform: handleEscape
             )
     }
 
-    private func canHandleOrderedEscape() -> Bool {
+    private func canHandleEscape() -> Bool {
         let responder = NSApp.keyWindow?.firstResponder
         // The live viewer closes with Escape itself, or sends it to the other Mac.
         if isContentFullscreen || responder is TakeoverNSView { return false }
         if (responder as? OrbitDeviceSurfaceHostView)?.sendsKeysToRemote == true { return false }
         // Words selected in a chat leave Escape to the peek around them. A field has its own use for it.
         if responder is NSTextView, !(isAskPeekShown && responder is OrbitAskTextView) { return false }
-        if paletteController.isPresented || activePeekRequest != nil {
-            return true
-        }
-        if activePicker != nil || elementPage != nil || isAskPeekShown || canDismissAskDrawerOnEscape() {
-            return true
-        }
-        return isReaderFocusMode || activeFindPage != nil || activeReaderPage != nil
+        return escapeAction(ownsDrawer: canDismissAskDrawerOnEscape()) != nil
     }
 
-    private func handleOrderedEscape() {
-        if paletteController.isPresented {
-            paletteController.dismiss()
-        } else if activePeekRequest != nil {
-            dismissActivePeek()
-        } else if let activePicker {
-            activePicker.escape()
-        } else if let elementPage {
-            elementPage.cancelElementPicking()
-        } else if isAskPeekShown {
-            onCloseAskPeek()
-        } else if canDismissAskDrawerOnEscape() {
-            onCloseAskDrawer()
-        } else if let findPage = activeFindPage {
-            findPage.dismissFind()
-        } else if isReaderFocusMode {
-            onExitReaderFocus()
-        } else if let activeReaderPage {
-            activeReaderPage.toggleReaderMode()
-        }
-    }
+    private func handleEscape() { escapeAction(ownsDrawer: canDismissAskDrawerOnEscape())?() }
 
-    private func dismissActivePeek() {
-        guard let request = activePeekRequest else { return }
-        if let peekPage = model.pages.peekPage {
-            model.pages.returnFocus(fromPeek: peekPage)
-        }
+    private func dismissPeek(_ request: BrowserPeekRequest) {
+        if let peekPage = model.pages.peekPage { model.pages.returnFocus(fromPeek: peekPage) }
         _ = transientBrowsing.dismissPeek(request)
     }
 }
@@ -1873,100 +1830,6 @@ private struct OrbitElementPickerBarHost: View {
     }
 }
 
-/// Single owner for Device Simulator presentation state (compact floating preview vs expanded trailing dock)
-/// so `OrbitMacShellView.body` never invalidates when opening, collapsing, expanding, resizing, or closing.
-@Observable
-@MainActor
-private final class OrbitDeviceDockState {
-    // MARK: - Types
-
-    enum Mode: Equatable {
-        case compact
-        case expanded
-    }
-
-    // MARK: - Variables
-
-    var isPresented = false
-    var mode: Mode = .compact
-    /// Presentation mode for a remote simulator session opened from a chat card.
-    var remoteMode: Mode = .expanded
-    var activeDevice: OhmDeviceInfo?
-    var requestedDeviceID: String?
-    var openError: (deviceID: String, message: String)?
-    var hasAgentLease = false
-    private var openGeneration: UInt64 = 0
-
-    // MARK: - Actions
-
-    func open(deviceID: String?, mode targetMode: Mode, openedByAgent: Bool = false) {
-        let previousID = activeDevice?.id
-        openGeneration &+= 1
-        let generation = openGeneration
-        openError = nil
-        requestedDeviceID = deviceID?.isEmpty == false ? deviceID : nil
-        if openedByAgent { hasAgentLease = true }
-        mode = targetMode
-        isPresented = true
-        guard let deviceID = requestedDeviceID else { return }
-        let shared = OhmDeviceController.shared
-        Task {
-            if let previousID, previousID != deviceID {
-                await shared.releaseLease(deviceID: previousID, owner: OrbitDeviceDockView.leaseOwner)
-            }
-            do {
-                let result = try await shared.openOrAttach(
-                    id: deviceID, owner: OrbitDeviceDockView.leaseOwner, asViewer: true)
-                if isPresented, openGeneration == generation {
-                    activeDevice = result.device
-                    requestedDeviceID = nil
-                } else {
-                    await shared.releaseLease(deviceID: result.device.id, owner: OrbitDeviceDockView.leaseOwner)
-                }
-            } catch {
-                if isPresented, openGeneration == generation {
-                    requestedDeviceID = nil
-                    openError = (deviceID, error.localizedDescription)
-                }
-            }
-        }
-    }
-
-    func expand() {
-        guard isPresented else { return }
-        mode = .expanded
-    }
-
-    func collapse() {
-        guard isPresented else { return }
-        mode = .compact
-    }
-
-    func close() {
-        openGeneration &+= 1
-        let previousDeviceID = activeDevice?.id
-        isPresented = false
-        mode = .compact
-        activeDevice = nil
-        requestedDeviceID = nil
-        openError = nil
-        hasAgentLease = false
-        if let previousDeviceID {
-            Task {
-                await OhmDeviceController.shared.releaseLease(
-                    deviceID: previousDeviceID, owner: OrbitDeviceDockView.leaseOwner)
-            }
-        }
-    }
-
-    func refreshAgentLease() async {
-        guard isPresented, let id = activeDevice?.id else { return }
-        let report = await OhmDeviceController.shared.listDevices(forceRefresh: true)
-        guard !Task.isCancelled, isPresented, activeDevice?.id == id else { return }
-        hasAgentLease = report.activeLeases[id]?.contains(where: { $0 != OrbitDeviceDockView.leaseOwner }) == true
-    }
-}
-
 /// Floating bottom-right compact live preview card shown over Ask (or the browser window when Ask is closed).
 private struct OrbitDevicePreviewOverlayHost: View {
     let model: BrowserRootModel
@@ -1978,59 +1841,29 @@ private struct OrbitDevicePreviewOverlayHost: View {
 
     private var ask: AskSessionStore? { ohm?.intelligence?.ask }
 
-    private var remoteContext: OrbitDeviceRemoteContext? {
-        guard OhmAIFeatures.shared.isEnabled, !model.selectedSpaceIsLocked,
-            let ask, let session = ask.liveSession, let device = session.remoteDevice,
-            ask.takeover.isShowing(session, in: model.windowID)
-        else { return nil }
-        return OrbitDeviceRemoteContext(
-            sessionID: session.id, controller: ask.takeover, device: device, hostName: session.hostName)
-    }
-
-    private var showsRemoteCompactCard: Bool {
-        remoteContext != nil && state.remoteMode == .compact
-    }
-
-    private var showsLocalCompactCard: Bool {
-        remoteContext == nil && OhmAIFeatures.shared.isEnabled && state.isPresented && state.mode == .compact
-            && !model.selectedSpaceIsLocked
-    }
-
-    private var showsCompactCard: Bool { showsRemoteCompactCard || showsLocalCompactCard }
-
     var body: some View {
+        let source = state.presentation(in: model, ask: ask).compactSource
+        let isLocal = source.map { $0.remote == nil } == true
         GeometryReader { proxy in
             let clearsComposer = isAskDrawerVisible || (model.isShowingAskSurface && proxy.size.width < 1100)
             ZStack(alignment: .bottomTrailing) {
                 Color.clear
-                if showsCompactCard {
-                    let activeRemote = showsRemoteCompactCard ? remoteContext : nil
+                if let source {
                     OrbitDeviceCompactPreviewCard(
                         controller: OhmDeviceController.shared,
                         activeDevice: state.activeDevice,
-                        remote: activeRemote,
-                        isVisible: showsCompactCard,
+                        remote: source.remote,
+                        isVisible: true,
                         hasAgentLease: state.hasAgentLease,
                         pendingRequestedDeviceID: state.requestedDeviceID,
                         openError: state.openError,
-                        onRetryOpen: {
-                            state.open(deviceID: $0, mode: .compact, openedByAgent: state.hasAgentLease)
-                        },
+                        onRetryOpen: state.retry,
                         onExpand: {
-                            withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring) {
-                                if activeRemote != nil { state.remoteMode = .expanded } else { state.expand() }
-                            }
+                            withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring) { state.expand(source) }
                         },
                         onClose: {
                             withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring) {
-                                if let activeRemote, let ask, let session = ask.liveSession,
-                                    session.id == activeRemote.sessionID
-                                {
-                                    state.remoteMode = .expanded
-                                    ask.dismiss(session)
-                                } else {
-                                    state.close()
-                                }
+                                state.close(source, in: model, ask: ask)
                             }
                         }
                     )
@@ -2039,11 +1872,11 @@ private struct OrbitDevicePreviewOverlayHost: View {
                     .transition(reduceMotion ? .opacity : .orbitFluidPop(anchor: .bottomTrailing))
                 }
             }
-            .animation(reduceMotion ? nil : OrbitTokens.morphSpring, value: showsCompactCard)
+            .animation(reduceMotion ? nil : OrbitTokens.morphSpring, value: source != nil)
         }
-        .allowsHitTesting(showsCompactCard)
-        .task(id: showsLocalCompactCard ? state.activeDevice?.id : nil) {
-            if showsLocalCompactCard { await state.refreshAgentLease() }
+        .allowsHitTesting(source != nil)
+        .task(id: isLocal ? state.activeDevice?.id : nil) {
+            if isLocal { await state.refreshAgentLease() }
         }
     }
 }
@@ -2071,185 +1904,68 @@ private struct OrbitDeviceDockHost: View {
 
     private var ask: AskSessionStore? { ohm?.intelligence?.ask }
 
-    private var remoteSession: AskLiveSession? {
-        guard OhmAIFeatures.shared.isEnabled, !model.selectedSpaceIsLocked,
-            let ask, let session = ask.liveSession, session.opensInDevicePanel,
-            ask.takeover.isShowing(session, in: model.windowID)
-        else { return nil }
-        return session
+    private var restingWidth: CGFloat {
+        CGFloat(min(Self.dockWidths.upperBound, max(Self.dockWidths.lowerBound, storedWidth)))
     }
 
-    private var remoteContext: OrbitDeviceRemoteContext? {
-        guard let ask, let session = remoteSession, let device = session.remoteDevice else { return nil }
-        return OrbitDeviceRemoteContext(
-            sessionID: session.id, controller: ask.takeover, device: device, hostName: session.hostName)
-    }
-
-    private var displayedWidth: CGFloat {
-        let clamped = min(Self.dockWidths.upperBound, max(Self.dockWidths.lowerBound, storedWidth))
-        return CGFloat(liveWidth ?? clamped)
-    }
-
-    private var showsRemoteDock: Bool { remoteContext != nil && state.remoteMode == .expanded }
-    private var showsLocalDock: Bool {
-        remoteContext == nil && OhmAIFeatures.shared.isEnabled && state.isPresented && state.mode == .expanded
-            && !model.selectedSpaceIsLocked
-    }
-    private var showsExpandedDock: Bool { showsRemoteDock || showsLocalDock }
+    // MARK: - Body
 
     var body: some View {
+        let presentation = state.presentation(in: model, ask: ask)
         HStack(spacing: 0) {
-            if showsExpandedDock {
-                let activeRemote = showsRemoteDock ? remoteContext : nil
+            if let source = presentation.expandedSource {
                 Divider()
-                    .overlay { dockResizeSeam }
+                    .overlay {
+                        OrbitResizeSeam(
+                            width: $storedWidth, currentWidth: restingWidth, range: Self.dockWidths, edge: .leading,
+                            defaultWidth: Self.defaultDockWidth, liveWidth: $liveWidth,
+                            accessibilityLabel: String(localized: "Resize Device Simulator"),
+                            accessibilityIdentifier: "orbit-device-dock-seam")
+                    }
                     .zIndex(1)
                 OrbitDeviceDockView(
                     controller: OhmDeviceController.shared,
                     activeDevice: Binding(get: { state.activeDevice }, set: { state.activeDevice = $0 }),
-                    remote: activeRemote,
-                    isVisible: showsExpandedDock,
+                    remote: source.remote,
+                    isVisible: true,
                     pendingRequestedDeviceID: state.requestedDeviceID,
                     openError: state.openError,
-                    onRetryOpen: {
-                        state.open(deviceID: $0, mode: .expanded, openedByAgent: state.hasAgentLease)
-                    },
+                    onRetryOpen: state.retry,
                     onSendScreenshotToAsk: onSendScreenshotToAsk,
                     onAgentLeaseChange: { state.hasAgentLease = $0 },
                     onCollapse: {
-                        withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring) {
-                            if activeRemote != nil { state.remoteMode = .compact } else { state.collapse() }
-                        }
+                        withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring) { state.collapse(source) }
                     },
                     onClose: {
                         withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring) {
-                            if let activeRemote {
-                                closeRemoteSession(id: activeRemote.sessionID)
-                            } else {
-                                state.close()
-                            }
+                            state.close(source, in: model, ask: ask)
                         }
                     }
                 )
-                .frame(width: displayedWidth)
+                .frame(width: liveWidth.map { CGFloat($0) } ?? restingWidth)
             }
         }
-        .task(id: remoteSession?.id) {
-            guard let ask, let session = remoteSession else { return }
-            state.remoteMode = .expanded
-            ask.takeover.start(session)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .orbitDeviceDockToggle)) { note in
-            guard OhmAIFeatures.shared.isEnabled, matchesWindow(note.object as? UUID), !model.selectedSpaceIsLocked
-            else { return }
-            withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring) {
-                if let remoteSession {
-                    if state.remoteMode == .compact {
-                        state.remoteMode = .expanded
-                    } else {
-                        closeRemoteSession(id: remoteSession.id)
-                    }
-                    return
-                }
-                if !state.isPresented {
-                    state.open(deviceID: nil, mode: .expanded)
-                } else if state.mode == .compact {
-                    state.expand()
-                } else {
-                    state.close()
-                }
-            }
-        }
+        .task(id: presentation.remote?.sessionID) { state.start(presentation.remote, ask: ask) }
+        // An agent opened a device. The tool that did knows only the window its chat works in.
         .onReceive(NotificationCenter.default.publisher(for: .orbitDeviceDockOpen)) { note in
             guard OhmAIFeatures.shared.isEnabled, matchesWindow(note.userInfo?["windowID"] as? UUID),
                 !model.selectedSpaceIsLocked
             else { return }
             let deviceID = (note.object as? String) ?? (note.userInfo?["deviceID"] as? String)
-            let targetMode: OrbitDeviceDockState.Mode =
-                state.isPresented && state.mode == .expanded ? .expanded : .compact
             withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring) {
-                state.open(deviceID: deviceID, mode: targetMode, openedByAgent: true)
+                state.open(deviceID: deviceID, openedByAgent: true)
             }
         }
-        .onChange(of: state.activeDevice?.id) { _, id in
-            if id != nil { state.openError = nil }
-        }
         .onChange(of: model.selectedSpaceIsLocked) { _, isLocked in
-            if isLocked { closeDockAndRemote() }
+            if isLocked { state.close(in: model, ask: ask) }
         }
         .onChange(of: OhmAIFeatures.shared.isEnabled) { _, enabled in
-            if !enabled { closeDockAndRemote() }
+            if !enabled { state.close(in: model, ask: ask) }
         }
-        .onDisappear {
-            if let remoteSession { closeRemoteSession(id: remoteSession.id) }
-            state.close()
-        }
+        .onDisappear { state.close(in: model, ask: ask) }
     }
 
     // MARK: - Actions
-
-    private func closeDockAndRemote() {
-        if let ask, let session = ask.liveSession, session.opensInDevicePanel,
-            ask.takeover.isShowing(session, in: model.windowID)
-        {
-            closeRemoteSession(id: session.id)
-        }
-        if state.isPresented { state.close() }
-    }
-
-    private func closeRemoteSession(id: UUID) {
-        state.remoteMode = .expanded
-        if let ask, let session = ask.liveSession, session.id == id {
-            ask.dismiss(session)
-        }
-    }
-
-    private var dockResizeSeam: OrbitResizeSeam {
-        let range = CGFloat(Self.dockWidths.lowerBound)...CGFloat(Self.dockWidths.upperBound)
-        let evalPanel: (CGFloat, CGFloat) -> OrbitResizePhysics.PanelEvaluation = { start, translation in
-            OrbitResizePhysics.evaluatePanelWidth(
-                start: start, translation: -translation, range: range, defaultWidth: Self.defaultDockWidth)
-        }
-        let makeEval: (OrbitResizePhysics.PanelEvaluation) -> OrbitResizeSeam.DragEvaluation = { panel in
-            OrbitResizeSeam.DragEvaluation(
-                panel: panel, accessibilityValue: "\(Int(panel.committedWidth.rounded())) points")
-        }
-        let clamped = min(Self.dockWidths.upperBound, max(Self.dockWidths.lowerBound, storedWidth))
-        return OrbitResizeSeam(
-            restingEvaluation: makeEval(evalPanel(CGFloat(clamped), 0)),
-            minimumDistance: 1,
-            adjustStep: 16,
-            accessibilityLabel: String(localized: "Resize Device Simulator"),
-            accessibilityIdentifier: "orbit-device-dock-seam",
-            anchor: { CGFloat(min(Self.dockWidths.upperBound, max(Self.dockWidths.lowerBound, storedWidth))) },
-            evaluate: { anchor, translation in makeEval(evalPanel(anchor, translation)) },
-            onDragChanged: { anchor, translation in liveWidth = Double(evalPanel(anchor, translation).visualWidth) },
-            onDragEnded: { anchor, translation, _, reduceMotion in
-                let panel = evalPanel(anchor, translation)
-                let commit = {
-                    liveWidth = nil
-                    if storedWidth != Double(panel.committedWidth) { storedWidth = Double(panel.committedWidth) }
-                }
-                if panel.zone == .minLimit || panel.zone == .maxLimit {
-                    withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring, commit)
-                } else {
-                    commit()
-                }
-            },
-            onDragCancelled: { reduceMotion in
-                guard liveWidth != nil else { return }
-                withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring) { liveWidth = nil }
-            },
-            onAdjust: { delta in
-                let next = min(Self.dockWidths.upperBound, max(Self.dockWidths.lowerBound, storedWidth + Double(delta)))
-                if storedWidth != next { storedWidth = next }
-            },
-            onDoubleClick: {
-                liveWidth = nil
-                storedWidth = Self.defaultDockWidth
-            }
-        )
-    }
 
     private func matchesWindow(_ targetWindowID: UUID?) -> Bool {
         if let targetWindowID { return targetWindowID == model.windowID }
@@ -2389,17 +2105,11 @@ private struct OrbitSidebarFooterView: View {
     let reduceMotion: Bool
     let settings: () -> Void
 
-    private var hasMultipleVisibleSpaces: Bool {
-        model.browser.spaceModels.count { !model.browser.isDeleting($0.id) } > 1
-    }
-
     var body: some View {
         let downloads = OrbitDownloadsButton(model: model, arrowEdge: .top, alwaysShown: true)
         let showsUpdate = softwareUpdates?.showsIndicator == true
         let isSpaceLocked = model.browser.shownSpace.map(model.spaceAccess.isLocked) ?? false
-        let showsViewScreen =
-            !model.browser.isPrivateBrowsing && !isSpaceLocked
-            && (ohm?.intelligence?.deviceLink.pairedMacs.contains(where: \.isReachable) == true)
+        let showsViewScreen = model.canViewScreen(through: ohm)
         let activity = OrbitAgentBeadsButton(
             ohm: ohm, controller: agentBeads, currentSpaceID: model.browser.shownSpace?.id,
             arrowEdge: .top)
@@ -2433,7 +2143,7 @@ private struct OrbitSidebarFooterView: View {
                 .animation(OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion), value: showsViewScreen)
                 .layoutValue(key: OrbitChromeSlot.self, value: .leading)
             }
-            if hasMultipleVisibleSpaces {
+            if model.browser.availableSpaces.count > 1 {
                 SidebarSpaceIndicators(model: model)
                     .padding(.horizontal, 10)
                     .frame(height: 26)

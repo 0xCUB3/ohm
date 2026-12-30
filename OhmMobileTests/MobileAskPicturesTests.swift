@@ -55,9 +55,9 @@ final class MobileAskPicturesTests: XCTestCase {
         let spaceID = UUID()
 
         var presentation = BrowserPresentation()
-        _ = presentation.apply(.moved(to: .init(spaceID: spaceID, tabID: nil, isLocked: false, canAsk: true)))
-        _ = presentation.apply(.ask(at: .new, about: nil, takesKeyboard: false))
-        let effects = presentation.apply(
+        _ = presentation.send(.moved(to: .init(spaceID: spaceID, tabID: nil, isLocked: false, canAsk: true)))
+        _ = presentation.send(.ask(at: .new, about: nil, takesKeyboard: false))
+        let effects = presentation.send(
             .send(id: UUID(), isReady: true, steers: false, hasQuotes: false, hasAttachments: true))
         guard case .ask(let prompt) = try XCTUnwrap(effects.first) else {
             return XCTFail("Expected .ask effect for picture-only send.")

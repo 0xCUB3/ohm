@@ -34,8 +34,7 @@ struct OrbitSplitDropPreviewOverlay: View {
                 .transition(
                     reduceMotion
                         ? .opacity
-                        : .orbitFluidPop(
-                            anchor: edge == .leading ? .leading : .trailing, appearBlur: 3, dismissBlur: 4)
+                        : .orbitFluidPop(anchor: edge == .leading ? .leading : .trailing)
                 )
 
                 if edge == .leading { Spacer(minLength: 0) }

@@ -19,7 +19,7 @@ final class BrowserPresentationTests: XCTestCase {
         run(&window, .typedPrompt("follow up"))
 
         run(&window, .moved(to: place(home)))
-        XCTAssertEqual(window.surface, .browsing(isCollapsed: false))
+        assertBrowsing(window)
         XCTAssertNil(window.threadID)
         XCTAssertEqual(window.draft, "")
 
@@ -40,14 +40,14 @@ final class BrowserPresentationTests: XCTestCase {
             .send(id: UUID(), isReady: true, steers: false), .findChanged(isPresented: true), .close,
         ]
         for event in events {
-            XCTAssertEqual(window.apply(event), [], "\(event)")
-            XCTAssertEqual(window.surface, .locked, "\(event)")
+            XCTAssertEqual(window.send(event), [], "\(event)")
+            XCTAssertEqual(window.stage, .locked, "\(event)")
             XCTAssertNil(window.conversation, "\(event)")
             XCTAssertEqual(window.draft, "", "\(event)")
         }
 
         run(&window, .moved(to: place(work)))
-        XCTAssertEqual(window.surface, .browsing(isCollapsed: false))
+        assertBrowsing(window)
         XCTAssertEqual(window.draft, "private words")
     }
 
@@ -58,7 +58,7 @@ final class BrowserPresentationTests: XCTestCase {
         run(&window, .search(address: "https://example.com", inNewTab: false))
         XCTAssertEqual(window.search?.selectsAddress, true)
         run(&window, .ask(at: .new, about: nil, takesKeyboard: true))
-        XCTAssertEqual(window.surface, .browsing(isCollapsed: false))
+        assertBrowsing(window)
         XCTAssertTrue(window.promptWantsFocus)
         XCTAssertEqual(window.draft, "", "An address nobody typed is not a prompt.")
 
@@ -82,7 +82,7 @@ final class BrowserPresentationTests: XCTestCase {
         run(&window, .search(address: "", inNewTab: false))
         XCTAssertEqual(window.search?.text, "half a thou")
 
-        XCTAssertEqual(window.apply(.submit), [.open("half a thou", inNewTab: false)])
+        XCTAssertEqual(window.send(.submit), [.open("half a thou", inNewTab: false)])
         run(&window, .opened)
         run(&window, .search(address: "", inNewTab: false))
         XCTAssertEqual(window.search?.text, "")
@@ -92,16 +92,16 @@ final class BrowserPresentationTests: XCTestCase {
 
     func testOneTapSendsOnceAndARefusedPromptComesBack() throws {
         var window = asking(in: work, typing: "summarize")
-        XCTAssertEqual(window.apply(.send(id: UUID(), isReady: false, steers: false)), [])
+        XCTAssertEqual(window.send(.send(id: UUID(), isReady: false, steers: false)), [])
         XCTAssertEqual(window.draft, "summarize", "A Mac out of reach leaves the prompt alone.")
 
         let id = UUID()
-        guard case .ask(let prompt) = try XCTUnwrap(window.apply(.send(id: id, isReady: true, steers: false)).first)
+        guard case .ask(let prompt) = try XCTUnwrap(window.send(.send(id: id, isReady: true, steers: false)).first)
         else { return XCTFail("Send hands over the prompt.") }
         XCTAssertEqual(prompt.text, "summarize")
         XCTAssertEqual(prompt.spaceID, work)
         run(&window, .typedPrompt("and then"))
-        XCTAssertEqual(window.apply(.send(id: UUID(), isReady: true, steers: false)), [])
+        XCTAssertEqual(window.send(.send(id: UUID(), isReady: true, steers: false)), [])
 
         run(&window, .moved(to: place(home)))
         run(&window, .refused(id))
@@ -140,14 +140,13 @@ final class BrowserPresentationTests: XCTestCase {
         run(&window, .dismissed(.downloads))
         XCTAssertEqual(window.sheet, .history)
         run(&window, .dismissed(.history))
-        XCTAssertEqual(window.surface, .browsing(isCollapsed: false))
+        assertBrowsing(window)
     }
 
     func testSheetOpenedFromSwitcherReturnsToSwitcherOnDismiss() {
         var window = browsing(in: work)
         run(&window, .openSwitcher(.tabs))
         XCTAssertEqual(window.layer, .switcher(.tabs))
-        XCTAssertEqual(window.surface, .overview)
 
         run(&window, .present(.sheet(.settings(.general))))
         XCTAssertEqual(window.modal, .sheet(.settings(.general)))
@@ -156,7 +155,6 @@ final class BrowserPresentationTests: XCTestCase {
         run(&window, .dismissModal)
         XCTAssertNil(window.modal)
         XCTAssertEqual(window.layer, .switcher(.tabs))
-        XCTAssertEqual(window.surface, .overview)
 
         run(&window, .present(.history))
         XCTAssertEqual(window.modal, .sheet(.history))
@@ -165,7 +163,6 @@ final class BrowserPresentationTests: XCTestCase {
         run(&window, .dismissed(.history))
         XCTAssertNil(window.modal)
         XCTAssertEqual(window.layer, .switcher(.tabs))
-        XCTAssertEqual(window.surface, .overview)
     }
 
     func testLiveModalOpenedFromAgentsSwitcherPreservesLayerOnDismiss() {
@@ -247,7 +244,6 @@ final class BrowserPresentationTests: XCTestCase {
                 XCTAssertLessThanOrEqual(sent.count, taps)
                 XCTAssertTrue(prompts.allSatisfy { $0.spaceID == window.place.spaceID })
                 XCTAssertEqual(window.stage == .locked, window.place.isLocked)
-                XCTAssertEqual(window.surface == .locked, window.place.isLocked)
                 if window.stage == .locked {
                     XCTAssertEqual(window.layer, .none)
                     XCTAssertNil(window.modal)
@@ -323,8 +319,15 @@ final class BrowserPresentationTests: XCTestCase {
         return window
     }
 
+    /// The page with nothing over it.
+    private func assertBrowsing(_ window: BrowserPresentation, line: UInt = #line) {
+        XCTAssertEqual(window.stage, .page(tab), line: line)
+        XCTAssertEqual(window.layer, .none, line: line)
+        XCTAssertNil(window.modal, line: line)
+    }
+
     private func run(_ window: inout BrowserPresentation, _ event: BrowserPresentation.Event) {
-        _ = window.apply(event)
+        _ = window.send(event)
     }
 }
 

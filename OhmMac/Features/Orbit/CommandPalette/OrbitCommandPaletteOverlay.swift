@@ -73,9 +73,7 @@ struct OrbitCommandPaletteOverlay: View {
 
     private var floating: Bool { verticalPage != nil }
     private var darkToolbar: Bool { usesToolbar && !floating && colorScheme == .dark }
-    private var canUseAsk: Bool {
-        OhmAIFeatures.shared.isEnabled && !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil
-    }
+    private var canUseAsk: Bool { model.canUseAsk(through: ohm) }
     private var activeMode: OrbitCommandBarMode { (controller.mode == .ask && canUseAsk) ? .ask : .search }
     private var trimmedQuery: String { controller.query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var isCommandQuery: Bool { activeMode == .search && trimmedQuery.hasPrefix(">") }
@@ -96,6 +94,9 @@ struct OrbitCommandPaletteOverlay: View {
     private var shouldOpenSearchInNewTab: Bool {
         controller.opensInNewTab && model.browser.shownTab.map { $0.surface != .startPage } == true
     }
+    private var hostFavicons: [String: Data] {
+        controller.library.hostFavicons(in: model.browser, spaceAccess: model.spaceAccess).mapValues(\.data)
+    }
     private var askHosts: [BrowserAskHost] { ohm?.intelligence?.ask.hosts ?? [] }
     private var showsAskFooter: Bool { activeMode == .ask && (currentPageContext != nil || askHosts.count > 1) }
 
@@ -108,8 +109,10 @@ struct OrbitCommandPaletteOverlay: View {
             let rows: [OrbitPaletteRowModel] =
                 activeMode == .search && !floating
                 ? completion.map {
-                    let meta = space.map { controller.historyMetadata(for: $0.groupHistory, spaceID: $0.id) } ?? [:]
-                    return [inlineCompletionRow($0, historyMeta: meta, favByHost: controller.hostFavicons(in: model))]
+                    [
+                        inlineCompletionRow(
+                            $0, historyMeta: controller.historyMetadata(in: space), favByHost: hostFavicons)
+                    ]
                 } ?? [] : []
             addressField(flatRows: rows, completion: completion).background {
                 ToolbarFieldAnchor(
@@ -146,7 +149,7 @@ struct OrbitCommandPaletteOverlay: View {
                     let drop = dropdownFrame(for: field ?? .zero, in: proxy.size)
                     let cached =
                         activeMode == .ask || controller.revealsMatches
-                        ? sectionSnapshot(forDisplay: true, space: space, completion: completion) : nil
+                        ? sectionSnapshot(forDisplay: true, completion: completion) : nil
                     let sections = cached?.sections ?? []
                     let flatRows = cached?.flatRows ?? []
                     let maxH = max(120, min(494, proxy.size.height - drop.minY - Self.margin))
@@ -463,7 +466,8 @@ struct OrbitCommandPaletteOverlay: View {
 
     /// What Return does to the selected row while the Split View keys are held, when the core would allow it.
     private func splitTitle(for row: OrbitPaletteRowModel, isSelected: Bool) -> LocalizedStringResource? {
-        guard isSelected, holdsSplitKeys, case .navigation(let action) = row.action, action.canOpenInSplit(in: model)
+        guard isSelected, holdsSplitKeys, case .navigation(let action) = row.action,
+            action.canOpenInSplit(in: model.browser, access: model.spaceAccess)
         else { return nil }
         return PaletteOpening.splitView.title
     }
@@ -801,113 +805,34 @@ struct OrbitCommandPaletteOverlay: View {
             symbol: "globe", faviconData: favByHost[host], action: .navigation(.openAddress(c.accepted)))
     }
 
+    /// The sections for what the field holds. They are made again once anything read for them changes.
     private func sectionSnapshot(
-        forDisplay: Bool = false, space providedSpace: SpaceModel? = nil,
-        completion providedCompletion: AddressCompletion? = nil
-    ) -> OrbitPaletteCachedSections? {
+        forDisplay: Bool = false, completion providedCompletion: AddressCompletion? = nil
+    ) -> OrbitPaletteSections? {
         guard !model.selectedSpaceIsLocked else { return nil }
         let mode = activeMode
-        let space = providedSpace ?? unlockedSpace
-        let completion = mode == .search ? (providedCompletion ?? resolveInlineCompletion(in: space)) : nil
-        let activePage = activeWebPage
-        let ranked: [PaletteRankedRow]
-        if mode == .ask || isCommandQuery {
-            ranked = []
-        } else if forDisplay, let space {
-            let origin = PaletteOrigin(
-                windowID: model.browser.windowID, spaceID: space.id,
-                tabID: model.browser.shownTab?.id, pageID: activePage?.corePage.id, surface: .location)
-            ranked = controller.searchEngine.displayRows(for: controller.query, origin: origin)
-        } else {
-            ranked = controller.searchEngine.rows(for: controller.query)
-        }
-
         let now = Date()
-        let timeBucket = Int(now.timeIntervalSince1970 / 60)
-        let canUseAsk = self.canUseAsk
-        let ask = canUseAsk ? ohm?.intelligence?.ask : nil
-        let key = OrbitPaletteSectionCacheKey(
-            query: controller.query,
-            mode: mode,
-            forDisplay: forDisplay,
-            floating: floating,
-            sessionRevision: model.browser.sessionRevision,
-            spaceID: space?.id,
-            isPrivate: model.browser.isPrivateBrowsing,
-            isLocked: model.selectedSpaceIsLocked,
-            lockedSpaceIDs: model.lockedSpaceIDs,
-            shownTabID: model.browser.shownTab?.id,
-            activePageID: activePage?.corePage.id,
-            canUseAsk: canUseAsk,
-            hasAttachedWebPage: hasAttachedWebPage,
-            allowsInlineCompletion: controller.allowsInlineCompletion,
-            askModifiersRaw: mode == .ask ? controller.heldModifiers.rawValue : 0,
-            selectedAskHostID: mode == .ask ? controller.selectedAskHostID : nil,
-            askHostsFingerprint: mode == .ask ? hostsFingerprint(askHosts) : 0,
-            chatIndexRevision: controller.chatIndexRevision,
-            chatThreadsFingerprint: ask.map { threadsFingerprint($0.visibleThreads) } ?? 0,
-            rankedFingerprint: rankedRowsFingerprint(ranked),
-            completion: completion,
-            commandContextFingerprint: commandContextFingerprint(activePage: activePage),
-            timeBucket: timeBucket
-        )
-        if let cached = controller.cachedSections(for: key) { return cached }
-        let sections = buildSections(
-            ranked: ranked, space: space, completion: completion, mode: mode, now: now)
-        let built = OrbitPaletteCachedSections(
-            key: key, sections: sections, flatRows: sections.flatMap(\.rows))
-        controller.storeSections(built)
-        return built
-    }
-
-    private func rankedRowsFingerprint(_ rows: [PaletteRankedRow]) -> Int {
-        var hasher = Hasher()
-        hasher.combine(rows.count)
-        for ranked in rows {
-            hasher.combine(ranked.id)
-            hasher.combine(ranked.row.kind)
-            hasher.combine(ranked.row.title)
-            hasher.combine(ranked.row.subtitle)
+        let key = OrbitPaletteSectionKey(
+            query: controller.query, mode: mode,
+            completion: mode == .search ? providedCompletion ?? resolveInlineCompletion(in: unlockedSpace) : nil,
+            minute: Int(now.timeIntervalSince1970 / 60),
+            listsRanked: forDisplay || controller.searchEngine.isSettled(for: controller.query),
+            isFloating: floating, hasWindows: windows != nil, isRightToLeft: layoutDirection == .rightToLeft)
+        return controller.sections.value(for: key) {
+            OrbitPaletteSections(
+                buildSections(
+                    ranked: key.listsRanked ? rankedRows(in: mode) : [], space: unlockedSpace,
+                    completion: key.completion, mode: mode, now: now))
         }
-        return hasher.finalize()
     }
 
-    private func hostsFingerprint(_ hosts: [BrowserAskHost]) -> Int {
-        var hasher = Hasher()
-        hasher.combine(hosts.count)
-        for host in hosts {
-            hasher.combine(host.id)
-            hasher.combine(host.isReachable)
-            hasher.combine(host.name)
-        }
-        return hasher.finalize()
-    }
-
-    private func threadsFingerprint(_ threads: [BrowserAskThread]) -> Int {
-        var hasher = Hasher()
-        hasher.combine(threads.count)
-        for thread in threads {
-            hasher.combine(thread.id)
-            hasher.combine(thread.title)
-            hasher.combine(thread.turns.count)
-            hasher.combine(thread.turns.last?.id)
-            hasher.combine(thread.updatedAt)
-            hasher.combine(thread.isRunning)
-        }
-        return hasher.finalize()
-    }
-
-    private func commandContextFingerprint(activePage: BrowserPage?) -> Int {
-        var hasher = Hasher()
-        hasher.combine(model.isShowingAskSurface)
-        hasher.combine(windows != nil)
-        hasher.combine(layoutDirection == .rightToLeft)
-        hasher.combine(activePage?.live.canGoBack)
-        hasher.combine(activePage?.live.canGoForward)
-        hasher.combine(activePage?.live.documentURL)
-        hasher.combine(activePage?.isFindPresented)
-        hasher.combine(activePage?.showsFailure)
-        return hasher.finalize()
+    private func rankedRows(in mode: OrbitCommandBarMode) -> [PaletteRankedRow] {
+        guard mode == .search, !isCommandQuery, let space = unlockedSpace else { return [] }
+        return controller.searchEngine.displayRows(
+            for: controller.query,
+            origin: PaletteOrigin(
+                windowID: model.browser.windowID, spaceID: space.id, tabID: model.browser.shownTab?.id,
+                pageID: activeWebPage?.corePage.id, surface: .location))
     }
 
     private func buildSections(
@@ -925,8 +850,8 @@ struct OrbitCommandPaletteOverlay: View {
 
         let favicons = model.browser.core.state.favicons
         let historyEntries = space?.groupHistory ?? []
-        let historyMeta = controller.historyMetadata(for: historyEntries, spaceID: space?.id)
-        let favByHost = controller.hostFavicons(in: model)
+        let historyMeta = controller.historyMetadata(in: space)
+        let favByHost = hostFavicons
         let allowed = Self.allowedItems(
             ranked.compactMap { OrbitPaletteNavigationItem.map($0, favicons: favicons, includeFolders: true) },
             in: model
@@ -999,7 +924,7 @@ struct OrbitCommandPaletteOverlay: View {
                         id: "hist-url-\(key)", title: historyMeta[key]?.title ?? host ?? entry.url, host: host,
                         favicon: host.flatMap { favByHost[$0] }, action: .openAddress(entry.url)))
             }
-            for entry in space.archive.entries.sorted(by: { $0.archivedAt > $1.archivedAt })
+            for entry in space.archive.recentlyClosed
             where !model.browser.isPrivateBrowsing && closed.count < 3 {
                 guard seenClosed.insert(entry.tab.id).inserted else { continue }
                 let host = entry.tab.url.flatMap(OrbitPaletteCompletionHelper.normalizedHost(for:))
@@ -1098,7 +1023,7 @@ struct OrbitCommandPaletteOverlay: View {
 
     /// Ranked visible chats matching `text` by title, site context, or turn words (empty in private/locked Spaces).
     private func askChatMatches(matching text: String, limit: Int) -> [(thread: BrowserAskThread, score: Int)] {
-        guard canUseAsk, let ask = ohm?.intelligence?.ask, let space = unlockedSpace else { return [] }
+        guard !text.isEmpty, canUseAsk, let ask = ohm?.intelligence?.ask, let space = unlockedSpace else { return [] }
         return controller.matchingChats(for: text, in: ask.visibleThreads, spaceID: space.id, limit: limit)
     }
 

@@ -266,7 +266,7 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
 
     @objc private func toggleDeviceSimulator(_ item: NSMenuItem) {
         guard OhmAIFeatures.shared.isEnabled else { return }
-        NotificationCenter.default.post(name: .orbitDeviceDockToggle, object: nil)
+        shell.windows?.frontContext?.chrome.shellRequest = .toggleDeviceDock
     }
 
     @objc private func runCommand(_ item: NSMenuItem) {
@@ -433,11 +433,8 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
     private func refreshRecentlyClosed(in menu: NSMenu) {
         menu.removeAllItems()
         if let (_, space) = browsingContext {
-            let closed = space.archive.entries.filter { !$0.reason.isExplicitDeletion && $0.tab.surface.showsPage }
-                .sorted { $0.archivedAt > $1.archivedAt }
-                .prefix(10)
             let assignment = BrowserSpaceRuntimeAssignment(space: space)
-            for entry in closed {
+            for entry in space.archive.recentlyClosed.prefix(10) {
                 let item = NSMenuItem(
                     title: entry.tab.displayTitle, action: #selector(restoreClosedTab(_:)), keyEquivalent: "")
                 setMenuIcon(state.favicons.icon(of: entry.tab.id), on: item)

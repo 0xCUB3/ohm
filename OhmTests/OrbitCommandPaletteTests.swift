@@ -568,12 +568,12 @@ final class OrbitCommandPaletteTests: XCTestCase {
         let address = OrbitPaletteNavigationAction.openAddress("https://three.example")
         while browser.shownCards.count < SplitGroupState.maximumMembers {
             let count = browser.shownCards.count
-            XCTAssertTrue(address.canOpenInSplit(in: model))
+            XCTAssertTrue(address.canOpenInSplit(in: model.browser, access: model.spaceAccess))
             XCTAssertTrue(address.execute(in: model, opening: .splitView))
             guard browser.shownCards.count == count + 1 else { return XCTFail("The split didn't grow") }
         }
         let full = browser.shownCards.map(\.id)
-        XCTAssertFalse(address.canOpenInSplit(in: model))
+        XCTAssertFalse(address.canOpenInSplit(in: model.browser, access: model.spaceAccess))
         XCTAssertTrue(address.execute(in: model, opening: .splitView))
         XCTAssertEqual(browser.shownCards.count, 1)
         XCTAssertFalse(full.contains(try XCTUnwrap(browser.shownTab?.id)))

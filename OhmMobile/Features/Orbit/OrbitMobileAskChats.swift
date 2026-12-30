@@ -113,7 +113,7 @@ struct OrbitMobileAskChatList: View {
             Button("Cancel", role: .cancel) {}
         }
         .sheet(item: $editedFolder) { if let ask = model.askStore { OrbitAskFolderSettings($0, ask: ask) } }
-        .onChange(of: model.presentation.surface == .locked) { _, locked in
+        .onChange(of: model.presentation.stage == .locked) { _, locked in
             if locked { (dialog, editedFolder) = (nil, nil) }
         }
     }

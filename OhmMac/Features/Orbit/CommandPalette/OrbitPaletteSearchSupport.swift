@@ -16,28 +16,13 @@ extension PaletteOpening {
 extension OrbitPaletteNavigationAction {
     // MARK: - Actions
 
-    /// Whether the core would put this beside the tab on show.
-    @MainActor
-    func canOpenInSplit(in model: BrowserRootModel) -> Bool {
-        guard let space = model.browser.shownSpace, let shown = model.browser.shownTab, !shown.isStartPage else {
-            return false
-        }
-        let assignment = BrowserSpaceRuntimeAssignment(space: space)
-        switch self {
-        case .switchToTab(let tabID):
-            return model.browser.canSplitTabWithSelectedTab(tabID, matching: assignment)
-        case .commitPick, .openAddress:
-            return model.browser.canOpenLinkInSplit(joining: shown.id, matching: assignment)
-        case .copyText, .switchToSpace, .commitDirect:
-            return false
-        }
-    }
-
     /// Runs the action. A split with no room for it opens a new tab, which keeps the page on show.
     @MainActor
     @discardableResult
     func execute(in model: BrowserRootModel, opening requested: PaletteOpening = .here) -> Bool {
-        let opening = requested == .splitView && !canOpenInSplit(in: model) ? .newTab : requested
+        let opening =
+            requested == .splitView && !canOpenInSplit(in: model.browser, access: model.spaceAccess)
+            ? .newTab : requested
         switch self {
         case .copyText(let text):
             NSPasteboard.general.clearContents()
@@ -113,15 +98,10 @@ extension OrbitPaletteNavigationAction {
     private static func navigateDirect(_ input: String, in model: BrowserRootModel, opening: PaletteOpening) -> Bool {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-        let query = ResolveAddress(
-            workspaceID: model.browser.family.workspaceID, spaceID: model.browser.shownSpace?.id, input: trimmed)
-        let resolvedURL = (try? model.browser.core.query(query))?.url.flatMap(URL.init(string:))
+        let resolvedURL = model.browser.resolvedAddress(trimmed)
 
         if opening == .quickWindow, let resolvedURL, openQuickWindow(resolvedURL, in: model) { return true }
-        if opening == .splitView, let resolvedURL, let space = model.browser.shownSpace,
-            let shown = model.browser.shownTab,
-            model.browser.openLinkInSplit(url: resolvedURL, joining: shown.id, matching: .init(space: space)) != nil
-        {
+        if opening == .splitView, let resolvedURL, model.browser.openBesideShownTab(resolvedURL) {
             return finish(in: model)
         }
         if opening != .here || model.browser.shownTab == nil {

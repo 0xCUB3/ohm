@@ -40,7 +40,8 @@ struct BrowserToolbarItem {
         showsViewInPalette: true, view: { BrowserToolbarLocationHost(state: $0) },
         perform: { $0.model.chrome.openLocation() })
     static let update = BrowserToolbarItem(
-        name: "update", title: String(localized: "Software Update"), symbol: "arrow.up.circle",
+        name: BrowserToolbarArrangement.softwareUpdate, title: String(localized: "Software Update"),
+        symbol: "arrow.up.circle",
         isShown: { $0.softwareUpdates?.showsIndicator == true },
         view: { $0.host(OrbitSoftwareUpdateButton(arrowEdge: .bottom)) },
         popover: Popover { state, _ in
@@ -52,10 +53,7 @@ struct BrowserToolbarItem {
         })
     static let viewScreen = BrowserToolbarItem(
         name: BrowserToolbarArrangement.viewScreen, title: String(localized: "View Screen"), symbol: "display",
-        isShown: { state in
-            !state.model.browser.isPrivateBrowsing && !state.isLocked
-                && (state.ohm?.intelligence?.deviceLink.pairedMacs.contains(where: \.isReachable) == true)
-        },
+        isShown: { $0.model.canViewScreen(through: $0.ohm) },
         view: { $0.host(OrbitViewScreensButton()) },
         menu: { state in
             let macs = state.ohm?.intelligence?.deviceLink.pairedMacs ?? []
@@ -126,6 +124,8 @@ struct BrowserToolbarItem {
         spaces, history, blocking, location, update, viewScreen, downloads, share, activity, askTab, ask, newTab,
         askHistory, askNew, askExpand, askMore,
     ]
+    /// The items that come and go by themselves, and are no part of the person's order.
+    static let transient = [update, viewScreen]
 
     // MARK: - Variables
 

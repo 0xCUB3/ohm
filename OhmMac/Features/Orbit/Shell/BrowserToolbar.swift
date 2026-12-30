@@ -273,10 +273,7 @@ struct BrowserClosedTabsMenuItems: View {
 
     var body: some View {
         if let space = model.browser.shownSpace, !model.spaceAccess.isLocked(space) {
-            let closed = space.archive.entries
-                .filter { !$0.reason.isExplicitDeletion && $0.tab.surface.showsPage }
-                .sorted { $0.archivedAt > $1.archivedAt }
-                .prefix(Self.limit)
+            let closed = space.archive.recentlyClosed.prefix(Self.limit)
             let reopen = ShortcutCommand.reopenClosedTab
             Group {
                 Button(String(localized: reopen.title), systemImage: reopen.symbol) {
@@ -429,12 +426,15 @@ struct BrowserLocationButton: View {
     // MARK: - Variables
 
     let model: BrowserRootModel
-    @Environment(\.browserMacWindows) private var windows
-    @Environment(\.layoutDirection) private var layoutDirection
     var floating = false
+    /// Whether it lies in a tab of the strip, after the site's icon, rather than in a field of its own.
     var compact = false
-    var showsCloseButton = false
+    /// Whether the site's icon makes way for the close button, which takes its place.
+    var hidesIcon = false
+    /// Whether the site's icon is a pin's own button before it.
     var followsPin = false
+    /// Whether it opens a menu of its own. In a tab, the tab's menu has its items.
+    var hasMenu = true
     @State private var isRoomy = true
 
     // MARK: - Body
@@ -461,7 +461,10 @@ struct BrowserLocationButton: View {
                 HStack(spacing: 5) {
                     leadingIcon(
                         isLocked: isLocked, isAsk: isAsk, isPrivate: isPrivate, tab: tab, location: location,
-                        isPlaceholder: isPlaceholder)
+                        isPlaceholder: isPlaceholder
+                    )
+                    .frame(width: compact && !followsPin ? OrbitSidebarMetrics.iconSize : nil)
+                    .opacity(hidesIcon ? 0 : 1)
                     OrbitFadingTitle(
                         text: text,
                         font: .systemFont(ofSize: 13, weight: floating || isPlaceholder ? .medium : .regular))
@@ -470,13 +473,13 @@ struct BrowserLocationButton: View {
                 .foregroundStyle(isPlaceholder && !floating ? .secondary : .primary)
                 .frame(
                     maxWidth: .infinity, minHeight: floating ? OrbitSidebarMetrics.rowHeight : 32,
-                    alignment: (!floating && isPlaceholder) || followsPin ? .leading : .center
+                    alignment: compact || (!floating && isPlaceholder) ? .leading : .center
                 )
                 .contentShape(Rectangle())
             }
-            .padding(.leading, !followsPin && !floating && page != nil && isRoomy ? 26 : 0)
+            .padding(.leading, !compact && !floating && page != nil && isRoomy ? 26 : 0)
             .accessibilityLabel("Smart Search Field").accessibilityValue(text)
-            .contextMenu { locationContextMenu(isLocked: isLocked, tab: tab, page: page) }
+            .modifier(BrowserLocationMenu(model: model, floating: floating, isShown: hasMenu))
             // In a narrow floating pill, engine and translation stay in the address context menu.
             if let page, !floating || isRoomy {
                 if isRoomy {
@@ -540,79 +543,109 @@ struct BrowserLocationButton: View {
         {
             OrbitTabFaviconView(tab: tab, favicons: model.browser.core.state.favicons, size: 16, cornerRadius: 4)
         } else if isPrivate {
-            Image(systemName: "hand.raised.fill").opacity(isPlaceholder && showsCloseButton ? 0 : 1)
+            Image(systemName: "hand.raised.fill")
         } else if location.isEmpty && !floating {
             Image(systemName: isLocked ? "lock.fill" : "magnifyingglass")
-                .font(.system(size: 12, weight: .medium)).frame(width: 16).opacity(showsCloseButton ? 0 : 1)
+                .font(.system(size: 12, weight: .medium)).frame(width: OrbitSidebarMetrics.iconSize)
         }
     }
+}
 
-    // MARK: - Actions - Menus
+/// The field's own menu, where it isn't part of a tab's.
+private struct BrowserLocationMenu: ViewModifier {
+    let model: BrowserRootModel
+    let floating: Bool
+    let isShown: Bool
 
-    @ViewBuilder
-    private func locationContextMenu(isLocked: Bool, tab: TabStateModel?, page: BrowserPage?) -> some View {
-        Group {
-            if compact, let tab, let space = model.browser.shownSpace {
-                OrbitTabContextMenuContent(tab: tab, space: space, model: model, isInStrip: true)
-                if !isLocked {
-                    Divider()
-                    BrowserPasteAndGoButton(model: model)
-                    Menu("Page Menu", systemImage: "slider.horizontal.3") {
-                        pageMenuItems(isLocked: isLocked, page: page).labelStyle(.titleAndIcon)
+    func body(content: Content) -> some View {
+        if isShown {
+            content.contextMenu {
+                Group {
+                    BrowserLocationMenuItems(model: model, floating: floating)
+                    if !floating {
+                        if !model.selectedSpaceIsLocked { Divider() }
+                        BrowserToolbarMenuItems()
                     }
                 }
-                Divider()
-            } else if !isLocked {
-                BrowserPasteAndGoButton(model: model)
-                Divider()
-                pageMenuItems(isLocked: isLocked, page: page).labelStyle(.titleAndIcon)
-                if !floating { Divider() }
+                .labelStyle(.titleAndIcon)
             }
-            if !floating { BrowserToolbarMenuItems() }
+        } else {
+            content
         }
-        .labelStyle(.titleAndIcon)
+    }
+}
+
+/// What the address field's menu does with what is copied and with the page.
+struct BrowserLocationMenuItems: View {
+    // MARK: - Variables
+
+    let model: BrowserRootModel
+    var floating = false
+    /// Whether they follow a tab's own items, some of which they share. The page's then lie in a menu of theirs.
+    var isInTabMenu = false
+    @Environment(\.browserMacWindows) private var windows
+    @Environment(\.layoutDirection) private var layoutDirection
+
+    private var page: BrowserPage? {
+        model.browser.shownTab?.surface.showsPage == true ? model.pages.activePage : nil
     }
 
-    @ViewBuilder
-    private func pageMenuItems(isLocked: Bool, page: BrowserPage?) -> some View {
-        if !isLocked {
-            let actions = model.commandActions(windows: windows, layoutDirection: layoutDirection)
+    // MARK: - Body
+
+    var body: some View {
+        if !model.selectedSpaceIsLocked {
             Group {
-                if floating, let page { BrowserEngineMenuRows(page: page) }
-                if actions.hasCommandPage {
-                    if actions.canPerform(.toggleReaderMode), let reader = page?.readerModeState {
-                        Button(
-                            String(localized: reader.actionTitle),
-                            systemImage: ShortcutCommand.toggleReaderMode.symbol
-                        ) { actions.perform(.toggleReaderMode) }
-                        if reader.isActive { BrowserReaderAppearanceMenu() }
+                BrowserPasteAndGoButton(model: model)
+                if isInTabMenu {
+                    Menu("Page Menu", systemImage: "slider.horizontal.3") {
+                        pageItems.labelStyle(.titleAndIcon)
                     }
-                    Button("Copy Link", systemImage: "link", action: actions.copyPageLink)
-                    Button("Share…", systemImage: "square.and.arrow.up") { actions.perform(.sharePage) }
-                    if actions.commandPageSupports(.find) {
-                        Button("Find on Page", systemImage: "magnifyingglass", action: actions.presentFind)
-                    }
-                    if let page, !page.readerModeState.isActive {
-                        BrowserTranslationMenuItem(translation: page.translation)
-                    }
+                } else {
                     Divider()
-                }
-                if actions.canZoom {
-                    Button("Zoom In", systemImage: "plus.magnifyingglass", action: actions.zoomIn)
-                    Button("Zoom Out", systemImage: "minus.magnifyingglass", action: actions.zoomOut)
-                    let zoom = actions.commandPage?.pageZoom ?? actions.defaultZoom
-                    Button("Actual Size", systemImage: "1.magnifyingglass", action: actions.resetZoom)
-                        .badge(
-                            zoom.matchesPageZoom(actions.defaultZoom) ? nil : Text(verbatim: zoom.pageZoomPercentage))
-                    Divider()
-                }
-                Button("Settings…", systemImage: "gearshape") {
-                    guard let space = model.browser.shownSpace, !model.selectedSpaceIsLocked else { return }
-                    windows?.openSettings(
-                        .general, for: BrowserSpaceRuntimeAssignment(space: space), in: model.windowID)
+                    pageItems
                 }
             }
             .labelStyle(.titleAndIcon)
+        }
+    }
+
+    @ViewBuilder
+    private var pageItems: some View {
+        let actions = model.commandActions(windows: windows, layoutDirection: layoutDirection)
+        Group {
+            if floating, let page { BrowserEngineMenuRows(page: page) }
+            if actions.hasCommandPage {
+                if actions.canPerform(.toggleReaderMode), let reader = page?.readerModeState {
+                    Button(
+                        String(localized: reader.actionTitle),
+                        systemImage: ShortcutCommand.toggleReaderMode.symbol
+                    ) { actions.perform(.toggleReaderMode) }
+                    if reader.isActive { BrowserReaderAppearanceMenu() }
+                }
+                Button("Copy Link", systemImage: "link", action: actions.copyPageLink)
+                Button("Share…", systemImage: "square.and.arrow.up") { actions.perform(.sharePage) }
+                if actions.commandPageSupports(.find) {
+                    Button("Find on Page", systemImage: "magnifyingglass", action: actions.presentFind)
+                }
+                if let page, !page.readerModeState.isActive {
+                    BrowserTranslationMenuItem(translation: page.translation)
+                }
+                Divider()
+            }
+            if actions.canZoom {
+                Button("Zoom In", systemImage: "plus.magnifyingglass", action: actions.zoomIn)
+                Button("Zoom Out", systemImage: "minus.magnifyingglass", action: actions.zoomOut)
+                let zoom = actions.commandPage?.pageZoom ?? actions.defaultZoom
+                Button("Actual Size", systemImage: "1.magnifyingglass", action: actions.resetZoom)
+                    .badge(
+                        zoom.matchesPageZoom(actions.defaultZoom) ? nil : Text(verbatim: zoom.pageZoomPercentage))
+                Divider()
+            }
+            Button("Settings…", systemImage: "gearshape") {
+                guard let space = model.browser.shownSpace, !model.selectedSpaceIsLocked else { return }
+                windows?.openSettings(
+                    .general, for: BrowserSpaceRuntimeAssignment(space: space), in: model.windowID)
+            }
         }
     }
 }

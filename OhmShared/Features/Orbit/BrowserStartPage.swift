@@ -61,7 +61,7 @@ struct BrowserStartPage<Favorites: View>: View {
 
     private var closed: [ArchivedTabState] {
         guard showsClosed, !access.isLocked(space) else { return [] }
-        return space.archive.entries.filter(Self.canReopen).sorted { $0.archivedAt > $1.archivedAt }
+        return space.archive.recentlyClosed
     }
 
     // MARK: - Body
@@ -98,9 +98,7 @@ struct BrowserStartPage<Favorites: View>: View {
                                         Text(verbatim: entry.tab.displayTitle).lineLimit(1)
                                     } action: {
                                         guard
-                                            space.archive.entries.contains(where: {
-                                                $0.tab.id == entry.tab.id && Self.canReopen($0)
-                                            })
+                                            space.archive.recentlyClosed.contains(where: { $0.tab.id == entry.tab.id })
                                         else { return }
                                         reopen(entry.tab.id)
                                     }
@@ -229,10 +227,6 @@ struct BrowserStartPage<Favorites: View>: View {
     #endif
 
     // MARK: - Actions - Shortcuts
-
-    private static func canReopen(_ entry: ArchivedTabState) -> Bool {
-        !entry.reason.isExplicitDeletion && entry.tab.surface.showsPage
-    }
 
     /// The linked Mac that `device` is, while it can be reached. Sync and linking name devices each in their own way.
     private func reachableMac(for device: SyncDevice) -> BrowserLinkedDevice? {

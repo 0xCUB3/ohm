@@ -29,55 +29,32 @@ struct BrowserRootLifecycleModifier: ViewModifier {
             .onChange(of: model.browser.shownTab?.url) { model.synchronizePageMetadata() }
             .onChange(of: model.pages.activePage?.live.displayURL) { model.synchronizePageMetadata() }
             .onChange(of: model.pages.peekPage?.live.displayURL) { model.synchronizePageMetadata() }
-            .modifier(BrowserRootSessionFollower(model: model))
+            .modifier(BrowserWindowSessionFollower(model: model))
+            .modifier(BrowserRootMetadataFollower(model: model))
     }
 }
 
-private struct BrowserRootSessionFollower: ViewModifier {
+/// Refreshes the navigation context of the resident tabs whose titles, icons or saved addresses change.
+private struct BrowserRootMetadataFollower: ViewModifier {
     // MARK: - Variables
 
     let model: BrowserRootModel
-    @State private var structureRevision = 0
-    @State private var metadataRevision = 0
+    @State private var revision = 0
     @State private var lastMetadata: [UUID: BrowserPageReconciliation.ResidentMetadata] = [:]
-    @State private var blocking: BrowserContentBlockingSessionState?
 
     // MARK: - Actions - Lifecycle
 
     func body(content: Content) -> some View {
-        content
-            .onChange(of: model.browser.sessionRevision, initial: true) { model.browser.followSession() }
-            .onChange(of: structureRevision, initial: true) { followStructure() }
-            .onChange(of: metadataRevision, initial: true) { followMetadata() }
-            .onChange(of: model.browser.core.state.contentBlockingPolicy) { updateBlocking() }
-            .onChange(of: model.browser.core.state.contentRuleLists) { model.reloadContentBlocking() }
-            .onChange(of: model.browser.core.state.blockingSites) { model.reconcileContentBlocking() }
+        content.onChange(of: revision, initial: true) { followMetadata() }
     }
 
-    /// Follow structural membership, ownership, lock, and credential changes
-    /// separately from resident tab titles and icons.
-    private func followStructure() {
-        model.reconcilePages()
-        updateBlocking()
-        withObservationTracking {
-            let state = model.browser.core.state
-            _ = state.spaceAccess
-            BrowserPageReconciliation.observeStructureInputs(of: model.browser.workspaceModel, host: model.pages.host)
-        } onChange: { [revision = $structureRevision] in
-            MainActor.assumeIsolated { revision.wrappedValue &+= 1 }
-        }
-    }
-
-    /// Refresh navigation context only for resident tabs whose metadata changed.
     private func followMetadata() {
         let workspace = model.browser.workspaceModel
         let images = model.browser.core.state.favicons
-        let nextMetadata = withObservationTracking {
+        let nextMetadata = $revision.advancing {
             BrowserPageReconciliation.residentMetadata(in: workspace, host: model.pages.host, images: images)
-        } onChange: { [revision = $metadataRevision] in
-            MainActor.assumeIsolated { revision.wrappedValue &+= 1 }
         }
-        if metadataRevision > 0 {
+        if revision > 0 {
             for (tabID, metadata) in nextMetadata where lastMetadata[tabID] != metadata {
                 guard let runtime = model.pages.host.runtimes[tabID],
                     let tab = workspace?.spaces.model(runtime.page.spaceID)?.shownTab(tabID)
@@ -86,13 +63,5 @@ private struct BrowserRootSessionFollower: ViewModifier {
             }
         }
         lastMetadata = nextMetadata
-    }
-
-    private func updateBlocking() {
-        let next = BrowserContentBlockingSessionState(
-            workspace: model.browser.workspaceModel, policy: model.browser.core.state.contentBlockingPolicy)
-        guard next != blocking else { return }
-        blocking = next
-        model.reconcileContentBlocking()
     }
 }

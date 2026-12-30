@@ -50,6 +50,10 @@ final class BrowserMacWindows {
 
     var activeContext: BrowserMacWindowContext? { context(showing: NSApp.keyWindow) }
     var activeActions: BrowserCommandActions? { actions(showing: NSApp.keyWindow) }
+    /// The browser window in front, even while another of the app's windows has the keyboard.
+    var frontContext: BrowserMacWindowContext? {
+        activeContext ?? context(showing: activeBrowserWindow ?? NSApp.mainWindow)
+    }
 
     var activeQuickWindowActions: BrowserCommandActions? {
         guard let model = quickWindow(showing: NSApp.keyWindow), let page = model.page else { return nil }

@@ -105,9 +105,7 @@ struct BrowserMacCommand {
         .clearSiteCache, { $0.commandPageShowsSite }, { $0.clearCommandPageSiteData(.cache) })
     static let toggleSidebar = cmd(
         .toggleSidebar, { $0.showsSidebar != nil }, title: { $0.sidebarTitle }, { $0.toggleSidebar() })
-    static let toggleReaderFocus = cmd(.toggleReaderFocus) {
-        NotificationCenter.default.post(name: .orbitToggleReaderFocus, object: $0.browser.windowID)
-    }
+    static let toggleReaderFocus = cmd(.toggleReaderFocus) { $0.chrome.shellRequest = .toggleReaderFocus }
     static let collapseAllFolders = cmd(.collapseAllFolders, { $0.canCollapseAllFolders }, { $0.collapseAllFolders() })
     static let showHistory = cmd(.showHistory) { $0.chrome.showHistory() }
     static let showArchive = cmd(.showArchive, { _ in false }, offered: false, { _ in })
@@ -231,8 +229,7 @@ struct BrowserMacWindowlessCommand {
 
 extension BrowserCommandActions {
     fileprivate var offersAsk: Bool {
-        OhmAIFeatures.shared.isEnabled && quickWindowPage == nil && !browser.isPrivateBrowsing
-            && !(browser.shownSpace.map(spaceAccess.isLocked) ?? false)
+        quickWindowPage == nil && BrowserRootModel.offersAsk(in: browser, access: spaceAccess)
     }
 
     private var isOnAgents: Bool { offersAsk && browser.shownTab?.nativeView == .ask }

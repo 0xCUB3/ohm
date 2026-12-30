@@ -10,6 +10,20 @@ enum OrbitPaletteNavigationAction {
     case commitDirect(CommitPalettePick)
     case commitPick(CommitPalettePick, fallbackInput: String)
     case openAddress(String)
+
+    /// Whether the core would put this beside the tab the unlocked Space on show has.
+    @MainActor
+    func canOpenInSplit(in browser: BrowserStore, access: BrowserSpaceAccessController) -> Bool {
+        guard let space = browser.shownSpace, !access.isLocked(space), let shown = browser.shownTab,
+            !shown.isStartPage
+        else { return false }
+        let assignment = BrowserSpaceRuntimeAssignment(space: space)
+        switch self {
+        case .switchToTab(let tabID): return browser.canSplitTabWithSelectedTab(tabID, matching: assignment)
+        case .commitPick, .openAddress: return browser.canOpenLinkInSplit(joining: shown.id, matching: assignment)
+        case .copyText, .switchToSpace, .commitDirect: return false
+        }
+    }
 }
 
 struct OrbitPaletteNavigationItem: Identifiable {
@@ -282,13 +296,16 @@ final class OrbitPaletteSearchEngine {
     }
 
     // A key event can arrive before ranking finishes for the new field value.
-    func rows(for text: String) -> [PaletteRankedRow] { text == lastQueryText ? rankedRows : [] }
+    func rows(for text: String) -> [PaletteRankedRow] { isSettled(for: text) ? rankedRows : [] }
+    func isSettled(for text: String) -> Bool { text == lastQueryText }
 
     /// Keep the panel mounted during a prefix edit; resolve actions through rows(for:) or item(_:for:) with live text.
     func displayRows(for text: String, origin: PaletteOrigin) -> [PaletteRankedRow] {
+        // Read before the text is compared, so that whoever kept no rows hears of the ones that come.
         _ = displayRevision
+        let ranked = rankedRows
         guard rankedOrigin == origin else { return [] }
-        return Self.isEdit(text, of: lastQueryText) ? rankedRows : rows(for: text)
+        return isSettled(for: text) || Self.isEdit(text, of: lastQueryText) ? ranked : []
     }
 
     private static func isEdit(_ text: String, of earlier: String) -> Bool {

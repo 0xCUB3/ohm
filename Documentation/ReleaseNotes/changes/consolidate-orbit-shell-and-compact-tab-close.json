@@ -1,0 +1,28 @@
+{
+  "entries": [
+    {
+      "id": "compact-tab-close-replaces-site-icon",
+      "category": "fixed",
+      "message": "With compact tabs, the close button now takes the place of the site’s icon instead of covering it, at every tab width.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "address-field-closed-tabs-omit-deleted",
+      "category": "fixed",
+      "message": "Closed tabs in the address field no longer include tabs you deleted.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "sidebar-pins-mute-button",
+      "category": "improved",
+      "message": "Pinned tabs in the sidebar show a speaker while they play sound, which mutes them.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "orbit-shell-consolidation",
+      "category": "internal",
+      "message": "Tabs, their menus, the address field’s results, the device dock and window lifecycle each follow one shared implementation.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

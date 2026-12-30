@@ -60,7 +60,7 @@ struct OrbitLiveWebPane: View {
                     .transition(
                         reduceMotion
                             ? .opacity
-                            : .orbitFluidPop(anchor: .topTrailing, dismissBlur: 6)
+                            : .orbitFluidPop(anchor: .topTrailing)
                     )
                     .zIndex(20)
             }
@@ -419,8 +419,7 @@ private struct OrbitPageFailureView: View {
     }
 
     private var fixSite: (() -> Void)? {
-        guard model != nil else { return nil }
-        return { NotificationCenter.default.post(name: .orbitFixThisSite, object: nil) }
+        model.map { model in { model.chrome.shellRequest = .fixSite } }
     }
 
     var body: some View {
