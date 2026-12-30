@@ -99,11 +99,21 @@ extension MobileBrowserRootModel {
     /// Where a scratch pad drawing would go now, or nil while none can be sent.
     var scratchpadOrigin: AskOrigin? { askIsReady && !askUsesLocal ? askOrigin : nil }
     var askTargetIsReachable: Bool { askUsesLocal ? canAskLocally : askMac?.isReachable == true }
-    /// Why nothing sent here would arrive or be kept, apart from a Mac that is only offline.
-    var askProblem: String? {
-        guard let askStore else { return nil }
-        if let chat = askChat, askStore.isWithoutItsDevice(chat) { return askStore.sendBlocker(in: chat) }
-        return askStore.saveFailure
+    /// What keeps the next prompt from going or being kept, each apart from the others. Nothing is said to be saved while
+    /// saving fails.
+    var askProblems: [String] {
+        guard let askStore else { return [] }
+        let failure = askStore.saveFailure
+        var problems: [String] = []
+        if let mac = askMac, !mac.isReachable {
+            problems.append(
+                failure == nil
+                    ? String(localized: "\(mac.name) is offline. Your draft is saved.")
+                    : String(localized: "\(mac.name) is offline."))
+        } else if let chat = askChat, askStore.isWithoutItsDevice(chat), let blocker = askStore.sendBlocker(in: chat) {
+            problems.append(blocker)
+        }
+        return problems + [failure].compactMap(\.self)
     }
     private var trimmedDraft: String { askDraft.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var askUsesLocal: Bool { shownChatSummary.map { $0.hostDeviceID == nil } ?? (newChatHostID == nil) }

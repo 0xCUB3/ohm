@@ -705,7 +705,7 @@ final class MobileBrowserRootModelTests: XCTestCase {
         ask.setFolder(AskFolder(hostID: UUID(), path: "/work"), for: space.id)
         XCTAssertNil(model.askMac)
         XCTAssertFalse(model.askTargetIsReachable)
-        XCTAssertNotNil(model.askProblem)
+        XCTAssertEqual(model.askProblems.count, 1)
         host.activate().deviceLink.bridge.detach(mac)
         await host.shutdown()
     }

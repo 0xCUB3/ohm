@@ -681,8 +681,8 @@ struct OrbitMobileAskDraftAttachments: View {
     }
 }
 
-/// Says a Mac is out of reach, and that nothing typed is lost, or what else keeps the next prompt from going.
-struct OrbitMobileAskOfflineNotice: View {
+/// Says what keeps the next prompt from going or being kept, such as a Mac that is out of reach, which it tries again.
+struct OrbitMobileAskProblems: View {
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
@@ -691,16 +691,18 @@ struct OrbitMobileAskOfflineNotice: View {
     // MARK: - Body
 
     var body: some View {
-        if let mac = model.askMac, !mac.isReachable {
+        let problems = model.askProblems
+        if !problems.isEmpty {
             HStack(spacing: 8) {
-                Text("\(mac.name) is offline. Your draft is saved.")
-                    .foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
-                Button("Retry") { retry(mac.id) }.disabled(isRetrying)
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(problems, id: \.self) { Text(verbatim: $0) }
+                }
+                .foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                if let mac = model.askMac, !mac.isReachable {
+                    Button("Retry") { retry(mac.id) }.disabled(isRetrying)
+                }
             }
             .font(.footnote).padding(.horizontal, 4)
-        } else if let problem = model.askProblem {
-            Text(verbatim: problem).font(.footnote).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4)
         }
     }
 

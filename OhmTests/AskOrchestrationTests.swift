@@ -1829,9 +1829,11 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertEqual(wakes(of: chat, in: store).map(\.prompt), ["The build passed"])
         store.stop(chat)
 
-        store.isSpaceLocked = { $0 == space }
         store.isPrivateSpace = { $0 == space }
-        XCTAssertNil(store.enqueueWake(build, prompt: "Private", in: chat), "What is private is never kept.")
+        for isLocked in [false, true] {
+            store.isSpaceLocked = { isLocked && $0 == space }
+            XCTAssertNil(store.enqueueWake(build, prompt: "Private", in: chat), "What is private is never kept.")
+        }
     }
 
     /// A chat's own file is saved before the index, which has its wakes.
@@ -1864,6 +1866,33 @@ final class AskOrchestrationTests: XCTestCase {
         try await waitUntil { store.restartSettling == nil && store.wakeDeliveryState(for: id) == .delivered }
         XCTAssertEqual(wakes(of: chat, in: store).map(\.prompt), ["It passed"])
         XCTAssertNil(next.lastRequest(for: chat))
+    }
+
+    /// The wake was taken up and noted, and then the process ended before its turn was saved.
+    func testAWakeClaimedRightBeforeACrashIsGivenAfterIt() async throws {
+        let backend = makeBackend()
+        let first = makeStore(local: backend)
+        await first.refreshProviders()
+        let (chat, _) = try start(first, in: UUID())
+        try await complete(chat, "Waiting", on: backend, in: first)
+        first.isSpaceLocked = { _ in true }
+        let id = try XCTUnwrap(
+            first.enqueueWake(
+                .init(source: .backgroundTask, outcome: "done", summary: "Built", taskIDs: []), prompt: "It passed",
+                in: chat))
+        first.update(chat, touch: false, content: false) { $0.wakes[0].state = .claimed }
+        first.saveNow()
+        let index = OhmLocalArchive<AskThreadIndex>(url: dir.appending(path: "index.json"))
+        XCTAssertEqual(index.read()?.threads.first?.thread.wakes.map(\.state), [.claimed])
+
+        let next = makeBackend()
+        let store = makeStore(local: next)
+        store.isPrivateSpace = { _ in false }
+        (store.restartSettleDelay, store.allowsRestartResume) = (.zero, { true })
+        store.resumeInterruptedTurns()
+        try await waitUntil { store.wakeDeliveryState(for: id) == .delivered }
+        XCTAssertEqual(wakes(of: chat, in: store).map(\.prompt), ["It passed"])
+        store.stop(chat)
     }
 
     func testAPairedMacSaysWhenItsSubagentIsReallyDone() async throws {

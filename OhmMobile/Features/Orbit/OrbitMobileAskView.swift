@@ -251,7 +251,7 @@ struct OrbitMobileAskPane: View {
                     }
                 )
             }
-            OrbitMobileAskOfflineNotice(model: model)
+            OrbitMobileAskProblems(model: model)
             if let ask = model.askStore, let id = model.presentation.threadID {
                 OrbitAskQueuedFollowUpsStrip(ask: ask, threadID: id) { model.shownChatID == id }
             }

@@ -97,6 +97,15 @@ extension BrowserAskThread {
         for index in late { wakes[index].state = .delivered }
         return !late.isEmpty
     }
+    /// Has every result and wake that was being given as its process ended wait again, and answers whether there was any.
+    /// One whose turn was saved in time is found in it once the turns are read.
+    mutating func releaseClaims() -> Bool {
+        let claimedTasks = delegatedTasks.indices.filter { delegatedTasks[$0].delivery.state == .claimed }
+        let claimedWakes = wakes.indices.filter { wakes[$0].state == .claimed }
+        for index in claimedTasks { delegatedTasks[index].delivery.release() }
+        for index in claimedWakes { wakes[index].state = .pending }
+        return !claimedTasks.isEmpty || !claimedWakes.isEmpty
+    }
     /// Whether it asks the person for something other than a yes or a no.
     var asksQuestion: Bool {
         pendingApproval.map { $0.kind == .workspaceMissing } ?? hasPendingPrompt
@@ -714,14 +723,15 @@ extension AskSessionStore {
     // MARK: - Actions - Wakes
 
     /// Wakes chat `threadID` once it is idle. What else came for it meanwhile goes along in the same turn. One that comes
-    /// while a Space of the chat is locked waits with it until that opens, unless the chat touches a private Space.
+    /// while a Space of the chat is locked waits with it until that opens. A chat that touches a private Space is never
+    /// woken, since what came for it would be saved.
     @discardableResult
     func enqueueWake(
         _ notification: AskWakeNotification, prompt: String, in threadID: UUID,
         mode: AskWakeDeliveryMode = .immediate, generation: UInt64? = nil
     ) -> UUID? {
         guard generation == nil || generation == currentCancellationGeneration(for: threadID),
-            let target = threadMetadata(threadID), isVisible(target) || !touchesPrivateSpace(target)
+            let target = threadMetadata(threadID), !touchesPrivateSpace(target)
         else { return nil }
         let wake = AskWake(notification: notification, prompt: prompt)
         update(threadID, touch: false, content: false) {

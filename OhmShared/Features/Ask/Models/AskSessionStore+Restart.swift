@@ -109,18 +109,9 @@ extension AskSessionStore {
     private func resumeDelegatedTasks() {
         let owing = threads.filter { !$0.delegatedTasks.isEmpty || $0.owesWake }
         for chat in owing {
-            if chat.delegatedTasks.contains(where: { $0.delivery.wake == .settledOnly || $0.delivery.state == .claimed }
-            )
-                || chat.wakes.contains(where: { $0.state == .claimed })
-            {
+            if chat.delegatedTasks.contains(where: { $0.delivery.wake == .settledOnly }) {
                 update(chat.id, touch: false, content: false) { chat in
-                    for index in chat.delegatedTasks.indices {
-                        chat.delegatedTasks[index].delivery.release()
-                        chat.delegatedTasks[index].delivery.wakeAlways()
-                    }
-                    for index in chat.wakes.indices where chat.wakes[index].state == .claimed {
-                        chat.wakes[index].state = .pending
-                    }
+                    for index in chat.delegatedTasks.indices { chat.delegatedTasks[index].delivery.wakeAlways() }
                 }
             }
             for task in chat.delegatedTasks where task.isOpen || task.hasPendingGitImport {

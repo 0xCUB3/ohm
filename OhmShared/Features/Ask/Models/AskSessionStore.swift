@@ -661,6 +661,7 @@ final class AskSessionStore {
         _threads = index.threads.map { summary in
             var stub = summary.stub
             stub.isQueuePaused = !stub.queue.isEmpty
+            if stub.releaseClaims() { markIndexDirty() }
             persistedThreadIDs.insert(stub.id)
             return stub
         }.sorted { $0.updatedAt > $1.updatedAt }

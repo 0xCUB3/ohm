@@ -415,7 +415,7 @@ struct OrbitAskComposerView: View {
         let localFolderPath = askFolder.hostID == nil ? askFolder.path : nil
         let hostNotice =
             targetHostID.flatMap { ask.silence(of: $0) }
-            ?? (resolvedBlocker == nil ? resolvedSendBlocker : nil) ?? ask.saveFailure
+            ?? (resolvedBlocker == nil ? resolvedSendBlocker : nil)
 
         VStack(spacing: 6) {
             if let blocker = resolvedBlocker {
@@ -432,8 +432,8 @@ struct OrbitAskComposerView: View {
                 }
                 .frame(maxWidth: readingWidth)
             }
-            if let hostNotice {
-                Text(verbatim: hostNotice).font(.subheadline).foregroundStyle(.secondary)
+            ForEach([hostNotice, ask.saveFailure].compactMap(\.self), id: \.self) { notice in
+                Text(verbatim: notice).font(.subheadline).foregroundStyle(.secondary)
                     .frame(maxWidth: readingWidth, alignment: .leading)
             }
             if let thread {
