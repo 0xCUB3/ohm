@@ -3,13 +3,13 @@ import Foundation
 import OhmAgentRuntime
 import OhmCore
 
-/// Watches a tab handed to the person via `browser_show(reason:)` and automatically resumes the chat once they finish
-/// the requested step (clicking a confirmation button, completing 2FA/CAPTCHA, or signing in).
+/// Watches a tab handed to the person via `browser_show(reason:)` and automatically resumes the chat once the page
+/// settles after a meaningful change (closing a confirmation dialog, solving a CAPTCHA, or completing sign-in).
 @MainActor
 final class OhmHandoffResumeWatcher {
     // MARK: - Types
 
-    /// Lightweight, secret-free snapshot of a handed-off page used to detect completion without reading input values.
+    /// Lightweight, secret-free snapshot of a handed-off page used to detect changes without reading input values.
     struct PageState: Equatable, Sendable {
         let url: String
         let navigationCount: Int
@@ -19,14 +19,15 @@ final class OhmHandoffResumeWatcher {
         let textTail: String
         let isLoading: Bool
         let isTypingInTextField: Bool
-        let isFocusedOnAuthOrCodeField: Bool
+        let hasVisibleAuthInput: Bool
+        let hasUnsolvedCaptcha: Bool
         let hasDigest: Bool
 
         static func fallback(url: String, navigationCount: Int, isLoading: Bool) -> Self {
             Self(
                 url: url, navigationCount: navigationCount, dialogCount: 0, textLength: 0, textHead: "",
-                textTail: "", isLoading: isLoading, isTypingInTextField: false, isFocusedOnAuthOrCodeField: false,
-                hasDigest: false)
+                textTail: "", isLoading: isLoading, isTypingInTextField: false, hasVisibleAuthInput: false,
+                hasUnsolvedCaptcha: false, hasDigest: false)
         }
     }
 
@@ -64,7 +65,6 @@ final class OhmHandoffResumeWatcher {
         let host: String
         let reason: String
         let changeDescription: String
-        let url: String
         let generation: UInt64?
     }
 
@@ -75,7 +75,8 @@ final class OhmHandoffResumeWatcher {
         let head: String?
         let tail: String?
         let typing: Bool?
-        let authField: Bool?
+        let visibleAuth: Bool?
+        let unsolvedCaptcha: Bool?
         let ready: String?
     }
 
@@ -89,13 +90,15 @@ final class OhmHandoffResumeWatcher {
         let generation: UInt64?
         let startedAt = Date.now
         let createdMonotonic = ContinuousClock.now
-        var isTurnIdle = false
+        var didTurnComplete = false
+        var isPolling = false
         var baseline: PageState?
         var userInteractedOnPage = false
         var lastInteractionAt: ContinuousClock.Instant?
         var navigationChangedAt: ContinuousClock.Instant?
         var lastObservedURL = ""
         var lastObservedNavCount = 0
+        var baselineTask: Task<Void, Never>?
         var pollTask: Task<Void, Never>?
 
         init(threadID: UUID, turnID: UUID, tabID: UUID, host: String, reason: String, generation: UInt64?) {
@@ -111,6 +114,7 @@ final class OhmHandoffResumeWatcher {
     // MARK: - Static Variables
 
     private static let pollInterval: Duration = .milliseconds(500)
+    private static let baselineRetryInterval: Duration = .milliseconds(250)
     private static let maxWatchDuration: Duration = .seconds(600)
     private nonisolated static let interactionSettleSeconds: TimeInterval = 1.5
     private nonisolated static let typingSettleSeconds: TimeInterval = 4.0
@@ -121,12 +125,19 @@ final class OhmHandoffResumeWatcher {
         .leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown,
     ]
 
-    /// Read-only isolated-world probe capturing page structure and focus state without reading form input values.
+    /// Read-only isolated-world probe capturing page structure and challenge state without reading input values.
     static let digestScript = """
         return (() => {
-          const dialogs = document.querySelectorAll(
+          const isShown = (el) => {
+            if (!el || !el.isConnected) return false;
+            const style = getComputedStyle(el);
+            if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 1 && r.height > 1;
+          };
+          const dialogs = Array.from(document.querySelectorAll(
             'dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"]'
-          ).length;
+          )).filter(isShown).length;
           const text = (document.body?.innerText || '').replace(/\\s+/g, ' ').trim();
           const el = document.activeElement;
           const tag = (el?.tagName || '').toUpperCase();
@@ -135,15 +146,30 @@ final class OhmHandoffResumeWatcher {
           const typing = !!(el && (
             (tag === 'INPUT' && !nonTextTypes.has(type)) || tag === 'TEXTAREA' || el.isContentEditable
           ));
-          const ac = (el?.getAttribute?.('autocomplete') || '').toLowerCase();
-          const hint = ((el?.name || '') + ' ' + (el?.id || '') + ' ' + (el?.getAttribute?.('aria-label') || '')).toLowerCase();
-          const hasCaptcha = !!document.querySelector(
+          const authRe = /\\b(otp|2fa|mfa|passcode|verification.?code|security.?code|one.?time)\\b/;
+          const visibleAuth = Array.from(document.querySelectorAll('input')).some((input) => {
+            if (!isShown(input)) return false;
+            const t = (input.getAttribute('type') || 'text').toLowerCase();
+            if (t === 'password') return true;
+            if (nonTextTypes.has(t)) return false;
+            const ac = (input.getAttribute('autocomplete') || '').toLowerCase();
+            if (ac.includes('one-time-code') || ac.includes('current-password')) return true;
+            const hint = ((input.name || '') + ' ' + (input.id || '') + ' ' + (input.getAttribute('aria-label') || '')).toLowerCase();
+            return authRe.test(hint);
+          });
+          const captchaIframes = Array.from(document.querySelectorAll(
             'iframe[src*="recaptcha"],iframe[src*="hcaptcha"],iframe[src*="turnstile"],iframe[src*="challenges.cloudflare"]'
-          );
-          const authField = hasCaptcha || (typing && (
-            type === 'password' || ac.includes('one-time-code') || ac.includes('current-password')
-            || /\\b(otp|2fa|mfa|passcode|verification.?code|security.?code)\\b/.test(hint)
-          ));
+          )).filter((frame) => {
+            if (!isShown(frame)) return false;
+            const src = (frame.getAttribute('src') || '').toLowerCase();
+            if (src.includes('size=invisible') || src.includes('/badge')) return false;
+            const r = frame.getBoundingClientRect();
+            return r.width >= 120 && r.height >= 50;
+          });
+          const solvedToken = Array.from(document.querySelectorAll(
+            'textarea[name="g-recaptcha-response"],textarea[name="h-captcha-response"],input[name="cf-turnstile-response"]'
+          )).some((field) => ((field.value || '').trim().length > 0));
+          const unsolvedCaptcha = captchaIframes.length > 0 && !solvedToken;
           return JSON.stringify({
             href: location.href,
             dialogs,
@@ -151,7 +177,8 @@ final class OhmHandoffResumeWatcher {
             head: text.slice(0, 800),
             tail: text.slice(-400),
             typing,
-            authField,
+            visibleAuth,
+            unsolvedCaptcha,
             ready: document.readyState
           });
         })();
@@ -160,18 +187,18 @@ final class OhmHandoffResumeWatcher {
     // MARK: - Variables
 
     private let resolvePage: @MainActor (UUID) -> BrowserPage?
-    private let isPageAllowed: @MainActor (UUID) -> Bool
+    private let isPageAllowed: @MainActor (_ threadID: UUID, _ tabID: UUID) -> Bool
     private let isThreadIdle: @MainActor (UUID) -> Bool
     private let onChanged: @MainActor () -> Void
     private let onReady: @MainActor (WakeEvent) -> Void
     private var watchesByThread: [UUID: Watch] = [:]
-    private var monitor: Any?
+    private nonisolated(unsafe) var monitor: Any?
 
     // MARK: - Initializers
 
     init(
         resolvePage: @escaping @MainActor (UUID) -> BrowserPage?,
-        isPageAllowed: @escaping @MainActor (UUID) -> Bool,
+        isPageAllowed: @escaping @MainActor (_ threadID: UUID, _ tabID: UUID) -> Bool,
         isThreadIdle: @escaping @MainActor (UUID) -> Bool,
         onChanged: @escaping @MainActor () -> Void,
         onReady: @escaping @MainActor (WakeEvent) -> Void
@@ -183,9 +210,15 @@ final class OhmHandoffResumeWatcher {
         self.onReady = onReady
     }
 
+    deinit {
+        if let monitor {
+            DispatchQueue.main.async { NSEvent.removeMonitor(monitor) }
+        }
+    }
+
     // MARK: - Actions - Pure Evaluation
 
-    /// Decides whether a watched handoff page has settled after a meaningful user-completed change.
+    /// Decides whether a watched handoff page has settled after a meaningful user-driven change.
     nonisolated static func evaluate(_ input: ReadinessInput) -> ReadinessDecision {
         guard input.isTurnIdle, !input.current.isLoading else { return .wait }
         if let sinceInteraction = input.secondsSinceLastInteraction, sinceInteraction < interactionSettleSeconds {
@@ -195,86 +228,111 @@ final class OhmHandoffResumeWatcher {
             guard let sinceInteraction = input.secondsSinceLastInteraction, sinceInteraction >= typingSettleSeconds
             else { return .wait }
         }
+        // Keep waiting while an unsolved CAPTCHA challenge is still on screen.
+        if input.current.hasUnsolvedCaptcha { return .wait }
 
         let navigated =
             input.current.navigationCount > input.baseline.navigationCount || input.current.url != input.baseline.url
         if navigated {
             guard (input.secondsSinceNavigation ?? 0) >= navigationSettleSeconds else { return .wait }
-            // Multi-step sign-in (e.g. password -> 2FA code screen): keep waiting while an auth/CAPTCHA challenge is
-            // active unless the user interacted and settled past it.
-            if input.current.isFocusedOnAuthOrCodeField { return .wait }
-            return .resume(changeDescription: "navigated to \(input.current.url)")
+            // Ignore unattended background redirects unless the baseline was an auth/CAPTCHA challenge (for passkeys
+            // or OS-sheet logins that complete without clicking inside the web view).
+            let mayCompleteWithoutWebClick = input.baseline.hasVisibleAuthInput || input.baseline.hasUnsolvedCaptcha
+            guard input.userInteractedOnPage || mayCompleteWithoutWebClick else { return .wait }
+            // Multi-step sign-in (e.g. email -> password -> 2FA code screen): keep waiting while an auth form is still
+            // visible on the new page.
+            if input.current.hasVisibleAuthInput { return .wait }
+            return .resume(changeDescription: "the page navigated")
+        }
+
+        // Same-page CAPTCHA solved (challenge disappeared or response token populated).
+        if input.baseline.hasUnsolvedCaptcha, !input.current.hasUnsolvedCaptcha,
+            input.userInteractedOnPage, (input.secondsSinceLastInteraction ?? 0) >= interactionSettleSeconds
+        {
+            return .resume(changeDescription: "the verification challenge updated")
         }
 
         guard input.userInteractedOnPage,
             let sinceInteraction = input.secondsSinceLastInteraction,
             sinceInteraction >= interactionSettleSeconds,
             !input.current.isTypingInTextField,
-            !input.current.isFocusedOnAuthOrCodeField,
+            !input.current.hasVisibleAuthInput,
             input.baseline.hasDigest, input.current.hasDigest
         else { return .wait }
 
-        if input.current.dialogCount != input.baseline.dialogCount {
-            let detail =
-                input.current.dialogCount < input.baseline.dialogCount ? "confirmation completed" : "dialog updated"
-            return .resume(changeDescription: detail)
+        if input.current.dialogCount < input.baseline.dialogCount {
+            return .resume(changeDescription: "a dialog closed")
         }
         let textChanged =
             input.current.textHead != input.baseline.textHead
             || input.current.textTail != input.baseline.textTail
             || abs(input.current.textLength - input.baseline.textLength) >= minimumTextDelta
         if textChanged {
-            return .resume(changeDescription: "page updated")
+            return .resume(changeDescription: "the page updated")
         }
         return .wait
     }
 
     // MARK: - Actions - Lifecycle
 
-    /// Captures the pre-handoff baseline for `tabID` while `turnID` is still running. Polling starts once
-    /// `markTurnCompleted(threadID:turnID:)` fires.
+    /// Captures the pre-handoff baseline for `tabID` while `turnID` is still running. Polling begins only after
+    /// `markTurnCompleted` and `activateOrCancelOnFinish` run cleanly.
     func arm(threadID: UUID, turnID: UUID, tabID: UUID, reason: String, generation: UInt64?) {
         cancel(threadID: threadID)
-        guard isPageAllowed(tabID), let page = resolvePage(tabID) else { return }
+        guard isPageAllowed(threadID, tabID), let page = resolvePage(tabID) else { return }
         let host = page.live.documentURL?.host() ?? ""
         let watch = Watch(
             threadID: threadID, turnID: turnID, tabID: tabID, host: host, reason: reason, generation: generation)
-        watch.lastObservedURL = page.live.url ?? ""
-        watch.lastObservedNavCount = page.committedNavigationCount
+        let initialURL = page.live.url ?? page.live.pendingURL ?? ""
+        let initialNav = page.committedNavigationCount
+        let initialLoading = page.live.isLoading || page.live.pendingURL != nil
+        watch.lastObservedURL = initialURL
+        watch.lastObservedNavCount = initialNav
+        watch.baseline = .fallback(url: initialURL, navigationCount: initialNav, isLoading: initialLoading)
         watchesByThread[threadID] = watch
         installEventMonitorIfNeeded()
-        Task { @MainActor [weak self, weak watch] in
-            guard let self, let watch, self.watchesByThread[threadID] === watch else { return }
-            let state = await self.sample(tabID: tabID)
-            guard self.watchesByThread[threadID] === watch else { return }
-            if let state, !state.isLoading {
-                watch.baseline = state
-                watch.lastObservedURL = state.url
-                watch.lastObservedNavCount = state.navigationCount
+        // Capture full DOM digest immediately, retrying briefly while loading or before the user clicks.
+        watch.baselineTask = Task { @MainActor [weak self, weak watch] in
+            for _ in 0..<8 {
+                guard !Task.isCancelled, let self, let watch, self.watchesByThread[threadID] === watch else { return }
+                guard !watch.userInteractedOnPage else { return }
+                if let state = await self.sample(threadID: threadID, tabID: tabID),
+                    self.watchesByThread[threadID] === watch,
+                    !watch.userInteractedOnPage,
+                    !state.isLoading, state.hasDigest
+                {
+                    watch.baseline = state
+                    watch.lastObservedURL = state.url
+                    watch.lastObservedNavCount = state.navigationCount
+                    return
+                }
+                try? await Task.sleep(for: Self.baselineRetryInterval)
             }
         }
     }
 
-    /// Activates polling for an armed handoff watch once the agent's handoff turn finishes cleanly.
+    /// Marks that `turnID` completed cleanly; polling starts once `activateOrCancelOnFinish` runs after post-turn
+    /// hooks and cleanup finish.
     func markTurnCompleted(threadID: UUID, turnID: UUID) {
-        guard let watch = watchesByThread[threadID], watch.turnID == turnID, !watch.isTurnIdle else { return }
-        guard isPageAllowed(watch.tabID), resolvePage(watch.tabID) != nil else {
+        guard let watch = watchesByThread[threadID], watch.turnID == turnID else { return }
+        watch.didTurnComplete = true
+    }
+
+    /// Starts polling for a completed handoff turn, or drops the watch if the turn failed, stopped, or was redirected.
+    func activateOrCancelOnFinish(threadID: UUID, turnID: UUID) {
+        guard let watch = watchesByThread[threadID], watch.turnID == turnID else { return }
+        guard watch.didTurnComplete, isPageAllowed(threadID, watch.tabID), resolvePage(watch.tabID) != nil else {
             cancel(threadID: threadID)
             return
         }
-        watch.isTurnIdle = true
+        guard !watch.isPolling else { return }
+        watch.isPolling = true
         onChanged()
         startPolling(watch)
     }
 
-    /// Drops an armed watch whose turn ended without completing (stopped, failed, or redirected).
-    func cancelIfNotTurnIdle(threadID: UUID, turnID: UUID) {
-        guard let watch = watchesByThread[threadID], watch.turnID == turnID, !watch.isTurnIdle else { return }
-        cancel(threadID: threadID)
-    }
-
     func pendingWatches(in threadID: UUID) -> [PendingWatch] {
-        guard let watch = watchesByThread[threadID], watch.isTurnIdle else { return [] }
+        guard let watch = watchesByThread[threadID], watch.isPolling else { return [] }
         return [
             PendingWatch(
                 id: watch.id, threadID: watch.threadID, tabID: watch.tabID, host: watch.host, reason: watch.reason,
@@ -293,7 +351,9 @@ final class OhmHandoffResumeWatcher {
 
     func cancel(threadID: UUID) {
         guard let watch = watchesByThread.removeValue(forKey: threadID) else { return }
-        let wasVisible = watch.isTurnIdle
+        let wasVisible = watch.isPolling
+        watch.baselineTask?.cancel()
+        watch.baselineTask = nil
         watch.pollTask?.cancel()
         watch.pollTask = nil
         removeEventMonitorIfUnused()
@@ -301,8 +361,10 @@ final class OhmHandoffResumeWatcher {
     }
 
     func cancelAll() {
-        let hadVisible = watchesByThread.values.contains(where: \.isTurnIdle)
+        let hadVisible = watchesByThread.values.contains(where: \.isPolling)
         for watch in watchesByThread.values {
+            watch.baselineTask?.cancel()
+            watch.baselineTask = nil
             watch.pollTask?.cancel()
             watch.pollTask = nil
         }
@@ -325,21 +387,33 @@ final class OhmHandoffResumeWatcher {
                     self.cancel(threadID: watch.threadID)
                     return
                 }
-                guard OhmAIFeatures.shared.isEnabled, self.isPageAllowed(watch.tabID),
-                    self.isThreadIdle(watch.threadID),
-                    let current = await self.sample(tabID: watch.tabID)
-                else {
+                guard OhmAIFeatures.shared.isEnabled, self.isPageAllowed(watch.threadID, watch.tabID) else {
                     self.cancel(threadID: watch.threadID)
                     return
                 }
-                guard self.watchesByThread[watch.threadID] === watch else { return }
-                if watch.baseline == nil {
-                    if !current.isLoading {
-                        watch.baseline = current
-                        watch.lastObservedURL = current.url
-                        watch.lastObservedNavCount = current.navigationCount
+                // Post-turn hooks or visual repair may still be finishing briefly; wait rather than cancelling.
+                guard self.isThreadIdle(watch.threadID) else { continue }
+                guard let current = await self.sample(threadID: watch.threadID, tabID: watch.tabID) else {
+                    self.cancel(threadID: watch.threadID)
+                    return
+                }
+                guard self.watchesByThread[watch.threadID] === watch,
+                    self.isPageAllowed(watch.threadID, watch.tabID),
+                    self.isThreadIdle(watch.threadID)
+                else {
+                    if self.watchesByThread[watch.threadID] === watch,
+                        !self.isPageAllowed(watch.threadID, watch.tabID)
+                    {
+                        self.cancel(threadID: watch.threadID)
                     }
-                    continue
+                    return
+                }
+                // Upgrade a fallback baseline if the page finished loading before the person interacted.
+                if let existing = watch.baseline, !existing.hasDigest, !watch.userInteractedOnPage,
+                    !current.isLoading, current.hasDigest,
+                    current.url == existing.url, current.navigationCount == existing.navigationCount
+                {
+                    watch.baseline = current
                 }
                 guard let baseline = watch.baseline else { continue }
                 if current.url != watch.lastObservedURL || current.navigationCount != watch.lastObservedNavCount {
@@ -354,12 +428,11 @@ final class OhmHandoffResumeWatcher {
                     ReadinessInput(
                         baseline: baseline, current: current, userInteractedOnPage: watch.userInteractedOnPage,
                         secondsSinceLastInteraction: sinceInteraction, secondsSinceNavigation: sinceNavigation,
-                        isTurnIdle: watch.isTurnIdle))
+                        isTurnIdle: true))
                 if case .resume(let changeDescription) = decision {
                     let event = WakeEvent(
                         id: watch.id, threadID: watch.threadID, tabID: watch.tabID, host: watch.host,
-                        reason: watch.reason, changeDescription: changeDescription, url: current.url,
-                        generation: watch.generation)
+                        reason: watch.reason, changeDescription: changeDescription, generation: watch.generation)
                     self.cancel(threadID: watch.threadID)
                     self.onReady(event)
                     return
@@ -368,8 +441,10 @@ final class OhmHandoffResumeWatcher {
         }
     }
 
-    private func sample(tabID: UUID) async -> PageState? {
-        guard isPageAllowed(tabID), let page = resolvePage(tabID), !page.enginePage.closed else { return nil }
+    private func sample(threadID: UUID, tabID: UUID) async -> PageState? {
+        guard isPageAllowed(threadID, tabID), let page = resolvePage(tabID), !page.enginePage.closed else {
+            return nil
+        }
         let url = page.live.url ?? page.live.pendingURL ?? ""
         let navCount = page.committedNavigationCount
         let isLoading = page.live.isLoading || page.live.pendingURL != nil
@@ -379,11 +454,13 @@ final class OhmHandoffResumeWatcher {
         guard
             let evaluated = await page.enginePage.evaluate(
                 Self.digestScript, in: .agent, timeout: Self.digestTimeout),
+            isPageAllowed(threadID, tabID),
             evaluated.error == nil,
             let raw = evaluated.json,
             let inner = (try? JSONDecoder().decode(String.self, from: Data(raw.utf8))) ?? Optional(raw),
             let payload = try? JSONDecoder().decode(DigestPayload.self, from: Data(inner.utf8))
         else {
+            guard isPageAllowed(threadID, tabID) else { return nil }
             return .fallback(url: url, navigationCount: navCount, isLoading: false)
         }
         let stillLoading = payload.ready == "loading"
@@ -396,7 +473,8 @@ final class OhmHandoffResumeWatcher {
             textTail: payload.tail ?? "",
             isLoading: stillLoading,
             isTypingInTextField: payload.typing ?? false,
-            isFocusedOnAuthOrCodeField: payload.authField ?? false,
+            hasVisibleAuthInput: payload.visibleAuth ?? false,
+            hasUnsolvedCaptcha: payload.unsolvedCaptcha ?? false,
             hasDigest: true)
     }
 

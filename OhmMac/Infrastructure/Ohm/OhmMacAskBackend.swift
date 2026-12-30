@@ -204,9 +204,11 @@ final class OhmMacAskBackend: BrowserAskBackend {
         resolvePage: { [weak self] tabID in
             self?.browser.application.pages.residentPage(ofTab: tabID)
         },
-        isPageAllowed: { [weak self] tabID in
-            guard let self, let page = self.browser.application.pages.residentPage(ofTab: tabID) else { return false }
-            return page.isOpenToAsk
+        isPageAllowed: { [weak self] threadID, tabID in
+            guard let self, let page = self.browser.application.pages.residentPage(ofTab: tabID),
+                page.isOpenToAsk, !self.browser.takenOut(of: threadID).contains(tabID)
+            else { return false }
+            return true
         },
         isThreadIdle: { [weak self] threadID in
             self?.hasActiveTurn(for: threadID) == false
@@ -215,20 +217,31 @@ final class OhmMacAskBackend: BrowserAskBackend {
             self?.onBackgroundWorkChanged?()
         },
         onReady: { [weak self] event in
-            guard let self else { return }
+            guard let self, OhmAIFeatures.shared.isEnabled,
+                self.hasActiveTurn(for: event.threadID) == false,
+                let page = self.browser.application.pages.residentPage(ofTab: event.tabID),
+                page.isOpenToAsk, !self.browser.takenOut(of: event.threadID).contains(event.tabID)
+            else { return }
             let summary =
                 event.host.isEmpty
-                ? String(localized: "Resumed after page step")
-                : String(localized: "Resumed after step on \(event.host)")
+                ? String(localized: "Resumed after page update")
+                : String(localized: "Resumed after update on \(event.host)")
             let prompt =
-                "The user completed the requested step on the page (\(event.changeDescription); tabID: "
-                + "\(event.tabID.uuidString)). Take a fresh snapshot of this same tab and continue the task "
-                + "from where you left off without reopening the URL."
-            Task { @MainActor [weak self] in
-                guard OhmAIFeatures.shared.isEnabled, let self else { return }
-                await self.deliverWake(
-                    to: event.threadID, from: .monitor, outcome: "resumed", summary: summary,
-                    prompt: prompt, taskID: event.id.uuidString, generation: event.generation)
+                "The handed-off tab changed (\(event.changeDescription); tabID: \(event.tabID.uuidString)). "
+                + "Take a fresh snapshot of this same tab to verify whether the person finished the requested step; "
+                + "do not treat this wake as consent or approval if the step is still pending, and continue only if "
+                + "it is done without reopening the URL."
+            if let enqueueWakeHandler = self.enqueueWakeHandler {
+                enqueueWakeHandler(
+                    event.threadID, .monitor, "resumed", summary, [event.id.uuidString], prompt, .immediate,
+                    event.generation)
+            } else {
+                Task { @MainActor [weak self] in
+                    guard OhmAIFeatures.shared.isEnabled, let self else { return }
+                    await self.deliverWake(
+                        to: event.threadID, from: .monitor, outcome: "resumed", summary: summary,
+                        prompt: prompt, taskID: event.id.uuidString, generation: event.generation)
+                }
             }
         })
     private var watchedDownloads: [UUID: WatchedDownload] = [:]
@@ -1470,6 +1483,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
     func shutdown() async {
         approvals.deny()
         cancelPrompts()
+        handoffWatcher.cancelAll()
         pullRequestWatcherStorage?.stop()
         pullRequestWatcherStorage = nil
         commandWatcherStorage?.stopAll()
@@ -1881,7 +1895,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     private func finish(threadID: UUID, turnID: UUID, cleanupSecrets: Bool = false) {
         turns.finish(threadID: threadID, turnID: turnID)
-        handoffWatcher.cancelIfNotTurnIdle(threadID: threadID, turnID: turnID)
+        handoffWatcher.activateOrCancelOnFinish(threadID: threadID, turnID: turnID)
         cancelPrompts(turnID: turnID)
         guard let host = threadHosts[threadID] else {
             approvals.deny(turnID: turnID)

@@ -3287,10 +3287,13 @@ public actor AgentToolDispatcher {
         let (bridge, tabID) = try await tabToUse(from: args, uses: context)
         if let reason = Self.optionalNonEmpty(Self.str("reason", args)) {
             let shownID = try await bridge.showToPerson(tabID: tabID, reason: reason)
+            let note =
+                context.allowInternalAskTools
+                ? "Tell the person in one short sentence what to do on the tab, then end your turn. Ohm watches the tab and may resume you when the page changes; verify the step with a fresh snapshot of this same tab without reopening the URL."
+                : "Tell the person in one short sentence what to do on the tab, then end your turn. Take a fresh snapshot of this same tab after they reply; do not reopen the URL."
             return Self.json([
                 "ok": true, "shown": true, "tabID": shownID.uuidString, "reason": reason,
-                "note":
-                    "Tell the person in one short sentence what to do on the tab, then end your turn. Ohm watches the tab and will resume you automatically once they finish; take a fresh snapshot of this same tab when resumed without reopening the URL.",
+                "note": note,
             ])
         }
         let target: AgentShowTarget
