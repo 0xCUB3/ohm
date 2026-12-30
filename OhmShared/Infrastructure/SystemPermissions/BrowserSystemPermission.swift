@@ -283,10 +283,6 @@ final class BrowserSystemPermissionMonitor {
         return source.isAllowedSync(permission)
     }
 
-    func canAsk(_ permission: BrowserSystemPermission) -> Bool {
-        status(of: permission).canAskInSystemPrompt
-    }
-
     func refresh() async {
         var next: [BrowserSystemPermission: BrowserSystemPermissionStatus] = [:]
         for permission in BrowserSystemPermission.allForCurrentPlatform {
@@ -336,6 +332,14 @@ final class BrowserSystemPermissionMonitor {
             revision &+= 1
             return true
         }
+        return await permission.requestFromSystem(current: current, monitor: self)
+    }
+
+    /// Asks for `permission` only while the system still would, and answers whether Ohm has it. It never leads to
+    /// System Settings, as `request` does.
+    func ask(_ permission: BrowserSystemPermission) async -> Bool {
+        let current = await source.status(permission)
+        guard current.canAskInSystemPrompt else { return current.isAllowed }
         return await permission.requestFromSystem(current: current, monitor: self)
     }
 

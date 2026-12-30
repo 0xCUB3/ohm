@@ -94,8 +94,8 @@ struct BrowserMemoryBlockRow: Codable, Identifiable, Hashable, Sendable {
     /// Whether the note waits for the person's review, so Ask can't use it
     /// yet.
     var isPendingApproval = false
-    /// Whether the note lies in a folder the person added, which Ohm only reads.
-    var isExternal = false
+    /// Always false, since only vault notes are sent. A paired device with an earlier Ohm can't read a row without it.
+    private(set) var isExternal = false
 }
 
 /// A note waiting for the person's review: one an agent proposed, an
@@ -120,14 +120,6 @@ struct BrowserMemoryProposal: Codable, Identifiable, Hashable, Sendable {
     var spaceID: UUID?
 }
 
-/// One change the vault can still undo.
-struct BrowserMemoryJournalEntry: Codable, Identifiable, Hashable, Sendable {
-    let id: String
-    let label: String
-    let createdAt: Date
-    let fileCount: Int
-}
-
 /// The vault at a glance, as Settings › Memory shows it.
 struct BrowserMemorySummary: Codable, Hashable, Sendable {
     static let empty = BrowserMemorySummary()
@@ -139,8 +131,8 @@ struct BrowserMemorySummary: Codable, Hashable, Sendable {
     var sharedNotes = 0
     var spaceNotes = 0
     var proposals: [BrowserMemoryProposal] = []
-    /// Undoable changes, newest first.
-    var journal: [BrowserMemoryJournalEntry] = []
+    /// Always empty. A paired device with an earlier Ohm can't read a summary without it.
+    private(set) var journal: [String] = []
 }
 
 /// A note the person forgot, and the change that brings it back.
@@ -160,8 +152,13 @@ struct BrowserMemoryFailure: LocalizedError, Hashable, Sendable {
 protocol BrowserMemoryBackend: AnyObject {
     func setProactive(_ enabled: Bool, for access: BrowserMemoryAccess) async throws
     func summary(for access: BrowserMemoryAccess) async throws -> BrowserMemorySummary
-    func blocks(matching query: String, scope: BrowserMemoryScope?, for access: BrowserMemoryAccess) async throws
-        -> [BrowserMemoryBlockRow]
+    /// The notes in the folders the person added on this device, newest first.
+    func folderNotes(for access: BrowserMemoryAccess) async -> [MemoryNoteSummary]
+    /// Reads or changes the notes, once `authorize` allows it. A paired Mac's vault is reached over `bridge`.
+    func manageMemory(
+        _ action: MemoryManagementRequest.Action, for access: BrowserMemoryAccess, over bridge: OhmDeviceLinkBridge?,
+        authorize: @MainActor () async throws -> Void
+    ) async throws -> MemoryManagementReply
     /// Keeps the person's own words, for every Space or for the access's own.
     func remember(_ text: String, scope: BrowserMemoryScope, for access: BrowserMemoryAccess) async throws
     /// Removes the note; returns the change that undoes it.
@@ -174,6 +171,15 @@ protocol BrowserMemoryBackend: AnyObject {
 }
 
 extension BrowserMemoryBackend {
+    func folderNotes(for _: BrowserMemoryAccess) async -> [MemoryNoteSummary] { [] }
+
+    func manageMemory(
+        _: MemoryManagementRequest.Action, for _: BrowserMemoryAccess, over _: OhmDeviceLinkBridge?,
+        authorize _: @MainActor () async throws -> Void
+    ) async throws -> MemoryManagementReply {
+        throw MemoryNoteError.indexUnavailable
+    }
+
     func setProactive(_: Bool, for _: BrowserMemoryAccess) async throws {
         throw BrowserMemoryFailure(errorDescription: String(localized: "Memory isn’t available right now."))
     }
@@ -186,7 +192,7 @@ extension BrowserMemoryBackend {
 // MARK: - Store
 
 /// Ohm's memory as Settings › Memory and Ask's Memory Used show it: the
-/// vault's notes, the ones waiting for review, and the changes it can undo.
+/// vault's notes and the ones waiting for review.
 /// The store exists once Ohm's intelligence does, and the vault opens only
 /// when the store first asks it something.
 @Observable
@@ -243,7 +249,7 @@ final class MemorySessionStore {
         separateSpace = nil
     }
 
-    /// Reads the vault's counts, sizes, review queue and undoable changes.
+    /// Reads the vault's counts and review queue.
     func refresh() async {
         await perform(refreshing: false) { capturedAccess, generation in
             let loaded = try await backend.summary(for: capturedAccess)
@@ -252,16 +258,11 @@ final class MemorySessionStore {
         }
     }
 
-    /// The notes holding words of `query`, best first, or every note when it
-    /// is empty, of `scope` alone when given.
-    func blocks(matching query: String, scope: BrowserMemoryScope? = nil) async -> [BrowserMemoryBlockRow] {
-        var rows: [BrowserMemoryBlockRow] = []
-        await perform(refreshing: false) { capturedAccess, generation in
-            let loaded = try await backend.blocks(matching: query, scope: scope, for: capturedAccess)
-            guard !Task.isCancelled, generation == accessGeneration else { return }
-            rows = loaded
-        }
-        return rows
+    /// The notes in the folders the person added, which Ohm only reads.
+    func folderNotes() async -> [MemoryNoteSummary] {
+        let generation = accessGeneration
+        let notes = await backend.folderNotes(for: access)
+        return generation == accessGeneration ? notes : []
     }
 
     // MARK: - Actions - Management
@@ -271,18 +272,8 @@ final class MemorySessionStore {
     {
         guard !access.isPrivate else { throw CancellationError() }
         let generation = accessGeneration
-        let result: MemoryManagementReply
-        if let local = backend as? OhmLocalMemoryBackend, !access.isRemote {
-            result = try await local.manageMemory(action, for: access) {
-                guard generation == self.accessGeneration else { throw CancellationError() }
-            }
-        } else if let linked = backend as? OhmLinkedMemoryBackend, let linkedBridge, access.isRemote {
-            let request = MemoryManagementRequest(spaceID: access.spaceID, action: action)
-            result = try await linkedBridge.call(linked.host, retryOnTransportError: action.isRead) {
-                try await $0.manageMemory(request)
-            }
-        } else {
-            throw MemoryNoteError.indexUnavailable
+        let result = try await backend.manageMemory(action, for: access, over: linkedBridge) {
+            guard generation == self.accessGeneration else { throw CancellationError() }
         }
         // Host change events invalidate reads immediately, including events sent for our own writes.
         guard !Task.isCancelled, self.access == access, generation == accessGeneration || !action.isRead
@@ -447,11 +438,23 @@ final class MemorySessionStore {
 
 // MARK: - Local and paired memory management
 
+extension OhmLinkedMemoryBackend {
+    /// The other Mac decides what this device may see and change.
+    func manageMemory(
+        _ action: MemoryManagementRequest.Action, for access: BrowserMemoryAccess, over bridge: OhmDeviceLinkBridge?,
+        authorize _: @MainActor () async throws -> Void
+    ) async throws -> MemoryManagementReply {
+        guard let bridge, access.isRemote else { throw MemoryNoteError.indexUnavailable }
+        let request = MemoryManagementRequest(spaceID: access.spaceID, action: action)
+        return try await bridge.call(host, retryOnTransportError: action.isRead) { try await $0.manageMemory(request) }
+    }
+}
+
 extension OhmLocalMemoryBackend {
     /// Check ownership before calling the vault's ID-only editing methods. Recheck the session after
     /// suspending for disk access, before making an edit or returning any data to a device.
     func manageMemory(
-        _ action: MemoryManagementRequest.Action, for access: BrowserMemoryAccess,
+        _ action: MemoryManagementRequest.Action, for access: BrowserMemoryAccess, over _: OhmDeviceLinkBridge? = nil,
         authorize: @MainActor () async throws -> Void
     ) async throws -> MemoryManagementReply {
         guard !access.isPrivate else { throw CancellationError() }

@@ -39,7 +39,7 @@ struct OrbitAdBlockerSettingsPane: View {
     @State private var newExceptionDomain = ""
     @State private var exceptionError: String?
     @State private var choosesBackup = false
-    @State private var backup: OrbitFilterFile?
+    @State private var backup: OrbitSettingsExport?
     @State private var backupFailure: String?
     #if os(macOS)
         @State private var sheet: Sheet?
@@ -94,7 +94,7 @@ struct OrbitAdBlockerSettingsPane: View {
                     backupFailure = (error as? Rejection)?.explanation ?? error.localizedDescription
                 }
             }
-            .orbitFilterFileExporter($backup)
+            .orbitSettingsExporter($backup, failure: $backupFailure)
     }
 
     #if os(macOS)
@@ -351,14 +351,12 @@ struct OrbitAdBlockerSettingsPane: View {
 
     private func exportBackup() {
         guard let text = try? core.query(ExportFilterBackup()) else { return }
-        backup = OrbitFilterFile(text: text, type: .json, name: String(localized: "Ohm Ad Blocker"))
+        backup = OrbitSettingsExport(
+            Data(text.utf8), type: .json, name: String(localized: "Ohm Ad Blocker"))
     }
 
     private func importBackup(from file: URL) throws {
-        let isScoped = file.startAccessingSecurityScopedResource()
-        defer { if isScoped { file.stopAccessingSecurityScopedResource() } }
         guard let space = activeSpace else { return }
-        let text = String(decoding: try Data(contentsOf: file), as: UTF8.self)
-        _ = try core.send(ImportFilterBackup(spaceID: space.id, text: text))
+        _ = try core.send(ImportFilterBackup(spaceID: space.id, text: try file.readPickedText()))
     }
 }

@@ -9,48 +9,31 @@ private struct DistillationSnapshot: Sendable {
 }
 
 extension MemorySearchIndex {
-    func indexedBytes() throws -> Int64 {
-        try queryRows(
-            openIfNeeded(), "SELECT sum(size) FROM files", bind: { _ in },
-            row: { sqlite3_column_int64($0, 0) }
-        ).first ?? 0
-    }
+    func indexedBytes() throws -> Int64 { try open().scalar("SELECT sum(size) FROM files") }
 
     fileprivate func distillationSnapshot(
         owner: MemoryOwner, target: String?, semanticKey: String?, contentKey: String
     ) throws -> DistillationSnapshot {
-        let handle = try openIfNeeded()
-        let matches = try queryRows(
-            handle,
+        let matches = try open().rows(
             """
-            SELECT file FROM blocks WHERE owner=? AND status IN ('current','pendingReview') AND
-            (id=? OR id IN (SELECT block_id FROM routes WHERE owner=? AND
-              ((kind='semantic' AND key=?) OR (kind='content' AND key=?)))) LIMIT 2
+            SELECT file FROM blocks WHERE owner=?1 AND status IN ('current','pendingReview') AND
+            (id=?2 OR id IN (SELECT block_id FROM routes WHERE owner=?1 AND
+              ((kind='semantic' AND key=?3) OR (kind='content' AND key=?4)))) LIMIT 2
             """,
-            bind: {
-                bindText($0, 1, owner.rawValue)
-                bindText($0, 2, target ?? "")
-                bindText($0, 3, owner.rawValue)
-                bindText($0, 4, semanticKey ?? "")
-                bindText($0, 5, contentKey)
-            }, row: { textColumn($0, 0) })
+            [.text(owner.rawValue), .text(target ?? ""), .text(semanticKey ?? ""), .text(contentKey)]
+        ) { $0.text(0) }
         return DistillationSnapshot(bytes: try indexedBytes(), matches: matches)
     }
 
     fileprivate func expiredAutomaticPaths(owners: [MemoryOwner], now: Date) throws -> [(String, String)] {
-        let handle = try openIfNeeded()
-        return try owners.flatMap { owner in
-            try queryRows(
-                handle,
+        try owners.flatMap { owner in
+            try open().rows(
                 """
                 SELECT b.file,b.revision FROM blocks b WHERE b.owner=? AND b.pin=0 AND b.approved=1
                 AND b.status='current' AND json_extract(b.metadata_json,'$.firstSeenAt') IS NOT NULL
                 AND \(Self.effectiveExpiry)<=? LIMIT 64
-                """,
-                bind: {
-                    bindText($0, 1, owner.rawValue)
-                    sqlite3_bind_double($0, 2, now.timeIntervalSince1970)
-                }, row: { (textColumn($0, 0), textColumn($0, 1)) })
+                """, [.text(owner.rawValue), .real(now.timeIntervalSince1970)]
+            ) { ($0.text(0), $0.text(1)) }
         }
     }
 }

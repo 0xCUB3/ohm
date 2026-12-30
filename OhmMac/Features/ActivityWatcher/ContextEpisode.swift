@@ -193,10 +193,7 @@ struct ContextEpisode: Identifiable, Equatable, Sendable {
     private static func moments(of reading: Reading, in day: DateInterval) -> [Moment] {
         let entry = reading.entry
         let (first, last) = (entry.capturedAt, entry.lastSeenAt)
-        let key =
-            switch entry.id {
-            case .revision(let id): "revision-\(id)"
-            }
+        let key = "revision-\(entry.id)"
         func contains(_ date: Date) -> Bool { day.start <= date && date < day.end }
         func latest(from start: Date) -> Moment {
             Moment(id: key + "-latest", start: start, end: last, reading: reading)

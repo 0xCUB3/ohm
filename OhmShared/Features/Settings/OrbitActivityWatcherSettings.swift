@@ -8,13 +8,12 @@
 
         /// What the sheet goes to and comes back from.
         private enum Page {
-            case exclusions, sources, voice
+            case exclusions, sources
 
             var title: LocalizedStringKey {
                 switch self {
                 case .exclusions: "Exclusions"
                 case .sources: "Sources & Permissions"
-                case .voice: "Voice & Meetings"
                 }
             }
         }
@@ -53,7 +52,6 @@
                         switch page {
                         case .exclusions: OrbitActivityExclusions(watcher: watcher)
                         case .sources: OrbitActivityOptions(watcher: watcher)
-                        case .voice: OhmVoiceSettings(watcher: watcher)
                         }
                     }
                     .frame(maxHeight: .infinity, alignment: .top)
@@ -97,17 +95,6 @@
                         Divider()
                         row(to: .sources) {
                             Text(watcher.hasNeededPermissions ? "All allowed" : "Needs setup")
-                        }
-                        Divider()
-                        row(to: .voice) {
-                            let dictation = watcher.dictation.preferences
-                            if !watcher.hasNeededVoicePermissions {
-                                Text("Needs setup")
-                            } else if dictation.isDictationEnabled {
-                                Text(verbatim: dictation.shortcut.title)
-                            } else {
-                                Text(watcher.preferences.meetingAudioCaptureEnabled ? "Meetings" : "Off")
-                            }
                         }
                     }
                     .padding(.bottom, -4)
@@ -365,7 +352,7 @@
         @State private var content: Content?
         @State private var readRevision = 0
         @State private var hasEarlier = false
-        @State private var stats = ContextHistoryStats()
+        @State private var stats = ContextStoreStats.empty
         @State private var openEpisode: ContextEpisode.ID?
         @State private var openEntries: Set<ContextEntry.ID> = []
         @State private var destination: Destination?
@@ -387,7 +374,7 @@
             if watcher.accessContext.isPrivateSpace { return "The history stays closed in a Private Space." }
             guard content?.isEmpty == true else { return nil }
             if !request.query.isEmpty { return "No Results" }
-            return stats.entryCount == 0 ? "Nothing Recorded Yet" : "Nothing Recorded"
+            return stats.revisionCount == 0 ? "Nothing Recorded Yet" : "Nothing Recorded"
         }
 
         // MARK: - Initializers
@@ -404,7 +391,7 @@
                 HStack(spacing: 8) {
                     Text("History").font(.headline)
                     Spacer()
-                    ActivityClearMenu(watcher: watcher).disabled(stats.entryCount == 0)
+                    ActivityClearMenu(watcher: watcher).disabled(stats.revisionCount == 0)
                     if watcher.canAskHistory {
                         Button("Ask About Your History", systemImage: "sparkles") { ask() }
                     }
@@ -419,7 +406,7 @@
                     OrbitActivityFilterBar(selection: shownFilter)
                 }
                 list
-                Text(verbatim: stats.entryCount > 0 ? stats.summary : " ")
+                Text(verbatim: stats.revisionCount > 0 ? stats.summary : " ")
                     .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
             }
             .task(id: request) { await load() }
@@ -582,9 +569,9 @@
         }
 
         private func loadStats() async {
-            if stats.entryCount > 0 { try? await Task.sleep(for: ContextAwarenessPopoverView.changeDelay) }
+            if stats.revisionCount > 0 { try? await Task.sleep(for: ContextAwarenessPopoverView.changeDelay) }
             guard !Task.isCancelled else { return }
-            let current = request.context.isPrivateSpace ? ContextHistoryStats() : await watcher.stats()
+            let current = request.context.isPrivateSpace ? .empty : await watcher.stats()
             if !Task.isCancelled { stats = current }
         }
 
@@ -902,7 +889,7 @@
         // MARK: - Variables
 
         let watcher: OhmMenuBarWatcher
-        @State private var stats = ContextHistoryStats()
+        @State private var stats = ContextStoreStats.empty
 
         // MARK: - Body
 

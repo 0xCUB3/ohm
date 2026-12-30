@@ -14,17 +14,17 @@ public struct MemoryTransactionID: RawRepresentable, Sendable, Hashable, Codable
 
 /// One removal the vault can undo. `before` holds the note's scrubbed text; a path that holds another note by then is
 /// never overwritten.
-public struct MemoryJournalTransaction: Sendable, Codable, Equatable, Identifiable {
-    public struct Entry: Sendable, Codable, Equatable {
-        public let relativePath: String
-        public let before: String
-        public let beforeDigest: String
+struct MemoryJournalTransaction: Sendable, Codable, Equatable, Identifiable {
+    struct Entry: Sendable, Codable, Equatable {
+        let relativePath: String
+        let before: String
+        let beforeDigest: String
     }
 
-    public let id: MemoryTransactionID
-    public let label: String
-    public let createdAt: Date
-    public let entries: [Entry]
+    let id: MemoryTransactionID
+    let label: String
+    let createdAt: Date
+    let entries: [Entry]
 }
 
 // MARK: - Journal

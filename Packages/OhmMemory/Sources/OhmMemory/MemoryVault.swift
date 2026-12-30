@@ -103,7 +103,8 @@ public actor MemoryVault {
     var approvalLedger: MemoryApprovalLedger?
     public nonisolated let allowsLearning: @Sendable (UUID?) async -> Bool
     let onNotesChanged: @Sendable () -> Void
-    let usesSessionPins: Bool
+    /// Whether the added folders' pins are stored, as they are for the person's own vault alone.
+    let keepsFolderPins: Bool
     let externalFoldersProvider: @Sendable () -> [String]
     /// The added notes folders' index, made on first use and dropped with the last folder or under memory pressure.
     var externalIndex: ExternalMemoryIndex?
@@ -143,7 +144,7 @@ public actor MemoryVault {
         let isPersonsOwn = stdRoot == MemoryVault.defaultRootDirectory.standardizedFileURL
         self.onNotesChanged = onNotesChanged
         self.allowsLearning = allowsLearning
-        usesSessionPins = !isPersonsOwn
+        keepsFolderPins = isPersonsOwn
         self.externalFoldersProvider =
             externalFoldersProvider ?? { isPersonsOwn ? ExternalMemoryPreferences.load() : [] }
         self.nowProvider = nowProvider

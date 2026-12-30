@@ -373,20 +373,17 @@ final class OhmLocalMemoryBackend: BrowserMemoryBackend {
                     pending.append(Self.proposal(record))
                 }
             }
-            let journal =
-                access.isRemote
-                ? []
-                : try await vault.recentTransactions(context: context).reversed().map {
-                    BrowserMemoryJournalEntry(
-                        id: $0.id.rawValue, label: $0.label, createdAt: $0.createdAt, fileCount: $0.entries.count)
-                }
             return BrowserMemorySummary(
                 proactiveEnabled: proactiveEnabled, enabled: true, vaultURL: await vault.rootDirectory,
                 sharedNotes: counts[.shared] ?? 0,
                 spaceNotes: context.writeOwner == .shared ? 0 : counts[context.writeOwner ?? .shared] ?? 0,
-                proposals: pending, journal: journal)
+                proposals: pending)
         }
     }
+    func folderNotes(for access: BrowserMemoryAccess) async -> [MemoryNoteSummary] {
+        access.isRemote ? [] : await vault.externalNoteSummaries(context: Self.context(access))
+    }
+    /// Lists notes for a paired device, which never hears of the folders added here.
     func blocks(matching query: String, scope: BrowserMemoryScope?, for access: BrowserMemoryAccess) async throws
         -> [BrowserMemoryBlockRow]
     {
@@ -396,17 +393,13 @@ final class OhmLocalMemoryBackend: BrowserMemoryBackend {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let words = trimmed.isEmpty ? nil : trimmed
         return try await Self.translating {
-            let notes = try await vault.noteSummaries(context: context, query: words, owner: owner)
-            let external =
-                access.isRemote || scope == .space
-                ? [] : await vault.externalNoteSummaries(context: context, query: words)
-            return (notes.map { ($0, false) } + external.map { ($0, true) }).map { note, isExternal in
+            try await vault.noteSummaries(context: context, query: words, owner: owner).map { note in
                 BrowserMemoryBlockRow(
                     id: note.id, title: note.title, kind: note.kind.rawValue, scopeLabel: note.scopeLabel,
                     excerpt: note.excerpt, filePath: note.relativePath, isShared: note.owner == .shared,
                     isPinned: note.isPinned, isMuted: note.isMuted, isApproved: note.isApproved,
                     updatedAt: note.updatedAt, hitCount: note.hitCount, tokenCost: note.tokenCost,
-                    isPendingApproval: !note.isApproved, isExternal: isExternal)
+                    isPendingApproval: !note.isApproved)
             }
         }
     }
@@ -512,7 +505,7 @@ final class OhmLocalMemoryBackend: BrowserMemoryBackend {
         case .privateSpace: String(localized: "Memory is off in private Spaces.")
         case .indexUnavailable: String(localized: "Memory isn’t available right now.")
         case .blockNotFound, .notVisible: String(localized: "That note is no longer in memory.")
-        case .invalidNote, .legacyBlockReadOnly: String(localized: "That note can’t be changed here.")
+        case .invalidNote: String(localized: "That note can’t be changed here.")
         case .digestMismatch: String(localized: "The note changed since you reviewed it. Review it again.")
         case .refusedContent: String(localized: "There’s nothing to remember in that text.")
         case .transactionNotFound: String(localized: "That change can no longer be undone.")

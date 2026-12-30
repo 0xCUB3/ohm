@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "memory-settings-cleanup",
+      "category": "internal",
+      "platforms": ["mac", "ios"],
+      "message": "Share one database layer, one notes-folder scan, one file exporter and one permission check across Memory, Context Awareness and Voice settings."
+    }
+  ]
+}

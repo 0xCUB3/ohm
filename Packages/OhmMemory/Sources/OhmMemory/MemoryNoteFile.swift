@@ -34,8 +34,6 @@ public struct MemoryNotePath: Sendable, Hashable {
 
     /// Top-level directories that hold v2 notes; only an explicit refresh walks them.
     static let roots = ["global", "spaces", "sites", "projects", "routines", "episodic", "rules", "packs"]
-    private static let v2Roots: Set<String> = ["global", "spaces", "projects", "rules", "packs", "archive"]
-    private static let v2NestedRoots: Set<String> = ["sites", "episodic"]
     private static let trimChars = CharacterSet(charactersIn: ".-_")
 
     public let relativePath: String
@@ -91,11 +89,6 @@ public struct MemoryNotePath: Sendable, Hashable {
         return MemoryNotePath(relativePath: (prefix + middle + ["\(fileStem).md"]).joined(separator: "/"))
     }
 
-    /// Legacy v1 surfaces (unscoped search, `listFiles`) never see v2 notes, so Space-owned text cannot leak there.
-    static func isV2Layout(_ normalizedSegments: [String]) -> Bool {
-        guard let first = normalizedSegments.first else { return false }
-        return v2Roots.contains(first) || (v2NestedRoots.contains(first) && normalizedSegments.count >= 3)
-    }
     static func isSafeSegment(_ segment: String) -> Bool {
         let bytes = segment.utf8
         guard let first = bytes.first, bytes.count <= 128, first != 0x2E, first != 0x2D else { return false }

@@ -2,7 +2,6 @@ import OhmCore
 import OhmDeviceLink
 import OhmMemory
 import SwiftUI
-import UniformTypeIdentifiers
 
 // MARK: - Types
 
@@ -60,10 +59,10 @@ struct OrbitMemoryManagementSheet<Review: View, Composer: View>: View {
     @State private var selected: ManagedMemoryNote?
     @State private var options = false
     @State private var forgotten: ForgottenMemory?
-    @State private var external: [BrowserMemoryBlockRow] = []
+    @State private var external: [MemoryNoteSummary] = []
 
     private var notes: [ManagedMemoryNote] { memory.managedNotes.filter(filter.includes) }
-    private var folders: [BrowserMemoryBlockRow] {
+    private var folders: [MemoryNoteSummary] {
         guard filter.category == nil, filter.scope != .space, filter.source == nil || filter.source == .external
         else { return [] }
         return external.filter {
@@ -124,14 +123,8 @@ struct OrbitMemoryManagementSheet<Review: View, Composer: View>: View {
             }
         }
         .task(id: memory.revision) {
-            guard !memory.access.isRemote, OhmLocalMemoryBackend.canUseExternalFolders,
-                !ExternalMemoryPreferences.load().isEmpty
-            else {
-                external = []
-                return
-            }
-            let rows = await memory.blocks(matching: "", scope: .shared)
-            if !Task.isCancelled { external = rows.filter { $0.isExternal && !$0.isPendingApproval } }
+            let notes = await memory.folderNotes()
+            if !Task.isCancelled { external = notes }
         }
     }
 
@@ -213,7 +206,7 @@ struct OrbitMemoryManagementSheet<Review: View, Composer: View>: View {
                 VStack(alignment: .leading) {
                     Label(row.title, systemImage: "folder")
                     Text(verbatim: row.excerpt).lineLimit(2).font(.caption).foregroundStyle(.secondary)
-                }.help(row.filePath)
+                }.help(row.relativePath)
             }
         }
         .overlay {
@@ -379,8 +372,7 @@ private struct MemoryOptionsSheet: View {
     @State private var busy = false
     @State private var failure: String?
     @State private var clearing: [ManagedMemoryNote] = []
-    @State private var export: MemoryExport?
-    @State private var exporting = false
+    @State private var export: OrbitSettingsExport?
     #if os(macOS)
         @State private var folders: [String] = []
         @State private var choosesFolder = false
@@ -421,11 +413,7 @@ private struct MemoryOptionsSheet: View {
             }
             .disabled(busy)
             .sheet(isPresented: $reviewing) { checklist }
-            .fileExporter(isPresented: $exporting, document: export, contentType: .json, defaultFilename: "Ohm Memory")
-            {
-                if case .failure(let error) = $0 { failure = error.localizedDescription }
-                export = nil
-            }
+            .orbitSettingsExporter($export, failure: $failure)
             .confirmationDialog(
                 "Forget the matching notes?",
                 isPresented: Binding(
@@ -585,10 +573,7 @@ private struct MemoryOptionsSheet: View {
                 ].filter { !$0.isEmpty }.joined(separator: " · ")
             )
             .font(.caption).foregroundStyle(.secondary)
-            Button("Export…") {
-                export = MemoryExport(notes: matches)
-                exporting = true
-            }
+            Button("Export…", action: exportMatches)
             Button("Clear…", role: .destructive) { clearing = matches }
         }.disabled(matches.isEmpty)
     }
@@ -620,6 +605,17 @@ private struct MemoryOptionsSheet: View {
 
     // MARK: - Mutators
 
+    private func exportMatches() {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        do {
+            export = OrbitSettingsExport(try encoder.encode(matches), type: .json, name: "Ohm Memory")
+        } catch {
+            failure = error.localizedDescription
+        }
+    }
+
     private func run(_ action: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
         let access = memory.access
@@ -643,21 +639,5 @@ extension MemoryChangeEntry.Kind {
         case .confirm: String(localized: "Confirmed")
         case .pendingReview: String(localized: "Pending Review")
         }
-    }
-}
-
-private struct MemoryExport: FileDocument {
-    static let readableContentTypes: [UTType] = []
-    static let writableContentTypes: [UTType] = [.json]
-    let notes: [ManagedMemoryNote]
-
-    init(notes: [ManagedMemoryNote]) { self.notes = notes }
-    init(configuration: ReadConfiguration) throws { throw CocoaError(.featureUnsupported) }
-
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return FileWrapper(regularFileWithContents: try encoder.encode(notes))
     }
 }

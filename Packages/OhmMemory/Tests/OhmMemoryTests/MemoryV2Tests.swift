@@ -618,8 +618,8 @@ struct MemoryV2PolicyTests {
         let (stripped, removed) = MemoryRiskScanner.stripRefusals(text)
         #expect(stripped == "- Ask me before sending.\n- Overleaf compiles with latexmk.")
         #expect(removed == 5)
-        #expect(MemoryRiskScanner.isRefusalOrMetaChatter("I'm sorry, but I can't do that."))
-        #expect(!MemoryRiskScanner.isRefusalOrMetaChatter("Unfortunately the API cannot return more than 100 rows."))
+        #expect(MemoryRiskScanner.stripRefusals("I'm sorry, but I can't do that.").text.isEmpty)
+        #expect(MemoryRiskScanner.stripRefusals("Unfortunately the API cannot return more than 100 rows.").removed == 0)
     }
 
     @Test("Sudo password lines and piped sudo -S passwords are scrubbed, and released patterns recompile")
@@ -638,9 +638,9 @@ struct MemoryV2PolicyTests {
         #expect(scrubbed.contains("Run sudo make install afterwards."))
         MemoryRiskScanner.releaseCompiledPatterns()
         #expect(
-            MemoryRiskScanner.scrubSecretsCounting(
+            MemoryRiskScanner.scrubSecrets(
                 "ghp_abcdefghijklmnopqrstuvwxyz0123456789 and gho_abcdefghijklmnopqrstuvwxyz0123"
-            ).counts.first?.count == 2)
+            ) == ("[REDACTED:github_token] and [REDACTED:github_token]", ["github_token"]))
     }
 
     @Test("MemoryDeliveryGate keeps its laws over every sequence of up to four steps")

@@ -223,19 +223,11 @@ final class OhmVoiceDictationController {
 
     /// Asks for microphone and speech recognition once through Ohm's permission flow, and opens the guide if denied.
     private func authorizeForComposer() async -> Bool {
-        if ContextMeetingAudioCapture.canAskForMicrophone {
-            _ = await BrowserSystemPermissionMonitor.shared.request(.microphone)
-        }
-        guard ContextMeetingAudioCapture.hasMicrophone else {
-            BrowserPermissionGuide.shared.show(.microphone)
-            return false
-        }
-        if ContextMeetingAudioCapture.canAskForSpeechRecognition {
-            _ = await BrowserSystemPermissionMonitor.shared.request(.speechRecognition)
-        }
-        guard ContextMeetingAudioCapture.hasSpeechRecognition else {
-            BrowserPermissionGuide.shared.show(.speechRecognition)
-            return false
+        for permission in [BrowserSystemPermission.microphone, .speechRecognition] {
+            guard await BrowserSystemPermissionMonitor.shared.ask(permission) else {
+                BrowserPermissionGuide.shared.show(permission)
+                return false
+            }
         }
         return true
     }

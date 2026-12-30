@@ -125,7 +125,8 @@ final class StructuredMemoryTests: Sendable {
         #expect(try await reopened.listManagedNotes(spaceID: space, includeSuperseded: true).count == 1)
         let next = try #require(
             try await apply([editor("Emacs", action: .replace(targetID: initial.noteID))], to: reopened).changes.first)
-        try await reopened.editNote(id: next.noteID, newText: "I use Nova", locked: true)
+        try await reopened.editNote(id: next.noteID, newText: "I use Nova")
+        try await reopened.setLocked(true, id: next.noteID)
         await #expect(throws: MemoryNoteError.self) { try await reopened.undoChange(id: next.id) }
         #expect(await briefing(reopened).markdown.contains("Nova"))
         try await reopened.setMuted(true, id: next.noteID)
@@ -146,7 +147,8 @@ final class StructuredMemoryTests: Sendable {
         #expect(report.added == 6 && report.rejected == 1)
         #expect(
             try await Set(vault.listManagedNotes(spaceID: other).map(\.metadata.category)) == [.profile, .preference])
-        let project = try #require(try await vault.listManagedNotes(spaceID: space, category: .project).first)
+        let project = try #require(
+            try await vault.listManagedNotes(spaceID: space).first { $0.metadata.category == .project })
         let foreign = try await vault.applyDistilledChanges(
             [
                 .init(
@@ -156,7 +158,7 @@ final class StructuredMemoryTests: Sendable {
             isLockedSpace: false, preferences: .init())
         #expect(foreign.rejected == 1)
         try await vault.setScope(.shared, id: project.id)
-        #expect(try await vault.listManagedNotes(spaceID: other, query: "project").count == 1)
+        #expect(try await vault.listManagedNotes(spaceID: other).count { $0.body.contains("project") } == 1)
         try await vault.setPinned(true, id: project.id)
         #expect(await briefing(vault).noteIDs.first == project.id)
         let isolated = MemoryLearningPreferences(separateMemorySpaceIDs: [space])
@@ -168,7 +170,7 @@ final class StructuredMemoryTests: Sendable {
         #expect(
             await vault.renderCoreBriefing(for: space, isPrivateSpace: false, isLockedSpace: false, maxTokens: 2)
                 .isEmpty)
-        #expect(try await vault.listManagedNotes(spaceID: other, query: "Zed").isEmpty)
+        #expect(try await vault.listManagedNotes(spaceID: other).contains { $0.body.contains("Zed") } == false)
     }
 
     @Test func digestUsesOnlyRecurringMetadataAndClearPurgesActivityUndoData() async throws {

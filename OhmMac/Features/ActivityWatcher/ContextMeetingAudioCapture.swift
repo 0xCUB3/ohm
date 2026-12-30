@@ -1,6 +1,4 @@
-import AVFoundation
 import Foundation
-import Speech
 
 /// Turns a meeting into text on this Mac, from the moment a person presses Record Meeting until they stop, for Context
 /// Awareness: what they say into the microphone, and what the others say through this Mac's sound.
@@ -101,13 +99,6 @@ final class ContextMeetingAudioCapture {
         return finished ?? transcript(of: channels.flatMap { $0.recent(Self.shownStretches) })
     }
 
-    static var hasMicrophone: Bool { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized }
-    static var hasSpeechRecognition: Bool { SFSpeechRecognizer.authorizationStatus() == .authorized }
-
-    /// Whether macOS still asks the person, rather than only taking the answer in System Settings.
-    static var canAskForMicrophone: Bool { AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined }
-    static var canAskForSpeechRecognition: Bool { SFSpeechRecognizer.authorizationStatus() == .notDetermined }
-
     // MARK: - Initializers
 
     init(record: @escaping @MainActor (_ text: String, _ isWhole: Bool) async -> Void) { self.record = record }
@@ -116,31 +107,9 @@ final class ContextMeetingAudioCapture {
 
     /// Asks for what listening needs, which macOS does once each. Only a person's own click or keys lead here.
     static func authorize() async throws(Failure) {
-        guard await requestMicrophone() else { throw .microphoneOff }
-        guard await requestSpeechRecognition() else { throw .speechRecognitionOff }
-    }
-
-    /// Asks for the microphone, which macOS does once. Only a person's own click leads here.
-    static func requestMicrophone() async -> Bool {
-        if canAskForMicrophone {
-            _ = await AVCaptureDevice.requestAccess(for: .audio)
-        }
-        return hasMicrophone
-    }
-
-    /// Asks for speech recognition, which macOS does once. A build that doesn't say why it asks would be ended for it.
-    static func requestSpeechRecognition() async -> Bool {
-        if canAskForSpeechRecognition,
-            Bundle.main.object(forInfoDictionaryKey: "NSSpeechRecognitionUsageDescription") != nil
-        {
-            await askForSpeechRecognition()
-        }
-        return hasSpeechRecognition
-    }
-
-    /// Off the main actor, since macOS answers on a queue of its own.
-    private nonisolated static func askForSpeechRecognition() async {
-        await withCheckedContinuation { done in SFSpeechRecognizer.requestAuthorization { _ in done.resume() } }
+        let permissions = BrowserSystemPermissionMonitor.shared
+        guard await permissions.ask(.microphone) else { throw .microphoneOff }
+        guard await permissions.ask(.speechRecognition) else { throw .speechRecognitionOff }
     }
 
     // MARK: - Actions - Recording

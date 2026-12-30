@@ -762,7 +762,7 @@ final class MemoryDistillerTests: XCTestCase {
     }
 
     private func notes() async throws -> [MemoryNoteRecord] {
-        try await backend.vault.listManagedNotes(spaceID: space, sourceKind: .chat)
+        try await backend.vault.listManagedNotes(spaceID: space).filter { $0.metadata.sourceKind == .chat }
     }
 
     private func settle() async throws { try await wait { self.distiller.isIdle } }

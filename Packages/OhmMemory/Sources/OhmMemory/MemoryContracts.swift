@@ -482,7 +482,6 @@ public enum MemoryNoteError: Error, Sendable, Equatable {
     case blockNotFound(String)
     case notVisible(String)
     case invalidNote(String)
-    case legacyBlockReadOnly(String)
     case digestMismatch(expected: String, actual: String)
     case refusedContent
     case transactionNotFound(String)

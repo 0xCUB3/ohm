@@ -31,8 +31,7 @@ struct ActivityWatcherEvent: Equatable {
 ///
 /// It waits for macOS and Ohm to say that something changed, and one adapter reads each kind of source.
 /// `ActivityWatcherGate` decides before each reading and again before each write, and what it decided last is
-/// `lastEvent`, which the menu bar and Settings show. Everything goes to `ContextBlockStore`. What earlier versions
-/// recorded stays readable in `ActivityMemoryStore` until it is as old as the person lets the history get.
+/// `lastEvent`, which the menu bar and Settings show. Everything goes to `ContextBlockStore`.
 @MainActor
 @Observable
 final class OhmMenuBarWatcher: NSObject {
@@ -96,10 +95,12 @@ final class OhmMenuBarWatcher: NSObject {
     @ObservationIgnored var browserPrivacyProvider: (@MainActor () -> (isPrivateSpace: Bool, isLockedSpace: Bool))?
     /// Whether the person types a password somewhere on this Mac.
     @ObservationIgnored var isSecureInputActive: () -> Bool = ActivitySnapshotReader.isSecureInputActive
-    /// Opens Ohm Settings directly to the Agents pane.
+    /// Opens Ohm Settings at the Agents pane, with Context Awareness over it.
     @ObservationIgnored var onOpenSettings: (@MainActor () -> Void)?
     /// Opens a new chat in Ohm with a prompt written in its field, for the person to send.
     @ObservationIgnored var onAskHistory: (@MainActor (_ prompt: String) -> Void)?
+    /// Whether Settings shows Context Awareness.
+    var showsSettings = false
     /// The episode the history in Settings shows next, picked in the menu bar.
     var episodeToShow: ContextEpisode?
 
@@ -107,12 +108,6 @@ final class OhmMenuBarWatcher: NSObject {
     private(set) var lastEvent: ActivityWatcherEvent?
     private(set) var hasScreenRecording = ActivitySnapshotReader.hasScreenRecordingPermission()
     private(set) var hasAccessibility = ActivitySnapshotReader.hasAccessibilityPermission()
-    private(set) var canPasteDictation =
-        ActivitySnapshotReader.hasAccessibilityPermission() && CGPreflightPostEventAccess()
-    private(set) var hasMicrophone = ContextMeetingAudioCapture.hasMicrophone
-    private(set) var canAskForMicrophone = ContextMeetingAudioCapture.canAskForMicrophone
-    private(set) var hasSpeechRecognition = ContextMeetingAudioCapture.hasSpeechRecognition
-    private(set) var canAskForSpeechRecognition = ContextMeetingAudioCapture.canAskForSpeechRecognition
     /// The Space Ohm shows, whose pages the person sees in the history beside what the rest of the Mac left there.
     private(set) var shownSpaceID: UUID?
     private var gate = ActivityWatcherGate()
@@ -186,12 +181,6 @@ final class OhmMenuBarWatcher: NSObject {
         !preferences.nativeAppCaptureEnabled || hasAccessibility && !needsScreenRecording
     }
 
-    /// Whether dictation and meetings, as far as the person turned them on, have the permissions they need.
-    var hasNeededVoicePermissions: Bool {
-        !dictation.preferences.isDictationEnabled && !preferences.meetingAudioCaptureEnabled
-            || hasMicrophone && hasSpeechRecognition
-    }
-
     var canAskHistory: Bool {
         onAskHistory != nil && OhmAIFeatures.shared.isEnabled && !gate.isPrivateSpace && !gate.isLockedSpace
     }
@@ -248,12 +237,7 @@ final class OhmMenuBarWatcher: NSObject {
     }
 
     func relieveMemoryPressure() async {
-        gate.closeStore()
         ActivityApp.forgetIcons()
-        await closeStores()
-    }
-
-    private func closeStores() async {
         await store.relieveMemoryPressure()
     }
 
@@ -269,24 +253,10 @@ final class OhmMenuBarWatcher: NSObject {
             updateGate(privateSpace: isPrivate, lockedSpace: isLocked)
         }
         if gate.paused != (preferences.pauseEnd() != nil) { applyPreferences() }
-        let (recording, access) = (
-            BrowserSystemPermissionMonitor.shared.source.isAllowedSync(.screenRecording),
-            BrowserSystemPermissionMonitor.shared.source.isAllowedSync(.accessibility)
-        )
+        let recording = BrowserSystemPermissionMonitor.isAllowedNow(.screenRecording)
+        let access = BrowserSystemPermissionMonitor.isAllowedNow(.accessibility)
         if hasScreenRecording != recording { hasScreenRecording = recording }
         if hasAccessibility != access { hasAccessibility = access }
-        let pasteAllowed = access && CGPreflightPostEventAccess()
-        if canPasteDictation != pasteAllowed { canPasteDictation = pasteAllowed }
-        let (microphone, askMic, speech, askSpeech) = (
-            BrowserSystemPermissionMonitor.shared.source.isAllowedSync(.microphone),
-            BrowserSystemPermissionMonitor.shared.canAsk(.microphone),
-            BrowserSystemPermissionMonitor.shared.source.isAllowedSync(.speechRecognition),
-            BrowserSystemPermissionMonitor.shared.canAsk(.speechRecognition)
-        )
-        if hasMicrophone != microphone { hasMicrophone = microphone }
-        if canAskForMicrophone != askMic { canAskForMicrophone = askMic }
-        if hasSpeechRecognition != speech { hasSpeechRecognition = speech }
-        if canAskForSpeechRecognition != askSpeech { canAskForSpeechRecognition = askSpeech }
         if gate.isPrivateSpace || gate.isLockedSpace || gate.paused { cancelCapture() }
         followSources()
         updateStatusIcon()
@@ -392,12 +362,8 @@ final class OhmMenuBarWatcher: NSObject {
     }
 
     /// A part of what `entry` holds, word for word, from `offset` on.
-    func text(of entry: ContextEntry, from offset: Int = 0, length: Int = 12_000) async -> ContextEntryText? {
-        switch entry.id {
-        case .revision(let id):
-            (try? await store.readRevision(id: id, offset: offset, maxChars: length, context: accessContext))
-                .map { ContextEntryText(text: $0.text, nextOffset: $0.nextOffset) }
-        }
+    func text(of entry: ContextEntry, from offset: Int = 0, length: Int = 12_000) async -> ContextRevisionText? {
+        try? await store.readRevision(id: entry.id, offset: offset, maxChars: length, context: accessContext)
     }
 
     /// Copies all of `entry`. What goes on the pasteboard is in the history already.
@@ -407,9 +373,7 @@ final class OhmMenuBarWatcher: NSObject {
         clipboard.passOver()
     }
 
-    func stats() async -> ContextHistoryStats {
-        ContextHistoryStats(try? await store.stats())
-    }
+    func stats() async -> ContextStoreStats { (try? await store.stats()) ?? .empty }
 
     /// Clears recorded context history for `range`.
     func clearHistory(_ range: ActivityClearRange) async {
@@ -421,11 +385,8 @@ final class OhmMenuBarWatcher: NSObject {
 
     /// Deletes `entry` and keeps the same text from the same place out of the history from now on.
     func forget(_ entry: ContextEntry) async {
-        switch entry.id {
-        case .revision(let id):
-            if id == meeting?.revisionID { forgetMeeting() }
-            try? await store.forgetRevision(id: id)
-        }
+        if entry.id == meeting?.revisionID { forgetMeeting() }
+        try? await store.forgetRevision(id: entry.id)
         if case .captured(entry, _) = lastEvent?.outcome { lastEvent = nil }
         historyDidChange()
     }
@@ -479,8 +440,7 @@ final class OhmMenuBarWatcher: NSObject {
         (follower, lastSight, frontApp, keptDraft) = (nil, nil, nil, nil)
         pageWatch &+= 1
         removeObservers(&systemObservers)
-        gate.closeStore()
-        Task { await closeStores() }
+        Task { await store.relieveMemoryPressure() }
     }
 
     private func observe(
@@ -1164,13 +1124,6 @@ final class OhmMenuBarWatcher: NSObject {
         episodeToShow = episode
         NSApp.activate()
         onOpenSettings?()
-        guard
-            let window = NSApp.windows.first(where: { $0.identifier?.rawValue == "orbit.settings" && $0.isVisible }),
-            window.attachedSheet == nil
-        else { return }
-        let presenter = NSHostingView(rootView: ContextAwarenessSheetPresenter())
-        presenter.rootView.closed = { [weak presenter] in presenter?.removeFromSuperview() }
-        window.contentView?.addSubview(presenter)
     }
 
     /// Writes a question about the history, or about one episode of it, into a new chat. The person sends it.
@@ -1195,7 +1148,7 @@ extension OhmMenuBarWatcher: NSPopoverDelegate {
     func popoverDidClose(_ notification: Notification) {
         if let outsideClicks { NSEvent.removeMonitor(outsideClicks) }
         (outsideClicks, popover) = (nil, nil)
-        if !gate.enabled { Task { await closeStores() } }
+        if !gate.enabled { Task { await store.relieveMemoryPressure() } }
     }
 }
 
@@ -1476,17 +1429,11 @@ extension ActivityWatcherEvent {
 
 // MARK: - History
 
-/// One thing in the history, whichever store keeps it.
+/// One thing in the history.
 struct ContextEntry: Identifiable, Equatable, Sendable {
-    // MARK: - Types
-
-    enum ID: Hashable, Sendable {
-        case revision(ContextRevision.ID)
-    }
-
     // MARK: - Variables
 
-    let id: ID
+    let id: ContextRevision.ID
     let app: ActivityApp
     let kind: ContextCaptureKind
     let title: String
@@ -1497,8 +1444,6 @@ struct ContextEntry: Identifiable, Equatable, Sendable {
     let lastSeenAt: Date
     let seenCount: Int
     let dwellSeconds: Double
-    /// The page, field or window it comes from, which other entries can share. Earlier versions kept none.
-    let sourceID: Int64?
     /// Whether the person dictated it into an app, where it counts as written there and not as a meeting.
     var isDictation = false
 
@@ -1533,48 +1478,28 @@ extension ContextEntry {
     // MARK: - Initializers
 
     init(_ revision: ContextRevision) {
-        id = .revision(revision.id)
+        id = revision.id
         app = ActivityApp(
             bundleID: revision.bundleID, name: revision.appName.isEmpty ? revision.bundleID : revision.appName)
         isDictation = revision.kind == .meetingAudio && revision.trigger != .meetingChunk
         (title, url) = (revision.title, revision.canonicalURL)
         kind = isDictation ? .draftInput : revision.kind
-        (documentPath, sourceID, preview) = (revision.documentPath, revision.sourceID, revision.previewText)
+        (documentPath, preview) = (revision.documentPath, revision.previewText)
         (capturedAt, lastSeenAt) = (revision.capturedAt, revision.lastSeenAt)
         (seenCount, dwellSeconds) = (revision.seenCount, revision.dwellSeconds)
     }
 }
 
-/// A part of what an entry holds, and where the next one starts.
-struct ContextEntryText: Equatable, Sendable {
-    let text: String
-    let nextOffset: Int?
-}
-
-/// How much both stores hold.
-struct ContextHistoryStats: Equatable {
-    // MARK: - Variables
-
-    var entryCount = 0
-    var blockCount = 0
-    var bytes: Int64 = 0
+extension ContextStoreStats {
+    // MARK: - Actions - Wording
 
     /// The entries, the blocks their text is kept in, and the room those take once compressed.
     var summary: String {
-        let entries = entryCount == 1 ? String(localized: "1 entry") : String(localized: "\(entryCount) entries")
+        let entries =
+            revisionCount == 1 ? String(localized: "1 entry") : String(localized: "\(revisionCount) entries")
         let blocks = blockCount == 1 ? String(localized: "1 block") : String(localized: "\(blockCount) blocks")
-        return [entries, blocks, ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)]
+        return [entries, blocks, ByteCountFormatter.string(fromByteCount: compressedBytes, countStyle: .file)]
             .joined(separator: " · ")
-    }
-
-    // MARK: - Initializers
-
-    init() {}
-
-    init(_ stats: ContextStoreStats?) {
-        entryCount = stats?.revisionCount ?? 0
-        blockCount = stats?.blockCount ?? 0
-        bytes = stats?.compressedBytes ?? 0
     }
 }
 
@@ -1859,22 +1784,6 @@ struct ContextEpisodeRow: View, Equatable {
     nonisolated static func == (first: Self, second: Self) -> Bool {
         first.episode == second.episode && first.isFirst == second.isFirst && first.isLast == second.isLast
             && first.isExpanded == second.isExpanded
-    }
-}
-
-/// Presents Context Awareness over Settings through SwiftUI, which alone hears the sheet's Done.
-private struct ContextAwarenessSheetPresenter: View {
-    var closed: () -> Void = {}
-    @State private var isShown = false
-
-    var body: some View {
-        Color.clear.frame(width: 0, height: 0)
-            .onAppear { isShown = true }
-            .sheet(isPresented: $isShown, onDismiss: closed) {
-                OrbitSettingsSheet(height: nil) {
-                    OrbitSettingsForm(margin: 0) { OrbitActivityWatcherSettingsRows() }
-                }
-            }
     }
 }
 

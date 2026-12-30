@@ -86,21 +86,19 @@ public struct ContextRevisionSummary: Sendable, Codable, Identifiable, Equatable
 }
 
 public typealias ContextRevision = ContextRevisionSummary
-public typealias ContextOverview = ActivityOverview
 
 /// Counts refer to stored timeline rows, including a repeated observation only once.
 public struct ActivityOverview: Sendable, Equatable, Codable {
     // MARK: - Static Variables
 
     public static let empty = ActivityOverview(
-        total: 0, emptyTextCount: 0, oldest: nil, newest: nil, appCount: 0, apps: [], recent: [])
+        total: 0, oldest: nil, newest: nil, appCount: 0, apps: [], recent: [])
 
     // MARK: - Types
 
     public struct App: Sendable, Equatable, Codable {
         public let appName: String
         public let count: Int
-        public let emptyTextCount: Int
     }
 
     public struct Entry: Sendable, Equatable, Codable {
@@ -113,18 +111,11 @@ public struct ActivityOverview: Sendable, Equatable, Codable {
     // MARK: - Variables
 
     public let total: Int
-    public let emptyTextCount: Int
     public let oldest: Date?
     public let newest: Date?
     public let appCount: Int
     public var apps: [App]
     public var recent: [Entry]
-}
-
-/// Errors thrown by `ContextBlockStore`.
-public enum ActivityMemoryStoreError: Error, Sendable, Equatable {
-    case sqlite(code: Int32, message: String)
-    case invalidDatabasePath(String)
 }
 
 public struct ContextSearchHit: Sendable, Codable, Equatable {
@@ -143,6 +134,10 @@ public struct ContextRevisionText: Sendable, Codable, Equatable {
 }
 
 public struct ContextStoreStats: Sendable, Equatable, Codable {
+    public static let empty = ContextStoreStats(
+        revisionCount: 0, blockCount: 0, databaseBytes: 0, compressedBytes: 0, uncompressedChars: 0,
+        oldestTimestamp: nil, newestTimestamp: nil)
+
     public let revisionCount: Int
     public let blockCount: Int
     public let databaseBytes: Int64
@@ -210,6 +205,7 @@ public actor ContextBlockStore {
             tokenize='porter unicode61 remove_diacritics 2');
         """
     private static let schema = """
+        PRAGMA busy_timeout=5000;
         PRAGMA journal_mode=WAL;
         PRAGMA synchronous=NORMAL;
         PRAGMA foreign_keys=ON;
@@ -270,16 +266,12 @@ public actor ContextBlockStore {
         let text: String
     }
 
-    private enum Value {
-        case text(String?)
-        case number(Int64)
-        case real(Double)
-        case blob(Data)
-    }
-
     private enum Failure: Error {
         case corruptData
     }
+
+    private typealias Value = SQLiteHandleBox.Value
+    private typealias Row = SQLiteHandleBox.Row
 
     private struct DigestCacheKey: Hashable {
         let scopeKey: String
@@ -298,7 +290,7 @@ public actor ContextBlockStore {
     // MARK: - Variables
 
     public nonisolated let databaseURL: URL
-    public var isOpen: Bool { handle.pointer != nil }
+    public var isOpen: Bool { handle.isOpen }
     public nonisolated var isEnabled: Bool { preferences().isEnabled }
     private var exists: Bool { isOpen || FileManager.default.fileExists(atPath: databaseURL.path) }
     private let handle = SQLiteHandleBox()
@@ -373,17 +365,17 @@ public actor ContextBlockStore {
         let blocks = Self.blocks(Self.scrub(capture.text), space: space)
         guard !blocks.isEmpty else { return nil }
         return try transaction {
-            try execute("DELETE FROM context_revision WHERE last_seen_at < ?", [.real(cutoff)])
-            if sqlite3_changes(try open()) > 0 { try markMutated() }
-            let previous = try rows(
+            try open().execute("DELETE FROM context_revision WHERE last_seen_at < ?", [.real(cutoff)])
+            if handle.changeCount > 0 { try markMutated() }
+            let previous = try open().rows(
                 """
                 SELECT r.id,r.block_hashes_json,r.total_chars,r.coverage,r.last_seen_at FROM \(Self.joined)
                 WHERE s.source_key=? ORDER BY r.last_seen_at DESC,r.id DESC LIMIT 1
                 """, [.text(sourceKey)]
             ) { row in
                 (
-                    id: sqlite3_column_int64(row, 0), json: string(row, 1), chars: Int(sqlite3_column_int64(row, 2)),
-                    coverage: string(row, 3), lastSeen: sqlite3_column_double(row, 4)
+                    id: row.number(0), json: row.text(1), chars: Int(row.number(2)),
+                    coverage: row.text(3), lastSeen: row.real(4)
                 )
             }.first
             let append = previous != nil && capture.coverage == .partial
@@ -430,10 +422,10 @@ public actor ContextBlockStore {
                     }
                 }
             }
-            if !same { try exec("SAVEPOINT snapshot") }
+            if !same { try open().exec("SAVEPOINT snapshot") }
             if let previous, same || append || replace {
                 id = previous.id
-                try execute(
+                try open().execute(
                     """
                     UPDATE context_revision SET last_seen_at=max(last_seen_at,?1),seen_count=seen_count+1,
                         dwell_seconds=dwell_seconds+min(60,max(0,?1-last_seen_at)),block_hashes_json=?2,
@@ -446,7 +438,7 @@ public actor ContextBlockStore {
                                 ? previous.coverage : capture.coverage.rawValue), .number(id),
                     ])
             } else {
-                try execute(
+                try open().execute(
                     """
                     INSERT INTO context_source(space_key,kind,bundle_id,app_name,canonical_url,document_path,title,source_key)
                     VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(source_key) DO NOTHING
@@ -455,7 +447,7 @@ public actor ContextBlockStore {
                         .text(space), .text(capture.kind.rawValue), .text(bundle), .text(app), .text(url),
                         .text(path), .text(title), .text(sourceKey),
                     ])
-                try execute(
+                try open().execute(
                     """
                     INSERT INTO context_revision(source_id,captured_at,last_seen_at,trigger,coverage,
                         block_hashes_json,preview_text,total_chars)
@@ -465,14 +457,14 @@ public actor ContextBlockStore {
                         .real(timestamp), .text(capture.trigger.rawValue), .text(capture.coverage.rawValue),
                         .text(json), .text(sourceKey),
                     ])
-                id = sqlite3_last_insert_rowid(try open())
+                id = handle.lastInsertedID
             }
             if !same {
                 if replace, let previous {
                     // Keep the unchanged prefix in place. The last-reference trigger refunds only orphan blocks.
                     let prior = try JSONDecoder().decode([String].self, from: Data(previous.json.utf8))
                     first = zip(prior, hashes).prefix { $0 == $1 }.count
-                    try execute(
+                    try open().execute(
                         "DELETE FROM context_block_ref WHERE revision_id=? AND ordinal>=?",
                         [.number(id), .number(Int64(first))])
                     additions.removeFirst(first)
@@ -483,26 +475,27 @@ public actor ContextBlockStore {
                     revision: id, space: space)
                 // If this document alone cannot fit, keep earlier revisions instead of evicting
                 // the entire history and then removing the new document too.
-                if try scalar("SELECT bytes FROM context_usage") > maxCompressedBytes {
+                if try open().scalar("SELECT bytes FROM context_usage") > maxCompressedBytes {
                     let size =
-                        try rows(
+                        try open().rows(
                             """
                             SELECT sum(length(zbody)) FROM context_block WHERE space_hash IN
                                 (SELECT space_hash FROM context_block_ref WHERE revision_id=?)
                             """, [.number(id)]
-                        ) { sqlite3_column_int64($0, 0) }.first ?? 0
+                        ) { $0.number(0) }.first ?? 0
                     if size > maxCompressedBytes {
-                        try exec("ROLLBACK TO snapshot")
+                        try open().exec("ROLLBACK TO snapshot")
                         try prune()
                         return nil
                     }
                 }
-                try exec("RELEASE snapshot")
+                try open().exec("RELEASE snapshot")
                 try index(id, body: append ? nil : blocks.map(\.text).joined())
             }
             try markMutated()
             try prune()
-            return try rows("SELECT \(Self.columns) FROM \(Self.joined) WHERE r.id=?", [.number(id)], summary).first
+            return try open().rows("SELECT \(Self.columns) FROM \(Self.joined) WHERE r.id=?", [.number(id)], summary)
+                .first
         }
     }
 
@@ -570,29 +563,32 @@ public actor ContextBlockStore {
     private func store(_ blocks: [Block], startingAt first: Int, offset: Int, revision: Int64, space: String) throws {
         var start = offset
         for (index, block) in blocks.enumerated() {
-            let exists = try rows("SELECT 1 FROM context_block WHERE space_hash=?", [.text(block.hash)]) { _ in true }
+            let exists = try open().rows("SELECT 1 FROM context_block WHERE space_hash=?", [.text(block.hash)]) { _ in
+                true
+            }
             if exists.isEmpty {
                 let raw = Data(block.text.utf8)
                 let compressed = try (raw as NSData).compressed(using: .zlib) as Data
-                try execute(
+                try open().execute(
                     "INSERT INTO context_block VALUES(?,?,?,?)",
                     [.text(block.hash), .text(space), .blob(compressed), .number(Int64(raw.count))])
             }
-            try execute(
+            try open().execute(
                 "INSERT INTO context_block_ref VALUES(?,?,?,?)",
                 [.number(revision), .number(Int64(first + index)), .text(block.hash), .number(Int64(start))])
             start += block.text.count
         }
-        try execute("UPDATE context_revision SET total_chars=? WHERE id=?", [.number(Int64(start)), .number(revision)])
+        try open().execute(
+            "UPDATE context_revision SET total_chars=? WHERE id=?", [.number(Int64(start)), .number(revision)])
     }
 
     private func index(_ id: Int64, body: String?) throws {
         let text = try body ?? readBlocks(id, offset: 0, end: Int.max).text
-        try execute(
+        try open().execute(
             "UPDATE context_revision SET preview_text=? WHERE id=?",
             [.text(String(text.prefix(320))), .number(id)])
-        try execute("DELETE FROM context_fts WHERE rowid=?", [.number(id)])
-        try execute(
+        try open().execute("DELETE FROM context_fts WHERE rowid=?", [.number(id)])
+        try open().execute(
             """
             INSERT INTO context_fts(rowid,title,app_name,canonical_url,preview_text,body)
             SELECT r.id,s.title,s.app_name,s.canonical_url,r.preview_text,? FROM \(Self.joined) WHERE r.id=?
@@ -655,7 +651,7 @@ public actor ContextBlockStore {
         _ = syncPreferencesGeneration()
         if let dbGeneration { return dbGeneration &+ preferencesGeneration }
         guard exists else { return preferencesGeneration }
-        let stored = UInt64(max(0, try scalar("SELECT generation FROM context_meta WHERE id=1")))
+        let stored = UInt64(max(0, try open().scalar("SELECT generation FROM context_meta WHERE id=1")))
         dbGeneration = stored
         return stored &+ preferencesGeneration
     }
@@ -672,7 +668,7 @@ public actor ContextBlockStore {
 
     private func markMutated() throws {
         guard !transactionBumpedGeneration else { return }
-        try execute("UPDATE context_meta SET generation=generation+1 WHERE id=1")
+        try open().execute("UPDATE context_meta SET generation=generation+1 WHERE id=1")
         transactionBumpedGeneration = true
     }
 
@@ -704,7 +700,7 @@ public actor ContextBlockStore {
         }
         spy?.recordIndexOperation("context:digest-scan")
         let columns = Self.metadataColumns + ",'',r.total_chars"
-        let revisions = try rows(
+        let revisions = try open().rows(
             """
             SELECT \(columns) FROM \(Self.joined) WHERE \(filter.sql)
             ORDER BY r.last_seen_at DESC,r.id DESC LIMIT 50000
@@ -725,7 +721,7 @@ public actor ContextBlockStore {
                 since: since, before: before, app: app, kinds: kinds,
                 spaceID: spaceID, includeMacWide: includeMacWide, context: context)
         else { return [] }
-        return try rows(
+        return try open().rows(
             """
             SELECT \(Self.columns) FROM \(Self.joined) WHERE \(filter.sql)
             ORDER BY r.last_seen_at DESC,r.id DESC LIMIT ?
@@ -746,14 +742,14 @@ public actor ContextBlockStore {
         let instant = now()
         var hits: [Int64: ContextSearchHit] = [:]
         for (tier, expression) in expressions.enumerated() {
-            let matches = try rows(
+            let matches = try open().rows(
                 """
                 SELECT \(Self.columns),bm25(context_fts,3,2,1.5,1,1)
                 FROM \(Self.joined) JOIN context_fts ON r.id=context_fts.rowid
                 WHERE context_fts MATCH ? AND \(filter.sql) ORDER BY 18,r.last_seen_at DESC LIMIT ?
                 """, [.text(expression)] + filter.values + [.number(Int64(max(40, min(500, limit) * 3)))]
             ) { row in
-                (try summary(row), -sqlite3_column_double(row, 17))
+                (try summary(row), -row.real(17))
             }
             for (revision, rank) in matches where hits[revision.id] == nil {
                 let age = max(0, instant.timeIntervalSince(revision.lastSeenAt))
@@ -780,9 +776,9 @@ public actor ContextBlockStore {
         else { return nil }
         return try transaction(immediate: false) {
             guard
-                let total = try rows(
+                let total = try open().rows(
                     "SELECT r.total_chars FROM \(Self.joined) WHERE \(filter.sql) AND r.id=?",
-                    filter.values + [.number(id)], { Int(sqlite3_column_int64($0, 0)) }
+                    filter.values + [.number(id)], { Int($0.number(0)) }
                 ).first,
                 offset <= total
             else { return nil }
@@ -796,7 +792,7 @@ public actor ContextBlockStore {
     }
 
     private func readBlocks(_ id: Int64, offset: Int, end: Int) throws -> (text: String, pieceChars: Int) {
-        let pieces = try rows(
+        let pieces = try open().rows(
             """
             SELECT b.zbody,b.raw_len,ref.char_start FROM context_block_ref ref
             JOIN context_block b ON ref.space_hash=b.space_hash
@@ -807,13 +803,12 @@ public actor ContextBlockStore {
                 AND ref.char_start<?3 ORDER BY ref.char_start
             """, [.number(id), .number(Int64(offset)), .number(Int64(end))]
         ) { row in
-            guard let bytes = sqlite3_column_blob(row, 0) else { throw Failure.corruptData }
-            let compressed = NSData(bytes: bytes, length: Int(sqlite3_column_bytes(row, 0)))
-            let raw = try compressed.decompressed(using: .zlib)
-            guard raw.length == Int(sqlite3_column_int64(row, 1)),
+            guard let compressed = row.blob(0) else { throw Failure.corruptData }
+            let raw = try (compressed as NSData).decompressed(using: .zlib)
+            guard raw.length == Int(row.number(1)),
                 let body = String(data: raw as Data, encoding: .utf8)
             else { throw Failure.corruptData }
-            let start = Int(sqlite3_column_int64(row, 2))
+            let start = Int(row.number(2))
             return body.prefix(end - start).dropFirst(max(0, offset - start))
         }
         let pieceChars = pieces.reduce(0) { $0 + $1.count }
@@ -823,13 +818,13 @@ public actor ContextBlockStore {
     public func overview(
         since: Date? = nil, before: Date? = nil, app: String? = nil, kinds: Set<ContextCaptureKind>? = nil,
         context: MemoryAccessContext
-    ) throws -> ContextOverview {
+    ) throws -> ActivityOverview {
         guard
             let filter = try window(
                 since: since, before: before, app: app, kinds: kinds,
                 spaceID: nil, includeMacWide: true, context: context)
         else { return .empty }
-        let groups = try rows(
+        let groups = try open().rows(
             """
             SELECT coalesce(nullif(s.app_name,''),s.bundle_id),count(*),min(r.captured_at),max(r.last_seen_at)
             FROM \(Self.joined) WHERE \(filter.sql) GROUP BY 1 ORDER BY 2 DESC,1
@@ -837,14 +832,13 @@ public actor ContextBlockStore {
         ) { row in
             (
                 app: ActivityOverview.App(
-                    appName: string(row, 0), count: Int(sqlite3_column_int64(row, 1)),
-                    emptyTextCount: 0), first: date(row, 2), last: date(row, 3)
+                    appName: row.text(0), count: Int(row.number(1))), first: row.date(2), last: row.date(3)
             )
         }
         guard !groups.isEmpty else { return .empty }
         let entries = try recent(limit: 6, since: since, before: before, app: app, kinds: kinds, context: context)
         return ActivityOverview(
-            total: groups.reduce(0) { $0 + $1.app.count }, emptyTextCount: 0,
+            total: groups.reduce(0) { $0 + $1.app.count },
             oldest: groups.map(\.first).min(), newest: groups.map(\.last).max(), appCount: groups.count,
             apps: groups.map(\.app),
             recent: entries.map {
@@ -861,7 +855,7 @@ public actor ContextBlockStore {
     }
 
     private func forgotten(_ key: String) throws -> Bool {
-        try !rows("SELECT 1 FROM context_tombstone WHERE source_key_hash=?", [.text(key)]) { _ in true }.isEmpty
+        try !open().rows("SELECT 1 FROM context_tombstone WHERE source_key_hash=?", [.text(key)]) { _ in true }.isEmpty
     }
 
     public func forgetRevision(id: Int64) throws {
@@ -869,34 +863,18 @@ public actor ContextBlockStore {
         var deleted = false
         try transaction {
             guard
-                let key = try rows(
+                let key = try open().rows(
                     """
                     SELECT s.source_key,r.block_hashes_json FROM \(Self.joined) WHERE r.id=?
-                    """, [.number(id)], { Self.snapshotKey(string($0, 0), string($0, 1)) }
+                    """, [.number(id)], { Self.snapshotKey($0.text(0), $0.text(1)) }
                 ).first
             else { return }
-            try execute(
+            try open().execute(
                 "INSERT OR REPLACE INTO context_tombstone VALUES(?,?)",
                 [.text(key), .real(now().timeIntervalSince1970)])
-            try execute("DELETE FROM context_revision WHERE id=?", [.number(id)])
+            try open().execute("DELETE FROM context_revision WHERE id=?", [.number(id)])
             try markMutated()
             deleted = true
-        }
-        if deleted { try compactAndScrubDisk(wipeAllFTS: false) }
-    }
-
-    public func forgetSource(id: Int64) throws {
-        guard exists else { return }
-        var deleted = false
-        try transaction {
-            let before = try scalar("SELECT count(*) FROM context_revision")
-            try execute(
-                """
-                INSERT OR REPLACE INTO context_tombstone SELECT source_key,? FROM context_source WHERE id=?
-                """, [.real(now().timeIntervalSince1970), .number(id)])
-            try execute("DELETE FROM context_revision WHERE source_id=?", [.number(id)])
-            deleted = (try scalar("SELECT count(*) FROM context_revision")) < before
-            if deleted { try markMutated() }
         }
         if deleted { try compactAndScrubDisk(wipeAllFTS: false) }
     }
@@ -906,14 +884,14 @@ public actor ContextBlockStore {
         guard exists else { return }
         var deleted = false
         try transaction {
-            let before = try scalar("SELECT count(*) FROM context_revision")
-            try execute(
+            let before = try open().scalar("SELECT count(*) FROM context_revision")
+            try open().execute(
                 """
                 DELETE FROM context_revision WHERE source_id IN
                     (SELECT id FROM context_source WHERE space_key=?)
                 """, [.text(spaceID.uuidString)])
-            try execute("DELETE FROM context_source WHERE space_key=?", [.text(spaceID.uuidString)])
-            deleted = (try scalar("SELECT count(*) FROM context_revision")) < before
+            try open().execute("DELETE FROM context_source WHERE space_key=?", [.text(spaceID.uuidString)])
+            deleted = (try open().scalar("SELECT count(*) FROM context_revision")) < before
             if deleted { try markMutated() }
         }
         if deleted { try compactAndScrubDisk(wipeAllFTS: false) }
@@ -925,9 +903,10 @@ public actor ContextBlockStore {
         guard exists else { return 0 }
         var removed = 0
         try transaction {
-            let before = try scalar("SELECT count(*) FROM context_revision")
-            try execute("DELETE FROM context_revision WHERE last_seen_at<?", [.real(cutoff.timeIntervalSince1970)])
-            removed = Int(before - (try scalar("SELECT count(*) FROM context_revision")))
+            let before = try open().scalar("SELECT count(*) FROM context_revision")
+            try open().execute(
+                "DELETE FROM context_revision WHERE last_seen_at<?", [.real(cutoff.timeIntervalSince1970)])
+            removed = Int(before - (try open().scalar("SELECT count(*) FROM context_revision")))
             if removed > 0 { try markMutated() }
         }
         if removed > 0 { try compactAndScrubDisk(wipeAllFTS: false) }
@@ -965,13 +944,14 @@ public actor ContextBlockStore {
         var removed = false
         try transaction {
             if let since {
-                let before = try scalar("SELECT count(*) FROM context_revision")
-                try execute("DELETE FROM context_revision WHERE last_seen_at>=?", [.real(since.timeIntervalSince1970)])
-                removed = (try scalar("SELECT count(*) FROM context_revision")) < before
+                let before = try open().scalar("SELECT count(*) FROM context_revision")
+                try open().execute(
+                    "DELETE FROM context_revision WHERE last_seen_at>=?", [.real(since.timeIntervalSince1970)])
+                removed = (try open().scalar("SELECT count(*) FROM context_revision")) < before
                 if removed { try markMutated() }
             } else {
-                try execute("DELETE FROM context_revision")
-                try execute("DELETE FROM context_tombstone")
+                try open().execute("DELETE FROM context_revision")
+                try open().execute("DELETE FROM context_tombstone")
                 try markMutated()
                 removed = true
             }
@@ -986,7 +966,7 @@ public actor ContextBlockStore {
     /// Purges FTS5 deleted-term segments and freed SQLite/WAL pages so cleared or forgotten words cannot linger on disk.
     private func compactAndScrubDisk(wipeAllFTS: Bool) throws {
         try transaction {
-            try exec(
+            try open().exec(
                 """
                 DELETE FROM context_block WHERE NOT EXISTS(
                     SELECT 1 FROM context_block_ref WHERE space_hash=context_block.space_hash);
@@ -994,26 +974,26 @@ public actor ContextBlockStore {
                 """)
         }
         if wipeAllFTS {
-            try exec("INSERT INTO context_fts(context_fts) VALUES('delete-all')")
+            try open().exec("INSERT INTO context_fts(context_fts) VALUES('delete-all')")
         } else {
-            try exec("INSERT INTO context_fts(context_fts) VALUES('optimize')")
+            try open().exec("INSERT INTO context_fts(context_fts) VALUES('optimize')")
         }
-        try exec("VACUUM")
-        try exec("PRAGMA wal_checkpoint(TRUNCATE)")
+        try open().exec("VACUUM")
+        try open().exec("PRAGMA wal_checkpoint(TRUNCATE)")
     }
 
     private func prune() throws {
-        let excess = try scalar("SELECT count(*) FROM context_revision") - Int64(maxRevisions)
+        let excess = try open().scalar("SELECT count(*) FROM context_revision") - Int64(maxRevisions)
         if excess > 0 {
-            try execute(
+            try open().execute(
                 """
                 DELETE FROM context_revision WHERE id IN
                     (SELECT id FROM context_revision ORDER BY last_seen_at,id LIMIT ?)
                 """, [.number(excess)])
             try markMutated()
         }
-        while try scalar("SELECT bytes FROM context_usage") > maxCompressedBytes {
-            try execute(
+        while try open().scalar("SELECT bytes FROM context_usage") > maxCompressedBytes {
+            try open().execute(
                 """
                 DELETE FROM context_revision WHERE id=(SELECT id FROM context_revision ORDER BY last_seen_at,id LIMIT 1)
                 """)
@@ -1022,11 +1002,8 @@ public actor ContextBlockStore {
     }
 
     public func stats() throws -> ContextStoreStats {
-        let empty = ContextStoreStats(
-            revisionCount: 0, blockCount: 0, databaseBytes: 0, compressedBytes: 0,
-            uncompressedChars: 0, oldestTimestamp: nil, newestTimestamp: nil)
-        guard exists else { return empty }
-        let summary = try rows(
+        guard exists else { return .empty }
+        let summary = try open().rows(
             """
             SELECT count(*),sum(total_chars),min(captured_at),max(last_seen_at),
                 (SELECT count(*) FROM context_block),(SELECT bytes FROM context_usage)
@@ -1037,14 +1014,14 @@ public actor ContextBlockStore {
                 var info = stat()
                 return lstat(databaseURL.path + suffix, &info) == 0 ? total + info.st_size : total
             }
-            let count = Int(sqlite3_column_int64(row, 0))
+            let count = Int(row.number(0))
             return ContextStoreStats(
-                revisionCount: count, blockCount: Int(sqlite3_column_int64(row, 4)),
-                databaseBytes: bytes, compressedBytes: sqlite3_column_int64(row, 5),
-                uncompressedChars: Int(sqlite3_column_int64(row, 1)),
-                oldestTimestamp: count == 0 ? nil : date(row, 2), newestTimestamp: count == 0 ? nil : date(row, 3))
+                revisionCount: count, blockCount: Int(row.number(4)),
+                databaseBytes: bytes, compressedBytes: row.number(5),
+                uncompressedChars: Int(row.number(1)),
+                oldestTimestamp: count == 0 ? nil : row.date(2), newestTimestamp: count == 0 ? nil : row.date(3))
         }
-        return summary.first ?? empty
+        return summary.first ?? .empty
     }
 
     // MARK: - Actions - SQLite
@@ -1055,46 +1032,38 @@ public actor ContextBlockStore {
         if handle.close() { spy?.recordIndexOperation("context:close") }
     }
 
-    private func open() throws -> OpaquePointer {
-        if let db = handle.pointer { return db }
+    private func open() throws -> SQLiteHandleBox {
+        if handle.isOpen { return handle }
         let parent = databaseURL.deletingLastPathComponent()
         let path = databaseURL.path
         guard databaseURL.isFileURL, !path.contains("\0") else {
-            throw ActivityMemoryStoreError.invalidDatabasePath(path)
+            throw MemoryDatabaseError.invalidPath(path)
         }
         try FileManager.default.createDirectory(
             at: parent, withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700])
         var info = stat()
         guard lstat(parent.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else {
-            throw ActivityMemoryStoreError.invalidDatabasePath(parent.path)
+            throw MemoryDatabaseError.invalidPath(parent.path)
         }
         // Set the mode before SQLite creates the WAL and shared-memory files, which inherit it.
         let descriptor = Darwin.open(path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard descriptor >= 0 else { throw ActivityMemoryStoreError.invalidDatabasePath(path) }
+        guard descriptor >= 0 else { throw MemoryDatabaseError.invalidPath(path) }
         let valid =
             fstat(descriptor, &info) == 0 && info.st_mode & S_IFMT == S_IFREG
             && info.st_nlink == 1 && fchmod(descriptor, 0o600) == 0
         Darwin.close(descriptor)
-        guard valid else { throw ActivityMemoryStoreError.invalidDatabasePath(path) }
+        guard valid else { throw MemoryDatabaseError.invalidPath(path) }
         spy?.recordIndexOperation("context:open")
-        var pointer: OpaquePointer?
-        guard let resolved = realpath(parent.path, nil) else {
-            throw ActivityMemoryStoreError.invalidDatabasePath(path)
-        }
+        guard let resolved = realpath(parent.path, nil) else { throw MemoryDatabaseError.invalidPath(path) }
         defer { free(resolved) }
-        let filename = String(cString: resolved) + "/" + databaseURL.lastPathComponent
-        let code = sqlite3_open_v2(filename, &pointer, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, nil)
-        guard code == SQLITE_OK, let pointer else {
-            sqlite3_close(pointer)
-            throw ActivityMemoryStoreError.sqlite(code: code, message: "Could not open context database")
-        }
-        handle.pointer = pointer
-        sqlite3_busy_timeout(pointer, 5000)
+        try handle.connect(
+            to: String(cString: resolved) + "/" + databaseURL.lastPathComponent,
+            flags: SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW)
         do {
-            try exec(Self.schema)
+            try handle.exec(Self.schema)
             try migrateSearchIndex()
-            return pointer
+            return handle
         } catch {
             handle.close()
             throw error
@@ -1104,12 +1073,14 @@ public actor ContextBlockStore {
     /// Earlier indexes kept a second, uncompressed copy of each revision in the FTS content table.
     /// Rebuild from the canonical blocks in one transaction, including revisions missing from the old index.
     private func migrateSearchIndex() throws {
-        guard try scalar("SELECT count(*) FROM sqlite_schema WHERE name='context_fts_content'") != 0 else { return }
+        guard try open().scalar("SELECT count(*) FROM sqlite_schema WHERE name='context_fts_content'") != 0 else {
+            return
+        }
         try transaction {
-            try exec("DROP TABLE context_fts")
-            try exec(Self.searchSchema)
-            let revisions = try rows("SELECT id,total_chars FROM context_revision", []) {
-                (sqlite3_column_int64($0, 0), Int(sqlite3_column_int64($0, 1)))
+            try open().exec("DROP TABLE context_fts")
+            try open().exec(Self.searchSchema)
+            let revisions = try open().rows("SELECT id,total_chars FROM context_revision") {
+                ($0.number(0), Int($0.number(1)))
             }
             for (id, chars) in revisions {
                 let body = try readBlocks(id, offset: 0, end: Int.max)
@@ -1121,109 +1092,27 @@ public actor ContextBlockStore {
     }
 
     private func transaction<T>(immediate: Bool = true, _ body: () throws -> T) throws -> T {
-        try exec(immediate ? "BEGIN IMMEDIATE" : "BEGIN")
+        let handle = try open()
         transactionBumpedGeneration = false
-        do {
-            let result = try body()
-            try exec("COMMIT")
-            if transactionBumpedGeneration {
-                if let dbGeneration { self.dbGeneration = dbGeneration &+ 1 }
-                digestCache.removeAll()
-                transactionBumpedGeneration = false
-            }
-            return result
-        } catch {
-            transactionBumpedGeneration = false
-            try? exec("ROLLBACK")
-            throw error
+        defer { transactionBumpedGeneration = false }
+        let result = try handle.transaction(immediate: immediate, body)
+        if transactionBumpedGeneration {
+            if let dbGeneration { self.dbGeneration = dbGeneration &+ 1 }
+            digestCache.removeAll()
         }
+        return result
     }
 
-    private func exec(_ sql: String) throws {
-        let db = try open()
-        let code = sqlite3_exec(db, sql, nil, nil, nil)
-        guard code == SQLITE_OK else { throw sqliteError(db, code) }
-    }
-
-    private func sqliteError(_ db: OpaquePointer, _ code: Int32) -> ActivityMemoryStoreError {
-        .sqlite(code: code, message: String(cString: sqlite3_errmsg(db)))
-    }
-
-    private func scalar(_ sql: String) throws -> Int64 {
-        try rows(sql, []) { sqlite3_column_int64($0, 0) }.first ?? 0
-    }
-
-    private func execute(_ sql: String, _ values: [Value] = []) throws {
-        _ = try rows(sql, values) { _ in () }
-    }
-
-    private func rows<T>(_ sql: String, _ values: [Value], _ read: (OpaquePointer) throws -> T) throws -> [T] {
-        let db = try open()
-        let statement: OpaquePointer
-        if let cached = handle.statementCache[sql] {
-            statement = cached
-        } else {
-            var prepared: OpaquePointer?
-            let code = sqlite3_prepare_v2(db, sql, -1, &prepared, nil)
-            guard code == SQLITE_OK, let prepared else { throw sqliteError(db, code) }
-            handle.statementCache[sql] = prepared
-            statement = prepared
-        }
-        defer {
-            sqlite3_reset(statement)
-            sqlite3_clear_bindings(statement)
-        }
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        for (index, value) in values.enumerated() {
-            let slot = Int32(index + 1)
-            let code: Int32
-            switch value {
-            case .text(let text?):
-                code = text.withCString {
-                    sqlite3_bind_text64(statement, slot, $0, UInt64(text.utf8.count), transient, UInt8(SQLITE_UTF8))
-                }
-            case .text(nil): code = sqlite3_bind_null(statement, slot)
-            case .number(let number): code = sqlite3_bind_int64(statement, slot, number)
-            case .real(let number): code = sqlite3_bind_double(statement, slot, number)
-            case .blob(let bytes):
-                code = bytes.withUnsafeBytes {
-                    sqlite3_bind_blob64(statement, slot, $0.baseAddress, UInt64($0.count), transient)
-                }
-            }
-            guard code == SQLITE_OK else { throw sqliteError(db, code) }
-        }
-        var results: [T] = []
-        while true {
-            let code = sqlite3_step(statement)
-            if code == SQLITE_DONE { return results }
-            guard code == SQLITE_ROW else { throw sqliteError(db, code) }
-            results.append(try read(statement))
-        }
-    }
-
-    private func string(_ row: OpaquePointer, _ column: Int32) -> String {
-        guard let bytes = sqlite3_column_text(row, column) else { return "" }
-        return String(
-            decoding: UnsafeBufferPointer(start: bytes, count: Int(sqlite3_column_bytes(row, column))), as: UTF8.self)
-    }
-
-    private func date(_ row: OpaquePointer, _ column: Int32) -> Date {
-        Date(timeIntervalSince1970: sqlite3_column_double(row, column))
-    }
-
-    private func summary(_ row: OpaquePointer) throws -> ContextRevisionSummary {
-        guard let kind = ContextCaptureKind(rawValue: string(row, 3)),
-            let trigger = ContextCaptureTrigger(rawValue: string(row, 13)),
-            let coverage = ContextCoverage(rawValue: string(row, 14))
+    private func summary(_ row: Row) throws -> ContextRevisionSummary {
+        guard let kind = ContextCaptureKind(rawValue: row.text(3)),
+            let trigger = ContextCaptureTrigger(rawValue: row.text(13)),
+            let coverage = ContextCoverage(rawValue: row.text(14))
         else { throw Failure.corruptData }
         return ContextRevisionSummary(
-            id: sqlite3_column_int64(row, 0), sourceID: sqlite3_column_int64(row, 1),
-            spaceID: UUID(uuidString: string(row, 2)), kind: kind, bundleID: string(row, 4), appName: string(row, 5),
-            canonicalURL: sqlite3_column_type(row, 6) == SQLITE_NULL ? nil : string(row, 6),
-            documentPath: sqlite3_column_type(row, 7) == SQLITE_NULL ? nil : string(row, 7),
-            title: string(row, 8), capturedAt: date(row, 9), lastSeenAt: date(row, 10),
-            seenCount: Int(sqlite3_column_int64(row, 11)), dwellSeconds: sqlite3_column_double(row, 12),
-            trigger: trigger, coverage: coverage, previewText: string(row, 15),
-            totalChars: Int(sqlite3_column_int64(row, 16)))
+            id: row.number(0), sourceID: row.number(1), spaceID: UUID(uuidString: row.text(2)), kind: kind,
+            bundleID: row.text(4), appName: row.text(5), canonicalURL: row.optionalText(6),
+            documentPath: row.optionalText(7), title: row.text(8), capturedAt: row.date(9), lastSeenAt: row.date(10),
+            seenCount: Int(row.number(11)), dwellSeconds: row.real(12), trigger: trigger, coverage: coverage,
+            previewText: row.text(15), totalChars: Int(row.number(16)))
     }
 }

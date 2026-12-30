@@ -4,7 +4,7 @@ import Foundation
 ///
 /// Defaults to disabled (`enabled == false`). Captures are refused whenever the watcher is off or paused, the
 /// screen is locked or asleep, a Private or Locked Space is active, secure input is enabled, or the frontmost
-/// app/domain is excluded. Queries from a Private Space never open the activity store and return nothing.
+/// app/domain is excluded.
 public struct ActivityWatcherGate: Sendable, Equatable {
     // MARK: - Variables
 
@@ -22,9 +22,6 @@ public struct ActivityWatcherGate: Sendable, Equatable {
     public private(set) var lastCaptureAllowed = false
     public private(set) var lastScreenTextAllowed = false
     public private(set) var lastAccessibilityTextAllowed = false
-    public private(set) var queryIsPrivateSpace = false
-    public private(set) var lastQueryAllowed = false
-    public private(set) var storeOpened = false
 
     // MARK: - Initializers
 
@@ -38,7 +35,6 @@ public struct ActivityWatcherGate: Sendable, Equatable {
     // gdp: law Excluded app or domain never captures: lastExcluded implies !lastCaptureAllowed
     // gdp: law Screen text requires capture and granted permission: lastScreenTextAllowed implies (lastCaptureAllowed && screenTextEnabled && screenRecordingGranted)
     // gdp: law Accessibility text requires capture and granted permission: lastAccessibilityTextAllowed implies (lastCaptureAllowed && screenTextEnabled && accessibilityGranted)
-    // gdp: law Private Space query never reads activity: queryIsPrivateSpace implies (!lastQueryAllowed && !storeOpened)
 
     // MARK: - Actions - Gate
 
@@ -74,20 +70,6 @@ public struct ActivityWatcherGate: Sendable, Equatable {
         return true
     }
 
-    /// Evaluates whether an activity query may open and read the activity store.
-    /// Hard law: a Private Space query never opens the store and always returns `false`.
-    public mutating func evaluateQuery(isPrivateSpace privateQuery: Bool) -> Bool {
-        queryIsPrivateSpace = privateQuery
-        lastQueryAllowed = false
-        if privateQuery {
-            storeOpened = false
-            return false
-        }
-        lastQueryAllowed = true
-        storeOpened = true
-        return true
-    }
-
     /// Updates capture configuration (`enabled`, `paused`, and optional `screenTextEnabled`).
     /// Clears prior capture decisions until re-evaluated.
     public mutating func configure(
@@ -117,11 +99,5 @@ public struct ActivityWatcherGate: Sendable, Equatable {
         lastCaptureAllowed = false
         lastScreenTextAllowed = false
         lastAccessibilityTextAllowed = false
-    }
-
-    /// Records that the activity SQLite store was closed (for example under memory pressure).
-    public mutating func closeStore() {
-        storeOpened = false
-        lastQueryAllowed = false
     }
 }

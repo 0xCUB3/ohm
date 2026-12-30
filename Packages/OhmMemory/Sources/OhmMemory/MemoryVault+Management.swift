@@ -6,13 +6,12 @@ extension MemoryVault {
     /// Explicit user actions. A metadata-only edit never approves pending or externally modified content.
     @discardableResult
     public func editNote(
-        id: String, newText: String, category: MemoryCategory? = nil, scope: MemoryOwner? = nil, locked: Bool? = nil
+        id: String, newText: String, category: MemoryCategory? = nil
     ) async throws -> MemoryNoteRecord {
         let text = Self.cleanNoteText(newText)
         guard !text.isEmpty else { throw MemoryNoteError.refusedContent }
-        return try await updateNote(id: id, text: text, owner: scope) {
+        return try await updateNote(id: id, text: text) {
             if let category { $0.category = category }
-            if let locked { $0.locked = locked }
         }
     }
 
@@ -37,21 +36,14 @@ extension MemoryVault {
     }
 
     public func listManagedNotes(
-        spaceID: UUID? = nil, category: MemoryCategory? = nil, sourceKind: MemorySourceKind? = nil,
-        includeSuperseded: Bool = false, query: String? = nil
+        spaceID: UUID? = nil, includeSuperseded: Bool = false
     ) async throws -> [MemoryNoteRecord] {
         let owners = MemoryAccessContext(spaceID: spaceID?.uuidString, isPrivateSpace: false).visibleOwners
         let rows = try await indexValue { try await $0.blockRows(owners: owners, approved: nil) }
-        let search = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return try rows.compactMap { row -> MemoryNoteRecord? in
             guard let file = try loadNoteFile(row.file), file.invalidReason == nil,
                 file.metadata.id == row.id, file.path.owner == row.owner,
-                category == nil || file.metadata.category == category,
-                sourceKind == nil || file.metadata.sourceKind == sourceKind,
-                includeSuperseded || file.metadata.status != .superseded,
-                search.isEmpty
-                    || [file.body, file.metadata.subject, file.metadata.predicate]
-                        .compactMap({ $0 }).contains(where: { $0.localizedCaseInsensitiveContains(search) })
+                includeSuperseded || file.metadata.status != .superseded
             else { return nil }
             return MemoryNoteRecord(
                 file: file, approved: try isApproved(file), hitCount: row.hitCount, lastUsedAt: row.lastUsedAt)
@@ -61,17 +53,16 @@ extension MemoryVault {
         }
     }
 
-    /// An explicit source purge is irreversible. A nil Space purges that source across the vault, including undo data.
+    /// An explicit source purge is irreversible. It covers the whole vault and its undo data.
     @discardableResult
-    public func forgetNotes(fromSourceKind source: MemorySourceKind, spaceID: UUID? = nil) async throws -> Int {
-        let owner = spaceID.map(MemoryOwner.space)
+    public func forgetNotes(fromSourceKind source: MemorySourceKind) async throws -> Int {
         let paths = try MemoryNotePath.roots.flatMap {
             try io.listFiles(under: rootDirectory.appendingPathComponent($0)).map(relativePath(for:))
         }
         var removed: [String] = []
         for path in paths {
-            guard let location = MemoryNotePath(relativePath: path), owner == nil || location.owner == owner,
-                let file = try loadNoteFile(path), file.metadata.sourceKind == source
+            guard let location = MemoryNotePath(relativePath: path), let file = try loadNoteFile(path),
+                file.metadata.sourceKind == source
             else { continue }
             try io.removeItem(at: rootDirectory.appendingPathComponent(path))
             removed.append(path)
@@ -79,15 +70,14 @@ extension MemoryVault {
         }
         for transaction in try journal.transactions() {
             if transaction.entries.contains(where: { entry in
-                guard let path = MemoryNotePath(relativePath: entry.relativePath), owner == nil || path.owner == owner
-                else { return false }
+                guard let path = MemoryNotePath(relativePath: entry.relativePath) else { return false }
                 return MemoryNoteFile(path: path, data: Data(entry.before.utf8)).metadata.sourceKind == source
             }) {
                 try journal.remove(transaction.id)
             }
         }
         let changes = try recentChanges(limit: 256)
-        let retained = changes.filter { $0.sourceKind != source || (owner != nil && $0.owner != owner) }
+        let retained = changes.filter { $0.sourceKind != source }
         if changes.count != retained.count { try saveChanges(retained) }
         if !removed.isEmpty { try await indexNotePaths(removed) }
         return removed.count

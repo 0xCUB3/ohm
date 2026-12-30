@@ -166,7 +166,7 @@ struct OrbitDevicesSettingsPane: View {
         private func linkedRow(_ device: BrowserLinkedDevice, over deviceLink: DeviceLinkSessionStore) -> some View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
-                    deviceLabel(device, showsAccess: false)
+                    deviceLabel(device)
                     Spacer()
                     Group {
                         syncButton
@@ -194,7 +194,7 @@ struct OrbitDevicesSettingsPane: View {
                         ForEach(deviceLink.paired) { device in
                             VStack(alignment: .leading, spacing: 10) {
                                 HStack {
-                                    deviceLabel(device, showsAccess: false)
+                                    deviceLabel(device)
                                     Spacer()
                                     syncButton.buttonStyle(.borderless)
                                     viewScreenButton(for: device)
@@ -412,21 +412,14 @@ struct OrbitDevicesSettingsPane: View {
         }
     }
 
-    /// The device's name over whether it is there and, on a Mac, what it may do here.
-    private func deviceLabel(_ device: BrowserLinkedDevice, showsAccess: Bool) -> some View {
+    /// The device's name over whether it is there.
+    private func deviceLabel(_ device: BrowserLinkedDevice) -> some View {
         HStack(spacing: 10) {
             Image(systemName: device.symbol).font(.title3).foregroundStyle(.secondary).frame(width: 28)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: device.name).lineLimit(1)
-                Group {
-                    if showsAccess {
-                        Text("\(presence(of: device)) · \(device.access.title)")
-                    } else {
-                        presence(of: device)
-                    }
-                }
-                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                presence(of: device).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
         }
         .accessibilityElement(children: .combine)

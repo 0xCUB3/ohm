@@ -402,6 +402,6 @@ struct AuditRegressionTests {
 
 extension MemorySearchIndex {
     fileprivate func execForTest(_ sql: String) throws {
-        try exec(try openIfNeeded(), sql)
+        try open().exec(sql)
     }
 }

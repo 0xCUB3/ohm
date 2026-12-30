@@ -30,7 +30,6 @@ struct OrbitAIMemorySettingsPane: View {
         @Binding var focusedProviderID: String?
         @State private var showsChats = false
         @State private var showsSchedules = false
-        @State private var showsActivityWatcher = false
         @State private var showsVoice = false
         @State private var scheduledTasks: [OhmScheduledTask] = []
         @State private var scheduleError: String?
@@ -164,11 +163,6 @@ struct OrbitAIMemorySettingsPane: View {
                     }
                 }
                 .sheet(isPresented: $showsSchedules) { schedulesSheet }
-                .sheet(isPresented: $showsActivityWatcher) {
-                    OrbitSettingsSheet(height: nil) {
-                        OrbitSettingsForm(margin: 0) { OrbitActivityWatcherSettingsRows() }
-                    }
-                }
                 .sheet(isPresented: $showsVoice) {
                     OrbitSettingsSheet("Voice & Dictation", height: 520) {
                         ScrollView {
@@ -319,7 +313,9 @@ struct OrbitAIMemorySettingsPane: View {
                         Text(verbatim: scheduleCountLabel).font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
-                OrbitSettingsRow("Context awareness") { Button("Manage…") { showsActivityWatcher = true } }
+                OrbitSettingsRow("Context awareness") {
+                    Button("Manage…") { OhmMenuBarWatcher.shared.showsSettings = true }
+                }
                 OrbitSettingsRow("Voice & dictation") { Button("Manage…") { showsVoice = true } }
             }
         }
