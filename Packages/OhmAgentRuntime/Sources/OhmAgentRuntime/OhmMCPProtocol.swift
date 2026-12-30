@@ -245,50 +245,12 @@ public enum OhmMCPProtocol {
         ]
     }
 
-    private struct CachedToolSchema: @unchecked Sendable {
-        let name: String
-        let schema: Any
-        let annotations: [String: Any]
-    }
-
     private struct CachedToolsList: @unchecked Sendable {
         let descriptions: [String]
         let full: [[String: Any]]
     }
 
-    private static let eagerToolSchemas: [CachedToolSchema] = decodeSchemas(AgentToolCatalog.eagerTools)
     private static let toolsListCache = Mutex<CachedToolsList?>(nil)
-
-    static func toolSchemaDictionary(
-        for definition: AgentToolDefinition, descriptionOverride: String? = nil, pack: AskPack = .current
-    ) -> [String: Any] {
-        let entry = decodeSchemas([definition])[0]
-        var tool: [String: Any] = [
-            "name": entry.name,
-            "description": descriptionOverride ?? pack.description(ofTool: entry.name),
-            "inputSchema": entry.schema,
-        ]
-        if !entry.annotations.isEmpty { tool["annotations"] = entry.annotations }
-        return tool
-    }
-
-    private static func decodeSchemas(_ definitions: [AgentToolDefinition]) -> [CachedToolSchema] {
-        definitions.map { def in
-            let schema = (try? JSONSerialization.jsonObject(with: Data(def.inputSchemaJSON.utf8))) ?? ["type": "object"]
-            var annotations: [String: Any] = [:]
-            if def.isReadOnly {
-                annotations["readOnlyHint"] = true
-                if def.isDestructive { annotations["destructiveHint"] = true }
-                if def.isIdempotent { annotations["idempotentHint"] = true }
-            } else {
-                // MCP defaults destructiveHint and openWorldHint to true when omitted.
-                annotations["destructiveHint"] = def.isDestructive
-                annotations["openWorldHint"] = false
-                if def.isIdempotent { annotations["idempotentHint"] = true }
-            }
-            return CachedToolSchema(name: def.name, schema: schema, annotations: annotations)
-        }
-    }
 
     /// Only Ask sockets have a chat to delegate from. Filter the shared cache for each caller.
     public static func toolsListResult(
@@ -296,19 +258,11 @@ public enum OhmMCPProtocol {
         excludedTools: Set<String> = [],
         pack: AskPack = .current
     ) -> [String: Any] {
-        let schemas = eagerToolSchemas
+        let schemas = AgentToolCatalog.eagerEntries
         let descriptions = schemas.map { pack.description(ofTool: $0.name) }
         let cached = toolsListCache.withLock { cache -> CachedToolsList in
             if let hit = cache, hit.descriptions == descriptions { return hit }
-            let full: [[String: Any]] = zip(schemas, descriptions).map { entry, description in
-                var tool: [String: Any] = [
-                    "name": entry.name,
-                    "description": description,
-                    "inputSchema": entry.schema,
-                ]
-                if !entry.annotations.isEmpty { tool["annotations"] = entry.annotations }
-                return tool
-            }
+            let full = zip(schemas, descriptions).map { $0.tool(description: $1) }
             let built = CachedToolsList(descriptions: descriptions, full: full)
             cache = built
             return built

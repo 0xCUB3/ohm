@@ -787,11 +787,11 @@ public actor OhmUnixMCPServer {
             let isAllowed: (String) -> Bool = { context.toolNames.contains($0) && !excluded.contains($0) }
             func unknownToolError(_ unknown: String) async -> [String: Any] {
                 let policy = await context.policy(targetTabID: nil)
-                let mode = await policy.currentPermissions().mode
-                let hint = AgentToolDispatcher.unknownToolHint(
-                    for: unknown, allowedToolNames: context.toolNames.subtracting(excluded),
-                    allowInternalAskTools: policy.allowInternalAskTools,
-                    isPrivateSpace: policy.isPrivateSpace, isReadOnlyMode: mode == .look)
+                let hint =
+                    excluded.contains(unknown)
+                    ? nil
+                    : await AgentToolCatalog.unknownToolHint(
+                        for: unknown, allowed: context.toolNames.subtracting(excluded), context: policy)
                 let msg = hint.map { "Tool not found: \(unknown). \($0)" } ?? "Tool not found: \(unknown)"
                 return OhmMCPProtocol.error(id: id, code: -32601, message: msg)
             }

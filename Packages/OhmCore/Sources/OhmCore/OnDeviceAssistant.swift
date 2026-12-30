@@ -531,7 +531,7 @@ public enum OnDeviceAssistant {
 public enum PublicWebContent {
     // MARK: - Types
 
-    public struct SearchHit: Sendable, Equatable {
+    public struct SearchHit: Sendable, Equatable, Codable {
         public let title: String
         public let url: String
         public let snippet: String
@@ -545,6 +545,19 @@ public enum PublicWebContent {
 
     // MARK: - Static Variables
 
+    private static let namedEntities: [String: String] = [
+        "amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'",
+        "nbsp": " ", "ensp": " ", "emsp": " ", "thinsp": " ", "zwnj": "", "zwj": "", "shy": "",
+        "times": "×", "divide": "÷", "minus": "−", "plusmn": "±", "asymp": "≈", "le": "≤", "ge": "≥",
+        "ndash": "–", "mdash": "—", "hellip": "…", "middot": "·", "bull": "•",
+        "lsquo": "‘", "rsquo": "’", "ldquo": "“", "rdquo": "”", "laquo": "«", "raquo": "»",
+        "prime": "′", "Prime": "″", "deg": "°", "micro": "µ", "sup2": "²", "sup3": "³",
+        "frac12": "½", "frac14": "¼", "frac34": "¾",
+        "reg": "®", "copy": "©", "trade": "™", "euro": "€", "pound": "£", "yen": "¥", "cent": "¢", "sect": "§",
+    ]
+
+    private static let entityRegex = try? NSRegularExpression(
+        pattern: #"&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});"#)
     private static let blockedHostSuffixes = [".localhost", ".local", ".internal", ".arpa", ".home.arpa"]
     private static let ddgLinkRegex = try? NSRegularExpression(
         pattern: #"<a\b[^>]*class=['"][^'"]*result-link[^'"]*['"][^>]*>[\s\S]*?</a>"#,
@@ -701,7 +714,8 @@ public enum PublicWebContent {
             let lower = rawURL.lowercased()
             guard lower.hasPrefix("http://") || lower.hasPrefix("https://"),
                 !lower.contains("duckduckgo.com/y.js"), !lower.contains("ad_domain="),
-                URL(string: rawURL)?.host?.lowercased().hasSuffix("duckduckgo.com") != true,
+                !lower.contains("duckduckgo.com/duckduckgo-help-pages"),
+                let host = URL(string: rawURL)?.host, !host.lowercased().hasSuffix("duckduckgo.com"),
                 seen.insert(rawURL).inserted
             else { continue }
             let title = stripHTMLTags(anchor)
@@ -726,16 +740,25 @@ public enum PublicWebContent {
         return decodeHTMLEntities(stripped).split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
-    public static func decodeHTMLEntities(_ text: String) -> String {
-        guard text.contains("&") else { return text }
-        return
-            text
-            .replacingOccurrences(of: "&amp;", with: "&")
-            .replacingOccurrences(of: "&quot;", with: "\"")
-            .replacingOccurrences(of: "&#39;", with: "'")
-            .replacingOccurrences(of: "&#x27;", with: "'")
-            .replacingOccurrences(of: "&lt;", with: "<")
-            .replacingOccurrences(of: "&gt;", with: ">")
-            .replacingOccurrences(of: "&nbsp;", with: " ")
+    public static func decodeHTMLEntities(_ s: String) -> String {
+        guard s.contains("&"), let entityRegex else { return s }
+        let ns = s as NSString
+        var out = ""
+        out.reserveCapacity(s.utf8.count)
+        var cursor = 0
+        for m in entityRegex.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
+            out += ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
+            out += decodeEntity(ns.substring(with: m.range(at: 1))) ?? ns.substring(with: m.range)
+            cursor = m.range.location + m.range.length
+        }
+        return out + ns.substring(from: cursor)
+    }
+
+    private static func decodeEntity(_ name: String) -> String? {
+        guard name.hasPrefix("#") else { return namedEntities[name] }
+        let digits = name.dropFirst()
+        let value = digits.first == "x" || digits.first == "X" ? UInt32(digits.dropFirst(), radix: 16) : UInt32(digits)
+        guard let value, value != 0, let scalar = Unicode.Scalar(value) else { return nil }
+        return value == 0xA0 || value == 0x2009 || value == 0x202F ? " " : String(Character(scalar))
     }
 }

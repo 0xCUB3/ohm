@@ -992,10 +992,7 @@ public enum AgentToolCatalog {
         "delegate_task", "orchestrator_capabilities", "task_status",
     ]
     public static let eagerToolNames: Set<String> = Set(eagerToolOrder)
-    public static let eagerTools: [AgentToolDefinition] = {
-        let byName = Dictionary(uniqueKeysWithValues: allTools.map { ($0.name, $0) })
-        return eagerToolOrder.compactMap { byName[$0] }
-    }()
+    public static let eagerTools = eagerEntries.map(\.definition)
     public static let deferredToolNames: Set<String> = Set(allTools.map(\.name)).subtracting(eagerToolNames)
     public static let askMCPToolNames: Set<String> = Set(allTools.map(\.name))
     public static let askMCPTools: [AgentToolDefinition] = allTools
@@ -1009,11 +1006,8 @@ public enum AgentToolCatalog {
     /// Accepted keys for strict `browser_*` argument validation (including internal/legacy aliases).
     fileprivate static let validBrowserArguments: [String: Set<String>] = {
         var map: [String: Set<String>] = [:]
-        for def in (allTools + replOnlyTools) where def.name.hasPrefix("browser_") {
-            guard let schema = OhmJSON.parseObject(def.inputSchemaJSON),
-                let props = schema["properties"] as? [String: Any]
-            else { continue }
-            var keys = Set(props.keys)
+        for def in entries + replOnlyTools.map(Entry.init) where def.name.hasPrefix("browser_") {
+            var keys = def.arguments
             if keys.contains("tabID") { keys.formUnion(["tabId", "tab_id"]) }
             map[def.name] = keys
         }
@@ -1292,127 +1286,12 @@ public actor AgentToolDispatcher {
 
     private static let localBatchReadMaxBytes = 24_000
 
-    private static let replHelperSnippets: [String: String] = [
-        "browser_evaluate": #"browser_repl({code: "return await evaluate('...')"})"#,
-        "browser_console": #"browser_repl({code: "return await console()"})"#,
-        "browser_network": #"browser_repl({code: "return await network()"})"#,
-        "browser_inspect": #"browser_repl({code: "return await inspect({selector: '...'})"})"#,
-        "browser_transcript": #"browser_repl({code: "return await transcript()"})"#,
-        "browser_media": #"browser_repl({code: "return await media()"})"#,
-        "browser_copy": #"browser_repl({code: "return await copy()"})"#,
-        "browser_batch": #"browser_repl({code: "return await batch([...])"})"#,
-        "browser_menu": #"browser_repl({code: "return await menu({list: 'commands'})"})"#,
-        "browser_focus": #"browser_repl({code: "return await tabs.focus(tabID)"})"#,
-        "browser_spaces": #"browser_repl({code: "return await spaces()"})"#,
-        "browser_adblock": #"browser_repl({code: "return await adblock({action: 'status'})"})"#,
-        "vault_new_password": #"browser_repl({code: "return await vault.newPassword()"})"#,
-    ]
-
-    private static let toolNameAliases: [String: String] = [
-        "browser_capture": "browser_screenshot",
-        "browser_snap": "browser_snapshot",
-        "browser_click": "browser_act",
-        "browser_type": "browser_act",
-        "browser_fill": "browser_act",
-        "browser_press": "browser_act",
-        "browser_scroll": "browser_act",
-        "browser_goto": "browser_navigate",
-        "browser_reload": "browser_navigate",
-        "browser_back": "browser_navigate",
-        "browser_forward": "browser_navigate",
-        "browser_pdf": "browser_screenshot",
-        "browser_handoff": "browser_show",
-        "browser_captcha": "browser_show",
-        "browser_signin": "browser_login",
-        "browser_passkey": "browser_login",
-        "browser_js": "browser_repl",
-        "browser_eval": "browser_repl",
-        "screenshot": "browser_screenshot",
-        "snapshot": "browser_snapshot",
-        "navigate": "browser_navigate",
-        "login": "browser_login",
-        "search": "browser_search",
-        "fetch": "browser_fetch",
-        "read": "browser_read",
-        "open": "browser_open",
-        "close": "browser_close",
-        "tabs": "browser_tabs",
-        "repl": "browser_repl",
-        "mac": "computer",
-        "simulator": "device",
-        "memory_search": "memory",
-        "memory_recall": "memory",
-        "memory_read": "memory",
-        "memory_remember": "memory",
-        "memory_forget": "memory",
-        "activity_recent": "activity",
-        "activity_search": "activity",
-        "activity_read": "activity",
-    ]
-
-    private static func editDistance(_ a: String, _ b: String) -> Int {
-        let lhs = Array(a.lowercased())
-        let rhs = Array(b.lowercased())
-        if lhs.isEmpty { return rhs.count }
-        if rhs.isEmpty { return lhs.count }
-        var prev = Array(0...rhs.count)
-        var curr = Array(repeating: 0, count: rhs.count + 1)
-        for (i, lc) in lhs.enumerated() {
-            curr[0] = i + 1
-            for (j, rc) in rhs.enumerated() {
-                curr[j + 1] = min(prev[j + 1] + 1, curr[j] + 1, prev[j] + (lc == rc ? 0 : 1))
-            }
-            swap(&prev, &curr)
-        }
-        return prev[rhs.count]
+    private func unknownTool(_ name: String, context: AgentPolicyContext) async -> AgentDispatchError {
+        let hint = await AgentToolCatalog.unknownToolHint(for: name, allowed: allowedToolNames, context: context)
+        return .unknownTool(hint.map { "\(name). \($0)" } ?? name)
     }
 
-    static func unknownToolHint(
-        for name: String, allowedToolNames: Set<String>?, allowInternalAskTools: Bool,
-        isPrivateSpace: Bool = false, isReadOnlyMode: Bool = false
-    ) -> String? {
-        if let snippet = replHelperSnippets[name],
-            allowedToolNames?.contains("browser_repl") ?? true
-        {
-            return "\(name) runs inside browser_repl. Use: \(snippet)"
-        }
-        let eligible = AgentToolCatalog.allTools.map(\.name).filter { candidate in
-            guard allowedToolNames?.contains(candidate) ?? true else { return false }
-            if AgentToolCatalog.selfHealToolNames.contains(candidate) {
-                guard allowInternalAskTools, !isPrivateSpace else { return false }
-                if candidate == "ohm_repair", isReadOnlyMode { return false }
-            }
-            return true
-        }
-        let eligibleSet = Set(eligible)
-        let lower = name.lowercased()
-        if let mapped = toolNameAliases[lower], eligibleSet.contains(mapped) {
-            let callHint =
-                AgentToolCatalog.eagerToolNames.contains(mapped)
-                ? "\(mapped)(...)"
-                : #"tool_call({name: "\#(mapped)", arguments: {}})"#
-            return "Did you mean '\(mapped)'? Use \(callHint)."
-        }
-        var best: (name: String, dist: Int)?
-        for candidate in eligible where candidate != name {
-            let dist = editDistance(lower, candidate)
-            let maxDist = max(2, min(4, candidate.count / 4))
-            guard dist <= maxDist else { continue }
-            if best == nil || dist < best!.dist {
-                best = (candidate, dist)
-            }
-        }
-        if let best {
-            let callHint =
-                AgentToolCatalog.eagerToolNames.contains(best.name)
-                ? "\(best.name)(...)"
-                : #"tool_call({name: "\#(best.name)", arguments: {}})"#
-            return "Did you mean '\(best.name)'? Use \(callHint)."
-        }
-        return nil
-    }
-
-    private func ensureToolAllowed(_ name: String, context: AgentPolicyContext, viaREPL: Bool = false) throws {
+    private func ensureToolAllowed(_ name: String, context: AgentPolicyContext, viaREPL: Bool = false) async throws {
         if AgentToolCatalog.selfHealToolNames.contains(name), !context.allowInternalAskTools {
             throw AgentDispatchError.blockedByPolicy(
                 "Self-diagnosis and repair are only available inside Ohm Ask, not to external MCP clients.")
@@ -1423,27 +1302,13 @@ public actor AgentToolDispatcher {
                     && !context.excludedToolNames.contains("browser_repl"))
                 || allowedToolNames?.contains(name) == true
             guard allowed && !context.excludedToolNames.contains(name) else {
-                let effectiveAllowed = allowedToolNames.map { $0.subtracting(context.excludedToolNames) }
-                if !viaREPL,
-                    let hint = Self.unknownToolHint(
-                        for: name, allowedToolNames: effectiveAllowed,
-                        allowInternalAskTools: context.allowInternalAskTools)
-                {
-                    throw AgentDispatchError.unknownTool("\(name). \(hint)")
-                }
-                throw AgentDispatchError.unknownTool(name)
+                if viaREPL { throw AgentDispatchError.unknownTool(name) }
+                throw await unknownTool(name, context: context)
             }
             return
         }
         if (allowedToolNames.map { !$0.contains(name) } ?? false) || context.excludedToolNames.contains(name) {
-            let effectiveAllowed = allowedToolNames.map { $0.subtracting(context.excludedToolNames) }
-            if let hint = Self.unknownToolHint(
-                for: name, allowedToolNames: effectiveAllowed,
-                allowInternalAskTools: context.allowInternalAskTools)
-            {
-                throw AgentDispatchError.unknownTool("\(name). \(hint)")
-            }
-            throw AgentDispatchError.unknownTool(name)
+            throw await unknownTool(name, context: context)
         }
     }
     private func errorResult(
@@ -1484,7 +1349,7 @@ public actor AgentToolDispatcher {
     ) async -> AgentToolResult {
         let effectiveName = call.name
         do {
-            try ensureToolAllowed(effectiveName, context: context, viaREPL: viaREPL)
+            try await ensureToolAllowed(effectiveName, context: context, viaREPL: viaREPL)
             let args = try decodeArguments(call.argumentsJSON)
             if effectiveName == AgentToolCatalog.toolCallToolName {
                 guard let innerName = Self.optionalTrimmed(Self.str("name", args)), !innerName.isEmpty else {
@@ -1494,16 +1359,7 @@ public actor AgentToolDispatcher {
                     throw Self.invalid("Nested tool_call is not allowed.")
                 }
                 guard AgentToolCatalog.askMCPToolNames.contains(innerName) else {
-                    let effectiveAllowed = allowedToolNames.map { $0.subtracting(context.excludedToolNames) }
-                    let mode = await context.currentPermissions().mode
-                    if let hint = Self.unknownToolHint(
-                        for: innerName, allowedToolNames: effectiveAllowed,
-                        allowInternalAskTools: context.allowInternalAskTools,
-                        isPrivateSpace: context.isPrivateSpace, isReadOnlyMode: mode == .look)
-                    {
-                        throw AgentDispatchError.unknownTool("\(innerName). \(hint)")
-                    }
-                    throw AgentDispatchError.unknownTool(innerName)
+                    throw await unknownTool(innerName, context: context)
                 }
                 if AgentToolCatalog.selfHealToolNames.contains(innerName), !context.allowInternalAskTools {
                     throw AgentDispatchError.unknownTool(innerName)
@@ -2891,7 +2747,7 @@ public actor AgentToolDispatcher {
             || lowerBody.contains("complete the captcha")
         let engineHosts = [searchURL.host, URL(string: read.url)?.host].compactMap { $0 }
         var seen: Set<String> = []
-        var hits: [BrowserFetchService.SearchHit] = []
+        var hits: [PublicWebContent.SearchHit] = []
         if !isRobotCheck {
             for link in read.links {
                 guard hits.count < limit,
@@ -2912,7 +2768,7 @@ public actor AgentToolDispatcher {
                 } else {
                     snippet = ""
                 }
-                hits.append(BrowserFetchService.SearchHit(title: title, url: link.url, snippet: snippet))
+                hits.append(PublicWebContent.SearchHit(title: title, url: link.url, snippet: snippet))
             }
         }
         guard !isRobotCheck, !hits.isEmpty else {
@@ -6144,9 +6000,7 @@ public actor AgentToolDispatcher {
                 hints.append("Did you mean 'text'?")
             } else if bad == "url" && toolName == "browser_act" {
                 hints.append("browser_act acts on a tab; use browser_navigate for URLs.")
-            } else if let close = valid.sorted().min(by: { editDistance(bad, $0) < editDistance(bad, $1) }),
-                editDistance(bad, close) <= 2
-            {
+            } else if let close = AgentToolCatalog.closestName(to: bad, among: valid.sorted()) {
                 hints.append("Did you mean '\(close)'?")
             }
         }
@@ -6211,25 +6065,6 @@ public actor AgentToolDispatcher {
         else { throw Self.invalid("Arguments must be a JSON object") }
         return obj
     }
-    private static func toolSignature(for def: AgentToolDefinition) -> String {
-        guard let schema = OhmJSON.parseObject(def.inputSchemaJSON),
-            let props = schema["properties"] as? [String: Any], !props.isEmpty
-        else { return "\(def.name)()" }
-        let required = Set((schema["required"] as? [String]) ?? [])
-        let parts = props.keys.sorted { lhs, rhs in
-            let lReq = required.contains(lhs)
-            let rReq = required.contains(rhs)
-            return lReq != rReq ? lReq : lhs < rhs
-        }.map { key -> String in
-            let opt = required.contains(key) ? "" : "?"
-            if let prop = props[key] as? [String: Any], let vals = prop["enum"] as? [String], vals.count <= 6 {
-                return "\(key)\(opt):\(vals.joined(separator: "|"))"
-            }
-            return "\(key)\(opt)"
-        }
-        return "\(def.name)(\(parts.joined(separator: ", ")))"
-    }
-
     private static let compactREPLDescription =
         "Run sandboxed JS (page, tabs, withTab, fs). Helpers: computer(), batch(), copy(), evaluate(), console(), network(), inspect(), transcript(), media(), menu(), tabs.focus(), spaces(), adblock(), vault.newPassword()."
 
@@ -6246,27 +6081,17 @@ public actor AgentToolDispatcher {
             queries = ["*"]
             isExplicitBatch = false
         }
-        let permissionMode = await context.currentPermissions().mode
-        let detail = Self.trimmed(Self.str("detail", args)).lowercased()
-        let wantsFull = detail == "full"
-        let eligible = AgentToolCatalog.allTools.filter {
-            guard allowedToolNames?.contains($0.name) ?? true, !context.excludedToolNames.contains($0.name) else {
-                return false
-            }
-            if AgentToolCatalog.selfHealToolNames.contains($0.name) {
-                guard context.allowInternalAskTools, !context.isPrivateSpace else { return false }
-                if $0.name == "ohm_repair", permissionMode == .look { return false }
-            }
-            return true
-        }
+        let pack = self.pack
+        let wantsFull = Self.trimmed(Self.str("detail", args)).lowercased() == "full"
+        let eligible = await AgentToolCatalog.visibleEntries(allowed: allowedToolNames, context: context)
         let eligibleByName = Dictionary(uniqueKeysWithValues: eligible.map { ($0.name.lowercased(), $0) })
         let deferred = eligible.filter { AgentToolCatalog.deferredToolNames.contains($0.name) }
 
-        func fullDescription(for def: AgentToolDefinition) -> String {
+        func fullDescription(for def: AgentToolCatalog.Entry) -> String {
             let base = pack.description(ofTool: def.name)
             return def.name == "browser_repl" ? "\(base)\n\(OhmJSREPL.helperDocs)" : base
         }
-        func compactDescription(for def: AgentToolDefinition) -> String {
+        func compactDescription(for def: AgentToolCatalog.Entry) -> String {
             if def.name == "browser_repl" { return Self.compactREPLDescription }
             let raw = pack.description(ofTool: def.name).replacingOccurrences(of: "\n", with: " ")
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -6287,90 +6112,6 @@ public actor AgentToolDispatcher {
             return Self.json(["tools": summaries])
         }
 
-        let aliases: [String: [String]] = [
-            "repl": ["browser_repl"],
-            "js": ["browser_repl"],
-            "javascript": ["browser_repl"],
-            "console": ["browser_repl"],
-            "network": ["browser_repl"],
-            "inspect": ["browser_repl"],
-            "transcript": ["browser_repl"],
-            "captions": ["browser_repl"],
-            "media": ["browser_repl"],
-            "video": ["browser_repl"],
-            "audio": ["browser_repl"],
-            "menu": ["browser_repl"],
-            "download": ["watch", "browser_repl"],
-            "downloads": ["browser_repl", "watch"],
-            "history": ["browser_repl", "activity"],
-            "evaluate": ["browser_repl"],
-            "batch": ["browser_repl"],
-            "spaces": ["browser_repl"],
-            "adblock": ["browser_repl", "ohm_diagnose"],
-            "shot": ["browser_screenshot"],
-            "capture": ["browser_screenshot"],
-            "image": ["browser_screenshot"],
-            "pdf": ["browser_screenshot"],
-            "screenshot": ["browser_screenshot"],
-            "captcha": ["browser_show"],
-            "2fa": ["browser_show"],
-            "mfa": ["browser_show"],
-            "handoff": ["browser_show"],
-            "hand": ["browser_show"],
-            "show": ["browser_show"],
-            "reload": ["browser_navigate"],
-            "chromium": ["browser_navigate"],
-            "webkit": ["browser_navigate"],
-            "engine": ["browser_navigate"],
-            "navigate": ["browser_navigate"],
-            "back": ["browser_navigate"],
-            "forward": ["browser_navigate"],
-            "login": ["browser_login"],
-            "passkey": ["browser_login"],
-            "signin": ["browser_login"],
-            "auth": ["browser_login"],
-            "secret": [AgentToolCatalog.requestSecretToolName],
-            "token": [AgentToolCatalog.requestSecretToolName],
-            "password": ["browser_login", AgentToolCatalog.requestSecretToolName],
-            "question": [AgentToolCatalog.askQuestionToolName],
-            "ask": [AgentToolCatalog.askQuestionToolName],
-            "visual": [AgentToolCatalog.visualsGuideToolName],
-            "visuals": [AgentToolCatalog.visualsGuideToolName],
-            "chart": [AgentToolCatalog.visualsGuideToolName],
-            "diagram": [AgentToolCatalog.visualsGuideToolName],
-            "subagent": ["delegate_task", "task_status", "task_cancel"],
-            "delegate": ["delegate_task", "orchestrator_capabilities"],
-            "parallel": ["delegate_task"],
-            "thread": ["thread"],
-            "cron": ["schedule_task"],
-            "schedule": ["schedule_task"],
-            "timer": ["schedule_task"],
-            "webhook": ["schedule_task"],
-            "pr": ["watch"],
-            "watch": ["watch"],
-            "sim": ["device"],
-            "simulator": ["device"],
-            "emulator": ["device"],
-            "ios": ["device"],
-            "android": ["device"],
-            "device": ["device"],
-            "mac": ["computer"],
-            "desktop": ["computer"],
-            "app": ["computer"],
-            "window": ["computer"],
-            "computer": ["computer"],
-            "memory": ["memory"],
-            "remember": ["memory"],
-            "recall": ["memory"],
-            "note": ["memory"],
-            "activity": ["activity"],
-            "diagnose": ["ohm_diagnose"],
-            "repair": ["ohm_repair", "ohm_diagnose"],
-            "broken": ["ohm_diagnose"],
-            "bug": ["ohm_diagnose"],
-            "heal": ["ohm_diagnose", "ohm_repair"],
-        ]
-
         var scoreByName: [String: Int] = [:]
         var order: [String] = []
         func bump(_ name: String, by score: Int) {
@@ -6387,33 +6128,28 @@ public actor AgentToolDispatcher {
             }
             let terms = trimmed.split { !$0.isLetter && !$0.isNumber && $0 != "_" }.map(String.init)
             var matchedStrong = false
-            for term in terms {
-                if let mapped = aliases[term] {
-                    for (rank, aliasName) in mapped.enumerated() {
-                        if let def = eligibleByName[aliasName] {
-                            bump(def.name, by: 60 - rank * 10)
-                            matchedStrong = true
-                        }
-                    }
+            for def in eligible {
+                for term in terms {
+                    guard let score = def.scores[term] else { continue }
+                    bump(def.name, by: score)
+                    matchedStrong = true
                 }
             }
-            var bodyHits: [AgentToolDefinition] = []
+            var bodyHits: [AgentToolCatalog.Entry] = []
             for def in eligible
             where def.name != AgentToolCatalog.toolSearchToolName
                 && def.name != AgentToolCatalog.toolCallToolName
             {
-                let lowerName = def.name.lowercased()
-                let lowerDesc = fullDescription(for: def).lowercased()
-                let lowerSchema = def.inputSchemaJSON.lowercased()
-                if terms.allSatisfy({ lowerName.contains($0) }) {
+                if terms.allSatisfy({ def.name.contains($0) }) {
                     bump(def.name, by: 50)
                     matchedStrong = true
-                } else if !matchedStrong,
-                    terms.allSatisfy({
-                        lowerName.contains($0) || lowerDesc.contains($0) || lowerSchema.contains($0)
-                    })
-                {
-                    bodyHits.append(def)
+                } else if !matchedStrong {
+                    let description = fullDescription(for: def).lowercased()
+                    if terms.allSatisfy({
+                        def.name.contains($0) || description.contains($0) || def.schemaText.contains($0)
+                    }) {
+                        bodyHits.append(def)
+                    }
                 }
             }
             if !matchedStrong {
@@ -6432,12 +6168,11 @@ public actor AgentToolDispatcher {
         let tools = chosenNames.compactMap { name -> [String: Any]? in
             guard let def = eligibleByName[name.lowercased()] else { return nil }
             if wantsFull {
-                return OhmMCPProtocol.toolSchemaDictionary(
-                    for: def, descriptionOverride: fullDescription(for: def), pack: pack)
+                return def.tool(description: fullDescription(for: def))
             }
             return [
                 "name": def.name,
-                "sig": Self.toolSignature(for: def),
+                "sig": def.signature,
                 "description": compactDescription(for: def),
             ]
         }

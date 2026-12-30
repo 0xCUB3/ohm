@@ -61,7 +61,7 @@ struct OhmPageProbeTests {
     )
     func scriptIsolationAndRedaction() {
         let snapScript = ProbeScript.snapshotScript(
-            generation: 3, interactiveOnly: true, previousTree: "[e1] button \"Old\"")
+            generation: 3, interactiveOnly: true)
         #expect(snapScript.contains("__ohmProbeMap"))
         #expect(snapScript.contains("isSensitiveElement"))
         #expect(snapScript.contains("data-ohm-sensitive"))
@@ -110,6 +110,15 @@ struct OhmPageProbeTests {
             truncated: false
         )
         #expect(snap.annotatedOverlays.first?.shortRef == "f1e3")
+
+        let main = PageSnapshot(
+            generation: 4, url: "https://host.test", title: "", origin: "https://host.test",
+            tree: "Host", diff: "", refs: [], truncated: false)
+        let baseline = "Host\n# frame from \(snap.origin)\nOld"
+        let merged = main.comparing(to: baseline, frames: [(snap.origin, snap)])
+        #expect(merged.diff == "- Old\n+ \(snap.tree)")
+        #expect(merged.refs == [frameOverlayRef])
+        #expect(main.comparing(to: merged.tree, frames: [(snap.origin, snap)]).diff.isEmpty)
 
         let actScript = ProbeScript.actOnRefScript(ref: "f1e3", action: .click)
         #expect(actScript.contains("resolveProbeEntry"))
@@ -325,8 +334,8 @@ struct OhmPageProbeTests {
             generation += 1
             let script = ProbeScript.snapshotScript(
                 generation: generation, interactiveOnly: interactiveOnly,
-                selector: selector, previousTree: lastTree, rootRef: rootRef)
-            guard let snap = ProbeScript.decodeSnapshot(from: await run(script), previousTree: lastTree) else {
+                selector: selector, rootRef: rootRef)
+            guard let snap = ProbeScript.decodeSnapshot(from: await run(script))?.comparing(to: lastTree) else {
                 return nil
             }
             lastTree = snap.tree
@@ -1685,7 +1694,7 @@ struct OhmPageProbeTests {
             for (selector, rootRef, expected) in cases {
                 let raw = await page.run(
                     ProbeScript.snapshotScript(
-                        generation: 50, selector: selector, previousTree: baseline, rootRef: rootRef))
+                        generation: 50, selector: selector, rootRef: rootRef))
                 #expect((raw as? [String: Any])?["error"] as? String == expected, "\(String(describing: raw))")
                 #expect(await page.capture(selector: selector, rootRef: rootRef) == nil)
                 #expect(page.lastTree == baseline)

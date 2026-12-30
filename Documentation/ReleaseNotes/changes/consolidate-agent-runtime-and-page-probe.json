@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "consolidate-agent-runtime-and-page-probe",
+      "category": "internal",
+      "message": "Share agent tool discovery, streaming, session startup, web search parsing, and page snapshot processing.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

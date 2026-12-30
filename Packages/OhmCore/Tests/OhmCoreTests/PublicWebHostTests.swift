@@ -38,6 +38,12 @@ struct PublicWebContentTests {
         }
     }
 
+    @Test func entitiesDecodeOnceInAnyOrder() {
+        #expect(
+            PublicWebContent.decodeHTMLEntities("A &amp;lt; B &#x2013; 5&nbsp;GB &unknown; &#0;")
+                == "A &lt; B – 5 GB &unknown; &#0;")
+    }
+
     @Test("Extracts DuckDuckGo hits and strips scripts from HTML")
     func parsesSearchAndReadableText() {
         let html = """

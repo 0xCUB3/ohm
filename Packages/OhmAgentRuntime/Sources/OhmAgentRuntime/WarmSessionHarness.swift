@@ -22,7 +22,7 @@ struct MCPSpec: Sendable {
 }
 
 protocol WarmSessionKey: Equatable, Sendable {
-    var permissionMode: HarnessPermissionMode { get }
+    var process: HarnessProcessIdentity { get }
 }
 
 /// An agent process that outlives the turn it was started for, so the next one skips its startup.
@@ -739,7 +739,7 @@ extension WarmSessionHarness {
     public nonisolated func stopAllBackgroundTasks() { backgroundTasks.stopAll() }
     func endHandshake() {}
     nonisolated func hears(_ message: [String: Any], in session: Session) -> Bool {
-        hears(message, from: session.child, in: session.key.permissionMode)
+        hears(message, from: session.child, in: session.key.process.permissionMode)
     }
     nonisolated func hears(
         _ message: [String: Any], from child: SubprocessLifecycle.PersistentChild, in mode: HarnessPermissionMode
@@ -796,7 +796,12 @@ extension WarmSessionHarness {
         await priorStream?.value
         removeTurnConfigDirectory()
     }
-    func beginTurn(key: Session.Key, usesPrewarm: Bool = true) async -> Int? {
+    /// Preparation and stream installation stay on the actor, including registration of a child before its handshake.
+    func startTurn(
+        for request: HarnessRequest, key: Session.Key, usesPrewarm: Bool = true,
+        canResume: (Session) -> Bool,
+        start: (Int, Session?, String?) -> AsyncStream<HarnessEvent>
+    ) async -> AsyncStream<HarnessEvent> {
         cancelIdleReap()
         if warm.streamTask != nil { await stop() }
         warm.turnGeneration &+= 1
@@ -804,15 +809,25 @@ extension WarmSessionHarness {
         if let pending = warm.prewarm {
             if usesPrewarm, pending.key == key {
                 await pending.task.value
-                guard generation == warm.turnGeneration, !Task.isCancelled else { return nil }
+                guard generation == warm.turnGeneration, !Task.isCancelled else { return AsyncStream { $0.finish() } }
             } else {
                 cancelPrewarm()
             }
         }
         cancelIdleReap()
-        return generation
+        let resumed = takeWarmSession(key: key, where: canResume)
+        return start(generation, resumed, resumeID(for: request))
     }
-    func takeWarmSession(key: Session.Key, where canResume: (Session) -> Bool) -> Session? {
+
+    func installStream(
+        _ run: @escaping @Sendable (AsyncStream<HarnessEvent>.Continuation) async -> Void
+    ) -> AsyncStream<HarnessEvent> {
+        let (stream, continuation) = AsyncStream<HarnessEvent>.makeStream()
+        warm.streamTask = Task.detached { await run(continuation) }
+        return stream
+    }
+
+    private func takeWarmSession(key: Session.Key, where canResume: (Session) -> Bool) -> Session? {
         guard var session = warm.session, session.key == key, canResume(session), session.isRunning else {
             endWarmSession()
             return nil

@@ -595,6 +595,24 @@ struct OhmJSREPLTopLevelAwaitTests {
         #expect(afterSyncArrow.valueJSON == "9")
     }
 
+    @Test("Only outer declarations persist across regex, template, and comment boundaries")
+    func preservesNestedLexicalBoundaries() async throws {
+        let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: MockBrowserBridge()), timeoutSeconds: 5)
+        let answer = try await repl.evaluate(
+            #"""
+            /* comment; */ const pattern = /[;\/)]/g;
+            const label = `🌐 ${`inner; ${await (Promise.resolve("ok"))}`}
+            const hidden = 0;`;
+            const helper = async () => { let secret = 2; return await (secret); };
+            // const ignored = 1;
+            await (helper()) + 12 / 3 + pattern.test(";")
+            """#)
+        #expect(answer.valueJSON == "7")
+        let state = try await repl.evaluate(
+            "[label.includes('inner; ok'), typeof hidden, typeof secret, typeof ignored]")
+        #expect(state.valueJSON == #"[true,"undefined","undefined","undefined"]"#)
+    }
+
     @Test("Does not wrap strings, comments, regexes, property names, or nested async functions mentioning await")
     func doesNotMisfireOnNonAwaitUses() async throws {
         let ctx = JSContext()!
@@ -605,15 +623,18 @@ struct OhmJSREPLTopLevelAwaitTests {
             "// await (async () => 1)()\n42",
             "/* await (async () => 1)() */ 42",
             "const re = /await \\(/; re.test('await (')",
+            #"if (true) {} /await (1)/.test("x"); 42"#,
             "const obj = { await: (n) => n + 1 }; obj.await(4)",
             "const obj = { await(n) { return n + 2; } }; obj.await(4)",
             "const fn = async () => await (Promise.resolve(1)); typeof fn",
             "const fn = async function() { return await (Promise.resolve(1)); }; typeof fn",
             "const obj = { async m() { return await (Promise.resolve(1)); } }; typeof obj.m",
+            #"const obj = { await(n = /[;)]/.test(")")) { return n; } }; obj.await()"#,
+            "const nested = `${(async () => await (1))()}`; nested",
             "({ a: 1 })",
         ]
         for script in syncScripts {
-            #expect(!OhmJSREPL.hasTopLevelAwait(script), "\(script)")
+            #expect(!REPLScript(script).hasTopLevelAwait, "\(script)")
             let prepared = OhmJSREPL.prepareScript(script, in: ctx)
             #expect(!prepared.hasPrefix("(async () => {"), "\(script) -> \(prepared)")
         }

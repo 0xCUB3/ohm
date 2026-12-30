@@ -10,12 +10,11 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
     // MARK: - Types
 
     struct WarmKey: WarmSessionKey {
+        // MARK: - Variables
+
+        let process: HarnessProcessIdentity
         let sessionID: UUID?
-        let permissionMode: HarnessPermissionMode
         let isHandsFree: Bool
-        let workingDirPath: String
-        let mcpSocketPath: String?
-        let mcpNonce: String?
         let model: String?
         let reasoningEffort: HarnessReasoningEffort
         let fastMode: Bool
@@ -23,13 +22,12 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         let systemPrompt: String
         let mcpServers: String
 
+        // MARK: - Initializers
+
         init(request: HarnessRequest) {
+            process = request.processIdentity
             sessionID = request.persistSession ? request.sessionID : nil
-            permissionMode = request.effectivePermissionMode
             isHandsFree = request.policyContext.trustDialMode == .handsFree
-            workingDirPath = request.spawnDirectory.path
-            mcpSocketPath = request.mcpSocketPath
-            mcpNonce = request.mcpNonce
             model = request.model
             reasoningEffort = request.reasoningEffort
             fastMode = request.fastMode
@@ -53,12 +51,12 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         let id = UUID().uuidString
         private(set) var isHeard = false
         private var namesPrompts = false
-        private var held: [Data] = []
+        private var held: [[String: Any]] = []
 
-        /// The lines known to be the prompt's now that `line` came. Those of an unasked turn never are.
-        mutating func take(_ line: Data, isKnownSteer: (String) -> Bool = { _ in false }) -> [Data] {
-            guard !isHeard, let message = ClaudeCodeHarness.parseJSONObject(line) else { return [line] }
-            held.append(line)
+        /// Only release records belonging to this prompt, never those from an unasked turn.
+        mutating func take(_ message: [String: Any], isKnownSteer: (String) -> Bool) -> [[String: Any]] {
+            guard !isHeard else { return [message] }
+            held.append(message)
             switch message["type"] as? String {
             case "user" where message["uuid"] as? String == id: isHeard = true
             case "user" where (message["uuid"] as? String).map(isKnownSteer) == true: isHeard = true
@@ -100,11 +98,38 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         fileprivate var failure: String?
         private var wasCleared = false
         fileprivate var nextSessionID: String?
-        fileprivate var rawTail: String?
+        private(set) var rawTail: String?
         private var toolNames: [String: String] = [:]
         private var suppressedToolUseIDs: Set<String> = []
         private var sawThinkingDelta = false
         private var hasThought = false
+
+        mutating func decode(_ line: Data) -> [String: Any]? {
+            if let message = ClaudeCodeHarness.parseJSONObject(line) { return message }
+            let raw = String(decoding: line, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !raw.isEmpty { rawTail = raw }
+            return nil
+        }
+
+        mutating func consume(_ obj: [String: Any], sink: SteerableEventSink) -> Bool {
+            for event in events(from: obj) + work.claude(obj) {
+                switch event {
+                case .modelResolved(let id):
+                    if resolvedModel != id {
+                        resolvedModel = id
+                        sink.yield(event)
+                    }
+                case .failed(let message):
+                    if failure == nil { failure = message }
+                case .textDelta, .reasoningDelta, .toolCallStarted:
+                    sawOutput = true
+                    sink.yield(event)
+                default:
+                    sink.yield(event)
+                }
+            }
+            return (obj["type"] as? String) == "result"
+        }
 
         mutating func events(from obj: [String: Any]) -> [HarnessEvent] {
             let type = (obj["type"] as? String) ?? ""
@@ -328,37 +353,33 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         let explicitResume = request.explicitResumeID
         let current = warm.savedSessionIDs[request.sessionID] ?? request.sessionID.uuidString
         let canResumeWarm = explicitResume == nil || explicitResume == current
-        guard let generation = await beginTurn(key: key, usesPrewarm: canResumeWarm) else {
-            return AsyncStream { $0.finish() }
-        }
-        let resumed = takeWarmSession(key: key) { _ in canResumeWarm }
-        let resumeID = resumeID(for: request)
-
-        return AsyncStream { continuation in
-            self.warm.streamTask = Task.detached { [weak self] in
-                guard let self else {
-                    resumed?.end()
-                    continuation.finish()
-                    return
-                }
-                do {
-                    if request.persistSession,
-                        try await self.runPersistentTurn(
-                            request, key: key, resumed: resumed, resumeID: resumeID, generation: generation,
-                            continuation: continuation)
-                    {
+        return await startTurn(
+            for: request, key: key, usesPrewarm: canResumeWarm, canResume: { _ in canResumeWarm },
+            start: { generation, resumed, resumeID in
+                return installStream { [weak self] continuation in
+                    guard let self else {
+                        resumed?.end()
+                        continuation.finish()
                         return
                     }
-                    try await self.runOneShotTurn(request, generation: generation, continuation: continuation)
-                } catch {
-                    let reason =
-                        (error as? SubprocessLifecycle.SpawnError).map {
-                            "posix_spawn failed for claude (\($0.status))"
-                        } ?? "Failed to configure Claude MCP access: \(error.localizedDescription)"
-                    await self.finishTurn(generation: generation, with: .failed(message: reason), on: continuation)
+                    do {
+                        if request.persistSession,
+                            try await self.runPersistentTurn(
+                                request, key: key, resumed: resumed, resumeID: resumeID, generation: generation,
+                                continuation: continuation)
+                        {
+                            return
+                        }
+                        try await self.runOneShotTurn(request, generation: generation, continuation: continuation)
+                    } catch {
+                        let reason =
+                            (error as? SubprocessLifecycle.SpawnError).map {
+                                "posix_spawn failed for claude (\($0.status))"
+                            } ?? "Failed to configure Claude MCP access: \(error.localizedDescription)"
+                        await self.finishTurn(generation: generation, with: .failed(message: reason), on: continuation)
+                    }
                 }
-            }
-        }
+            })
     }
 
     /// Tracks foreground commands/subagents that can block a `priority: "next"` steer so they can be moved to the
@@ -477,48 +498,45 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             var output = TurnOutput()
             var sawResult = false
             var isSaved = false
-            var heldResult: Data?
+            var heldResult: [String: Any]?
             let clock = ActivityClock()
             let watchdog = clock.watchTurn(request, pid: pid, timeoutSeconds: idleTimeoutSeconds)
             while !Task.isCancelled,
                 let line = await session.readBuffer.next(from: session.child.outReadFD, clock: clock)
             {
-                if await answersQuestion(in: line, from: session.child, for: request, clock: clock) { continue }
-                if !isSaved, Self.isRecognizedSessionEvent(line: line) {
+                guard let message = output.decode(line) else { continue }
+                if await answersQuestion(in: message, from: session.child, for: request, clock: clock) { continue }
+                if !isSaved, Self.isRecognizedSessionEvent(message) {
                     isSaved = true
                     await markSessionSaved(request.sessionID)
                 }
-                if let message = Self.parseJSONObject(line) {
-                    foregroundTools.record(from: message)
-                    if message["type"] as? String == "command_lifecycle",
-                        let uuid = message["command_uuid"] as? String,
-                        let lifecycleState = message["state"] as? String
-                    {
-                        if lifecycleState == "started", turn.acknowledgeClaudeSteer(uuid) {
-                            heldResult = nil
-                            output.finalText = ""
-                            continue
-                        }
-                        if ["cancelled", "discarded", "refused"].contains(lifecycleState),
-                            turn.acknowledgeClaudeSteer(uuid),
-                            !turn.hasPendingClaudeSteers,
-                            let held = heldResult
-                        {
-                            heldResult = nil
-                            sawResult = Self.processLine(held, output: &output, sink: sink)
-                            break
-                        }
-                    }
-                    if hearsBackgroundTask(in: message) || hears(message, from: session.child, in: key.permissionMode) {
+                foregroundTools.record(from: message)
+                if message["type"] as? String == "command_lifecycle",
+                    let uuid = message["command_uuid"] as? String,
+                    let lifecycleState = message["state"] as? String
+                {
+                    if lifecycleState == "started", turn.acknowledgeClaudeSteer(uuid) {
+                        heldResult = nil
+                        output.finalText = ""
                         continue
+                    }
+                    if ["cancelled", "discarded", "refused"].contains(lifecycleState),
+                        turn.acknowledgeClaudeSteer(uuid),
+                        !turn.hasPendingClaudeSteers,
+                        let held = heldResult
+                    {
+                        heldResult = nil
+                        sawResult = output.consume(held, sink: sink)
+                        break
                     }
                 }
+                if hearsBackgroundTask(in: message)
+                    || hears(message, from: session.child, in: key.process.permissionMode)
+                {
+                    continue
+                }
                 let wasHeard = echo.isHeard
-                for own in echo.take(line, isKnownSteer: { turn.isSteerUUID($0) }) {
-                    guard let obj = Self.parseJSONObject(own) else {
-                        sawResult = Self.processLine(own, output: &output, sink: sink)
-                        continue
-                    }
+                for obj in echo.take(message, isKnownSteer: { turn.isSteerUUID($0) }) {
                     if obj["type"] as? String == "user",
                         let uuid = obj["uuid"] as? String,
                         turn.acknowledgeClaudeSteer(uuid)
@@ -540,15 +558,13 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                             continue
                         }
                         if !isError, !turn.wasInterrupted, !echoed.isEmpty, turn.hasPendingClaudeSteers {
-                            heldResult = own
+                            heldResult = obj
                             output.finalText = ""
                             continue
                         }
                         heldResult = nil
-                        sawResult = Self.processLine(own, output: &output, sink: sink)
-                    } else {
-                        sawResult = Self.processLine(own, output: &output, sink: sink)
                     }
+                    sawResult = output.consume(obj, sink: sink)
                 }
                 if sawResult || output.failure != nil { break }
                 // An interrupt from before Claude took up the prompt ended another turn, if any.
@@ -619,9 +635,13 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         let clock = ActivityClock()
         let watchdog = clock.watchTurn(request, pid: pid, timeoutSeconds: idleTimeoutSeconds)
         var overflowed = false
+        let sink = SteerableEventSink(continuation)
         let sawResult = await SubprocessLifecycle.pumpLines(
             from: handle, clock: clock, onOverflow: { _ in overflowed = true },
-            onLine: { Self.processLine($0, output: &output, continuation: continuation) })
+            onLine: { line in
+                guard let record = output.decode(line) else { return false }
+                return output.consume(record, sink: sink)
+            })
         watchdog.cancel()
         if !Task.isCancelled {
             continuation.yield(
@@ -632,11 +652,10 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
     }
 
     private nonisolated func answersQuestion(
-        in line: Data, from child: SubprocessLifecycle.PersistentChild, for request: HarnessRequest,
+        in message: [String: Any], from child: SubprocessLifecycle.PersistentChild, for request: HarnessRequest,
         clock: ActivityClock
     ) async -> Bool {
-        guard let message = Self.parseJSONObject(line),
-            message["type"] as? String == "control_request", let id = message["request_id"] as? String,
+        guard message["type"] as? String == "control_request", let id = message["request_id"] as? String,
             let question = message["request"] as? [String: Any], question["subtype"] as? String == "can_use_tool"
         else { return false }
         let input = question["input"] as? [String: Any] ?? [:]
@@ -873,8 +892,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         ["type": "control_request", "request_id": UUID().uuidString, "request": request]
     }
 
-    static func isRecognizedSessionEvent(line: Data) -> Bool {
-        guard let obj = parseJSONObject(line) else { return false }
+    static func isRecognizedSessionEvent(_ obj: [String: Any]) -> Bool {
         if let type = obj["type"] as? String, recognizedSessionEventTypes.contains(type) { return true }
         return !((obj["session_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
     }
@@ -885,39 +903,6 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         if let uuids = obj["user_message_uuids"] as? [String] { return uuids }
         if let uuid = obj["user_message_uuid"] as? String { return [uuid] }
         return []
-    }
-
-    private static func processLine(
-        _ line: Data, output: inout TurnOutput, sink: SteerableEventSink
-    ) -> Bool {
-        guard let obj = parseJSONObject(line) else {
-            let raw = String(decoding: line, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !raw.isEmpty { output.rawTail = raw }
-            return false
-        }
-        for event in output.events(from: obj) + output.work.claude(obj) {
-            switch event {
-            case .modelResolved(let id):
-                if output.resolvedModel != id {
-                    output.resolvedModel = id
-                    sink.yield(event)
-                }
-            case .failed(let message):
-                if output.failure == nil { output.failure = message }
-            case .textDelta, .reasoningDelta, .toolCallStarted:
-                output.sawOutput = true
-                sink.yield(event)
-            default:
-                sink.yield(event)
-            }
-        }
-        return (obj["type"] as? String) == "result"
-    }
-
-    private static func processLine(
-        _ line: Data, output: inout TurnOutput, continuation: AsyncStream<HarnessEvent>.Continuation
-    ) -> Bool {
-        processLine(line, output: &output, sink: SteerableEventSink(continuation))
     }
 
     public static func buildArguments(
