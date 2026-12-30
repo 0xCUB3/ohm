@@ -14,15 +14,17 @@ enum BrowserNavigationResponseIntent: Equatable {
     // MARK: - Actions - Classification
 
     /// A response downloads when its server sends an attachment, or when it
-    /// brings a file WebKit cannot show. A web page never downloads for any
-    /// other reason, whichever frame it loads in.
+    /// brings a file WebKit cannot show. A web page, an HTTP error response,
+    /// or an empty response never downloads without an explicit attachment.
     static func classify(
         canShowMIMEType: Bool,
         response: URLResponse?,
         isForMainFrame: Bool = true
     ) -> BrowserNavigationResponseIntent {
-        if requestsDownload(response) { return .download }
-        if canShowMIMEType || isPage(response) || hasNoBody(response) { return .display }
+        if requestsDownload(response) {
+            return isEmptyHTTPError(response) ? .display : .download
+        }
+        if canShowMIMEType || isPage(response) || hasNoBody(response) || isHTTPError(response) { return .display }
         return isForMainFrame || namesFile(response) ? .download : .display
     }
 
@@ -37,8 +39,19 @@ enum BrowserNavigationResponseIntent: Equatable {
     }
 
     private static func hasNoBody(_ response: URLResponse?) -> Bool {
+        if let response = response as? HTTPURLResponse, bodilessStatuses.contains(response.statusCode) {
+            return true
+        }
+        return response?.expectedContentLength == 0
+    }
+
+    private static func isHTTPError(_ response: URLResponse?) -> Bool {
         guard let response = response as? HTTPURLResponse else { return false }
-        return bodilessStatuses.contains(response.statusCode)
+        return response.statusCode >= 400
+    }
+
+    private static func isEmptyHTTPError(_ response: URLResponse?) -> Bool {
+        isHTTPError(response) && response?.expectedContentLength == 0
     }
 
     /// Whether an embedded frame's response is a file. WebKit calls a response
@@ -55,7 +68,7 @@ enum BrowserNavigationResponseIntent: Equatable {
         return UTType(filenameExtension: name.pathExtension)?.conforms(to: .html) != true
     }
 
-    private static func requestsDownload(_ response: URLResponse?) -> Bool {
+    static func requestsDownload(_ response: URLResponse?) -> Bool {
         guard let response = response as? HTTPURLResponse,
             let disposition = response.value(
                 forHTTPHeaderField: "Content-Disposition"

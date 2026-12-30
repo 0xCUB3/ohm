@@ -1,1 +1,1 @@
-Full Access pre-approves all steps (send, submit, delete) and memory/files; only payments still require approval.
+Full Access pre-approves clicking, form filling, accepting terms, send, submit, delete, and memory/files; act directly without asking in chat. Payments still require approval, and 2FA, CAPTCHA, or passkeys still use `browser_show(reason)`.

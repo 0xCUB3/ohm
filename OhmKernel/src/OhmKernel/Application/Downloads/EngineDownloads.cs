@@ -271,8 +271,12 @@ internal sealed class EngineDownloads(Downloads downloads, Device device, Pages 
 
     /// The Space a download belongs to: its page's, while the page lives in a
     /// Space of the download's profile, or else the Space of that profile the
-    /// person may see, of a group the one used last.
-    internal Guid? SpaceOf(EngineDownload reported) => PageSpaceOf(reported) ?? device.SpaceOf(reported.ProfileId);
+    /// person may see, of a group the one used last. Hidden pages never start
+    /// downloads and never fall back to their profile.
+    internal Guid? SpaceOf(EngineDownload reported) =>
+        reported.SourcePageId is { } pageId && pages.Hosted(pageId) is { IsHidden: true }
+            ? null
+            : PageSpaceOf(reported) ?? device.SpaceOf(reported.ProfileId);
 
     /// The Space of the page a download came from, while that page lives in a
     /// Space of the download's profile the person may see; null for a download

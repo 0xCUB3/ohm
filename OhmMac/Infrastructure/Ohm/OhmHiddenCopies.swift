@@ -71,6 +71,7 @@ final class OhmHiddenCopies {
             let page = lease.page
         else { return nil }
         page.externalSchemeCoordinator.isAllowed = false
+        page.allowsDownloads = false
         // Before its document starts, so nothing in it is ever heard.
         page.runAtDocumentStart(PageMediaScript.silenceScript)
         let id = UUID()

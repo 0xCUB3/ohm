@@ -204,7 +204,7 @@ extension BrowserPage: WKNavigationDelegate {
         _ download: WKDownload, in webView: WKWebView, isUserInitiated: Bool,
         feedbackSource: BrowserDownloadFeedbackSource? = nil
     ) {
-        guard let webKitPage = webKitAdapter?.webKitPage else {
+        guard allowsDownloads, let webKitPage = webKitAdapter?.webKitPage else {
             download.cancel { _ in }
             return
         }

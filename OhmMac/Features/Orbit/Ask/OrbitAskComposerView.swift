@@ -1189,13 +1189,14 @@ struct OrbitAskComposerView: View {
     /// Intercepts Finder files, clipboard images and long text as attachments; returns `false` for normal paste.
     private func pasteAttachmentIfAvailable() -> Bool {
         let board = NSPasteboard.general
-        if let files = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+        if board.availableType(from: [.fileURL]) != nil,
+            let files = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
             !files.isEmpty
         {
             attach(files, to: chatID)
             return true
         }
-        if let text = board.string(forType: .string) {
+        if board.availableType(from: [.string]) != nil, let text = board.string(forType: .string) {
             guard thread?.hostDeviceID == nil else { return false }
             guard text.count > Self.longPaste.characters || text.split(separator: "\n").count > Self.longPaste.lines
             else { return false }
@@ -1204,7 +1205,10 @@ struct OrbitAskComposerView: View {
             return true
         }
         let pngData = board.data(forType: .png)
-        let tiffData = pngData == nil ? board.data(forType: .tiff) : nil
+        let tiffData =
+            pngData == nil
+            ? (board.data(forType: .tiff) ?? NSImage(pasteboard: board)?.tiffRepresentation)
+            : nil
         guard pngData != nil || tiffData != nil else { return false }
         importDetached { Self.writeTempImage(png: pngData, tiff: tiffData, named: "Pasted Image.png") }
         return true

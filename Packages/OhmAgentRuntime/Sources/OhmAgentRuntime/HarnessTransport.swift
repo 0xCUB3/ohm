@@ -817,6 +817,13 @@ struct LineBuffer: Sendable {
     }
 }
 
+/// Named box for indexed task-group results; avoids nested generic tuples like `(Int, (Int, String))`
+/// whose layout can be miscompiled in unspecialized Swift Release builds.
+private struct IndexedConcurrentValue<Value: Sendable>: Sendable {
+    let index: Int
+    let value: Value
+}
+
 extension Array where Element: Sendable {
     /// Runs `transform` on every element concurrently and returns the results in input order.
     func concurrentMap<T: Sendable>(
@@ -824,18 +831,19 @@ extension Array where Element: Sendable {
     ) async -> [T] {
         guard !isEmpty else { return [] }
         let limit = Swift.max(1, Swift.min(maxConcurrency ?? count, count))
-        return await withTaskGroup(of: (Int, T).self) { group in
+        return await withTaskGroup(of: IndexedConcurrentValue<T>.self) { group in
             var nextIndex = 0
             var results = [T?](repeating: nil, count: count)
             func enqueueNext() {
                 guard nextIndex < count else { return }
-                let (index, element) = (nextIndex, self[nextIndex])
+                let index = nextIndex
+                let element = self[nextIndex]
                 nextIndex += 1
-                group.addTask { (index, await transform(element)) }
+                group.addTask { IndexedConcurrentValue(index: index, value: await transform(element)) }
             }
             for _ in 0..<limit { enqueueNext() }
-            for await (index, value) in group {
-                results[index] = value
+            for await item in group {
+                results[item.index] = item.value
                 enqueueNext()
             }
             return results.compactMap { $0 }

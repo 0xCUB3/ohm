@@ -30,6 +30,7 @@ final class WebKitDownloads: NSObject {
         /// address; nil for a download the link or its server asked for.
         let openPage: (@MainActor () -> Void)?
         var isApprovedRetry = false
+        var isExplicitAttachment = false
         var filename: String
         var download: WKDownload?
         var progress: AnyCancellable?
@@ -208,6 +209,7 @@ final class WebKitDownloads: NSObject {
         for download: WKDownload, response: URLResponse, suggestedFilename: String
     ) async -> URL? {
         guard let transfer = byDownload[ObjectIdentifier(download)] else { return nil }
+        transfer.isExplicitAttachment = BrowserNavigationResponseIntent.requestsDownload(response)
         if let openPage = transfer.openPage, !transfer.isApprovedRetry {
             guard !BrowserNavigationResponseIntent.bringsPage(response) else {
                 // The core never heard of it, so it ends without a report.
@@ -292,6 +294,10 @@ final class WebKitDownloads: NSObject {
             return end(transfer, .failed, interruption: .fileAccess, detail: detail)
         }
         let size = try? staging.resourceValues(forKeys: [.fileSizeKey]).fileSize.map(Int64.init)
+        if !transfer.isUserInitiated, !transfer.isApprovedRetry, !transfer.isExplicitAttachment, size == 0 {
+            try? FileManager.default.removeItem(at: staging)
+            return end(transfer, .canceled)
+        }
         let sourceLink = transfer.isPrivate ? nil : transfer.sourceURL.flatMap { binding.core?.linkToCopy($0) }
         let quarantine = BrowserDownloadQuarantine(sourceLink: sourceLink)
         transfer.isMovingIn = true

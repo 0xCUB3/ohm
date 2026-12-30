@@ -6,6 +6,7 @@ struct OrbitAskSubagentsPill: View {
 
     let threadID: UUID
     let actions: OrbitAskChatActions
+    var compactSurface = false
     @State private var isPresented = false
 
     // MARK: - Body
@@ -18,7 +19,7 @@ struct OrbitAskSubagentsPill: View {
             Button {
                 isPresented.toggle()
             } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     Image(systemName: "person.2").foregroundStyle(.secondary)
                     Text(verbatim: active > 0 ? "\(active)/\(total)" : "\(total)").monospacedDigit()
                     if summary.hasChildPendingApproval {
@@ -28,12 +29,19 @@ struct OrbitAskSubagentsPill: View {
                     }
                 }
                 .font(.system(size: 12, weight: .medium))
-                .padding(.horizontal, 11)
-                .frame(height: 28)
+                .padding(.horizontal, compactSurface ? 8 : 10)
+                .frame(height: compactSurface ? 26 : OrbitTokens.titlebarControlSize)
                 .contentShape(.capsule)
             }
-            .buttonStyle(OrbitPressButtonStyle(cornerRadius: 14, showsHoverFill: true))
-            .background { Color.clear.orbitGlassSurface(in: .capsule, interactive: true) }
+            .buttonStyle(
+                OrbitPressButtonStyle(
+                    cornerRadius: (compactSurface ? 26 : OrbitTokens.titlebarControlSize) / 2, showsHoverFill: true)
+            )
+            .background {
+                if compactSurface {
+                    Capsule().fill(.quaternary)
+                }
+            }
             .help(String(localized: "Subagents"))
             .accessibilityLabel(String(localized: "Subagents"))
             .accessibilityValue(
@@ -41,13 +49,12 @@ struct OrbitAskSubagentsPill: View {
                     ? String(localized: "\(active) of \(total) active, needs input")
                     : String(localized: "\(active) of \(total) active")
             )
-            .ohmPopover(isPresented: $isPresented, arrowEdge: .top) {
+            .ohmPopover(isPresented: $isPresented, arrowEdge: .bottom) {
                 OrbitAskSubagentsPopover(ask: actions.ask, threadID: threadID) { childID in
                     isPresented = false
                     actions.open(childID)
                 }
             }
-            .padding(.bottom, 6)
         }
     }
 }

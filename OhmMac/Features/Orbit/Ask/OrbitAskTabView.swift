@@ -1031,6 +1031,9 @@ private struct OrbitAskTabContent: View, Equatable {
                     }
                 } actions: {
                     newThreadButton
+                    if let thread {
+                        OrbitAskSubagentsPill(threadID: thread.id, actions: actions).id(thread.id)
+                    }
                     pageActions(in: room)
                     moveButton
                     if thread != nil { overflowMenu }
@@ -1039,10 +1042,21 @@ private struct OrbitAskTabContent: View, Equatable {
             } else if !isDrawer {
                 fullTabHeader(in: room).zIndex(1)
             }
-            if isDrawer {
+            let showsDrawerStrip =
+                header.git.snapshot != nil
+                || (usesWindowToolbar
+                    && thread.map { ask.subagentSummary(for: $0.id, visibleOnly: true).totalCount > 0 } == true)
+            if isDrawer, showsDrawerStrip {
                 // The window's toolbar has no room beside the title.
-                OrbitAskGitPill(git: header.git, height: 26).padding(.horizontal, 8).padding(.bottom, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading).zIndex(1)
+                HStack(spacing: 6) {
+                    OrbitAskGitPill(git: header.git, height: 26)
+                    if usesWindowToolbar, let thread {
+                        OrbitAskSubagentsPill(threadID: thread.id, actions: actions, compactSurface: true)
+                            .id(thread.id)
+                    }
+                }
+                .padding(.horizontal, 8).padding(.bottom, 6)
+                .frame(maxWidth: .infinity, alignment: .leading).zIndex(1)
             }
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
@@ -1082,9 +1096,6 @@ private struct OrbitAskTabContent: View, Equatable {
                         .frame(maxWidth: isDrawer ? .infinity : width)
                         .animation(
                             OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: working?.id)
-                    }
-                    if let thread {
-                        OrbitAskSubagentsPill(threadID: thread.id, actions: actions).id(thread.id)
                     }
                     // Keep one mounted composer across empty, populated, and first-send states.
                     composerBar(presentsCommandListBelow: isEmptyFullTab)
@@ -1133,6 +1144,9 @@ private struct OrbitAskTabContent: View, Equatable {
             Spacer(minLength: 0)
             HStack(spacing: 0) {
                 if !listsChats { newThreadButton }
+                if let thread {
+                    OrbitAskSubagentsPill(threadID: thread.id, actions: actions).id(thread.id)
+                }
                 pageActions(in: room)
                 if thread != nil { overflowMenu }
             }
@@ -1169,6 +1183,9 @@ private struct OrbitAskTabContent: View, Equatable {
             titleButton()
             Spacer(minLength: 8)
             HStack(spacing: 0) {
+                if let thread {
+                    OrbitAskSubagentsPill(threadID: thread.id, actions: actions).id(thread.id)
+                }
                 newThreadButton
                 overflowMenu.disabled(thread == nil)
             }
