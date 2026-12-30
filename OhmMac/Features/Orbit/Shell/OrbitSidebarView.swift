@@ -17,6 +17,15 @@ enum OrbitSidebarMetrics {
     static let rowShape = Capsule()
 }
 
+struct OrbitSidebarSeparator: View {
+    var body: some View {
+        Rectangle().fill(Color(nsColor: .separatorColor).opacity(0.6)).frame(
+            height: OrbitSidebarHeadingMetrics.dividerHeight
+        )
+        .padding(.horizontal, OrbitSidebarMetrics.rowInset).allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
 private struct FlattenedSidebarItem: Identifiable {
     let row: SidebarRow
     let depth: Int
@@ -338,7 +347,7 @@ struct OrbitSidebarView: View {
                 .animation(rowMotion, value: cached.savedFingerprint)
                 if !pins.isEmpty || cached.hasListedSavedRow {
                     OrbitTabTrailingDropZone(axis: .vertical, placement: .saved, space: space, model: model, length: 20)
-                        .overlay { sidebarSeparator }
+                        .overlay { OrbitSidebarSeparator() }
                 }
                 Group {
                     ForEach(cached.filteredCurrentItems) { item in
@@ -387,11 +396,6 @@ struct OrbitSidebarView: View {
         .padding(.leading, indent)
         .transaction(value: selectedTabID) { $0.animation = nil }
         .transition(.sidebarRow)
-    }
-
-    private var sidebarSeparator: some View {
-        Rectangle().fill(Color(nsColor: .separatorColor).opacity(0.6)).frame(height: 0.5)
-            .padding(.horizontal, OrbitSidebarMetrics.rowInset).allowsHitTesting(false).accessibilityHidden(true)
     }
 
     private func favoritesGrid(pins: [TabStateModel], in space: SpaceModel, selectedTabID: UUID?) -> some View {

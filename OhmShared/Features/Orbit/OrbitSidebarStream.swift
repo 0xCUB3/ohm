@@ -30,7 +30,7 @@ struct OrbitSidebarStream<Tabs: View, Closed: View, Agents: View>: View {
     var body: some View {
         GeometryReader { proxy in
             let headers = OrbitSidebarHeadingMetrics.height * (expanded ? 3 : 2)
-            let divider = OrbitSidebarHeadingMetrics.gap * 2 + 1
+            let divider = OrbitSidebarHeadingMetrics.gap * 2 + OrbitSidebarHeadingMetrics.dividerHeight
             VStack(spacing: 0) {
                 OrbitSidebarHeading(title: String(localized: "Tabs"), count: count, expanded: $expanded) {
                     Menu {
@@ -60,7 +60,12 @@ struct OrbitSidebarStream<Tabs: View, Closed: View, Agents: View>: View {
                         .layoutPriority(1)
                 }
                 if offersAgents {
-                    Divider().padding(.horizontal, 20).padding(.vertical, OrbitSidebarHeadingMetrics.gap)
+                    #if os(macOS)
+                        OrbitSidebarSeparator().padding(.horizontal, OrbitSidebarHeadingMetrics.inset)
+                            .padding(.vertical, OrbitSidebarHeadingMetrics.gap)
+                    #else
+                        Divider().padding(.horizontal, 20).padding(.vertical, OrbitSidebarHeadingMetrics.gap)
+                    #endif
                     agents().environment(\.sidebarChatReservation, max(0, proxy.size.height - headers - divider))
                 }
             }
@@ -74,11 +79,13 @@ enum OrbitSidebarHeadingMetrics {
     #if os(macOS)
         static let height = OrbitSidebarMetrics.rowHeight
         static let gap: CGFloat = 10
+        static let dividerHeight: CGFloat = 0.5
         static let inset: CGFloat = 8
         static let font = OrbitSidebarMetrics.titleFont
     #else
         static let height = OrbitMobileTokens.ipadSidebarRowHeight
         static let gap: CGFloat = 6
+        static let dividerHeight: CGFloat = 1
         static let inset: CGFloat = 12
         static let font = Font.subheadline
     #endif
@@ -122,7 +129,11 @@ struct OrbitSidebarHeading<Actions: View>: View {
                 #endif
         }
         .font(OrbitSidebarHeadingMetrics.font)
-        .foregroundStyle(.secondary)
+        #if os(macOS)
+            .foregroundStyle(.secondary)
+        #else
+            .foregroundStyle(Color.primary.opacity(0.68))
+        #endif
         .padding(.horizontal, OrbitSidebarHeadingMetrics.inset)
         .frame(height: OrbitSidebarHeadingMetrics.height)
     }

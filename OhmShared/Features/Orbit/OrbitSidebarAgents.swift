@@ -230,7 +230,7 @@ struct OrbitSidebarAgents: View {
                     } else if status == .failed {
                         OrbitAskStatusMark(state: status)
                     } else if status == .unreadDone {
-                        Circle().fill(.tint).frame(width: 8, height: 8)
+                        Circle().fill(.blue).frame(width: 8, height: 8)
                     } else {
                         Image(systemName: status.symbol ?? "bubble.left").foregroundStyle(.secondary)
                     }
@@ -300,7 +300,12 @@ struct OrbitSidebarAgents: View {
 
     private struct BareRow: ViewModifier {
         func body(content: Content) -> some View {
-            let inset = OrbitSidebarHeadingMetrics.inset
+            #if os(macOS)
+                // The plain list already supplies the same horizontal margin as the tab stack.
+                let inset: CGFloat = 0
+            #else
+                let inset = OrbitSidebarHeadingMetrics.inset
+            #endif
             content.listRowInsets(EdgeInsets(top: 1, leading: inset, bottom: 1, trailing: inset))
                 .listRowSeparator(.hidden).listRowBackground(Color.clear)
         }

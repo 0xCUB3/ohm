@@ -225,7 +225,8 @@ struct OrbitCommandPaletteOverlay: View {
     ) -> some View {
         let visible = page.intersection(CGRect(origin: .zero, size: window))
         let area = visible.width >= 320 ? visible : CGRect(origin: .zero, size: window)
-        let top = max(12, area.minY + OrbitTokens.titlebarHeight)
+        // The overlay already extends into the titlebar. The page frame only sets horizontal placement.
+        let top = Self.margin
         let shape = RoundedRectangle(cornerRadius: Self.panelRadius, style: .continuous)
         let available = max(0, min(420, window.height - top - 80))
         return VStack(spacing: 0) {

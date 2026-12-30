@@ -209,6 +209,7 @@ private struct OrbitTabCellView: View {
     var centered = false
     let isActive: Bool
     let isHovered: Bool
+    var isSplitMember = false
     var rowWidth: CGFloat? = nil
     var minWidth: CGFloat? = nil
     var maxWidth: CGFloat? = .infinity
@@ -226,7 +227,7 @@ private struct OrbitTabCellView: View {
             tabID: assignment.tabID, spaceID: assignment.spaceID, profileID: assignment.profileID)
         let badge = state.engineBadge(forTab: tab.id)
         let hasAudio = audio != nil
-        let showsClose = isHovered || (!centered && isActive)
+        let showsClose = isHovered || (!centered && isActive && !isSplitMember)
         let padding = Self.horizontalPadding(
             centered: centered, hasAudio: hasAudio, isHovered: showsClose, rowWidth: rowWidth)
         let knownTitleWidth: CGFloat? = rowWidth.map {
@@ -822,7 +823,7 @@ private struct OrbitSplitMemberCell: View {
     var body: some View {
         OrbitTabCellView(
             tab: tab, space: space, model: model, centered: layoutMode == .topbar, isActive: isActive,
-            isHovered: isHovered, rowWidth: rowWidth, maxWidth: .infinity, maxHeight: .infinity
+            isHovered: isHovered, isSplitMember: true, rowWidth: rowWidth, maxWidth: .infinity, maxHeight: .infinity
         )
         .background {
             if isActive {
