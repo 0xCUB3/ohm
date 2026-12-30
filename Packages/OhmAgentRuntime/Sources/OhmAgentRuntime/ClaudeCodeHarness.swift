@@ -1012,7 +1012,8 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         let resolvedDefault = models.first { $0.value == "default" }?.resolvedModel
         return models.filter { $0.value != "default" }.map { model in
             let parts = (model.description ?? "").components(separatedBy: " · ")
-            let name = model.displayName ?? (parts.count > 1 ? parts[0] : model.value)
+            // The title before the separator includes the release even for extended context variants.
+            let name = parts.count > 1 ? parts[0] : model.displayName ?? model.value
             var efforts = model.supportedEffortLevels ?? []
             let off = HarnessReasoningEffort.off.rawValue
             if model.supportsThinkingOff == true, !efforts.contains(off) { efforts.insert(off, at: 0) }

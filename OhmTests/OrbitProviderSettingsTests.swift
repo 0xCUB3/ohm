@@ -10,16 +10,22 @@ final class OrbitProviderSettingsTests: XCTestCase {
     func testClaudePlanDetailUsesTheMostSpecificInformationAvailable() {
         for (tier, expected) in [
             ("max_5x", "Claude Max 5x"), ("default_claude_max_20x", "Claude Max 20x"),
-            ("claude-max-5x", "Claude Max 5x"), ("ultra", "Claude Ultra"),
+            ("claude-max-5x", "Claude Max 5x"), ("ultra", "Claude Max"),
             ("default_claude_ai", "Claude Max"), ("default", "Claude Max"), ("ai", "Claude Max"),
             (" ", "Claude Max"), ("max", "Claude Max"),
         ] {
             let output = #"{"planTier":"\#(tier)","subscriptionType":"max","authMethod":"claude.ai"}"#
             XCTAssertEqual(HarnessDiscovery.parseAuthDetail(providerID: "claude", output: output), expected, tier)
         }
-        XCTAssertEqual(
-            HarnessDiscovery.parseAuthDetail(
-                providerID: "claude", output: #"{"planTier":"default_claude_ai","authMethod":"sso"}"#), "sso")
+        for (output, expected) in [
+            (#"{"planTier":"ultra"}"#, "Claude Ultra"),
+            (#"{"planTier":"default_raven","subscriptionType":"team"}"#, "Claude Team"),
+            (#"{"planTier":42,"subscriptionType":"max"}"#, "Claude Max"),
+            (#"{"planTier":{},"authMethod":"sso"}"#, "sso"),
+            (#"{"planTier":"default_claude_ai","authMethod":"sso"}"#, "sso"),
+        ] {
+            XCTAssertEqual(HarnessDiscovery.parseAuthDetail(providerID: "claude", output: output), expected, output)
+        }
     }
 
     func testProviderEnableDisableAndVersionParsingPersistence() throws {

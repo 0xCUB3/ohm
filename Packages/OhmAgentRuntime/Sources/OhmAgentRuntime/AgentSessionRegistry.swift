@@ -679,13 +679,12 @@ public enum OhmCLIArgParser {
             case "--harness": opts.harness = try harnessKind(forFlag: try requireValue(arg))
             case "--effort":
                 let value = try requireValue(arg)
-                guard !value.hasPrefix("-"), value.rangeOfCharacter(from: .controlCharacters) == nil,
-                    !value.contains(where: \.isWhitespace), let requested = HarnessReasoningEffort(rawValue: value)
-                else { throw invalid("Invalid --effort '\(value)'") }
                 let key = value.lowercased()
-                let known = HarnessReasoningEffort.knownScale.first { $0.rawValue == key }
-                opts.effort = effortAliases[key] ?? known ?? requested
-                opts.effortLabel = effortAliases[key] == nil ? opts.effort.rawValue : key
+                guard !value.hasPrefix("-"), value.rangeOfCharacter(from: .controlCharacters) == nil,
+                    !value.contains(where: \.isWhitespace), let requested = HarnessReasoningEffort(rawValue: key)
+                else { throw invalid("Invalid --effort '\(value)'") }
+                opts.effort = effortAliases[key] ?? requested
+                opts.effortLabel = key
                 opts.modelTier = opts.effort.modelTier
             case "--speed":
                 let value = try requireValue(arg)

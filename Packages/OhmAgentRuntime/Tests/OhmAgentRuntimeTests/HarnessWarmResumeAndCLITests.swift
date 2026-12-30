@@ -534,9 +534,9 @@ struct OhmCLIErgonomicsTests {
 
     @Test("ohm exec accepts provider efforts and rejects missing or malformed identifiers")
     func execEfforts() throws {
-        for id in ["ultra", "persistent", "Deep-Thinking_v2"] {
+        for id in ["ultra", "ULTRA", "MAX", "persistent", "Deep-Thinking_v2"] {
             let options = try OhmCLIArgParser.parseExec(["--effort", id, "go"])
-            #expect(options.effort.claudeFlag == id && options.effort.codexValue == id)
+            #expect(options.effort.claudeFlag == id.lowercased() && options.effort.codexValue == id.lowercased())
             #expect(options.modelTier == .best)
         }
         let off = try OhmCLIArgParser.parseExec(["--effort", "none", "go"])

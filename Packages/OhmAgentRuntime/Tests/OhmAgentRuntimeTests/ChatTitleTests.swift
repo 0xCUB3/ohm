@@ -97,12 +97,15 @@ struct ChatTitleTests {
             from: "noise\n" + #"{"type":"control_response","response":{"response":{"models":["#
                 + #"{"value":"default","resolvedModel":"claude-big-7","description":"Big 7 · All"},"#
                 + #"{"value":"small","resolvedModel":"claude-small-7-1-20270401","description":"Small 7.1 · Fastest"},"#
+                + #"{"value":"opus[1m]","resolvedModel":"claude-opus-5-6[1m]","displayName":"Opus (1M context)","#
+                + #""description":"Opus 5.6 with 1M context · Long tasks"},"#
                 + #"{"value":"big","resolvedModel":"claude-big-7","displayName":"Big 7 Plus"}]}}}"#
         )
-        #expect(claude.map(\.id) == ["small", "big"])
+        #expect(claude.map(\.id) == ["small", "opus[1m]", "big"])
         let catalog = HarnessModelCatalog()
         #expect(catalog.models(for: .claudeCode, listed: claude).filter(\.isDefault).map(\.id) == ["big"])
         #expect(catalog.displayName(for: "claude-big-7", listed: claude) == "Big 7 Plus")
+        #expect(catalog.displayName(for: "opus[1m]", listed: claude) == "Opus 5.6 with 1M context")
         #expect(claude.first?.name == "Small 7.1" && claude.first?.version == [7, 1])
 
         // What an agent lists is what there is to choose, a model Ohm has never heard of included and one it no
@@ -111,12 +114,16 @@ struct ChatTitleTests {
             for: .claudeCode,
             listed: [
                 HarnessListedModel(
-                    id: "new", name: "New 9", summary: "", efforts: ["low", "max", "ultra", " ", " max "]),
+                    id: "new", name: "New 9", summary: "", efforts: ["low", "max", "ultra", " ", " max "],
+                    defaultEffort: "medium"),
                 HarnessListedModel(id: "sonnet", name: "Sonnet", summary: "", fullName: "claude-sonnet-9-1"),
+                HarnessListedModel(
+                    id: "fable", name: "Fable", summary: "", efforts: ["ultra", "high"], defaultEffort: "ultra"),
             ])
-        #expect(offered.map(\.name) == ["New 9", "Sonnet 9.1"])
+        #expect(offered.map(\.name) == ["New 9", "Sonnet 9.1", "Fable"])
         #expect(offered.first?.efforts.map(\.rawValue) == ["low", "max", "ultra"])
-        #expect(offered.first?.defaultEffort == .low)
+        #expect(offered.last?.efforts.map(\.rawValue) == ["ultra", "high"])
+        #expect(offered.map(\.defaultEffort.rawValue) == ["low", "high", "ultra"])
         #expect(offered.filter(\.isDefault).map(\.id) == ["new"])
         #expect(
             HarnessModelCatalog().models(

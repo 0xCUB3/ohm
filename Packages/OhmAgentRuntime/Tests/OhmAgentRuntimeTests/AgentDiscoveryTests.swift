@@ -78,7 +78,7 @@ struct AgentDiscoveryTests {
         let models = try #require(found["antigravity"]?.listedModels)
         #expect(models.map(\.id) == ["gemini-next", "other"])
         #expect(models.map(\.name) == ["Gemini Next", "Other (Auto)"])
-        #expect(models.first?.efforts == [.high, .low])
+        #expect(models.first?.efforts == [.low, .high])
         #expect(found["kiro"]?.authDetail == nil && found["fx"]?.authDetail == "Google")
         #expect(found["kiro"]?.listedModels.map(\.name) == ["auto", "Ay"])
         #expect(found["fx"]?.listedModels.map(\.id) == ["m1", "m2"])
@@ -92,12 +92,16 @@ struct AgentDiscoveryTests {
             from: """
                 gemini-4-neon-deep-think\tNew Name (Deep-Think)
                 orchestrator-neon\tOrchestrator (Neon)
+                gemini-4-neon-high\tNew Name (High)
+                orchestrator-carbon\tOrchestrator (Carbon)
                 gemini-4-neon-low\tNew Name (Low)
+                gemini-4-neon-auto\tNew Name (Auto)
                 """)
-        #expect(listed.map(\.id) == ["gemini-4-neon", "orchestrator-neon"])
+        #expect(listed.map(\.id) == ["gemini-4-neon", "orchestrator-neon", "orchestrator-carbon"])
         let models = HarnessModelCatalog().models(for: .acp, agentName: "antigravity", listed: listed)
-        #expect(models.map(\.name) == ["New Name", "Orchestrator (Neon)"])
-        #expect(listed.first?.efforts.map(\.rawValue) == ["deep-think", "low"])
+        #expect(models.map(\.name) == ["New Name", "Orchestrator (Neon)", "Orchestrator (Carbon)"])
+        #expect(listed.first?.efforts.map(\.rawValue) == ["low", "high", "deep-think", "auto"])
+        #expect(models.first?.defaultEffort == .high)
     }
 
     @Test("A signed-out agent says so, and an IDE's launcher is not taken for its agent")

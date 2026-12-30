@@ -23,36 +23,38 @@ public struct HarnessModelCatalog: Sendable, Equatable {
         return "\(family) \(versionParts.map { $0.capitalized }.joined(separator: " "))"
     }
 
-    /// Use bundled models only until the provider answers. Live lists keep their own order and defaults.
+    /// A live list owns model order and selection. A bundled default effort fills in one the provider omits.
     public func models(
         for engine: HarnessKind, agentName: String? = nil, listed: [HarnessListedModel] = []
     ) -> [HarnessModel] {
-        if let first = listed.first {
-            let defaultID = listed.first { $0.isDefault == true }?.id ?? first.id
-            return listed.map { model in
-                let efforts = model.efforts.isEmpty ? HarnessReasoningEffort.standardScale : model.efforts
-                return HarnessModel(
-                    id: model.id, name: model.releaseName, efforts: efforts,
-                    defaultEffort: model.defaultEffort ?? HarnessReasoningEffort.medium.clamped(to: efforts),
-                    supportsFast: model.supportsFast ?? false, isDefault: model.id == defaultID)
-            }
-        }
         let pack = AskPack.current.models
-        return switch engine {
-        case .claudeCode: pack.claude
-        case .codex: pack.codex
-        case .acp, .pi: agentName.flatMap { pack.acp[HarnessProviderDescriptor.canonicalID(for: $0)] } ?? []
-        case .foundationModels:
-            [
-                HarnessModel(
-                    id: FoundationModelsHarness.defaultModelID,
-                    name: "On-Device",
-                    efforts: [.off],
-                    defaultEffort: .off,
-                    supportsFast: false,
-                    isDefault: true
-                )
-            ]
+        let bundled: [HarnessModel] =
+            switch engine {
+            case .claudeCode: pack.claude
+            case .codex: pack.codex
+            case .acp, .pi: agentName.flatMap { pack.acp[HarnessProviderDescriptor.canonicalID(for: $0)] } ?? []
+            case .foundationModels:
+                [
+                    HarnessModel(
+                        id: FoundationModelsHarness.defaultModelID,
+                        name: "On-Device",
+                        efforts: [.off],
+                        defaultEffort: .off,
+                        supportsFast: false,
+                        isDefault: true
+                    )
+                ]
+            }
+        guard let first = listed.first else { return bundled }
+        let defaultID = listed.first { $0.isDefault == true }?.id ?? first.id
+        return listed.map { model in
+            let efforts = model.efforts.isEmpty ? HarnessReasoningEffort.standardScale : model.efforts
+            let match = bundled.first { $0.id == model.id }
+            let preferred = model.defaultEffort ?? match?.defaultEffort ?? .medium
+            return HarnessModel(
+                id: model.id, name: model.releaseName, efforts: efforts,
+                defaultEffort: preferred.clamped(to: efforts),
+                supportsFast: model.supportsFast ?? false, isDefault: model.id == defaultID)
         }
     }
 

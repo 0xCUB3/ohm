@@ -24,7 +24,7 @@ public struct HarnessListedModel: Codable, Sendable, Equatable {
 
     /// The name with its release, which some lists leave out of it.
     var releaseName: String {
-        resolvedID == nil || resolvedID == id || name.contains(where: \.isNumber) || version.isEmpty
+        resolvedID == nil || resolvedID == id || name.contains(/\b\d+(?:\.\d+)*\b/) || version.isEmpty
             ? name : "\(name) \(version.map(String.init).joined(separator: "."))"
     }
 

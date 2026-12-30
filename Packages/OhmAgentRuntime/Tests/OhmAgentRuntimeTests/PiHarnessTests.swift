@@ -26,7 +26,8 @@ private struct FakePi {
                       "nonce": os.environ.get("OHM_MCP_NONCE"), "cwd": os.path.realpath(os.getcwd()),
                       "extension": open(args[args.index("--extension") + 1]).read() if "--extension" in args else None})
                 first = {"id": "small", "provider": "lab", "name": "Small", "reasoning": True, "thinkingLevelMap": {"minimal": None, "max": "max", "zeta": "deep", "extra": "more", "hidden": None}}
-                second = {"id": "org/big", "provider": "lab", "name": "Big", "reasoning": False}
+                second = {"id": "org/big", "provider": "lab", "name": "Big", "reasoning": False, "thinkingLevelMap": {"ultra": "deep"}}
+                disabled = {"id": "disabled", "provider": "lab", "reasoning": True, "thinkingLevelMap": {"high": None}}
                 session = args[args.index("--session-id") + 1] if "--session-id" in args else "none"
                 def answer(text, reason="stop"):
                     say(type="message_start", message={"role": "assistant", "content": []})
@@ -40,7 +41,7 @@ private struct FakePi {
                     if kind == "extension_ui_response": continue
                     if kind == "get_state":
                         data = {"model": first, "thinkingLevel": "high", "sessionId": session, "messageCount": \(history)}
-                    if kind == "get_available_models": data = {"models": [second, first]}
+                    if kind == "get_available_models": data = {"models": [second, first, disabled]}
                     if kind == "set_model":
                         data = next((m for m in [first, second] if [m["provider"], m["id"]] == [command["provider"], command["modelId"]]), None)
                         if data is None:
@@ -226,11 +227,11 @@ struct PiHarnessTests {
             homeDirectory: pi.directory, pathEntriesOverride: [pi.directory.path, "/usr/bin", "/bin"])
         let found = try #require(report.harnesses.first { $0.providerID == "pi" })
         #expect(found.version == "v1.11.0" && found.authStatus == .authenticated && found.authDetail == "lab")
-        #expect(found.listedModels.map(\.id) == ["lab/small", "lab/org/big"])
+        #expect(found.listedModels.map(\.id) == ["lab/small", "lab/org/big", "lab/disabled"])
         let models = HarnessModelCatalog().models(for: .pi, listed: found.listedModels)
         #expect(models.first?.efforts.map(\.rawValue) == ["off", "low", "medium", "high", "max", "extra", "zeta"])
-        #expect(models.last?.efforts == [.off])
-        #expect(models.map(\.defaultEffort) == [.high, .off])
+        #expect(models.dropFirst().allSatisfy { $0.efforts == [.off] })
+        #expect(models.map(\.defaultEffort) == [.high, .off, .off])
         #expect(found.makeTransport() is PiHarness)
     }
 
