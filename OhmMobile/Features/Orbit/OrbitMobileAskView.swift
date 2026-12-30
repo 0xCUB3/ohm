@@ -241,7 +241,9 @@ struct OrbitMobileAskPane: View {
                     ask: ask,
                     chatID: chatID,
                     onOpen: { childID in
-                        if placement == .beside {
+                        if placement == .beside, let child = ask.visibleThread(childID),
+                            ask.spaceID(of: child) == model.browser.shownSpace?.id
+                        {
                             model.goTo(.chat(childID))
                         } else {
                             model.showAsk(.chat(childID))

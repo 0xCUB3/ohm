@@ -413,7 +413,11 @@ struct OrbitMobileEdgeBackModifier: ViewModifier {
             .gesture(
                 OrbitMobileEdgeBackGesture(
                     isEnabled: !isCovered,
-                    canBegin: { [model] in model.canEdgeStepBack },
+                    canBegin: { [model] in
+                        let split = model.presentedSplitMembers
+                        if split.count > 1, model.browser.shownTab?.id != split.first?.id { return false }
+                        return model.canEdgeStepBack
+                    },
                     edgeWidth: 36,
                     containerWidth: stageWidth,
                     layoutDirection: layoutDirection,
