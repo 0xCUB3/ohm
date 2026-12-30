@@ -87,6 +87,25 @@ extension BrowserAskThread {
         wakes.contains { $0.state == .pending }
             || delegatedTasks.contains { !$0.isOpen && $0.delivery.state == .pending }
     }
+    /// Notes the wakes that its turns name as given, and answers whether any wasn't noted yet. Its turns are saved before
+    /// the wakes are, so a crash in between leaves one that looks as if it still waits.
+    mutating func acknowledgeGivenWakes() -> Bool {
+        let given = Set(turns.flatMap { $0.wakeNotification?.wakeIDs ?? [] })
+        let late = wakes.indices.filter {
+            given.contains(wakes[$0].id) && (wakes[$0].state == .pending || wakes[$0].state == .claimed)
+        }
+        for index in late { wakes[index].state = .delivered }
+        return !late.isEmpty
+    }
+    /// Has every result and wake that was being given as its process ended wait again, and answers whether there was any.
+    /// One whose turn was saved in time is found in it once the turns are read.
+    mutating func releaseClaims() -> Bool {
+        let claimedTasks = delegatedTasks.indices.filter { delegatedTasks[$0].delivery.state == .claimed }
+        let claimedWakes = wakes.indices.filter { wakes[$0].state == .claimed }
+        for index in claimedTasks { delegatedTasks[index].delivery.release() }
+        for index in claimedWakes { wakes[index].state = .pending }
+        return !claimedTasks.isEmpty || !claimedWakes.isEmpty
+    }
     /// Whether it asks the person for something other than a yes or a no.
     var asksQuestion: Bool {
         pendingApproval.map { $0.kind == .workspaceMissing } ?? hasPendingPrompt
@@ -144,6 +163,8 @@ extension AskSessionStore {
     /// that keeps a thread in the Waiting state and supports cancellation without special-casing per tool.
     struct PendingWorkProvider {
         let id: String
+        /// Whether these jobs end when the person stops the chat. What it scheduled goes on.
+        var endsWithTurn = true
         let tasks: @MainActor (_ threadID: UUID) -> [AskPendingBackgroundTask]
         let cancelTask: @MainActor (_ threadID: UUID, _ taskID: String) -> Bool
         let cancelAll: @MainActor (_ threadID: UUID) -> Void
@@ -155,8 +176,6 @@ extension AskSessionStore {
         var wakeFlushTasks: [UUID: Task<Void, Never>] = [:]
         var stoppedTasksNoteByThread: [UUID: String] = [:]
         var pendingWorkProviders: [PendingWorkProvider] = []
-        var onCancelBackgroundTask: (@MainActor (_ threadID: UUID, _ taskID: String) -> Void)?
-        var onCancelAllBackgroundTasks: (@MainActor (_ threadID: UUID) -> Void)?
         var reservedDelegationsByRoot: [UUID: Int] = [:]
         var reservedLocalDelegations: Int = 0
         #if os(macOS)
@@ -674,7 +693,7 @@ extension AskSessionStore {
         }
     }
 
-    /// Awaited background jobs currently keeping `threadID` alive across explicit registrations and live providers.
+    /// The background jobs that chat `threadID` waits for, here or on its Mac.
     func awaitedBackgroundTasks(for threadID: UUID) -> [AskPendingBackgroundTask] {
         _ = backgroundWorkRevision
         access(keyPath: \.threads)
@@ -682,45 +701,37 @@ extension AskSessionStore {
     }
 
     private func awaitedBackgroundTasksSnapshot(for threadID: UUID) -> [AskPendingBackgroundTask] {
-        let registered = pendingBackgroundTasksByThread[threadID] ?? []
         var seen = Set<String>()
         let remote = threadMetadataSnapshot(threadID).flatMap {
             $0.hostDeviceID == nil ? nil : $0.remotePendingBackgroundTasks
         }
-        let all = registered + orchestration.pendingWorkProviders.flatMap { $0.tasks(threadID) } + (remote ?? [])
+        let all = orchestration.pendingWorkProviders.flatMap { $0.tasks(threadID) } + (remote ?? [])
         return all.filter { seen.insert($0.id).inserted }
-    }
-
-    func registerBackgroundTask(_ task: AskPendingBackgroundTask, in threadID: UUID) {
-        pendingBackgroundTasksByThread[threadID, default: []].removeAll { $0.id == task.id }
-        pendingBackgroundTasksByThread[threadID, default: []].append(task)
-        backgroundWorkRevision &+= 1
     }
 
     /// Cancels a single tracked background job, stopping its underlying watcher and disposing its pending wakes.
     func cancelBackgroundTask(id taskID: String, in threadID: UUID) {
         let title = awaitedBackgroundTasks(for: threadID).first { $0.id == taskID }?.title
-        let isRegistered = pendingBackgroundTasksByThread[threadID]?.contains { $0.id == taskID } == true
-        pendingBackgroundTasksByThread[threadID]?.removeAll { $0.id == taskID }
-        if isRegistered { orchestration.onCancelBackgroundTask?(threadID, taskID) }
         let isWatched = orchestration.pendingWorkProviders.map { $0.cancelTask(threadID, taskID) }.contains(true)
         let hadWake = disposeWakes(in: threadID) { $0.notification.taskIDs.contains(taskID) }.isEmpty == false
-        guard isRegistered || isWatched || hadWake else { return }
-        noteStopped([isRegistered || isWatched ? title : nil].compactMap(\.self), in: threadID)
+        guard isWatched || hadWake else { return }
+        noteStopped([isWatched ? title : nil].compactMap(\.self), in: threadID)
         backgroundWorkRevision &+= 1
         syncDelegatedTask(of: threadID)
     }
 
     // MARK: - Actions - Wakes
 
-    /// Wakes chat `threadID` once it is idle. What else came for it meanwhile goes along in the same turn.
+    /// Wakes chat `threadID` once it is idle. What else came for it meanwhile goes along in the same turn. One that comes
+    /// while a Space of the chat is locked waits with it until that opens. A chat that touches a private Space is never
+    /// woken, since what came for it would be saved.
     @discardableResult
     func enqueueWake(
         _ notification: AskWakeNotification, prompt: String, in threadID: UUID,
         mode: AskWakeDeliveryMode = .immediate, generation: UInt64? = nil
     ) -> UUID? {
         guard generation == nil || generation == currentCancellationGeneration(for: threadID),
-            let target = threadMetadata(threadID), isVisible(target)
+            let target = threadMetadata(threadID), !touchesPrivateSpace(target)
         else { return nil }
         let wake = AskWake(notification: notification, prompt: prompt)
         update(threadID, touch: false, content: false) {
@@ -728,6 +739,15 @@ extension AskSessionStore {
         }
         if mode == .coalesce { scheduleWakeFlush(in: threadID) } else { flushPendingWakes(in: threadID) }
         return wake.id
+    }
+
+    /// Gives every chat that Space `spaceID` kept shut what came for it meanwhile, as far as its other Spaces let it.
+    func spaceUnlocked(_ spaceID: UUID) {
+        let spaceOfTab = spaceIDForTab ?? { _ in nil }
+        for chat in threads where chat.owesWake {
+            let touched = chat.touchedSpaceIDs(spaceIDForTab: spaceOfTab)
+            if touched.contains(spaceID) || self.spaceID(of: chat) == spaceID { flushPendingWakes(in: chat.id) }
+        }
     }
 
     private func scheduleWakeFlush(in threadID: UUID) {
@@ -779,7 +799,8 @@ extension AskSessionStore {
         let items = results.map(wake(for:)) + others
         guard !items.isEmpty else { return }
         let (turnID, claimed) = (UUID(), Set(results.map(\.id)))
-        let (notification, prompt) = Self.coalesced(items)
+        var (notification, prompt) = Self.coalesced(items)
+        notification.wakeIDs = others.map(\.id)
         send(
             claimed.isEmpty ? prompt : prompt + stillRunningNote(for: parent), in: threadID, turnID: turnID,
             clearsPendingAttachments: false, wakeNotification: notification)
@@ -843,12 +864,10 @@ extension AskSessionStore {
                 for index in chat.delegatedTasks.indices { chat.delegatedTasks[index].delivery.dispose() }
             }
         }
-        let removed = pendingBackgroundTasksByThread.removeValue(forKey: threadID) ?? []
-        for task in removed { orchestration.onCancelBackgroundTask?(threadID, task.id) }
         let watched = awaitedBackgroundTasks(for: threadID)
-        orchestration.onCancelAllBackgroundTasks?(threadID)
+        for provider in orchestration.pendingWorkProviders where provider.endsWithTurn { provider.cancelAll(threadID) }
         let kept = Set(awaitedBackgroundTasks(for: threadID).map(\.id))
-        names += (removed + watched.filter { !kept.contains($0.id) }).map(\.title)
+        names += watched.filter { !kept.contains($0.id) }.map(\.title)
         guard !names.isEmpty else { return }
         backgroundWorkRevision &+= 1
         noteStopped(names, in: threadID)

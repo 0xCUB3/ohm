@@ -41,8 +41,6 @@ final class AskThreadArchive {
 
     func hasFailed(_ id: UUID) -> Bool { failedThreadIDs.contains(id) }
 
-    func markFailed(_ id: UUID) { failedThreadIDs.insert(id) }
-
     func clearFailure(_ id: UUID) { failedThreadIDs.remove(id) }
 
     func hasCachedTurns(_ id: UUID) -> Bool { coldReadCache[id] != nil }
@@ -50,8 +48,6 @@ final class AskThreadArchive {
     func cachedTurns(for id: UUID) -> [BrowserAskTurn]? { coldReadCache[id] }
 
     func isHydrating(_ id: UUID) -> Bool { hydratingThreadIDs.contains(id) }
-
-    func cacheTurns(_ turns: [BrowserAskTurn], for id: UUID) { coldReadCache[id] = turns }
 
     func removeCachedTurns(for id: UUID) { coldReadCache.removeValue(forKey: id) }
 
@@ -105,7 +101,7 @@ final class AskThreadArchive {
         let task = Task { [weak self] in
             let result: Result<[BrowserAskTurn], Error> = await withCheckedContinuation { continuation in
                 queue.async {
-                    let loaded = Result { try Self.readChecked(BrowserAskThread.self, from: url).turns }
+                    let loaded = Result { try Self.readTurns(from: url) }
                     continuation.resume(returning: loaded)
                 }
             }
@@ -129,13 +125,13 @@ final class AskThreadArchive {
         if OhmLocalArchiveQueue.hasPending(url) {
             if waitForPendingWrite {
                 result = OhmLocalArchiveQueue.queue.sync {
-                    Result { try Self.readChecked(BrowserAskThread.self, from: url).turns }
+                    Result { try Self.readTurns(from: url) }
                 }
             } else {
                 return .deferredToAsync
             }
         } else {
-            result = Result { try Self.readChecked(BrowserAskThread.self, from: url).turns }
+            result = Result { try Self.readTurns(from: url) }
         }
         switch result {
         case .success(let turns):
@@ -174,7 +170,8 @@ final class AskThreadArchive {
         }.value
     }
 
-    nonisolated static func writeChecked<Value: Encodable>(_ value: Value, to url: URL) throws {
+    /// Writes `value` with any credential its strings hold redacted.
+    nonisolated static func write<Value: Encodable>(_ value: Value, to url: URL) throws {
         let encoded = try OhmLocalArchiveQueue.encoder.encode(value)
         let data = OhmLocalArchiveQueue.redactJSONStrings(encoded)
         try FileManager.default.createDirectory(
@@ -182,9 +179,8 @@ final class AskThreadArchive {
         try data.write(to: url, options: .atomic)
     }
 
-    nonisolated static func readChecked<Value: Decodable>(_ type: Value.Type, from url: URL) throws -> Value {
-        let data = try Data(contentsOf: url)
-        return try OhmLocalArchiveQueue.decoder.decode(type, from: data)
+    nonisolated private static func readTurns(from url: URL) throws -> [BrowserAskTurn] {
+        try OhmLocalArchiveQueue.decoder.decode(BrowserAskThread.self, from: Data(contentsOf: url)).turns
     }
 
     // MARK: - Mutators

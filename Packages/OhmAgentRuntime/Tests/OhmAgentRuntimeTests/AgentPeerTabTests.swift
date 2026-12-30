@@ -285,7 +285,7 @@ private actor TwoMacBridge: StubOhmBrowserBridge {
                 copiedURLString: "https://news.test/")
         ] + opened
     }
-    func readPage(tabID: UUID) async throws -> AgentPageReadResult {
+    func readPage(tabID: UUID, options: AgentPageReadOptions) async throws -> AgentPageReadResult {
         localWork.append("read")
         return AgentPageReadResult(title: "News", url: "https://news.test/", paragraphs: ["Hello"], links: [])
     }

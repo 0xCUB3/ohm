@@ -91,10 +91,19 @@ extension AskSessionStore {
         return !wasPaired || deviceLink.pairedMacs.contains { $0.id == mac }
     }
 
-    /// Has chat `id` work in `folder`, on that folder's Mac, where the chat moves with what was said. A running chat
-    /// stays on its Mac. One nobody wrote in yet takes the agent the folder's chats start with.
-    func setFolder(_ folder: AskFolder, for id: UUID) {
-        if let chat = threadMetadata(id), chat.hostDeviceID != folder.hostID {
+    /// Has chat `id`, or the new one of Space `id`, work in `folder`, on that folder's Mac, where the chat moves with what
+    /// was said. A running chat stays on its Mac. One nobody wrote in yet takes the agent the folder's chats start with.
+    func setFolder(_ folder: AskFolder, for id: UUID?) {
+        guard let id, let chat = threadMetadata(id) else {
+            var destination = composers[id]?.destination ?? .init()
+            if destination.folder?.hostID != folder.hostID || entry(of: folder).settings.providerID != nil {
+                destination = .init()
+            }
+            destination.folder = folder
+            composers[id, default: .init()].destination = destination
+            return
+        }
+        if chat.hostDeviceID != folder.hostID {
             guard !chat.hasTurns else {
                 guard let mac = macs(toMove: id).first(where: { $0.id == folder.hostID }) else { return }
                 return move(id, to: mac, bringsFolder: false, path: folder.path)

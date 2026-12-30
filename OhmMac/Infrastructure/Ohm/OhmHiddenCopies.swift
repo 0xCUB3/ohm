@@ -128,7 +128,9 @@ final class OhmHiddenCopies {
     /// The copies open now, oldest first.
     var ids: [UUID] { copies.sorted { $0.value.openedAt < $1.value.openedAt }.map(\.key) }
 
+    /// Keeps copy `id` open until `endUse(_:)`. A tab that is no copy needs no keeping.
     func beginUse(_ id: UUID) {
+        guard copies[id] != nil else { return }
         inFlightCounts[id, default: 0] += 1
     }
 

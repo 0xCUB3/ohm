@@ -28,16 +28,19 @@ private actor ProjectBridge: StubOhmBrowserBridge {
         self.url = url?.absoluteString ?? self.url
         return summary
     }
-    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
-        -> AgentSnapshotResult
+    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?)
+        async throws -> AgentSnapshotResult
     {
         AgentSnapshotResult(tree: "", diff: "", generation: 1, url: url, title: "Page", refsCount: 0)
     }
-    func readPage(tabID: UUID) async throws -> AgentPageReadResult {
+    func readPage(tabID: UUID, options: AgentPageReadOptions) async throws -> AgentPageReadResult {
         AgentPageReadResult(
             title: "Page", url: url, paragraphs: [pages[url]?.text ?? ""], links: pages[url]?.links ?? [])
     }
-    func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
+    func act(
+        tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?,
+        place: AgentActPlace
+    ) async throws -> AgentActResult {
         AgentActResult(ok: true, ref: ref, action: action)
     }
 }

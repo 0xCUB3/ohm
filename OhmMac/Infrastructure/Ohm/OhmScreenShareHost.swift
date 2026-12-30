@@ -337,12 +337,6 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         continuation?.resume(returning: response)
     }
 
-    static func makeConsentPromptView(
-        peerName: String, onResponse: @escaping (NSApplication.ModalResponse) -> Void = { _ in }
-    ) -> some View {
-        OhmScreenControlPromptView(peerName: peerName, onResponse: onResponse)
-    }
-
     private func authorized(_ owner: Grant, peer: PeerContext, current: Bool, eligible: Bool) -> Bool {
         let device = bridge.device(fingerprint: peer.publicKeyFingerprint)
         let controlStillAllowed = !owner.persistedControl || device?.allowsScreenControl == true

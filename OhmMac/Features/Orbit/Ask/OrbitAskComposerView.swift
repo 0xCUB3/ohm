@@ -41,12 +41,6 @@ struct OrbitAskComposerView: View {
         let document: Int
     }
 
-    private struct MentionTabSearchKey: Equatable {
-        let spaceID: UUID
-        let revision: BrowserSessionRevision
-        let query: String
-    }
-
     /// Wraps context chips onto multiple lines while keeping each chip within the container width.
     private struct ChipMaxWidthKey: LayoutValueKey {
         static let defaultValue: CGFloat = .infinity
@@ -180,11 +174,9 @@ struct OrbitAskComposerView: View {
     // MARK: - Variables
 
     let ask: AskSessionStore
-    var drafts: OrbitAskDraftState? = nil
     let quoting: OrbitAskQuoting
     let model: BrowserRootModel?
     let thread: BrowserAskThread?
-    let host: BrowserAskHost?
     let isFullTab: Bool
     var isVisible: Bool = true
     let readingWidth: CGFloat
@@ -208,8 +200,6 @@ struct OrbitAskComposerView: View {
     @State private var selectedRowID: String?
     @State private var suggestionsDismissed = false
     @State private var files: [String] = []
-    @State private var mentionTabItems: [OrbitPaletteNavigationItem] = []
-    @State private var mentionTabResultKey: MentionTabSearchKey?
     @State private var showsFolderPicker = false
     @State private var showsMenuFolderPicker = false
     @State private var showsModels = false
@@ -247,13 +237,13 @@ struct OrbitAskComposerView: View {
     private var showsSuggestions: Bool {
         (isCommandQuery || mention != nil) && !suggestionsDismissed && isComposerFocused
     }
+    /// The chat shown, or the one the first message would start.
+    private var chat: BrowserAskThread { thread ?? ask.unsavedChat(in: chatID) }
+    private var host: BrowserAskHost? { ask.host(of: chat) }
     private var targetHostID: UUID? { host?.id }
     private var hostProviders: [BrowserAskProvider] { ask.providers(for: targetHostID) }
     private var resolvedModelSelection: ModelSelection {
-        let (pid, mid, _) =
-            thread.map(ask.selection)
-            ?? drafts?.selection(in: chatID, fallbackFolder: askFolder, ask: ask)
-            ?? ask.defaultSelection(for: askFolder)
+        let (pid, mid, _) = ask.selection(of: chat)
         let provider =
             ask.provider(pid, for: targetHostID) ?? hostProviders.first(where: \.isReady) ?? hostProviders.first
         let model = provider?.models.first { $0.id == mid } ?? provider?.defaultModel
@@ -275,28 +265,8 @@ struct OrbitAskComposerView: View {
         let own = [AskSideQuestion.command, AskForkCommand.command]
         return own + offer.commands.filter { command in !own.contains { $0.isRun(by: "/" + command.name) } }
     }
-    private var resolvedBlocker: BrowserAskReadiness? {
-        if let thread { return ask.blocker(in: thread) }
-        guard host?.isLocal == true else { return nil }
-        let readiness = ask.readiness(of: resolvedModelSelection.providerID ?? ask.defaultProviderID)
-        return readiness.canSend ? nil : readiness
-    }
-    private var resolvedSendBlocker: String? {
-        if let thread { return ask.sendBlocker(in: thread) }
-        if host?.isLocal == true,
-            AskSessionStore.isOnDeviceOnlyProvider(resolvedModelSelection.providerID),
-            ask.hasFoundProviders, ask.provider(resolvedModelSelection.providerID) == nil
-        {
-            return String(
-                localized: "On-device Apple Intelligence isn’t available right now. Choose another agent to continue.")
-        }
-        if let blocker = resolvedBlocker { return blocker.guidance ?? blocker.title }
-        if ask.hasLockedAttachedPage(for: chatID) {
-            return String(localized: "Unlock the Space this chat uses to go on.")
-        }
-        guard let host else { return String(localized: "Pair a Mac to use Agents on this device.") }
-        return host.isReachable ? nil : String(localized: "\(host.name) is offline.")
-    }
+    private var resolvedBlocker: BrowserAskReadiness? { ask.blocker(in: chat) }
+    private var resolvedSendBlocker: String? { ask.sendBlocker(in: chat) }
     private var isShutOut: Bool { model?.browser.isPrivateBrowsing == true || model?.selectedSpaceIsLocked == true }
     private var offer: AskOffer {
         model == nil || isShutOut || resolvedSendBlocker != nil ? .init() : ask.offer(for: thread?.id)
@@ -398,19 +368,12 @@ struct OrbitAskComposerView: View {
         }
     }
     private var folder: String? {
-        guard let thread else { return askFolder.hostID == nil ? askFolder.path : nil }
-        return thread.hostDeviceID == nil && model != nil && !isShutOut ? thread.workspacePath : nil
+        let chat = chat
+        return chat.hostDeviceID == nil && model != nil && !isShutOut ? chat.workspacePath : nil
     }
     private var fileSearch: [String]? {
         guard let mention, mention.kind == .tabOrFile, let folder else { return nil }
         return [folder, mention.query]
-    }
-    private var mentionTabSearchKey: MentionTabSearchKey? {
-        guard isVisible, !isShutOut, let mention, mention.kind == .tabOrFile,
-            let model, let space = model.browser.shownSpace, !model.lockedSpaceIDs.contains(space.id)
-        else { return nil }
-        return MentionTabSearchKey(
-            spaceID: space.id, revision: model.browser.sessionRevision, query: mention.query)
     }
     private var attachableTabs: [TabStateModel] {
         guard isVisible, let model, !isShutOut else { return [] }
@@ -420,19 +383,9 @@ struct OrbitAskComposerView: View {
             .sorted { $0.lastActivatedAt > $1.lastActivatedAt }
     }
     private func tabRows(matching query: String) -> [OrbitAskSuggestion] {
-        guard !isShutOut, let model, let space = model.browser.shownSpace,
-            !model.lockedSpaceIDs.contains(space.id), let key = mentionTabSearchKey
-        else { return [] }
-        let items: [OrbitPaletteNavigationItem]
-        if mentionTabResultKey == key {
-            items = mentionTabItems
-        } else if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            items = model.browser.askTabs(matching: "", lockedSpaceIDs: model.lockedSpaceIDs)
-        } else {
-            return []
-        }
-        guard !items.isEmpty else { return [] }
+        guard isVisible, !isShutOut, let model else { return [] }
         let attached = Set(ask.attachedTabs(for: chatID) + [pageTabID].compactMap(\.self))
+        let items = model.browser.askTabs(matching: query, lockedSpaceIDs: model.lockedSpaceIDs)
         return items.tabs(notAttached: attached).map { id, item in
             OrbitAskSuggestion(
                 id: item.id, title: item.title, subtitle: item.subtitle, symbol: item.symbol,
@@ -479,8 +432,8 @@ struct OrbitAskComposerView: View {
                 }
                 .frame(maxWidth: readingWidth)
             }
-            if let hostNotice {
-                Text(verbatim: hostNotice).font(.subheadline).foregroundStyle(.secondary)
+            ForEach([hostNotice, ask.saveFailure].compactMap(\.self), id: \.self) { notice in
+                Text(verbatim: notice).font(.subheadline).foregroundStyle(.secondary)
                     .frame(maxWidth: readingWidth, alignment: .leading)
             }
             if let thread {
@@ -493,7 +446,7 @@ struct OrbitAskComposerView: View {
                 contextChipRow
                 OrbitAskComposerTextView(
                     composerID: AnyHashable(
-                        ComposerIdentity(chatID: chatID, draftRevision: thread == nil ? (drafts?.revision ?? 0) : 0)),
+                        ComposerIdentity(chatID: chatID, draftRevision: thread == nil ? ask.composerSwaps : 0)),
                     text: draftBinding, caret: $caret, ghost: ghost, fontSize: Self.composerFontSize,
                     focusRequest: focusRequest + localFocusRequest, isFocused: $isComposerFocused,
                     isVisible: isVisible,
@@ -583,14 +536,10 @@ struct OrbitAskComposerView: View {
         }
         .onChange(of: model?.browser.shownSpace?.id) { _, _ in
             selectedRowID = nil
-            mentionTabItems = []
-            mentionTabResultKey = nil
             ask.cancelScheduledPrewarm(clearDraftReservation: true)
         }
         .onChange(of: isShutOut) {
             if isShutOut {
-                mentionTabItems = []
-                mentionTabResultKey = nil
                 if isDictatingHere { dictation.cancel() }
                 ask.cancelScheduledPrewarm(clearDraftReservation: true)
             }
@@ -624,36 +573,6 @@ struct OrbitAskComposerView: View {
             }
             let found = await WorkspaceFileSearch.shared.files(matching: fileSearch[1], in: fileSearch[0])
             if !Task.isCancelled { files = found }
-        }
-        .task(id: mentionTabSearchKey) {
-            guard let key = mentionTabSearchKey, let model,
-                let snapshot = model.browser.askTabMentionSnapshot(lockedSpaceIDs: model.lockedSpaceIDs)
-            else {
-                mentionTabItems = []
-                mentionTabResultKey = nil
-                return
-            }
-            let matched: [AskTabMentionSnapshot.Entry]
-            if key.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                matched = snapshot.entries
-            } else {
-                matched = await Task.detached(priority: .userInitiated) {
-                    snapshot.matching(key.query)
-                }.value
-            }
-            guard !Task.isCancelled, !isShutOut, let liveModel = self.model,
-                let space = liveModel.browser.shownSpace, space.id == key.spaceID,
-                !liveModel.lockedSpaceIDs.contains(space.id),
-                liveModel.browser.sessionRevision == key.revision,
-                mentionTabSearchKey == key
-            else { return }
-            let favicons = liveModel.browser.core.state.favicons
-            mentionTabItems = matched.map { entry in
-                OrbitPaletteNavigationItem(
-                    id: entry.id.uuidString, title: entry.title, subtitle: entry.subtitle, symbol: "globe",
-                    faviconData: favicons.icon(of: entry.id)?.data, kind: .tab, action: .switchToTab(entry.id))
-            }
-            mentionTabResultKey = key
         }
         .task(id: errorWatch) {
             devErrors = nil
@@ -812,8 +731,8 @@ struct OrbitAskComposerView: View {
     }
 
     private var askFolder: AskFolder {
-        if let thread { return AskFolder(hostID: thread.hostDeviceID, path: thread.workspacePath) }
-        return drafts?.folder(in: chatID, defaultPath: startingFolder) ?? AskFolder(path: startingFolder)
+        let chat = chat
+        return AskFolder(hostID: chat.hostDeviceID, path: chat.workspacePath)
     }
 
     private func folderPicker(onDismiss: @escaping () -> Void) -> some View {
@@ -834,12 +753,7 @@ struct OrbitAskComposerView: View {
 
     private func choose(_ chosen: AskFolder) {
         guard chosen.hostID == nil, let path = chosen.path else {
-            if let thread {
-                ask.setFolder(chosen, for: thread.id)
-            } else {
-                drafts?.setFolder(chosen, in: chatID, ask: ask)
-            }
-            return
+            return ask.setFolder(chosen, for: chatID)
         }
         let origin = originCheck()
         Task {
@@ -849,18 +763,8 @@ struct OrbitAskComposerView: View {
                 return
             }
             guard origin.isCurrent() else { return }
-            let approvedFolder = AskFolder(path: approved)
-            if let activeID = origin.id, ask.thread(activeID) != nil {
-                ask.setFolder(approvedFolder, for: activeID)
-            } else {
-                drafts?.setFolder(approvedFolder, in: origin.id, ask: ask)
-            }
+            ask.setFolder(AskFolder(path: approved), for: origin.id)
         }
-    }
-
-    private var startingFolder: String? {
-        guard let model, !isShutOut else { return nil }
-        return ask.startingFolder(in: model.browser.shownSpace?.id)
     }
 
     private var contextChips: [ContextChip] {
@@ -877,14 +781,7 @@ struct OrbitAskComposerView: View {
                     site: mac?.name ?? "",
                     icon: isThere ? .folder(ask.entry(of: folder)) : .symbol("folder.badge.questionmark"),
                     truncation: .tail,
-                    remove: {
-                        let cleared = AskFolder(hostID: folder.hostID)
-                        if let thread {
-                            ask.setFolder(cleared, for: thread.id)
-                        } else {
-                            drafts?.setFolder(cleared, in: id, ask: ask)
-                        }
-                    }))
+                    remove: { ask.setFolder(AskFolder(hostID: folder.hostID), for: id) }))
         } else if let mac {
             chips.append(ContextChip(id: "folder", title: mac.name, icon: .symbol(mac.symbol)))
         }
@@ -1348,11 +1245,7 @@ struct OrbitAskComposerView: View {
     private var modelControls: some View {
         let providers = hostProviders
         let selection = resolvedModelSelection
-        let currentSelection =
-            thread.map(ask.selection)
-            ?? drafts?.selection(in: chatID, fallbackFolder: askFolder, ask: ask)
-            ?? ask.defaultSelection(for: askFolder)
-        let effortID = currentSelection.effortID ?? selection.model?.defaultEffortID
+        let effortID = ask.selection(of: chat).effortID ?? selection.model?.defaultEffortID
         let actual =
             selection.model?.id == "default"
             ? selection.provider?.models.first { $0.id == thread?.turns.last?.modelTitle } : nil
@@ -1455,11 +1348,7 @@ struct OrbitAskComposerView: View {
 
     private func choose(_ model: BrowserAskModel, of provider: BrowserAskProvider, effortID: String?) {
         guard !isShutOut else { return }
-        if let thread {
-            ask.setModel(providerID: provider.id, modelID: model.id, effortID: effortID, for: thread.id)
-        } else {
-            drafts?.setModel(providerID: provider.id, modelID: model.id, effortID: effortID, in: chatID, ask: ask)
-        }
+        ask.setModel(providerID: provider.id, modelID: model.id, effortID: effortID, for: chatID)
     }
 
     private var micButton: some View {
@@ -1583,10 +1472,9 @@ struct OrbitAskComposerView: View {
                     repoPath: repoPath, taskID: UUID(), title: title)
                 let setup = await OhmHooksEngine().runWorktreeSetupScript(in: created.path, repoRoot: repoPath)
                 let approved = await OhmWorkspaceService().approveUserSelectedFolder(created.path) ?? created.path
-                let targetID =
-                    origin.id.flatMap { ask.thread($0) != nil ? $0 : nil }
-                    ?? (origin.isCurrent() ? ensureActiveThread().id : nil)
-                if let targetID { ask.setFolder(AskFolder(path: approved), for: targetID) }
+                if origin.id.flatMap(ask.threadMetadata) != nil || origin.isCurrent() {
+                    ask.setFolder(AskFolder(path: approved), for: origin.id)
+                }
                 let message =
                     setup.succeeded
                     ? String(localized: "Moved to worktree \(created.branch)")
@@ -1599,24 +1487,15 @@ struct OrbitAskComposerView: View {
     private func submitAsk(steer: Bool = false) {
         quoting.save()
         guard canSubmitAsk else { return }
-        let (sideQuestion, fork) = (sideQuestion, fork)
         // The command alone shows what to write after it.
         if sideQuestion?.words.isEmpty == true { return replaceDraft("/\(AskSideQuestion.command.name) ") }
-        let (pendingID, typedPrompt, quotes, pageTab, pageErrors) = (
-            chatID, trimmedPrompt, quotes, pageTab, pageErrors
-        )
-        let files = attachments + elements.compactMap(\.picture)
-        if let refusal = refusal(of: files) {
+        if let refusal = ask.refusal(of: trimmedPrompt, from: chatID)
+            ?? refusal(of: ask.filesToSend(from: chatID))
+        {
             BrowserNoticeCenter.shared.post(.failure(refusal))
             return
         }
-        let elements = elements.map { element in
-            var sent = element
-            sent.picture = nil
-            return sent
-        }
-        let tabs = attachedTabs.compactMap { model?.askAttachedTab($0.id) }
-        let active = ensureActiveThread()
+        let typedPrompt = trimmedPrompt
         let prompt =
             !typedPrompt.isEmpty || !quotes.isEmpty
             ? typedPrompt
@@ -1624,47 +1503,21 @@ struct OrbitAskComposerView: View {
                 ? String(localized: "Explain what I picked.")
                 : pageErrors.map { String(localized: "Fix “\($0.headline)”") }
                     ?? String(localized: "What’s in the attached files?")
+        let asksElsewhere = sideQuestion != nil || fork?.words.isEmpty == false
+        let pageTab = pageTab
+        let tabs = attachedTabs.compactMap { model?.askAttachedTab($0.id) }
+        let active = ensureActiveThread()
+        // The chat's own tab goes along by itself, but not to another chat, nor beside other tabs.
         let isOwnTab = !active.turns.isEmpty && pageTab?.id == active.boundTabID && active.hostDeviceID == nil
         var page = ask.attachedPage(for: active.id)
-        if page == nil, !isOwnTab || !tabs.isEmpty || sideQuestion != nil || fork?.words.isEmpty == false {
+        if page == nil, !isOwnTab || !tabs.isEmpty || asksElsewhere {
             page = pageTab.flatMap { model?.askPageContext($0.id) }
         }
-        if !tabs.isEmpty {
-            page = page ?? BrowserAskPageContext(link: nil, title: "")
-            page?.sources = tabs
-        }
-        if !quotes.isEmpty {
-            page = page ?? BrowserAskPageContext(link: nil, title: "")
-            page?.quotes = quotes
-        }
-        if !elements.isEmpty {
-            page = page ?? BrowserAskPageContext(link: nil, title: "")
-            page?.elements = elements
-        }
-        if let pageErrors {
-            page = page ?? BrowserAskPageContext(link: nil, title: "")
-            page?.errors = pageErrors
-        }
-        let boundTabID = isFullTab || active.isRunning || page?.selection != nil ? nil : page?.tabID
-        let isSent =
-            if let sideQuestion {
-                ask.startSideChat(sideQuestion.words, beside: active.id, page: page, attachments: files) != nil
-            } else if let fork {
-                ask.forkChat(active.id, saying: fork.words, page: page, attachments: files) != nil
-            } else {
-                ask.submit(
-                    prompt: prompt, steer: steer, in: active.id, page: page, attachments: files,
-                    boundTabID: boundTabID)
-            }
-        if isSent {
-            ask.setDraft("", for: active.id)
-            ask.setAttachments([], for: pendingID)
-            ask.setQuotes([], for: pendingID)
-            ask.setElements([], for: pendingID)
-            ask.setPageErrors(nil, for: pendingID)
-        } else if fork != nil {
-            BrowserNoticeCenter.shared.post(.failure(String(localized: "There’s no finished reply to fork from yet.")))
-        }
+        let bindsTab = !isFullTab && !active.isRunning && page?.selection == nil
+        let submission = ask.submitComposer(
+            of: active.id, saying: prompt, steer: steer, page: page, tabs: tabs,
+            boundTabID: bindsTab ? page?.tabID : nil)
+        if case .refused(let reason?) = submission { BrowserNoticeCenter.shared.post(.failure(reason)) }
     }
 }
 

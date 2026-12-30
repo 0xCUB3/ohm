@@ -172,7 +172,7 @@ struct OrbitMobilePromptOptions: View {
     private var isRunning: Bool { model.shownChatSummary?.isRunning == true }
     /// The Mac whose models show, while the app is in front.
     private var shownMacID: UUID? { scenePhase == .active ? model.askMac?.id : nil }
-    private var isTargetReachable: Bool { model.askMac?.isReachable ?? model.canAskLocally }
+    private var isTargetReachable: Bool { model.askTargetIsReachable }
     private var providers: [BrowserAskProvider] {
         if let mac = model.askMac { return ask?.providers(for: mac.id) ?? [] }
         return model.canAskLocally ? (ask?.providers(for: nil) ?? []) : []
@@ -180,9 +180,8 @@ struct OrbitMobilePromptOptions: View {
 
     /// The provider and model the next prompt runs on.
     private var selection: ModelSelection? {
-        guard let ask else { return nil }
-        let metadata = model.shownChatID.flatMap { ask.threadMetadata($0) }
-        let (id, modelID, effortID) = metadata.map(ask.selection) ?? ask.defaultSelection(for: model.askFolder)
+        guard let ask, let chat = model.askChat else { return nil }
+        let (id, modelID, effortID) = ask.selection(of: chat)
         guard
             let provider = ask.provider(id, for: model.askMac?.id)
                 ?? providers.first(where: \.isReady) ?? providers.first
@@ -682,8 +681,8 @@ struct OrbitMobileAskDraftAttachments: View {
     }
 }
 
-/// Says a Mac is out of reach, and that nothing typed is lost.
-struct OrbitMobileAskOfflineNotice: View {
+/// Says what keeps the next prompt from going or being kept, such as a Mac that is out of reach, which it tries again.
+struct OrbitMobileAskProblems: View {
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
@@ -692,11 +691,16 @@ struct OrbitMobileAskOfflineNotice: View {
     // MARK: - Body
 
     var body: some View {
-        if let mac = model.askMac, !mac.isReachable {
+        let problems = model.askProblems
+        if !problems.isEmpty {
             HStack(spacing: 8) {
-                Text("\(mac.name) is offline. Your draft is saved.")
-                    .foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
-                Button("Retry") { retry(mac.id) }.disabled(isRetrying)
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(problems, id: \.self) { Text(verbatim: $0) }
+                }
+                .foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                if let mac = model.askMac, !mac.isReachable {
+                    Button("Retry") { retry(mac.id) }.disabled(isRetrying)
+                }
             }
             .font(.footnote).padding(.horizontal, 4)
         }

@@ -21,6 +21,8 @@ final class BrowserSpaceAccessController {
 
     private let core: OhmKernel
     private let authenticator: any BrowserDeviceAuthenticating
+    /// Hears of a Space its owner just opened.
+    var onUnlocked: ((UUID) -> Void)?
 
     /// Every locked Space, across the core's workspaces.
     var lockedSpaceIDs: Set<UUID> {
@@ -75,7 +77,9 @@ final class BrowserSpaceAccessController {
         }
         _ = try? core.send(FinishUnlockingSpace(spaceID: space.id, requestID: request, authenticated: isOwner))
         if let failure { throw failure }
-        return !isLocked(space)
+        guard !isLocked(space) else { return false }
+        onUnlocked?(space.id)
+        return true
     }
 
     /// Whether a Space that asks for its owner is open now, so there is something to lock again.

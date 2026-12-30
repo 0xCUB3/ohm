@@ -34,7 +34,6 @@ extension OhmIntelligenceHost {
                     return host
                 },
                 onMemoryPressure: {
-                    await MainActor.run { browser.reapIdleAgentTabs(aggressively: true) }
                     await MainActor.run { consolidation?.distiller.relieveMemoryPressure() }
                     await localBackend?.relieveMemoryPressure()
                     await OhmMenuBarWatcher.shared.relieveMemoryPressure()
@@ -52,11 +51,8 @@ extension OhmIntelligenceHost {
                 ask?.orchestrationHost(for: threadID, turnID: turnID)
             }
             localBackend?.enqueueWakeHandler = {
-                [weak ask = intelligence.ask] threadID, source, outcome, summary, taskIDs, prompt, mode, generation in
-                guard let ask else { return }
-                let notification = AskWakeNotification(
-                    source: source, outcome: outcome, summary: summary, taskIDs: taskIDs)
-                ask.enqueueWake(notification, prompt: prompt, in: threadID, mode: mode, generation: generation)
+                [weak ask = intelligence.ask] notification, prompt, threadID, generation in
+                ask?.enqueueWake(notification, prompt: prompt, in: threadID, generation: generation)
             }
             localBackend?.onBackgroundWorkChanged = { [weak ask = intelligence.ask] in
                 ask?.notifyBackgroundWorkChanged()
@@ -65,13 +61,11 @@ extension OhmIntelligenceHost {
             // keep standing fresh-session routines (like daily digests) out of the waiting bar.
             intelligence.ask.registerPendingWorkProvider(
                 AskSessionStore.PendingWorkProvider(
-                    id: "scheduled-tasks",
+                    id: "scheduled-tasks", endsWithTurn: false,
                     tasks: { [weak localBackend, weak ask = intelligence.ask] threadID in
                         guard let store = localBackend?.liveScheduledTaskStore else { return [] }
-                        let fallbackStart =
-                            ask?.threadMetadataSnapshot(threadID)?.turns.last?.finishedAt
-                            ?? ask?.threadMetadataSnapshot(threadID)?.updatedAt
-                            ?? Date.distantPast
+                        let chat = ask?.threadMetadataSnapshot(threadID)
+                        let fallbackStart = chat?.turns.last?.finishedAt ?? chat?.updatedAt ?? Date.distantPast
                         return store.activeWaitingTasks(for: threadID).map { task in
                             AskPendingBackgroundTask(
                                 id: task.id.uuidString, source: .scheduledTask, title: task.title,
@@ -79,115 +73,23 @@ extension OhmIntelligenceHost {
                         }
                     },
                     cancelTask: { [weak localBackend] threadID, taskID in
-                        guard let store = localBackend?.liveScheduledTaskStore, let uuid = UUID(uuidString: taskID),
-                            let task = store.activeWaitingTasks(for: threadID).first(where: { $0.id == uuid })
+                        guard let store = localBackend?.liveScheduledTaskStore,
+                            let task = store.activeWaitingTasks(for: threadID).first(where: {
+                                $0.id.uuidString == taskID
+                            })
                         else { return false }
-                        if task.schedule.isOnce {
-                            return
-                                (try? store.delete(
-                                    id: uuid, ownerThreadID: task.ownerThreadID, ownerSpaceID: task.ownerSpaceID))
-                                != nil
-                        }
-                        return
-                            (try? store.pause(
-                                id: uuid, ownerThreadID: task.ownerThreadID, ownerSpaceID: task.ownerSpaceID)) != nil
+                        return endWait(for: task, in: store)
                     },
                     cancelAll: { [weak localBackend] threadID in
                         guard let store = localBackend?.liveScheduledTaskStore else { return }
-                        for task in store.activeWaitingTasks(for: threadID) {
-                            if task.schedule.isOnce {
-                                try? store.delete(
-                                    id: task.id, ownerThreadID: task.ownerThreadID, ownerSpaceID: task.ownerSpaceID)
-                            } else {
-                                _ = try? store.pause(
-                                    id: task.id, ownerThreadID: task.ownerThreadID, ownerSpaceID: task.ownerSpaceID)
-                            }
-                        }
+                        for task in store.activeWaitingTasks(for: threadID) { _ = endWait(for: task, in: store) }
                     }))
             intelligence.ask.registerPendingWorkProvider(
                 AskSessionStore.PendingWorkProvider(
-                    id: "handoff-watches",
-                    tasks: { [weak localBackend] threadID in
-                        (localBackend?.handoffWatchSnapshots(in: threadID) ?? []).map {
-                            AskPendingBackgroundTask(
-                                id: $0.id.uuidString, source: .monitor, title: $0.title, startedAt: $0.startedAt)
-                        }
-                    },
-                    cancelTask: { [weak localBackend] threadID, taskID in
-                        localBackend?.cancelHandoffWatch(id: taskID, in: threadID) == true
-                    },
-                    cancelAll: { [weak localBackend] in localBackend?.cancelAllHandoffWatches(in: $0) }))
-            intelligence.ask.registerPendingWorkProvider(
-                AskSessionStore.PendingWorkProvider(
-                    id: "pr-watches",
-                    tasks: { [weak localBackend] threadID in
-                        (localBackend?.livePullRequestWatcher?.watches(forThread: threadID) ?? []).map {
-                            let repository = $0.repository.split(separator: "/").last.map(String.init) ?? $0.repository
-                            return AskPendingBackgroundTask(
-                                id: $0.id.uuidString, source: .monitor, title: "\(repository) #\($0.prNumber)",
-                                startedAt: $0.startedAt)
-                        }
-                    },
-                    cancelTask: { [weak localBackend] threadID, taskID in
-                        localBackend?.cancelPRWatch(id: taskID, in: threadID) == true
-                    },
-                    cancelAll: { [weak localBackend] in localBackend?.cancelAllPRWatches(in: $0) }))
-            intelligence.ask.registerPendingWorkProvider(
-                AskSessionStore.PendingWorkProvider(
-                    id: "watched-commands",
-                    tasks: { [weak localBackend] threadID in
-                        (localBackend?.commandWatchSnapshots(in: threadID) ?? []).map {
-                            AskPendingBackgroundTask(
-                                id: $0.id.uuidString, source: .backgroundTask, title: $0.title,
-                                startedAt: $0.startedAt, command: $0.command,
-                                output: $0.output.isEmpty ? nil : $0.output)
-                        }
-                    },
-                    cancelTask: { [weak localBackend] threadID, taskID in
-                        localBackend?.cancelCommandWatch(id: taskID, in: threadID) == true
-                    },
-                    cancelAll: { [weak localBackend] in localBackend?.cancelAllCommandWatches(in: $0) }))
-            intelligence.ask.registerPendingWorkProvider(
-                AskSessionStore.PendingWorkProvider(
-                    id: "watched-downloads",
-                    tasks: { [weak localBackend] threadID in
-                        (localBackend?.downloadWatchSnapshots(in: threadID) ?? []).map {
-                            AskPendingBackgroundTask(
-                                id: $0.id.uuidString, source: .download, title: $0.title,
-                                startedAt: $0.startedAt, output: $0.progress)
-                        }
-                    },
-                    cancelTask: { [weak localBackend] threadID, taskID in
-                        localBackend?.cancelDownloadWatch(id: taskID, in: threadID) == true
-                    },
-                    cancelAll: { [weak localBackend] in localBackend?.cancelAllDownloadWatches(in: $0) }))
-            intelligence.ask.registerPendingWorkProvider(
-                AskSessionStore.PendingWorkProvider(
-                    id: "harness-background-tasks",
-                    tasks: { [weak localBackend] threadID in
-                        (localBackend?.harnessBackgroundTasks(in: threadID) ?? []).map { task in
-                            let source: AskWakeSource =
-                                switch task.kind.lowercased() {
-                                case "subagent", "local_agent", "remote_agent", "in_process_teammate",
-                                    "local_workflow", "collabagenttoolcall":
-                                    .delegatedTask
-                                case "monitor": .monitor
-                                case "timer": .scheduledTask
-                                default: .backgroundTask
-                                }
-                            return AskPendingBackgroundTask(
-                                id: task.id, source: source, title: task.title, startedAt: task.startedAt,
-                                command: task.command, output: task.output)
-                        }
-                    },
-                    cancelTask: { [weak localBackend] threadID, taskID in
-                        localBackend?.cancelHarnessBackgroundTask(id: taskID, in: threadID) == true
-                    },
-                    cancelAll: { [weak localBackend] in localBackend?.cancelAllHarnessBackgroundTasks(in: $0) }))
-            // Stopping a chat's turn ends what it watches, though not what it scheduled.
-            intelligence.ask.orchestration.onCancelAllBackgroundTasks = { [weak localBackend] in
-                localBackend?.cancelAllTrackedBackgroundTasks(in: $0)
-            }
+                    id: "jobs",
+                    tasks: { [weak localBackend] in localBackend?.jobs(in: $0) ?? [] },
+                    cancelTask: { [weak localBackend] in localBackend?.cancelJob($1, in: $0) == true },
+                    cancelAll: { [weak localBackend] in localBackend?.cancelAllJobs(in: $0) }))
             localBackend?.scheduledTaskDeliverer = { [weak ask = intelligence.ask] task in
                 guard let ask else { return false }
                 return await ask.deliverScheduledTask(task)
@@ -261,6 +163,23 @@ extension OhmIntelligenceHost {
             }
             intelligence.ask.readFolder = WorkspaceFolderFacts.facts
             return intelligence
+        }
+    }
+
+    // MARK: - Actions - Schedules
+
+    /// Has no chat wait for `task` any more: a timer goes, and one that repeats is paused.
+    private static func endWait(for task: OhmScheduledTask, in store: OhmScheduledTaskStore) -> Bool {
+        let (thread, space) = (task.ownerThreadID, task.ownerSpaceID)
+        do {
+            if task.schedule.isOnce {
+                try store.delete(id: task.id, ownerThreadID: thread, ownerSpaceID: space)
+            } else {
+                _ = try store.pause(id: task.id, ownerThreadID: thread, ownerSpaceID: space)
+            }
+            return true
+        } catch {
+            return false
         }
     }
 

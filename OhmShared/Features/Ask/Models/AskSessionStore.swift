@@ -54,8 +54,18 @@ enum AskTurnsLoad {
     case unavailable
 }
 
-/// What a chat's next prompt carries, the same in every field that shows the chat. Never saved.
+/// What a chat's next prompt carries, the same in every field that shows the chat. Only its words and files are saved.
 struct AskComposer: Equatable {
+    /// Where a chat that isn't saved yet starts, and what answers there. Nil leaves it to what Ask would choose.
+    struct Destination: Equatable {
+        /// One without a path is the person's choice of no folder.
+        var folder: AskFolder?
+        var providerID: String?
+        var modelID: String?
+        var effortID: String?
+    }
+
+    var destination = Destination()
     var draft = ""
     var page: BrowserAskPageContext?
     var tabs: [UUID] = []
@@ -312,6 +322,10 @@ final class AskSessionStore {
         didSet { UserDefaults.standard.set(modelEfforts, forKey: Self.modelEffortsKey) }
     }
     var composers: [UUID?: AskComposer] = [:]
+    /// What was written for new chats elsewhere, by Space and folder, while the Space's field holds another.
+    @ObservationIgnored var composersSetAside: [UUID?: [AskFolder?: AskComposer]] = [:]
+    /// Counts how often a new chat's field took up other words, so an editor lets go of what it still composes.
+    var composerSwaps = 0
     private var offers: [UUID: AskOffer] = [:]
     /// The message field a sent prompt was last put back in.
     @ObservationIgnored var lastEdit: AskComposerEdit?
@@ -431,8 +445,6 @@ final class AskSessionStore {
     @ObservationIgnored private let draftAttachmentsArchive: OhmLocalArchive<[String: [BrowserAskAttachment]]>
     @ObservationIgnored private var persistedDrafts: [String: String] = [:]
     @ObservationIgnored private var persistedDraftAttachments: [String: [BrowserAskAttachment]] = [:]
-    @ObservationIgnored private var draftsDirty = false
-    @ObservationIgnored private var draftAttachmentsDirty = false
     @ObservationIgnored private let works: AskStepWorkArchive
     @ObservationIgnored let files: AskFileCache
     @ObservationIgnored var sites: OrbitAskSites?
@@ -466,7 +478,6 @@ final class AskSessionStore {
             syncShellStatusIfChanged()
         }
     }
-    @ObservationIgnored var pendingBackgroundTasksByThread: [UUID: [AskPendingBackgroundTask]] = [:]
     @ObservationIgnored var wakeCoalesceDelay: Duration = .milliseconds(80)
     /// How long a task on another Mac is looked for again before the chat that waits for it hears that it can't be.
     @ObservationIgnored var delegatedRetryDelays: [Duration] = [.seconds(2), .seconds(4), .seconds(5)]
@@ -498,6 +509,14 @@ final class AskSessionStore {
     private(set) var answerDeliveries: [UUID: AskAnswerDelivery] = [:]
     var activeTakeover: AskTakeoverRequest?
     @ObservationIgnored let takeover: AskTakeoverController
+
+    /// The one save that may be on its way to the disk.
+    private enum SavePhase {
+        case idle
+        case saving
+        /// Asked for again since, so another follows once this one lands.
+        case savingAgain
+    }
 
     // Lazy persistence and bounded LRU state (all observation-ignored except `hydratingThreadIDs`).
     nonisolated private static var archiveQueue: DispatchQueue { OhmLocalArchiveQueue.queue }
@@ -532,13 +551,17 @@ final class AskSessionStore {
     @ObservationIgnored private var dirtyThreadIDs: Set<UUID> = []
     @ObservationIgnored private var deletedThreadIDs: Set<UUID> = []
     @ObservationIgnored private var persistedThreadIDs: Set<UUID> = []
+    /// Counts each chat's changes, so one made while a save is on its way keeps the chat dirty.
     @ObservationIgnored private var threadEditVersion: [UUID: UInt64] = [:]
-    @ObservationIgnored private var queuedThreadVersion: [UUID: UInt64] = [:]
-    @ObservationIgnored private var persistedThreadVersion: [UUID: UInt64] = [:]
     @ObservationIgnored private var indexDirty = false
     @ObservationIgnored private var indexEditVersion: UInt64 = 0
-    @ObservationIgnored private var queuedIndexVersion: UInt64?
-    @ObservationIgnored private var persistedIndexVersion: UInt64?
+    @ObservationIgnored private var savePhase = SavePhase.idle
+    /// How long after each failed save it is tried again by itself, before the person hears of it.
+    @ObservationIgnored var saveRetryDelays: [Duration] = [.seconds(1), .seconds(5), .seconds(30)]
+    @ObservationIgnored private var saveRetry: Task<Void, Never>?
+    @ObservationIgnored private var saveRetryCount = 0
+    /// What to tell the person while chats still can't be saved after every retry. Nil once a save works again.
+    private(set) var saveFailure: String?
     @ObservationIgnored private(set) var lastArchiveError: String?
     @ObservationIgnored private var hydratedOrder: [UUID] = []
     @ObservationIgnored private var cancellationGeneration: [UUID: UInt64] = [:]
@@ -604,16 +627,18 @@ final class AskSessionStore {
             composers[key] = AskComposer(draft: text)
             persistedDrafts[rawKey] = text
         }
-        for (rawKey, savedAttachments) in draftAttachmentsArchive.read() ?? [:] {
+        let savedAttachmentsByKey = draftAttachmentsArchive.read() ?? [:]
+        for (rawKey, savedAttachments) in savedAttachmentsByKey {
             let key: UUID? = rawKey == Self.newDraftKey ? nil : UUID(uuidString: rawKey)
             guard rawKey == Self.newDraftKey || key != nil else { continue }
             let existing = savedAttachments.filter { FileManager.default.fileExists(atPath: $0.path) }
-            if existing.count != savedAttachments.count { draftAttachmentsDirty = true }
             guard !existing.isEmpty else { continue }
             composers[key, default: .init()].files = existing
             persistedDraftAttachments[rawKey] = existing
         }
-        flushDrafts()
+        if persistedDraftAttachments != savedAttachmentsByKey {
+            draftAttachmentsArchive.writeSoon(persistedDraftAttachments)
+        }
 
         Self.archiveQueue.sync {}
         if let index = indexArchive.read() {
@@ -636,6 +661,7 @@ final class AskSessionStore {
         _threads = index.threads.map { summary in
             var stub = summary.stub
             stub.isQueuePaused = !stub.queue.isEmpty
+            if stub.releaseClaims() { markIndexDirty() }
             persistedThreadIDs.insert(stub.id)
             return stub
         }.sorted { $0.updatedAt > $1.updatedAt }
@@ -678,70 +704,32 @@ final class AskSessionStore {
     }
 
     private func migrateLegacyArchive(_ legacy: [BrowserAskThread]) {
-        var migrated: [BrowserAskThread] = []
-        migrated.reserveCapacity(legacy.count)
-        for loaded in legacy {
+        _threads = legacy.map { loaded in
             var thread = loaded
-            _ = settleLoadedThread(&thread)
+            settleLoadedThread(&thread)
             thread.isQueuePaused = !thread.queue.isEmpty
             thread.spaceID =
                 thread.spaceID
                 ?? thread.turns.reversed().lazy.compactMap { $0.spaceID ?? $0.attachedPage?.spaceID }.first
-            migrated.append(thread)
-        }
-        migrated.sort { $0.updatedAt > $1.updatedAt }
-        migrated.removeAll(where: isBlank)
-        _threads = migrated
+            return thread
+        }.filter { !isBlank($0) }.sorted { $0.updatedAt > $1.updatedAt }
         indexesDirty = true
         syncShellStatusIfChanged()
 
-        let snapshots = migrated.map { (id: $0.id, url: threadArchive(for: $0.id).url, thread: $0.archived) }
-        let indexSnapshot = AskThreadIndex(threads: migrated.map(AskThreadSummary.init(of:)))
-        let indexURL = indexArchive.url
-        let legacyURL = archive.url
-        let backupURL = legacyURL.appendingPathExtension("migrated-backup")
-
-        let migrationResult: Result<Void, Error> = archiveQueue.sync {
+        markIndexDirty()
+        for thread in _threads { markDirty(thread.id) }
+        saveNow()
+        // The old file goes only once all of it is in the new ones.
+        if !indexDirty {
+            let backupURL = archive.url.appendingPathExtension("migrated-backup")
             do {
-                for item in snapshots {
-                    try Self.writeChecked(item.thread, to: item.url)
-                }
-                try Self.writeChecked(indexSnapshot, to: indexURL)
-                let fm = FileManager.default
-                if fm.fileExists(atPath: legacyURL.path) {
-                    if fm.fileExists(atPath: backupURL.path) {
-                        try fm.removeItem(at: backupURL)
-                    }
-                    try fm.moveItem(at: legacyURL, to: backupURL)
-                }
-                return .success(())
+                try? FileManager.default.removeItem(at: backupURL)
+                try FileManager.default.moveItem(at: archive.url, to: backupURL)
             } catch {
-                return .failure(error)
+                lastArchiveError = error.localizedDescription
             }
         }
-
-        switch migrationResult {
-        case .success:
-            lastArchiveError = nil
-            for thread in migrated {
-                persistedThreadIDs.insert(thread.id)
-                persistedThreadVersion[thread.id] = 0
-                threadEditVersion[thread.id] = 0
-            }
-            dirtyThreadIDs.removeAll()
-            indexDirty = false
-            persistedIndexVersion = 0
-            indexEditVersion = 0
-        case .failure(let error):
-            lastArchiveError = error.localizedDescription
-            for thread in migrated {
-                dirtyThreadIDs.insert(thread.id)
-                threadEditVersion[thread.id] = 1
-            }
-            indexDirty = true
-            indexEditVersion = 1
-        }
-        hydratedOrder = migrated.map(\.id).reversed()
+        hydratedOrder = _threads.map(\.id).reversed()
         evictColdThreadsIfNeeded()
     }
 
@@ -1205,6 +1193,9 @@ final class AskSessionStore {
             return String(
                 localized: "On-device Apple Intelligence isn’t available right now. Choose another agent to continue.")
         }
+        if let thread, isWithoutItsDevice(thread) {
+            return String(localized: "The device chosen for this chat isn’t available. Choose another.")
+        }
         if let blocker = blocker(in: thread) { return blocker.guidance ?? blocker.title }
         if hasLockedAttachedPage(for: thread?.id) || thread.map(isVisible) == false {
             return String(localized: "Unlock the Space this chat uses to go on.")
@@ -1222,35 +1213,6 @@ final class AskSessionStore {
         observeContent(of: id)
         observeText(of: id)
         return threadContentSnapshot(id)
-    }
-
-    /// Appends a structured `.system` merge-back handoff turn from `sourceID` into `targetID` in the same workspace.
-    /// If `targetID` is currently running, queues the handoff as a wake notification so the running turn stays stoppable.
-    @discardableResult
-    func mergeBackThread(_ sourceID: UUID, into targetID: UUID, summary: String) -> Bool {
-        guard sourceID != targetID, let source = thread(sourceID), let target = thread(targetID),
-            source.workspacePath == target.workspacePath
-        else { return false }
-        let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-        let notification = AskWakeNotification(
-            source: .system, outcome: "merged", summary: trimmed, taskIDs: [sourceID.uuidString])
-        let prompt = "Merged back from \"\(source.title)\": \(trimmed)"
-        if target.isRunning {
-            return enqueueWake(notification, prompt: prompt, in: targetID, mode: .queue) != nil
-        }
-        guard !target.isCold else { return false }
-        let turn = BrowserAskTurn(
-            id: UUID(), prompt: prompt, reply: "", state: .done,
-            providerID: target.providerID, modelID: target.modelID, finishedAt: .now,
-            wakeNotification: notification)
-        update(targetID, content: true) {
-            guard !$0.isRunning else { return }
-            $0.turns.append(turn)
-            $0.hasUnread = !isViewedOnScreen(targetID)
-            $0.settledAt = nil
-        }
-        return true
     }
 
     func setPendingSecretPrompt(_ prompt: BrowserAskSecretPrompt?, for threadID: UUID) {
@@ -1322,23 +1284,20 @@ final class AskSessionStore {
         select: Bool = true, adoptsUnsavedComposer: Bool? = nil
     ) -> BrowserAskThread {
         let shouldAdopt = adoptsUnsavedComposer ?? select
-        let threadID: UUID
-        if shouldAdopt, runsLocally, hostDeviceID == nil, let reservedDraft, reservedDraft.spaceID == spaceID {
+        var composer = shouldAdopt ? composers.removeValue(forKey: spaceID) : nil
+        let resolvedHostID = newChatHostID(hostDeviceID, from: composer)
+        var threadID = UUID()
+        if shouldAdopt, runsLocally, resolvedHostID == nil, let reservedDraft, reservedDraft.spaceID == spaceID {
             threadID = reservedDraft.threadID
             self.reservedDraft = nil
-        } else {
-            threadID = UUID()
         }
-        let resolvedHostID = runsLocally ? hostDeviceID : hostDeviceID ?? deviceLink.pairedMacs.first?.id
-        let workspacePath = workspacePath ?? (resolvedHostID == nil ? startingFolder(in: spaceID) : nil)
-        let defaults = defaultSelection(for: AskFolder(hostID: resolvedHostID, path: workspacePath))
-        var thread = BrowserAskThread(
-            id: threadID, title: String(localized: "New Chat"), hostDeviceID: resolvedHostID,
-            workspacePath: workspacePath, providerID: defaults.providerID, modelID: defaults.modelID,
-            effortID: defaults.effortID, spaceID: spaceID, awaitsTitle: true)
-        if shouldAdopt, let composer = composers.removeValue(forKey: spaceID) {
-            thread.omitsPage = composer.omitsPage
-            thread.takenOut = composer.takenOut
+        let thread = newChat(
+            threadID, in: spaceID, on: resolvedHostID, workspacePath: workspacePath, from: composer)
+        if let folder = composer?.destination.folder, folder.path == nil, thread.workspacePath == nil {
+            clearedWorkspaces.insert(threadID)
+        }
+        if composer != nil {
+            composer?.destination = .init()
             composers[threadID] = composer
             persistDrafts(for: [spaceID, threadID])
         }
@@ -1370,7 +1329,9 @@ final class AskSessionStore {
         } else if threadID != nil {
             return
         }
-        let (providerID, modelID, effortID) = targetThread.map(selection) ?? defaultSelection(for: nil as UUID?)
+        let chat = targetThread ?? unsavedChat(in: spaceID)
+        guard chat.hostDeviceID == nil else { return }
+        let (providerID, modelID, effortID) = selection(of: chat)
         guard let readinessProvider = provider(providerID) ?? providers.first(where: \.isReady),
             readinessProvider.isReady
         else { return }
@@ -1383,10 +1344,10 @@ final class AskSessionStore {
             resolvedThreadID = UUID()
             reservedDraft = (resolvedThreadID, spaceID)
         }
-        let workspacePath = targetThread == nil ? startingFolder(in: spaceID) : targetThread?.workspacePath
+        let workspacePath = chat.workspacePath
         let page = attachedPage(for: threadID ?? spaceID)
-        let boundTabID = targetThread.flatMap(Self.sharedTab)
-        let effectiveSpaceID = targetThread?.spaceID ?? spaceID
+        let boundTabID = Self.sharedTab(of: chat)
+        let effectiveSpaceID = chat.spaceID ?? spaceID
         prewarmTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: Self.prewarmDebounce)
             guard !Task.isCancelled, let self else { return }
@@ -1524,8 +1485,8 @@ final class AskSessionStore {
 
     /// The folder on this Mac that composer `id`, a chat or the Space of a new one, works in.
     func localFolder(of id: UUID?) -> String? {
-        guard let thread = id.flatMap(threadMetadata) else { return startingFolder(in: id) }
-        return thread.hostDeviceID == nil ? thread.workspacePath : nil
+        let chat = id.flatMap(threadMetadata) ?? unsavedChat(in: id)
+        return chat.hostDeviceID == nil ? chat.workspacePath : nil
     }
 
     func omitsPage(for id: UUID?) -> Bool {
@@ -2064,12 +2025,17 @@ final class AskSessionStore {
         }
     }
 
-    func setModel(providerID: String?, modelID: String?, effortID: String?, for id: UUID) {
-        let targetHostID = threadMetadata(id)?.hostDeviceID
-        update(id, content: false) {
-            $0.providerID = providerID
-            $0.modelID = modelID
-            $0.effortID = effortID
+    /// Has chat `id`, or the new one of Space `id`, answered by this model.
+    func setModel(providerID: String?, modelID: String?, effortID: String?, for id: UUID?) {
+        let targetHostID = (id.flatMap(threadMetadata) ?? unsavedChat(in: id)).hostDeviceID
+        if let id, threadMetadata(id) != nil {
+            update(id, content: false) {
+                ($0.providerID, $0.modelID, $0.effortID) = (providerID, modelID, effortID)
+            }
+        } else {
+            let folder = composers[id]?.destination.folder
+            composers[id, default: .init()].destination = .init(
+                folder: folder, providerID: providerID, modelID: modelID, effortID: effortID)
         }
         if let targetHostID {
             macModels[targetHostID, default: .init()].providerID = providerID
@@ -2501,6 +2467,7 @@ final class AskSessionStore {
         return thread.queue.filter { mayRead($0.page, in: thread) }
     }
 
+    /// Sends `prompt` in chat `threadID`, or lines it up behind the reply that runs there, unless it is to `steer` that one.
     @discardableResult
     func submit(
         prompt: String, steer: Bool = false, in threadID: UUID, page: BrowserAskPageContext? = nil,
@@ -3202,8 +3169,6 @@ final class AskSessionStore {
     }
 
     /// General new chats start with no folder attached; folder-scoped chats pass their folder explicitly.
-    func startingFolder(in _: UUID?) -> String? { nil }
-
     // MARK: - Actions - Hosting
 
     func hostTurn(
@@ -3274,9 +3239,7 @@ final class AskSessionStore {
                 effortID: effortID
                     ?? effort(forModelID: modelID ?? defaults.modelID, of: providerID ?? defaults.providerID, on: nil)
                     ?? defaults.effortID)
-            // What another chat gave its task works where that chat said, or nowhere, never in this Mac's own choice.
-            let isGiven = isOffloaded || delegation != nil || delegatedDepth ?? 0 > 0
-            thread.workspacePath = workspacePath ?? (isGiven ? nil : startingFolder(in: spaceID))
+            thread.workspacePath = workspacePath
             thread.delegatedTrustCeiling = incomingTrustCeiling
             thread.delegatedDepth = delegatedDepth ?? 0
             thread.isEphemeralOffload = isEphemeralOffload
@@ -4074,6 +4037,7 @@ final class AskSessionStore {
         withMutation(keyPath: \.threads) {
             _threads[index].turns = turns
             _threads[index].coldSummary = nil
+            if _threads[index].acknowledgeGivenWakes() { markIndexDirty() }
         }
         signalContentChanged(for: id)
         threadArchiveCoordinator.removeCachedTurns(for: id)
@@ -4289,294 +4253,178 @@ final class AskSessionStore {
     }
 
     private struct SaveBatch: Sendable {
-        var writes: [(id: UUID, url: URL, version: UInt64, turn: Int, thread: BrowserAskThread)]
-        var deletes: [(id: UUID, url: URL, version: UInt64, turn: Int)]
+        struct Chat: Sendable {
+            let id: UUID
+            let url: URL
+            let version: UInt64
+            let turn: Int
+            /// Nil for one that was deleted.
+            let thread: BrowserAskThread?
+            var error: String?
+        }
+
+        var chats: [Chat] = []
         var index: (url: URL, version: UInt64, turn: Int, threads: [BrowserAskThread])?
-    }
-
-    private struct SaveOutcome: Sendable {
-        var written: [(id: UUID, version: UInt64)] = []
-        var failedWrites: [(id: UUID, version: UInt64, error: String)] = []
-        var deleted: [(id: UUID, version: UInt64)] = []
-        var failedDeletes: [(id: UUID, version: UInt64, error: String)] = []
-        var indexSavedVersion: UInt64?
-        var indexAttemptedVersion: UInt64?
         var indexError: String?
-    }
 
-    nonisolated private static func writeChecked<Value: Encodable>(_ value: Value, to url: URL) throws {
-        let encoded = try OhmLocalArchiveQueue.encoder.encode(value)
-        let data = OhmLocalArchiveQueue.redactJSONStrings(encoded)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: url, options: .atomic)
-    }
-
-    nonisolated private static func readChecked<Value: Decodable>(_ type: Value.Type, from url: URL) throws -> Value {
-        let data = try Data(contentsOf: url)
-        return try OhmLocalArchiveQueue.decoder.decode(type, from: data)
-    }
-
-    private func makeSaveBatch(forceAllDirty: Bool) -> SaveBatch? {
-        let wantsIndex = indexDirty && (forceAllDirty || queuedIndexVersion != indexEditVersion)
-        var writes: [(id: UUID, url: URL, version: UInt64, turn: Int, thread: BrowserAskThread)] = []
-        for id in dirtyThreadIDs {
-            guard let index = threadIndex(id), !_threads[index].isCold,
-                !threadArchiveCoordinator.hasFailed(id)
-            else {
-                continue
-            }
-            let version = threadEditVersion[id, default: 0]
-            if !forceAllDirty, !wantsIndex, queuedThreadVersion[id] == version { continue }
-            let url = threadArchive(for: id).url
-            writes.append(
-                (
-                    id: id, url: url, version: version, turn: OhmLocalArchiveQueue.nextTurn(for: url),
-                    thread: _threads[index]
-                ))
-        }
-        var deletes: [(id: UUID, url: URL, version: UInt64, turn: Int)] = []
-        for id in deletedThreadIDs {
-            let version = threadEditVersion[id, default: 0]
-            if !forceAllDirty, queuedThreadVersion[id] == version { continue }
-            let url = threadArchive(for: id).url
-            deletes.append((id: id, url: url, version: version, turn: OhmLocalArchiveQueue.nextTurn(for: url)))
-        }
-        let allDirtyIncluded = dirtyThreadIDs.allSatisfy { id in writes.contains { $0.id == id } }
-        let index: (url: URL, version: UInt64, turn: Int, threads: [BrowserAskThread])?
-        if wantsIndex, allDirtyIncluded {
-            index = (
-                url: indexArchive.url, version: indexEditVersion,
-                turn: OhmLocalArchiveQueue.nextTurn(for: indexArchive.url),
-                threads: _threads
-            )
-        } else {
-            index = nil
-        }
-        guard !writes.isEmpty || !deletes.isEmpty || index != nil else { return nil }
-        return SaveBatch(writes: writes, deletes: deletes, index: index)
-    }
-
-    nonisolated private static func executeSaveBatch(_ batch: SaveBatch) -> SaveOutcome {
-        var outcome = SaveOutcome()
-        let fm = FileManager.default
-        for item in batch.deletes {
-            defer { OhmLocalArchiveQueue.markCompleted(item.url, turn: item.turn) }
-            do {
-                if fm.fileExists(atPath: item.url.path) {
-                    try fm.removeItem(at: item.url)
-                }
-                outcome.deleted.append((id: item.id, version: item.version))
-            } catch {
-                outcome.failedDeletes.append((id: item.id, version: item.version, error: error.localizedDescription))
-            }
-        }
-        for item in batch.writes {
-            defer { OhmLocalArchiveQueue.markCompleted(item.url, turn: item.turn) }
-            do {
-                try writeChecked(item.thread.archived, to: item.url)
-                outcome.written.append((id: item.id, version: item.version))
-            } catch {
-                outcome.failedWrites.append((id: item.id, version: item.version, error: error.localizedDescription))
-            }
-        }
-        if let index = batch.index {
-            defer { OhmLocalArchiveQueue.markCompleted(index.url, turn: index.turn) }
-            outcome.indexAttemptedVersion = index.version
-            if !outcome.failedWrites.isEmpty {
-                outcome.indexError = "Skipped index commit after thread write failure"
-            } else {
+        /// Writes the chats and then the index, which never names one whose own file couldn't be written. Answers the
+        /// batch with what went wrong.
+        func written() -> SaveBatch {
+            var batch = self
+            for (position, chat) in chats.enumerated() {
+                defer { OhmLocalArchiveQueue.markCompleted(chat.url, turn: chat.turn) }
                 do {
-                    let snapshot = AskThreadIndex(threads: index.threads.map(AskThreadSummary.init(of:)))
-                    try writeChecked(snapshot, to: index.url)
-                    outcome.indexSavedVersion = index.version
+                    if let thread = chat.thread {
+                        try AskThreadArchive.write(thread.archived, to: chat.url)
+                    } else if FileManager.default.fileExists(atPath: chat.url.path) {
+                        try FileManager.default.removeItem(at: chat.url)
+                    }
                 } catch {
-                    outcome.indexError = error.localizedDescription
+                    batch.chats[position].error = error.localizedDescription
                 }
             }
+            guard let index else { return batch }
+            defer { OhmLocalArchiveQueue.markCompleted(index.url, turn: index.turn) }
+            guard !batch.chats.contains(where: { $0.thread != nil && $0.error != nil }) else {
+                batch.indexError = "Skipped index commit after thread write failure"
+                return batch
+            }
+            do {
+                let summaries = AskThreadIndex(threads: index.threads.map(AskThreadSummary.init(of:)))
+                try AskThreadArchive.write(summaries, to: index.url)
+            } catch {
+                batch.indexError = error.localizedDescription
+            }
+            return batch
         }
-        return outcome
     }
 
-    private func applySaveOutcome(_ outcome: SaveOutcome) {
+    /// All that changed since it was last saved. The index waits while a dirty chat can't be written.
+    private func makeSaveBatch() -> SaveBatch? {
+        var batch = SaveBatch()
+        func add(_ id: UUID, _ thread: BrowserAskThread?) {
+            let url = threadArchive(for: id).url
+            batch.chats.append(
+                .init(
+                    id: id, url: url, version: threadEditVersion[id, default: 0],
+                    turn: OhmLocalArchiveQueue.nextTurn(for: url), thread: thread))
+        }
+        // One deleted and brought back since is removed first, then written.
+        for id in deletedThreadIDs { add(id, nil) }
+        var isComplete = true
+        for id in dirtyThreadIDs {
+            if let index = threadIndex(id), !_threads[index].isCold, !threadArchiveCoordinator.hasFailed(id) {
+                add(id, _threads[index])
+            } else {
+                isComplete = false
+            }
+        }
+        if indexDirty, isComplete {
+            let url = indexArchive.url
+            batch.index = (url, indexEditVersion, OhmLocalArchiveQueue.nextTurn(for: url), _threads)
+        }
+        return batch.chats.isEmpty && batch.index == nil ? nil : batch
+    }
+
+    /// Takes note of what `batch` saved. What changed meanwhile or failed stays dirty for the next save.
+    private func finishSave(_ batch: SaveBatch) {
         var firstError: String?
-        for item in outcome.deleted {
-            if queuedThreadVersion[item.id] == item.version { queuedThreadVersion.removeValue(forKey: item.id) }
-            if threadEditVersion[item.id, default: 0] == item.version {
-                deletedThreadIDs.remove(item.id)
+        for chat in batch.chats {
+            let isCurrent = threadEditVersion[chat.id, default: 0] == chat.version
+            if let error = chat.error {
+                // A later save may have written it since.
+                let isUnsaved = chat.thread == nil ? deletedThreadIDs.contains(chat.id) : isDirty(chat.id)
+                if isUnsaved { firstError = firstError ?? error }
+            } else if chat.thread == nil {
+                if isCurrent { deletedThreadIDs.remove(chat.id) }
+            } else {
+                if !deletedThreadIDs.contains(chat.id) { persistedThreadIDs.insert(chat.id) }
+                if isCurrent { dirtyThreadIDs.remove(chat.id) }
             }
         }
-        for item in outcome.failedDeletes {
-            if queuedThreadVersion[item.id] == item.version { queuedThreadVersion.removeValue(forKey: item.id) }
-            if deletedThreadIDs.contains(item.id), threadEditVersion[item.id, default: 0] == item.version {
-                firstError = firstError ?? item.error
-            }
-        }
-        for item in outcome.written {
-            if queuedThreadVersion[item.id] == item.version { queuedThreadVersion.removeValue(forKey: item.id) }
-            let isNewer = persistedThreadVersion[item.id].map { item.version >= $0 } ?? true
-            if isNewer {
-                persistedThreadVersion[item.id] = item.version
-                persistedThreadIDs.insert(item.id)
-            }
-            if threadEditVersion[item.id, default: 0] == item.version {
-                dirtyThreadIDs.remove(item.id)
-            }
-        }
-        for item in outcome.failedWrites {
-            if queuedThreadVersion[item.id] == item.version { queuedThreadVersion.removeValue(forKey: item.id) }
-            let alreadyPersisted = persistedThreadVersion[item.id].map { $0 >= item.version } ?? false
-            guard !alreadyPersisted, threadEditVersion[item.id, default: 0] == item.version else { continue }
-            dirtyThreadIDs.insert(item.id)
-            firstError = firstError ?? item.error
-        }
-        if let savedIndexVersion = outcome.indexSavedVersion {
-            if queuedIndexVersion == savedIndexVersion { queuedIndexVersion = nil }
-            let isNewer = persistedIndexVersion.map { savedIndexVersion >= $0 } ?? true
-            if isNewer { persistedIndexVersion = savedIndexVersion }
-            if indexEditVersion == savedIndexVersion { indexDirty = false }
-        } else if let attempted = outcome.indexAttemptedVersion, let indexError = outcome.indexError {
-            if queuedIndexVersion == attempted { queuedIndexVersion = nil }
-            let alreadyPersisted = persistedIndexVersion.map { $0 >= attempted } ?? false
-            if !alreadyPersisted, indexEditVersion == attempted {
-                indexDirty = true
-                firstError = firstError ?? indexError
+        if let index = batch.index, indexDirty {
+            if let error = batch.indexError {
+                firstError = firstError ?? error
+            } else if indexEditVersion == index.version {
+                indexDirty = false
             }
         }
         lastArchiveError = firstError
-        if indexDirty, outcome.failedWrites.isEmpty, outcome.indexError == nil,
-            queuedIndexVersion == nil, dirtyThreadIDs.isEmpty
-        {
+        if firstError == nil { settleSaveRetry() } else { retrySaveSoon() }
+    }
+
+    private func settleSaveRetry() {
+        saveRetry?.cancel()
+        (saveRetry, saveRetryCount) = (nil, 0)
+        if saveFailure != nil { saveFailure = nil }
+    }
+
+    /// Tries a failed save again by itself a few times, since nothing else may change that would ask for another.
+    private func retrySaveSoon() {
+        guard saveRetry == nil else { return }
+        guard saveRetryCount < saveRetryDelays.count else {
+            guard saveFailure == nil else { return }
+            saveFailure = String(localized: "Chats can’t be saved right now. Check that this device has free space.")
+            return
+        }
+        let delay = saveRetryDelays[saveRetryCount]
+        saveRetryCount += 1
+        saveRetry = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            saveRetry = nil
             save()
         }
     }
 
-    /// Writes only dirty per-thread files and the lightweight `index.json` asynchronously off the main thread.
-    /// Retains dirty state until the write callback confirms success so failures retry on the next save.
+    /// Writes the chats that changed and the lightweight `index.json` off the main thread, one save at a time.
+    /// What fails stays dirty and is tried again.
     func save() {
-        guard let batch = makeSaveBatch(forceAllDirty: false) else { return }
-        for item in batch.writes { queuedThreadVersion[item.id] = item.version }
-        for item in batch.deletes { queuedThreadVersion[item.id] = item.version }
-        if let index = batch.index { queuedIndexVersion = index.version }
+        guard savePhase == .idle else {
+            savePhase = .savingAgain
+            return
+        }
+        guard let batch = makeSaveBatch() else { return }
+        savePhase = .saving
         archiveQueue.async { [weak self] in
-            let outcome = Self.executeSaveBatch(batch)
+            let written = batch.written()
             Task { @MainActor [weak self] in
-                self?.applySaveOutcome(outcome)
+                guard let self else { return }
+                let savesAgain = savePhase == .savingAgain
+                savePhase = .idle
+                finishSave(written)
+                if savesAgain { save() }
             }
         }
     }
 
+    /// Writes all that changed before it returns, after a save that is on its way.
     func saveNow() {
-        if let batch = makeSaveBatch(forceAllDirty: true) {
-            let outcome = archiveQueue.sync { Self.executeSaveBatch(batch) }
-            applySaveOutcome(outcome)
-        } else {
-            archiveQueue.sync {}
-        }
-        indexArchive.flush()
-        flushDrafts()
+        let batch = makeSaveBatch()
+        if let written = archiveQueue.sync(execute: { batch?.written() }) { finishSave(written) }
         draftsArchive.flush()
         draftAttachmentsArchive.flush()
     }
 
-    /// Incrementally updates only the changed composer key in persisted drafts and enqueues a write only on change.
-    private func persistDraft(for id: UUID?) {
-        persistDrafts(for: [id])
-    }
+    func persistDraft(for id: UUID?) { persistDrafts(for: [id]) }
 
-    private func persistDrafts(for ids: [UUID?]) {
-        var textChanged = false
-        var attachmentsChanged = false
+    /// Saves the words and files of composers `ids` where they changed.
+    private func persistDrafts(for ids: some Sequence<UUID?>) {
+        let (drafts, attachments) = (persistedDrafts, persistedDraftAttachments)
         for id in ids {
-            if syncPersistedDraft(for: id) { textChanged = true }
-            if syncPersistedDraftAttachments(for: id) { attachmentsChanged = true }
-        }
-        if textChanged {
-            draftsDirty = false
-            draftsArchive.writeSoon(persistedDrafts)
-        }
-        if attachmentsChanged {
-            draftAttachmentsDirty = false
-            draftAttachmentsArchive.writeSoon(persistedDraftAttachments)
-        }
-    }
-
-    @discardableResult
-    private func syncPersistedDraft(for id: UUID?) -> Bool {
-        let key = id?.uuidString ?? Self.newDraftKey
-        let raw = composers[id]?.draft ?? ""
-        let value = Self.hasDraftText(raw) ? raw : nil
-        guard persistedDrafts[key] != value else { return false }
-        persistedDrafts[key] = value
-        draftsDirty = true
-        return true
-    }
-
-    @discardableResult
-    private func syncPersistedDraftAttachments(for id: UUID?) -> Bool {
-        let key = id?.uuidString ?? Self.newDraftKey
-        let files = composers[id]?.files ?? []
-        let value = files.isEmpty ? nil : files
-        guard persistedDraftAttachments[key] != value else { return false }
-        persistedDraftAttachments[key] = value
-        draftAttachmentsDirty = true
-        return true
-    }
-
-    private func flushDrafts() {
-        if draftsDirty {
-            draftsDirty = false
-            draftsArchive.writeSoon(persistedDrafts)
-        }
-        if draftAttachmentsDirty {
-            draftAttachmentsDirty = false
-            draftAttachmentsArchive.writeSoon(persistedDraftAttachments)
-        }
-    }
-
-    /// Reconciles persisted drafts and attachments with all composers after direct dictionary mutations in extensions.
-    func saveDrafts() {
-        var seen = Set<String>(minimumCapacity: composers.count)
-        var seenAttachments = Set<String>(minimumCapacity: composers.count)
-        var changed = false
-        var attachmentsChanged = false
-        for (id, composer) in composers {
             let key = id?.uuidString ?? Self.newDraftKey
-            if Self.hasDraftText(composer.draft) {
-                seen.insert(key)
-                if persistedDrafts[key] != composer.draft {
-                    persistedDrafts[key] = composer.draft
-                    changed = true
-                }
-            }
-            if !composer.files.isEmpty {
-                seenAttachments.insert(key)
-                if persistedDraftAttachments[key] != composer.files {
-                    persistedDraftAttachments[key] = composer.files
-                    attachmentsChanged = true
-                }
-            }
+            let composer = composers[id] ?? .init()
+            persistedDrafts[key] = Self.hasDraftText(composer.draft) ? composer.draft : nil
+            persistedDraftAttachments[key] = composer.files.isEmpty ? nil : composer.files
         }
-        if seen.count != persistedDrafts.count {
-            for key in Array(persistedDrafts.keys) where !seen.contains(key) {
-                persistedDrafts.removeValue(forKey: key)
-                changed = true
-            }
-        }
-        if seenAttachments.count != persistedDraftAttachments.count {
-            for key in Array(persistedDraftAttachments.keys) where !seenAttachments.contains(key) {
-                persistedDraftAttachments.removeValue(forKey: key)
-                attachmentsChanged = true
-            }
-        }
-        if changed || draftsDirty {
-            draftsDirty = false
-            draftsArchive.writeSoon(persistedDrafts)
-        }
-        if attachmentsChanged || draftAttachmentsDirty {
-            draftAttachmentsDirty = false
-            draftAttachmentsArchive.writeSoon(persistedDraftAttachments)
-        }
+        if persistedDrafts != drafts { draftsArchive.writeSoon(persistedDrafts) }
+        if persistedDraftAttachments != attachments { draftAttachmentsArchive.writeSoon(persistedDraftAttachments) }
+    }
+
+    /// Saves every composer after an extension changed some of them.
+    func saveDrafts() {
+        let saved = Set(persistedDrafts.keys).union(persistedDraftAttachments.keys)
+        persistDrafts(for: Set(composers.keys).union(saved.map { UUID(uuidString: $0) }))
     }
 
     private static func hasDraftText(_ text: String) -> Bool {

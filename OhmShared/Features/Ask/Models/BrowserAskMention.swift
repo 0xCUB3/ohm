@@ -95,12 +95,12 @@ struct BrowserAskMention {
     }
 }
 
-/// Immutable, `Sendable` snapshot of one Space's attachable web tabs for fast,
-/// off-main `@` mention filtering without touching Core or resorting per keystroke.
-struct AskTabMentionSnapshot: Sendable {
+/// One Space's attachable web tabs, read and sorted once per change of the session so that a keystroke of an `@` mention
+/// only filters them.
+private struct AskTabMentionSnapshot {
     // MARK: - Types
 
-    struct Entry: Sendable {
+    struct Entry {
         let id: UUID
         let title: String
         let subtitle: String?
@@ -108,7 +108,6 @@ struct AskTabMentionSnapshot: Sendable {
         let lowerPageTitle: String?
         let lowerHost: String
         let lowerURL: String
-        let lastActivatedAt: Date
 
         func matchesFallback(lowerQuery: String, tokens: [Substring]) -> Bool {
             if let lowerPageTitle, lowerPageTitle.contains(lowerQuery) { return true }
@@ -133,10 +132,7 @@ struct AskTabMentionSnapshot: Sendable {
     func matching(_ query: String) -> [Entry] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return entries }
-        return matchingNormalized(trimmed.lowercased())
-    }
-
-    func matchingNormalized(_ lowerQuery: String) -> [Entry] {
+        let lowerQuery = trimmed.lowercased()
         let tokens = lowerQuery.split(whereSeparator: \.isWhitespace)
         var tier0: [Entry] = []
         var tier1: [Entry] = []
@@ -156,12 +152,7 @@ struct AskTabMentionSnapshot: Sendable {
                 tier4.append(entry)
             }
         }
-        var results = tier0
-        results.append(contentsOf: tier1)
-        results.append(contentsOf: tier2)
-        results.append(contentsOf: tier3)
-        results.append(contentsOf: tier4)
-        return results
+        return tier0 + tier1 + tier2 + tier3 + tier4
     }
 }
 
@@ -179,7 +170,6 @@ extension Sequence<OrbitPaletteNavigationItem> {
 private final class AskTabMentionIndex {
     // MARK: - Static Variables
 
-    private static let queryCacheLimit = 32
     private static let caches = NSMapTable<BrowserStore, AskTabMentionIndex>.weakToStrongObjects()
 
     static func cache(for store: BrowserStore) -> AskTabMentionIndex {
@@ -196,8 +186,6 @@ private final class AskTabMentionIndex {
     // MARK: - Variables
 
     private var snapshot: AskTabMentionSnapshot?
-    private var queryCache: [String: [AskTabMentionSnapshot.Entry]] = [:]
-    private var queryOrder: [String] = []
 
     // MARK: - Actions
 
@@ -222,61 +210,29 @@ private final class AskTabMentionIndex {
                     lowerTitle: title.lowercased(),
                     lowerPageTitle: lowerPageTitle,
                     lowerHost: host?.lowercased() ?? "",
-                    lowerURL: lowerURL,
-                    lastActivatedAt: tab.lastActivatedAt
+                    lowerURL: lowerURL
                 )
             }
         let fresh = AskTabMentionSnapshot(spaceID: space.id, revision: revision, entries: entries)
         snapshot = fresh
-        queryCache.removeAll(keepingCapacity: true)
-        queryOrder.removeAll(keepingCapacity: true)
         return fresh
-    }
-
-    func entries(matching query: String, in space: SpaceModel, revision: BrowserSessionRevision)
-        -> [AskTabMentionSnapshot.Entry]
-    {
-        let current = snapshot(for: space, revision: revision)
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return current.entries }
-        let key = trimmed.lowercased()
-        if let cached = queryCache[key] { return cached }
-        let matched = current.matchingNormalized(key)
-        if queryOrder.count >= Self.queryCacheLimit {
-            let evicted = queryOrder.removeFirst()
-            queryCache.removeValue(forKey: evicted)
-        }
-        queryCache[key] = matched
-        queryOrder.append(key)
-        return matched
     }
 }
 
 extension BrowserStore {
     // MARK: - Actions - Ask
 
-    /// Cached, immutable snapshot of the shown Space's attachable web tabs for `@` mention search.
-    /// Returns nil and drops cached data for private browsing or locked Spaces.
-    func askTabMentionSnapshot(lockedSpaceIDs: Set<UUID>) -> AskTabMentionSnapshot? {
-        guard !isPrivateBrowsing, let space = shownSpace, !lockedSpaceIDs.contains(space.id) else {
-            AskTabMentionIndex.clear(for: self)
-            return nil
-        }
-        return AskTabMentionIndex.cache(for: self).snapshot(for: space, revision: sessionRevision)
-    }
-
     /// The shown Space's tabs that match `query`, most recently active first when browsing and ranked by match
     /// tier with recency tie-breaking when filtering. The tab on screen is among them, which a palette tied to the
-    /// window leaves out.
+    /// window leaves out. A private window or a locked Space has none, and forgets what it had.
     func askTabs(matching query: String, lockedSpaceIDs: Set<UUID>) -> [OrbitPaletteNavigationItem] {
         guard !isPrivateBrowsing, let space = shownSpace, !lockedSpaceIDs.contains(space.id) else {
             AskTabMentionIndex.clear(for: self)
             return []
         }
-        let entries = AskTabMentionIndex.cache(for: self).entries(
-            matching: query, in: space, revision: sessionRevision)
+        let snapshot = AskTabMentionIndex.cache(for: self).snapshot(for: space, revision: sessionRevision)
         let favicons = core.state.favicons
-        return entries.map { entry in
+        return snapshot.matching(query).map { entry in
             OrbitPaletteNavigationItem(
                 id: entry.id.uuidString, title: entry.title, subtitle: entry.subtitle, symbol: "globe",
                 faviconData: favicons.icon(of: entry.id)?.data, kind: .tab, action: .switchToTab(entry.id))

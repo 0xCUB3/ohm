@@ -98,13 +98,6 @@ actor MockBrowserBridge: OhmBrowserBridge {
 
     func listSpaces() async -> [AgentSpaceSummary] { spaces }
 
-    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
-        -> AgentSnapshotResult
-    {
-        try await snapshot(
-            tabID: tabID, interactiveOnly: interactiveOnly, showHidden: showHidden, selector: selector, rootRef: nil)
-    }
-
     func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?)
         async throws -> AgentSnapshotResult
     {
@@ -131,7 +124,7 @@ actor MockBrowserBridge: OhmBrowserBridge {
         )
     }
 
-    func readPage(tabID: UUID) async throws -> AgentPageReadResult {
+    func readPage(tabID: UUID, options: AgentPageReadOptions) async throws -> AgentPageReadResult {
         try await Task.sleep(for: ioDelay)
         guard let tab = tabs.first(where: { $0.id == tabID }) else { throw BrowserBridgeError.tabNotFound(tabID) }
         return AgentPageReadResult(
@@ -140,11 +133,10 @@ actor MockBrowserBridge: OhmBrowserBridge {
             links: [AgentPageLink(text: "Support", url: "https://shop.example.com/support")])
     }
 
-    func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
-        try await act(tabID: tabID, ref: ref, action: action, text: text, clearFirst: false)
-    }
-
-    func act(tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool) async throws -> AgentActResult {
+    func act(
+        tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?,
+        place: AgentActPlace
+    ) async throws -> AgentActResult {
         guard tabs.contains(where: { $0.id == tabID }) else { throw BrowserBridgeError.tabNotFound(tabID) }
         recordedActions.append((tabID, ref, action, text))
         recordedClearFirst.append(clearFirst)
@@ -155,7 +147,7 @@ actor MockBrowserBridge: OhmBrowserBridge {
         recordedSettleWaits.append(timeoutMs)
     }
 
-    func screenshot(tabID: UUID, annotated: Bool) async throws -> Data {
+    func screenshot(tabID: UUID, annotated: Bool, fullPage: Bool) async throws -> Data {
         Data([0x89, 0x50, 0x4E, 0x47])
     }
 

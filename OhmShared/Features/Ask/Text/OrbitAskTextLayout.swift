@@ -36,18 +36,6 @@ final class OrbitAskFileMark: NSObject, @unchecked Sendable {
         return base + suffix
     }
 
-    var spokenLabel: String {
-        var parts = [String(localized: "File"), displayName]
-        if let range = link.lineRange {
-            if range.lowerBound == range.upperBound {
-                parts.append(String(localized: "line \(range.lowerBound)"))
-            } else {
-                parts.append(String(localized: "lines \(range.lowerBound) to \(range.upperBound)"))
-            }
-        }
-        return parts.joined(separator: ", ")
-    }
-
     // MARK: - Initializers
 
     init(link: ChatFileLink, resolvedPath: String?, isRemote: Bool, displayName: String) {

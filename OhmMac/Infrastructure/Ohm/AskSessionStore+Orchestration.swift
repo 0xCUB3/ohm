@@ -1058,8 +1058,8 @@ extension AskSessionStore {
     }
 }
 
-/// Thin `@MainActor`-forwarding adapter implementing `AgentOrchestrationHost` and `AgentThreadLifecycleHost`.
-private final class StoreOrchestrationHost: AgentOrchestrationHost, AgentThreadLifecycleHost, @unchecked Sendable {
+/// Thin `@MainActor`-forwarding adapter implementing `AgentOrchestrationHost`.
+private final class StoreOrchestrationHost: AgentOrchestrationHost, @unchecked Sendable {
     private weak var store: AskSessionStore?
     private let parentThreadID: UUID
     private let parentTurnID: UUID
@@ -1079,13 +1079,6 @@ private final class StoreOrchestrationHost: AgentOrchestrationHost, AgentThreadL
         try await MainActor.run {
             guard let store else { throw AgentDelegationError.unavailable }
             return try body(store)
-        }
-    }
-
-    private func notifyStore(_ body: @MainActor @Sendable (AskSessionStore) -> Void) async {
-        await MainActor.run {
-            guard let store else { return }
-            body(store)
         }
     }
 
@@ -1123,23 +1116,5 @@ private final class StoreOrchestrationHost: AgentOrchestrationHost, AgentThreadL
 
     func threadSend(_ request: AgentThreadSendRequest) async throws -> AgentThreadSendResult {
         try await withStore { try $0.orchestratorThreadSend(request) }
-    }
-
-    func enqueueWake(
-        source: String, outcome: String, summary: String, taskIDs: [String], prompt: String, mode: String
-    ) async {
-        await notifyStore { [parentThreadID] store in
-            let deliveryMode: AskWakeDeliveryMode =
-                switch mode {
-                case "coalesce": .coalesce
-                case "queue": .queue
-                default: .immediate
-                }
-            store.enqueueWake(
-                .init(
-                    source: AskWakeSource(rawValue: source) ?? .system,
-                    outcome: outcome, summary: summary, taskIDs: taskIDs),
-                prompt: prompt, in: parentThreadID, mode: deliveryMode)
-        }
     }
 }

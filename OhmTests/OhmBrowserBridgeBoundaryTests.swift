@@ -443,6 +443,43 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         }
     }
 
+    func testMemoryPressureLeavesTheTabsOfALockedSpaceAsTheyWere() async throws {
+        let app = try BrowserMacApplication()
+        try await withNormalWindow(in: app) { model in
+            let space = try XCTUnwrap(app.browser.shownSpace)
+            let page = try Self.url("about:blank")
+            let agent = UUID()
+            let bridge = OhmOhmBrowserBridge(application: app).hand(for: agent)
+            @MainActor func open() throws -> UUID {
+                let opened = model.browser.openAgentTab(page, for: agent, in: space.id)
+                return try XCTUnwrap(opened)
+            }
+            let kept = try open()
+            bridge.keepWarm([kept])
+            // As many as an agent may have besides the one it keeps.
+            let others = try (0..<6).map { _ in try open() }
+
+            _ = try app.browser.core.send(
+                SetSpaceAccess(
+                    workspaceID: app.browser.family.workspaceID, spaceID: space.id,
+                    policy: .deviceOwnerAuthentication))
+            XCTAssertTrue(app.spaceAccess.isLocked(space))
+            OhmOhmBrowserBridge.reapAgentTabsUnderPressure(in: app)
+            XCTAssertTrue(([kept] + others).allSatisfy { space.tabs.model($0) != nil }, "None of it closes unseen.")
+
+            let request = UUID()
+            _ = try app.browser.core.send(
+                BeginUnlockingSpace(
+                    workspaceID: app.browser.family.workspaceID, spaceID: space.id, requestID: request))
+            _ = try app.browser.core.send(
+                FinishUnlockingSpace(spaceID: space.id, requestID: request, authenticated: true))
+            XCTAssertFalse(app.spaceAccess.isLocked(space))
+            bridge.reapIdleAgentTabs()
+            XCTAssertTrue(
+                ([kept] + others).allSatisfy { space.tabs.model($0) != nil }, "The kept one doesn't count as idle.")
+        }
+    }
+
     func testModifiedLinksFollowTheOpeningTabsAgentUntilThePersonKeepsIt() async throws {
         let app = try BrowserMacApplication()
         let space = try XCTUnwrap(app.browser.shownSpace)

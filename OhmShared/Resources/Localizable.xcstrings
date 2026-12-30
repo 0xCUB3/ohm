@@ -2939,6 +2939,7 @@
     "Chat with Apple Intelligence without an account or API key. The chat stays on this device.": {},
     "Chats": {},
     "Chats are deleted too. Passwords and passkeys are kept.": {},
+    "Chats can’t be saved right now. Check that this device has free space.": {},
     "Chats, passwords and passkeys are kept.": {},
     "Check Access": {},
     "Check Again": {
@@ -6298,7 +6299,6 @@
     "Moved. Not copied: %@": {},
     "Moves all open tabs to Archive": {},
     "Moves the other open tabs to Archive": {},
-    "Moving chat": {},
     "Moving to %@…": {},
     "Mulberry": {},
     "Multipurpose": {},
@@ -10522,7 +10522,6 @@
     "Switch to tabs opened from links": {},
     "Switched agents": {},
     "Switching": {},
-    "Switching agents": {},
     "Switching sources…": {},
     "Sword": {
       "extractionState": "manual",
@@ -10757,6 +10756,7 @@
       }
     },
     "The core opened no workspace.": {},
+    "The device chosen for this chat isn’t available. Choose another.": {},
     "The displays changed. Choose a display again.": {},
     "The document couldn’t be printed.": {},
     "The download folder is unavailable. Choose another folder in Space settings.": {},

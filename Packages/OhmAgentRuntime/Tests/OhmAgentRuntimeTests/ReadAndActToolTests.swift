@@ -103,13 +103,13 @@ private actor PersonsTabBridge: StubOhmBrowserBridge {
         visible.append("focus")
         return true
     }
-    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
-        -> AgentSnapshotResult
+    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?)
+        async throws -> AgentSnapshotResult
     {
         reads.append("snapshot")
         return AgentSnapshotResult(tree: "", diff: "", generation: 1, url: address, title: "Talk", refsCount: 0)
     }
-    func readPage(tabID: UUID) async throws -> AgentPageReadResult {
+    func readPage(tabID: UUID, options: AgentPageReadOptions) async throws -> AgentPageReadResult {
         reads.append("read")
         runStep()
         return AgentPageReadResult(title: "Talk", url: address, paragraphs: ["Hello"], links: [])
@@ -123,12 +123,15 @@ private actor PersonsTabBridge: StubOhmBrowserBridge {
         shown.append(target)
         return .shown
     }
-    func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
+    func act(
+        tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?,
+        place: AgentActPlace
+    ) async throws -> AgentActResult {
         if tabID == self.tabID { visible.append("act") }
         runStep()
         return AgentActResult(ok: true, ref: ref, action: action)
     }
-    func screenshot(tabID: UUID, annotated: Bool) async throws -> Data {
+    func screenshot(tabID: UUID, annotated: Bool, fullPage: Bool) async throws -> Data {
         reads.append("screenshot")
         return Data()
     }
@@ -903,16 +906,13 @@ private actor SharedTabsBridge: StubOhmBrowserBridge {
         ]
     }
     func activeTabID() async -> UUID? { webID }
-    func readPage(tabID: UUID) async throws -> AgentPageReadResult {
+    func readPage(tabID: UUID, options: AgentPageReadOptions) async throws -> AgentPageReadResult {
+        lastOptions = options
         reads += 1
         return AgentPageReadResult(
             title: "Story", url: "https://news.test/story?utm_source=mail", paragraphs: ["Hello"], links: [])
     }
-    func readPage(tabID: UUID, options: AgentPageReadOptions) async throws -> AgentPageReadResult {
-        lastOptions = options
-        return try await readPage(tabID: tabID)
-    }
-    func screenshot(tabID: UUID, annotated: Bool) async throws -> Data {
+    func screenshot(tabID: UUID, annotated: Bool, fullPage: Bool) async throws -> Data {
         uncoveredPictures += 1
         return Data()
     }
@@ -939,8 +939,8 @@ private actor OutlinedBridge: StubOhmBrowserBridge {
             index: index, generation: outlines.count, role: "textbox", name: "Rule name", tag: "input",
             origin: "https://demo.test")
     }
-    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
-        -> AgentSnapshotResult
+    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?)
+        async throws -> AgentSnapshotResult
     {
         outlines.append(interactiveOnly)
         let heading = PageRef.test(
@@ -954,7 +954,10 @@ private actor OutlinedBridge: StubOhmBrowserBridge {
         return result
     }
     func resolveRef(_ query: AgentElementQuery, in tabID: UUID) async throws -> PageRef { field(1) }
-    func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
+    func act(
+        tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?,
+        place: AgentActPlace
+    ) async throws -> AgentActResult {
         acted.append(ref)
         return AgentActResult(ok: true, ref: ref, action: action)
     }
@@ -990,8 +993,8 @@ private actor ResilientTestBridge: StubOhmBrowserBridge {
         [AgentTabSummary(id: tabID, title: "Demo", urlString: "https://demo.test/", isActive: true)]
     }
     func activeTabID() async -> UUID? { tabID }
-    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
-        -> AgentSnapshotResult
+    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?)
+        async throws -> AgentSnapshotResult
     {
         AgentSnapshotResult(
             tree: "[e1] button \"\(listed.name)\"", diff: "", generation: 1, url: "https://demo.test/", title: "Demo",
@@ -1002,7 +1005,10 @@ private actor ResilientTestBridge: StubOhmBrowserBridge {
         if let resolveError { throw BrowserBridgeError.scriptError(resolveError) }
         return resolved
     }
-    func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
+    func act(
+        tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?,
+        place: AgentActPlace
+    ) async throws -> AgentActResult {
         if staleOnce {
             staleOnce = false
             return AgentActResult(ok: false, ref: ref, action: action, detail: "Element is disconnected from DOM")
@@ -1045,7 +1051,7 @@ private actor SearchFallbackBridge: StubOhmBrowserBridge {
         closedIDs.append(id)
         return true
     }
-    func readPage(tabID: UUID) async throws -> AgentPageReadResult { readResult }
+    func readPage(tabID: UUID, options: AgentPageReadOptions) async throws -> AgentPageReadResult { readResult }
 }
 
 @Suite("browser_search hidden copy fallback")

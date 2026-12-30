@@ -110,13 +110,16 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
 
     // MARK: - Initializers
 
+    /// `subagents` and `state` are those of `thread`, for a caller that has them already.
     @MainActor
     static func from(
         thread: BrowserAskThread,
         ask: AskSessionStore,
         space: SpaceModel? = nil,
         group: AskFolderGroup? = nil,
-        now: Date = Date()
+        now: Date = Date(),
+        subagents: AskSessionStore.AskSubagentSummary? = nil,
+        state: BrowserAskLifecycleState? = nil
     ) -> OrbitAskSidebarRowSnapshot {
         let host = ask.host(of: thread)
         let folder =
@@ -124,8 +127,8 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
             ? thread.workspacePath.map { AskFolder(hostID: thread.hostDeviceID, path: $0) } : nil
         let title = thread.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let provider = provider(of: thread, in: ask)
-        let subagents = ask.subagentSummary(for: thread.id)
-        let status = ask.effectiveLifecycleState(of: thread)
+        let subagents = subagents ?? ask.subagentSummary(for: thread.id)
+        let status = state ?? ask.effectiveLifecycleState(of: thread, subagents: subagents)
         return OrbitAskSidebarRowSnapshot(
             id: thread.id.uuidString,
             title: title.isEmpty ? String(localized: "New Chat") : title,

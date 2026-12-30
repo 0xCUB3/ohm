@@ -517,6 +517,19 @@ enum AskWakeSource: String, Codable, Hashable, Sendable {
     case download
     case scheduledTask
     case system
+
+    /// What an agent's own tools call a job of kind `harnessKind`.
+    init(harnessKind: String) {
+        self =
+            switch harnessKind.lowercased() {
+            case "subagent", "local_agent", "remote_agent", "in_process_teammate", "local_workflow",
+                "collabagenttoolcall":
+                .delegatedTask
+            case "monitor": .monitor
+            case "timer": .scheduledTask
+            default: .backgroundTask
+            }
+    }
 }
 
 /// Structured metadata distinguishing an automated wake turn from a human-typed message.
@@ -532,9 +545,11 @@ struct AskWakeNotification: Codable, Hashable, Equatable, Sendable {
     var summary: String
     var taskIDs: [String]
     var notifyOnlyIfActionNeeded: Bool
+    /// The wakes of the chat that the turn took, so none is given again when a crash kept that from being noted.
+    var wakeIDs: [UUID] = []
 
     private enum CodingKeys: String, CodingKey {
-        case source, outcome, summary, taskIDs, notifyOnlyIfActionNeeded
+        case source, outcome, summary, taskIDs, notifyOnlyIfActionNeeded, wakeIDs
     }
 
     // MARK: - Initializers
@@ -557,6 +572,7 @@ struct AskWakeNotification: Codable, Hashable, Equatable, Sendable {
         summary = try c.decode(String.self, forKey: .summary)
         taskIDs = try c.decode([String].self, forKey: .taskIDs)
         notifyOnlyIfActionNeeded = try c.decodeIfPresent(Bool.self, forKey: .notifyOnlyIfActionNeeded) ?? false
+        wakeIDs = try c.decodeIfPresent([UUID].self, forKey: .wakeIDs) ?? []
     }
 
     // MARK: - Actions
@@ -568,6 +584,7 @@ struct AskWakeNotification: Codable, Hashable, Equatable, Sendable {
         try c.encode(summary, forKey: .summary)
         try c.encode(taskIDs, forKey: .taskIDs)
         if notifyOnlyIfActionNeeded { try c.encode(true, forKey: .notifyOnlyIfActionNeeded) }
+        if !wakeIDs.isEmpty { try c.encode(wakeIDs, forKey: .wakeIDs) }
     }
 
     /// Returns whether a finished reply matches the quiet sentinel after trimming whitespace.
@@ -584,7 +601,6 @@ struct AskPendingBackgroundTask: Identifiable, Hashable, Sendable {
     var startedAt = Date()
     var command: String? = nil
     var output: String? = nil
-    var childThreadID: UUID? = nil
 }
 
 /// Delivery strategy when enqueueing a reactive wake turn.

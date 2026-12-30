@@ -64,15 +64,9 @@ final class MemoryDistiller: MemoryDistilling {
     }
 
     private struct Work {
-        enum Subject {
-            case chat(UUID, turns: [UUID])
-            case activity(Activity)
-        }
-
-        let subject: Subject
+        let chatID: UUID
+        let turns: [UUID]
         var interruptions = 0
-
-        var chatID: UUID? { if case .chat(let id, _) = subject { id } else { nil } }
     }
 
     private struct Waiting {
@@ -113,7 +107,7 @@ final class MemoryDistiller: MemoryDistilling {
     private var waiting: [UUID: Waiting] = [:]
     private var queue: [Work] = []
     private var worker: Task<Void, Never>?
-    private var attempt: (chatID: UUID?, task: Task<Void, Never>)?
+    private var attempt: (chatID: UUID, task: Task<Void, Never>)?
     private var previews = 0
     private var activeForegroundRuns = 0
     private var resumesAt = Date.distantPast
@@ -164,14 +158,6 @@ final class MemoryDistiller: MemoryDistilling {
         chat.timer?.cancel()
         enqueueChat(chatID, turnIDs: chat.turns)
     }
-
-    /// Takes up what was said in this Mac's chats after `date` (plus any previously pending backlog), oldest first.
-    func distillChats(since date: Date) {
-        let (batches, _) = collectChatBatches(since: date)
-        for (chatID, turns) in batches { enqueue(Work(subject: .chat(chatID, turns: turns))) }
-    }
-
-    func distill(_ activity: Activity) { enqueue(Work(subject: .activity(activity))) }
 
     /// Whether `scopeKey` has already been cleanly distilled for this exact generation, exclusion set, and day bucket.
     func shouldSkipActivityScope(
@@ -327,7 +313,7 @@ final class MemoryDistiller: MemoryDistilling {
         guard !ordered.isEmpty else { return }
         checkpoints.enqueuePending(ordered, in: chatID)
         persistCheckpoints()
-        enqueue(Work(subject: .chat(chatID, turns: ordered)))
+        enqueue(Work(chatID: chatID, turns: ordered))
     }
 
     private func collectChatBatches(
@@ -441,10 +427,7 @@ final class MemoryDistiller: MemoryDistilling {
     }
 
     private func perform(_ work: Work) async {
-        switch work.subject {
-        case .chat(let id, let turns): _ = await learn(from: turns, in: id, deadline: nil)
-        case .activity(let activity): _ = await learn(from: activity, deadline: nil)
-        }
+        _ = await learn(from: work.turns, in: work.chatID, deadline: nil)
     }
 
     private func learn(

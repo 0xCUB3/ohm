@@ -82,6 +82,18 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         weak var value: OhmOhmBrowserBridge?
         init(_ value: OhmOhmBrowserBridge) { self.value = value }
     }
+    /// An agent's tab that nobody sees or uses, and when an agent last did.
+    @MainActor
+    private struct IdleAgentTab {
+        let space: SpaceModel
+        let tab: TabStateModel
+        let touched: ContinuousClock.Instant?
+        let now: ContinuousClock.Instant
+
+        var isKept: Bool { keptWarm.contains(tab.id) }
+        var isFresh: Bool { touched.map { now - $0 < freshAgentTabGrace } ?? false }
+        var isExpired: Bool { touched.map { now - $0 > idleAgentTabTTL } ?? false }
+    }
     private static let readOnlyQueries = [
         "title", "url", "selection", "headings", "status_text", "visible_text", "links_count", "payment_page",
         "sign_in_page", "viewport", "signs_of_sign_in",
@@ -91,17 +103,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     ]
     private static var liveBridges: [ObjectIdentifier: WeakBridge] = [:]
 
-    private static func isTabInUse(_ tabID: UUID) -> Bool {
-        var inUse = false
-        for (id, ref) in liveBridges {
-            if let bridge = ref.value {
-                if bridge.isUsing(tabID) { inUse = true }
-            } else {
-                liveBridges.removeValue(forKey: id)
-            }
-        }
-        return inUse
+    private static var bridges: [OhmOhmBrowserBridge] {
+        liveBridges = liveBridges.filter { $0.value.value != nil }
+        return liveBridges.values.compactMap(\.value)
     }
+
+    private static func isTabInUse(_ tabID: UUID) -> Bool { bridges.contains { $0.isUsing(tabID) } }
 
     // MARK: - Variables
 
@@ -203,7 +210,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// Closes the agent's tabs that the turn which just ended left alone. Only one the person's message began does,
     /// since that message answers whatever was left open for them. A turn Ohm woke the chat for leaves them be.
     func closeTabsLeftAlone() {
-        if let personsTurnStart { reapIdleAgentTabs(unusedSince: personsTurnStart) }
+        guard let personsTurnStart else { return }
+        let left = Self.idleAgentTabs(in: application).filter { idle in
+            idle.tab.agentID == agentID && idle.touched.map { $0 < personsTurnStart } ?? true
+        }
+        Self.close(left, in: application)
     }
 
     /// Releases every tab Ask held at turn end (stops rendering and activity observation).
@@ -239,7 +250,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         (onWork, onLeftToPerson) = (nil, nil)
         for hold in residency.values { hold.release() }
         residency.removeAll()
-        reapGlobalAgentTabOverflow(keeping: nil)
+        Self.reapAgentTabOverflow(in: application)
     }
 
     /// Re-arms idle release timers for all active rendering and residency holds (e.g. when a REPL script finishes).
@@ -343,98 +354,70 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
     }
 
-    /// Reaps forgotten unseen `TabPlacement.Agent` tabs owned by this agent (or all agents under memory pressure).
-    /// Never closes a tab that any live bridge is actively using or that was touched within the fresh grace window.
-    /// With `unusedSince`, every one not touched since then goes, however few there are.
-    func reapIdleAgentTabs(
-        in space: SpaceModel? = nil, keeping keepID: UUID? = nil, aggressively: Bool = false,
-        unusedSince: ContinuousClock.Instant? = nil
-    ) {
-        let now = ContinuousClock.now
-        for targetSpace in space.map({ [$0] }) ?? spaces() {
-            var candidates: [TabStateModel] = []
-            for tab in targetSpace.tabs.models
-            where tab.placement == .agent && tab.id != keepID && !isShown(tab.id) && !Self.isTabInUse(tab.id)
-                && (aggressively
-                    || (tab.agentID == agentID && (unusedSince != nil || !Self.keptWarm.contains(tab.id))))
-            {
-                candidates.append(tab)
-            }
-            guard !candidates.isEmpty else { continue }
-            candidates.sort { (Self.lastTouchedByTab[$0.id] ?? now) < (Self.lastTouchedByTab[$1.id] ?? now) }
-            let overflow = max(0, candidates.count - (aggressively ? 0 : Self.maxWarmAgentTabs))
-            let store = store(for: targetSpace)
-            var closedAny = false
-            for (idx, tab) in candidates.enumerated() {
-                let touched = Self.lastTouchedByTab[tab.id]
-                let isFresh = touched.map { now - $0 < Self.freshAgentTabGrace } ?? false
-                let isExpired = touched.map { now - $0 > Self.idleAgentTabTTL } ?? false
-                let isUnused = unusedSince.map { start in touched.map { $0 < start } ?? true } ?? false
-                guard isUnused || !isFresh && (aggressively || isExpired || idx < overflow) else { continue }
-                if store?.closeSessionTab(tab.id, in: targetSpace.id) == true {
-                    Self.lastTouchedByTab.removeValue(forKey: tab.id)
-                    Self.keptWarm.remove(tab.id)
-                    residency[tab.id] = nil
-                    releaseRenderingHold(for: tab.id)
-                    forget(tab.id)
-                    application.vault.clearTrackedSecrets(forTab: tab.id)
-                    closedAny = true
-                }
-            }
-            if closedAny { application.pages.reconcile() }
+    /// Closes the agent's own idle tabs in `space`, or everywhere, that nobody used for long or that are too many, and then
+    /// what all agents have too many of. Those a script keeps stay.
+    func reapIdleAgentTabs(in space: SpaceModel? = nil, keeping keepID: UUID? = nil) {
+        let own = Self.idleAgentTabs(in: application, keeping: keepID).filter {
+            $0.tab.agentID == agentID && !$0.isKept && (space == nil || $0.space.id == space?.id)
         }
-        if !aggressively, unusedSince == nil {
-            reapGlobalAgentTabOverflow(keeping: keepID)
+        let left = Dictionary(grouping: own, by: \.space.id).values.flatMap { tabs in
+            let overflow = tabs.count - Self.maxWarmAgentTabs
+            return tabs.enumerated().filter { !$1.isFresh && ($1.isExpired || $0 < overflow) }.map(\.element)
         }
+        Self.close(left, in: application)
+        Self.reapAgentTabOverflow(in: application, keeping: keepID)
     }
 
-    /// Enforces a process-wide warm `.agent` tab budget across all parallel subagents so fan-out research never
-    /// leaves dozens of idle WebContent processes resident simultaneously.
-    private func reapGlobalAgentTabOverflow(keeping keepID: UUID?) {
-        let now = ContinuousClock.now
-        struct Candidate {
-            let space: SpaceModel
-            let tab: TabStateModel
-            let isFresh: Bool
-            let touched: ContinuousClock.Instant
-        }
-        var globalCandidates: [Candidate] = []
-        for targetSpace in spaces() {
-            for tab in targetSpace.tabs.models
-            where tab.placement == .agent && tab.id != keepID && !isShown(tab.id) && !Self.isTabInUse(tab.id)
-                && !Self.keptWarm.contains(tab.id)
-            {
-                let touched = Self.lastTouchedByTab[tab.id] ?? now
-                let isFresh = now - touched < Self.freshAgentTabGrace
-                globalCandidates.append(Candidate(space: targetSpace, tab: tab, isFresh: isFresh, touched: touched))
-            }
-        }
-        let overflow = globalCandidates.count - Self.maxGlobalWarmAgentTabs
-        guard overflow > 0 else { return }
-        // Never close a tab touched inside the fresh grace window; reap only stale idle overflow across bridges.
-        let staleCandidates = globalCandidates.filter { !$0.isFresh }.sorted { $0.touched < $1.touched }
-        var closedAny = false
-        for candidate in staleCandidates.prefix(overflow) {
-            let (targetSpace, tab) = (candidate.space, candidate.tab)
-            if store(for: targetSpace)?.closeSessionTab(tab.id, in: targetSpace.id) == true {
-                Self.lastTouchedByTab.removeValue(forKey: tab.id)
-                Self.keptWarm.remove(tab.id)
-                Self.notifyBridgesTabClosed(tab.id)
-                application.vault.clearTrackedSecrets(forTab: tab.id)
-                closedAny = true
-            }
-        }
-        if closedAny { application.pages.reconcile() }
+    /// Keeps parallel agents from leaving dozens of idle pages resident at once, however few each has.
+    private static func reapAgentTabOverflow(in application: BrowserMacApplication, keeping keepID: UUID? = nil) {
+        let idle = idleAgentTabs(in: application, keeping: keepID).filter { !$0.isKept }
+        let overflow = max(0, idle.count - maxGlobalWarmAgentTabs)
+        close(Array(idle.filter { $0.touched != nil && !$0.isFresh }.prefix(overflow)), in: application)
     }
 
-    private static func notifyBridgesTabClosed(_ tabID: UUID) {
-        for (id, ref) in liveBridges {
-            if let bridge = ref.value {
-                bridge.cleanUpClosedTab(tabID)
-            } else {
-                liveBridges.removeValue(forKey: id)
-            }
+    /// Closes every idle agent tab as memory runs short, even those a script keeps.
+    static func reapAgentTabsUnderPressure(in application: BrowserMacApplication) {
+        close(idleAgentTabs(in: application).filter { !$0.isFresh }, in: application)
+        forgetGoneAgentTabs(in: application)
+    }
+
+    /// Every agent tab that no window shows and no agent uses, the one used longest ago first. None is of a locked Space.
+    private static func idleAgentTabs(
+        in application: BrowserMacApplication, keeping keepID: UUID? = nil
+    ) -> [IdleAgentTab] {
+        let shown = shownTabIDs(in: application)
+        let now = ContinuousClock.now
+        return spaces(in: application).flatMap { space in
+            space.tabs.models.filter {
+                $0.placement == .agent && $0.id != keepID && !shown.contains($0.id) && !isTabInUse($0.id)
+            }.map { IdleAgentTab(space: space, tab: $0, touched: lastTouchedByTab[$0.id], now: now) }
+        }.sorted { ($0.touched ?? now) < ($1.touched ?? now) }
+    }
+
+    private static func close(_ tabs: [IdleAgentTab], in application: BrowserMacApplication) {
+        let closed = tabs.filter { idle in
+            let store = application.normalWindowModels(over: idle.space.id).first?.browser ?? application.browser
+            return store.closeSessionTab(idle.tab.id, in: idle.space.id)
         }
+        guard !closed.isEmpty else { return }
+        for idle in closed { forgetClosedTab(idle.tab.id, in: application) }
+        application.pages.reconcile()
+    }
+
+    /// Has every agent let go of all it kept for tab `tabID`, which closed.
+    private static func forgetClosedTab(_ tabID: UUID, in application: BrowserMacApplication) {
+        lastTouchedByTab.removeValue(forKey: tabID)
+        keptWarm.remove(tabID)
+        for bridge in bridges { bridge.cleanUpClosedTab(tabID) }
+        application.vault.clearTrackedSecrets(forTab: tabID)
+    }
+
+    private static func forgetGoneAgentTabs(in application: BrowserMacApplication) {
+        // Tabs of a locked Space stay open, so they stay known too.
+        let live = Set(
+            persistentSpaces(in: application).flatMap(\.tabs.models).filter { $0.placement == .agent }.map(\.id))
+        keptWarm.formIntersection(live)
+        lastTouchedByTab = lastTouchedByTab.filter { live.contains($0.key) }
     }
 
     private func cleanUpClosedTab(_ tabID: UUID) {
@@ -458,12 +441,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     func keepWarm(_ ids: Set<UUID>) {
-        let liveAgentTabs = Set(
-            spaces().flatMap(\.tabs.models).filter { $0.placement == .agent }.map(\.id))
-        Self.keptWarm.formIntersection(liveAgentTabs)
-        Self.lastTouchedByTab = Self.lastTouchedByTab.filter { liveAgentTabs.contains($0.key) }
+        Self.forgetGoneAgentTabs(in: application)
         let now = ContinuousClock.now
-        for id in ids where liveAgentTabs.contains(id) {
+        for id in ids where locate(id)?.1.placement == .agent {
             Self.keptWarm.insert(id)
             Self.lastTouchedByTab[id] = now
         }
@@ -475,43 +455,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 Self.keptWarm.remove(id)
             }
         }
-    }
-
-    static func reapIdleAgentTabsAggressively(in application: BrowserMacApplication) {
-        if let bridge = liveBridges.values.compactMap(\.value).first {
-            bridge.reapIdleAgentTabs(aggressively: true)
-            return
-        }
-        let now = ContinuousClock.now
-        let workspaces = application.browser.core.state.workspaces.values.filter(\.kind.keepsAppPreferences)
-        let normalWindows = application.normalWindowModels()
-        let shownIDs = Set(
-            normalWindows.flatMap { model in
-                model.browser.spaceModels.compactMap { model.browser.selectedTabID(in: $0.id) }
-            })
-        var liveAgentIDs = Set<UUID>()
-        for space in workspaces.flatMap(\.spaces.models) where !application.spaceAccess.isLocked(space) {
-            let store =
-                normalWindows.first { $0.browser.spaceModels.contains { $0.id == space.id } }?.browser
-                ?? application.browser
-            var closedAny = false
-            for tab in space.tabs.models where tab.placement == .agent {
-                liveAgentIDs.insert(tab.id)
-                guard !shownIDs.contains(tab.id), !isTabInUse(tab.id) else { continue }
-                let isFresh = lastTouchedByTab[tab.id].map { now - $0 < freshAgentTabGrace } ?? false
-                guard !isFresh else { continue }
-                if store.closeSessionTab(tab.id, in: space.id) {
-                    lastTouchedByTab.removeValue(forKey: tab.id)
-                    keptWarm.remove(tab.id)
-                    liveAgentIDs.remove(tab.id)
-                    application.vault.clearTrackedSecrets(forTab: tab.id)
-                    closedAny = true
-                }
-            }
-            if closedAny { application.pages.reconcile() }
-        }
-        keptWarm.formIntersection(liveAgentIDs)
-        lastTouchedByTab = lastTouchedByTab.filter { liveAgentIDs.contains($0.key) }
     }
 
     private func touchAgentTab(_ id: UUID) { Self.lastTouchedByTab[id] = .now }
@@ -640,14 +583,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             let target = store(for: space), !target.isPrivateBrowsing,
             tab.agentID == agentID ? target.closeSessionTab(id, in: space.id) : target.closeTab(id, in: space.id)
         else { return false }
+        Self.forgetClosedTab(id, in: application)
         application.pages.reconcile()
-        residency[id] = nil
-        releaseRenderingHold(for: id)
-        forget(id)
-        clearDevToolsCursors(for: id)
-        observed[id] = nil
-        application.vault.clearTrackedSecrets(forTab: id)
-        Self.keptWarm.remove(id)
         return true
     }
 
@@ -701,9 +638,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     func navigate(tabID: UUID, action: String, url: URL?) async throws -> AgentTabSummary {
-        let isHiddenCopy = hiddenCopies.address(tabID) != nil
-        if isHiddenCopy { hiddenCopies.beginUse(tabID) }
-        defer { if isHiddenCopy { hiddenCopies.endUse(tabID) } }
+        hiddenCopies.beginUse(tabID)
+        defer { hiddenCopies.endUse(tabID) }
         let page = try page(tabID)
         try await takeTurn(on: page, tabID: tabID)
         defer { endTurn(tabID) }
@@ -1010,16 +946,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             script: { ProbeScript.vaultFillTOTPScript(code: $0, expectedOrigin: target.origin) })
     }
 
-    func allowAccount(_ id: UUID, on target: VaultTarget) async throws {
-        try await refuseUnseenQuestion(about: id)
-        try await application.vault.enforceAgentPolicy(
-            credentialID: id, in: target.space.id, origin: target.origin,
-            actionDescription: String(localized: "Allow \(agentName) to sign in to \(target.origin)"),
-            actor: agentClient ?? agentName, action: .useAccount, asker: vaultAsker)
-        _ = try committedVaultTarget(tabID: target.ownerID)
-        await audit(.useAccount, .allowed, credentialID: id, in: target.space.id, origin: target.origin)
-    }
-
     func armPasskey(_ id: UUID, on target: VaultTarget) async throws {
         let (space, expectedOrigin) = (target.space, target.origin)
         guard let record = try await application.vault.passkeyStore.passkeyRecord(id: id) else {
@@ -1249,19 +1175,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     // MARK: - Actions - Pages
 
-    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
-        -> AgentSnapshotResult
-    {
-        try await snapshot(
-            tabID: tabID, interactiveOnly: interactiveOnly, showHidden: showHidden, selector: selector, rootRef: nil)
-    }
-
     func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?)
         async throws -> AgentSnapshotResult
     {
-        let isHiddenCopy = hiddenCopies.address(tabID) != nil
-        if isHiddenCopy { hiddenCopies.beginUse(tabID) }
-        defer { if isHiddenCopy { hiddenCopies.endUse(tabID) } }
+        hiddenCopies.beginUse(tabID)
+        defer { hiddenCopies.endUse(tabID) }
         let page = try page(tabID, reading: true)
         await settle(page)
         let document = Outlines.Document(of: page)
@@ -1440,14 +1358,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return "Still waiting for \(host ?? "the server") (\(seconds)s)."
     }
 
-    func readPage(tabID: UUID) async throws -> AgentPageReadResult {
-        try await readPage(tabID: tabID, options: AgentPageReadOptions())
-    }
-
     func readPage(tabID: UUID, options: AgentPageReadOptions) async throws -> AgentPageReadResult {
-        let isHiddenCopy = hiddenCopies.address(tabID) != nil
-        if isHiddenCopy { hiddenCopies.beginUse(tabID) }
-        defer { if isHiddenCopy { hiddenCopies.endUse(tabID) } }
+        hiddenCopies.beginUse(tabID)
+        defer { hiddenCopies.endUse(tabID) }
         let page = try page(tabID, reading: true)
         await settle(page)
         if let document = try await pdfText(of: page, options: options) { return document }
@@ -1522,26 +1435,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return outcome
     }
 
-    func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
-        try await act(
-            tabID: tabID, ref: ref, action: action, text: text, clearFirst: false, expectedGeneration: nil,
-            place: AgentActPlace())
-    }
-
-    func act(tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool) async throws -> AgentActResult {
-        try await act(
-            tabID: tabID, ref: ref, action: action, text: text, clearFirst: clearFirst, expectedGeneration: nil,
-            place: AgentActPlace())
-    }
-
-    func act(
-        tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?
-    ) async throws -> AgentActResult {
-        try await act(
-            tabID: tabID, ref: ref, action: action, text: text, clearFirst: clearFirst,
-            expectedGeneration: expectedGeneration, place: AgentActPlace())
-    }
-
     func act(
         tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?,
         place: AgentActPlace
@@ -1553,9 +1446,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             try? await Task.sleep(for: .milliseconds(200))
             return AgentActResult(ok: true, ref: "", action: action, detail: desk.report)
         }
-        let isHiddenCopy = hiddenCopies.address(tabID) != nil
-        if isHiddenCopy { hiddenCopies.beginUse(tabID) }
-        defer { if isHiddenCopy { hiddenCopies.endUse(tabID) } }
+        hiddenCopies.beginUse(tabID)
+        defer { hiddenCopies.endUse(tabID) }
         let page = try page(tabID)
         try ensureSnapshotGeneration(expectedGeneration, for: tabID, ref: ref)
         try await takeTurn(on: page, tabID: tabID)
@@ -1696,18 +1588,16 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     func waitForNavigationSettle(tabID: UUID, timeoutMs: Int) async {
-        let isHiddenCopy = hiddenCopies.address(tabID) != nil
-        if isHiddenCopy { hiddenCopies.beginUse(tabID) }
-        defer { if isHiddenCopy { hiddenCopies.endUse(tabID) } }
+        hiddenCopies.beginUse(tabID)
+        defer { hiddenCopies.endUse(tabID) }
         guard let page = try? page(tabID) else { return }
         await settle(page, timeout: .milliseconds(max(0, timeoutMs)))
         if hiddenCopies.page(tabID) != nil { await silence(page) }
     }
 
     func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String {
-        let isHiddenCopy = hiddenCopies.address(tabID) != nil
-        if isHiddenCopy { hiddenCopies.beginUse(tabID) }
-        defer { if isHiddenCopy { hiddenCopies.endUse(tabID) } }
+        hiddenCopies.beginUse(tabID)
+        defer { hiddenCopies.endUse(tabID) }
         let trimmed = expression.trimmingCharacters(in: .whitespacesAndNewlines)
         guard
             let safe = AgentToolDispatcher.safeEvaluateExpression(for: trimmed.lowercased())
@@ -1724,14 +1614,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             }
         }
         return redacted(raw, forTab: tabID)
-    }
-
-    func evaluateScript(tabID: UUID, expression: String) async throws -> String {
-        try await evaluateScript(tabID: tabID, expression: expression, inPageWorld: false, expectedOrigin: nil)
-    }
-
-    func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool) async throws -> String {
-        try await evaluateScript(tabID: tabID, expression: expression, inPageWorld: inPageWorld, expectedOrigin: nil)
     }
 
     private func validateCustomScriptTarget(
@@ -1769,9 +1651,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool, expectedOrigin: String?) async throws
         -> String
     {
-        let isHiddenCopy = hiddenCopies.address(tabID) != nil
-        if isHiddenCopy { hiddenCopies.beginUse(tabID) }
-        defer { if isHiddenCopy { hiddenCopies.endUse(tabID) } }
+        hiddenCopies.beginUse(tabID)
+        defer { hiddenCopies.endUse(tabID) }
         let blocked = BrowserBridgeError.scriptError(
             "Custom JavaScript evaluation is blocked on tabs with Vault-filled credentials.")
         let originMismatch = BrowserBridgeError.scriptError(
@@ -1873,14 +1754,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return String(describing: value)
     }
 
-    func screenshot(tabID: UUID, annotated: Bool) async throws -> Data {
-        try await screenshot(tabID: tabID, annotated: annotated, fullPage: false)
-    }
-
     func screenshot(tabID: UUID, annotated: Bool, fullPage: Bool) async throws -> Data {
-        let isHiddenCopy = hiddenCopies.address(tabID) != nil
-        if isHiddenCopy { hiddenCopies.beginUse(tabID) }
-        defer { if isHiddenCopy { hiddenCopies.endUse(tabID) } }
+        hiddenCopies.beginUse(tabID)
+        defer { hiddenCopies.endUse(tabID) }
         let page = try page(tabID, reading: true)
         await settle(page)
         let enginePage = page.enginePage
@@ -2167,10 +2043,15 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return CGSize(width: size[0], height: size[1])
     }
 
-    func spaces() -> [SpaceModel] {
-        core.state.workspaces.values.filter(\.kind.keepsAppPreferences)
-            .flatMap(\.spaces.models)
-            .filter { !application.spaceAccess.isLocked($0) }
+    func spaces() -> [SpaceModel] { Self.spaces(in: application) }
+
+    private static func spaces(in application: BrowserMacApplication) -> [SpaceModel] {
+        persistentSpaces(in: application).filter { !application.spaceAccess.isLocked($0) }
+    }
+
+    /// Every Space that outlives its window, the locked ones among them.
+    private static func persistentSpaces(in application: BrowserMacApplication) -> [SpaceModel] {
+        application.browser.core.state.workspaces.values.filter(\.kind.keepsAppPreferences).flatMap(\.spaces.models)
     }
 
     var workingSpace: SpaceModel? {
@@ -2178,10 +2059,13 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return unlockedSpace(homeSpaceID)
     }
 
-    private func isShown(_ tabID: UUID) -> Bool {
-        normalWindowModels().contains { model in
-            model.browser.spaceModels.contains { model.browser.selectedTabID(in: $0.id) == tabID }
-        }
+    private func isShown(_ tabID: UUID) -> Bool { Self.shownTabIDs(in: application).contains(tabID) }
+
+    private static func shownTabIDs(in application: BrowserMacApplication) -> Set<UUID> {
+        Set(
+            application.normalWindowModels().flatMap { model in
+                model.browser.spaceModels.compactMap { model.browser.selectedTabID(in: $0.id) }
+            })
     }
 
     func locate(_ tabID: UUID) -> (SpaceModel, TabStateModel)? {

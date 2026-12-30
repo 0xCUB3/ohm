@@ -85,8 +85,8 @@ private actor RefundRunBridge: StubOhmBrowserBridge {
         self.url = url?.absoluteString ?? self.url
         return summary
     }
-    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
-        -> AgentSnapshotResult
+    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?)
+        async throws -> AgentSnapshotResult
     {
         let refs = page.controls.enumerated().map { index, control in
             PageRef.test(
@@ -96,15 +96,8 @@ private actor RefundRunBridge: StubOhmBrowserBridge {
         return AgentSnapshotResult(
             tree: page.text, diff: "", generation: 1, url: url, title: page.title, refsCount: refs.count, refs: refs)
     }
-    func readPage(tabID: UUID) async throws -> AgentPageReadResult {
+    func readPage(tabID: UUID, options: AgentPageReadOptions) async throws -> AgentPageReadResult {
         AgentPageReadResult(title: page.title, url: url, paragraphs: [page.text], links: [])
-    }
-    func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
-        let index = Int(ref.split(separator: "e").last ?? "") ?? 0
-        guard page.controls.indices.contains(index - 1) else { throw BrowserBridgeError.unsupportedAction(ref) }
-        acted.append(page.controls[index - 1].name)
-        await onAct?()
-        return AgentActResult(ok: true, ref: ref, action: action)
     }
     func pageQuestion(tabID: UUID) async -> String? { question }
     func ref(at point: CGPoint?, tabID: UUID) async throws -> PageRef {
@@ -114,12 +107,16 @@ private actor RefundRunBridge: StubOhmBrowserBridge {
         tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?,
         place: AgentActPlace
     ) async throws -> AgentActResult {
-        guard action == "accept" || action == "dismiss" else {
-            return try await act(tabID: tabID, ref: ref, action: action, text: text)
+        if action == "accept" || action == "dismiss" {
+            acted.append("\(action) \(text ?? "")")
+            question = nil
+            return AgentActResult(ok: true, ref: "", action: action)
         }
-        acted.append("\(action) \(text ?? "")")
-        question = nil
-        return AgentActResult(ok: true, ref: "", action: action)
+        let index = Int(ref.split(separator: "e").last ?? "") ?? 0
+        guard page.controls.indices.contains(index - 1) else { throw BrowserBridgeError.unsupportedAction(ref) }
+        acted.append(page.controls[index - 1].name)
+        await onAct?()
+        return AgentActResult(ok: true, ref: ref, action: action)
     }
     func menuCommands(tabID: UUID?) async throws -> [AgentMenuCommand] {
         [

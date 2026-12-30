@@ -154,6 +154,11 @@ final class OhmMacDiagnosticsService {
         },
     ]
 
+    /// Where the person manages the servers, which Ohm's agents otherwise say it doesn't have.
+    private static let mcpServersPlace =
+        "Ohm's agents can use external MCP servers. You add, change and turn them on in Settings → Agents → MCP Servers, "
+        + "which also lists those your other agents use, under Found in Your Agents."
+
     private static let siteBlockingRepair = RepairDescriptor(
         apply: { try $0.applySiteBlocking($1, blocks: $1.actionKind == .siteReblock) },
         undo: { try $0.undoSiteBlocking($1, $2) })
@@ -577,9 +582,9 @@ final class OhmMacDiagnosticsService {
         }
 
         let humanOnly: [(id: String, page: String, title: String, value: String, dest: String)] = [
-            ("trustDial", "AI & Memory", "Ask Trust Level", OhmAskTrust.saved.dial.rawValue, "aiAndMemory"),
+            ("trustDial", "Agents", "Ask Trust Level", OhmAskTrust.saved.dial.rawValue, "aiAndMemory"),
             (
-                "computerUse", "AI & Memory", "Computer Use (Mac Apps)", OhmMacComputer.isEnabled ? "On" : "Off",
+                "computerUse", "Agents", "Computer Use (Mac Apps)", OhmMacComputer.isEnabled ? "On" : "Off",
                 "aiAndMemory"
             ),
             (
@@ -602,6 +607,20 @@ final class OhmMacDiagnosticsService {
             }
         }
 
+        // Any wording that names MCP finds it, such as "external MCP servers".
+        if !hasQuery || needle.contains("mcp") || Self.matches(needle, "External MCP Servers", "mcpServers", "Agents") {
+            result.readings.append(
+                AgentSettingReading(
+                    id: "mcpServers", page: "Agents", title: "External MCP Servers", value: mcpServersSummary(),
+                    safetyTier: .humanOnly, note: Self.mcpServersPlace))
+            if hasQuery {
+                result.humanCards.append(
+                    AgentHumanActionCard(
+                        title: "Open Agents Settings", reason: Self.mcpServersPlace, destination: "aiAndMemory",
+                        buttonLabel: "Open Agents"))
+            }
+        }
+
         let customizedCount = Self.safeSettings.filter { $0.read(prefs) != $0.defaultValue }.count
         result.findings.append(
             finding(
@@ -610,6 +629,12 @@ final class OhmMacDiagnosticsService {
                 "\(result.readings.count) \(result.readings.count == 1 ? "setting" : "settings") inspected. Security and permission settings stay read-only to Ask."
             ))
         return result
+    }
+
+    /// How many MCP servers the person gave Ohm. Never what they are, since their commands and headers may hold tokens.
+    private func mcpServersSummary() -> String {
+        guard let servers = try? OhmMCPServerStore.ohm.load() else { return "Unknown, their file can't be read" }
+        return "\(servers.count) configured, \(OhmMCPServerStore.ohm.enabledServers().count) enabled"
     }
 
     private func inspectHarnesses() async -> ProbeResult {
@@ -641,7 +666,7 @@ final class OhmMacDiagnosticsService {
                 AgentHumanActionCard(
                     title: "Configure AI Providers",
                     reason: "Sign in to Claude Code or Codex in Terminal, then re-check Ask readiness.",
-                    destination: "aiAndMemory", buttonLabel: "Open AI & Memory"))
+                    destination: "aiAndMemory", buttonLabel: "Open Agents"))
         } else {
             let suffix =
                 unauthed.isEmpty ? "" : " Needs sign-in: \(unauthed.map(\.displayName).joined(separator: ", "))."
@@ -652,6 +677,9 @@ final class OhmMacDiagnosticsService {
                     "Ready: \(ready.map(\.displayName).joined(separator: ", ")).\(suffix)",
                     evidence: authEvidence))
         }
+
+        result.findings.append(
+            finding("MCP Servers", .info, "External MCP servers: \(mcpServersSummary())", Self.mcpServersPlace))
 
         switch symlinkStatus {
         case .linked:

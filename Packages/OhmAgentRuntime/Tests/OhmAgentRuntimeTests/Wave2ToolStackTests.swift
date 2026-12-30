@@ -54,17 +54,6 @@ struct Wave2ToolStackTests {
             recordedSnapshots.append((interactiveOnly, showHidden, selector, rootRef))
             return snapshotResult
         }
-        func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
-            -> AgentSnapshotResult
-        {
-            try await snapshot(
-                tabID: tabID, interactiveOnly: interactiveOnly, showHidden: showHidden, selector: selector,
-                rootRef: nil)
-        }
-        func readPage(tabID: UUID) async throws -> AgentPageReadResult {
-            recordedReads.append(AgentPageReadOptions())
-            return readResult
-        }
         func readPage(tabID: UUID, options: AgentPageReadOptions) async throws -> AgentPageReadResult {
             recordedReads.append(options)
             return readResult
@@ -76,11 +65,7 @@ struct Wave2ToolStackTests {
             recordedActs.append((ref, action, text, clearFirst))
             return AgentActResult(ok: true, ref: ref, action: action)
         }
-        func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
-            recordedActs.append((ref, action, text, false))
-            return AgentActResult(ok: true, ref: ref, action: action)
-        }
-        func screenshot(tabID: UUID, annotated: Bool) async throws -> Data { Data() }
+        func screenshot(tabID: UUID, annotated: Bool, fullPage: Bool) async throws -> Data { Data() }
         func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String { "" }
         func diagnoseOhm(_ request: AgentDiagnoseRequest, access: MemoryAccessContext) async throws
             -> AgentDiagnoseReport

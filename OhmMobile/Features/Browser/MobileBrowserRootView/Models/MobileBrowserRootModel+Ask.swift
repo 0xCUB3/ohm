@@ -7,6 +7,17 @@ import UIKit
 
 /// Ask in this window's Space so chats from other Spaces never appear or receive prompts.
 extension MobileBrowserRootModel {
+    // MARK: - Types
+
+    /// Where a prompt was written, which it must still go to once what took a while to prepare is there.
+    struct AskOrigin: Equatable {
+        let spaceID: UUID
+        /// Nil for a new chat.
+        let chatID: UUID?
+        /// Nil for this device.
+        let hostID: UUID?
+    }
+
     // MARK: - Static Variables
 
     private static var prefersAttachingPage: Bool {
@@ -46,9 +57,26 @@ extension MobileBrowserRootModel {
     var canChat: Bool { presentation.conversation != nil && (!pairedMacs.isEmpty || canAskLocally) }
     var askMac: BrowserLinkedDevice? {
         if let summary = shownChatSummary { return pairedMacs.first { $0.id == summary.hostDeviceID } }
-        let host = presentation.conversation?.host ?? .usual
-        if host == .thisDevice { return nil }
-        return pairedMacs.first { host == .mac($0.id) } ?? askStore?.macForNewChat(in: browser.shownSpace?.id)
+        return pairedMacs.first { $0.id == newChatHostID }
+    }
+    /// The device the Space's new chat runs on, as the person said in any window, which counts first, or in this one.
+    private var chosenHost: BrowserConversation.Host {
+        if let folder = composerDestination?.folder { return folder.hostID.map { .mac($0) } ?? .thisDevice }
+        return presentation.conversation?.host ?? .usual
+    }
+    /// The Mac it runs on, even one that is no longer linked, or nil for this device.
+    private var newChatHostID: UUID? {
+        switch chosenHost {
+        case .thisDevice: nil
+        case .mac(let id): id
+        case .usual: askStore?.macForNewChat(in: browser.shownSpace?.id)?.id
+        }
+    }
+    var askOrigin: AskOrigin? {
+        guard OhmAIFeatures.shared.isEnabled, !browser.isPrivateBrowsing, !selectedSpaceIsLocked,
+            let spaceID = browser.shownSpace?.id
+        else { return nil }
+        return AskOrigin(spaceID: spaceID, chatID: shownChatID, hostID: askChat?.hostDeviceID)
     }
     var quotes: [ChatQuote] { askStore?.quotes(for: shownChatID) ?? [] }
     var draftAttachments: [BrowserAskAttachment] { askStore?.attachments(for: askDraftKey) ?? [] }
@@ -68,12 +96,30 @@ extension MobileBrowserRootModel {
         presentation.conversation != nil && presentation.conversation?.pending == nil && hasPrompt
             && !isImportingAttachments && askIsReady
     }
-    var askIsReadyForScratchpad: Bool { askIsReady && !askUsesLocal }
+    /// Where a scratch pad drawing would go now, or nil while none can be sent.
+    var scratchpadOrigin: AskOrigin? { askIsReady && !askUsesLocal ? askOrigin : nil }
+    var askTargetIsReachable: Bool { askUsesLocal ? canAskLocally : askMac?.isReachable == true }
+    /// What keeps the next prompt from going or being kept, each apart from the others. Nothing is said to be saved while
+    /// saving fails.
+    var askProblems: [String] {
+        guard let askStore else { return [] }
+        let failure = askStore.saveFailure
+        var problems: [String] = []
+        if let mac = askMac, !mac.isReachable {
+            problems.append(
+                failure == nil
+                    ? String(localized: "\(mac.name) is offline. Your draft is saved.")
+                    : String(localized: "\(mac.name) is offline."))
+        } else if let chat = askChat, askStore.isWithoutItsDevice(chat), let blocker = askStore.sendBlocker(in: chat) {
+            problems.append(blocker)
+        }
+        return problems + [failure].compactMap(\.self)
+    }
     private var trimmedDraft: String { askDraft.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var askUsesLocal: Bool { shownChatSummary.map { $0.hostDeviceID == nil } ?? (askMac == nil) }
+    private var askUsesLocal: Bool { shownChatSummary.map { $0.hostDeviceID == nil } ?? (newChatHostID == nil) }
     private var askIsReady: Bool {
         guard let askStore else { return false }
-        guard askUsesLocal ? canAskLocally : (askMac?.isReachable == true) else { return false }
+        guard askTargetIsReachable else { return false }
         guard let id = shownChatID else { return true }
         return askStore.sendBlocker(in: askStore.threadMetadataSnapshot(id)) == nil
     }
@@ -415,9 +461,9 @@ extension MobileBrowserRootModel {
         OrbitMobileAskAttachmentImporter.discardStagedFile(at: attachment.path)
     }
     func ask(_ prompt: BrowserPresentation.Prompt) {
-        guard let askStore, prompt.spaceID == browser.shownSpace?.id, askMac != nil || canAskLocally else {
-            return send(.refused(prompt.id))
-        }
+        guard let askStore, prompt.spaceID == browser.shownSpace?.id,
+            askUsesLocal ? canAskLocally : askMac != nil
+        else { return send(.refused(prompt.id)) }
         let ok = submitAsk(
             prompt.text, steer: prompt.steers, syncsPageOmission: true,
             on: askMac?.id, in: askStore
@@ -425,13 +471,13 @@ extension MobileBrowserRootModel {
         if !ok { send(.refused(prompt.id)) }
     }
 
-    /// Sends a rendered iPad scratch pad drawing as the next prompt, keeping any typed draft as its text.
-    func sendScratchpad(_ imageURL: URL, key: OrbitAskScratchpadStore.Key) {
-        guard UIDevice.current.userInterfaceIdiom == .pad, ohm?.activate() != nil, let askStore,
-            askIsReadyForScratchpad, let mac = askMac
-        else { return }
+    /// Sends a rendered iPad scratch pad drawing as the next prompt, keeping any typed draft as its text. Nothing goes
+    /// unless the window still shows `origin`, where the drawing was made, since rendering it took a moment.
+    @discardableResult
+    func sendScratchpad(_ imageURL: URL, key: OrbitAskScratchpadStore.Key, from origin: AskOrigin) -> Bool {
+        guard ohm?.activate() != nil, let askStore, scratchpadOrigin == origin, let mac = askMac else { return false }
         let draft = trimmedDraft
-        _ = submitAsk(
+        return submitAsk(
             draft.isEmpty ? String(localized: "Here is my work.") : draft,
             attachments: [BrowserAskAttachment(fileURL: imageURL)], supportsHandwriting: true,
             on: mac.id, in: askStore
@@ -456,8 +502,15 @@ extension MobileBrowserRootModel {
         guard let id = presentation.threadID, case .done(let moved) = askStore?.moves[id] else { return nil }
         return askStore?.thread(moved)
     }
-    var askFolder: AskFolder {
-        AskFolder(hostID: askMac?.id, path: shownChatID.flatMap { askStore?.threadMetadata($0)?.workspacePath })
+    /// The chat Ask shows, or the one its first prompt would start.
+    var askChat: BrowserAskThread? {
+        if let shownChatID { return askStore?.threadMetadata(shownChatID) }
+        return askStore?.unsavedChat(in: browser.shownSpace?.id, on: newChatHostID)
+    }
+    var askFolder: AskFolder { AskFolder(hostID: askChat?.hostDeviceID, path: askChat?.workspacePath) }
+    /// Where the Space's new chat starts, as far as the person chose. Nil while a chat shows.
+    private var composerDestination: AskComposer.Destination? {
+        shownChatID == nil ? askStore?.composers[browser.shownSpace?.id]?.destination : nil
     }
     func chooseFolder(_ folder: AskFolder) {
         guard let askStore else { return }
@@ -465,37 +518,31 @@ extension MobileBrowserRootModel {
             guard canAskLocally else { return }
             send(.chooseHost(.thisDevice))
             ensureLocalProvidersLoaded()
-            if let chat = shownChat, !chat.isRunning, !chat.hasTurns, chat.hostDeviceID != nil {
-                askStore.setHost(nil, for: chat.id)
-            }
+            guard let chat = shownChat else { return askStore.setFolder(AskFolder(), for: composerID) }
+            if !chat.isRunning, !chat.hasTurns, chat.hostDeviceID != nil { askStore.setHost(nil, for: chat.id) }
             return
         }
         if presentation.conversation?.host == .thisDevice { send(.chooseHost(.usual)) }
-        if let chat = shownChat, chat.hasTurns { return askStore.setFolder(folder, for: chat.id) }
-        if pairedMacs.contains(where: { $0.id == mac && $0.isReachable }) {
-            if let chat = shownChat {
-                if mac != chat.hostDeviceID, !chat.isRunning, !chat.hasTurns { askStore.setHost(mac, for: chat.id) }
-            } else {
-                send(.chooseHost(.mac(mac)))
-            }
+        let isReachable = pairedMacs.contains { $0.id == mac && $0.isReachable }
+        guard let chat = shownChat else {
+            guard isReachable || askMac?.id == mac else { return }
+            if isReachable { send(.chooseHost(.mac(mac))) }
+            return askStore.setFolder(folder, for: composerID)
         }
-        guard askMac?.id == mac else { return }
-        withChatID(in: askStore, on: mac) { askStore.setFolder(folder, for: $0) }
+        if isReachable, mac != chat.hostDeviceID, !chat.isRunning, !chat.hasTurns {
+            askStore.setHost(mac, for: chat.id)
+        }
+        guard chat.hasTurns || askMac?.id == mac else { return }
+        askStore.setFolder(folder, for: chat.id)
     }
     func chooseModel(providerID: String, modelID: String, effortID: String?) {
         guard let askStore, shownChat?.isRunning != true else { return }
-        let hostID: UUID?
-        if let mac = askMac {
-            guard mac.isReachable, askStore.provider(providerID, for: mac.id)?.isReady == true else { return }
-            hostID = mac.id
-        } else if canAskLocally, askStore.provider(providerID, for: nil)?.isReady == true {
-            hostID = nil
-        } else {
-            return
-        }
-        withChatID(in: askStore, on: hostID) {
-            askStore.setModel(providerID: providerID, modelID: modelID, effortID: effortID, for: $0)
-        }
+        guard askTargetIsReachable,
+            askStore.provider(providerID, for: askMac?.id)?.isReady == true
+        else { return }
+        // The model is one of this Mac's, so the new chat stays there.
+        if shownChat == nil, composerDestination?.folder == nil { askStore.setFolder(askFolder, for: composerID) }
+        askStore.setModel(providerID: providerID, modelID: modelID, effortID: effortID, for: composerID)
     }
     func setPermissions(_ dial: TrustDialMode, on mac: BrowserLinkedDevice) {
         guard let askStore, let current = askStore.settingsSnapshot(for: mac.id)?.permissions, current.dial != dial
@@ -504,12 +551,19 @@ extension MobileBrowserRootModel {
         Task { if let warning = await scope.send(.init(trustDial: dial)) { pages.notices.show(.failure(warning)) } }
     }
 
+    /// Sends what the field holds with `prompt` as its words. `attachments` take the place of the field's files.
     private func submitAsk(
         _ prompt: String, steer: Bool = false, syncsPageOmission: Bool = false,
-        attachments: [BrowserAskAttachment] = [],
+        attachments: [BrowserAskAttachment]? = nil,
         supportsHandwriting: Bool = UIDevice.current.userInterfaceIdiom == .pad,
         on hostID: UUID?, in askStore: AskSessionStore, afterSubmit: (UUID, UUID) -> Void
     ) -> Bool {
+        if let refusal = askStore.refusal(of: prompt, from: composerID)
+            ?? refusal(of: attachments ?? askStore.filesToSend(from: composerID))
+        {
+            pages.notices.show(.failure(refusal))
+            return false
+        }
         let (currentPage, attaches) = (askPageContext, attachesPage)
         let page = attaches ? currentPage : nil
         let thread = shownChat ?? startChat(in: askStore, on: hostID)
@@ -517,57 +571,22 @@ extension MobileBrowserRootModel {
             askStore.setOmitsPage(!attaches, address: currentPage.address, for: thread.id)
         }
         // What an edited prompt had selected is what it asks about, so the current page goes along as a tab.
-        let restoredPage = askStore.attachedPage(for: thread.id)
-        let mainPage = restoredPage ?? page
         var tabIDs = askStore.attachedTabs(for: thread.id)
-        if restoredPage != nil, let id = page?.tabID, !tabIDs.contains(id) { tabIDs.append(id) }
-        let tabs = tabSources(tabIDs).filter { $0.id != mainPage?.tabID }
-        let quotes = askStore.quotes(for: thread.id)
-        let elements = askStore.elements(for: thread.id)
-        let draftKey = askDraftKey
-        let mergedAttachments = attachments.isEmpty ? askStore.attachments(for: thread.id) : attachments
-        if let refusal = refusal(of: mergedAttachments) {
-            pages.notices.show(.failure(refusal))
+        if askStore.attachedPage(for: thread.id) != nil, let id = page?.tabID, !tabIDs.contains(id) {
+            tabIDs.append(id)
+        }
+        let submission = askStore.submitComposer(
+            of: thread.id, saying: prompt, steer: steer, page: page, tabs: tabSources(tabIDs), files: attachments,
+            boundTabID: thread.isRunning ? nil : page?.tabID, supportsHandwriting: supportsHandwriting)
+        switch submission {
+        case .refused(let reason):
+            if let reason { pages.notices.show(.failure(reason)) }
             return false
+        case .sent(let submittedID):
+            afterSubmit(submittedID, thread.id)
+            askStore.show(submittedID)
+            return true
         }
-        var context = mainPage
-        if !tabs.isEmpty || !quotes.isEmpty || !elements.isEmpty {
-            var built = mainPage ?? BrowserAskPageContext(link: nil, title: "")
-            if !tabs.isEmpty { built.sources = built.excerpts + tabs }
-            if !quotes.isEmpty { built.quotes = quotes }
-            if !elements.isEmpty { built.elements = elements }
-            context = built
-        }
-        let submittedID: UUID
-        if let sideQuestion = AskSideQuestion(prompt) {
-            guard !sideQuestion.words.isEmpty,
-                let side = askStore.startSideChat(
-                    sideQuestion.words, beside: thread.id, page: context, attachments: mergedAttachments)
-            else { return false }
-            submittedID = side.id
-        } else if let fork = AskForkCommand(prompt) {
-            guard
-                let forked = askStore.forkChat(
-                    thread.id, saying: fork.words, page: context, attachments: mergedAttachments)
-            else { return false }
-            submittedID = forked.id
-        } else {
-            guard
-                askStore.submit(
-                    prompt: prompt, steer: steer, in: thread.id, page: context, attachments: mergedAttachments,
-                    boundTabID: thread.isRunning ? nil : page?.tabID,
-                    supportsHandwriting: supportsHandwriting)
-            else { return false }
-            submittedID = thread.id
-        }
-        askStore.setQuotes([], for: thread.id)
-        askStore.setElements([], for: thread.id)
-        askStore.setAttachments([], for: thread.id)
-        if let draftKey, draftKey != thread.id { askStore.setAttachments([], for: draftKey) }
-        askStore.setAttachedPage(nil, for: thread.id)
-        afterSubmit(submittedID, thread.id)
-        askStore.show(submittedID)
-        return true
     }
 
     func ensureLocalProvidersLoaded() {
@@ -576,12 +595,6 @@ extension MobileBrowserRootModel {
             !askStore.isRefreshingProviders
         else { return }
         Task { await askStore.refreshProviders() }
-    }
-    private func withChatID(in askStore: AskSessionStore, on macID: UUID?, _ update: (UUID) -> Void) {
-        let chat = shownChat
-        let id = chat?.id ?? startChat(in: askStore, on: macID).id
-        update(id)
-        if chat == nil { send(.started(threadID: id)) }
     }
     private func startChat(in askStore: AskSessionStore, on macID: UUID?) -> BrowserAskThread {
         let page = attachesPage ? askPageTab : nil

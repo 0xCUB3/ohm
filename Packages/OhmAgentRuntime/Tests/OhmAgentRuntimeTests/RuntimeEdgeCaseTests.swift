@@ -692,12 +692,6 @@ private actor ScopedReadBridge: OhmBrowserBridge {
     func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool {
         await base.switchEngine(tabID: tabID, compatibility: compatibility)
     }
-    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
-        -> AgentSnapshotResult
-    {
-        try await snapshot(
-            tabID: tabID, interactiveOnly: interactiveOnly, showHidden: showHidden, selector: selector, rootRef: nil)
-    }
     func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?)
         async throws -> AgentSnapshotResult
     {
@@ -707,12 +701,19 @@ private actor ScopedReadBridge: OhmBrowserBridge {
             tree: tree, diff: "", generation: 1, url: "https://shop.example.com/cart", title: "Cart",
             refsCount: shown.count, refs: shown)
     }
-    func readPage(tabID: UUID) async throws -> AgentPageReadResult { try await base.readPage(tabID: tabID) }
-    func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
-        try await base.act(tabID: tabID, ref: ref, action: action, text: text)
+    func readPage(tabID: UUID, options: AgentPageReadOptions) async throws -> AgentPageReadResult {
+        try await base.readPage(tabID: tabID, options: options)
     }
-    func screenshot(tabID: UUID, annotated: Bool) async throws -> Data {
-        try await base.screenshot(tabID: tabID, annotated: annotated)
+    func act(
+        tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?,
+        place: AgentActPlace
+    ) async throws -> AgentActResult {
+        try await base.act(
+            tabID: tabID, ref: ref, action: action, text: text, clearFirst: clearFirst,
+            expectedGeneration: expectedGeneration, place: place)
+    }
+    func screenshot(tabID: UUID, annotated: Bool, fullPage: Bool) async throws -> Data {
+        try await base.screenshot(tabID: tabID, annotated: annotated, fullPage: fullPage)
     }
     func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String {
         try await base.evaluateReadOnly(tabID: tabID, expression: expression)
