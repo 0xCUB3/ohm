@@ -389,15 +389,12 @@ private struct OrbitIPhoneHistoryButton: View {
     let height: CGFloat
     var body: some View {
         let page = model.selectedPage
-        let leavesAgents = !isForward && model.isOnAgentsStage && !model.selectedSpaceIsLocked
-        let isEnabled = leavesAgents || (isForward ? page?.live.canGoForward : page?.live.canGoBack) == true
+        let isEnabled = isForward ? page?.live.canGoForward == true : model.canStepBack
         Button(action: {
-            if leavesAgents {
-                model.leaveAsk()
-            } else if isForward {
+            if isForward {
                 model.selectedPage?.goForward()
             } else {
-                model.selectedPage?.goBack()
+                model.stepBack()
             }
         }) {
             Image(systemName: isForward ? "chevron.right" : "chevron.left").font(.title3.weight(.medium))

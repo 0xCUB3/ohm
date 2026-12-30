@@ -40,4 +40,20 @@ final class BrowserSyncStateTests: XCTestCase {
         XCTAssertEqual(state(.waiting(.iCloud(nil)), .upToDate), .waiting(.iCloud(nil)))
         XCTAssertEqual(state(.syncing, .needsYou(.chooseCopy), .upToDate), .needsYou(.chooseCopy))
     }
+
+    /// Queued local edits waiting for CloudKit's background batching and initial
+    /// launch checks stay quiet as `.upToDate` instead of showing a constant
+    /// spinning "Syncing…" pill.
+    func testQueuedCloudUploadsAndInitialCheckDoNotReportSpinningSyncingState() throws {
+        let core = OhmKernel()
+        let controller = BrowserCloudSyncController(
+            core: core,
+            configuration: BrowserCloudSyncConfiguration(containerIdentifier: "iCloud.app.ohm.browser"),
+            remoteService: nil,
+            transportFactory: nil
+        )
+        // Before start() runs, phase is .checking; it must not spin "Syncing…".
+        XCTAssertEqual(controller.status.phase, .checking)
+        XCTAssertEqual(controller.state, .upToDate)
+    }
 }

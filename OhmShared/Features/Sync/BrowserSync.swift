@@ -207,7 +207,8 @@ extension BrowserCloudSyncController {
         if status.requiresAppUpdate { return .needsYou(.updateApp) }
         if status.cloudDataRemoved { return .needsYou(.iCloudErased) }
         switch status.phase {
-        case .ready: return .upToDate
+        // Queued local changes flush quietly via CKSyncEngine; reserve `.syncing` for active transfers.
+        case .ready, .waitingToUpload, .checking: return .upToDate
         case .waitingForAccount:
             switch status.account {
             case .noAccount: return .needsYou(.signInToICloud)
@@ -215,6 +216,7 @@ extension BrowserCloudSyncController {
             default: return .waiting(.iCloud(nil))
             }
         case .failed: return .waiting(.iCloud(nil))
+        case .disabled: return .off
         default: return .syncing
         }
     }

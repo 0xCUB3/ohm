@@ -211,18 +211,7 @@ final class OrbitMobilePageDrag {
     func cancel() {
         guard start != nil else { return }
         start = nil
-        let ending = generation
-        let animation =
-            UIAccessibility.isReduceMotionEnabled ? OrbitMobileTokens.contentMotion : OrbitMobileTokens.pageMotion
-        withAnimation(animation) {
-            phase = .settling
-            settling = animation
-            place = Place()
-        } completion: { [weak self] in
-            guard let self, self.generation == ending else { return }
-            overview?.letGo()
-            rest()
-        }
+        settle(changes: {}, completion: {})
     }
 
     /// Lets go with the finger moving at `velocity`: into the tabs when the
@@ -243,15 +232,9 @@ final class OrbitMobilePageDrag {
         {
             return open(velocity: velocity)
         }
-        let ending = generation
         let travel = place.travel + velocity.width * Self.lookahead / (window.width * Self.reach)
         let direction = travel < 0 ? 1 : -1
-        let animation =
-            UIAccessibility.isReduceMotionEnabled ? OrbitMobileTokens.contentMotion : OrbitMobileTokens.pageMotion
-        withAnimation(animation) {
-            phase = .settling
-            settling = animation
-            place = Place()
+        settle {
             if abs(travel) >= Self.commitShare {
                 // Each page animates its own place, so the tab beside goes on
                 // from where the finger left it as it becomes the shown one.
@@ -260,9 +243,23 @@ final class OrbitMobilePageDrag {
                 showsNewTab = isAdding && direction > 0
                 if !show(direction) { (outgoing, showsNewTab) = (nil, false) }
             }
+        } completion: {
+            rested()
+        }
+    }
+
+    private func settle(changes: () -> Void, completion: @escaping () -> Void) {
+        let ending = generation
+        let animation =
+            UIAccessibility.isReduceMotionEnabled ? OrbitMobileTokens.contentMotion : OrbitMobileTokens.pageMotion
+        withAnimation(animation) {
+            phase = .settling
+            settling = animation
+            place = Place()
+            changes()
         } completion: { [weak self] in
             guard let self, self.generation == ending else { return }
-            rested()
+            completion()
             overview?.letGo()
             rest()
         }

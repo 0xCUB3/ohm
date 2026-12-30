@@ -519,10 +519,30 @@ extension AskSessionStore {
                 snapshot.indices.filter { snapshot[$0].hostDeviceID == mac }.compactMap { index in
                     snapshot[index].remoteSessionID.map { ($0, index) }
                 }, uniquingKeysWith: { first, _ in first })
+            var localIDByRemote: [UUID: UUID] = [:]
+            for (remoteID, index) in known { localIDByRemote[remoteID] = snapshot[index].id }
+            // Reserve local IDs for new remote chats first so children arriving before their parent
+            // in the same batch resolve `parentThreadID` whether updated or newly added.
+            var reservedLocalIDs = Set(snapshot.map(\.id))
+            var assignedNewIDs: [UUID: UUID] = [:]
+            for chat in chats where !chat.isWithheld {
+                let remoteID = chat.thread.id
+                guard changes[remoteID]?.isDeleted != true, known[remoteID] == nil else { continue }
+                if snapshot.contains(where: {
+                    $0.id == remoteID && (chat.thread.isDelegatedChild || $0.hostDeviceID == mac)
+                }) {
+                    continue
+                }
+                guard assignedNewIDs[remoteID] == nil else { continue }
+                let localID = reservedLocalIDs.contains(remoteID) ? UUID() : remoteID
+                reservedLocalIDs.insert(localID)
+                assignedNewIDs[remoteID] = localID
+                localIDByRemote[remoteID] = localID
+            }
             for var chat in chats where !chat.isWithheld {
                 // This device may keep the parent under an ID of its own.
-                if let parent = chat.thread.parentThreadID.flatMap({ known[$0] }) {
-                    chat.thread.parentThreadID = snapshot[parent].id
+                if let parentID = chat.thread.parentThreadID, let mapped = localIDByRemote[parentID] {
+                    chat.thread.parentThreadID = mapped
                 }
                 let change = changes[chat.thread.id]
                 guard change?.isDeleted != true else { continue }
@@ -535,21 +555,12 @@ extension AskSessionStore {
                         updates.append((index: index, thread: thread))
                         dirty.append((thread.id, false))
                     }
-                } else {
+                } else if let localID = assignedNewIDs.removeValue(forKey: chat.thread.id) {
                     var thread = chat.thread
-                    // A subagent has one ID everywhere, so this one came by another way already: from the Mac that
-                    // runs it, from the one that passes it on, or because it runs here. A chat this device just
-                    // began on `mac` has the same ID there as well.
-                    if snapshot.contains(where: {
-                        $0.id == thread.id && (thread.isDelegatedChild || $0.hostDeviceID == mac)
-                    }) {
-                        continue
-                    }
-                    if snapshot.contains(where: { $0.id == thread.id })
-                        || additions.contains(where: { $0.id == thread.id })
-                    {
+                    let remoteID = thread.id
+                    if localID != remoteID {
                         thread = BrowserAskThread(
-                            id: UUID(), title: thread.title, hostDeviceID: mac, remoteSessionID: thread.id)
+                            id: localID, title: thread.title, hostDeviceID: mac, remoteSessionID: remoteID)
                     }
                     thread.remoteVersion = nil
                     thread.adopt(chat.thread, under: change)

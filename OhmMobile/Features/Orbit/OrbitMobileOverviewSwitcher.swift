@@ -11,6 +11,7 @@ struct OrbitMobileOverviewSwitcher: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var layoutDirection
     @Namespace private var selection
     @State private var editedSpace: SpaceSheet.Subject?
 
@@ -27,7 +28,7 @@ struct OrbitMobileOverviewSwitcher: View {
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            row
+            row.simultaneousGesture(step)
             ScrollViewReader { scroll in
                 ScrollView(.horizontal, showsIndicators: false) { row }
                     .onChange(of: model.place, initial: true) { _, place in
@@ -38,7 +39,6 @@ struct OrbitMobileOverviewSwitcher: View {
         .frame(height: height)
         .clipShape(.capsule)
         .glassEffect(.regular, in: .capsule)
-        .simultaneousGesture(step)
         .sensoryFeedback(.selection, trigger: model.place)
         .sheet(item: $editedSpace) { SpaceSheet($0, browser: model.browser, access: model.spaceAccess) }
     }
@@ -127,9 +127,10 @@ struct OrbitMobileOverviewSwitcher: View {
 
     private var step: some Gesture {
         DragGesture(minimumDistance: 12).onEnded { value in
-            let headed = value.translation.width + value.velocity.width * 0.12
+            let sign: CGFloat = layoutDirection == .rightToLeft ? -1 : 1
+            let headed = (value.translation.width + value.velocity.width * 0.12) * sign
             guard abs(value.translation.width) > abs(value.translation.height) * 1.2, abs(headed) > 36 else { return }
-            model.step(by: headed > 0 ? 1 : -1)
+            model.step(by: headed < 0 ? 1 : -1)
         }
     }
 }

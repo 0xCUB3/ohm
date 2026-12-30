@@ -200,9 +200,9 @@ struct MobileBrowserShortcutAliases: View {
                 let page = page
                 let canLeaveTab = canLeaveTab
                 let canChangeTab = canLeaveTab && model.neighboringTabs.count > 1
-                Button("Back") { perform { page?.goBack() } }
+                Button("Back") { perform { model.stepBack() } }
                     .keyboardShortcut(.leftArrow)
-                    .disabled(page?.live.canGoBack != true)
+                    .disabled(!model.canStepBack)
                 Button("Forward") { perform { page?.goForward() } }
                     .keyboardShortcut(.rightArrow)
                     .disabled(page?.live.canGoForward != true)

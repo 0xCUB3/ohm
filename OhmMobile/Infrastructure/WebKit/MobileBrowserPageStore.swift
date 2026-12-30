@@ -129,11 +129,11 @@ final class MobileBrowserPageStore: BrowserPageOwner, BrowserDefaultPageZoomObse
 
     func select(at time: Date = .now) { select(openedFrom: nil, at: time) }
 
-    /// Opens `url` in a new tab, which goes back to the Ask tab on screen past its first page.
+    /// Opens `url` in a new tab, which goes back to the Ask tab (or active page beside the side panel) past its first page.
     func openFromAsk(_ url: URL) -> Bool {
-        let askTab = browser.shownCards.first { $0.nativeView == .ask }
+        let opener = browser.shownCards.first { $0.nativeView == .ask }?.id ?? browser.shownTab?.id
         guard browser.openNewTab(url: url) != nil else { return false }
-        select(openedFrom: askTab?.id, at: .now)
+        select(openedFrom: opener, at: .now)
         return true
     }
 

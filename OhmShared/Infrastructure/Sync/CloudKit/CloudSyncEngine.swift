@@ -195,8 +195,10 @@ actor BrowserCloudSyncEngine {
                 try await handleFetchedDatabaseChanges(event, syncEngine: syncEngine)
             case .sentRecordZoneChanges(let event):
                 try await handleSentRecordZoneChanges(event, syncEngine: syncEngine)
+            case .didSendChanges:
+                if status == .idle { await updateStatus(.idle) }
             case .willFetchChanges, .willFetchRecordZoneChanges, .didFetchRecordZoneChanges, .didFetchChanges,
-                .willSendChanges, .didSendChanges, .sentDatabaseChanges:
+                .willSendChanges, .sentDatabaseChanges:
                 break
             @unknown default: break
             }
@@ -418,9 +420,9 @@ actor BrowserCloudSyncEngine {
         }
         if !uploaded.isEmpty || !removed.isEmpty {
             try await deliver(AcknowledgeUploads(records: uploaded, removed: removed))
-        }
-        if !uploaded.isEmpty, !transport.requiresFullPull {
-            await activityHandler?(.uploaded(recordCount: uploaded.count))
+            if !transport.requiresFullPull {
+                await activityHandler?(.uploaded(recordCount: uploaded.count + removed.count))
+            }
         }
         for failure in event.failedRecordSaves {
             let recordID = failure.record.recordID
@@ -454,10 +456,10 @@ actor BrowserCloudSyncEngine {
                 }
                 syncEngine.state.add(pendingRecordZoneChanges: [.saveRecord(recordID)])
             case .networkFailure, .networkUnavailable, .zoneBusy, .serviceUnavailable, .notAuthenticated,
-                .operationCancelled:
+                .operationCancelled, .requestRateLimited:
                 break
             default:
-                syncEngine.state.add(pendingRecordZoneChanges: [.saveRecord(recordID)])
+                await recordFailure(failure.error)
             }
         }
         try await record(&fields)

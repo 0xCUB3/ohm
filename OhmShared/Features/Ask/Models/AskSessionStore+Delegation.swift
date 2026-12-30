@@ -346,7 +346,18 @@ extension AskSessionStore {
     /// How chat `child` stands to whoever gave it its task.
     func standing(of child: BrowserAskThread) -> (state: BrowserAskStep.DelegatedSummary.State, summary: String) {
         if let approval = child.pendingApproval { return (.needsInput, approval.summary) }
-        guard let turn = child.turns.last else { return (.running, String(localized: "Starting…")) }
+        guard let turn = child.turns.last else {
+            if child.hostDeviceID != nil {
+                if child.needsPersonsInput {
+                    return (.needsInput, child.questionPreview ?? String(localized: "Waiting for your input"))
+                }
+                if child.remoteIsWorking || child.remoteIsWaitingForBackgroundWork {
+                    return (.running, String(localized: "Working…"))
+                }
+                return (.done, String(localized: "Finished."))
+            }
+            return (.running, String(localized: "Starting…"))
+        }
         let ended = Self.standing(of: turn, in: child)
         if child.needsPersonsInput { return (.needsInput, ended.summary) }
         let isOver = !ended.state.hasEnded || delegatedTaskProgress(of: child.id) == .resultAvailable

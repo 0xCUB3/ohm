@@ -1,0 +1,28 @@
+{
+  "entries": [
+    {
+      "id": "mobile-uniform-back-and-edge-gestures",
+      "category": "improved",
+      "platforms": ["ios"],
+      "message": "Swiping from the left edge now matches the Back button everywhere on iPhone and iPad, closing child tabs opened from a chat to return straight to the conversation and stepping back from subagents to their parent chat."
+    },
+    {
+      "id": "mobile-subagents-pill-and-sheet",
+      "category": "new",
+      "platforms": ["ios"],
+      "message": "Chats with delegated subagents now show a live subagent pill above the mobile composer so you can check active and completed subagents and open any subagent transcript in one tap."
+    },
+    {
+      "id": "mobile-agents-keyboard-dismiss",
+      "category": "improved",
+      "platforms": ["ios"],
+      "message": "Dismissing the keyboard in Agents on iPhone now works with a downward swipe on the composer, tapping the chat area, or dragging even on short and empty conversations."
+    },
+    {
+      "id": "sync-pill-no-longer-stuck-syncing",
+      "category": "fixed",
+      "platforms": ["mac", "ios"],
+      "message": "The Start Page no longer shows a constant “Syncing…” indicator while queued iCloud edits wait to batch or after tab deletions finish uploading."
+    }
+  ]
+}
