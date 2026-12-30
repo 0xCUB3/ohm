@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "unified-sidebar-stream",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "The vertical sidebar on Mac and iPad now shows Tabs and Agents together in one stream with inline chat filtering and concentric capsule selection, moving the address bar and page controls into the floating toolbar above the page."
+    }
+  ]
+}
