@@ -1104,7 +1104,7 @@ struct HarnessPrewarmAndSteerTests {
             let claudeReady = dir.appendingPathComponent("claude-turn1.ready")
             let claudeScript = try writeJSONLoop(
                 "mock-claude-int.py", in: dir, imports: "json, sys, threading",
-                prelude: "ready_path = \(String(reflecting: claudeReady.path))\nturn = 0",
+                prelude: "ready_path = \(String(reflecting: claudeReady.path))\nturn = 0\ninterrupted = False",
                 handler: """
                     if msg.get("type") == "user":
                         turn += 1
@@ -1117,7 +1117,10 @@ struct HarnessPrewarmAndSteerTests {
                             send({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "steered"}]}})
                             send({"type": "result", "subtype": "success", "is_error": False, "result": "steered"})
                     elif msg.get("type") == "control_request" and (msg.get("request") or {}).get("subtype") == "interrupt":
-                        send({"type": "result", "subtype": "error_during_execution", "is_error": True, "errors": ["interrupted"]})
+                        # An interrupt can be retried when the prompt echo arrives. Only finish the turn once.
+                        if turn == 1 and not interrupted:
+                            interrupted = True
+                            send({"type": "result", "subtype": "error_during_execution", "is_error": True, "errors": ["interrupted"]})
                     """)
             await assertInterrupt(
                 ClaudeCodeHarness(executablePath: claudeScript.path, idleTimeoutSeconds: 10.0),

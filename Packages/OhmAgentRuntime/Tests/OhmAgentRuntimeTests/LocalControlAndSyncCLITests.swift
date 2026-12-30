@@ -51,6 +51,42 @@ struct LocalControlAndSyncCLITests {
                 == .missingValue("--device"))
     }
 
+    @Test("The control socket admits 16 simultaneous clients and closes the next connection")
+    func controlServerBoundsConcurrentClients() async throws {
+        let directory = URL(fileURLWithPath: "/tmp/ohm-ctl-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let socket = directory.appendingPathComponent("control.sock")
+        let (hold, release) = AsyncStream<Void>.makeStream()
+        let gate = Task { for await _ in hold {} }
+        let server = LocalUnixJSONControlServer(socketURL: socket) { action, _ in
+            if action == "hold" { await gate.value }
+            return #"{"ok":true}"#
+        }
+        try server.start()
+        defer { server.stop() }
+        var clients: [Int32] = []
+        defer {
+            release.finish()
+            for fd in clients { close(fd) }
+        }
+        for _ in 1...16 {
+            let fd = try #require(OhmMCPStdioBridge.connectUnixSocket(path: socket.path))
+            clients.append(fd)
+            try #require(OhmMCPStdioBridge.writeAll(fd: fd, data: Data("{\"action\":\"hold\"}\n".utf8)))
+        }
+        // The server may close the overflow client before the peer check in connectUnixSocket returns.
+        if let overflow = OhmMCPStdioBridge.connectUnixSocket(path: socket.path) {
+            defer { close(overflow) }
+            _ = OhmMCPStdioBridge.writeAll(fd: overflow, data: Data("{\"action\":\"status\"}\n".utf8))
+            let reply = await readLineOffPool(overflow)
+            #expect(reply == nil || reply == "")
+        }
+        release.finish()
+        for fd in clients {
+            #expect(await readLineOffPool(fd) == #"{"ok":true}"#)
+        }
+    }
+
     @Test("LocalUnixJSONControlServer enforces requiredNonce and serves OhmServiceManager.callAppControl")
     func controlServerEnforcesNonceAndRoundTrips() throws {
         let tempHome = URL(fileURLWithPath: "/tmp/ohm-ctl-\(UUID().uuidString.prefix(8))", isDirectory: true)

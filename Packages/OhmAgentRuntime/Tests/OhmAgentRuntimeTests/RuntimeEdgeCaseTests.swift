@@ -269,9 +269,8 @@ struct RuntimeEdgeCaseTests {
             close(child.stdout)
             SubprocessLifecycle.terminateProcessGroup(pid: child.pid)
         }
-        var lines = LineBuffer()
-        let line = lines.next(from: child.stdout, clock: ActivityClock())
-        #expect(line.map { String(decoding: $0, as: UTF8.self) } == "open")
+        let output = try FileHandle(fileDescriptor: child.stdout, closeOnDealloc: false).readToEnd()
+        #expect(output == Data("open\n".utf8))
     }
 
     @Test("Codex plugins that stand in for Ohm's own tools are off in its chats, and the others stay")
@@ -299,7 +298,7 @@ struct RuntimeEdgeCaseTests {
     }
 
     @Test("isRunning after leader exit leaves the zombie unreaped so terminateProcessGroup kills grandchildren")
-    func isRunningPreservesProcessGroupCleanupAfterLeaderExit() throws {
+    func isRunningPreservesProcessGroupCleanupAfterLeaderExit() async throws {
         let child = try SubprocessLifecycle.spawnChild(
             arguments: ["/bin/sh", "-c", "(trap '' TERM; exec sleep 30) & echo $!"],
             environment: [:],
@@ -307,7 +306,7 @@ struct RuntimeEdgeCaseTests {
         ).get()
         defer { close(child.stdout) }
         var lines = LineBuffer()
-        let first = lines.next(from: child.stdout, clock: ActivityClock())
+        let first = await lines.next(from: child.stdout, clock: ActivityClock())
         let line = try #require(first)
         let grandchild = try #require(pid_t(String(decoding: line, as: UTF8.self)))
         defer { kill(grandchild, SIGKILL) }

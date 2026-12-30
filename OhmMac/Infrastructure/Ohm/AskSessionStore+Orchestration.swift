@@ -278,6 +278,30 @@ extension AskSessionStore {
 
     // MARK: - Actions - Subagent Delegation
 
+    /// A child can delegate again. Count every branch, including work still starting and descendants
+    /// whose immediate parent has already finished its reply.
+    private func delegationCapacity(for parent: BrowserAskThread) -> (root: UUID, active: Int) {
+        var root = parent
+        var seen = Set<UUID>()
+        while let id = root.parentThreadID, seen.insert(id).inserted, let next = threadMetadataSnapshot(id) {
+            root = next
+        }
+        var pending = [root]
+        seen.removeAll()
+        var active = Set<UUID>()
+        while let chat = pending.popLast() {
+            guard seen.insert(chat.id).inserted else { continue }
+            for task in chat.delegatedTasks where task.isOpen { active.insert(task.childThreadID) }
+            for index in childThreadIndices(of: chat.id) {
+                let child = threadSnapshot(at: index)
+                // A paired Mac can report a running child without its local task record.
+                if child.isRunning || child.remoteIsWorking || child.needsPersonsInput { active.insert(child.id) }
+                pending.append(child)
+            }
+        }
+        return (root.id, active.count + orchestration.reservedDelegationsByRoot[root.id, default: 0])
+    }
+
     func delegateTask(
         _ request: AgentDelegateTaskRequest, from parentThreadID: UUID, turn parentTurnID: UUID
     ) async throws -> AgentDelegatedTaskStatus {
@@ -287,14 +311,12 @@ extension AskSessionStore {
         if parent.delegatedDepth >= AgentDelegationLimits.maxDepth {
             throw AgentDelegationError.depthExceeded(maxDepth: AgentDelegationLimits.maxDepth)
         }
-        let activeCount =
-            parent.delegatedTasks.filter(\.isOpen).count
-            + orchestration.reservedDelegationsByParent[parentThreadID, default: 0]
+        let (rootID, activeCount) = delegationCapacity(for: parent)
         if activeCount >= AgentDelegationLimits.maxActiveSubagents {
             throw AgentDelegationError.tooManyActive(max: AgentDelegationLimits.maxActiveSubagents)
         }
         let localLoadBeforeReservation = parent.hostDeviceID == nil ? localHostLoad() : nil
-        orchestration.reservedDelegationsByParent[parentThreadID, default: 0] += 1
+        orchestration.reservedDelegationsByRoot[rootID, default: 0] += 1
         var holdsCapacitySlot = true
         let mayRunLocally =
             parent.hostDeviceID == nil
@@ -306,11 +328,11 @@ extension AskSessionStore {
         func releaseCapacitySlot() {
             guard holdsCapacitySlot else { return }
             holdsCapacitySlot = false
-            let remaining = orchestration.reservedDelegationsByParent[parentThreadID, default: 1] - 1
+            let remaining = orchestration.reservedDelegationsByRoot[rootID, default: 1] - 1
             if remaining <= 0 {
-                orchestration.reservedDelegationsByParent.removeValue(forKey: parentThreadID)
+                orchestration.reservedDelegationsByRoot.removeValue(forKey: rootID)
             } else {
-                orchestration.reservedDelegationsByParent[parentThreadID] = remaining
+                orchestration.reservedDelegationsByRoot[rootID] = remaining
             }
         }
         func releaseLocalLoadSlot() {
@@ -344,7 +366,18 @@ extension AskSessionStore {
         }
         let sel = try resolveSelection(target: request.target, on: host, fallbackParent: parent)
         let isHere = host.id == parent.hostDeviceID
-        if !isHere || !host.isLocal {
+        if host.isLocal {
+            let load = localHostLoad()
+            let otherTurns = load.activeTurns - (holdsLocalLoadSlot ? 1 : 0)
+            if load.memoryPressure != .normal, otherTurns >= load.maxConcurrentTurns {
+                throw AgentDelegationError.invalidTarget(
+                    "This Mac is low on memory. Wait for a turn to finish or use another Mac.")
+            }
+            if !holdsLocalLoadSlot {
+                orchestration.reservedLocalDelegations += 1
+                holdsLocalLoadSlot = true
+            }
+        } else {
             releaseLocalLoadSlot()
         }
         let taskID = UUID()
@@ -1035,6 +1068,11 @@ private final class StoreOrchestrationHost: AgentOrchestrationHost, AgentThreadL
         self.store = store
         self.parentThreadID = parentThreadID
         self.parentTurnID = parentTurnID
+    }
+
+    @MainActor var canDelegate: Bool {
+        guard let store, let parent = store.visibleThreadMetadata(parentThreadID) else { return false }
+        return parent.delegatedDepth < AgentDelegationLimits.maxDepth && !store.touchesPrivateSpace(parent)
     }
 
     private func withStore<T: Sendable>(_ body: @MainActor @Sendable (AskSessionStore) throws -> T) async throws -> T {

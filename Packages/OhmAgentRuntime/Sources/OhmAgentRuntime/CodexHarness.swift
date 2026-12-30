@@ -322,7 +322,7 @@ public actor CodexHarness: WarmSessionHarness {
         var (threadID, rawTail): (String?, String) = (nil, "")
         let clock = ActivityClock()
         let watchdog = clock.watchTurn(request, pid: pid, timeoutSeconds: idleTimeoutSeconds)
-        let sawTurnCompleted = SubprocessLifecycle.pumpLines(
+        let sawTurnCompleted = await SubprocessLifecycle.pumpLines(
             from: handle, clock: clock,
             onOverflow: { limit in
                 if !Task.isCancelled, !sawFailure {
@@ -449,12 +449,12 @@ public actor CodexHarness: WarmSessionHarness {
     private nonisolated func startServer(
         for request: HarnessRequest, key: WarmKey, resumeID: String?
     ) async -> ServerStart {
-        var result = spawnAppServer(for: request, key: key, resumeThreadID: resumeID)
+        var result = await spawnAppServer(for: request, key: key, resumeThreadID: resumeID)
         var lostResume = false
         if case .resumeFailed = result, !Task.isCancelled {
             lostResume = true
             await forgetSession(request.sessionID)
-            result = spawnAppServer(for: request, key: key, resumeThreadID: nil)
+            result = await spawnAppServer(for: request, key: key, resumeThreadID: nil)
         }
         switch result {
         case .started(var session):
@@ -470,7 +470,7 @@ public actor CodexHarness: WarmSessionHarness {
 
     private nonisolated func spawnAppServer(
         for request: HarnessRequest, key: WarmKey, resumeThreadID: String?
-    ) -> AppServerStartResult {
+    ) async -> AppServerStartResult {
         let catalog = request.usesLeanProfile ? Self.writeLeanModelCatalog(codexHome: codexHome) : nil
         let spawned = SubprocessLifecycle.spawnPersistentChild(
             arguments: Self.appServerArguments(
@@ -496,12 +496,12 @@ public actor CodexHarness: WarmSessionHarness {
             if let directory = catalog?.0 { SubprocessLifecycle.removePrivateTempDir(directory) }
             return .failed(clock.timeoutMessage(agentName: "Codex") ?? child.stderr.annotate(message))
         }
-        func call(_ method: String, id: Int, _ params: [String: Any], failure: String? = nil)
+        func call(_ method: String, id: Int, _ params: [String: Any], failure: String? = nil) async
             -> ([String: Any]?, String?)
         {
             guard SubprocessLifecycle.writeJSONLine(Self.rpc(id, method: method, params: params), to: child.inWriteFD)
             else { return (nil, nil) }
-            while !Task.isCancelled, let line = buffer.next(from: child.outReadFD, clock: clock) {
+            while !Task.isCancelled, let line = await buffer.next(from: child.outReadFD, clock: clock) {
                 guard let obj = Self.parseJSONObject(line), obj["id"] as? Int == id else { continue }
                 if let error = obj["error"] {
                     return (nil, (error as? [String: Any])?["message"] as? String ?? failure ?? "\(method) failed")
@@ -511,7 +511,7 @@ public actor CodexHarness: WarmSessionHarness {
             return (nil, nil)
         }
         if Task.isCancelled { return abort("Cancelled") }
-        let greeting = call(
+        let greeting = await call(
             "initialize", id: 1,
             [
                 "clientInfo": ["name": "ohm", "title": "Ohm", "version": "1.0.0"],
@@ -531,7 +531,7 @@ public actor CodexHarness: WarmSessionHarness {
         let (method, params) = Self.appServerThreadParams(
             request: request, baseInstructions: key.baseInstructions, resumeThreadID: resumeThreadID,
             mcpTables: mcpTables)
-        let opened = call(method, id: 2, params)
+        let opened = await call(method, id: 2, params)
         if let error = opened.1, method == "thread/resume" {
             _ = abort(error)
             return .resumeFailed(error)
@@ -825,7 +825,7 @@ public actor CodexHarness: WarmSessionHarness {
                 Self.rpc(rpcID + 1, method: "turn/interrupt", params: ["threadId": threadID, "turnId": id]))
         }
 
-        while !Task.isCancelled, let line = warm.readBuffer.next(from: warm.child.outReadFD, clock: clock) {
+        while !Task.isCancelled, let line = await warm.readBuffer.next(from: warm.child.outReadFD, clock: clock) {
             guard let obj = Self.parseJSONObject(line), !hears(obj, in: warm), !hearsJob(in: obj, ofThread: threadID)
             else { continue }
 

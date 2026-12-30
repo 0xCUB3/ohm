@@ -1,0 +1,1 @@
+Call `delegate_task`, `orchestrator_capabilities` and `task_status` directly. Always use Ohm's `delegate_task` for subagents so people can see, inspect and steer them. Never use provider tools like `invoke_subagent`, `Agent` or `spawn_agent`. Pass `tasks: [...]` for up to 20 parallel tasks. `mode: "async"` is the default.

@@ -34,6 +34,7 @@ public struct AskPack: Sendable {
         case ipadHandwriting = "ipad-handwriting"
         case math
         case mcp
+        case orchestration
         case visuals
         case visualsGuide = "visuals-guide"
         case web

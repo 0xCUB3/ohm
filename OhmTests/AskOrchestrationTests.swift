@@ -231,7 +231,10 @@ final class AskOrchestrationTests: XCTestCase {
         // A child may do what the calling chat may.
         XCTAssertEqual(child.delegatedTrustCeiling, .strictest(store.dial(of: parent.id), .ask))
 
-        // Enforces maxActiveSubagents = 8 open tasks per parent.
+        // A healthy Mac can run a full batch even when it would prefer to offload.
+        store.localHostLoadProvider = {
+            DeviceHostLoad(loadRatio: 0, memoryPressure: .normal, activeTurns: 8, maxConcurrentTurns: 8)
+        }
         let remaining =
             AgentDelegationLimits.maxActiveSubagents
             - (store.thread(parent.id)?.delegatedTasks.filter(\.isOpen).count ?? 0)
@@ -240,14 +243,47 @@ final class AskOrchestrationTests: XCTestCase {
                 AgentDelegateTaskRequest(task: "Task \(index)", callerTrustDial: .ask),
                 from: parent.id, turn: turnID)
         }
+        // All children reach the backend while the parent and the earlier children are still running.
+        let children = store.visibleSubagents(of: parent.id)
+        XCTAssertEqual(children.count, AgentDelegationLimits.maxActiveSubagents)
+        try await waitUntil("all subagents to start") {
+            children.allSatisfy { backend.lastRequest(for: $0.childThreadID) != nil }
+        }
+        XCTAssertEqual(store.subagentSummary(for: parent.id).activeCount, children.count)
+        let childTurn = try XCTUnwrap(store.thread(child.id)?.runningTurn?.id)
         do {
-            _ = try await store.delegateTask(
-                AgentDelegateTaskRequest(task: "One too many", callerTrustDial: .ask),
-                from: parent.id, turn: turnID)
-            XCTFail("Expected tooManyActive error")
+            _ = try await give("Grandchild", from: child.id, turn: childTurn, in: store)
+            XCTFail("A child must share the root's limit")
         } catch AgentDelegationError.tooManyActive(let max) {
             XCTAssertEqual(max, AgentDelegationLimits.maxActiveSubagents)
         }
+        let sibling = try XCTUnwrap(children.first { $0.childThreadID != child.id })
+        store.cancelSubagent(childThreadID: sibling.childThreadID)
+        _ = try await give("Grandchild", from: child.id, turn: childTurn, in: store)
+        do {
+            _ = try await give("One too many", from: parent.id, turn: turnID, in: store)
+            XCTFail("An active grandchild must count against the root's limit")
+        } catch AgentDelegationError.tooManyActive {}
+    }
+
+    func testMemoryPressureLimitsLocalDelegationAndReleasesCapacity() async throws {
+        let store = makeStore(local: makeBackend())
+        await store.refreshProviders()
+        let (parent, turn) = try start(store, in: UUID())
+        store.localHostLoadProvider = {
+            DeviceHostLoad(loadRatio: 1, memoryPressure: .critical, activeTurns: 2, maxConcurrentTurns: 2)
+        }
+        do {
+            _ = try await give(from: parent, turn: turn, in: store, mac: "local")
+            XCTFail("A full Mac under pressure must not start another agent")
+        } catch AgentDelegationError.invalidTarget {}
+        store.localHostLoadProvider = {
+            DeviceHostLoad(loadRatio: 0, memoryPressure: .warning, activeTurns: 1, maxConcurrentTurns: 2)
+        }
+        let child = try await give(from: parent, turn: turn, in: store)
+        XCTAssertEqual(store.subagentSummary(for: parent, visibleOnly: true).totalCount, 1)
+        store.deleteThread(child.child)
+        XCTAssertEqual(store.subagentSummary(for: parent, visibleOnly: true).totalCount, 0)
     }
 
     func testCrossProviderDelegationFreshContextTrustCeilingAndParentWakeup() async throws {
@@ -382,6 +418,9 @@ final class AskOrchestrationTests: XCTestCase {
         let grandID = try XCTUnwrap(UUID(uuidString: grandRes.childThreadId))
         await backend.waitForRun(threadID: grandID)
         let grandTurnID = try XCTUnwrap(store.thread(grandID)?.turns.first?.id)
+
+        XCTAssertTrue(store.orchestrationHost(for: childID, turnID: childTurnID).canDelegate)
+        XCTAssertFalse(store.orchestrationHost(for: grandID, turnID: grandTurnID).canDelegate)
 
         // Depth 3 must be refused.
         do {
@@ -1494,18 +1533,30 @@ final class AskOrchestrationTests: XCTestCase {
         }
         let (parent, turn) = try start(store, in: space, folder: folder)
 
-        // When no paired Mac holds the same repo, "auto" stays local.
+        // Without a matching checkout, auto routing cannot bypass the local memory limit.
         remote.mac = .init(
             chats: [],
             folders: [ChatFolder(path: "/there/other", repository: otherRepo)],
             hostLoad: DeviceHostLoad(loadRatio: 0.05, memoryPressure: .normal, activeTurns: 0, maxConcurrentTurns: 4),
             delegationVersion: RemoteChatDelegation.version)
+        do {
+            _ = try await give("No room", from: parent, turn: turn, in: store, mac: "auto")
+            XCTFail("Auto routing must respect the local memory limit")
+        } catch AgentDelegationError.invalidTarget {}
+
+        // Under normal memory pressure, a busy Mac can still take the work locally.
+        store.localHostLoadProvider = {
+            DeviceHostLoad(loadRatio: 0.95, memoryPressure: .normal, activeTurns: 4, maxConcurrentTurns: 4)
+        }
         let localFallback = try await give("Stay local", from: parent, turn: turn, in: store, mac: "auto")
         await local.waitForRun(threadID: localFallback.child)
         XCTAssertNil(store.thread(localFallback.child)?.hostDeviceID)
         XCTAssertEqual(store.thread(localFallback.child)?.workspacePath, folder)
 
-        // When an idle paired Mac holds the same repo and this Mac is overloaded, "auto" routes there.
+        // A matching peer can still take the work when the local Mac has no room.
+        store.localHostLoadProvider = {
+            DeviceHostLoad(loadRatio: 0.95, memoryPressure: .warning, activeTurns: 4, maxConcurrentTurns: 4)
+        }
         remote.mac = .init(
             chats: [],
             folders: [ChatFolder(path: "/there/trip", repository: tripRepo)],
@@ -1548,7 +1599,7 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertEqual(
             store.thread(parent)?.delegatedTasks.filter(\.isOpen).count,
             AgentDelegationLimits.maxActiveSubagents)
-        XCTAssertEqual(store.orchestration.reservedDelegationsByParent[parent], nil)
+        XCTAssertEqual(store.orchestration.reservedDelegationsByRoot[parent], nil)
         XCTAssertNotNil(remote)
     }
 
@@ -2091,16 +2142,22 @@ final class AskOrchestrationTests: XCTestCase {
         openChild.parentThreadID = parent.id
         var secretChild = BrowserAskThread(id: UUID(), title: "Secret Child", spaceID: lockedSpace)
         secretChild.parentThreadID = parent.id
+        secretChild.remoteHasChildPendingApproval = true
         store.threads = [parent, openChild, secretChild]
 
         XCTAssertEqual(Set(store.visibleSubagents(of: parent.id).map(\.title)), ["Open Child", "Secret Child"])
         XCTAssertTrue(store.canStopSubagent(secretChild.id))
+        XCTAssertTrue(store.subagentSummary(for: parent.id, visibleOnly: true).hasChildPendingApproval)
 
         // Locking the child's Space hides it from presentation immediately while keeping internal orchestration aware.
         lockedSpaces.insert(lockedSpace)
         XCTAssertEqual(store.visibleSubagents(of: parent.id).map(\.title), ["Open Child"])
         XCTAssertEqual(store.subagents(of: parent.id).count, 2)
         XCTAssertFalse(store.canStopSubagent(secretChild.id))
+        let summary = store.subagentSummary(for: parent.id, visibleOnly: true)
+        XCTAssertEqual(summary.totalCount, 1)
+        XCTAssertEqual(summary.activeCount, 0)
+        XCTAssertFalse(summary.hasChildPendingApproval)
     }
 
     func testUnhydratedRemoteSubagentStandingAndCancelStopsRemoteSession() async throws {

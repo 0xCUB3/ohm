@@ -210,13 +210,27 @@ struct ACPLatencyTests {
         #expect(guardPrompt.contains(AskPack.current[.guardShell]))
         #expect(guardPrompt.hasSuffix("chart 7 day weather"))
 
-        let fullAccessReq = HarnessRequest(
+        var fullAccessReq = HarnessRequest(
             prompt: "chart 7 day weather",
             workingDirectory: FileManager.default.temporaryDirectory,
             permissionMode: .fullAccess,
             mcpSocketPath: "/tmp/ohm.sock"
         )
+        let withoutHost = ClaudeCodeHarness.buildArguments(
+            executablePath: "claude", request: fullAccessReq, mcpConfigPath: "/tmp/mcp.json")
+        #expect(withoutHost.contains("WebSearch,WebFetch"))
+        #expect(!guardPrompt.contains("delegate_task"))
+        #expect(!ACPHarness.combinedPrompt(for: fullAccessReq).contains("delegate_task"))
+        var forbidden = HarnessRequest(prompt: "Summarize", mcpSocketPath: "/tmp/ohm.sock", forbidsTools: true)
+        forbidden.hasOrchestrationTools = true
+        #expect(!ACPHarness.combinedPrompt(for: forbidden).contains("delegate_task"))
+        let noTools = ClaudeCodeHarness.buildArguments(
+            executablePath: "claude", request: forbidden, mcpConfigPath: "/tmp/mcp.json")
+        #expect(!noTools.contains("WebSearch,WebFetch,Agent,Task"))
+
+        fullAccessReq.hasOrchestrationTools = true
         let fullPrompt = ACPHarness.combinedPrompt(for: fullAccessReq)
+        #expect(fullPrompt.contains(AskPack.current[.orchestration]))
         #expect(fullPrompt.contains("ohm-chart"))
         #expect(!fullPrompt.contains(AskPack.current[.guardShell]))
 
@@ -225,7 +239,10 @@ struct ACPLatencyTests {
         #expect(claudeFullArgs.contains("--append-system-prompt"))
         #expect(claudeFullArgs.contains { $0.contains("ohm-chart") })
         let disallowedIndex = claudeFullArgs.firstIndex(of: "--disallowedTools")
-        #expect(disallowedIndex.map { claudeFullArgs[$0 + 1] } == "WebSearch,WebFetch")
+        #expect(disallowedIndex.map { claudeFullArgs[$0 + 1] } == "WebSearch,WebFetch,Agent,Task")
+        let standalone = ClaudeCodeHarness.buildArguments(
+            executablePath: "claude", request: HarnessRequest(prompt: "Review"), mcpConfigPath: nil)
+        #expect(!standalone.contains("--disallowedTools"))
 
         let codexFullPrompt = CodexHarness.combinedPrompt(for: fullAccessReq)
         #expect(codexFullPrompt.contains("ohm-chart"))

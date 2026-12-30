@@ -605,31 +605,24 @@ struct AgentRuntimeHardeningTests {
 
         let messageCount = 24
         let payload = String(repeating: "a", count: 8192)
-        let readerTask = Task.detached { () -> Data in
-            var received = Data()
-            var chunk = [UInt8](repeating: 0, count: 16_384)
-            while true {
-                let n = Darwin.read(peerFD, &chunk, chunk.count)
-                if n > 0 {
-                    received.append(contentsOf: chunk[0..<n])
-                } else if n < 0 && errno == EINTR {
-                    continue
-                } else {
-                    break
-                }
-            }
-            return received
-        }
-
-        await withTaskGroup(of: Void.self) { group in
-            for i in 0..<messageCount {
-                group.addTask {
-                    session.send(["id": i, "payload": payload], useContentLength: false)
+        // Keep both sides of the blocking socket off the cooperative pool.
+        @Sendable func drain(_ fd: Int32) async throws -> Data {
+            try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global().async {
+                    continuation.resume(
+                        with: Result { try FileHandle(fileDescriptor: fd, closeOnDealloc: false).readToEnd() ?? Data() }
+                    )
                 }
             }
         }
-        session.socket.shutdown()
-        let raw = await readerTask.value
+        let sends = DispatchGroup()
+        for i in 0..<messageCount {
+            DispatchQueue.global().async(group: sends) {
+                session.send(["id": i, "payload": payload], useContentLength: false)
+            }
+        }
+        sends.notify(queue: .global()) { session.socket.shutdown() }
+        let raw = try await drain(peerFD)
         let lines = raw.split(separator: 0x0A)
         #expect(lines.count == messageCount)
         var seenIDs = Set<Int>()
@@ -661,18 +654,7 @@ struct AgentRuntimeHardeningTests {
         stuckSession.send(["id": 2, "payload": "after-failure"], useContentLength: false)
 
         // Drain whatever partial bytes made it into the kernel buffer and confirm clean EOF without frame 2.
-        var drained = Data()
-        var drainChunk = [UInt8](repeating: 0, count: 16_384)
-        while true {
-            let n = Darwin.read(stuckPeerFD, &drainChunk, drainChunk.count)
-            if n > 0 {
-                drained.append(contentsOf: drainChunk[0..<n])
-            } else if n < 0 && errno == EINTR {
-                continue
-            } else {
-                break
-            }
-        }
+        let drained = try await drain(stuckPeerFD)
         #expect(!String(decoding: drained, as: UTF8.self).contains("after-failure"))
     }
 
@@ -720,7 +702,7 @@ struct AgentRuntimeHardeningTests {
     // MARK: - LineBuffer Cap & Codex Exit Reporting
 
     @Test("LineBuffer enforces incomplete-line cap and reports overflow through pumpLines")
-    func lineBufferEnforcesIncompleteLineCap() {
+    func lineBufferEnforcesIncompleteLineCap() async {
         var buffer = LineBuffer(maxLineBytes: 16)
         let acceptedFirst = buffer.append(Array("12345678\n12345678\n".utf8))
         #expect(acceptedFirst)
@@ -740,7 +722,7 @@ struct AgentRuntimeHardeningTests {
         Darwin.close(pipeFDs[1])
 
         var overflowed: Int?
-        let sawTerminal = SubprocessLifecycle.pumpLines(
+        let sawTerminal = await SubprocessLifecycle.pumpLines(
             from: readHandle,
             clock: ActivityClock(),
             maxLineBytes: 32,

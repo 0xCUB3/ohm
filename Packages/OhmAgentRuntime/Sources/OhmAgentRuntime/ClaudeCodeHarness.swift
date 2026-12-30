@@ -480,7 +480,9 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             var heldResult: Data?
             let clock = ActivityClock()
             let watchdog = clock.watchTurn(request, pid: pid, timeoutSeconds: idleTimeoutSeconds)
-            while !Task.isCancelled, let line = session.readBuffer.next(from: session.child.outReadFD, clock: clock) {
+            while !Task.isCancelled,
+                let line = await session.readBuffer.next(from: session.child.outReadFD, clock: clock)
+            {
                 if await answersQuestion(in: line, from: session.child, for: request, clock: clock) { continue }
                 if !isSaved, Self.isRecognizedSessionEvent(line: line) {
                     isSaved = true
@@ -617,7 +619,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         let clock = ActivityClock()
         let watchdog = clock.watchTurn(request, pid: pid, timeoutSeconds: idleTimeoutSeconds)
         var overflowed = false
-        let sawResult = SubprocessLifecycle.pumpLines(
+        let sawResult = await SubprocessLifecycle.pumpLines(
             from: handle, clock: clock, onOverflow: { _ in overflowed = true },
             onLine: { Self.processLine($0, output: &output, continuation: continuation) })
         watchdog.cancel()
@@ -947,7 +949,11 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             args += [request.usesLeanProfile ? "--system-prompt" : "--append-system-prompt", instructions]
         }
         if let mcpConfigPath, !mcpConfigPath.isEmpty {
-            args += ["--mcp-config", mcpConfigPath, "--strict-mcp-config", "--disallowedTools", "WebSearch,WebFetch"]
+            args += [
+                "--mcp-config", mcpConfigPath, "--strict-mcp-config", "--disallowedTools",
+                request.hasOrchestrationTools && !request.forbidsTools
+                    ? "WebSearch,WebFetch,Agent,Task" : "WebSearch,WebFetch",
+            ]
         }
         let mode = request.effectivePermissionMode
         if mode == .fullAccess {

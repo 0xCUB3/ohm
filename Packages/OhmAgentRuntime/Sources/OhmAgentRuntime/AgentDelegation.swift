@@ -5,7 +5,7 @@ import OhmCore
 
 public enum AgentDelegationLimits {
     public static let maxDepth = 2
-    public static let maxActiveSubagents = 8
+    public static let maxActiveSubagents = 20
     public static let maxWaitMilliseconds = 45_000
     public static let defaultWaitMilliseconds = 45_000
 }
@@ -486,6 +486,7 @@ public struct AgentThreadSendResult: Codable, Sendable, Equatable {
 // MARK: - Host Protocol
 
 public protocol AgentOrchestrationHost: Sendable {
+    @MainActor var canDelegate: Bool { get }
     func capabilities(search: String?) async throws -> AgentOrchestratorCapabilities
     func delegateTask(_ request: AgentDelegateTaskRequest) async throws -> AgentDelegatedTaskStatus
     func taskStatus(taskID: UUID) async throws -> AgentDelegatedTaskStatus
@@ -494,6 +495,10 @@ public protocol AgentOrchestrationHost: Sendable {
     func threadRead(threadID: UUID, maxTurns: Int?) async throws -> AgentThreadReadResult
     func threadLaunch(_ request: AgentThreadLaunchRequest) async throws -> AgentThreadLaunchResult
     func threadSend(_ request: AgentThreadSendRequest) async throws -> AgentThreadSendResult
+}
+
+extension AgentOrchestrationHost {
+    public var canDelegate: Bool { false }
 }
 
 // MARK: - Worktree Helper
