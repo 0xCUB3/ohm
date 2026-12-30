@@ -95,10 +95,14 @@ struct ChatTitleTests {
     func catalogsAreRead() throws {
         let claude = ClaudeCodeHarness.listedModels(
             from: "noise\n" + #"{"type":"control_response","response":{"response":{"models":["#
-                + #"{"value":"default","description":"Big 7 · All"},"#
-                + #"{"value":"small","resolvedModel":"claude-small-7-1-20270401","description":"Small 7.1 · Fastest"}]}}}"#
+                + #"{"value":"default","resolvedModel":"claude-big-7","description":"Big 7 · All"},"#
+                + #"{"value":"small","resolvedModel":"claude-small-7-1-20270401","description":"Small 7.1 · Fastest"},"#
+                + #"{"value":"big","resolvedModel":"claude-big-7","displayName":"Big 7 Plus"}]}}}"#
         )
-        #expect(claude.map(\.id) == ["small"])
+        #expect(claude.map(\.id) == ["small", "big"])
+        let catalog = HarnessModelCatalog()
+        #expect(catalog.models(for: .claudeCode, listed: claude).filter(\.isDefault).map(\.id) == ["big"])
+        #expect(catalog.displayName(for: "claude-big-7", listed: claude) == "Big 7 Plus")
         #expect(claude.first?.name == "Small 7.1" && claude.first?.version == [7, 1])
 
         // What an agent lists is what there is to choose, a model Ohm has never heard of included and one it no
@@ -106,12 +110,14 @@ struct ChatTitleTests {
         let offered = HarnessModelCatalog().models(
             for: .claudeCode,
             listed: [
-                HarnessListedModel(id: "new", name: "New 9", summary: "", efforts: ["low", "max", "ultra"]),
+                HarnessListedModel(
+                    id: "new", name: "New 9", summary: "", efforts: ["low", "max", "ultra", " ", " max "]),
                 HarnessListedModel(id: "sonnet", name: "Sonnet", summary: "", fullName: "claude-sonnet-9-1"),
             ])
         #expect(offered.map(\.name) == ["New 9", "Sonnet 9.1"])
-        #expect(offered.first?.efforts == [.low, .max] && offered.first?.defaultEffort == .low)
-        #expect(offered.filter(\.isDefault).map(\.id) == ["sonnet"])
+        #expect(offered.first?.efforts.map(\.rawValue) == ["low", "max", "ultra"])
+        #expect(offered.first?.defaultEffort == .low)
+        #expect(offered.filter(\.isDefault).map(\.id) == ["new"])
         #expect(
             HarnessModelCatalog().models(
                 for: .codex,
@@ -125,13 +131,16 @@ struct ChatTitleTests {
         defer { try? FileManager.default.removeItem(at: home) }
         let cache =
             #"{"models":[{"slug":"m-2.5","display_name":"M-2.5-Sol","description":"Affordable","#
-            + #""default_reasoning_level":"high","supported_reasoning_levels":[{"effort":"high"}],"#
+            + #""default_reasoning_level":"persistent","supported_reasoning_levels":["#
+            + #"{"effort":"high"},{"effort":"ultra"},{"effort":"persistent"}],"#
             + #""additional_speed_tiers":["fast"]},{"slug":"h","visibility":"hide"}]}"#
         try Data(cache.utf8).write(to: home.appending(path: "models_cache.json"))
         let codex = CodexHarness.listedModels(codexHome: home)
         #expect(codex.map(\.id) == ["m-2.5"] && codex.first?.version == [2, 5])
-        #expect(
-            codex.first?.name == "M-2.5 Sol" && codex.first?.efforts == [.high] && codex.first?.supportsFast == true)
+        #expect(codex.first?.name == "M-2.5 Sol" && codex.first?.supportsFast == true)
+        let model = try #require(catalog.models(for: .codex, listed: codex).first)
+        #expect(model.efforts.map(\.codexValue) == ["high", "ultra", "persistent"])
+        #expect(model.defaultEffort.codexValue == "persistent")
     }
 
     @Test("A title takes one text-only request with nothing but the exchange")

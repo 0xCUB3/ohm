@@ -532,6 +532,21 @@ struct OhmCLIErgonomicsTests {
         }
     }
 
+    @Test("ohm exec accepts provider efforts and rejects missing or malformed identifiers")
+    func execEfforts() throws {
+        for id in ["ultra", "persistent", "Deep-Thinking_v2"] {
+            let options = try OhmCLIArgParser.parseExec(["--effort", id, "go"])
+            #expect(options.effort.claudeFlag == id && options.effort.codexValue == id)
+            #expect(options.modelTier == .best)
+        }
+        let off = try OhmCLIArgParser.parseExec(["--effort", "none", "go"])
+        #expect(off.effort == .off && off.effort.claudeFlag == "low" && off.effort.codexValue == "none")
+        #expect(try OhmCLIArgParser.parseExec(["--effort", "ultrabrowse", "go"]).effort == .max)
+        for id in ["", " ", " high", "two words", "--model", "hi\u{7}"] {
+            #expect(throws: AgentSessionRegistryError.self) { try OhmCLIArgParser.parseExec(["--effort", id, "go"]) }
+        }
+    }
+
     @Test("ohm exec works in the folder it is given, asking about the web as ever")
     func execWorksInItsFolder() throws {
         let plain = try OhmCLIArgParser.parseExec(["hi"])

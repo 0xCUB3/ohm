@@ -25,7 +25,7 @@ private struct FakePi {
                 note({"args": args, "access": os.environ.get("OHM_PI_ACCESS"), "mcp": os.environ.get("OHM_PI_MCP"),
                       "nonce": os.environ.get("OHM_MCP_NONCE"), "cwd": os.path.realpath(os.getcwd()),
                       "extension": open(args[args.index("--extension") + 1]).read() if "--extension" in args else None})
-                first = {"id": "small", "provider": "lab", "name": "Small", "reasoning": True, "thinkingLevelMap": {"minimal": None, "max": "max"}}
+                first = {"id": "small", "provider": "lab", "name": "Small", "reasoning": True, "thinkingLevelMap": {"minimal": None, "max": "max", "zeta": "deep", "extra": "more", "hidden": None}}
                 second = {"id": "org/big", "provider": "lab", "name": "Big", "reasoning": False}
                 session = args[args.index("--session-id") + 1] if "--session-id" in args else "none"
                 def answer(text, reason="stop"):
@@ -227,7 +227,10 @@ struct PiHarnessTests {
         let found = try #require(report.harnesses.first { $0.providerID == "pi" })
         #expect(found.version == "v1.11.0" && found.authStatus == .authenticated && found.authDetail == "lab")
         #expect(found.listedModels.map(\.id) == ["lab/small", "lab/org/big"])
-        #expect(found.listedModels.map(\.efforts) == [[.off, .low, .medium, .high, .max], [.off]])
+        let models = HarnessModelCatalog().models(for: .pi, listed: found.listedModels)
+        #expect(models.first?.efforts.map(\.rawValue) == ["off", "low", "medium", "high", "max", "extra", "zeta"])
+        #expect(models.last?.efforts == [.off])
+        #expect(models.map(\.defaultEffort) == [.high, .off])
         #expect(found.makeTransport() is PiHarness)
     }
 

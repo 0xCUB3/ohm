@@ -78,12 +78,26 @@ struct AgentDiscoveryTests {
         let models = try #require(found["antigravity"]?.listedModels)
         #expect(models.map(\.id) == ["gemini-next", "other"])
         #expect(models.map(\.name) == ["Gemini Next", "Other (Auto)"])
-        #expect(models.first?.efforts == [.low, .high])
+        #expect(models.first?.efforts == [.high, .low])
         #expect(found["kiro"]?.authDetail == nil && found["fx"]?.authDetail == "Google")
         #expect(found["kiro"]?.listedModels.map(\.name) == ["auto", "Ay"])
         #expect(found["fx"]?.listedModels.map(\.id) == ["m1", "m2"])
         #expect(found["fx"]?.listedModels.last?.efforts == [.low, .max])
         #expect(found["opencode"]?.listedModels.map(\.id) == ["anthropic/claude-x", "openrouter/a/b:free"])
+    }
+
+    @Test("Antigravity keeps live names and groups new levels only when the catalog confirms them")
+    func antigravityVariants() {
+        let listed = AntigravityProfileSupport.listedModels(
+            from: """
+                gemini-4-neon-deep-think\tNew Name (Deep-Think)
+                orchestrator-neon\tOrchestrator (Neon)
+                gemini-4-neon-low\tNew Name (Low)
+                """)
+        #expect(listed.map(\.id) == ["gemini-4-neon", "orchestrator-neon"])
+        let models = HarnessModelCatalog().models(for: .acp, agentName: "antigravity", listed: listed)
+        #expect(models.map(\.name) == ["New Name", "Orchestrator (Neon)"])
+        #expect(listed.first?.efforts.map(\.rawValue) == ["deep-think", "low"])
     }
 
     @Test("A signed-out agent says so, and an IDE's launcher is not taken for its agent")

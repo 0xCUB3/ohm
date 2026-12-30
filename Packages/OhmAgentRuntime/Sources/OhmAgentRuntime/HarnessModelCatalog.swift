@@ -9,9 +9,6 @@ public struct HarnessModelCatalog: Sendable, Equatable {
         let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let lower = trimmed.lowercased()
-        if let preset = AskPack.current.models.claude.first(where: { $0.id == lower }) {
-            return preset.name
-        }
         let bare =
             lower
             .replacingOccurrences(of: #"\[.*\]$"#, with: "", options: .regularExpression)
@@ -26,39 +23,36 @@ public struct HarnessModelCatalog: Sendable, Equatable {
         return "\(family) \(versionParts.map { $0.capitalized }.joined(separator: " "))"
     }
 
-    /// The models `engine` offers: those its own live list has, `listed`, in its order. The ones Ohm knows stand in
-    /// until it has answered, and fill in what a list leaves out.
+    /// Use bundled models only until the provider answers. Live lists keep their own order and defaults.
     public func models(
         for engine: HarnessKind, agentName: String? = nil, listed: [HarnessListedModel] = []
     ) -> [HarnessModel] {
-        let pack = AskPack.current.models
-        let known: [HarnessModel] =
-            switch engine {
-            case .claudeCode: pack.claude
-            case .codex: pack.codex
-            case .acp, .pi: agentName.flatMap { pack.acp[HarnessProviderDescriptor.canonicalID(for: $0)] } ?? []
-            case .foundationModels:
-                [
-                    HarnessModel(
-                        id: FoundationModelsHarness.defaultModelID,
-                        name: "On-Device",
-                        efforts: [.off],
-                        defaultEffort: .off,
-                        supportsFast: false,
-                        isDefault: true
-                    )
-                ]
+        if let first = listed.first {
+            let defaultID = listed.first { $0.isDefault == true }?.id ?? first.id
+            return listed.map { model in
+                let efforts = model.efforts.isEmpty ? HarnessReasoningEffort.standardScale : model.efforts
+                return HarnessModel(
+                    id: model.id, name: model.releaseName, efforts: efforts,
+                    defaultEffort: model.defaultEffort ?? HarnessReasoningEffort.medium.clamped(to: efforts),
+                    supportsFast: model.supportsFast ?? false, isDefault: model.id == defaultID)
             }
-        guard let first = listed.first else { return known }
-        let defaultID =
-            known.first { model in model.isDefault && listed.contains { $0.id == model.id } }?.id ?? first.id
-        return listed.map { model in
-            let match = known.first { $0.id == model.id }
-            let efforts = model.efforts.isEmpty ? match?.efforts ?? HarnessReasoningEffort.standardScale : model.efforts
-            return HarnessModel(
-                id: model.id, name: model.releaseName, efforts: efforts,
-                defaultEffort: (model.defaultEffort ?? match?.defaultEffort ?? .medium).clamped(to: efforts),
-                supportsFast: model.supportsFast ?? match?.supportsFast ?? false, isDefault: model.id == defaultID)
+        }
+        let pack = AskPack.current.models
+        return switch engine {
+        case .claudeCode: pack.claude
+        case .codex: pack.codex
+        case .acp, .pi: agentName.flatMap { pack.acp[HarnessProviderDescriptor.canonicalID(for: $0)] } ?? []
+        case .foundationModels:
+            [
+                HarnessModel(
+                    id: FoundationModelsHarness.defaultModelID,
+                    name: "On-Device",
+                    efforts: [.off],
+                    defaultEffort: .off,
+                    supportsFast: false,
+                    isDefault: true
+                )
+            ]
         }
     }
 
@@ -104,14 +98,19 @@ public struct HarnessModelCatalog: Sendable, Equatable {
         return list.first(where: \.isDefault) ?? list.first
     }
 
-    public func displayName(for modelID: String, engine: HarnessKind? = nil) -> String {
+    public func displayName(
+        for modelID: String, engine: HarnessKind? = nil, listed: [HarnessListedModel] = []
+    ) -> String {
+        if let live = listed.first(where: { $0.id == modelID || $0.resolvedID == modelID }) {
+            return live.releaseName
+        }
         if engine == .claudeCode || modelID.lowercased().hasPrefix("claude-") {
             if let name = Self.claudeDisplayName(for: modelID) { return name }
         }
-        let known = AskPack.current.models
-        let allKnown = known.claude + known.codex + known.acp.values.flatMap { $0 }
-        if let hit = allKnown.first(where: { $0.id == modelID }) {
-            return hit.name
+        if listed.isEmpty {
+            let known = AskPack.current.models
+            let allKnown = known.claude + known.codex + known.acp.values.flatMap { $0 }
+            if let hit = allKnown.first(where: { $0.id == modelID }) { return hit.name }
         }
         if modelID == "apple-intelligence" || modelID == FoundationModelsHarness.defaultModelID {
             return "Apple Intelligence"

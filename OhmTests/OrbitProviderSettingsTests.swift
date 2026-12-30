@@ -7,6 +7,21 @@ import XCTest
 
 @MainActor
 final class OrbitProviderSettingsTests: XCTestCase {
+    func testClaudePlanDetailUsesTheMostSpecificInformationAvailable() {
+        for (tier, expected) in [
+            ("max_5x", "Claude Max 5x"), ("default_claude_max_20x", "Claude Max 20x"),
+            ("claude-max-5x", "Claude Max 5x"), ("ultra", "Claude Ultra"),
+            ("default_claude_ai", "Claude Max"), ("default", "Claude Max"), ("ai", "Claude Max"),
+            (" ", "Claude Max"), ("max", "Claude Max"),
+        ] {
+            let output = #"{"planTier":"\#(tier)","subscriptionType":"max","authMethod":"claude.ai"}"#
+            XCTAssertEqual(HarnessDiscovery.parseAuthDetail(providerID: "claude", output: output), expected, tier)
+        }
+        XCTAssertEqual(
+            HarnessDiscovery.parseAuthDetail(
+                providerID: "claude", output: #"{"planTier":"default_claude_ai","authMethod":"sso"}"#), "sso")
+    }
+
     func testProviderEnableDisableAndVersionParsingPersistence() throws {
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-prov-mac-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -41,7 +56,12 @@ final class OrbitProviderSettingsTests: XCTestCase {
                             authStatus: .authenticated,
                             providerID: "codex",
                             version: "v0.179.0",
-                            authDetail: "ChatGPT"
+                            authDetail: "ChatGPT",
+                            listedModels: [
+                                HarnessListedModel(
+                                    id: "current", name: "Current", summary: "",
+                                    efforts: ["low", "ultra", "persistent"], defaultEffort: "persistent")
+                            ]
                         ),
                         DiscoveredHarness(
                             name: "claude",
@@ -65,6 +85,9 @@ final class OrbitProviderSettingsTests: XCTestCase {
                 customBinaryPath: "/opt/bin/claude"
             )
         )
+        let model = try XCTUnwrap(updated.providers.first { $0.id == "codex" }?.startingModel)
+        XCTAssertEqual(model.efforts.map(\.id), ["low", "ultra", "persistent"])
+        XCTAssertEqual(model.defaultEffortID, "persistent")
         let claude = try XCTUnwrap(updated.providers.first(where: { $0.id == "claude" }))
         XCTAssertFalse(claude.isEnabled)
         XCTAssertEqual(claude.compactStatusLine, "Disabled")

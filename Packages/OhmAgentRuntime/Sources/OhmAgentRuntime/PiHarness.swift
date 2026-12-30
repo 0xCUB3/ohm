@@ -34,13 +34,14 @@ public actor PiHarness: WarmSessionHarness {
         var reference: String { "\(provider)/\(id)" }
 
         var efforts: [HarnessReasoningEffort] {
-            guard reasoning == true else { return [.off] }
-            return HarnessReasoningEffort.allCases.filter { level in
-                switch thinkingLevelMap?[level.rawValue] {
-                case .some(let spelling): spelling != nil
-                case nil: level < .xhigh
-                }
+            // Pi supplies basic levels implicitly on reasoning models. A null entry removes a level.
+            var levels: Set<HarnessReasoningEffort> =
+                reasoning == true ? [.off, .minimal, .low, .medium, .high] : [.off]
+            for (id, spelling) in thinkingLevelMap ?? [:] {
+                guard let level = HarnessReasoningEffort(rawValue: id) else { continue }
+                if spelling == nil { levels.remove(level) } else { levels.insert(level) }
             }
+            return levels.sorted()
         }
     }
 
@@ -548,12 +549,15 @@ public actor PiHarness: WarmSessionHarness {
         guard let models = answers.lazy.compactMap(\.models).first else { return nil }
         let state = answers.first { $0.model != nil }
         let isShared = Set(models.map(\.provider)).count > 1
-        let ordered = models.filter { $0 == state?.model } + models.filter { $0 != state?.model }
+        let current = state?.model?.reference
+        let ordered = models.filter { $0.reference == current } + models.filter { $0.reference != current }
         let listed = ordered.map { model in
             let name = model.name ?? model.id
             return HarnessListedModel(
                 id: model.reference, name: isShared ? "\(name) (\(model.provider))" : name, summary: "",
-                fullName: model.id, efforts: model.efforts.map(\.rawValue), defaultEffort: state?.thinkingLevel)
+                fullName: model.id, efforts: model.efforts.map(\.rawValue),
+                defaultEffort: model.reference == current ? state?.thinkingLevel : nil,
+                isDefault: model.reference == current)
         }
         return (listed, models.isEmpty ? nil : state?.model?.provider)
     }

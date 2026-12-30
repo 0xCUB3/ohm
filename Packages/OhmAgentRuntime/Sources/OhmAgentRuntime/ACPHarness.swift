@@ -548,11 +548,7 @@ public actor ACPHarness: WarmSessionHarness {
                 refreshed ? SubprocessLifecycle.sanitizedNonEmpty(Self.effortOption(in: session.options)?.current) : nil
         }
         guard let option = Self.effortOption(in: session.options), let id = option.id else { return }
-        let offered = option.values.compactMap(HarnessReasoningEffort.init(rawValue:))
-        let effort =
-            offered.isEmpty
-            ? Self.acpEffortValue(for: turn.request.reasoningEffort)
-            : turn.request.reasoningEffort.clamped(to: offered).rawValue
+        let effort = Self.acpEffortValue(for: turn.request.reasoningEffort, values: option.values)
         guard effort != session.appliedEffortValue, (try? await set(id, to: effort, on: &session, in: turn)) != nil
         else { return }
         session.appliedEffortValue = effort
@@ -752,12 +748,20 @@ public actor ACPHarness: WarmSessionHarness {
         options.first { o in [o.id, o.category].contains { effortOptionNames.contains($0?.lowercased() ?? "") } }
     }
 
-    private static func acpEffortValue(for effort: HarnessReasoningEffort) -> String {
-        switch effort {
-        case .off, .minimal, .low: "low"
-        case .medium: "medium"
-        case .high, .xhigh, .max: "high"
+    private static func acpEffortValue(for effort: HarnessReasoningEffort, values: [String]) -> String {
+        if values.contains(effort.rawValue) { return effort.rawValue }
+        func matching(_ id: String) -> String? {
+            values.first { $0.caseInsensitiveCompare(id) == .orderedSame }
         }
+        if let match = matching(effort.rawValue) { return match }
+        let offered = values.compactMap { HarnessReasoningEffort(rawValue: $0.lowercased()) }
+        if offered.isEmpty {
+            // Agents without a list traditionally use three levels. Keep custom IDs intact.
+            guard HarnessReasoningEffort.knownScale.contains(effort) else { return effort.rawValue }
+            return effort.clamped(to: [.low, .medium, .high]).rawValue
+        }
+        let fallback = effort.clamped(to: offered).rawValue
+        return matching(fallback) ?? fallback
     }
 
     static func combinedPrompt(for request: HarnessRequest) -> String { combinedPromptText(for: request) }

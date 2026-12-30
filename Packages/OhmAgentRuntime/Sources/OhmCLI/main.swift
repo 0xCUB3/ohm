@@ -91,7 +91,7 @@ struct OhmCLI {
           ohm skills install [--auto] [--target <id>] [--force] | uninstall [--target <id>] | status [--json]
           ohm status [--json]
           ohm exec [--model <m>] [--harness auto|claude|codex|acp|pi]
-                   [--effort low|medium|high|max] [--timeout <duration>]
+                   [--effort <level>] [--timeout <duration>]
                    [--permission ask|guard|full-access] [--folder <path>]
                    [--space <name|id>] [--json] [--incognito] <prompt>
           ohm computer apps|windows|open|tree|click|type|key|scroll|drag|set|select|menu|read|wait|screenshot|steps

@@ -426,11 +426,7 @@ public enum OhmCLIArgParser {
         "--front": "front", "--replace": "replace", "--gone": "gone", "--picture": "picture", "--full": "full",
         "--open": "open",
     ]
-    private static let effortMap: [String: (HarnessReasoningEffort, ModelTier)] = [
-        "off": (.off, .fast), "none": (.off, .fast), "minimal": (.minimal, .fast), "low": (.low, .fast),
-        "medium": (.medium, .auto), "high": (.high, .smart), "xhigh": (.xhigh, .best),
-        "max": (.max, .best), "ultrabrowse": (.max, .best),
-    ]
+    private static let effortAliases: [String: HarnessReasoningEffort] = ["none": .off, "ultrabrowse": .max]
     private static let permissionMap: [String: (TrustDialMode, Bool)] = [
         "ask": (.ask, false), "guard": (.look, false), "look": (.look, false),
         "full-access": (.handsFree, true), "hands-free": (.handsFree, false), "handsfree": (.handsFree, false),
@@ -683,13 +679,14 @@ public enum OhmCLIArgParser {
             case "--harness": opts.harness = try harnessKind(forFlag: try requireValue(arg))
             case "--effort":
                 let value = try requireValue(arg)
-                let raw = normalized(value)
-                opts.effortLabel = raw
-                guard let mapped = effortMap[raw] else {
-                    throw invalid(
-                        "Invalid --effort '\(value)' (expected off|minimal|low|medium|high|xhigh|max|ultrabrowse)")
-                }
-                (opts.effort, opts.modelTier) = mapped
+                guard !value.hasPrefix("-"), value.rangeOfCharacter(from: .controlCharacters) == nil,
+                    !value.contains(where: \.isWhitespace), let requested = HarnessReasoningEffort(rawValue: value)
+                else { throw invalid("Invalid --effort '\(value)'") }
+                let key = value.lowercased()
+                let known = HarnessReasoningEffort.knownScale.first { $0.rawValue == key }
+                opts.effort = effortAliases[key] ?? known ?? requested
+                opts.effortLabel = effortAliases[key] == nil ? opts.effort.rawValue : key
+                opts.modelTier = opts.effort.modelTier
             case "--speed":
                 let value = try requireValue(arg)
                 switch normalized(value) {
