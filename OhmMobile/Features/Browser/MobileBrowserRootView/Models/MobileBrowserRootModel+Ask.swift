@@ -255,12 +255,6 @@ extension MobileBrowserRootModel {
         if shouldRestoreBeside { send(.setAgentsBeside(true)) }
     }
 
-    /// Goes from Ask to the page beside it, or puts Ask away.
-    func showTabs() {
-        let page = presentedSplitMembers.first { $0.nativeView != .ask }
-        if let page { showInPlace(page.id) } else { leaveAsk() }
-    }
-
     private func chatPlace(about tabID: UUID) -> AskPlace {
         let chat = browser.shownSpace.flatMap { askStore?.chat(besideTab: tabID, in: $0.id) }
         return chat.map { $0.isSettled ? .new : .chat($0.id) } ?? .new

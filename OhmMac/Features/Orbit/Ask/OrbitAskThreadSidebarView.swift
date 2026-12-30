@@ -101,7 +101,7 @@ struct OrbitAskChatActions {
     }
 }
 
-/// Searchable conversation history shared by the vertical sidebar, the full Agents tab and the menu under a chat's
+/// Searchable conversation history shared by the full Agents tab and the menu under a chat's
 /// title.
 struct OrbitAskThreadSidebar: View {
     // MARK: - Static Variables
@@ -115,8 +115,6 @@ struct OrbitAskThreadSidebar: View {
 
     /// Where the list shows, which decides what is above its search.
     enum Place {
-        /// On the Agents side of the vertical sidebar.
-        case sidebar
         /// Beside the chat in the full Agents tab, where it can be hidden.
         case tab(hide: () -> Void)
         /// Under the chat's title.
@@ -339,24 +337,6 @@ struct OrbitAskThreadSidebar: View {
     private func header(folders: [AskFolderGroup]) -> some View {
         VStack(spacing: 0) {
             switch place {
-            case .sidebar:
-                Button {
-                    actions.start()
-                } label: {
-                    HStack(spacing: OrbitSidebarMetrics.iconSpacing) {
-                        Image(systemName: "square.and.pencil")
-                            .frame(width: OrbitSidebarMetrics.iconSize, height: OrbitSidebarMetrics.iconSize)
-                        Text("New Chat")
-                    }
-                    .font(OrbitSidebarMetrics.titleFont)
-                    .padding(.horizontal, OrbitSidebarMetrics.rowInset)
-                    .frame(maxWidth: .infinity, minHeight: OrbitSidebarMetrics.rowHeight, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(SidebarActionStyle())
-                .foregroundStyle(.secondary)
-                .padding(.bottom, 6)
-                .accessibilityIdentifier("orbit-ask-new-thread")
             case .tab(let hide):
                 // In line with the chat's own header, whose button for the list is where this one is.
                 HStack(spacing: 0) {

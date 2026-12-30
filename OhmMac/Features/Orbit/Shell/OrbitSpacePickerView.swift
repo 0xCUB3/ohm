@@ -16,13 +16,12 @@ struct OrbitSpacePickerView: View {
 
     let model: BrowserRootModel
     var style: Style = .topbarPill
-    var displayedSpace: SpaceModel?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
     private var activeSpace: SpaceModel? {
-        OrbitSpacePickerMenu(model: model, displayedSpace: displayedSpace).activeSpace
+        OrbitSpacePickerMenu(model: model).activeSpace
     }
 
     private var activeSpaceLocked: Bool {
@@ -34,7 +33,7 @@ struct OrbitSpacePickerView: View {
 
     var body: some View {
         Menu {
-            OrbitSpacePickerMenu(model: model, displayedSpace: displayedSpace)
+            OrbitSpacePickerMenu(model: model)
         } label: {
             triggerLabel.accessibilityElement(children: .combine)
         }
@@ -112,7 +111,6 @@ struct OrbitSpacePickerMenu: View {
     // MARK: - Variables
 
     let model: BrowserRootModel
-    var displayedSpace: SpaceModel?
 
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.browserMacWindows) private var windows
@@ -122,7 +120,7 @@ struct OrbitSpacePickerMenu: View {
     }
 
     var activeSpace: SpaceModel? {
-        displayedSpace ?? model.browser.shownSpace ?? spaces.first
+        model.browser.shownSpace ?? spaces.first
     }
 
     private var selectionBinding: Binding<UUID?> {

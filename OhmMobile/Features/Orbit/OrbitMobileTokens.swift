@@ -7,6 +7,7 @@ enum OrbitMobileTokens {
 
     static let ipadTopbarHeight: CGFloat = 40
     static let ipadWebViewCornerRadius: CGFloat = 10.5
+    static let ipadSidebarRowHeight: CGFloat = 44
     static let ipadFieldHeight: CGFloat = 44
     static let ipadFieldWidth: CGFloat = 360
     static let ipadBarButtonsWidth: CGFloat = 224
@@ -39,11 +40,6 @@ enum OrbitMobileTokens {
     /// Quiet recessed fill for an address inside the sidebar, as the Mac's `OrbitTokens` has it.
     static func fieldFill(for colorScheme: ColorScheme) -> Color {
         colorScheme == .dark ? .white.opacity(0.06) : .black.opacity(0.05)
-    }
-
-    /// The one hairline around that fill.
-    static func fieldLine(for colorScheme: ColorScheme) -> Color {
-        colorScheme == .dark ? .white.opacity(0.05) : .black.opacity(0.05)
     }
 
     /// Readable Liquid Glass style for chrome floating over webpages.

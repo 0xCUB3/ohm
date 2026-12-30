@@ -35,8 +35,6 @@ enum OrbitTokens {
     static let titlebarControlsInset: CGFloat = trafficLightsSpacerWidth + 18
     /// A control in that band, as large as the window toolbar's own.
     static let titlebarControlSize: CGFloat = if #available(macOS 26, *) { 36 } else { controlHeight }
-    /// What the window's buttons and the sidebar's take from that band.
-    static let windowControlsWidth: CGFloat = titlebarControlsInset + titlebarControlSize
 
     // MARK: - Motion
 

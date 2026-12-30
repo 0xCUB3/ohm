@@ -157,7 +157,7 @@ struct OrbitCommandPaletteOverlay: View {
                         }
                         if let verticalPage {
                             floatingEditor(
-                                in: verticalPage.frame, window: proxy.size,
+                                in: verticalPage, window: proxy.size,
                                 sections: sections, rows: flatRows, completion: completion)
                         } else if let field {
                             if !usesToolbar {
@@ -220,12 +220,18 @@ struct OrbitCommandPaletteOverlay: View {
 
     /// Anchor the field to the page, keeping it stationary as the results change below it.
     private func floatingEditor(
-        in page: CGRect, window: CGSize, sections: [OrbitPaletteSectionModel],
+        in page: OrbitShellDetail, window: CGSize, sections: [OrbitPaletteSectionModel],
         rows: [OrbitPaletteRowModel], completion: AddressCompletion?
     ) -> some View {
-        let visible = page.intersection(CGRect(origin: .zero, size: window))
+        let visible = page.frame.intersection(CGRect(origin: .zero, size: window))
         let area = visible.width >= 320 ? visible : CGRect(origin: .zero, size: window)
-        let top = max(12, area.minY + area.height * 0.4 - 28)
+        // The overlay already extends into the titlebar. Use the address slot unless the editor
+        // would cover nearby controls, in which case it opens immediately below the toolbar.
+        let slot = page.address ?? .zero
+        let fits = slot.width >= 320
+        let top = fits ? Self.margin : OrbitTokens.titlebarHeight
+        let width = fits ? slot.width : min(760, max(0, area.width - 48))
+        let center = fits ? slot.midX : area.midX
         let shape = RoundedRectangle(cornerRadius: Self.panelRadius, style: .continuous)
         let available = max(0, min(420, window.height - top - 80))
         return VStack(spacing: 0) {
@@ -237,12 +243,12 @@ struct OrbitCommandPaletteOverlay: View {
             }
             if showsAskFooter { askFooter }
         }
-        .frame(width: min(760, max(0, area.width - 48)))
+        .frame(width: width)
         .clipShape(shape)
         .background(Color(nsColor: .windowBackgroundColor).opacity(0.82), in: shape)
         .background { Color.clear.orbitFloatingSurface(in: shape, prominence: .commandBar) }
         .transition(paletteTransition)
-        .frame(width: window.width, alignment: .center).offset(x: area.midX - window.width / 2, y: top)
+        .frame(width: window.width, alignment: .center).offset(x: center - window.width / 2, y: top)
     }
 
     private func floatingMatches(_ sections: [OrbitPaletteSectionModel], selected: String?, available: CGFloat)

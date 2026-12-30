@@ -744,6 +744,7 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
     }
 
     var displayPrompt: String { Self.shown(of: prompt) }
+    var promptPreview: String { String(displayPrompt.prefix(160)) }
 
     static func shown(of prompt: String) -> String {
         let withoutContext = (prompt.range(of: contextMarker).map { String(prompt[..<$0.lowerBound]) } ?? prompt)
@@ -997,7 +998,7 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
             turnCount = source.turns.count
             let last = source.turns.last
             stubTurnID = last?.id
-            lastPrompt = last.map { String(BrowserAskTurn.shown(of: $0.prompt).prefix(160)) }
+            lastPrompt = last?.promptPreview
             lastPreview = last.map { String($0.reply.prefix(240)) }
             lastTurnState = last?.state
             lastTurnProviderID = last?.providerID

@@ -32,6 +32,7 @@ final class BrowserToolbarState {
     @ObservationIgnored weak var windows: BrowserMacWindows?
     @ObservationIgnored weak var paletteController: OrbitCommandPaletteController?
     var style = BrowserWindowToolbar.Style.none
+    var verticalPageMinimum: CGFloat = 0
     var layout = BrowserTabLayout.standard
     var isEditing = false
     /// Whether the window has Ask at all, which a locked Space keeps from use.
@@ -423,14 +424,14 @@ struct BrowserLayoutPicker: View {
     }
 }
 
-/// Both the sidebar and toolbar use the core's published host when an address is at rest.
+/// The native and floating toolbars use the core's published host when an address is at rest.
 struct BrowserLocationButton: View {
     // MARK: - Variables
 
     let model: BrowserRootModel
     @Environment(\.browserMacWindows) private var windows
     @Environment(\.layoutDirection) private var layoutDirection
-    var inSidebar = false
+    var floating = false
     var compact = false
     var showsCloseButton = false
     var followsPin = false
@@ -450,7 +451,7 @@ struct BrowserLocationButton: View {
         let text = label(
             isLocked: isLocked, isAsk: isAsk, isPrivate: isPrivate, tab: tab, page: page, location: location)
         HStack(spacing: 4) {
-            if inSidebar {
+            if floating {
                 let blocking = BrowserBlockingButton(model: model)
                 if blocking.canAct { blocking.buttonStyle(BrowserFieldButtonStyle()) }
             }
@@ -463,20 +464,21 @@ struct BrowserLocationButton: View {
                         isPlaceholder: isPlaceholder)
                     OrbitFadingTitle(
                         text: text,
-                        font: .systemFont(ofSize: 13, weight: inSidebar || isPlaceholder ? .medium : .regular))
+                        font: .systemFont(ofSize: 13, weight: floating || isPlaceholder ? .medium : .regular))
                 }
-                .font(inSidebar || isPlaceholder ? .system(size: 13, weight: .medium) : .body)
-                .foregroundStyle(isPlaceholder && !inSidebar ? .secondary : .primary)
+                .font(floating || isPlaceholder ? .system(size: 13, weight: .medium) : .body)
+                .foregroundStyle(isPlaceholder && !floating ? .secondary : .primary)
                 .frame(
-                    maxWidth: .infinity, minHeight: inSidebar ? OrbitSidebarMetrics.rowHeight : 32,
-                    alignment: inSidebar || isPlaceholder || followsPin ? .leading : .center
+                    maxWidth: .infinity, minHeight: floating ? OrbitSidebarMetrics.rowHeight : 32,
+                    alignment: (!floating && isPlaceholder) || followsPin ? .leading : .center
                 )
                 .contentShape(Rectangle())
             }
-            .padding(.leading, !followsPin && !inSidebar && page != nil && isRoomy ? 26 : 0)
+            .padding(.leading, !followsPin && !floating && page != nil && isRoomy ? 26 : 0)
             .accessibilityLabel("Smart Search Field").accessibilityValue(text)
             .contextMenu { locationContextMenu(isLocked: isLocked, tab: tab, page: page) }
-            if let page {
+            // In a narrow floating pill, engine and translation stay in the address context menu.
+            if let page, !floating || isRoomy {
                 if isRoomy {
                     BrowserEngineIndicator(page: page)
                 } else if let engine = page.corePage.unusualEngine {
@@ -490,26 +492,19 @@ struct BrowserLocationButton: View {
                 }
                 BrowserTranslationButton(page: page)
             }
-            if inSidebar {
-                Menu {
-                    pageMenuItems(isLocked: isLocked, page: page).labelStyle(.titleAndIcon)
-                } label: {
-                    Label("Page Menu", systemImage: "slider.horizontal.3").labelStyle(.iconOnly)
-                }
-                .menuStyle(.button).buttonStyle(BrowserFieldButtonStyle()).menuIndicator(.hidden)
-            } else if page != nil {
+            if page != nil {
                 BrowserReloadButton(model: model)
             }
         }
-        .buttonStyle(.plain).padding(.horizontal, inSidebar ? 12 : 8)
+        .buttonStyle(.plain).padding(.horizontal, floating ? 5 : 8)
         .onGeometryChange(for: Bool.self) {
-            inSidebar || $0.size.width >= 240
+            $0.size.width >= 240
         } action: {
             if isRoomy != $0 { isRoomy = $0 }
         }
         .onHover { if $0 { Task { await OrbitAddressPasteboard.shared.detect() } } }
         .overlay(alignment: .bottomLeading) {
-            BrowserLoadingBar(page: page).frame(height: 2).padding(.horizontal, inSidebar ? 6 : 10)
+            BrowserLoadingBar(page: page).frame(height: 2).padding(.horizontal, floating ? 6 : 10)
         }
         .disabled(isLocked)
     }
@@ -523,7 +518,7 @@ struct BrowserLocationButton: View {
         if isAsk { return String(localized: "Agents") }
         if location.isEmpty {
             if compact, let view = tab?.nativeView, tab?.surface != .startPage { return String(localized: view.title) }
-            if inSidebar && !isPrivate {
+            if floating && !isPrivate {
                 return tab?.nativeView.map { String(localized: $0.title) } ?? String(localized: "New Tab")
             }
             return isPrivate ? String(localized: "Private Browsing") : String(localized: "Search or enter website name")
@@ -540,13 +535,13 @@ struct BrowserLocationButton: View {
     ) -> some View {
         if isAsk {
             Image(systemName: "sparkles")
-        } else if !inSidebar, !isPrivate, let tab, !followsPin,
+        } else if !floating, !isPrivate, let tab, !followsPin,
             !location.isEmpty || (compact && !isPlaceholder && tab.nativeView != nil)
         {
             OrbitTabFaviconView(tab: tab, favicons: model.browser.core.state.favicons, size: 16, cornerRadius: 4)
         } else if isPrivate {
             Image(systemName: "hand.raised.fill").opacity(isPlaceholder && showsCloseButton ? 0 : 1)
-        } else if location.isEmpty && !inSidebar {
+        } else if location.isEmpty && !floating {
             Image(systemName: isLocked ? "lock.fill" : "magnifyingglass")
                 .font(.system(size: 12, weight: .medium)).frame(width: 16).opacity(showsCloseButton ? 0 : 1)
         }
@@ -571,9 +566,9 @@ struct BrowserLocationButton: View {
                 BrowserPasteAndGoButton(model: model)
                 Divider()
                 pageMenuItems(isLocked: isLocked, page: page).labelStyle(.titleAndIcon)
-                if !inSidebar { Divider() }
+                if !floating { Divider() }
             }
-            if !inSidebar { BrowserToolbarMenuItems() }
+            if !floating { BrowserToolbarMenuItems() }
         }
         .labelStyle(.titleAndIcon)
     }
@@ -583,7 +578,7 @@ struct BrowserLocationButton: View {
         if !isLocked {
             let actions = model.commandActions(windows: windows, layoutDirection: layoutDirection)
             Group {
-                if inSidebar, let page { BrowserEngineMenuRows(page: page) }
+                if floating, let page { BrowserEngineMenuRows(page: page) }
                 if actions.hasCommandPage {
                     if actions.canPerform(.toggleReaderMode), let reader = page?.readerModeState {
                         Button(
@@ -657,41 +652,48 @@ struct BrowserHistoryDirection: Sendable {
     let navigateToItem: @MainActor @Sendable (BrowserPagePool, BrowserNavigationHistoryItem) -> Void
 }
 
-/// Back and Forward in one glass, where no toolbar reaches. Forward collapses away when there is nowhere to go.
-struct BrowserHistoryButtons: View {
-    let model: BrowserRootModel
+/// Back and Forward keep their positions as the page changes.
+struct OrbitPageNavigation: View {
+    // MARK: - Static Variables
+
+    nonisolated static let minimumAddressWidth: CGFloat = 120
+    private static let historyWidth: CGFloat = 56
+    private static let sidebarButtonWidth: CGFloat = 34
+
+    // MARK: - Variables
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let model: BrowserRootModel
+    let showsSidebar: Bool
+    let reservesButtons: Bool
+    let toggle: () -> Void
 
-    private var showsForward: Bool {
-        !model.selectedSpaceIsLocked && model.pages.canGoForward
+    /// Outer insets, history, two gaps, the address and a collapsed actions menu.
+    static func minimumWidth(showsSidebar: Bool) -> CGFloat {
+        let leading = showsSidebar ? 0 : OrbitTokens.titlebarControlsInset - 8 + sidebarButtonWidth + 6
+        return 16 + leading + historyWidth + 12 + minimumAddressWidth + OrbitSidebarMetrics.rowHeight
     }
 
-    private var canNavigate: Bool {
-        !model.selectedSpaceIsLocked && (model.pages.canGoBack || model.pages.canGoForward)
-    }
+    // MARK: - Body
 
     var body: some View {
-        let motion = OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion)
-        HStack(spacing: 0) {
-            BrowserHistoryMenu(model: model, direction: .back)
-            if showsForward {
+        HStack(spacing: 6) {
+            if !showsSidebar {
+                Button(String(localized: "Show Sidebar"), systemImage: "sidebar.left", action: toggle)
+                    .help(String(localized: "Show Sidebar"))
+                    .orbitGlassSurface(in: Circle(), interactive: true)
+            }
+            HStack(spacing: 0) {
+                BrowserHistoryMenu(model: model, direction: .back)
                 BrowserHistoryMenu(model: model, direction: .forward)
-                    .transition(
-                        reduceMotion
-                            ? .opacity
-                            : .scale(scale: OhmMotion.entranceScale).combined(with: .opacity))
             }
+            .menuIndicator(.hidden).menuStyle(.button)
+            .buttonStyle(BrowserFieldButtonStyle(symbolSize: 14, size: CGSize(width: 26, height: 30)))
+            .padding(2)
+            .orbitGlassSurface(in: Capsule())
         }
-        .labelStyle(.iconOnly).menuIndicator(.hidden).menuStyle(.button).buttonStyle(BrowserFieldButtonStyle.titlebar)
-        .overlay {
-            if #available(macOS 26, *), showsForward {
-                Divider().frame(height: 20)
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
-            }
-        }
-        .modifier(OrbitTabStripSurface(isShown: true, isInteractive: canNavigate))
-        .animation(motion, value: showsForward)
+        .padding(.leading, !showsSidebar && reservesButtons ? OrbitTokens.titlebarControlsInset - 8 : 0)
+        .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: reservesButtons)
     }
 }
 
