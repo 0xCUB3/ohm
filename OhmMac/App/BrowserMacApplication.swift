@@ -96,18 +96,7 @@ final class BrowserMacApplication {
     }
 
     /// Browser window IDs ordered frontmost first without synchronous WindowServer queries.
-    var stackedWindowIDs: [UUID] {
-        var ids = windowCoordinator.orderedWindowIDs
-        if let privateWindow = privatePages.presentationWindow {
-            let privateID = privatePages.windowID
-            if NSApp.keyWindow === privateWindow || NSApp.mainWindow === privateWindow {
-                ids.insert(privateID, at: 0)
-            } else {
-                ids.append(privateID)
-            }
-        }
-        return ids
-    }
+    var stackedWindowIDs: [UUID] { windowCoordinator.stackedPresentedWindowIDs }
 
     init(
         secondEngine: (any NativeEngineBinding)? = nil,
@@ -259,8 +248,8 @@ final class BrowserMacApplication {
             sidebarIsPresented: initialLayout?.sidebarIsPresented ?? BrowserTabLayout.preferred.showsSidebar)
         self.transientBrowsing = transientBrowsing
         let windowCoordinator = BrowserMacWindowCoordinator(
-            browser: browser, pages: pages, spaceAccess: spaceAccess, windowLayouts: windowLayouts,
-            utilityDefaults: utilityDefaults)
+            browser: browser, pages: pages, privatePages: privatePages, spaceAccess: spaceAccess,
+            windowLayouts: windowLayouts, utilityDefaults: utilityDefaults)
         self.windowCoordinator = windowCoordinator
         let openWindows: @MainActor () -> [BrowserPagePool] = { [weak windowCoordinator] in
             windowCoordinator?.orderedWindowPages ?? []

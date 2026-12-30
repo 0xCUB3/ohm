@@ -20,7 +20,6 @@ final class OhmHiddenCopies {
         private let limit: Int
         private var active = 0
         private var waiters: [Waiter] = []
-        private var cancelledIDs: Set<UUID> = []
 
         init(limit: Int) { self.limit = max(1, limit) }
 
@@ -39,7 +38,7 @@ final class OhmHiddenCopies {
             let id = UUID()
             let granted = await withTaskCancellationHandler {
                 await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-                    if cancelledIDs.remove(id) != nil || Task.isCancelled {
+                    if Task.isCancelled {
                         continuation.resume(returning: false)
                         return
                     }
@@ -50,7 +49,6 @@ final class OhmHiddenCopies {
                     self?.cancelWaiter(id)
                 }
             }
-            cancelledIDs.remove(id)
             guard granted else { throw CancellationError() }
             if Task.isCancelled {
                 release()
@@ -59,12 +57,9 @@ final class OhmHiddenCopies {
         }
 
         private func cancelWaiter(_ id: UUID) {
-            if let index = waiters.firstIndex(where: { $0.id == id }) {
-                let waiter = waiters.remove(at: index)
-                waiter.continuation.resume(returning: false)
-            } else {
-                cancelledIDs.insert(id)
-            }
+            guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
+            let waiter = waiters.remove(at: index)
+            waiter.continuation.resume(returning: false)
         }
 
         private func release() {
@@ -88,7 +83,7 @@ final class OhmHiddenCopies {
     // MARK: - Static Variables
 
     private static let maximumCopies = 3
-    private static let globalMaximumCopies = 6
+    private static let globalMaximumCopies = 12
     private static let idleLifetime: TimeInterval = 90
     private static let expiryCheckInterval: Duration = .seconds(30)
     static let loadGate = LoadGate(limit: 4)
@@ -98,8 +93,10 @@ final class OhmHiddenCopies {
     // MARK: - Variables
 
     private var copies: [UUID: Copy] = [:]
-    private var inFlight: Set<UUID> = []
+    private var inFlightCounts: [UUID: Int] = [:]
     private var expiryTask: Task<Void, Never>?
+    /// Invoked when an idle copy is evicted by a cap or timer so its owning bridge drops observations and outlines.
+    var onEvict: (@MainActor (UUID) -> Void)?
 
     // MARK: - Initializers
 
@@ -131,8 +128,29 @@ final class OhmHiddenCopies {
     /// The copies open now, oldest first.
     var ids: [UUID] { copies.sorted { $0.value.openedAt < $1.value.openedAt }.map(\.key) }
 
-    func setInFlight(_ id: UUID, _ active: Bool) {
-        if active { inFlight.insert(id) } else { inFlight.remove(id) }
+    func beginUse(_ id: UUID) {
+        inFlightCounts[id, default: 0] += 1
+    }
+
+    func endUse(_ id: UUID) {
+        guard let count = inFlightCounts[id] else { return }
+        if count <= 1 {
+            inFlightCounts.removeValue(forKey: id)
+        } else {
+            inFlightCounts[id] = count - 1
+        }
+    }
+
+    private func isInUse(_ id: UUID) -> Bool {
+        inFlightCounts[id, default: 0] > 0
+    }
+
+    private func evict(_ id: UUID) {
+        if let onEvict {
+            onEvict(id)
+        } else {
+            close(id)
+        }
     }
 
     /// Opens `url` in `space` through `pool`, on the engine of `source` when it copies a page. Nil when the core
@@ -140,7 +158,7 @@ final class OhmHiddenCopies {
     func open(_ url: URL, in space: SpaceModel, pool: BrowserPagePool, like source: BrowserPage?) -> UUID? {
         let now = Date.now
         for instance in Self.liveInstances.allObjects { instance.expireIdle(at: now) }
-        while copies.count >= Self.maximumCopies, let oldest = oldestEvictableID { close(oldest) }
+        while copies.count >= Self.maximumCopies, let oldest = oldestEvictableID { evict(oldest) }
         Self.evictGlobalOverflowIfNeeded(leavingRoomFor: 1)
         guard
             let lease = pool.makeTransientPageLease(
@@ -170,7 +188,7 @@ final class OhmHiddenCopies {
 
     @discardableResult
     func close(_ id: UUID) -> Bool {
-        inFlight.remove(id)
+        inFlightCounts.removeValue(forKey: id)
         guard let copy = copies.removeValue(forKey: id) else { return false }
         copy.lease.release()
         if copies.isEmpty {
@@ -183,17 +201,12 @@ final class OhmHiddenCopies {
     func closeAll() {
         expiryTask?.cancel()
         expiryTask = nil
-        inFlight.removeAll()
+        inFlightCounts.removeAll()
         for id in ids { close(id) }
     }
 
-    private var oldestUsedID: UUID? {
-        copies.min { $0.value.lastUsedAt < $1.value.lastUsedAt }?.key
-    }
-
     private var oldestEvictableID: UUID? {
-        copies.filter { !inFlight.contains($0.key) }.min { $0.value.lastUsedAt < $1.value.lastUsedAt }?.key
-            ?? oldestUsedID
+        copies.filter { !isInUse($0.key) }.min { $0.value.lastUsedAt < $1.value.lastUsedAt }?.key
     }
 
     private static func evictGlobalOverflowIfNeeded(leavingRoomFor incoming: Int) {
@@ -201,14 +214,14 @@ final class OhmHiddenCopies {
         while totalLiveCopies > target {
             var victim: (instance: OhmHiddenCopies, id: UUID, lastUsedAt: Date)?
             for instance in liveInstances.allObjects {
-                for (id, copy) in instance.copies where !instance.inFlight.contains(id) {
+                for (id, copy) in instance.copies where !instance.isInUse(id) {
                     if victim == nil || copy.lastUsedAt < victim!.lastUsedAt {
                         victim = (instance, id, copy.lastUsedAt)
                     }
                 }
             }
             guard let victim else { break }
-            victim.instance.close(victim.id)
+            victim.instance.evict(victim.id)
         }
     }
 
@@ -218,14 +231,14 @@ final class OhmHiddenCopies {
 
     private func relieveWarningPressure() {
         expireIdle()
-        while copies.count > 1, let oldest = oldestEvictableID { close(oldest) }
+        while copies.count > 1, let oldest = oldestEvictableID { evict(oldest) }
     }
 
     private func expireIdle(at now: Date = .now) {
         let expired = copies.compactMap { id, copy in
-            !inFlight.contains(id) && now.timeIntervalSince(copy.lastUsedAt) >= Self.idleLifetime ? id : nil
+            !isInUse(id) && now.timeIntervalSince(copy.lastUsedAt) >= Self.idleLifetime ? id : nil
         }
-        for id in expired { close(id) }
+        for id in expired { evict(id) }
     }
 
     private func scheduleExpiryIfNeeded() {

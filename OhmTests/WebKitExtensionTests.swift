@@ -400,6 +400,47 @@ final class WebKitExtensionTests: XCTestCase {
         XCTAssertEqual(web.displayName, "CRX Sample")
     }
 
+    /// Real tabs opened through the core must still receive the profile's `WKWebExtensionController`, while
+    /// `.hidden` transient copies stay detached so background fetches do not flood `WebExtensionContext`.
+    func testNewCoreTabGetsExtensionControllerWhileHiddenTransientCopySkipsIt() throws {
+        let tab = TabState.Seed.startPage()
+        let spaceSeed = SpaceState.Seed(name: "Main", symbol: "circle", accent: .indigo, folders: [], tabs: [tab])
+        let webKit = WebKitEngineBinding(keepsProfilesInMemory: true, runsExtensions: true)
+        let core = OhmKernel()
+        core.engines.register(webKit, isDefault: true)
+        let browser = BrowserStore.hostingPages(SessionState.Seed(spaces: [spaceSeed]), core: core)
+        let space = try XCTUnwrap(browser.shownSpace)
+        let record = WebKitExtensionRecord(
+            id: String(repeating: "e", count: 32), name: "Sample", version: "1.0", summary: "",
+            permissions: [], sites: [])
+        let folder = root.appendingPathComponent(space.profileID.uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try JSONEncoder().encode([record]).write(to: folder.appendingPathComponent("extensions.json"))
+
+        let pool = BrowserPagePool(browser: browser)
+        let extStore = WebKitExtensionStore(
+            binding: webKit, folder: root, windows: { [pool] }, isLocked: { _ in false })
+        webKit.extensions = extStore
+
+        // Opening a normal tab through the real core attaches WKWebExtensionController.
+        let newTabID = try XCTUnwrap(browser.openNewTab(url: URL(string: "https://example.com/")!, in: space.id))
+        pool.present(tab: newTabID, in: space.id)
+        let tabPage = try XCTUnwrap(pool.residentPage(ofTab: newTabID))
+        XCTAssertNotNil(
+            tabPage.webView.configuration.webExtensionController,
+            "Normal tabs opened through the core must receive WKWebExtensionController.")
+
+        // Opening a `.hidden` transient copy skips WKWebExtensionController.
+        let hiddenLease = try XCTUnwrap(
+            pool.makeTransientPageLease(
+                url: URL(string: "https://example.org/")!, in: space, presentation: .hidden, opener: nil))
+        defer { hiddenLease.release() }
+        let hiddenPage = try XCTUnwrap(hiddenLease.page)
+        XCTAssertNil(
+            hiddenPage.webView.configuration.webExtensionController,
+            "Hidden transient copies must not attach to WKWebExtensionController.")
+    }
+
     // MARK: - Actions - Fixtures
 
     private func makePage(binding: WebKitEngineBinding, isPrivate: Bool, id: UUID = UUID()) -> WebKitEnginePage {

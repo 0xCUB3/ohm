@@ -3038,57 +3038,51 @@ public actor AgentToolDispatcher {
             let page: BrowserFetchService.FetchedPage
             let isCredentialed: Bool
         }
-        var recovered = [RecoveredBlockedPage?](repeating: nil, count: blocked.count)
-        for start in stride(from: 0, to: blocked.count, by: 4) {
-            if Task.isCancelled { break }
-            let waveIndices = Array(start..<min(start + 4, blocked.count))
-            let waveResults = await waveIndices.concurrentMap { waveIndex -> RecoveredBlockedPage? in
-                let (_, addr, url) = blocked[waveIndex]
-                guard let tab = try? await Self.openUnseen(url, bridge: bridge) else { return nil }
-                var readOptions = AgentPageReadOptions()
-                if grepTerms.isEmpty {
-                    readOptions.offset = max(0, offset)
-                    readOptions.maxChars = max(1, maxChars)
-                } else {
-                    readOptions.offset = 0
-                    readOptions.maxChars = max(maxChars, 18_000)
-                }
-                let read = try? await bridge.readPage(tabID: tab.id, options: readOptions)
-                _ = await bridge.closeTab(id: tab.id)
-                guard let read, allowed == nil || URL(string: read.url).map(isAllowed) == true else { return nil }
-                let rawText = read.paragraphs.joined(separator: "\n")
-                guard !rawText.allSatisfy(\.isWhitespace) else { return nil }
-                let textOut: String
-                let truncatedOut: Bool
-                let nextOut: Int?
-                if grepTerms.isEmpty {
-                    let paged = BrowserFetchService.applyGrepIfNeeded(rawText, terms: [], budget: maxChars, offset: 0)
-                    textOut = paged.text
-                    if paged.truncated {
-                        truncatedOut = true
-                        nextOut = max(0, offset) + paged.text.count
-                    } else {
-                        truncatedOut = read.nextOffset != nil
-                        nextOut = read.nextOffset
-                    }
-                } else {
-                    let paged = BrowserFetchService.applyGrepIfNeeded(
-                        rawText, terms: grepTerms, budget: maxChars, offset: offset)
-                    textOut = paged.text
-                    truncatedOut = paged.truncated
-                    nextOut = paged.next
-                }
-                return RecoveredBlockedPage(
-                    page: BrowserFetchService.FetchedPage(
-                        url: addr, finalURL: read.url.isEmpty ? addr : read.url, status: 200,
-                        contentType: "text/html (browser-fallback)", title: read.title,
-                        text: textOut,
-                        links: Array(read.links.prefix(linkCap)), truncated: truncatedOut, error: nil,
-                        nextOffset: nextOut),
-                    isCredentialed: SignedInSigns.areShown(in: rawText, addresses: read.links.map(\.url))
-                )
+        let recovered = await blocked.concurrentMap(maxConcurrency: 3) { _, addr, url -> RecoveredBlockedPage? in
+            guard !Task.isCancelled else { return nil }
+            guard let tab = try? await Self.openUnseen(url, bridge: bridge) else { return nil }
+            var readOptions = AgentPageReadOptions()
+            if grepTerms.isEmpty {
+                readOptions.offset = max(0, offset)
+                readOptions.maxChars = max(1, maxChars)
+            } else {
+                readOptions.offset = 0
+                readOptions.maxChars = max(maxChars, 18_000)
             }
-            for (waveIndex, item) in zip(waveIndices, waveResults) { recovered[waveIndex] = item }
+            let read = try? await bridge.readPage(tabID: tab.id, options: readOptions)
+            _ = await bridge.closeTab(id: tab.id)
+            guard let read, allowed == nil || URL(string: read.url).map(isAllowed) == true else { return nil }
+            let rawText = read.paragraphs.joined(separator: "\n")
+            guard !rawText.allSatisfy(\.isWhitespace) else { return nil }
+            let textOut: String
+            let truncatedOut: Bool
+            let nextOut: Int?
+            if grepTerms.isEmpty {
+                let paged = BrowserFetchService.applyGrepIfNeeded(rawText, terms: [], budget: maxChars, offset: 0)
+                textOut = paged.text
+                if paged.truncated {
+                    truncatedOut = true
+                    nextOut = max(0, offset) + paged.text.count
+                } else {
+                    truncatedOut = read.nextOffset != nil
+                    nextOut = read.nextOffset
+                }
+            } else {
+                let paged = BrowserFetchService.applyGrepIfNeeded(
+                    rawText, terms: grepTerms, budget: maxChars, offset: offset)
+                textOut = paged.text
+                truncatedOut = paged.truncated
+                nextOut = paged.next
+            }
+            return RecoveredBlockedPage(
+                page: BrowserFetchService.FetchedPage(
+                    url: addr, finalURL: read.url.isEmpty ? addr : read.url, status: 200,
+                    contentType: "text/html (browser-fallback)", title: read.title,
+                    text: textOut,
+                    links: Array(read.links.prefix(linkCap)), truncated: truncatedOut, error: nil,
+                    nextOffset: nextOut),
+                isCredentialed: SignedInSigns.areShown(in: rawText, addresses: read.links.map(\.url))
+            )
         }
         var didRecover = false
         for ((i, _, _), item) in zip(blocked, recovered) {

@@ -303,17 +303,19 @@ final class OhmHiddenCopyTests: XCTestCase {
         let after = try await gate.withSlot { 42 }
         XCTAssertEqual(after, 42)
 
-        // Multiple bridges share the global hidden-copy cap of 6 rather than multiplying per subagent.
+        // Multiple bridges share the global hidden-copy cap of 12 rather than multiplying per subagent.
         let fixture = try Fixture()
         let server = try await Server(html: "<main><p>Bounded</p></main>")
         defer { server.listener.cancel() }
-        let bridges = (0..<4).map { _ in OhmOhmBrowserBridge(application: fixture.application) }
+        let bridges = (0..<6).map { _ in OhmOhmBrowserBridge(application: fixture.application) }
         defer { for bridge in bridges { bridge.release() } }
         for bridge in bridges {
             _ = try await bridge.openHiddenCopy(of: server.url, like: nil)
             _ = try await bridge.openHiddenCopy(of: server.url, like: nil)
+            _ = try await bridge.openHiddenCopy(of: server.url, like: nil)
         }
         let totalLive = bridges.reduce(0) { $0 + $1.hiddenCopies.ids.count }
-        XCTAssertLessThanOrEqual(totalLive, 6)
+        XCTAssertLessThanOrEqual(totalLive, 12)
+        XCTAssertGreaterThan(totalLive, 0)
     }
 }

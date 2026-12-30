@@ -59,6 +59,7 @@ final class WebKitEngineBinding: EngineBinding {
     private(set) lazy var enginePages = WebKitEnginePages(binding: self)
     var pages: [UUID: WeakPage] = [:]
     private var pageIDsByView: [ObjectIdentifier: UUID] = [:]
+    private var hiddenPageIDs: Set<UUID> = []
     private var registrationsUntilSweep = minimumSweepInterval
     var prompts: [UUID: any WebKitPendingPrompt] = [:]
     private var dismissals: [UUID: BrowserPromptDismissal] = [:]
@@ -204,18 +205,17 @@ final class WebKitEngineBinding: EngineBinding {
         pages[page.id] = entry
         pageIDsByView[entry.webViewID] = page.id
         sweepReleasedPagesIfNeeded()
-        if allowsExtensions(for: page.id) { extensions?.opened(page) }
+        if !hiddenPageIDs.contains(page.id) { extensions?.opened(page) }
         return page
     }
 
-    private func allowsExtensions(for pageID: UUID) -> Bool {
-        // Hidden transient copies (tabID == nil) never belong to a window and must not flood WebExtensionContext.
-        guard let core else { return true }
-        return core.state.pagesStorage[pageID]?.tabID != nil
+    private func isHiddenTransientRequest(_ pageID: UUID) -> Bool {
+        engines?.request(pageID)?.intent.transient == .hidden
     }
 
     @discardableResult
     func removePage(_ pageID: UUID) -> WebKitEnginePage? {
+        hiddenPageIDs.remove(pageID)
         guard let entry = pages.removeValue(forKey: pageID) else { return nil }
         // The same address may already belong to a newer web view.
         if pageIDsByView[entry.webViewID] == pageID { pageIDsByView[entry.webViewID] = nil }
@@ -256,8 +256,10 @@ final class WebKitEngineBinding: EngineBinding {
             _ = WebKitMediaActivityBridge.install(in: configuration.userContentController) { [weak self] message in
                 self?.mediaActivityMayHaveChanged(in: message.webView)
             }
+            let isHiddenCopy = isHiddenTransientRequest(creation.pageID)
+            if isHiddenCopy { hiddenPageIDs.insert(creation.pageID) }
             if !creation.isPrivate {
-                if allowsExtensions(for: creation.pageID) {
+                if !isHiddenCopy {
                     extensions?.prepare(configuration, for: creation.profileID, store: store)
                 }
                 #if os(macOS)

@@ -172,6 +172,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         self.agentClient = agentClient
         self.agentID = agentID
         Self.liveBridges[ObjectIdentifier(self)] = WeakBridge(self)
+        hiddenCopies.onEvict = { [weak self] id in
+            self?.closeCopy(id)
+        }
     }
 
     /// A bridge of the same kind for the tabs of chat `threadID` alone.
@@ -223,6 +226,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         hiddenCopies.closeAll()
         personActivity.stop()
         gates.removeAll()
+        reapGlobalAgentTabOverflow(keeping: nil)
         lastMoved.removeAll()
         for tabID in marked { OhmPageMarks.shared.marks[tabID] = nil }
         marked.removeAll()
@@ -381,28 +385,37 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// leaves dozens of idle WebContent processes resident simultaneously.
     private func reapGlobalAgentTabOverflow(keeping keepID: UUID?) {
         let now = ContinuousClock.now
-        var globalCandidates: [(space: SpaceModel, tab: TabStateModel)] = []
+        struct Candidate {
+            let space: SpaceModel
+            let tab: TabStateModel
+            let isFresh: Bool
+            let touched: ContinuousClock.Instant
+        }
+        var globalCandidates: [Candidate] = []
         for targetSpace in spaces() {
             for tab in targetSpace.tabs.models
             where tab.placement == .agent && tab.id != keepID && !isShown(tab.id) && !Self.isTabInUse(tab.id)
                 && !Self.keptWarm.contains(tab.id)
             {
-                globalCandidates.append((targetSpace, tab))
+                let touched = Self.lastTouchedByTab[tab.id] ?? now
+                let isFresh = now - touched < Self.freshAgentTabGrace
+                globalCandidates.append(Candidate(space: targetSpace, tab: tab, isFresh: isFresh, touched: touched))
             }
         }
         let overflow = globalCandidates.count - Self.maxGlobalWarmAgentTabs
         guard overflow > 0 else { return }
-        globalCandidates.sort {
-            (Self.lastTouchedByTab[$0.tab.id] ?? now) < (Self.lastTouchedByTab[$1.tab.id] ?? now)
+        // Reap expired/stale idle tabs first before touching recently-used idle overflow.
+        globalCandidates.sort { lhs, rhs in
+            if lhs.isFresh != rhs.isFresh { return !lhs.isFresh }
+            return lhs.touched < rhs.touched
         }
         var closedAny = false
-        for (targetSpace, tab) in globalCandidates.prefix(overflow) {
+        for candidate in globalCandidates.prefix(overflow) {
+            let (targetSpace, tab) = (candidate.space, candidate.tab)
             if store(for: targetSpace)?.closeSessionTab(tab.id, in: targetSpace.id) == true {
                 Self.lastTouchedByTab.removeValue(forKey: tab.id)
                 Self.keptWarm.remove(tab.id)
-                residency[tab.id] = nil
-                releaseRenderingHold(for: tab.id)
-                forget(tab.id)
+                Self.notifyBridgesTabClosed(tab.id)
                 application.vault.clearTrackedSecrets(forTab: tab.id)
                 closedAny = true
             }
@@ -410,9 +423,34 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         if closedAny { application.pages.reconcile() }
     }
 
+    private static func notifyBridgesTabClosed(_ tabID: UUID) {
+        for (id, ref) in liveBridges {
+            if let bridge = ref.value {
+                bridge.cleanUpClosedTab(tabID)
+            } else {
+                liveBridges.removeValue(forKey: id)
+            }
+        }
+    }
+
+    private func cleanUpClosedTab(_ tabID: UUID) {
+        residency[tabID] = nil
+        releaseRenderingHold(for: tabID)
+        forget(tabID)
+        clearDevToolsCursors(for: tabID)
+        if let pageID = observed.removeValue(forKey: tabID), let page = agentEnginePage(tabID), page.id == pageID {
+            page.observeActivity(false)
+        }
+        consoleRead[tabID] = nil
+        networkRead[tabID] = nil
+        restingWatches.remove(tabID)
+        lastMoved[tabID] = nil
+    }
+
     private func isUsing(_ tabID: UUID) -> Bool {
         residency[tabID] != nil || held[tabID] != nil || opening.contains(tabID) || desks[tabID]?.question != nil
-            || observed[tabID] != nil
+            || evaluating[tabID, default: 0] > 0
+            || (observed[tabID] != nil && shouldKeepTelemetryAlive(for: tabID))
             || (!isReleased && lastMoved[tabID] != nil)
     }
 
@@ -495,9 +533,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             reapIdleAgentTabs(in: space, keeping: reusable.id)
             return summary(of: reusable, in: space, activeID: await activeTabID())
         }
+        let capturedSpaceID = space.id
         let openAndSettle: () async throws -> UUID = {
             guard !self.isReleased else { throw CancellationError() }
-            guard !self.hasEnded, let currentSpace = self.workingSpace,
+            guard !self.hasEnded,
+                let currentSpace = self.spaces().first(where: { $0.id == capturedSpaceID }),
                 !self.application.spaceAccess.isLocked(currentSpace),
                 let currentStore = self.store(for: currentSpace),
                 let id = currentStore.openAgentTab(url, for: self.agentID, in: currentSpace.id)
@@ -532,17 +572,26 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     func openHiddenCopy(of url: URL, like source: UUID?) async throws -> AgentTabSummary {
-        try await OhmHiddenCopies.loadGate.withSlot {
-            let space = source.flatMap(self.space(of:)) ?? self.workingSpace
+        let initialSpace = source.flatMap(self.space(of:)) ?? (source == nil ? workingSpace : nil)
+        guard !isReleased else { throw CancellationError() }
+        guard !hasEnded, let initialSpace, !application.spaceAccess.isLocked(initialSpace),
+            !frontmostWindowIsPrivate || source != nil
+        else { throw BrowserBridgeError.navigationFailed(url.absoluteString) }
+        let capturedSpaceID = initialSpace.id
+        return try await OhmHiddenCopies.loadGate.withSlot {
             guard !self.isReleased else { throw CancellationError() }
-            guard !self.hasEnded, let space, !self.application.spaceAccess.isLocked(space),
+            guard !self.hasEnded,
+                let currentSpace = self.spaces().first(where: { $0.id == capturedSpaceID }),
+                !self.application.spaceAccess.isLocked(currentSpace),
+                source == nil || self.space(of: source!)?.id == capturedSpaceID,
                 !self.frontmostWindowIsPrivate || source != nil,
                 let id = self.hiddenCopies.open(
-                    url, in: space, pool: self.normalWindowModels(over: space).first?.pages ?? self.application.pages,
+                    url, in: currentSpace,
+                    pool: self.normalWindowModels(over: currentSpace).first?.pages ?? self.application.pages,
                     like: source.flatMap { self.application.pages.residentPage(ofTab: $0) })
             else { throw BrowserBridgeError.navigationFailed(url.absoluteString) }
-            self.hiddenCopies.setInFlight(id, true)
-            defer { self.hiddenCopies.setInFlight(id, false) }
+            self.hiddenCopies.beginUse(id)
+            defer { self.hiddenCopies.endUse(id) }
             do {
                 let copy = try self.page(id)
                 await self.settle(copy)
@@ -1204,6 +1253,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?)
         async throws -> AgentSnapshotResult
     {
+        let isHiddenCopy = hiddenCopies.address(tabID) != nil
+        if isHiddenCopy { hiddenCopies.beginUse(tabID) }
+        defer { if isHiddenCopy { hiddenCopies.endUse(tabID) } }
         let page = try page(tabID, reading: true)
         await settle(page)
         let document = Outlines.Document(of: page)
@@ -1400,6 +1452,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     func readPage(tabID: UUID, options: AgentPageReadOptions) async throws -> AgentPageReadResult {
+        let isHiddenCopy = hiddenCopies.address(tabID) != nil
+        if isHiddenCopy { hiddenCopies.beginUse(tabID) }
+        defer { if isHiddenCopy { hiddenCopies.endUse(tabID) } }
         let page = try page(tabID, reading: true)
         await settle(page)
         if let document = try await pdfText(of: page, options: options) { return document }
@@ -1505,6 +1560,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             try? await Task.sleep(for: .milliseconds(200))
             return AgentActResult(ok: true, ref: "", action: action, detail: desk.report)
         }
+        let isHiddenCopy = hiddenCopies.address(tabID) != nil
+        if isHiddenCopy { hiddenCopies.beginUse(tabID) }
+        defer { if isHiddenCopy { hiddenCopies.endUse(tabID) } }
         let page = try page(tabID)
         try ensureSnapshotGeneration(expectedGeneration, for: tabID, ref: ref)
         try await takeTurn(on: page, tabID: tabID)
