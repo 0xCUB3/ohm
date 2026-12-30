@@ -392,6 +392,27 @@ struct UserMCPServerTests {
         }
     }
 
+    @Test("Hides what stands right behind a short option, and quoted values in a shell's script")
+    func hidesEmbeddedCredentials() {
+        let shown: [([String], String)] = [
+            (["-k=hunter2", "-u=alice:hunter2", "-H=X: hunter2", "-key=hunter2"], "x -k=••• -u=••• -H=••• -key=•••"),
+            (["-ualice:hunter2", "-HX-A: hunter2", "-kmytoken=hunter2", "a"], "x -u••• -H••• -k••• a"),
+            (["-H", "Authorization: Bearer hunter2", "a"], "x -H ••• a"),
+            (["Authorization:", "Bearer", "hunter2", "a"], "x Authorization: ••• ••• a"),
+            (["-c", "curl -H 'Authorization: Bearer hunter2' a"], "x -c 'curl -H ••• a'"),
+            (["-c", "curl 'https://h/?k=hunter2' -H \"X: a hunter2\" a"], "x -c 'curl https://h/?••• -H ••• a'"),
+            (["-c", "echo 'Authorization: Basic hunter2' | b"], "x -c 'echo Authorization: ••• | b'"),
+            (["-c", "echo Authorization: Bearer hunter2"], "x -c 'echo Authorization: ••• •••'"),
+            (["-c", "a;T=\"b hunter2\" c --token \\\n hunter2"], "x -c 'a; T=••• c --token •••'"),
+            (["/My App (1)/o b", "-v"], "x '/My App (1)/o b' -v"),
+        ]
+        for (args, summary) in shown {
+            let transport = OhmUserMCPServer.Transport.stdio(command: "x", args: args, env: [:])
+            #expect(transport.summary == summary)
+            #expect(!transport.summary.contains("hunter2"))
+        }
+    }
+
     @Test("Refuses a name that could pass for Ohm's, a name in use, and what can't run")
     func validates() throws {
         defer { try? FileManager.default.removeItem(at: home) }
@@ -630,6 +651,15 @@ struct UserMCPServerTests {
                 && ACPGuard.byAgent["opencode"]?.wrapsMCPCalls == false)
         #expect(isOhms(call(wrapped), wraps: true) && !isOhms(call(wrapped)))
         #expect(!isOhms(call(spoofed), wraps: true))
+        // The wrapper's name isn't that of a server called `call`, but another agent's tool of that name may be.
+        for server in ["call", "call_mcp"] {
+            func isOhms(_ call: [String: Any]) -> Bool {
+                ACPHarness.isOhmMCPToolCall(call, wrapsMCPCalls: true, otherServers: [server])
+            }
+            #expect(isOhms(call(wrapped)) && !isOhms(call(spoofed)))
+            #expect(!isOhms(["name": "call_mcp_tool", "serverName": "ohm"]))
+            #expect(!isOhms(call(wrapped).merging(["title": "\(server)_x"]) { $1 }))
+        }
         #expect(!isOhms(call(wrapped).merging(["args": spoofed]) { $1 }, wraps: true))
 
         for wraps in [true, false] {

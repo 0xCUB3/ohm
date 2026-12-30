@@ -22,7 +22,7 @@ extension OhmUserMCPServer.Transport {
                 word.contains(Self.mask) && !word.contains(where: \.isWhitespace)
                     ? word : ExternalAgentSetup.shellQuote(word)
             }.joined(separator: " ")
-        case .http(let url, _, _): Self.redacted(url)
+        case .http(let url, _, _): SecretRedactor.redact(Self.redactedWhole(url))
         }
     }
 
@@ -36,9 +36,14 @@ extension OhmUserMCPServer.Transport {
             }
     }
 
-    /// Whether the word after `option` is a secret.
-    private static func takesSecret(_ option: String) -> Bool {
-        isSecret(option) || option.count == 2 && option.last.map(secretShortOptions.contains) == true
+    /// Whether the word after `word` is a secret: that of an option, as `--token x`, or of a header, as
+    /// `Authorization: Bearer x`.
+    private static func precedesSecret(_ word: String) -> Bool {
+        if word.hasPrefix("-") {
+            return !word.contains("=")
+                && (isSecret(word) || word.count == 2 && word.last.map(secretShortOptions.contains) == true)
+        }
+        return word.hasSuffix(":") && isSecret(word) || ["bearer", "basic"].contains(word.lowercased())
     }
 
     /// `words` without the values of secret options, `--token x` and `--token=x`, and of variables, `NAME=x`. What
@@ -46,45 +51,48 @@ extension OhmUserMCPServer.Transport {
     private static func redacted(_ words: [String]) -> [String] {
         var masksNext = false
         return words.map { word in
-            let isOption = word.wholeMatch(of: /--?[A-Za-z][\w.\-]*(=.*)?/.dotMatchesNewlines()) != nil
-            if masksNext {
-                // The one before may have had no value, and this one be a secret option after all.
-                masksNext = isOption && !word.contains("=") && takesSecret(word)
-                return mask
+            let isValue = masksNext
+            // A value may stand before another one: its option may have had none, or it is the `Bearer` of a header.
+            masksNext = precedesSecret(word)
+            if isValue { return mask }
+            if let short = word.wholeMatch(of: /-([A-Za-z])(=?)(.+)/.dotMatchesNewlines()),
+                secretShortOptions.contains(Character(String(short.1))), !secretWords.contains(String(word.dropFirst()))
+            {
+                // The value stands right behind the letter, unless this is a long name such as `-key=x`.
+                let name = word.dropFirst().prefix { $0 != "=" }
+                return secretWords.contains(String(name)) ? "-\(name)=\(mask)" : "-\(short.1)\(short.2)\(mask)"
             }
-            guard isOption else {
-                if let variable = word.prefixMatch(of: /[A-Za-z_][A-Za-z0-9_]*=/) { return variable.0 + mask }
-                return redacted(word)
+            if let option = word.wholeMatch(of: /(--?[A-Za-z][\w.\-]*)=(.*)/.dotMatchesNewlines()) {
+                return "\(option.1)=\(isSecret(option.1) ? mask : redacted(String(option.2)))"
             }
-            let parts = word.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-            let name = String(parts[0])
-            if parts.count == 2 { return "\(name)=\(isSecret(name) ? mask : redacted(String(parts[1])))" }
-            if !name.hasPrefix("--"), let short = name.dropFirst().first, secretShortOptions.contains(short) {
-                // The value may stand right behind the letter.
-                if name.count > 2, !isSecret(name) { return "-\(short)\(mask)" }
-            }
-            masksNext = takesSecret(name)
-            return name
+            if let variable = word.prefixMatch(of: /[A-Za-z_][A-Za-z0-9_]*=/) { return variable.0 + mask }
+            return redacted(word)
         }
     }
 
     /// `text` without the credentials of the addresses, headers and commands in it.
     private static func redacted(_ text: String) -> String {
-        var text = text
-        if let address = text.wholeMatch(of: /([^\s:]+:\/\/)(.*)/.dotMatchesNewlines()) {
-            // All of it is one address, whatever is in it that should have been escaped.
-            text = "\(address.1)\(redactedAddress(address.2))"
-        }
-        text = text.replacing(/([A-Za-z][A-Za-z0-9+.\-]*:\/\/)(\S*)/) { "\($0.1)\(redactedAddress($0.2))" }
         if let header = text.wholeMatch(of: /\s*([\w\-]+):\s.*/.dotMatchesNewlines()), isSecret(header.1) {
             return "\(header.1): \(mask)"
         }
+        var text = redactedWhole(text)
         if text.contains(where: \.isWhitespace) {
-            // A script for a shell, as in `sh -c "TOKEN='a b' server --key c"`.
-            text = text.replacing(/([A-Za-z_][A-Za-z0-9_]*=)("[^"]*"|'[^']*')/) { "\($0.1)\(mask)" }
-            text = redacted(text.split(whereSeparator: \.isWhitespace).map(String.init)).joined(separator: " ")
+            // A script for a shell, as in `sh -c "TOKEN='a b' server -H 'Authorization: Bearer c'"`. It is read as the
+            // shell would, since a quoted value may hold spaces, with what follows an operator as a word of its own.
+            let script = text.replacing(/\\\r?\n/, with: " ")
+                .replacing(/([;&|(`])(?=[A-Za-z_][A-Za-z0-9_]*=|-)/) { "\($0.1) " }
+            let hidden = redacted(HarnessToolKind.shellTokens(from: script)).joined(separator: " ")
+            if hidden.contains(mask) { text = hidden }
+        } else {
+            text = text.replacing(/([A-Za-z][A-Za-z0-9+.\-]*:\/\/)(\S*)/) { "\($0.1)\(redactedAddress($0.2))" }
         }
         return SecretRedactor.redact(text)
+    }
+
+    /// `text` as one address when it starts like one, whatever is in it that should have been escaped.
+    private static func redactedWhole(_ text: String) -> String {
+        guard let address = text.wholeMatch(of: /([^\s:]+:\/\/)(.*)/.dotMatchesNewlines()) else { return text }
+        return "\(address.1)\(redactedAddress(address.2))"
     }
 
     /// What follows the scheme, without a login, a query, a fragment and any part of the path that looks like a key.

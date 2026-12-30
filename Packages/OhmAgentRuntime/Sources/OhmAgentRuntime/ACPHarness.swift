@@ -1155,15 +1155,17 @@ public actor ACPHarness: WarmSessionHarness {
         let own = mcpServerNames(in: toolCall) + mcpServerNames(in: toolCall["_meta"] as? [String: Any])
         let inputs = ["rawInput", "args"].compactMap { toolCall[$0] as? [String: Any] }
         let names = ["name", "toolName", "title"].map { normalizedLower(toolCall[$0]) }.filter { !$0.isEmpty }
+        let isWrappedCall =
+            wrapsMCPCalls && normalizedLower(toolCall["name"]) == "call_mcp_tool" && !inputs.isEmpty
+            && inputs.allSatisfy { $0["ServerName"] as? String == ExternalAgentSetup.serverName }
+        // The wrapper's own name says nothing of a server, though one may be called `call`.
         let isOthers = names.contains { name in
-            name.hasPrefix("mcp__") && !name.hasPrefix("mcp__ohm__")
+            if isWrappedCall, name == "call_mcp_tool" { return false }
+            return name.hasPrefix("mcp__") && !name.hasPrefix("mcp__ohm__")
                 || otherServers.contains { server in
                     ["_", "/", ":", "."].contains { name.hasPrefix(server.lowercased() + $0) }
                 }
         }
-        let isWrappedCall =
-            wrapsMCPCalls && normalizedLower(toolCall["name"]) == "call_mcp_tool" && !inputs.isEmpty
-            && inputs.allSatisfy { $0["ServerName"] as? String == ExternalAgentSetup.serverName }
         return !isOthers && (!own.isEmpty || isWrappedCall)
             && (own + inputs.flatMap(mcpServerNames(in:))).allSatisfy { $0 == ExternalAgentSetup.serverName }
     }
