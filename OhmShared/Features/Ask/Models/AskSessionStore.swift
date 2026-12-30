@@ -2203,7 +2203,8 @@ final class AskSessionStore {
                     .joined(separator: "\n"),
                 takenOutPages: thread.takenOut.pages, supportsHandwriting: supportsHandwriting,
                 trustDial: forwardedTrustDial, delegatedDepth: forwardedDepth, delegation: delegation,
-                compactLimit: compactLimit(of: id), handoffContext: handoffContext),
+                compactLimit: compactLimit(of: id), handoffContext: handoffContext,
+                forkedFromSessionID: forkedSessionID(startedBy: thread)),
             allowOffload: allowOffload, allowsProviderFallback: allowsProviderFallback)
         return true
     }
@@ -3211,7 +3212,7 @@ final class AskSessionStore {
         trustDial: TrustDialMode? = nil, delegatedDepth: Int? = nil,
         delegation: RemoteChatDelegation? = nil, worktree: (path: String, branch: String)? = nil,
         isOffloaded: Bool = false, compactLimit: AskCompactionLimit? = nil,
-        handoffContext: String? = nil, isEphemeralOffload: Bool = false
+        handoffContext: String? = nil, isEphemeralOffload: Bool = false, forkedFrom sourceID: UUID? = nil
     ) -> BrowserAskThread? {
         guard runsLocally, sessionID.flatMap({ moves[$0] }) == nil else { return nil }
         #if os(macOS)
@@ -3277,6 +3278,11 @@ final class AskSessionStore {
             thread.delegatedTrustCeiling = incomingTrustCeiling
             thread.delegatedDepth = delegatedDepth ?? 0
             thread.isEphemeralOffload = isEphemeralOffload
+            // Whatever the device that asks knew of them, the limits of a fork are those of this Mac's own chat.
+            if let source = sourceID.flatMap(threadMetadata) {
+                limit(&thread, asForkOf: source)
+                (thread.title, thread.awaitsTitle) = (source.forkTitle, false)
+            }
             if let delegation, delegation.parentThreadID != thread.id {
                 (thread.title, thread.awaitsTitle) = (delegation.title, false)
                 thread.parentThreadID = delegation.parentThreadID

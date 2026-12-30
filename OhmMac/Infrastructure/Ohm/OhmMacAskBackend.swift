@@ -52,7 +52,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         func releaseREPL() { repl = nil }
     }
 
-    private struct WarmContextState: Equatable {
+    struct WarmContextState: Equatable {
         var briefingHash: String?
         var briefedNoteIDs: Set<String> = []
         var routedRevisions: [String: String] = [:]
@@ -61,7 +61,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         var sentHandwriting = false
     }
 
-    private struct ThreadTransport {
+    struct ThreadTransport {
         let providerID: String
         /// Fresh per harness incarnation so resuming never collides with an existing `--session-id` file.
         let sessionID: UUID
@@ -110,7 +110,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         }
     }
 
-    private struct SavedSession: Codable, Equatable, Sendable {
+    struct SavedSession: Codable, Equatable, Sendable {
         let providerID: String
         let sessionID: String
         let spawnDirectoryPath: String
@@ -177,13 +177,13 @@ final class OhmMacAskBackend: BrowserAskBackend {
         )?
     var onBackgroundWorkChanged: (@MainActor () -> Void)?
     var scheduledTaskDeliverer: (@MainActor (_ task: OhmScheduledTask) async -> Bool)?
-    private var transports: [UUID: ThreadTransport] = [:]
+    var transports: [UUID: ThreadTransport] = [:]
     private let maxWarmIdleTransports: Int
     private var transportUseSequence: UInt64 = 0
     private var transportLastUsed: [UUID: UInt64] = [:]
     private var hibernatingTasks: [UUID: (token: UUID, task: Task<Void, Never>)] = [:]
-    private let sessionArchive = OhmLocalArchive<[UUID: SavedSession]>("Ask", "acp-sessions.json")
-    private var savedSessions: [UUID: SavedSession] = [:]
+    private let sessionArchive: OhmLocalArchive<[UUID: SavedSession]>
+    private(set) var savedSessions: [UUID: SavedSession] = [:]
     private var pendingEvictions: Set<UUID> = []
     private var needsProviderRefresh = false
     private nonisolated(unsafe) var credentialsObserver: NSObjectProtocol?
@@ -279,9 +279,11 @@ final class OhmMacAskBackend: BrowserAskBackend {
     init(
         browser: OhmOhmBrowserBridge,
         memory: OhmLocalMemoryBackend,
-        maxWarmIdleTransports: Int = OhmMacAskBackend.maxWarmIdleTransports
+        maxWarmIdleTransports: Int = OhmMacAskBackend.maxWarmIdleTransports,
+        sessionArchive: OhmLocalArchive<[UUID: SavedSession]> = OhmLocalArchive("Ask", "acp-sessions.json")
     ) {
         self.browser = browser
+        self.sessionArchive = sessionArchive
         self.memory = memory
         self.maxWarmIdleTransports = max(0, maxWarmIdleTransports)
         self.savedSessions = sessionArchive.read() ?? [:]
@@ -738,11 +740,10 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 if turnTasks[request.threadID]?.turnID == request.turnID {
                     turnTasks[request.threadID]?.sawTerminal = true
                 }
-                let isSaved = await saveSession(
+                await settleSession(
                     for: request.threadID, providerID: active.providerID,
                     spawnDirectoryPath: active.spawnDirectoryPath, transport: active.transport,
                     sessionID: active.sessionID, isPrivateSpace: origin.access.isPrivateSpace)
-                if !isSaved { removeSavedSession(for: request.threadID) }
                 handoffWatcher.markTurnCompleted(threadID: request.threadID, turnID: request.turnID)
                 continuation.yield(.completed(text))
             case .failed(let message):
@@ -1177,11 +1178,10 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     transports[request.threadID]?.givenPages.merge(givenPages) { $1 }
                     if !isOnDevice { transports[request.threadID]?.warmContext = deliveredWarmContext }
                 }
-                let isSaved = await saveSession(
+                await settleSession(
                     for: request.threadID, providerID: providerID, spawnDirectoryPath: session.spawnDirectoryPath,
                     transport: active.transport, sessionID: active.sessionID,
                     isPrivateSpace: origin.access.isPrivateSpace)
-                if !isSaved { removeSavedSession(for: request.threadID) }
                 handoffWatcher.markTurnCompleted(threadID: request.threadID, turnID: request.turnID)
                 let isSilent = text.isEmpty && request.command != nil
                 continuation.yield(.completed(isSilent ? String(localized: "Done.") : text))
@@ -1658,7 +1658,24 @@ final class OhmMacAskBackend: BrowserAskBackend {
         return saved.sessionID
     }
 
-    private func saveSession(
+    /// Keeps the session of a turn that ended, or lets go of the one the chat had where it can't be gone on with.
+    private func settleSession(
+        for threadID: UUID, providerID: String, spawnDirectoryPath: String, transport: any HarnessTransport,
+        sessionID: UUID, isPrivateSpace: Bool
+    ) async {
+        let isSaved = await saveSession(
+            for: threadID, providerID: providerID, spawnDirectoryPath: spawnDirectoryPath, transport: transport,
+            sessionID: sessionID, isPrivateSpace: isPrivateSpace)
+        if !isSaved, owns(threadID, transport: transport, sessionID: sessionID) { removeSavedSession(for: threadID) }
+    }
+
+    /// Whether `transport` is still the one chat `threadID` goes on with. A reset, a new agent or folder and a deleted
+    /// chat each let go of it, and none ever takes it back.
+    private func owns(_ threadID: UUID, transport: any HarnessTransport, sessionID: UUID) -> Bool {
+        transports[threadID].map { $0.transport === transport && $0.sessionID == sessionID } == true
+    }
+
+    func saveSession(
         for threadID: UUID,
         providerID: String,
         spawnDirectoryPath: String,
@@ -1669,6 +1686,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
         guard !isPrivateSpace, await transport.canResumeSession(sessionID: sessionID),
             let id = await transport.lastSessionID, !id.isEmpty
         else { return false }
+        // A reset meanwhile gave the chat another session, or none, and this one is never gone on with.
+        guard owns(threadID, transport: transport, sessionID: sessionID) else { return false }
         let updated = SavedSession(providerID: providerID, sessionID: id, spawnDirectoryPath: spawnDirectoryPath)
         if savedSessions[threadID] != updated {
             savedSessions[threadID] = updated

@@ -414,6 +414,7 @@ struct RemoteChatRelayTests {
 
         let older = try DeviceLinkCodec.decode(RemoteChatSendRequest.self, from: Data(#"{"prompt":"Hi"}"#.utf8))
         #expect(older.delegation == nil)
+        #expect(older.forkedFromSessionID == nil)
         let olderList = try DeviceLinkCodec.decode(
             RemoteChatList.self, from: Data(#"{"chats":[],"isComplete":true,"spaceIDs":[]}"#.utf8))
         #expect(olderList.delegationVersion == nil)
@@ -421,6 +422,7 @@ struct RemoteChatRelayTests {
             RemoteChatSessionSummary.self,
             from: DeviceLinkCodec.encode(RemoteChatSessionSummary(id: childID, title: "", spaceName: "", preview: "")))
         #expect(olderSummary.rewoundTurnIDs == nil)
+        #expect(olderSummary.delegatedTrustCeiling == nil && olderSummary.delegatedDepth == nil)
     }
 
     @Test("Tabs Only can list and read chats but cannot send, stop, or run; Approve can send and stop")

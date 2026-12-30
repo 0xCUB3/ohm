@@ -2,6 +2,23 @@ import Foundation
 
 /// What a rewind took out of a chat and out of its message field, for an Undo to put back.
 struct BrowserAskRewindBackup: Equatable, Identifiable {
+    // MARK: - Types
+
+    /// Where a chat runs and lives. What was said in one place isn't brought into another.
+    fileprivate struct Place: Equatable {
+        let hostDeviceID: UUID?
+        let remoteSessionID: UUID?
+        let spaceID: UUID?
+        let workspacePath: String?
+
+        init(of thread: BrowserAskThread) {
+            hostDeviceID = thread.hostDeviceID
+            remoteSessionID = thread.remoteSessionID
+            spaceID = thread.spaceID
+            workspacePath = thread.workspacePath
+        }
+    }
+
     // MARK: - Variables
 
     let id = UUID()
@@ -9,6 +26,7 @@ struct BrowserAskRewindBackup: Equatable, Identifiable {
     let turns: [BrowserAskTurn]
     /// The turn the chat ended with then. Once it ends with another, the cut ones no longer follow it.
     fileprivate let lastKeptID: UUID?
+    fileprivate let place: Place
     fileprivate let composer: AskComposer?
     fileprivate let edit: AskComposerEdit?
 
@@ -18,11 +36,6 @@ struct BrowserAskRewindBackup: Equatable, Identifiable {
 
 /// Going back to an earlier message of a chat, to say it another way.
 extension AskSessionStore {
-    // MARK: - Static Variables
-
-    /// How many cut turns a chat names for the devices that keep a copy of it.
-    private static let rewoundTurnLimit = 512
-
     // MARK: - Actions - Rewinding
 
     /// Whether `thread` goes back in place. One another Mac runs is that Mac's to change, and in a private Space the
@@ -37,12 +50,13 @@ extension AskSessionStore {
     func rewind(_ id: UUID, before turnID: UUID) -> BrowserAskRewindBackup? {
         hydrateInPlace(id, evict: false, waitForPendingWrite: true)
         guard let thread = threadMetadata(id), !thread.isCold, !thread.isRunning, moves[id] == nil,
-            offersRewind(in: thread), let start = thread.turns.firstIndex(where: { $0.id == turnID }),
+            isVisible(thread), offersRewind(in: thread),
+            let start = thread.turns.firstIndex(where: { $0.id == turnID }),
             !thread.turns[start].isSystemWake
         else { return nil }
         let backup = BrowserAskRewindBackup(
             turns: Array(thread.turns[start...]), lastKeptID: start > 0 ? thread.turns[start - 1].id : nil,
-            composer: composers[id], edit: lastEdit)
+            place: .init(of: thread), composer: composers[id], edit: lastEdit)
         commitRewind(in: id)
         // First, so that nothing the cut turns began wakes the chat or is named to the agent that starts over.
         cancelAllPendingWork(in: id)
@@ -54,7 +68,7 @@ extension AskSessionStore {
         update(id) {
             $0.turns.removeSubrange(start...)
             if let last = $0.turns.indices.last { $0.turns[last].leftToPerson = nil }
-            $0.rewoundTurnIDs = ($0.rewoundTurnIDs + cutIDs).suffix(Self.rewoundTurnLimit)
+            $0.rewoundTurnIDs += cutIDs
             $0.hasUnread = false
             $0.settledAt = nil
         }
@@ -67,16 +81,21 @@ extension AskSessionStore {
         return backup
     }
 
-    /// Puts back what `backup` took out of chat `id`, unless the chat went on since or was rewound again.
+    /// Puts back what `backup` took out of chat `id`, unless the chat went on since, was rewound again or
+    /// runs or lives elsewhere now, or a Space that one of them touches was locked.
     @discardableResult
     func undoRewind(_ backup: BrowserAskRewindBackup, in id: UUID) -> Bool {
         hydrateInPlace(id, evict: false, waitForPendingWrite: true)
         guard pendingRewinds[id]?.id == backup.id, let thread = threadMetadata(id), !thread.isCold,
-            !thread.isRunning, thread.turns.last?.id == backup.lastKeptID
+            !thread.isRunning, thread.turns.last?.id == backup.lastKeptID, moves[id] == nil,
+            backup.place == .init(of: thread)
         else { return false }
+        var whole = thread
+        whole.turns += backup.turns
+        guard isVisible(whole) else { return false }
         let restored = Set(backup.turns.map(\.id))
         update(id) {
-            $0.turns += backup.turns
+            $0.turns = whole.turns
             $0.rewoundTurnIDs.removeAll(where: restored.contains)
         }
         pendingRewinds[id] = nil

@@ -592,7 +592,7 @@ extension AskSessionStore {
     }
 
     /// Brings chat `id`'s turns up to what its Mac says of them, and follows the one it still runs. Turns only this
-    /// device has, such as one that never reached the Mac, stay, except those its Mac says a rewind took out.
+    /// device has, such as one that never reached the Mac, stay. Those the Mac had and then rewound go.
     private func take(_ turns: [BrowserAskTurn], version: String?, in id: UUID) {
         threadArchiveCoordinator.invalidate(id)
         hydrateInPlace(id, evict: false, waitForPendingWrite: true)
@@ -607,7 +607,7 @@ extension AskSessionStore {
         // The Mac names what its steps ran in its own way, and this device's copies go.
         defer { forgetWorks(of: before) }
         let updatedTurns =
-            (before.filter { !theirs.contains($0.id) && !rewound.contains($0.remoteMessageID ?? $0.id) }.map { turn in
+            (before.filter { !theirs.contains($0.id) && $0.remoteMessageID.map(rewound.contains) != true }.map { turn in
                 var turn = turn
                 // The Mac doesn't know of it, so it never ran there.
                 if turn.state.isRunning { turn.state = .stopped }
@@ -686,6 +686,7 @@ extension BrowserAskThread {
         delegatedRole = chat.delegatedRole ?? delegatedRole
         forkedFromThreadID = chat.forkedFromThreadID ?? forkedFromThreadID
         isFolderAgents = chat.isFolderAgents
+        hold(to: chat.delegatedTrustCeiling, depth: chat.delegatedDepth)
         rewoundTurnIDs = chat.rewoundTurnIDs
         remoteIsWaitingForBackgroundWork = chat.remoteIsWaitingForBackgroundWork
         remoteWaitingSince = chat.remoteWaitingSince

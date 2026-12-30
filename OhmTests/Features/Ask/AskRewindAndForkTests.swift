@@ -1,8 +1,28 @@
+import OhmAgentRuntime
 import OhmCore
 import OhmDeviceLink
 import XCTest
 
 @testable import Ohm
+
+/// Says whether its session can be gone on with only once it is let.
+private final class HeldTransport: HarnessTransport {
+    let kind = HarnessKind.claudeCode
+    var lastSessionID: String? { get async { "session" } }
+    private let asked = AsyncStream.makeStream(of: Void.self)
+    private let answered = AsyncStream.makeStream(of: Void.self)
+
+    func canResumeSession(sessionID _: UUID) async -> Bool {
+        asked.continuation.finish()
+        for await _ in answered.stream {}
+        return true
+    }
+
+    func waitUntilAsked() async { for await _ in asked.stream {} }
+    func answer() { answered.continuation.finish() }
+    func start(request _: HarnessRequest) async -> AsyncStream<HarnessEvent> { AsyncStream { $0.finish() } }
+    func stop() async {}
+}
 
 /// Going back to an earlier message of a chat, and going on from one in a chat of its own.
 @MainActor
@@ -151,10 +171,98 @@ final class AskRewindAndForkTests: XCTestCase {
         store.stop(own.id)
     }
 
+    func testARewindAndItsUndoStayBehindALockAndInThePlaceTheyWereMade() async throws {
+        let (home, other, mac) = (UUID(), UUID(), UUID())
+        let store = makeStore(local: makeBackend(), macs: [mac])
+        var locked: Set<UUID> = []
+        store.isSpaceLocked = { locked.contains($0) }
+        var bank = turn("Balance?", at: 1)
+        bank.spaceID = other
+        func chat(_ turns: [BrowserAskTurn]) -> BrowserAskThread {
+            let chat = store.startThread(in: home)
+            store.update(chat.id) { $0.turns = turns }
+            return store.thread(chat.id)!
+        }
+        let kept = chat([turn("Hi", at: 0), bank])
+        locked = [other]
+        let count = store.threads.count
+        XCTAssertNil(store.rewind(kept.id, before: bank.id), "It would show the rest of a locked chat.")
+        XCTAssertNil(store.forkThread(kept.id, upToTurnID: kept.turns[0].id))
+        XCTAssertEqual(store.thread(kept.id)?.turns.count, 2)
+        XCTAssertEqual(store.threads.count, count)
+
+        // What was cut comes back neither into a locked Space's reach nor to where the chat went since.
+        locked = []
+        let backup = try XCTUnwrap(store.rewind(kept.id, before: bank.id))
+        locked = [other]
+        XCTAssertFalse(store.undoRewind(backup, in: kept.id))
+        locked = []
+        XCTAssertTrue(store.undoRewind(backup, in: kept.id))
+
+        let changes: [(UUID) -> Void] = [
+            { store.setHost(mac, for: $0) }, { store.setWorkspace("/tmp/elsewhere", for: $0) },
+            { store.place($0, in: UUID()) },
+        ]
+        for change in changes {
+            let chat = chat([turn("One", at: 1)])
+            let backup = try XCTUnwrap(store.rewind(chat.id, before: chat.turns[0].id))
+            change(chat.id)
+            XCTAssertFalse(store.undoRewind(backup, in: chat.id))
+            XCTAssertEqual(store.thread(chat.id)?.turns, [])
+        }
+
+        let long = chat((0..<600).map { turn("\($0)", at: TimeInterval($0)) })
+        store.rewind(long.id, before: long.turns[0].id)
+        XCTAssertEqual(store.thread(long.id)?.rewoundTurnIDs, long.turns.map(\.id))
+    }
+
+    /// The turn it was saving for ended before the reset, and its transport answers only after.
+    func testASessionLetGoOfIsNotSavedAgain() async throws {
+        let app = try BrowserMacApplication()
+        let memory = try XCTUnwrap(app.ohm.activate().ask.memoryLearner)
+        let backend = OhmMacAskBackend(
+            browser: OhmOhmBrowserBridge(application: app), memory: memory,
+            sessionArchive: OhmLocalArchive(url: dir.appending(path: "sessions.json")))
+        let harness = DiscoveredHarness(name: "claude", executablePath: "/x/claude", authStatus: .authenticated)
+        let (id, session) = (UUID(), UUID())
+        func entry(_ transport: HeldTransport, _ sessionID: UUID) -> OhmMacAskBackend.ThreadTransport {
+            .init(
+                providerID: "claude", sessionID: sessionID, fingerprint: harness.runtimeFingerprint(credentialEpoch: 0),
+                spawnDirectoryPath: "/tmp", transport: transport, handoffDelivered: true)
+        }
+        func save(_ transport: HeldTransport, _ sessionID: UUID) async -> Bool {
+            await backend.saveSession(
+                for: id, providerID: "claude", spawnDirectoryPath: "/tmp", transport: transport, sessionID: sessionID,
+                isPrivateSpace: false)
+        }
+        for replaces in [false, true] {
+            let old = HeldTransport()
+            backend.transports[id] = entry(old, session)
+            let saving = Task { await save(old, session) }
+            await old.waitUntilAsked()
+            backend.resetSession(threadID: id)
+            if replaces { backend.transports[id] = entry(HeldTransport(), UUID()) }
+            old.answer()
+            let isSaved = await saving.value
+            XCTAssertFalse(isSaved)
+            XCTAssertNil(backend.savedSessions[id])
+        }
+        let current = HeldTransport()
+        backend.transports[id] = entry(current, session)
+        let saving = Task { await save(current, session) }
+        await current.waitUntilAsked()
+        current.answer()
+        let isSaved = await saving.value
+        XCTAssertTrue(isSaved)
+        backend.forget(threadID: id)
+        XCTAssertNil(backend.savedSessions[id])
+    }
+
     func testADeviceWithACopyOfAChatDropsTheTurnsItsMacRewound() async throws {
         let (mac, session) = (UUID(), UUID())
         let backend = TestBrowserAskBackend()
         var turns = [turn("One", at: 1), turn("Two", at: 2), turn("Three", at: 3)]
+        for index in turns.indices { turns[index].remoteMessageID = turns[index].id }
         backend.turnsHandler = { _, _ in turns }
         let store = makeStore(remote: backend, macs: [mac])
         func sync(_ version: String, rewound: [UUID] = []) async {
@@ -173,7 +281,7 @@ final class AskRewindAndForkTests: XCTestCase {
 
         let all = turns
         turns = [all[0]]
-        await sync("2", rewound: all[1...].map(\.id))
+        await sync("2", rewound: all[1...].map(\.id) + [unsent.id])
         XCTAssertEqual(store.thread(session)?.turns.map(\.id), [all[0].id, unsent.id])
 
         // The Mac undid it, and later cut everything.
@@ -242,6 +350,55 @@ final class AskRewindAndForkTests: XCTestCase {
         XCTAssertEqual(store.forkThread(child.id)?.delegatedTrustCeiling, .look)
     }
 
+    func testAForkOfAnotherMacsChatIsHeldToItsLimitsOnBothSides() async throws {
+        let (mac, session) = (UUID(), UUID())
+        let said = turn("One", at: 1)
+        let remote = TestBrowserAskBackend()
+        remote.turnsHandler = { _, _ in [said] }
+        var chat = BrowserAskThread(id: session, title: "Audit", hostDeviceID: mac, remoteSessionID: session)
+        chat.remoteVersion = "1"
+        chat.delegatedTrustCeiling = .look
+        chat.delegatedDepth = 2
+        remote.hosted[mac] = [.init(thread: chat)]
+        let store = makeStore(remote: remote, macs: [mac])
+        await store.syncChats(with: mac)
+        let fork = try XCTUnwrap(store.forkThread(session))
+        let again = try XCTUnwrap(store.forkThread(fork.id))
+        for fork in [fork, again] {
+            XCTAssertEqual(fork.delegatedTrustCeiling, .look)
+            XCTAssertEqual(fork.delegatedDepth, 2)
+        }
+        store.send("Go on", in: fork.id)
+        await remote.waitForRun()
+        let sent = try XCTUnwrap(remote.requests.last)
+        XCTAssertEqual(sent.trustDial, .look)
+        XCTAssertEqual(sent.delegatedDepth, 2)
+        XCTAssertEqual(sent.forkedFromSessionID, session)
+
+        // The Mac holds the fork to its own chat's limits, even for a device that says nothing of them.
+        let host = makeStore(local: makeBackend())
+        await host.refreshProviders()
+        let source = host.startThread(in: UUID())
+        host.update(source.id) {
+            $0.title = "Audit"
+            $0.turns = [self.turn("One", at: 1)]
+            $0.delegatedTrustCeiling = .look
+            $0.delegatedDepth = 2
+        }
+        let newID = UUID()
+        let hosted = try XCTUnwrap(
+            host.hostTurn(
+                sessionID: newID, prompt: "Go on", steer: false, workspacePath: nil, clearWorkspace: false, page: nil,
+                trustDial: .handsFree, forkedFrom: source.id))
+        XCTAssertEqual(hosted.id, newID)
+        XCTAssertEqual(hosted.title, "Audit fork")
+        XCTAssertEqual(host.dial(of: hosted.id), .look)
+        XCTAssertEqual(hosted.delegatedDepth, 2)
+        XCTAssertEqual(hosted.forkedFromThreadID, source.id)
+        store.stop(fork.id)
+        host.stop(hosted.id)
+    }
+
     func testTheForkCommandGoesOnFromTheLastReplyWhileItsChatRunsOn() async throws {
         XCTAssertEqual(AskForkCommand(" /fork  try\nthis ")?.words, "try\nthis")
         XCTAssertEqual(AskForkCommand("/fork")?.words, "")
@@ -268,12 +425,23 @@ final class AskRewindAndForkTests: XCTestCase {
         // Alone it sends nothing, and takes along what was attached.
         let file = BrowserAskAttachment(fileURL: dir.appending(path: "notes.txt"))
         store.setAttachments([file], for: chat.id)
+        let units = ChatQuote.folded("Re: One")
+        let first = try XCTUnwrap(store.thread(chat.id)?.turns.first)
+        let quote = try XCTUnwrap(
+            ChatQuote("Re: One", at: 0..<units.count, of: units, turnID: first.id, place: .reply, prompt: "One"))
+        store.setQuotes([quote], for: chat.id)
         let sent = backend.requests.count
         let quiet = try XCTUnwrap(store.forkChat(chat.id))
+        XCTAssertEqual(backend.requests.count, sent)
         XCTAssertEqual(quiet.turns.map(\.prompt), ["One"])
         XCTAssertEqual(store.attachments(for: quiet.id), [file])
+        XCTAssertEqual(store.quotes(for: quiet.id).map(\.turnID), [quiet.turns[0].id])
+        var page = BrowserAskPageContext(link: nil, title: "")
+        page.quotes = [quote]
+        let quoting = try XCTUnwrap(store.forkChat(chat.id, saying: "Why?", page: page))
+        XCTAssertEqual(quoting.turns.last?.quotes.map(\.turnID), [quoting.turns[0].id])
+        store.stop(quoting.id)
         XCTAssertTrue(store.attachments(for: chat.id).isEmpty)
-        XCTAssertEqual(backend.requests.count, sent)
         for id in [chat.id, fork.id] { store.stop(id) }
     }
 }

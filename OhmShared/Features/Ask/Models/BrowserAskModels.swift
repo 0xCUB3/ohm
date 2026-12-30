@@ -1724,6 +1724,8 @@ struct BrowserAskTurnRequest: Sendable {
     var compactLimit: AskCompactionLimit? = nil
     /// Out-of-band prior-conversation history delivered to the harness without polluting `turn.prompt`.
     var handoffContext: String? = nil
+    /// The chat of the same Mac that a chat it hasn't heard of yet was forked from.
+    var forkedFromSessionID: UUID? = nil
 }
 
 struct BrowserAskHostedChats: Sendable {

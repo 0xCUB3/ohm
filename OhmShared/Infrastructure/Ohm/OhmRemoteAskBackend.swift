@@ -219,7 +219,8 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             isOffloaded: request.isOffloaded ? true : nil, compactLimit: request.compactLimit?.tokens,
             attachedTabs: attachedTabs.isEmpty ? nil : attachedTabs,
             handoffContext: wireHandoffContext,
-            isEphemeralOffload: request.isOffloaded ? true : nil)
+            isEphemeralOffload: request.isOffloaded ? true : nil,
+            forkedFromSessionID: request.forkedFromSessionID)
         let sendStartEpoch = liveApprovalEpoch
         let sendStartStep = stepsStarted
         let enteredSend = OSAllocatedUnfairLock(initialState: false)
@@ -704,7 +705,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         }
     }
 
-    private static func chat(_ summary: RemoteChatSessionSummary, on mac: UUID) -> BrowserAskHostedChat {
+    static func chat(_ summary: RemoteChatSessionSummary, on mac: UUID) -> BrowserAskHostedChat {
         var thread = BrowserAskThread(
             id: summary.id, title: summary.title, hostDeviceID: mac, remoteSessionID: summary.id,
             workspacePath: summary.workspacePath, providerID: summary.providerID, modelID: summary.modelID,
@@ -721,6 +722,8 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         thread.delegatedRole = summary.delegatedRole
         thread.forkedFromThreadID = summary.forkedFromThreadID
         thread.isFolderAgents = summary.isFolderAgents ?? false
+        thread.delegatedTrustCeiling = summary.delegatedTrustCeiling
+        thread.delegatedDepth = max(0, summary.delegatedDepth ?? 0)
         thread.rewoundTurnIDs = summary.rewoundTurnIDs ?? []
         thread.remoteIsWaitingForBackgroundWork = summary.isWaitingForBackgroundWork ?? false
         thread.remoteWaitingSince = summary.waitingSince

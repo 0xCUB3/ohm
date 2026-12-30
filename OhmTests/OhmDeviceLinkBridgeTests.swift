@@ -387,6 +387,7 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         // Devices drop the turns of a chat rewound to its start, and keep the chat.
         var rewound = BrowserAskThread(id: UUID(), title: "Rewound chat", spaceID: space.id)
         rewound.rewoundTurnIDs = [UUID()]
+        (rewound.delegatedTrustCeiling, rewound.delegatedDepth) = (.look, 2)
         ask.threads.append(contentsOf: [normal, ephemeral, rewound])
         defer {
             ask.threads.removeAll { [normal.id, ephemeral.id, rewound.id].contains($0.id) }
@@ -397,7 +398,13 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         let listedIDs = Set(list.chats.map(\.id))
         XCTAssertTrue(listedIDs.contains(normal.id))
         XCTAssertFalse(listedIDs.contains(ephemeral.id))
-        XCTAssertEqual(list.chats.first { $0.id == rewound.id }?.rewoundTurnIDs, rewound.rewoundTurnIDs)
+        let summary = try DeviceLinkCodec.decode(
+            RemoteChatList.self, from: DeviceLinkCodec.encode(list)
+        ).chats.first { $0.id == rewound.id }
+        let copy = OhmRemoteAskBackend.chat(try XCTUnwrap(summary), on: UUID()).thread
+        XCTAssertEqual(copy.rewoundTurnIDs, rewound.rewoundTurnIDs)
+        XCTAssertEqual(copy.delegatedTrustCeiling, .look, "A fork made on the device is held to it as well.")
+        XCTAssertEqual(copy.delegatedDepth, 2)
         XCTAssertEqual(list.handoffContextVersion, 1)
         XCTAssertGreaterThanOrEqual(list.hostLoad?.activeTurns ?? 0, 1)
         XCTAssertNil(ask.shellSummary(for: ephemeral.id))

@@ -1432,7 +1432,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 delegation: request.delegation, worktree: worktree, isOffloaded: request.isOffloaded == true,
                 compactLimit: AskCompactionLimit(tokens: request.compactLimit),
                 handoffContext: effectiveHandoffContext,
-                isEphemeralOffload: request.isEphemeralOffload ?? request.isOffloaded ?? false)
+                isEphemeralOffload: request.isEphemeralOffload ?? request.isOffloaded ?? false,
+                forkedFrom: request.forkedFromSessionID)
         else { return nil }
         adoptedAttachments = true
         return await encodedDetail(for: thread, requireShareableAfter: true, peer: peer)
@@ -1464,6 +1465,10 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         if let spaceID = request.spaceID,
             !Self.isShareableSpace(spaceID, in: core, spaceAccess: application.spaceAccess)
         {
+            return .reply(refusal(of: request))
+        }
+        // The new chat takes its name and limits from the one it was forked from.
+        if let source = request.forkedFromSessionID.flatMap({ ask()?.threadMetadata($0) }), !isShareableThread(source) {
             return .reply(refusal(of: request))
         }
         if let side = request.sideContext {
@@ -1670,6 +1675,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         summary.delegatedRole = thread.delegatedRole
         summary.forkedFromThreadID = thread.forkedFromThreadID
         summary.isFolderAgents = thread.isFolderAgents ? true : nil
+        summary.delegatedTrustCeiling = thread.delegatedTrustCeiling
+        summary.delegatedDepth = thread.delegatedDepth > 0 ? thread.delegatedDepth : nil
         summary.rewoundTurnIDs = thread.rewoundTurnIDs.isEmpty ? nil : thread.rewoundTurnIDs
         if let store = ask() {
             let subagents = store.subagentSummary(for: thread.id)
