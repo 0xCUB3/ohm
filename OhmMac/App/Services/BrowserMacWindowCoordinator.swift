@@ -145,6 +145,20 @@ final class BrowserMacWindowCoordinator {
         windowOrder.append(id)
     }
 
+    func notePrivateWindowAttached(_ window: NSWindow) {
+        guard let privatePages else { return }
+        if window.isKeyWindow || window.isMainWindow {
+            bringToFront(privatePages.windowID)
+        } else {
+            appendIfAbsent(privatePages.windowID)
+        }
+    }
+
+    func notePrivateWindowClosed() {
+        guard let privatePages else { return }
+        windowOrder.removeAll { $0 == privatePages.windowID }
+    }
+
     func preparePresentation(_ window: NSWindow, for id: UUID) {
         guard let model = windows[id] else { return }
         model.window = window

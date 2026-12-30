@@ -196,16 +196,18 @@ final class WebKitEngineBinding: EngineBinding {
     // MARK: - Actions - Pages
 
     func keep(_ page: WebKitEnginePage) -> WebKitEnginePage {
+        let isHidden = hiddenPageIDs.contains(page.id) || isHiddenTransientRequest(page.id)
         if let previous = page.binding, previous !== self, previous.page(page.id) === page {
             previous.removePage(page.id)
         }
         page.binding = self
         removePage(page.id)
+        if isHidden { hiddenPageIDs.insert(page.id) }
         let entry = WeakPage(value: page)
         pages[page.id] = entry
         pageIDsByView[entry.webViewID] = page.id
         sweepReleasedPagesIfNeeded()
-        if !hiddenPageIDs.contains(page.id) { extensions?.opened(page) }
+        if !isHidden { extensions?.opened(page) }
         return page
     }
 

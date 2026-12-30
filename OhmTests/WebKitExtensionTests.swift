@@ -429,8 +429,11 @@ final class WebKitExtensionTests: XCTestCase {
         XCTAssertNotNil(
             tabPage.webView.configuration.webExtensionController,
             "Normal tabs opened through the core must receive WKWebExtensionController.")
+        XCTAssertTrue(
+            extStore.hasRegisteredTab(for: tabPage.corePage.id, in: space.profileID),
+            "Normal tabs opened through the core must register with WebKitExtensionProfile.")
 
-        // Opening a `.hidden` transient copy skips WKWebExtensionController.
+        // Opening a `.hidden` transient copy skips both WKWebExtensionController and tab registration.
         let hiddenLease = try XCTUnwrap(
             pool.makeTransientPageLease(
                 url: URL(string: "https://example.org/")!, in: space, presentation: .hidden, opener: nil))
@@ -439,6 +442,9 @@ final class WebKitExtensionTests: XCTestCase {
         XCTAssertNil(
             hiddenPage.webView.configuration.webExtensionController,
             "Hidden transient copies must not attach to WKWebExtensionController.")
+        XCTAssertFalse(
+            extStore.hasRegisteredTab(for: hiddenPage.corePage.id, in: space.profileID),
+            "Hidden transient copies must not register with WebKitExtensionProfile.")
     }
 
     // MARK: - Actions - Fixtures

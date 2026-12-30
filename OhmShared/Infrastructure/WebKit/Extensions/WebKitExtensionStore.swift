@@ -148,6 +148,10 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
         profiles[page.profileID]?.opened(page)
     }
 
+    func hasRegisteredTab(for pageID: UUID, in profileID: UUID) -> Bool {
+        profiles[profileID]?.tabs[pageID] != nil
+    }
+
     func closed(_ pageID: UUID) {
         for profile in profiles.values { profile.closed(pageID) }
     }

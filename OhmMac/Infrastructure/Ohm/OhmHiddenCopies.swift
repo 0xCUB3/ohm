@@ -136,6 +136,8 @@ final class OhmHiddenCopies {
         guard let count = inFlightCounts[id] else { return }
         if count <= 1 {
             inFlightCounts.removeValue(forKey: id)
+            while copies.count > Self.maximumCopies, let oldest = oldestEvictableID { evict(oldest) }
+            Self.evictGlobalOverflowIfNeeded(leavingRoomFor: 0)
         } else {
             inFlightCounts[id] = count - 1
         }
@@ -146,11 +148,8 @@ final class OhmHiddenCopies {
     }
 
     private func evict(_ id: UUID) {
-        if let onEvict {
-            onEvict(id)
-        } else {
-            close(id)
-        }
+        onEvict?(id)
+        if copies[id] != nil { close(id) }
     }
 
     /// Opens `url` in `space` through `pool`, on the engine of `source` when it copies a page. Nil when the core
@@ -159,7 +158,9 @@ final class OhmHiddenCopies {
         let now = Date.now
         for instance in Self.liveInstances.allObjects { instance.expireIdle(at: now) }
         while copies.count >= Self.maximumCopies, let oldest = oldestEvictableID { evict(oldest) }
+        guard copies.count < Self.maximumCopies else { return nil }
         Self.evictGlobalOverflowIfNeeded(leavingRoomFor: 1)
+        guard Self.totalLiveCopies < Self.globalMaximumCopies else { return nil }
         guard
             let lease = pool.makeTransientPageLease(
                 url: url, in: space, presentation: .hidden, opener: source?.corePage.id),
@@ -202,7 +203,7 @@ final class OhmHiddenCopies {
         expiryTask?.cancel()
         expiryTask = nil
         inFlightCounts.removeAll()
-        for id in ids { close(id) }
+        for id in ids { evict(id) }
     }
 
     private var oldestEvictableID: UUID? {

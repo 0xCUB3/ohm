@@ -471,12 +471,14 @@ final class BrowserMacApplication {
             BrowserMacWindowAttachment(
                 attach: { window in
                     self.privatePages.bindNativeWindow(window)
+                    self.windowCoordinator.notePrivateWindowAttached(window)
                     self.privatePages.setWindowFocused(window.isKeyWindow)
                 },
                 focusChanged: { self.privatePages.setWindowFocused($0) },
                 close: {
                     self.privatePages.setWindowFocused(false)
                     self.privatePages.bindNativeWindow(nil)
+                    self.windowCoordinator.notePrivateWindowClosed()
                 }))
     }
 
