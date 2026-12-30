@@ -7,21 +7,19 @@ public actor PiHarness: WarmSessionHarness {
     // MARK: - Types
 
     struct WarmKey: WarmSessionKey {
+        // MARK: - Variables
+
+        let process: HarnessProcessIdentity
         let sessionID: UUID?
-        let permissionMode: HarnessPermissionMode
         let isHandsFree: Bool
-        let workingDirPath: String
-        let mcpSocketPath: String?
-        let mcpNonce: String?
         let systemPrompt: String
 
+        // MARK: - Initializers
+
         init(request: HarnessRequest) {
+            process = request.processIdentity
             sessionID = request.persistSession ? request.sessionID : nil
-            permissionMode = request.effectivePermissionMode
             isHandsFree = request.policyContext.trustDialMode == .handsFree
-            (workingDirPath, mcpSocketPath, mcpNonce) = (
-                request.spawnDirectory.path, request.mcpSocketPath, request.mcpNonce
-            )
             systemPrompt = request.staticResolvedSystemInstructions ?? ""
         }
     }
@@ -213,25 +211,24 @@ public actor PiHarness: WarmSessionHarness {
 
     public func start(request: HarnessRequest) async -> AsyncStream<HarnessEvent> {
         let key = WarmKey(request: request)
-        guard let generation = await beginTurn(key: key) else { return AsyncStream { $0.finish() } }
-        let resumeID = resumeID(for: request)
-        let explicit = request.explicitResumeID
-        let resumed = takeWarmSession(key: key) { explicit == nil || explicit == $0.state?.sessionId }
-        let session: WarmSession
-        do {
-            session = try resumed ?? spawn(for: request, key: key, resumeID: resumeID)
-        } catch {
-            let reason = (error as? SubprocessLifecycle.SpawnError)?.reason ?? error.localizedDescription
-            return failedStream("Pi couldn't start: \(reason).")
-        }
-        if resumed == nil { countSpawn() }
-        let turn = InterruptibleTurn(child: session.child)
-        setTurn(turn, pid: session.child.pid)
-        return AsyncStream { continuation in
-            self.warm.streamTask = Task.detached {
-                await self.run(request, in: session, turn: turn, generation: generation, continuation: continuation)
-            }
-        }
+        return await startTurn(
+            for: request, key: key,
+            canResume: { request.explicitResumeID == nil || request.explicitResumeID == $0.state?.sessionId },
+            start: { generation, resumed, resumeID in
+                let session: WarmSession
+                do {
+                    session = try resumed ?? spawn(for: request, key: key, resumeID: resumeID)
+                } catch {
+                    let reason = (error as? SubprocessLifecycle.SpawnError)?.reason ?? error.localizedDescription
+                    return failedStream("Pi couldn't start: \(reason).")
+                }
+                if resumed == nil { countSpawn() }
+                let turn = InterruptibleTurn(child: session.child)
+                setTurn(turn, pid: session.child.pid)
+                return installStream { continuation in
+                    await self.run(request, in: session, turn: turn, generation: generation, continuation: continuation)
+                }
+            })
     }
 
     private nonisolated func run(
@@ -415,7 +412,7 @@ public actor PiHarness: WarmSessionHarness {
     }
 
     private nonisolated func askForCommands(on session: WarmSession) {
-        guard session.key.permissionMode == .fullAccess, session.key.isHandsFree else { return }
+        guard session.key.process.permissionMode == .fullAccess, session.key.isHandsFree else { return }
         _ = SubprocessLifecycle.writeJSONLine(["id": "offers", "type": "get_commands"], to: session.child.inWriteFD)
     }
 

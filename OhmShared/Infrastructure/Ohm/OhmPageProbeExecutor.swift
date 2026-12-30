@@ -25,13 +25,13 @@ struct OhmPageProbeExecutor {
 
     func snapshot(
         generation: Int, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?,
-        previousTree: String?, frameBase: Int = 0, editors: String = "[]"
+        frameBase: Int = 0, editors: String = "[]"
     ) async throws -> OhmPageProbe.PageSnapshot {
         let script = ProbeScript.snapshotScript(
             generation: generation, interactiveOnly: interactiveOnly, showHidden: showHidden, selector: selector,
-            previousTree: previousTree, rootRef: rootRef, frameBase: frameBase, editors: editors)
+            rootRef: rootRef, frameBase: frameBase, editors: editors)
         let answer = try await run(script)
-        guard let snapshot = ProbeScript.decodeSnapshot(from: answer, previousTree: previousTree) else {
+        guard let snapshot = ProbeScript.decodeSnapshot(from: answer) else {
             throw OhmPageScriptFailure(
                 message: (answer as? [String: Any])?["error"] as? String ?? "The page gave no outline.")
         }

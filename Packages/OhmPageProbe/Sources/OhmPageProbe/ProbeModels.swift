@@ -120,6 +120,21 @@ public struct PageSnapshot: Sendable, Codable, Equatable {
         self.truncated = truncated
     }
 
+    // MARK: - Actions - Outline
+
+    /// Compare the complete outline, including cross-origin frames, with the last successful capture.
+    public func comparing(to baseline: String?, frames: [(origin: String, part: PageSnapshot)] = []) -> PageSnapshot {
+        var tree = self.tree
+        var refs = self.refs
+        for (origin, part) in frames where !part.tree.isEmpty {
+            tree += "\n# frame from \(origin)\n\(part.tree)"
+            refs += part.refs
+        }
+        return PageSnapshot(
+            generation: generation, url: url, title: title, origin: origin, tree: tree,
+            diff: ProbeScript.computeLineDiff(previous: baseline, current: tree), refs: refs, truncated: truncated)
+    }
+
     /// Overlay box/badge descriptors for non-empty interactive elements in the current viewport.
     public var annotatedOverlays: [AnnotatedOverlayDescriptor] {
         refs.compactMap { ref in

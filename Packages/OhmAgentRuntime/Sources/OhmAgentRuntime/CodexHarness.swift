@@ -30,24 +30,23 @@ public actor CodexHarness: WarmSessionHarness {
     typealias ToolDetail = (name: String, kind: HarnessToolKind, target: String?, count: Int?)
 
     struct WarmKey: WarmSessionKey {
-        let permissionMode: HarnessPermissionMode
+        // MARK: - Variables
+
+        let process: HarnessProcessIdentity
         let sandboxMode: CodexSandboxMode
         let approvalPolicy: String
-        let workingDirPath: String
-        let mcpSocketPath: String?
-        let mcpNonce: String?
         let model: String?
         let baseInstructions: String?
         let persistSession: Bool
         let compactLimit: AskCompactionLimit?
         let mcpServers: String
 
+        // MARK: - Initializers
+
         init(request: HarnessRequest) {
-            permissionMode = request.effectivePermissionMode
+            process = request.processIdentity
             sandboxMode = request.codexSandboxMode
             approvalPolicy = CodexHarness.desiredApprovalPolicy(for: request)
-            workingDirPath = request.spawnDirectory.path
-            (mcpSocketPath, mcpNonce) = (request.mcpSocketPath, request.mcpNonce)
             (model, baseInstructions) = (request.model, request.staticResolvedSystemInstructions)
             persistSession = request.persistSession
             compactLimit = request.compactLimit
@@ -200,23 +199,22 @@ public actor CodexHarness: WarmSessionHarness {
 
     public func start(request: HarnessRequest) async -> AsyncStream<HarnessEvent> {
         let key = WarmKey(request: request)
-        guard let generation = await beginTurn(key: key) else { return AsyncStream { $0.finish() } }
-        let resumeID = resumeID(for: request)
-        let explicitResume = request.explicitResumeID
-        lastSessionID = nil
-        let resumed = takeWarmSession(key: key) { explicitResume == nil || explicitResume == $0.threadID }
-        return AsyncStream { continuation in
-            warm.streamTask = Task.detached { [weak self] in
-                guard let self else {
-                    resumed?.end()
-                    continuation.finish()
-                    return
+        return await startTurn(
+            for: request, key: key,
+            canResume: { request.explicitResumeID == nil || request.explicitResumeID == $0.threadID },
+            start: { generation, resumed, resumeID in
+                lastSessionID = nil
+                return installStream { [weak self] continuation in
+                    guard let self else {
+                        resumed?.end()
+                        continuation.finish()
+                        return
+                    }
+                    await self.runTurn(
+                        request, key: key, resumed: resumed, resumeID: resumeID, generation: generation,
+                        continuation: continuation)
                 }
-                await self.runTurn(
-                    request, key: key, resumed: resumed, resumeID: resumeID, generation: generation,
-                    continuation: continuation)
-            }
-        }
+            })
     }
 
     /// Whether `request` runs in an app-server. It follows the commands the person always allows in Codex, even out of

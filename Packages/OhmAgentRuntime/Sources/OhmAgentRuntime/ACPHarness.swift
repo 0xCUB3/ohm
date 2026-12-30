@@ -10,23 +10,21 @@ public actor ACPHarness: WarmSessionHarness {
     // MARK: - Types
 
     struct WarmKey: WarmSessionKey {
-        let workingDirectoryPath: String
-        let mcpSocketPath: String?
-        let mcpNonce: String?
-        let permissionMode: HarnessPermissionMode
+        // MARK: - Variables
+
+        let process: HarnessProcessIdentity
         let isHandsFree: Bool
         let persistSession: Bool
         let hasOrchestrationTools: Bool
         let mcpServers: String
 
+        // MARK: - Initializers
+
         init(request: HarnessRequest) {
+            process = request.processIdentity
             hasOrchestrationTools = request.hasOrchestrationTools
-            workingDirectoryPath = request.spawnDirectory.path
-            (mcpSocketPath, mcpNonce) = (request.mcpSocketPath, request.mcpNonce)
-            (permissionMode, isHandsFree, persistSession) = (
-                request.effectivePermissionMode, request.policyContext.trustDialMode == .handsFree,
-                request.persistSession
-            )
+            isHandsFree = request.policyContext.trustDialMode == .handsFree
+            persistSession = request.persistSession
             mcpServers = OhmUserMCPServer.fingerprint(of: request.activeMCPServers)
         }
     }
@@ -249,31 +247,31 @@ public actor ACPHarness: WarmSessionHarness {
     public func start(request: HarnessRequest) async -> AsyncStream<HarnessEvent> {
         guard canRun(request) else { return failedStream(refusal) }
         let key = WarmKey(request: request)
-        guard let generation = await beginTurn(key: key) else { return AsyncStream { $0.finish() } }
-        let (resumeID, explicitResume) = (resumeID(for: request), request.explicitResumeID)
-        let resumed = takeWarmSession(key: key) { explicitResume == nil || explicitResume == $0.sessionID }
-        let child: SubprocessLifecycle.PersistentChild
-        if let resumed {
-            child = resumed.child
-        } else {
-            switch spawnAgent(for: request) {
-            case .success(let spawned):
-                child = spawned
-                countSpawn()
-            case .failure(let error):
-                return failedStream("posix_spawn failed for \(displayName) (\(error.status))")
-            }
-        }
-        // The actor knows the PID before any blocking read, so stop() can always kill a child that hangs mid-handshake.
-        let liveTurn = InterruptibleTurn(child: child)
-        setTurn(liveTurn, pid: child.pid)
-        return AsyncStream { continuation in
-            warm.streamTask = Task.detached {
-                await self.runTurn(
-                    request, key: key, resumed: resumed, child: child, resumeID: resumeID, liveTurn: liveTurn,
-                    generation: generation, continuation: continuation)
-            }
-        }
+        return await startTurn(
+            for: request, key: key,
+            canResume: { request.explicitResumeID == nil || request.explicitResumeID == $0.sessionID },
+            start: { generation, resumed, resumeID in
+                let child: SubprocessLifecycle.PersistentChild
+                if let resumed {
+                    child = resumed.child
+                } else {
+                    switch spawnAgent(for: request) {
+                    case .success(let spawned):
+                        child = spawned
+                        countSpawn()
+                    case .failure(let error):
+                        return failedStream("posix_spawn failed for \(displayName) (\(error.status))")
+                    }
+                }
+                // The actor knows the PID before any blocking read, so stop() can always kill a child that hangs mid-handshake.
+                let liveTurn = InterruptibleTurn(child: child)
+                setTurn(liveTurn, pid: child.pid)
+                return installStream { continuation in
+                    await self.runTurn(
+                        request, key: key, resumed: resumed, child: child, resumeID: resumeID, liveTurn: liveTurn,
+                        generation: generation, continuation: continuation)
+                }
+            })
     }
 
     private nonisolated func runTurn(

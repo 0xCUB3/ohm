@@ -1,4 +1,5 @@
 import Foundation
+import OhmCore
 import OhmPageProbe
 import Synchronization
 
@@ -47,15 +48,9 @@ public enum BrowserFetchService {
         public let kinds: [Kind]
     }
 
-    public struct SearchHit: Sendable, Codable {
-        public let title: String
-        public let url: String
-        public let snippet: String
-    }
-
     public struct SearchResponse: Sendable, Codable {
         public let query: String
-        public let hits: [SearchHit]
+        public let hits: [PublicWebContent.SearchHit]
         public var fetched: [FetchedPage]?
         public let error: String?
     }
@@ -430,11 +425,6 @@ public enum BrowserFetchService {
     private static let colspanRx = pattern(#"\bcolspan\s*=\s*["']?(\d+)"#)
     private static let specListRx = pattern(#"<dl\b[^>]*>((?:(?!<dl\b)[\s\S])*?)</dl\s*>"#)
     private static let specItemRx = pattern(#"<(dt|dd)\b[^>]*>([\s\S]*?)(?=<dt\b|<dd\b|</dt\s*>|</dd\s*>|$)"#)
-    private static let ddgResultLinkRx = pattern(#"<a\b[^>]*result-link[^>]*>[\s\S]*?</a>"#)
-    private static let ddgHrefRx = pattern(#"href=["']([^"']+)["']"#)
-    private static let ddgSnippetRx = pattern(#"<td\b[^>]*result-snippet[^>]*>([\s\S]*?)</td>"#)
-    private static let entityRx = pattern(
-        #"&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});"#, options: [])
     private static let pdfPageFragmentRx = pattern(#"(?:^|&)page=(\d{1,6})(?:\s*[-–]\s*(\d{1,6}))?"#)
     private static let pdfMagic: [UInt8] = [0x25, 0x50, 0x44, 0x46, 0x2D]
     private static let aiBaitRx = pattern(
@@ -456,17 +446,6 @@ public enum BrowserFetchService {
     private static let urlEscapeMap: [Character: String] = [
         " ": "%20", "\"": "%22", "[": "%5B", "]": "%5D", "{": "%7B", "}": "%7D", "<": "%3C", ">": "%3E",
     ]
-    private static let namedEntities: [String: String] = [
-        "amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'",
-        "nbsp": " ", "ensp": " ", "emsp": " ", "thinsp": " ", "zwnj": "", "zwj": "", "shy": "",
-        "times": "×", "divide": "÷", "minus": "−", "plusmn": "±", "asymp": "≈", "le": "≤", "ge": "≥",
-        "ndash": "–", "mdash": "—", "hellip": "…", "middot": "·", "bull": "•",
-        "lsquo": "‘", "rsquo": "’", "ldquo": "“", "rdquo": "”", "laquo": "«", "raquo": "»",
-        "prime": "′", "Prime": "″", "deg": "°", "micro": "µ", "sup2": "²", "sup3": "³",
-        "frac12": "½", "frac14": "¼", "frac34": "¾",
-        "reg": "®", "copy": "©", "trade": "™", "euro": "€", "pound": "£", "yen": "¥", "cent": "¢", "sect": "§",
-    ]
-
     private static func pattern(_ source: String, options: NSRegularExpression.Options = .caseInsensitive)
         -> NSRegularExpression
     { try! NSRegularExpression(pattern: source, options: options) }
@@ -1157,14 +1136,14 @@ public enum BrowserFetchService {
         let ns = xml as NSString
         for m in matches(xmlLocRx, in: xml) {
             if links.count >= linkCap { break }
-            let u = decodeEntities(trim(ns.substring(with: m.range(at: 1))))
+            let u = PublicWebContent.decodeHTMLEntities(trim(ns.substring(with: m.range(at: 1))))
             if !grepTerms.isEmpty && !grepTerms.contains(where: { u.lowercased().contains($0) }) { continue }
             if seen.insert(u).inserted {
                 links.append(AgentPageLink(text: URL(string: u)?.lastPathComponent ?? u, url: u))
             }
         }
         let xmlTitle = firstCapture(xml, titleRx) ?? ""
-        let resolvedTitle = xmlTitle.isEmpty ? "<\(rootTag)>" : decodeEntities(xmlTitle)
+        let resolvedTitle = xmlTitle.isEmpty ? "<\(rootTag)>" : PublicWebContent.decodeHTMLEntities(xmlTitle)
         let isFeed = xml.contains("<entry>") || xml.contains("<item>")
         let body: String
         if isFeed {
@@ -1185,13 +1164,13 @@ public enum BrowserFetchService {
     static func extractHTML(
         _ html: String, baseURL: URL, budget: Int, linkCap: Int, grepTerms: [String], offset: Int = 0
     ) -> (String, String, [AgentPageLink], Bool, Int?) {
-        let title = foldSpace(decodeEntities(firstCapture(html, titleRx) ?? ""))
+        let title = foldSpace(PublicWebContent.decodeHTMLEntities(firstCapture(html, titleRx) ?? ""))
         var links: [AgentPageLink] = []
         var seen: Set<String> = []
         let ns = html as NSString
         for m in matches(anchorRx, in: html) {
             if links.count >= linkCap { break }
-            let rawHref = decodeEntities(trim(ns.substring(with: m.range(at: 1))))
+            let rawHref = PublicWebContent.decodeHTMLEntities(trim(ns.substring(with: m.range(at: 1))))
             let lowerHref = rawHref.lowercased()
             if lowerHref.hasPrefix("javascript:") || lowerHref.hasPrefix("mailto:") || lowerHref.hasPrefix("otpauth:") {
                 continue
@@ -1242,7 +1221,7 @@ public enum BrowserFetchService {
     }
 
     private static func stripTags(_ s: String) -> String {
-        let decoded = decodeEntities(replacing(tagRx, in: s, with: " "))
+        let decoded = PublicWebContent.decodeHTMLEntities(replacing(tagRx, in: s, with: " "))
         return trim(replacing(blankLinesRx, in: replacing(lineSpaceRx, in: decoded, with: " "), with: "\n\n"))
     }
 
@@ -1737,7 +1716,8 @@ public enum BrowserFetchService {
                 return SearchResponse(query: trimmed, hits: [], fetched: nil, error: "Search HTTP \(status)")
             }
             let data = body.data
-            let hits = parseDDGLite(html: String(decoding: data, as: UTF8.self), limit: max(1, limit))
+            let hits = PublicWebContent.parseDuckDuckGoHits(
+                html: String(decoding: data, as: UTF8.self), limit: max(1, limit))
             let fetchCount = max(0, min(fetchTop, min(4, hits.count)))
             let fetched =
                 fetchCount > 0
@@ -1749,60 +1729,5 @@ public enum BrowserFetchService {
         } catch {
             return SearchResponse(query: trimmed, hits: [], fetched: nil, error: error.localizedDescription)
         }
-    }
-
-    private static func parseDDGLite(html: String, limit: Int) -> [SearchHit] {
-        let ns = html as NSString
-        let range = fullRange(html)
-        let anchors = ddgResultLinkRx.matches(in: html, range: range)
-        let snips = ddgSnippetRx.matches(in: html, range: range)
-        var out: [SearchHit] = []
-        var seen: Set<String> = []
-        for (i, am) in anchors.enumerated() where out.count < limit {
-            let aStr = ns.substring(with: am.range)
-            guard let rawHref = firstCapture(aStr, ddgHrefRx) else { continue }
-            var u = decodeEntities(trim(rawHref))
-            if let r = u.range(of: "uddg=") {
-                let rest = u[r.upperBound...]
-                let target = String(rest.split(separator: "&", maxSplits: 1).first ?? rest)
-                if let decoded = target.removingPercentEncoding { u = decoded }
-            } else if u.hasPrefix("//") {
-                u = "https:" + u
-            }
-            let lowerU = u.lowercased()
-            guard lowerU.hasPrefix("http://") || lowerU.hasPrefix("https://"),
-                !lowerU.contains("duckduckgo.com/y.js"), !lowerU.contains("ad_domain="),
-                !lowerU.contains("duckduckgo.com/duckduckgo-help-pages"),
-                URL(string: u)?.host?.lowercased().hasSuffix("duckduckgo.com") != true,
-                seen.insert(u).inserted
-            else { continue }
-            let snippet = i < snips.count ? cleanInline(ns.substring(with: snips[i].range(at: 1))) : ""
-            out.append(SearchHit(title: cleanInline(aStr), url: u, snippet: snippet))
-        }
-        return out
-    }
-
-    // MARK: - Entities
-
-    static func decodeEntities(_ s: String) -> String {
-        guard s.contains("&") else { return s }
-        let ns = s as NSString
-        var out = ""
-        out.reserveCapacity(s.utf8.count)
-        var cursor = 0
-        for m in matches(entityRx, in: s) {
-            out += ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
-            out += decodeEntity(ns.substring(with: m.range(at: 1))) ?? ns.substring(with: m.range)
-            cursor = m.range.location + m.range.length
-        }
-        return out + ns.substring(from: cursor)
-    }
-
-    private static func decodeEntity(_ name: String) -> String? {
-        guard name.hasPrefix("#") else { return namedEntities[name] }
-        let digits = name.dropFirst()
-        let value = digits.first == "x" || digits.first == "X" ? UInt32(digits.dropFirst(), radix: 16) : UInt32(digits)
-        guard let value, value != 0, let scalar = Unicode.Scalar(value) else { return nil }
-        return value == 0xA0 || value == 0x2009 || value == 0x202F ? " " : String(Character(scalar))
     }
 }

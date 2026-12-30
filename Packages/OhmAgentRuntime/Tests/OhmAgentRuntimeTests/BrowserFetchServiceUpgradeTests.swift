@@ -125,12 +125,6 @@ struct BrowserFetchServiceUpgradeTests {
         #expect(structured.text.contains("| Part 1 | Hardware | open |"))
     }
 
-    @Test func entitiesDecodeOnceInAnyOrder() {
-        #expect(
-            BrowserFetchService.decodeEntities("A &amp;lt; B &#x2013; 5&nbsp;GB &unknown; &#0;")
-                == "A &lt; B – 5 GB &unknown; &#0;")
-    }
-
     // MARK: - SSRF Guards
 
     @Test func fetchOneBlocksNumericAndCGNATAddresses() async {

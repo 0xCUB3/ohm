@@ -458,7 +458,7 @@ final class OnDeviceBrowser: Sendable {
     }
 
     private struct SearchAnswer: Decodable {
-        let hits: [BrowserFetchService.SearchHit]
+        let hits: [PublicWebContent.SearchHit]
         let error: String?
     }
 
@@ -562,11 +562,8 @@ final class OnDeviceBrowser: Sendable {
             guard let answer = Self.decode(SearchAnswer.self, from: $0), !answer.hits.isEmpty else {
                 return "The search found nothing."
             }
-            let hits = answer.hits.map {
-                PublicWebContent.SearchHit(title: $0.title, url: $0.url, snippet: $0.snippet)
-            }
             return OnDeviceAssistant.formatSearchResults(
-                hits, listLimit: Self.maxListCharacters, formatURL: Self.address)
+                answer.hits, listLimit: Self.maxListCharacters, formatURL: Self.address)
         }
     }
 

@@ -929,16 +929,12 @@ struct AgentRuntimeHardeningTests {
         #expect(badLines.count == 2)
         #expect(badLines[0].contains("--session-id") && !badLines[0].contains("--resume"))
         #expect(badLines[1].contains("--session-id") && !badLines[1].contains("--resume"))
-        #expect(!ClaudeCodeHarness.isRecognizedSessionEvent(line: Data("Error: startup failed".utf8)))
-        #expect(
-            !ClaudeCodeHarness.isRecognizedSessionEvent(
-                line: Data(#"{"type":"unknown_event"}"#.utf8)))
-        #expect(
-            ClaudeCodeHarness.isRecognizedSessionEvent(
-                line: Data(#"{"type":"system","subtype":"init"}"#.utf8)))
-        #expect(
-            ClaudeCodeHarness.isRecognizedSessionEvent(
-                line: Data(#"{"session_id":"abc-123"}"#.utf8)))
+        var output = ClaudeCodeHarness.TurnOutput()
+        #expect(output.decode(Data("Error: startup failed".utf8)) == nil)
+        #expect(output.rawTail == "Error: startup failed")
+        #expect(!ClaudeCodeHarness.isRecognizedSessionEvent(["type": "unknown_event"]))
+        #expect(ClaudeCodeHarness.isRecognizedSessionEvent(["type": "system", "subtype": "init"]))
+        #expect(ClaudeCodeHarness.isRecognizedSessionEvent(["session_id": "abc-123"]))
 
         // 2. Recognized JSON event marks started so an interrupted turn resumes.
         let logURL = dir.appendingPathComponent("argv.log")

@@ -1263,17 +1263,19 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
         Self.nextSnapshotGeneration += 1
         let requestedGeneration = Self.nextSnapshotGeneration
+        let baseline = outlines.trees[tabID]
         let modelJSON = await editors(of: page, tabID: tabID)
-        var snapshot = try await probe(page).snapshot(
+        let main = try await probe(page).snapshot(
             generation: requestedGeneration, interactiveOnly: interactiveOnly, showHidden: showHidden,
-            selector: selector, rootRef: rootRef, previousTree: outlines.trees[tabID], editors: modelJSON)
-        if rootRef == nil, selector == nil {
-            snapshot = await addingFrames(
-                to: snapshot, of: page, tabID: tabID, interactiveOnly: interactiveOnly, showHidden: showHidden)
-        }
+            selector: selector, rootRef: rootRef, editors: modelJSON)
+        let frames = rootRef == nil && selector == nil ? await page.enginePage.agentFrames() : nil
+        let parts = await captureFrames(
+            frames ?? [], generation: main.generation, interactiveOnly: interactiveOnly, showHidden: showHidden)
+        let snapshot = main.comparing(to: baseline, frames: parts)
         if let current = Self.latestGenerationByTab[tabID], snapshot.generation < current {
             return AgentSnapshotResult(snapshot: snapshot, loadNote: Self.loadNote(for: page))
         }
+        if let frames { outlines.frames[tabID] = frames }
         if rootRef != nil, Self.latestGenerationByTab[tabID] == snapshot.generation, let known = outlines.refs[tabID] {
             let scoped = Set(snapshot.refs.map(\.raw))
             outlines.refs[tabID] = known.filter { !scoped.contains($0.raw) } + snapshot.refs
@@ -1343,32 +1345,17 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
     }
 
-    private func addingFrames(
-        to snapshot: OhmPageProbe.PageSnapshot, of page: BrowserPage, tabID: UUID, interactiveOnly: Bool,
-        showHidden: Bool
-    ) async -> OhmPageProbe.PageSnapshot {
-        let found = await page.enginePage.agentFrames()
-        outlines.frames[tabID] = found
-        guard !found.isEmpty else { return snapshot }
-        let generation = snapshot.generation
-        let parts = await walkFrames(found) { [self] walkID, index -> (String, OhmPageProbe.PageSnapshot?) in
+    private func captureFrames(
+        _ found: [any EnginePageFrame], generation: Int, interactiveOnly: Bool, showHidden: Bool
+    ) async -> [(origin: String, part: OhmPageProbe.PageSnapshot)] {
+        await walkFrames(found) { [self] walkID, index -> (String, OhmPageProbe.PageSnapshot?) in
             guard let list = frameWalks[walkID], list.indices.contains(index) else { return ("", nil) }
             let frame = list[index]
             let part = try? await frameProbe(frame).snapshot(
                 generation: generation, interactiveOnly: interactiveOnly, showHidden: showHidden,
-                selector: nil, rootRef: nil, previousTree: nil, frameBase: (index + 1) * PageRef.otherSiteFrames)
+                selector: nil, rootRef: nil, frameBase: (index + 1) * PageRef.otherSiteFrames)
             return (frame.origin, part)
         }
-        var (lines, refs) = ([snapshot.tree], snapshot.refs)
-        for (origin, part) in parts where !part.tree.isEmpty {
-            lines.append("# frame from \(origin)\n\(part.tree)")
-            refs += part.refs
-        }
-        let tree = lines.joined(separator: "\n")
-        return OhmPageProbe.PageSnapshot(
-            generation: snapshot.generation, url: snapshot.url, title: snapshot.title, origin: snapshot.origin,
-            tree: tree, diff: ProbeScript.computeLineDiff(previous: outlines.trees[tabID], current: tree), refs: refs,
-            truncated: snapshot.truncated)
     }
 
     func frameScripts(of ref: PageRef?, tabID: UUID) -> OhmFrameScripts? {

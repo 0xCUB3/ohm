@@ -232,8 +232,8 @@ struct Wave2ToolStackTests {
         #expect(changedText.contains("Button: Save"))
     }
 
-    @Test("50-tab browser_tabs MCP projection fits under 4,200 bytes and round-trips through OhmSocketClient")
-    func compactTabsProjectionAndRoundTrip() throws {
+    @Test("50-tab browser_tabs MCP projection fits under 4,200 bytes and structured replies preserve the original JSON")
+    func compactTabsAndStructuredReplies() throws {
         let spaceA = UUID()
         let spaceB = UUID()
         let tabs: [AgentTabSummary] = (0..<50).map { i in
@@ -261,15 +261,15 @@ struct Wave2ToolStackTests {
         #expect(compact.contains("# Space: Work (\(spaceA.uuidString))"))
         #expect(compact.contains("# Space: Research (\(spaceB.uuidString))"))
 
-        let restored = try #require(OhmSocketClient.restoreTabsJSON(from: compact))
-        let decoded = try JSONDecoder().decode([AgentTabSummary].self, from: Data(restored.utf8))
-        #expect(decoded.count == 50)
-        #expect(decoded.map(\.id) == tabs.map(\.id))
-        #expect(decoded[0].isActive == true)
-        #expect(decoded[1].isPinned == true)
-        #expect(decoded[3].engine == .compatibility)
-        #expect(decoded[0].spaceID == spaceA)
-        #expect(decoded[25].spaceID == spaceB)
+        for (name, json) in [
+            ("browser_tabs", rawJSON),
+            ("browser_snapshot", #"{"tree":"first\nsecond","generation":3,"diff":"+ second"}"#),
+            ("browser_read", #"{"paragraphs":["one\n\ntwo",""],"truncated":true}"#),
+        ] {
+            let result = AgentToolResult(callID: "t1", toolName: name, isError: false, contentJSON: json)
+            let reply = OhmMCPProtocol.toolCallResult(result, compact: false)
+            #expect((reply["content"] as? [[String: Any]])?.first?["text"] as? String == json)
+        }
     }
 
     @Test("browser_fetch recovery respects maxChars, maxLinks: 0, grep, and offset")
@@ -370,9 +370,9 @@ struct Wave2ToolStackTests {
                 BrowserFetchService.SearchResponse(
                     query: queries[0],
                     hits: [
-                        BrowserFetchService.SearchHit(
+                        PublicWebContent.SearchHit(
                             title: "Swift", url: "https://swift.test/", snippet: "Official Swift docs"),
-                        BrowserFetchService.SearchHit(
+                        PublicWebContent.SearchHit(
                             title: "Forum", url: "https://forum.test/", snippet: "Community"),
                     ],
                     fetched: [
@@ -495,6 +495,11 @@ struct Wave2ToolStackTests {
         let typoErr = await external.dispatch(
             AgentToolCall(name: "tool_call", argumentsJSON: #"{"name":"browser_capture","arguments":{}}"#))
         #expect(typoErr.isError && typoErr.contentJSON.contains("browser_screenshot"))
+
+        let excluded = await AgentToolDispatcher().dispatch(
+            AgentToolCall(name: "tool_call", argumentsJSON: #"{"name":"browser_capture"}"#),
+            context: AgentPolicyContext(excludedToolNames: ["browser_screenshot"]))
+        #expect(excluded.isError && !excluded.contentJSON.contains("browser_screenshot"))
 
         // Unknown argument hints.
         let keyErr = await external.dispatch(

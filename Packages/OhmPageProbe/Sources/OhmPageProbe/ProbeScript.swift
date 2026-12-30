@@ -238,7 +238,7 @@ public enum ProbeScript {
     private static let snapshotWalkerName = "__ohmSnapshotWalker_" + fnv1aHex(snapshotWalkerSource)
     /// The snapshot walker. Every piece of per-run state is declared inside it, so a cached walker starts fresh.
     private static let snapshotWalkerSource = """
-        (GEN, INTERACTIVE_ONLY, SHOW_HIDDEN, SELECTOR, PREV_TREE, ROOT_REF, FRAME_BASE, ASKED, MAX_CHARS_RAW) => {
+        (GEN, INTERACTIVE_ONLY, SHOW_HIDDEN, SELECTOR, ROOT_REF, FRAME_BASE, ASKED, MAX_CHARS_RAW) => {
         const REDACTED = "[REDACTED]", MAX_CHARS = Math.max(1000, Number(MAX_CHARS_RAW) || 16000);
         const MAX_REFS = 1500, MAX_CONTENT_LINES = 1500, MAX_SUMMARY_LINES = 15, MAX_PRIORITY_SUMMARY = 12, MAX_SAME_PARENT_ROWS = 40;
         if (!(globalThis.__ohmProbeMap instanceof Map)) globalThis.__ohmProbeMap = new Map();
@@ -256,14 +256,6 @@ public enum ProbeScript {
         \(PageEditors.heldJSHelper)
         const topOriginStr = originForDocument(document, 'null');
         const SKIP_TAGS = new Set(['script', 'style', 'noscript', 'template', 'head', 'meta', 'link', 'br', 'hr']);
-        const computeDiff = (tree) => {
-        if (PREV_TREE === null || PREV_TREE === tree) return '';
-        const oldLines = PREV_TREE.length ? PREV_TREE.split('\\n') : [], newLines = tree.length ? tree.split('\\n') : [];
-        const oldSet = new Set(oldLines), newSet = new Set(newLines), diffLines = [];
-        for (const l of oldLines) if (!newSet.has(l)) diffLines.push('- ' + l);
-        for (const l of newLines) if (!oldSet.has(l)) diffLines.push('+ ' + l);
-        return diffLines.join('\\n');
-        };
         const _rectCache = new Map(), _hiddenAttrCache = new Map(), _inControlCache = new Map(), _safeTextCache = new Map(), calendarTables = new Map();
         const rectOf = (el) => { let r = _rectCache.get(el); if (r === undefined) _rectCache.set(el, r = el.getBoundingClientRect()); return r; };
         const underHiddenAttr = (el) => {
@@ -929,7 +921,7 @@ public enum ProbeScript {
         treeLines.push('# omitted ' + summary + '; scroll to reveal more, pass selector or ref to narrow, or use browser_read for full text');
         }
         const tree = treeLines.join('\\n');
-        return { generation: REF_GEN, url: location.href || '', title: clean(document.title), origin: topOriginStr, tree, diff: computeDiff(tree), refs, truncated };
+        return { generation: REF_GEN, url: location.href || '', title: clean(document.title), origin: topOriginStr, tree, refs, truncated };
         }
         """
 
@@ -1600,21 +1592,21 @@ public enum ProbeScript {
         return originString(scheme: scheme, host: url.host ?? "", port: url.port)
     }
 
-    /// Generates the isolated-world snapshot script producing Aside-style tree text, line diff, and live refs.
+    /// Generates the isolated-world snapshot script producing Aside-style tree text and live refs.
     /// The walker is compiled once per page/world and cached under a source-hash global name.
     public static func snapshotScript(
         generation: Int, interactiveOnly: Bool = false, showHidden: Bool = false, selector: String? = nil,
-        previousTree: String? = nil, rootRef: String? = nil, frameBase: Int = 0, editors: String = "[]",
+        rootRef: String? = nil, frameBase: Int = 0, editors: String = "[]",
         maxChars: Int = defaultMaxOutlineChars
     ) -> String {
         """
         (() => {
         const GEN = \(generation), INTERACTIVE_ONLY = \(interactiveOnly), SHOW_HIDDEN = \(showHidden);
-        const SELECTOR = \(encodeJSONString(selector)), PREV_TREE = \(encodeJSONString(previousTree));
+        const SELECTOR = \(encodeJSONString(selector));
         const ROOT_REF = \(encodeJSONString(rootRef));
         const MAX_CHARS = \(max(1_000, maxChars));
         const snapshotWalker = globalThis.\(snapshotWalkerName) ??= \(snapshotWalkerSource);
-        return snapshotWalker(GEN, INTERACTIVE_ONLY, SHOW_HIDDEN, SELECTOR, PREV_TREE, ROOT_REF, \(frameBase), \(editors), MAX_CHARS);
+        return snapshotWalker(GEN, INTERACTIVE_ONLY, SHOW_HIDDEN, SELECTOR, ROOT_REF, \(frameBase), \(editors), MAX_CHARS);
         })()
         """
     }
@@ -2041,7 +2033,7 @@ public enum ProbeScript {
 
     // MARK: - Decoders
 
-    public static func decodeSnapshot(from raw: Any?, previousTree: String? = nil) -> PageSnapshot? {
+    public static func decodeSnapshot(from raw: Any?) -> PageSnapshot? {
         guard let dict = raw as? [String: Any],
             let generation = intValue(dict["generation"]),
             let url = dict["url"] as? String,
@@ -2049,13 +2041,10 @@ public enum ProbeScript {
             let origin = dict["origin"] as? String,
             let tree = dict["tree"] as? String
         else { return nil }
-        let jsDiff = dict["diff"] as? String ?? ""
-        let diff =
-            (!jsDiff.isEmpty || previousTree == nil) ? jsDiff : computeLineDiff(previous: previousTree, current: tree)
         let refs = (dict["refs"] as? [[String: Any]] ?? []).compactMap(decodeRef)
         return PageSnapshot(
             generation: generation, url: url, title: title, origin: origin,
-            tree: tree, diff: diff, refs: refs, truncated: dict["truncated"] as? Bool ?? false)
+            tree: tree, diff: "", refs: refs, truncated: dict["truncated"] as? Bool ?? false)
     }
 
     public static func decodeActionResult(from raw: Any?) -> PageActionResult {

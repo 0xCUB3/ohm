@@ -1315,6 +1315,14 @@ public enum HarnessPermissionMode: String, Sendable, Codable, Equatable, CaseIte
     }
 }
 
+/// Process settings shared by every warm agent. Each provider adds only its own reuse constraints.
+struct HarnessProcessIdentity: Equatable, Sendable {
+    let permissionMode: HarnessPermissionMode
+    let workingDirectory: String
+    let mcpSocketPath: String?
+    let mcpNonce: String?
+}
+
 public struct HarnessRequest: Sendable {
     // MARK: - Variables
 
@@ -1484,6 +1492,12 @@ public struct HarnessRequest: Sendable {
     var hasOhmMCP: Bool { mcpSocketPath?.isEmpty == false }
     var isGuardBrowserTurn: Bool { effectivePermissionMode == .guardMode && hasOhmMCP }
     var usesLeanProfile: Bool { isGuardBrowserTurn || forbidsTools }
+    var processIdentity: HarnessProcessIdentity {
+        HarnessProcessIdentity(
+            permissionMode: effectivePermissionMode, workingDirectory: spawnDirectory.path,
+            mcpSocketPath: mcpSocketPath, mcpNonce: mcpNonce)
+    }
+
     var spawnDirectory: URL { Self.spawnDirectory(for: workingDirectory, in: effectivePermissionMode) }
     var combinedSystemPrompt: String? { SubprocessLifecycle.joinedNonEmpty([systemPrompt, dynamicContextPrompt]) }
 

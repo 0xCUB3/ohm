@@ -163,33 +163,7 @@ struct OhmCLI {
     }
 
     private static func closestCommand(to input: String) -> String? {
-        let lower = input.lowercased()
-        let all = OhmCLIArgParser.knownSubcommands
-        var best: (name: String, distance: Int)?
-        for command in all {
-            let d = levenshtein(lower, command)
-            if d <= 2, best.map({ d < $0.distance }) ?? true {
-                best = (command, d)
-            }
-        }
-        return best?.name
-    }
-
-    private static func levenshtein(_ lhs: String, _ rhs: String) -> Int {
-        let a = Array(lhs)
-        let b = Array(rhs)
-        if a.isEmpty { return b.count }
-        if b.isEmpty { return a.count }
-        var prev = Array(0...b.count)
-        for (i, ca) in a.enumerated() {
-            var cur = [i + 1] + Array(repeating: 0, count: b.count)
-            for (j, cb) in b.enumerated() {
-                let cost = ca == cb ? 0 : 1
-                cur[j + 1] = min(prev[j + 1] + 1, cur[j] + 1, prev[j] + cost)
-            }
-            prev = cur
-        }
-        return prev[b.count]
+        AgentToolCatalog.closestName(to: input, among: OhmCLIArgParser.knownSubcommands)
     }
 
     private static func dispatch(_ subcommand: String, args rest: [String], target: OhmLiveTarget) async {
