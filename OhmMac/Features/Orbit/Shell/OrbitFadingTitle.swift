@@ -48,7 +48,8 @@ struct OrbitFadingTitle: View {
     /// Known width from the parent (such as the horizontal tab strip), avoiding per-row geometry queries.
     var knownWidth: CGFloat? = nil
 
-    /// Whether a title too long for its room shows its end and fades out at its start, as Safari shows a domain.
+    /// Whether a title too long for its room shows its end and fades out at its start, as Safari shows a domain. A domain
+    /// reads from left to right in every language, so its end is always on the right.
     var keepsEnd = false
 
     @State private var measuredOverflow = false
@@ -88,6 +89,11 @@ struct OrbitFadingTitle: View {
     // MARK: - Body
 
     var body: some View {
+        if keepsEnd { title.environment(\.layoutDirection, .leftToRight) } else { title }
+    }
+
+    @ViewBuilder
+    private var title: some View {
         let textWidth = Self.measuredWidth(of: text, font: font)
         let isTruncated = knownWidth.map { textWidth > $0 + 0.5 } ?? measuredOverflow
         let content = Room(keepsEnd: keepsEnd && isTruncated) {

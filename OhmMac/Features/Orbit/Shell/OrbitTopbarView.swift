@@ -28,7 +28,7 @@ private final class TopbarStructureCache {
         let minimumWidth: CGFloat
         let splitMemberMinimumWidth: CGFloat
         let heldCount: Int?
-        let extraWidth: CGFloat
+        let selectedMinimum: CGFloat
         let selectedIndex: Int?
         let widths: [CGFloat]
         let contentWidth: CGFloat
@@ -97,7 +97,7 @@ private final class TopbarStructureCache {
 
     func resolvedWidths(
         entryMemberCounts: [Int], visibleWidth: CGFloat, minimumWidth: CGFloat,
-        splitMemberMinimumWidth: CGFloat, heldCount: Int?, extraWidth: CGFloat, selectedIndex: Int?
+        splitMemberMinimumWidth: CGFloat, heldCount: Int?, selectedMinimum: CGFloat, selectedIndex: Int?
     ) -> (widths: [CGFloat], contentWidth: CGFloat) {
         if let cached = widthCache,
             cached.entryMemberCounts == entryMemberCounts,
@@ -105,20 +105,20 @@ private final class TopbarStructureCache {
             cached.minimumWidth == minimumWidth,
             cached.splitMemberMinimumWidth == splitMemberMinimumWidth,
             cached.heldCount == heldCount,
-            cached.extraWidth == extraWidth,
+            cached.selectedMinimum == selectedMinimum,
             cached.selectedIndex == selectedIndex
         {
             return (cached.widths, cached.contentWidth)
         }
         let widths = OrbitTabStripLayout.itemWidths(
             entryMemberCounts: entryMemberCounts, availableWidth: visibleWidth, minimumWidth: minimumWidth,
-            splitMemberMinimumWidth: splitMemberMinimumWidth, heldCount: heldCount, extraWidth: extraWidth,
+            splitMemberMinimumWidth: splitMemberMinimumWidth, heldCount: heldCount, selectedMinimum: selectedMinimum,
             selectedIndex: selectedIndex)
         let contentWidth =
             widths.reduce(0, +) + CGFloat(max(0, widths.count - 1)) * OrbitTabStripLayout.spacing
         widthCache = WidthCache(
             entryMemberCounts: entryMemberCounts, visibleWidth: visibleWidth, minimumWidth: minimumWidth,
-            splitMemberMinimumWidth: splitMemberMinimumWidth, heldCount: heldCount, extraWidth: extraWidth,
+            splitMemberMinimumWidth: splitMemberMinimumWidth, heldCount: heldCount, selectedMinimum: selectedMinimum,
             selectedIndex: selectedIndex, widths: widths, contentWidth: contentWidth)
         return (widths, contentWidth)
     }
@@ -198,56 +198,6 @@ private struct OrbitTabStripModel {
     }
 }
 
-/// Where the compact strip's pins and tabs lie along the toolbar's room, from its leading edge. As in Safari, the pins
-/// have a capsule of their own there, and the tabs are centered on the page in what they leave.
-private struct OrbitCompactStripPlan {
-    // MARK: - Static Variables
-
-    static let pinStride: CGFloat = OrbitCompactTabLayout.height + OrbitTabStripLayout.spacing
-    static let dividerWidth: CGFloat = 1.5
-    static let dividerHeight: CGFloat = 24
-    private static let pinGap: CGFloat = 4
-    private static let selectedWidths: ClosedRange<CGFloat> = 128...280
-
-    // MARK: - Variables
-
-    let pins: ClosedRange<CGFloat>?
-    /// The tabs' capsule, or nil where an open pin is all there is.
-    let tabs: ClosedRange<CGFloat>?
-    /// The width of the pin or agent's tab that has the address, which isn't among the tabs.
-    let openWidth: CGFloat
-    let selectedMinimum: CGFloat
-
-    // MARK: - Initializers
-
-    /// - Parameters:
-    ///   - center: The page's center in `room`.
-    ///   - pinCount: The pins and their menu, the open one included.
-    init(
-        room: CGFloat, center: CGFloat, tabWidth: CGFloat, pinCount: Int, isPinOpen: Bool, tabCount: Int,
-        agentsWidth: CGFloat, isAgentOpen: Bool
-    ) {
-        let minimum = min(Self.selectedWidths.upperBound, max(Self.selectedWidths.lowerBound, room / 3))
-        let pinTiles = CGFloat(pinCount) * Self.pinStride - (pinCount > 0 ? OrbitTabStripLayout.spacing : 0)
-        let tileSpace = pinTiles - OrbitCompactTabLayout.height
-        selectedMinimum = minimum
-        guard tabCount > 0 || agentsWidth > 0 else {
-            openWidth = max(0, min(tabWidth, room - tileSpace))
-            pins = BrowserToolbarState.stripSpan(in: 0...room, around: center, most: tileSpace + openWidth)
-            tabs = nil
-            return
-        }
-        openWidth = min(minimum, max(0, room - pinTiles - agentsWidth))
-        let pinsWidth = isPinOpen ? tileSpace + openWidth : pinTiles
-        pins = pinCount > 0 ? 0...max(0, min(room, pinsWidth)) : nil
-        let start = pins.map { min(room, $0.upperBound + Self.pinGap) } ?? 0
-        let spacing = CGFloat(max(0, tabCount - 1)) * OrbitTabStripLayout.spacing
-        tabs = BrowserToolbarState.stripSpan(
-            in: start...room, around: center,
-            most: CGFloat(tabCount) * tabWidth + spacing + agentsWidth + (isAgentOpen ? openWidth : 0))
-    }
-}
-
 /// The tab of the compact strip under the pointer, whose lines go, as Safari's do.
 @MainActor
 @Observable
@@ -264,83 +214,6 @@ private struct OrbitTabSeparator: View {
     var body: some View {
         Rectangle().fill(.separator).frame(width: 1, height: height)
             .opacity(hover.entryID.map(neighbors.contains) == true ? 0 : 1)
-    }
-}
-
-/// Places horizontal strip subviews using pre-resolved widths computed once per input change.
-private struct OrbitTabStripLayout: Layout {
-    // MARK: - Static Variables
-
-    static let spacing: CGFloat = 1
-
-    // MARK: - Variables
-
-    let widths: [CGFloat]
-    let minimumWidth: CGFloat
-    let height: CGFloat
-
-    // MARK: - Actions - Sizing
-
-    static func itemWidths(
-        entryMemberCounts: [Int], availableWidth: CGFloat, minimumWidth: CGFloat, splitMemberMinimumWidth: CGFloat,
-        heldCount: Int?, extraWidth: CGFloat, selectedIndex: Int?
-    ) -> [CGFloat] {
-        let count = entryMemberCounts.count
-        guard count > 0 else { return [] }
-        let minimumWidths = entryMemberCounts.enumerated().map { index, members in
-            let entryMin =
-                members > 1
-                ? max(minimumWidth, CGFloat(members) * splitMemberMinimumWidth + CGFloat(members - 1))
-                : minimumWidth
-            return entryMin + (index == selectedIndex ? extraWidth : 0)
-        }
-        let denominator = CGFloat(max(1, count, heldCount ?? 0))
-        let totalSpacing = CGFloat(max(0, count - 1)) * spacing
-        let appliedExtra = selectedIndex != nil ? extraWidth : 0
-        let base = max(minimumWidth, (availableWidth - totalSpacing - appliedExtra) / denominator)
-        var widths = zip(0..<count, minimumWidths).map { index, minWidth in
-            max(minWidth, base + (index == selectedIndex ? appliedExtra : 0))
-        }
-        // When a split entry claims more than `base`, reclaim slack from flexible siblings so tabs fit without
-        // overlapping or scrolling prematurely.
-        let excess = widths.reduce(0, +) + totalSpacing - availableWidth
-        if excess > 0 {
-            let slack = zip(widths, minimumWidths).map { max(0, $0 - $1) }
-            let totalSlack = slack.reduce(0, +)
-            if totalSlack > 0 {
-                let ratio = min(1, excess / totalSlack)
-                for index in widths.indices {
-                    widths[index] -= slack[index] * ratio
-                }
-            }
-        }
-        return widths
-    }
-
-    /// What the selected tab takes beyond an even share, so that it gets `selected` where the share is less.
-    static func extraWidth(
-        for selected: CGFloat, count: Int, availableWidth: CGFloat, minimumWidth: CGFloat
-    ) -> CGFloat {
-        let count = CGFloat(count)
-        guard count > 1 else { return 0 }
-        let share = (availableWidth - (count - 1) * spacing) / count
-        return max(0, min((selected - share) * count / (count - 1), selected - minimumWidth))
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let totalWidth = widths.reduce(0, +) + CGFloat(max(0, subviews.count - 1)) * Self.spacing
-        return CGSize(width: totalWidth, height: height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var x = bounds.minX
-        for (index, subview) in subviews.enumerated() {
-            let width = index < widths.count ? widths[index] : minimumWidth
-            subview.place(
-                at: CGPoint(x: x, y: bounds.midY), anchor: .leading,
-                proposal: ProposedViewSize(width: width, height: bounds.height))
-            x += width + Self.spacing
-        }
     }
 }
 
@@ -627,14 +500,11 @@ struct OrbitTopbarView: View {
         let horizontalInset = min(compact ? OrbitCompactTabLayout.inset : 2, max(0, available) / 2)
         let visibleWidth = max(0, available - horizontalInset * 2)
         let minimumWidth: CGFloat = compact ? OrbitCompactTabLayout.minimumWidth : 107
-        let extra = OrbitTabStripLayout.extraWidth(
-            for: selectedMinimum, count: max(entries.count, heldCount ?? 0), availableWidth: visibleWidth,
-            minimumWidth: minimumWidth)
         let splitMemberMinimumWidth: CGFloat = 76
         let (widths, contentWidth) = structureCache.resolvedWidths(
             entryMemberCounts: stripModel.entryMemberCounts, visibleWidth: visibleWidth, minimumWidth: minimumWidth,
-            splitMemberMinimumWidth: splitMemberMinimumWidth, heldCount: heldCount, extraWidth: extra,
-            selectedIndex: extra > 0 ? selectedEntry : nil)
+            splitMemberMinimumWidth: splitMemberMinimumWidth, heldCount: heldCount,
+            selectedMinimum: selectedMinimum, selectedIndex: selectedMinimum > 0 ? selectedEntry : nil)
         let overflows = contentWidth > visibleWidth + 1
         return ScrollViewReader { scroll in
             ScrollView(.horizontal, showsIndicators: false) {
@@ -750,8 +620,13 @@ struct OrbitTopbarView: View {
             if let editor {
                 editor
             } else {
-                OrbitCompactAddressPill(tab: tab, space: space, model: model, width: width, isClosable: isClosable)
-                    .orbitTabRowDrop([tab], in: space, model: model, layoutMode: layoutMode, width: width)
+                let pill = OrbitCompactAddressPill(
+                    tab: tab, space: space, model: model, width: width, isClosable: isClosable)
+                if tab.placement == .pinned {
+                    pill.orbitPinDrop(tab, in: space, model: model, width: width)
+                } else {
+                    pill.orbitTabRowDrop([tab], in: space, model: model, layoutMode: layoutMode, width: width)
+                }
             }
         }
         .frame(width: width, height: OrbitCompactTabLayout.pillHeight).animation(nil, value: editor != nil)

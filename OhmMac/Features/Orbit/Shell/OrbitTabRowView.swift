@@ -178,10 +178,8 @@ private struct OrbitTabCellLayout: Equatable {
     let showsTitle: Bool
     /// Whether the close button stands in for the icon, in a tab too narrow for both, as in Safari.
     let replacesIcon: Bool
-    /// Where the close button starts in the compact strip, which places each part by itself.
-    var closeLeading: CGFloat? = nil
-
-    var isCompact: Bool { closeLeading != nil }
+    /// The compact strip's own layout, which places each part by itself.
+    var compact: OrbitCompactTabLayout? = nil
 
     // MARK: - Initializers
 
@@ -199,11 +197,11 @@ private struct OrbitTabCellLayout: Equatable {
     static func compact(width: CGFloat, title: String, hasAudio: Bool, showsClose: Bool) -> Self {
         let layout = OrbitCompactTabLayout.listed(
             width: width, title: ceil(OrbitFadingTitle.measuredWidth(of: title, font: .systemFont(ofSize: 13))),
-            trailing: hasAudio ? 20 : 0)
+            hasAudio: hasAudio)
         return Self(
             leading: layout.iconLeading, trailing: 0, titleWidth: layout.titleWidth,
-            showsTitle: layout.titleWidth != nil, replacesIcon: showsClose && layout.closeReplacesIcon,
-            closeLeading: layout.closeLeading)
+            showsTitle: layout.titleWidth != nil, replacesIcon: layout.hidesIcon(showsClose: showsClose),
+            compact: layout)
     }
 
     /// Keeps the close button's whole gutter in a roomy tab. A narrower one gives its slack to the title, and the icon's
@@ -254,7 +252,7 @@ private struct OrbitTabCellContent: View, Equatable {
 
     var body: some View {
         let iconSize = OrbitSidebarMetrics.iconSize
-        HStack(spacing: layout.isCompact ? 5 : centered ? 6 : OrbitSidebarMetrics.iconSpacing) {
+        HStack(spacing: layout.compact != nil ? 5 : centered ? 6 : OrbitSidebarMetrics.iconSpacing) {
             Group {
                 if tab.nativeView == .ask {
                     Image(systemName: "sparkles").frame(width: iconSize)
@@ -264,7 +262,7 @@ private struct OrbitTabCellContent: View, Equatable {
                 }
             }
             .opacity(layout.replacesIcon ? 0 : 1)
-            if layout.isCompact, let width = layout.titleWidth {
+            if layout.compact != nil, let width = layout.titleWidth {
                 // Safari cuts a compact tab's title short rather than fading it out.
                 Text(verbatim: title).font(OrbitSidebarMetrics.titleFont).lineLimit(1).truncationMode(.tail)
                     .foregroundStyle(.primary).frame(width: width, alignment: .leading)
@@ -325,7 +323,7 @@ private struct OrbitTabCellView: View {
             .frame(height: maxHeight == nil ? height : nil)
             .frame(
                 minWidth: minWidth, maxWidth: maxWidth, maxHeight: maxHeight,
-                alignment: centered && !layout.isCompact ? .center : .leading
+                alignment: centered && layout.compact == nil ? .center : .leading
             )
             .contentShape(Rectangle())
         }
@@ -333,7 +331,9 @@ private struct OrbitTabCellView: View {
         .modifier(
             OrbitTabBehavior(tab: tab, space: space, model: model, isSelected: isActive, isInStrip: centered) { audio in
                 ZStack {
-                    if let audio {
+                    if let audio, let place = layout.compact?.audio {
+                        audio.padding(.leading, place.lowerBound).frame(maxWidth: .infinity, alignment: .leading)
+                    } else if let audio {
                         audio.padding(.trailing, !centered && showsClose ? 31 : 5)
                             .frame(maxWidth: .infinity, alignment: .trailing)
                     }
@@ -345,9 +345,11 @@ private struct OrbitTabCellView: View {
     /// The close button at the tab's end, or just where the icon is that it replaces.
     @ViewBuilder
     private func closeButton(_ layout: OrbitTabCellLayout) -> some View {
-        if let leading = layout.closeLeading {
-            BrowserTabCloseButton(tab: tab, space: space, model: model, height: height, isCompact: true)
-                .padding(.leading, leading).frame(maxWidth: .infinity, alignment: .leading)
+        if let compact = layout.compact {
+            if let place = compact.close {
+                BrowserTabCloseButton(tab: tab, space: space, model: model, height: height, isCompact: true)
+                    .padding(.leading, place.lowerBound).frame(maxWidth: .infinity, alignment: .leading)
+            }
         } else {
             rowCloseButton(layout)
         }

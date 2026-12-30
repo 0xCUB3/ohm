@@ -116,6 +116,14 @@ final class CoreState {
     }
     @ObservationIgnored var spaceAccessStorage: [UUID: SpaceLockChanged] = [:]
 
+    // MARK: - Initializers
+
+    init() {
+        favicons.mayFetchIcon = { [weak self] tabID in
+            self?.workspacesStorage.values.contains { !$0.kind.isPrivate && $0.holds(tabID: tabID) } == true
+        }
+    }
+
     // MARK: - Actions - Pages
 
     /// The active page held by an engine for `tabID`, observing only that tab.

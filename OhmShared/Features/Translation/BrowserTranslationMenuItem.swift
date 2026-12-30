@@ -5,6 +5,8 @@ import SwiftUI
 /// page in a language the person reads.
 struct BrowserTranslationMenuItem: View {
     let translation: BrowserPageTranslation
+    /// Runs an item's action, which a menu that can outlive its page checks first.
+    var run: @MainActor (() -> Void) -> Void = { $0() }
 
     var body: some View {
         if let reason = translation.unavailableReason {
@@ -12,7 +14,7 @@ struct BrowserTranslationMenuItem: View {
         }
         if translation.isWorking || translation.phase == .translated {
             Button {
-                translation.act()
+                run { translation.act() }
             } label: {
                 Label {
                     Text(translation.actionTitle)
@@ -23,7 +25,7 @@ struct BrowserTranslationMenuItem: View {
         }
         ForEach(translation.choices, id: \.self) { language in
             Button("Translate to \(BrowserPageTranslation.name(of: language))", systemImage: "translate") {
-                translation.translate(to: language)
+                run { translation.translate(to: language) }
             }
         }
     }

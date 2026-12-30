@@ -19,25 +19,26 @@ struct OrbitCompactAddressPill: View {
         let assignment = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
         let showsClose = isClosable && isHovered
         let field = OrbitCompactAddressField(
-            model: model, width: width, audio: OrbitTabAudioButton(pages: model.pages, matching: assignment),
+            model: model, tab: assignment, width: width,
+            audio: OrbitTabAudioButton(pages: model.pages, matching: assignment),
             isHovered: isHovered, showsClose: showsClose)
         field
             .modifier(
                 OrbitTabBehavior(
                     tab: tab, space: space, model: model, isSelected: true, isInStrip: true, isNamed: false,
                     accessories: { _ in
-                        if showsClose {
+                        if showsClose, let place = field.layout.close {
                             BrowserTabCloseButton(
                                 tab: tab, space: space, model: model, height: OrbitCompactTabLayout.pillHeight,
                                 isCompact: true
                             )
-                            .padding(.leading, field.layout.closeLeading)
+                            .padding(.leading, place.lowerBound)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     },
                     fieldItems: {
                         Divider()
-                        BrowserLocationMenuItems(model: model, isInTabMenu: true)
+                        BrowserLocationMenuItems(model: model, tab: assignment, isInTabMenu: true)
                     })
             )
             .onHover { isHovered = $0 }
@@ -52,51 +53,62 @@ struct OrbitCompactAddressField: View {
     private static let font = NSFont.systemFont(ofSize: 13)
     private static let buttonWidth: CGFloat = 22
     private static let buttonInset: CGFloat = 5
+    private static let engineSpacing: CGFloat = 6
     private static let roomyWidth: CGFloat = 240
 
     // MARK: - Variables
 
     let model: BrowserRootModel
     let width: CGFloat
-    let audio: OrbitTabAudioButton?
     let isHovered: Bool
     let showsClose: Bool
     let layout: OrbitCompactTabLayout
+    private let tab: BrowserTabRuntimeAssignment?
     private let label: BrowserLocationLabel
+    private let audio: OrbitTabAudioButton?
     private let isRoomy: Bool
+    private let showsPageMenu: Bool
+    private let showsReload: Bool
+    private let showsTranslation: Bool
+    private let showsEngine: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
 
     // MARK: - Initializers
 
     init(
-        model: BrowserRootModel, width: CGFloat, audio: OrbitTabAudioButton? = nil, isHovered: Bool = false,
-        showsClose: Bool = false
+        model: BrowserRootModel, tab: BrowserTabRuntimeAssignment? = nil, width: CGFloat,
+        audio: OrbitTabAudioButton? = nil, isHovered: Bool = false, showsClose: Bool = false
     ) {
-        self.model = model
-        self.width = width
-        self.audio = audio
-        self.isHovered = isHovered
-        self.showsClose = showsClose
         let label = BrowserLocationLabel(model: model, inTab: true)
-        self.label = label
         let isRoomy = width >= Self.roomyWidth
-        self.isRoomy = isRoomy
+        // The buttons a narrow tab has no room for go, the least needed first, so none reaches the close button.
+        var trailing = Self.buttonInset
+        func fits(_ buttonWidth: CGFloat) -> Bool {
+            guard trailing + buttonWidth <= width - OrbitCompactTabLayout.selectedReserve else { return false }
+            trailing += buttonWidth
+            return true
+        }
+        self.audio = audio.flatMap { fits(Self.buttonWidth) ? $0 : nil }
+        showsPageMenu = label.page != nil && fits(Self.buttonWidth)
+        showsReload = label.page != nil && isHovered && fits(Self.buttonWidth)
         // The engine's and translation's own buttons, which any field has.
         let sharedButtonWidth = BrowserFieldButtonStyle().size.width
-        var trailing = Self.buttonInset + (audio == nil ? 0 : Self.buttonWidth)
-        if let page = label.page {
-            trailing += Self.buttonWidth * (isHovered ? 2 : 1)
-            if BrowserTranslationButton(page: page).isShown { trailing += sharedButtonWidth }
-            if let engine = page.corePage.unusualEngine {
-                trailing +=
-                    isRoomy
-                    ? ceil(
-                        OrbitFadingTitle.measuredWidth(
-                            of: String(localized: engine.title), font: .systemFont(ofSize: 11))) + 6
-                    : sharedButtonWidth
-            }
-        }
+        showsTranslation =
+            label.page.map { BrowserTranslationButton(page: $0).isShown } == true && fits(sharedButtonWidth)
+        showsEngine =
+            label.page?.corePage.unusualEngine.map { engine in
+                let name = OrbitFadingTitle.measuredWidth(
+                    of: String(localized: engine.title), font: .systemFont(ofSize: 11))
+                return fits(isRoomy ? ceil(name) + Self.engineSpacing : sharedButtonWidth)
+            } == true
+        self.model = model
+        self.tab = tab
+        self.width = width
+        self.isHovered = isHovered
+        self.showsClose = showsClose
+        self.label = label
+        self.isRoomy = isRoomy
         layout = .selected(
             width: width, title: ceil(OrbitFadingTitle.measuredWidth(of: label.text, font: Self.font)),
             trailing: trailing)
@@ -105,7 +117,7 @@ struct OrbitCompactAddressField: View {
     // MARK: - Body
 
     var body: some View {
-        let hidesIcon = showsClose && layout.closeReplacesIcon
+        let hidesIcon = layout.hidesIcon(showsClose: showsClose)
         ZStack(alignment: .trailing) {
             Button {
                 model.chrome.openLocation(label.location)
@@ -119,9 +131,12 @@ struct OrbitCompactAddressField: View {
                             value: hidesIcon
                         )
                         .padding(.leading, layout.iconLeading)
-                    OrbitFadingTitle(text: label.text, font: Self.font, knownWidth: layout.titleWidth, keepsEnd: true)
-                        .frame(width: layout.titleWidth, alignment: .leading)
-                        .padding(.leading, layout.titleLeading)
+                    OrbitFadingTitle(
+                        text: label.text, font: Self.font, knownWidth: layout.titleWidth,
+                        keepsEnd: !label.location.isEmpty
+                    )
+                    .frame(width: layout.titleWidth, alignment: .leading)
+                    .padding(.leading, layout.titleLeading)
                 }
                 .font(.system(size: 13))
                 .foregroundStyle(label.isPlaceholder ? .secondary : .primary)
@@ -145,20 +160,27 @@ struct OrbitCompactAddressField: View {
         HStack(spacing: 0) {
             if let audio { audio.frame(width: Self.buttonWidth) }
             if let page = label.page {
-                BrowserFieldEngineIndicator(page: page, isRoomy: isRoomy).padding(.trailing, isRoomy ? 6 : 0)
-                BrowserTranslationButton(page: page)
-                if isHovered { BrowserReloadButton(model: model, style: style) }
-                Menu {
-                    BrowserLocationMenuItems(model: model)
-                } label: {
-                    OrbitPageMenuSymbol()
+                if showsEngine {
+                    BrowserFieldEngineIndicator(page: page, isRoomy: isRoomy)
+                        .padding(.trailing, isRoomy ? Self.engineSpacing : 0)
                 }
-                .menuStyle(.button).menuIndicator(.hidden).buttonStyle(style)
-                .accessibilityLabel("Page Menu").help("Page Menu")
-                .accessibilityAction(named: "Reload") { model.pages.reloadOrStop() }
+                if showsTranslation { BrowserTranslationButton(page: page) }
+                if showsReload { BrowserReloadButton(model: model, style: style) }
+                if showsPageMenu { pageMenu(style: style) }
             }
         }
         .fixedSize()
+    }
+
+    private func pageMenu(style: BrowserFieldButtonStyle) -> some View {
+        Menu {
+            BrowserLocationMenuItems(model: model, tab: tab)
+        } label: {
+            OrbitPageMenuSymbol()
+        }
+        .menuStyle(.button).menuIndicator(.hidden).buttonStyle(style)
+        .accessibilityLabel("Page Menu").help("Page Menu")
+        .accessibilityAction(named: "Reload") { model.pages.reloadOrStop() }
     }
 }
 

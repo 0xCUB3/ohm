@@ -136,6 +136,9 @@ final class FaviconAssets {
     /// Hands over the image a page reported, which leaves the store that kept
     /// it until a tab adopted it.
     @ObservationIgnored var takePageImage: (UUID) -> Data? = { _ in nil }
+    /// Whether a tab's icon may be asked for outside its page. A private tab's never is, as what comes back would outlive
+    /// its session.
+    @ObservationIgnored var mayFetchIcon: (UUID) -> Bool = { _ in false }
     /// Where the images of the one workspace whose session the core keeps in
     /// its file are kept beside that file, or nil for a core that keeps
     /// nothing.
@@ -260,7 +263,7 @@ final class FaviconAssets {
     /// Gives a tab that wears none the icon its site keeps at the usual address, for a page that hasn't opened here, such
     /// as one an agent pinned or another device sent.
     func fetchIcon(of tabID: UUID, at page: URL) async {
-        guard let slot = slots[tabID], slot.data == nil else { return }
+        guard mayFetchIcon(tabID), let slot = slots[tabID], slot.data == nil else { return }
         if let request = unloaded[tabID], let source {
             guard let result = await source.readFavicons([request]).first else { return }
             apply(result)

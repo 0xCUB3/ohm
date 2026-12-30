@@ -604,9 +604,10 @@ struct BrowserLocationMenuItems: View {
     // MARK: - Variables
 
     let model: BrowserRootModel
-    var floating = false
+    let floating: Bool
     /// Whether they follow a tab's own items, some of which they share. The page's then lie in a menu of theirs.
-    var isInTabMenu = false
+    let isInTabMenu: Bool
+    private let target: BrowserPageMenuTarget
     @Environment(\.browserMacWindows) private var windows
     @Environment(\.layoutDirection) private var layoutDirection
 
@@ -614,12 +615,24 @@ struct BrowserLocationMenuItems: View {
         model.browser.shownTab?.surface.showsPage == true ? model.pages.activePage : nil
     }
 
+    // MARK: - Initializers
+
+    init(
+        model: BrowserRootModel, tab: BrowserTabRuntimeAssignment? = nil, floating: Bool = false,
+        isInTabMenu: Bool = false
+    ) {
+        self.model = model
+        self.floating = floating
+        self.isInTabMenu = isInTabMenu
+        target = BrowserPageMenuTarget(model: model, tab: tab)
+    }
+
     // MARK: - Body
 
     var body: some View {
-        if !model.selectedSpaceIsLocked {
+        if target.isCurrent {
             Group {
-                BrowserPasteAndGoButton(model: model)
+                BrowserPasteAndGoButton(model: model, target: target)
                 if isInTabMenu {
                     Menu("Page Menu", systemImage: "slider.horizontal.3") {
                         pageItems.labelStyle(.titleAndIcon)
@@ -643,32 +656,36 @@ struct BrowserLocationMenuItems: View {
                     Button(
                         String(localized: reader.actionTitle),
                         systemImage: ShortcutCommand.toggleReaderMode.symbol
-                    ) { actions.perform(.toggleReaderMode) }
+                    ) { target.run { actions.perform(.toggleReaderMode) } }
                     if reader.isActive { BrowserReaderAppearanceMenu() }
                 }
-                Button("Copy Link", systemImage: "link", action: actions.copyPageLink)
-                Button("Share…", systemImage: "square.and.arrow.up") { actions.perform(.sharePage) }
+                Button("Copy Link", systemImage: "link") { target.run(actions.copyPageLink) }
+                Button("Share…", systemImage: "square.and.arrow.up") {
+                    target.run { actions.perform(.sharePage) }
+                }
                 if actions.commandPageSupports(.find) {
-                    Button("Find on Page", systemImage: "magnifyingglass", action: actions.presentFind)
+                    Button("Find on Page", systemImage: "magnifyingglass") { target.run(actions.presentFind) }
                 }
                 if let page, !page.readerModeState.isActive {
-                    BrowserTranslationMenuItem(translation: page.translation)
+                    BrowserTranslationMenuItem(translation: page.translation, run: target.run)
                 }
                 Divider()
             }
             if actions.canZoom {
-                Button("Zoom In", systemImage: "plus.magnifyingglass", action: actions.zoomIn)
-                Button("Zoom Out", systemImage: "minus.magnifyingglass", action: actions.zoomOut)
+                Button("Zoom In", systemImage: "plus.magnifyingglass") { target.run(actions.zoomIn) }
+                Button("Zoom Out", systemImage: "minus.magnifyingglass") { target.run(actions.zoomOut) }
                 let zoom = actions.commandPage?.pageZoom ?? actions.defaultZoom
-                Button("Actual Size", systemImage: "1.magnifyingglass", action: actions.resetZoom)
+                Button("Actual Size", systemImage: "1.magnifyingglass") { target.run(actions.resetZoom) }
                     .badge(
                         zoom.matchesPageZoom(actions.defaultZoom) ? nil : Text(verbatim: zoom.pageZoomPercentage))
                 Divider()
             }
             Button("Settings…", systemImage: "gearshape") {
-                guard let space = model.browser.shownSpace, !model.selectedSpaceIsLocked else { return }
-                windows?.openSettings(
-                    .general, for: BrowserSpaceRuntimeAssignment(space: space), in: model.windowID)
+                target.run {
+                    guard let space = model.browser.shownSpace else { return }
+                    windows?.openSettings(
+                        .general, for: BrowserSpaceRuntimeAssignment(space: space), in: model.windowID)
+                }
             }
         }
     }
@@ -677,10 +694,11 @@ struct BrowserLocationMenuItems: View {
 /// Opens what is copied from an address at rest, without editing it first.
 private struct BrowserPasteAndGoButton: View {
     let model: BrowserRootModel
+    let target: BrowserPageMenuTarget
     var body: some View {
         let pasteboard = OrbitAddressPasteboard.shared
         Button(pasteboard.title, systemImage: OrbitAddressPasteboard.symbol) {
-            guard !model.selectedSpaceIsLocked, let text = pasteboard.text else { return }
+            guard target.isCurrent, let text = pasteboard.text else { return }
             model.chrome.dismissCommandPalette()
             OrbitPaletteNavigationAction.openAddress(text).execute(
                 in: model, opening: .chosen(by: NSEvent.modifierFlags, opensInNewTab: false))
