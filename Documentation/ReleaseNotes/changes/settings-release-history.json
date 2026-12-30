@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "settings-release-history",
+      "category": "improved",
+      "message": "What's New in Settings lists the changes in this version of Ohm as well as in recent versions.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

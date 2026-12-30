@@ -11890,6 +11890,7 @@
 				D3FC2BD215CA2B597BB735AD /* Sources */,
 				B498D72D35B05B82FF17E5EA /* Resources */,
 				C11E400FA96DFA049665B5C4 /* Frameworks */,
+				4F852539BF626DEFE667AA87 /* Bundle What's New */,
 				BD1280A5CDA37964E7A56287 /* Embed ohm command line tool */,
 			);
 			buildRules = (
@@ -11943,6 +11944,7 @@
 				4F5F3FF1430A7C60136E0041 /* Frameworks */,
 				C142B889E6C537B7CF019144 /* Embed Dependencies */,
 				0DA28F6C511F9EBADB7A66B6 /* Embed portable core */,
+				9FE7155432F715A41DFA0CB1 /* Bundle What's New */,
 				9A7CD140C6B9AC4280229711 /* Embed ohm command line tool */,
 			);
 			buildRules = (
@@ -11976,6 +11978,7 @@
 				E94AD4B72BDABC151FC58B1D /* Frameworks */,
 				6DACA6294D044AF21A671CA8 /* Embed Foundation Extensions */,
 				F507178C9D132D9D5FB80294 /* Embed portable core */,
+				C8971D91FC75DD03A9ADF5C3 /* Bundle What's New */,
 			);
 			buildRules = (
 			);
@@ -12005,6 +12008,7 @@
 				203FF207AB6A6565F2FB17F2 /* Sources */,
 				2A97498766CF6B5CBA11739E /* Resources */,
 				D47D6799652CC7DE53CFEB24 /* Frameworks */,
+				A01A5F6569D60955463586D0 /* Bundle What's New */,
 			);
 			buildRules = (
 			);
@@ -12433,6 +12437,26 @@
 			shellPath = /bin/sh;
 			shellScript = "set -eu\nmkdir -p \"$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH\"\ncp \"$OHM_CORE_LIBRARY_DIR/OhmKernel.Native.dylib\" \"$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH/OhmKernel.Native.dylib\"\nif [ \"$CODE_SIGNING_ALLOWED\" != \"NO\" ]; then\n  codesign --force --sign \"${EXPANDED_CODE_SIGN_IDENTITY:--}\" \"$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH/OhmKernel.Native.dylib\"\nfi\n";
 		};
+		4F852539BF626DEFE667AA87 /* Bundle What's New */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Bundle What's New";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/WhatsNew.json",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -eu\nplatform=ios\nif [ \"$PLATFORM_NAME\" = macosx ]; then platform=mac; fi\npython3 -B \"$SRCROOT/Scripts/bundle-whats-new.py\" \"$platform\" \"$SCRIPT_OUTPUT_FILE_0\"\n";
+		};
 		69E242E33CA8AF94F4A32E1C /* Build portable core */ = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
@@ -12474,6 +12498,46 @@
 			shellPath = /bin/sh;
 			shellScript = "set -euo pipefail\nCONFIG=$([ \"$CONFIGURATION\" = \"Debug\" ] && echo debug || echo release)\nARCH_FLAGS=()\nfor arch in $ARCHS; do ARCH_FLAGS+=(--arch \"$arch\"); done\nPKG=\"$SRCROOT/Packages/OhmDeviceLink\"\nSWIFT_BUILD=(\n  env -i HOME=\"$HOME\" PATH=\"/usr/bin:/bin:/usr/sbin:/sbin\" DEVELOPER_DIR=\"$DEVELOPER_DIR\"\n  xcrun swift build --package-path \"$PKG\" -c \"$CONFIG\" \"${ARCH_FLAGS[@]}\"\n)\nDEST_DIR=\"$BUILT_PRODUCTS_DIR/$CONTENTS_FOLDER_PATH/Helpers\"\nmkdir -p \"$DEST_DIR\"\nBIN_DIR=\"$(\"${SWIFT_BUILD[@]}\" --show-bin-path)\"\nfor product in ohm ohmd; do\n  \"${SWIFT_BUILD[@]}\" --product \"$product\"\n  built=\"$BIN_DIR/$product\"\n  dest=\"$DEST_DIR/$product\"\n  if [ ! -f \"$dest\" ] || [ \"$built\" -nt \"$dest\" ]; then\n    ditto \"$built\" \"$dest\"\n    IDENTITY=\"${EXPANDED_CODE_SIGN_IDENTITY:-}\"\n    if [ \"${CODE_SIGNING_ALLOWED:-NO}\" = \"YES\" ] && [ -n \"$IDENTITY\" ] && [ \"$IDENTITY\" != \"-\" ]; then\n      codesign --force --options runtime --sign \"$IDENTITY\" \"$dest\"\n    else\n      codesign --force --sign - \"$dest\"\n    fi\n  fi\ndone\n";
 		};
+		9FE7155432F715A41DFA0CB1 /* Bundle What's New */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Bundle What's New";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/WhatsNew.json",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -eu\nplatform=ios\nif [ \"$PLATFORM_NAME\" = macosx ]; then platform=mac; fi\npython3 -B \"$SRCROOT/Scripts/bundle-whats-new.py\" \"$platform\" \"$SCRIPT_OUTPUT_FILE_0\"\n";
+		};
+		A01A5F6569D60955463586D0 /* Bundle What's New */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Bundle What's New";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/WhatsNew.json",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -eu\nplatform=ios\nif [ \"$PLATFORM_NAME\" = macosx ]; then platform=mac; fi\npython3 -B \"$SRCROOT/Scripts/bundle-whats-new.py\" \"$platform\" \"$SCRIPT_OUTPUT_FILE_0\"\n";
+		};
 		BD1280A5CDA37964E7A56287 /* Embed ohm command line tool */ = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
@@ -12494,6 +12558,26 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "set -euo pipefail\nCONFIG=$([ \"$CONFIGURATION\" = \"Debug\" ] && echo debug || echo release)\nARCH_FLAGS=()\nfor arch in $ARCHS; do ARCH_FLAGS+=(--arch \"$arch\"); done\nPKG=\"$SRCROOT/Packages/OhmDeviceLink\"\nSWIFT_BUILD=(\n  env -i HOME=\"$HOME\" PATH=\"/usr/bin:/bin:/usr/sbin:/sbin\" DEVELOPER_DIR=\"$DEVELOPER_DIR\"\n  xcrun swift build --package-path \"$PKG\" -c \"$CONFIG\" \"${ARCH_FLAGS[@]}\"\n)\nDEST_DIR=\"$BUILT_PRODUCTS_DIR/$CONTENTS_FOLDER_PATH/Helpers\"\nmkdir -p \"$DEST_DIR\"\nBIN_DIR=\"$(\"${SWIFT_BUILD[@]}\" --show-bin-path)\"\nfor product in ohm ohmd; do\n  \"${SWIFT_BUILD[@]}\" --product \"$product\"\n  built=\"$BIN_DIR/$product\"\n  dest=\"$DEST_DIR/$product\"\n  if [ ! -f \"$dest\" ] || [ \"$built\" -nt \"$dest\" ]; then\n    ditto \"$built\" \"$dest\"\n    IDENTITY=\"${EXPANDED_CODE_SIGN_IDENTITY:-}\"\n    if [ \"${CODE_SIGNING_ALLOWED:-NO}\" = \"YES\" ] && [ -n \"$IDENTITY\" ] && [ \"$IDENTITY\" != \"-\" ]; then\n      codesign --force --options runtime --sign \"$IDENTITY\" \"$dest\"\n    else\n      codesign --force --sign - \"$dest\"\n    fi\n  fi\ndone\n";
+		};
+		C8971D91FC75DD03A9ADF5C3 /* Bundle What's New */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Bundle What's New";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/WhatsNew.json",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -eu\nplatform=ios\nif [ \"$PLATFORM_NAME\" = macosx ]; then platform=mac; fi\npython3 -B \"$SRCROOT/Scripts/bundle-whats-new.py\" \"$platform\" \"$SCRIPT_OUTPUT_FILE_0\"\n";
 		};
 		CDB5C22BAA3DB8963D4FE395 /* Build portable core */ = {
 			isa = PBXShellScriptBuildPhase;
