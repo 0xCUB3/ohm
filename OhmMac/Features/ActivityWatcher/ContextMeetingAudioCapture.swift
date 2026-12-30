@@ -36,7 +36,8 @@ final class ContextMeetingAudioCapture {
 
     private enum Phase {
         case idle
-        case starting
+        /// Each attempt has its own ID, so one that was stopped can't end or fail the next.
+        case starting(UUID)
         case recording(since: Date)
         case paused(after: TimeInterval)
         case finishing
@@ -105,22 +106,27 @@ final class ContextMeetingAudioCapture {
 
     // MARK: - Actions - Permissions
 
-    /// Asks for what listening needs, which macOS does once each. Only a person's own click or keys lead here.
-    static func authorize() async throws(Failure) {
-        let permissions = BrowserSystemPermissionMonitor.shared
-        guard await permissions.ask(.microphone) else { throw .microphoneOff }
-        guard await permissions.ask(.speechRecognition) else { throw .speechRecognitionOff }
+    /// Asks for what listening needs, which macOS does once each. Only a person's own click or keys lead here. Nothing
+    /// more is asked, or said to be missing, once `isWanted` no longer holds.
+    static func authorize(while isWanted: () -> Bool) async throws(Failure) {
+        for (permission, failure) in [
+            (BrowserSystemPermission.microphone, Failure.microphoneOff), (.speechRecognition, .speechRecognitionOff),
+        ] where isWanted() {
+            let isAllowed = await BrowserSystemPermissionMonitor.shared.ask(permission)
+            if !isAllowed, isWanted() { throw failure }
+        }
     }
 
     // MARK: - Actions - Recording
 
     func start(with preferences: OhmVoicePreferences) async {
         guard !isActive, !isBusy else { return }
-        phase = .starting
+        let attempt = UUID()
+        phase = .starting(attempt)
         do throws(Failure) {
-            try await Self.authorize()
+            try await Self.authorize { isStarting(attempt) }
             // Stopped while macOS asked.
-            guard case .starting = phase else { return }
+            guard isStarting(attempt) else { return }
             (self.preferences, finished, channels) = (preferences, nil, [])
             systemAudio = !preferences.capturesSystemAudio ? .off : OhmSystemAudioTap.isAllowed ? .on : .notAllowed
             let you = try channel(for: .you)
@@ -132,9 +138,14 @@ final class ContextMeetingAudioCapture {
             try listen()
             phase = .recording(since: Date())
         } catch {
+            guard isStarting(attempt) else { return }
             silence()
             (channels, microphone, systemTap, phase) = ([], nil, nil, .failed(error))
         }
+    }
+
+    private func isStarting(_ attempt: UUID) -> Bool {
+        if case .starting(attempt) = phase { true } else { false }
     }
 
     func pause() {
@@ -207,7 +218,7 @@ final class ContextMeetingAudioCapture {
     private func fail(_ failure: Failure) {
         Task {
             await stop()
-            phase = .failed(failure)
+            if case .idle = phase { phase = .failed(failure) }
         }
     }
 

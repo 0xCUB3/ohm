@@ -372,7 +372,7 @@ final class BrowserMacApplication {
             } else {
                 self.openSettings(in: window)
             }
-            OhmMenuBarWatcher.shared.showsSettings = true
+            OrbitSettingsWindowController.shared.showContextAwareness()
         }
         watcher.onAskHistory = { [weak self] in self?.askAboutHistory($0) }
         watcher.start()

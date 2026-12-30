@@ -41,7 +41,8 @@ public enum ExternalMemoryPreferences {
     public static let didChangeNotification = Notification.Name("app.ohm.memory.externalFoldersDidChange")
     private static let ephemeralIsolationID = "ephemeral-\(UUID().uuidString)"
     public static var sharedDefaults: UserDefaults { UserDefaults(suiteName: sharedSuiteName) ?? .standard }
-    static var sharedSuiteName: String {
+    /// The defaults of this launch, which an isolated one has to itself.
+    public static var sharedSuiteName: String {
         defaultsSuiteName(
             isolatedSession: getenv("OHM_ISOLATED_SESSION").map { String(cString: $0) },
             persistenceID: getenv("OHM_ISOLATED_PERSISTENCE_ID").map { String(cString: $0) })
@@ -502,7 +503,7 @@ actor ExternalMemoryIndex {
             let root = VerifiedRoot(
                 pin: pin, canonicalPath: Self.canonicalPath(folder), label: label.isEmpty ? "Notes" : label,
                 folderStamp: stamp)
-            let previous = activeRoots.updateValue(root, forKey: folder)
+            let previous = activeRoots[folder]
             let isKnown = previous?.pin == pin && isWatching(root)
             if !isKnown {
                 if let stored = try? folderIndex.rootRecord(for: folder),
@@ -514,9 +515,7 @@ actor ExternalMemoryIndex {
                 // without re-reading unchanged files.
                 watch(root)
             }
-            // What the watcher saw so far can be older than what changed in the folder itself.
-            if !isKnown || previous?.folderStamp != stamp { reconcileRoot(root) }
-            applyPendingEvents(in: root)
+            follow(root, after: isKnown ? previous : nil)
             verified[folder] = root
         }
         try? folderIndex.pruneInactiveRoots(keeping: Set(verified.keys))
@@ -545,15 +544,14 @@ actor ExternalMemoryIndex {
             }
         }
 
-        private func drainPendingEvents(for folder: String) {
+        func drainPendingEvents(for folder: String) {
             guard let known = activeRoots[folder], watchStreams[folder] != nil else { return }
             guard let stamp = DirectoryStamp.capture(at: folder), stamp.device == known.pin.device,
                 stamp.inode == known.pin.inode
             else { return teardownRoot(folder) }
             let root = VerifiedRoot(
                 pin: known.pin, canonicalPath: known.canonicalPath, label: known.label, folderStamp: stamp)
-            activeRoots[folder] = root
-            applyPendingEvents(in: root)
+            follow(root, after: known)
         }
     #else
         // Only a Mac links folders. Elsewhere nothing watches them, so every question looks through them again.
@@ -561,6 +559,14 @@ actor ExternalMemoryIndex {
         private func watch(_: VerifiedRoot) {}
         private func applyPendingEvents(in _: VerifiedRoot) {}
     #endif
+
+    /// Takes `root` as it is now, and reads again what changed since `known`.
+    private func follow(_ root: VerifiedRoot, after known: VerifiedRoot?) {
+        activeRoots[root.pin.path] = root
+        // What the watcher saw so far can be older than what changed in the folder itself.
+        if known?.folderStamp != root.folderStamp { reconcileRoot(root) }
+        applyPendingEvents(in: root)
+    }
 
     private func pruneRemovedRoots(keeping active: Set<String>) {
         sessionPins = sessionPins.filter { active.contains($0.key) }

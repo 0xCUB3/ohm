@@ -1,5 +1,6 @@
 import AppKit
 import OhmMemory
+import Synchronization
 import XCTest
 
 @testable import Ohm
@@ -195,6 +196,74 @@ final class OhmVoiceEngineTests: XCTestCase {
         XCTAssertEqual(kept.map { ContextEntry($0).isDictation }, true)
         let files = try FileManager.default.contentsOfDirectory(atPath: folder.path)
         XCTAssertTrue(files.allSatisfy { $0.hasPrefix("context.sqlite") }, "\(files)")
+    }
+
+    func testPrivateAndLockedSpacesShowNoHistory() async throws {
+        let defaults = try makeDefaults()
+        let preferences = ActivityWatcherPreferences(isEnabled: true, meetingAudioCaptureEnabled: true)
+        preferences.save(to: defaults, notify: false)
+        let watcher = OhmMenuBarWatcher(
+            store: ContextBlockStore(
+                databaseURL: folder.appending(path: "context.sqlite"), preferencesProvider: { preferences }),
+            defaults: defaults, voiceDefaults: defaults)
+        watcher.isSecureInputActive = { false }
+        watcher.browserPrivacyProvider = { (false, false) }
+        _ = await watcher.keepDictation("ship the build", in: context("com.apple.Notes"))
+        let kept = await watcher.entries(limit: 5)
+        let entry = try XCTUnwrap(kept.first)
+
+        for (state, count) in [((true, false), 0), ((false, true), 0), ((false, false), 1)] {
+            watcher.browserPrivacyProvider = { state }
+            let recent = await watcher.entries(limit: 5)
+            let found = await watcher.entries(matching: "build", limit: 5)
+            let text = await watcher.text(of: entry)
+            let stats = await watcher.stats()
+            XCTAssertEqual(
+                [recent.count, found.count, text == nil ? 0 : 1, stats.revisionCount], .init(repeating: count, count: 4)
+            )
+        }
+    }
+
+    // MARK: - Actions - Meetings
+
+    func testAStoppedMeetingAsksNothingMoreAndLeavesTheNextOneAlone() async {
+        let monitor = BrowserSystemPermissionMonitor.shared
+        let previous = monitor.source
+        defer { monitor.source = previous }
+        for late in [BrowserSystemPermissionStatus.allowed, .denied] {
+            let (asked, asks) = AsyncStream.makeStream(of: BrowserSystemPermission.self)
+            let answers = [AsyncStream.makeStream(of: Void.self), AsyncStream.makeStream(of: Void.self)]
+            let turn = Mutex(0)
+            monitor.source = BrowserSystemPermissionSource(
+                status: { permission in
+                    asks.yield(permission)
+                    let index = turn.withLock { turn in
+                        defer { turn += 1 }
+                        return turn
+                    }
+                    guard index < answers.count else { return .denied }
+                    for await _ in answers[index].stream { break }
+                    return index == 0 ? late : .denied
+                }, isAllowedSync: { _ in false }, requestSystemPrompt: { _ in })
+            var requests = asked.makeAsyncIterator()
+            let meeting = ContextMeetingAudioCapture { _, _ in }
+
+            let first = Task { await meeting.start(with: OhmVoicePreferences()) }
+            _ = await requests.next()
+            await meeting.stop()
+            let second = Task { await meeting.start(with: OhmVoicePreferences()) }
+            _ = await requests.next()
+            answers[0].continuation.yield()
+            await first.value
+            XCTAssertTrue(meeting.isBusy)
+            XCTAssertNil(meeting.errorMessage)
+            XCTAssertEqual(turn.withLock { $0 }, 2, "The stopped meeting asked for something else")
+
+            answers[1].continuation.yield()
+            await second.value
+            XCTAssertFalse(meeting.isBusy)
+            XCTAssertNotNil(meeting.errorMessage)
+        }
     }
 
     // MARK: - Actions - Clipboard

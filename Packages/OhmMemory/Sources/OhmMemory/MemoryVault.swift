@@ -103,8 +103,8 @@ public actor MemoryVault {
     var approvalLedger: MemoryApprovalLedger?
     public nonisolated let allowsLearning: @Sendable (UUID?) async -> Bool
     let onNotesChanged: @Sendable () -> Void
-    /// Whether the added folders' pins are stored, as they are for the person's own vault alone.
-    let keepsFolderPins: Bool
+    /// The defaults that hold the added folders' pins, or nil to forget them with the index.
+    let externalPinSuite: String?
     let externalFoldersProvider: @Sendable () -> [String]
     /// The added notes folders' index, made on first use and dropped with the last folder or under memory pressure.
     var externalIndex: ExternalMemoryIndex?
@@ -125,12 +125,14 @@ public actor MemoryVault {
     }
 
     /// `externalFoldersProvider` names the notes folders read beside the vault. Without one, only the person's own
-    /// vault reads the folders they added.
+    /// vault reads the folders they added. `externalPinSuite` names the defaults that hold those folders' approved
+    /// identities, so that a folder put in the place of one is still refused after the index was let go.
     public init(
         rootDirectory: URL = MemoryVault.defaultRootDirectory,
         io: any MemoryVaultIO = DiskMemoryVaultIO(),
         searchIndex: MemorySearchIndex? = nil,
         externalFoldersProvider: (@Sendable () -> [String])? = nil,
+        externalPinSuite: String? = nil,
         onNotesChanged: @escaping @Sendable () -> Void = {},
         allowsLearning: @escaping @Sendable (UUID?) async -> Bool = { _ in true },
         nowProvider: @escaping @Sendable () -> Date = { Date() }
@@ -144,7 +146,7 @@ public actor MemoryVault {
         let isPersonsOwn = stdRoot == MemoryVault.defaultRootDirectory.standardizedFileURL
         self.onNotesChanged = onNotesChanged
         self.allowsLearning = allowsLearning
-        keepsFolderPins = isPersonsOwn
+        self.externalPinSuite = externalPinSuite ?? (isPersonsOwn ? ExternalMemoryPreferences.sharedSuiteName : nil)
         self.externalFoldersProvider =
             externalFoldersProvider ?? { isPersonsOwn ? ExternalMemoryPreferences.load() : [] }
         self.nowProvider = nowProvider

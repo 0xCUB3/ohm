@@ -177,6 +177,7 @@ final class OhmLocalMemoryBackend: BrowserMemoryBackend {
             externalFoldersProvider: {
                 externalFoldersEnabled ? ExternalMemoryPreferences.load() : []
             },
+            externalPinSuite: externalFoldersEnabled ? ExternalMemoryPreferences.sharedSuiteName : nil,
             onNotesChanged: { [weak self] in
                 Task { @MainActor in self?.onChange?() }
             }, allowsLearning: { [weak self] turnID in await self?.allowsLearning(turnID) == true })

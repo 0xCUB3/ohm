@@ -119,6 +119,63 @@ struct ExternalMemoryFoldersTests {
         #expect(afterReload.isEmpty)
     }
 
+    @Test("A vault of a named profile refuses a replaced folder after its index was let go")
+    func vaultKeepsPinsAcrossIndexes() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ohm-ext-vault-\(UUID().uuidString)", isDirectory: true)
+        let folder = root.appendingPathComponent("notes", isDirectory: true)
+        let note = folder.appendingPathComponent("delta.md")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try "# Delta\nApproved delta note".write(to: note, atomically: true, encoding: .utf8)
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        ExternalMemoryPreferences.save([folder.path], to: defaults, notify: false)
+        func vault(_ name: String, pinSuite: String?) -> MemoryVault {
+            let home = root.appendingPathComponent(name, isDirectory: true)
+            return MemoryVault(
+                rootDirectory: home,
+                searchIndex: MemorySearchIndex(databaseURL: home.appendingPathComponent(".index/memory.sqlite")),
+                externalFoldersProvider: { [folder.path] }, externalPinSuite: pinSuite)
+        }
+        let context = MemoryAccessContext(isPrivateSpace: false)
+        let profile = vault("profile", pinSuite: suite)
+        let id = try #require(await profile.externalNoteSummaries(context: context).first?.id)
+
+        // A vault that names no suite leaves the person's own preferences alone.
+        #expect(await vault("other", pinSuite: nil).externalNoteSummaries(context: context).count == 1)
+        #expect(ExternalMemoryPreferences.loadPins()[folder.path] == nil)
+
+        await profile.relieveMemoryPressure()
+        try FileManager.default.moveItem(at: folder, to: root.appendingPathComponent("moved"))
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try "# Delta\nSubstituted delta note".write(to: note, atomically: true, encoding: .utf8)
+        #expect(await profile.externalNoteSummaries(context: context).isEmpty)
+        #expect(await profile.readExternalNote(id: id, context: context) == nil)
+        #expect(try await profile.recall(query: "delta", context: context).isEmpty)
+    }
+
+    #if os(macOS)
+        @Test("An event that comes late never hides a note added since")
+        func lateEventKeepsNewNote() async throws {
+            let root = FileManager.default.temporaryDirectory
+                .appendingPathComponent("ohm-ext-late-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try "# Alpha\nFirst".write(
+                to: root.appendingPathComponent("alpha.md"), atomically: true, encoding: .utf8)
+            let index = ExternalMemoryIndex()
+            #expect(await index.candidates(in: [root.path], query: "alpha", limit: 5).count == 1)
+
+            try "# Epsilon\nSecond".write(
+                to: root.appendingPathComponent("epsilon.md"), atomically: true, encoding: .utf8)
+            // The callback of an earlier change runs before macOS says anything about this one.
+            await index.drainPendingEvents(for: root.path)
+            #expect(await index.candidates(in: [root.path], query: "epsilon", limit: 5).count == 1)
+            await index.close()
+        }
+    #endif
+
     @Test("Isolated sessions route ExternalMemoryPreferences to an isolated defaults suite")
     func isolatedSessionDefaultsSuite() {
         #expect(ExternalMemoryPreferences.defaultsSuiteName(for: [:]) == "app.ohm.browser")

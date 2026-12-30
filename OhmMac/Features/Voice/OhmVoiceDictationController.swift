@@ -224,7 +224,10 @@ final class OhmVoiceDictationController {
     /// Asks for microphone and speech recognition once through Ohm's permission flow, and opens the guide if denied.
     private func authorizeForComposer() async -> Bool {
         for permission in [BrowserSystemPermission.microphone, .speechRecognition] {
+            guard phase == .starting, !Task.isCancelled else { return false }
             guard await BrowserSystemPermissionMonitor.shared.ask(permission) else {
+                // Canceled while macOS asked.
+                guard phase == .starting, !Task.isCancelled else { return false }
                 BrowserPermissionGuide.shared.show(permission)
                 return false
             }
@@ -234,7 +237,7 @@ final class OhmVoiceDictationController {
 
     private func listen() async {
         do throws(ContextMeetingAudioCapture.Failure) {
-            try await ContextMeetingAudioCapture.authorize()
+            try await ContextMeetingAudioCapture.authorize { phase == .starting && !Task.isCancelled }
             // Canceled while macOS asked.
             guard phase == .starting, !Task.isCancelled else { return }
             try startChannel()

@@ -335,7 +335,7 @@
         }
 
         private struct StatsRequest: Equatable {
-            let isPrivate: Bool
+            let context: MemoryAccessContext
             let revision: Int
         }
 
@@ -372,6 +372,7 @@
 
         private var emptyMessage: LocalizedStringResource? {
             if watcher.accessContext.isPrivateSpace { return "The history stays closed in a Private Space." }
+            if watcher.accessContext.isLockedSpace { return "The history stays closed in a Locked Space." }
             guard content?.isEmpty == true else { return nil }
             if !request.query.isEmpty { return "No Results" }
             return stats.revisionCount == 0 ? "Nothing Recorded Yet" : "Nothing Recorded"
@@ -410,10 +411,13 @@
                     .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
             }
             .task(id: request) { await load() }
-            .task(id: StatsRequest(isPrivate: request.context.isPrivateSpace, revision: request.revision)) {
+            .task(id: StatsRequest(context: request.context, revision: request.revision)) {
                 await loadStats()
             }
-            .onChange(of: watcher.accessContext) { request.context = $1 }
+            .onChange(of: watcher.accessContext) {
+                request.context = $1
+                if $1.blocked { close() }
+            }
             .onChange(of: watcher.episodeToShow, initial: true) { if let episode = $1 { go(to: episode) } }
             .onReceive(
                 NotificationCenter.default.publisher(for: ActivityWatcherPreferences.historyDidChangeNotification)
@@ -552,9 +556,15 @@
                 if isCut, episodes.count > 1 { episodes.removeLast() }
                 next = .sessions(episodes)
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, request.context == watcher.accessContext else { return }
             (content, hasEarlier, readRevision) = (next, isCut, request.revision)
             arrive()
+        }
+
+        /// Takes everything read off the screen, once a Private or Locked Space closes the history.
+        private func close() {
+            (content, hasEarlier, stats) = (nil, false, .empty)
+            (openEpisode, openEntries, destination) = (nil, [], nil)
         }
 
         /// Opens the episode picked in the menu bar, or the one it is a part of here, where the whole day is read.
@@ -571,7 +581,7 @@
         private func loadStats() async {
             if stats.revisionCount > 0 { try? await Task.sleep(for: ContextAwarenessPopoverView.changeDelay) }
             guard !Task.isCancelled else { return }
-            let current = request.context.isPrivateSpace ? .empty : await watcher.stats()
+            let current = await watcher.stats()
             if !Task.isCancelled { stats = current }
         }
 
@@ -906,7 +916,9 @@
                         }
                         .labelsHidden().fixedSize()
                         Spacer()
-                        Text(verbatim: stats.summary).foregroundStyle(.secondary).monospacedDigit()
+                        if !watcher.accessContext.blocked {
+                            Text(verbatim: stats.summary).foregroundStyle(.secondary).monospacedDigit()
+                        }
                     }
                     Divider()
                     permissions
@@ -921,7 +933,7 @@
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .scrollBounceBehavior(.basedOnSize)
-            .task { stats = await watcher.stats() }
+            .task(id: watcher.accessContext) { stats = await watcher.stats() }
             .onReceive(
                 NotificationCenter.default.publisher(for: ActivityWatcherPreferences.historyDidChangeNotification)
             ) { _ in Task { stats = await watcher.stats() } }

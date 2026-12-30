@@ -108,7 +108,7 @@ extension MemoryVault {
             externalIndex
             ?? ExternalMemoryIndex(
                 databaseURL: externalIndexDatabaseURL,
-                pinSuite: keepsFolderPins ? ExternalMemoryPreferences.sharedSuiteName : nil,
+                pinSuite: externalPinSuite,
                 foldersProvider: externalFoldersProvider)
         externalIndex = index
         return (index, folders)

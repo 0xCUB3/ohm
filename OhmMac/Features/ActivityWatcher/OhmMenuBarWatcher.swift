@@ -185,9 +185,10 @@ final class OhmMenuBarWatcher: NSObject {
         onAskHistory != nil && OhmAIFeatures.shared.isEnabled && !gate.isPrivateSpace && !gate.isLockedSpace
     }
 
-    /// What reads the history for the person here. A Private Space reads nothing.
+    /// What reads the history for the person here. A Private or Locked Space reads nothing.
     var accessContext: MemoryAccessContext {
-        MemoryAccessContext(spaceID: shownSpaceID?.uuidString, isPrivateSpace: gate.isPrivateSpace)
+        MemoryAccessContext(
+            spaceID: shownSpaceID?.uuidString, isPrivateSpace: gate.isPrivateSpace, isLockedSpace: gate.isLockedSpace)
     }
 
     /// Whether anything may be recorded at all now, whatever is in front.
@@ -350,20 +351,29 @@ final class OhmMenuBarWatcher: NSObject {
         matching query: String = "", kinds: Set<ContextCaptureKind>? = nil, limit: Int, since start: Date? = nil,
         before date: Date? = nil
     ) async -> [ContextEntry] {
-        let context = accessContext
-        if query.isEmpty {
-            return
-                ((try? await store.recent(limit: limit, since: start, before: date, kinds: kinds, context: context))
-                ?? []).map(ContextEntry.init)
+        let found = await read { [store] context in
+            query.isEmpty
+                ? try await store.recent(limit: limit, since: start, before: date, kinds: kinds, context: context)
+                : try await store.search(query: query, limit: limit, kinds: kinds, context: context).map(\.revision)
         }
-        return
-            ((try? await store.search(query: query, limit: limit, kinds: kinds, context: context)) ?? [])
-            .map { ContextEntry($0.revision) }
+        return (found ?? []).map(ContextEntry.init)
+    }
+
+    /// Reads the history as the person may see it now. Nothing comes of it when that changes meanwhile.
+    private func read<Found: Sendable>(
+        _ body: (MemoryAccessContext) async throws -> Found
+    ) async -> Found? {
+        refresh()
+        let context = accessContext
+        guard !context.blocked, let found = try? await body(context), context == accessContext else { return nil }
+        return found
     }
 
     /// A part of what `entry` holds, word for word, from `offset` on.
     func text(of entry: ContextEntry, from offset: Int = 0, length: Int = 12_000) async -> ContextRevisionText? {
-        try? await store.readRevision(id: entry.id, offset: offset, maxChars: length, context: accessContext)
+        await read { [store] in
+            try await store.readRevision(id: entry.id, offset: offset, maxChars: length, context: $0)
+        } ?? nil
     }
 
     /// Copies all of `entry`. What goes on the pasteboard is in the history already.
@@ -373,7 +383,7 @@ final class OhmMenuBarWatcher: NSObject {
         clipboard.passOver()
     }
 
-    func stats() async -> ContextStoreStats { (try? await store.stats()) ?? .empty }
+    func stats() async -> ContextStoreStats { await read { [store] _ in try await store.stats() } ?? .empty }
 
     /// Clears recorded context history for `range`.
     func clearHistory(_ range: ActivityClearRange) async {

@@ -267,7 +267,7 @@ public struct MemoryAccessContext: Sendable, Equatable, Hashable, Codable {
         get { lockedSpace == true }
         set { lockedSpace = newValue }
     }
-    var blocked: Bool { isPrivateSpace || isLockedSpace }
+    public var blocked: Bool { isPrivateSpace || isLockedSpace }
     public var origin: String?
     public var host: String?
     public var projectSlug: String?
