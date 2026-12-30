@@ -130,12 +130,32 @@ struct ActivityWatcherGateTests {
             ("company.thebrowser.Browser", "Example — Incognito"),
             ("company.thebrowser.dia", "Example (Private)"),
             ("app.zen-browser.zen", "Example (Private Browsing)"),
+            ("app.zen-browser.zen", "Example — Zen Browser Private Browsing"),
+            ("org.mozilla.nightly", "Example — Firefox Nightly Private Browsing"),
+            ("io.gitlab.librewolf-community", "Example — LibreWolf Private Browsing"),
+            ("com.duckduckgo.macos.browser", "Example — Fire Window"),
+            ("com.apple.Safari", "Startseite, Privates Surfen"),
+            ("com.google.Chrome", "Example - Google Chrome (Inkognito)"),
+            ("org.mozilla.firefox", "Exemple — Navigation privée"),
+            ("org.mozilla.firefox", "Beispiel — Mozilla Firefox Privater Modus"),
+            ("com.google.Chrome", "Ejemplo (Incógnito)"),
+            ("com.google.Chrome", "Esempio (In incognito)"),
+            ("com.google.Chrome", "Exemplo (Anônima)"),
+            ("com.apple.Safari", "Voorbeeld — Privénavigatie"),
+            ("org.mozilla.firefox", "Przykład — Prywatne przeglądanie"),
+            ("com.apple.Safari", "スタートページ、プライベートブラウズ"),
+            ("com.google.Chrome", "示例 - Google Chrome（无痕）"),
+            ("com.google.Chrome", "예시 (시크릿)"),
             ("org.chromium.Chromium", "Example - Incognito"),
             ("com.kagi.kagimacOS", "Private Window"),
         ] {
             #expect(
                 ActivityWatcherExclusion.match(bundleID: bundle, appName: nil, windowTitle: title) == .privateWindow)
         }
+        #expect(
+            ActivityWatcherExclusion.isExcluded(
+                bundleID: "example.registered-browser", appName: nil, windowTitle: "Example (Private)",
+                isWebBrowser: true))
     }
 
     @Test("Ordinary windows can discuss private browsing without being excluded")
@@ -143,6 +163,12 @@ struct ActivityWatcherGateTests {
         for (bundle, title) in [
             ("com.google.Chrome", "How Incognito Mode Works - Example"),
             ("com.google.Chrome", "Incognito Mode Explained - Wikipedia"),
+            ("com.google.Chrome", "Private browsing - Wikipedia - Google Chrome"),
+            ("com.google.Chrome", "Incognito - Wikipedia"),
+            ("com.google.Chrome", "[Private] Q3 plan - Google Docs - Google Chrome"),
+            ("com.google.Chrome.app.notes", "Notes (Private)"),
+            ("com.google.ChromeHelper", "Example (Incognito)"),
+            ("com.apple.SafariServices", "Private Browsing"),
             ("com.apple.Safari", "Private Browsing tips"),
             ("com.duckduckgo.macos.browser", "Example"),
             ("com.apple.Terminal", "Private notes"),

@@ -154,7 +154,17 @@ final class OhmMenuBarWatcher: NSObject {
     @ObservationIgnored private lazy var notifications = ContextNotificationCapture { [weak self] in
         self?.record($0)
     }
-    @ObservationIgnored private var follower: ActivityWindowFollower?
+    @ObservationIgnored private var follower: ActivityWindowFollower? {
+        didSet {
+            if let follower, follower.tracksFocus, let frontApp, frontApp.pid == follower.pid,
+                ActivitySnapshotReader.isWebBrowser(frontApp.app.bundleID)
+            {
+                clipboard.followBrowser(follower.pid)
+            } else {
+                clipboard.followBrowser(nil)
+            }
+        }
+    }
     @ObservationIgnored private var browserFocusChange = 0
     @ObservationIgnored private var pageWatch = 0
     @ObservationIgnored private var accessWatch = 0
@@ -552,7 +562,7 @@ final class OhmMenuBarWatcher: NSObject {
             let window = await ActivitySnapshotReader.window(of: pid)
             guard mayReadText(of: window, in: app), allows(app, window: window) else { return }
             let content = await ActivitySnapshotReader.accessibilityText(of: pid, in: window)
-            guard !ActivitySnapshotReader.isBlind(content.text), await isUnchanged(window, pid: pid),
+            guard !ActivitySnapshotReader.isBlind(content.text), await isUnchanged(window, in: app, pid: pid),
                 allows(app, window: window)
             else { return }
             await record(app, window: window, content: content, trigger: .appSwitch)
@@ -688,13 +698,13 @@ final class OhmMenuBarWatcher: NSObject {
         var withheld: ActivityWatcherEvent.TextWithheld?
         if preferences.screenTextCaptureEnabled {
             if mayReadText(of: window, in: app) {
-                (content, withheld) = await readText(of: window, pid: pid)
+                (content, withheld) = await readText(of: window, in: app, pid: pid)
             } else {
                 withheld = .unknownAddress
             }
         }
         // The page may have become an excluded one while its text was read.
-        let isUnchanged = await isUnchanged(window, pid: pid)
+        let isUnchanged = await isUnchanged(window, in: app, pid: pid)
         guard !Task.isCancelled else { return }
         guard isUnchanged else { return scheduleCapture() }
         refresh()
@@ -708,21 +718,23 @@ final class OhmMenuBarWatcher: NSObject {
         window.url != nil || !ActivitySnapshotReader.isWebBrowser(app.bundleID)
     }
 
-    private func isUnchanged(_ window: ActivityWindow, pid: pid_t) async -> Bool {
+    private func isUnchanged(_ window: ActivityWindow, in app: ActivityApp, pid: pid_t) async -> Bool {
         let after = await ActivitySnapshotReader.window(of: pid)
-        return after == window
+        // A browser title carries privacy information. Native titles may tick while the document stays put.
+        if ActivitySnapshotReader.isWebBrowser(app.bundleID) { return after == window }
+        return after.id == window.id && after.url == window.url && after.focused == window.focused
     }
 
     /// The window's text from Accessibility, or recognized from the screen when the app shares next to none.
     private func readText(
-        of window: ActivityWindow, pid: pid_t
+        of window: ActivityWindow, in app: ActivityApp, pid: pid_t
     ) async -> (ActivityText, ActivityWatcherEvent.TextWithheld?) {
         // Another reading may ask the gate while this one waits.
         let (readsApp, readsScreen) = (gate.lastAccessibilityTextAllowed, gate.lastScreenTextAllowed)
         var content = ActivityText.empty
         if readsApp { content = await ActivitySnapshotReader.accessibilityText(of: pid, in: window) }
         guard !Task.isCancelled, ActivitySnapshotReader.isBlind(content.text) else { return (content, nil) }
-        guard readsScreen, window.id != nil, await isUnchanged(window, pid: pid) else {
+        guard readsScreen, window.id != nil, await isUnchanged(window, in: app, pid: pid) else {
             return (content, hasScreenRecording ? nil : .screenRecordingOff)
         }
         let recognized = await ActivitySnapshotReader.recognizeWindowText(in: window, pid: pid)
@@ -782,7 +794,7 @@ final class OhmMenuBarWatcher: NSObject {
             let window = await ActivitySnapshotReader.window(of: pid)
             guard mayReadText(of: window, in: app), permits(app, window: window),
                 gate.lastAccessibilityTextAllowed, let capture = await read(window),
-                await isUnchanged(window, pid: pid), permits(app, window: window)
+                await isUnchanged(window, in: app, pid: pid), permits(app, window: window)
             else { return }
             await save(capture, from: app)
         }
@@ -804,7 +816,7 @@ final class OhmMenuBarWatcher: NSObject {
         let spaceID = isOhm ? shownSpaceID : nil
         let ohmPage = isOhm && copy.sourceURL == nil ? OhmPage.inFront : nil
         let sourcePID = copy.pid
-        let isOtherBrowser = !isOhm && ActivitySnapshotReader.isWebBrowser(copy.app.bundleID)
+        let isOtherBrowser = ActivitySnapshotReader.isWebBrowser(copy.app.bundleID)
         let focusAtCopy = browserFocusChange
         Task(priority: .utility) {
             let addresses: [String?] = [
@@ -911,18 +923,20 @@ final class OhmMenuBarWatcher: NSObject {
     private func decide(
         _ app: ActivityApp, addresses: [String?] = [], window: ActivityWindow? = nil
     ) -> (isAllowed: Bool, match: ActivityExclusionMatch?) {
+        let browser = window != nil && ActivitySnapshotReader.isWebBrowser(app.bundleID)
         var match = ([window?.url] + addresses).lazy.compactMap { [preferences] address in
             ActivityWatcherExclusion.match(
                 bundleID: app.bundleID, appName: app.name, url: address, windowTitle: window?.title,
+                isWebBrowser: browser,
                 userExcludedBundleIDs: preferences.excludedApps, userExcludedDomains: preferences.excludedDomains)
         }.first
-        if match == nil, let window, ActivityWatcherExclusion.isKnownBrowser(app.bundleID) {
+        if match == nil, let window, browser {
             // Safari and Chrome can expose the privacy marker only in AXTitle, never in CGWindowName.
             if window.accessibilityTitle.isEmpty {
                 match = .unknownWindowPrivacy
             } else if !window.listedTitle.isEmpty, window.listedTitle != window.title {
                 match = ActivityWatcherExclusion.match(
-                    bundleID: app.bundleID, appName: app.name, windowTitle: window.listedTitle)
+                    bundleID: app.bundleID, appName: app.name, windowTitle: window.listedTitle, isWebBrowser: true)
             }
         }
         let isAllowed = gate.evaluateCapture(
@@ -1091,7 +1105,7 @@ final class OhmMenuBarWatcher: NSObject {
                 in: ActivityElement(element: field), window: window)
             if let selection = context.selection { context.selection = await ActivityPrivateText.redact(selection) }
         }
-        guard await isUnchanged(window, pid: pid) else { return closed }
+        guard await isUnchanged(window, in: app, pid: pid) else { return closed }
         return context
     }
 

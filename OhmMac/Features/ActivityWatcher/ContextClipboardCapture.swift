@@ -37,6 +37,7 @@ final class ContextClipboardCapture {
     /// Whether what `app` copied at `url` may be read now.
     private let permits: @MainActor (ActivityApp, String?) -> Bool
     private let record: @MainActor (Copy) -> Void
+    private var followedBrowserPID: pid_t?
     private var seenChange = 0
     private var watching: Task<Void, Never>?
 
@@ -68,6 +69,13 @@ final class ContextClipboardCapture {
         }
     }
 
+    /// Copies made before focus tracking started cannot be attributed to the window now in front.
+    func followBrowser(_ pid: pid_t?) {
+        guard pid != followedBrowserPID else { return }
+        if pid != nil { passOver() }
+        followedBrowserPID = pid
+    }
+
     /// Leaves out what is on the pasteboard now.
     func passOver() { seenChange = pasteboard.changeCount }
 
@@ -75,12 +83,16 @@ final class ContextClipboardCapture {
     func look(from app: ActivityApp, pid: pid_t? = nil, url: String? = nil, recordedURL: String? = nil) {
         guard watching != nil, pasteboard.changeCount != seenChange else { return }
         passOver()
+        if ActivitySnapshotReader.isWebBrowser(app.bundleID) {
+            guard let pid, pid == followedBrowserPID else { return }
+        }
         guard permits(app, url), let types = pasteboard.types, !types.contains(.fileURL),
             !types.contains(where: { type in Self.withheldTypes.contains { type.rawValue.lowercased().hasPrefix($0) } })
         else { return }
         if #available(macOS 15.4, *), pasteboard.accessBehavior != .alwaysAllow { return }
         if types.contains(Self.sourceType), let source = pasteboard.string(forType: Self.sourceType),
-            !permits(ActivityApp(bundleID: source, name: ""), url)
+            (source != app.bundleID && ActivitySnapshotReader.isWebBrowser(source))
+                || !permits(ActivityApp(bundleID: source, name: ""), url)
         {
             return
         }

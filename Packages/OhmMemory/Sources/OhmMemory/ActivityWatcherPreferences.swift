@@ -228,7 +228,24 @@ public struct ActivityWatcherExclusion: Sendable, Equatable {
         "net.waterfox.waterfox", "com.kagi.kagimacos", "net.imput.helium", "com.sigmaos.sigmaos.macos",
         "ai.perplexity.comet", "com.duckduckgo.macos.browser", "org.mozilla.nightly",
         "org.mozilla.librewolf", "io.gitlab.librewolf-community", "com.openai.atlas",
+        "com.apple.safaritechnologypreview", "org.mozilla.firefoxdeveloperedition", "com.operasoftware.operagx",
     ]
+
+    /// Browser UI language can differ from Ohm's, so check all supported markers on every Mac.
+    private static let privateBrowsingModes = [
+        "private browsing", "privates surfen", "privater modus", "navigation privée", "navegación privada",
+        "navigazione privata", "navegação privada", "privénavigatie", "prywatne przeglądanie",
+        "przeglądanie prywatne", "tryb prywatny", "プライベートブラウズ", "プライベートブラウジング", "隐私浏览", "私密瀏覽",
+        "개인정보 보호", "사생활 보호 모드",
+    ]
+    private static let privateWindowMarkers = Set(privateBrowsingModes).union([
+        "private", "private window", "private window with tor", "private with tor", "private browsing with tor",
+        "incognito", "incognito window", "incognito browsing", "inprivate", "inprivate window", "inprivate browsing",
+        "fire window", "inkognito", "privates fenster", "inkognitofenster", "fenêtre privée", "incógnito",
+        "ventana privada", "in incognito", "navigazione in incognito", "finestra anonima", "anônima", "janela anônima",
+        "navegação anônima", "privévenster", "シークレット", "シークレット モード", "无痕", "無痕", "隐私", "私密",
+        "无痕浏览", "無痕瀏覽", "시크릿", "시크릿 모드",
+    ])
 
     /// The system's own password and sign-in prompts, among the bundle identifiers above.
     private static let signInPromptBundleIDs: Set<String> = [
@@ -240,18 +257,30 @@ public struct ActivityWatcherExclusion: Sendable, Equatable {
     /// Includes browser channels that may not be registered as HTML handlers.
     public static func isKnownBrowser(_ bundleID: String) -> Bool {
         let bundle = bundleID.lowercased()
-        return browserBundleIDs.contains(bundle) || browserBundlePrefixes.contains(where: bundle.hasPrefix)
+        guard !bundle.hasPrefix("com.google.chrome.app.") else { return false }
+        return browserBundleIDs.contains(bundle)
+            || browserBundlePrefixes.contains { bundle == $0 || bundle.hasPrefix($0 + ".") }
     }
 
-    /// Match browser decorations, not prose about private browsing in a page title.
-    private static func hasPrivateMarker(_ windowTitle: String) -> Bool {
+    /// Only the trailing decoration belongs to the browser. Safari can also lead with its private mode.
+    private static func hasPrivateMarker(_ windowTitle: String, bundle: String) -> Bool {
         let title = windowTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if title.contains(/[(\[](incognito|inprivate|private)( browsing| window)?( with tor)?[)\]]/) { return true }
-        return title.split(separator: /\s+[-–—]\s+|,\s+/).contains {
-            $0.wholeMatch(
-                of: /(?:mozilla firefox )?(?:incognito|inprivate|private)(?: browsing| window)?(?: with tor)?/)
-                != nil
+        if bundle == "com.apple.safari" || bundle == "com.apple.safaritechnologypreview" {
+            if let prefix = title.firstRange(of: " — "),
+                privateBrowsingModes.contains(String(title[..<prefix.lowerBound]))
+            {
+                return true
+            }
         }
+        // Edge can put [InPrivate] immediately before its own name.
+        if title.contains(/\[inprivate\]\s+[-–—]\s+microsoft edge(?: (?:beta|dev|canary))?$/) { return true }
+        if let suffix = title.firstMatch(of: /[（(\[]([^）)\]]+)[）)\]]$/) {
+            return privateWindowMarkers.contains(String(suffix.1))
+        }
+        guard let suffix = title.split(separator: /\s+[-–—]\s+|[,、，]\s*/).last else { return false }
+        if privateWindowMarkers.contains(String(suffix)) { return true }
+        // Firefox derivatives append their own name before the mode.
+        return privateBrowsingModes.contains { suffix.hasSuffix(" " + $0) }
     }
 
     /// Whether a built-in or user exclusion protects this app, window or URL.
@@ -260,11 +289,12 @@ public struct ActivityWatcherExclusion: Sendable, Equatable {
         appName: String?,
         url: String? = nil,
         windowTitle: String? = nil,
+        isWebBrowser: Bool = false,
         userExcludedBundleIDs: [String] = [],
         userExcludedDomains: [String] = []
     ) -> Bool {
         match(
-            bundleID: bundleID, appName: appName, url: url, windowTitle: windowTitle,
+            bundleID: bundleID, appName: appName, url: url, windowTitle: windowTitle, isWebBrowser: isWebBrowser,
             userExcludedBundleIDs: userExcludedBundleIDs, userExcludedDomains: userExcludedDomains) != nil
     }
 
@@ -274,6 +304,7 @@ public struct ActivityWatcherExclusion: Sendable, Equatable {
         appName: String?,
         url: String? = nil,
         windowTitle: String? = nil,
+        isWebBrowser: Bool = false,
         userExcludedBundleIDs: [String] = [],
         userExcludedDomains: [String] = []
     ) -> ActivityExclusionMatch? {
@@ -281,7 +312,11 @@ public struct ActivityWatcherExclusion: Sendable, Equatable {
         let normalizedApp = appName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
 
         if normalizedBundle == "org.torproject.torbrowser" || normalizedApp == "tor browser" { return .privateWindow }
-        if let windowTitle, isKnownBrowser(normalizedBundle), hasPrivateMarker(windowTitle) { return .privateWindow }
+        if let windowTitle, isWebBrowser || isKnownBrowser(normalizedBundle),
+            hasPrivateMarker(windowTitle, bundle: normalizedBundle)
+        {
+            return .privateWindow
+        }
 
         if !normalizedBundle.isEmpty {
             if signInPromptBundleIDs.contains(normalizedBundle) { return .signInPrompt }

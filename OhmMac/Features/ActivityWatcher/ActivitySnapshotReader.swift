@@ -222,7 +222,8 @@ enum ActivitySnapshotReader {
     }
 
     @MainActor static func isWebBrowser(_ bundleID: String) -> Bool {
-        ActivityWatcherExclusion.isKnownBrowser(bundleID) || webBrowserBundleIDs.contains(bundleID)
+        guard bundleID != ActivityApp.current.bundleID else { return false }
+        return ActivityWatcherExclusion.isKnownBrowser(bundleID) || webBrowserBundleIDs.contains(bundleID)
     }
 
     // MARK: - Actions - Window
@@ -578,13 +579,13 @@ enum ActivitySnapshotReader {
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
             let windows = content.windows.filter { $0.owningApplication?.processID == pid && $0.windowLayer == 0 }
             guard let window = windows.first(where: { $0.windowID == snapshot.id }) else { return nil }
-            if let bundle = window.owningApplication?.bundleIdentifier, ActivityWatcherExclusion.isKnownBrowser(bundle)
-            {
+            if let bundle = window.owningApplication?.bundleIdentifier, await isWebBrowser(bundle) {
                 // CG titles can be identical for a regular and a private window. Never guess which one to OCR.
                 guard let focused = snapshot.focused,
                     let bounds = await reading({ frame(attribute(focused.element, "AXFrame")) }),
                     window.frame == bounds, windows.count(where: { $0.frame == bounds }) == 1,
-                    !ActivityWatcherExclusion.isExcluded(bundleID: bundle, appName: nil, windowTitle: window.title)
+                    !ActivityWatcherExclusion.isExcluded(
+                        bundleID: bundle, appName: nil, windowTitle: window.title, isWebBrowser: true)
                 else { return nil }
             }
             let filter = SCContentFilter(desktopIndependentWindow: window)
@@ -696,6 +697,7 @@ final class ActivityWindowFollower {
 
     let pid: pid_t
     let readsText: Bool
+    private(set) var tracksFocus = false
     private let application: AXUIElement
     private var window: AXUIElement?
     private var focused: AXUIElement?
@@ -724,7 +726,8 @@ final class ActivityWindowFollower {
         guard AXObserverCreate(pid, heard, &observer) == .success, let observer else { return nil }
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
         for name in readsText ? Self.appNotifications : [kAXFocusedWindowChangedNotification] {
-            AXObserverAddNotification(observer, application, name as CFString, context)
+            let result = AXObserverAddNotification(observer, application, name as CFString, context)
+            if name == kAXFocusedWindowChangedNotification { tracksFocus = result == .success }
         }
         if readsText { focused = ActivitySnapshotReader.focusedElement(of: application) }
         followWindow()
