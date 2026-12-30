@@ -99,10 +99,6 @@ extension BrowserRootModel {
         Task { await pages.reconcileContentBlocking() }
     }
 
-    func reconcilePages() {
-        pages.reconcile()
-    }
-
     func hostWindowFocusChanged(_ isFocused: Bool) {
         guard !pages.publishesPageMetadataCentrally else { return }
         pages.setWindowFocused(isFocused)
@@ -146,8 +142,23 @@ extension BrowserRootModel {
     }
 
     var isShowingAskSurface: Bool {
-        OhmAIFeatures.shared.isEnabled && !browser.isPrivateBrowsing && !selectedSpaceIsLocked
-            && browser.shownTab?.nativeView == .ask
+        Self.offersAsk(in: browser, access: spaceAccess) && browser.shownTab?.nativeView == .ask
+    }
+
+    /// Whether what `browser` shows can go to Ask. A private window, a locked Space and Ohm without AI can't.
+    static func offersAsk(in browser: BrowserStore, access: BrowserSpaceAccessController) -> Bool {
+        OhmAIFeatures.shared.isEnabled && !browser.isPrivateBrowsing
+            && browser.shownSpace.map(access.isLocked) != true
+    }
+
+    func canUseAsk(through ohm: OhmIntelligenceHost?) -> Bool {
+        ohm != nil && Self.offersAsk(in: browser, access: spaceAccess)
+    }
+
+    /// Whether another Mac's screen is there to view, from anywhere but a private window or a locked Space.
+    func canViewScreen(through ohm: OhmIntelligenceHost?) -> Bool {
+        !browser.isPrivateBrowsing && !selectedSpaceIsLocked
+            && ohm?.intelligence?.deviceLink.pairedMacs.contains(where: \.isReachable) == true
     }
 
     func openNewTab() {

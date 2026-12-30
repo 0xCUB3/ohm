@@ -10,6 +10,20 @@ enum OrbitPaletteNavigationAction {
     case commitDirect(CommitPalettePick)
     case commitPick(CommitPalettePick, fallbackInput: String)
     case openAddress(String)
+
+    /// Whether the core would put this beside the tab the unlocked Space on show has.
+    @MainActor
+    func canOpenInSplit(in browser: BrowserStore, access: BrowserSpaceAccessController) -> Bool {
+        guard let space = browser.shownSpace, !access.isLocked(space), let shown = browser.shownTab,
+            !shown.isStartPage
+        else { return false }
+        let assignment = BrowserSpaceRuntimeAssignment(space: space)
+        switch self {
+        case .switchToTab(let tabID): return browser.canSplitTabWithSelectedTab(tabID, matching: assignment)
+        case .commitPick, .openAddress: return browser.canOpenLinkInSplit(joining: shown.id, matching: assignment)
+        case .copyText, .switchToSpace, .commitDirect: return false
+        }
+    }
 }
 
 struct OrbitPaletteNavigationItem: Identifiable {
@@ -80,7 +94,7 @@ struct OrbitPaletteNavigationItem: Identifiable {
     }
 }
 
-/// Which results the Spaces let through as they are locked now. Take one for each list of results, and another before
+/// Which results the Spaces let through as they are locked now, and as their closed tabs are. Take one for each list of results, and another before
 /// a result opens.
 @MainActor
 struct OrbitPaletteSpaceAccess {
@@ -133,18 +147,21 @@ struct OrbitPaletteSpaceAccess {
 
     // MARK: - Actions
 
-    /// The items that reach nothing only a locked Space holds, in order. Each history is read at most once for them all.
+    /// The items that reach nothing only a locked Space holds, nor a tab the person deleted, in order. Each history is
+    /// read at most once for them all.
     func allowed(_ items: [OrbitPaletteNavigationItem]) -> [OrbitPaletteNavigationItem] {
         guard let shownSpace else { return [] }
-        guard !lockedSpaces.isEmpty else { return items }
         let reaches = items.map(Reach.init)
+        let archivedIDs = Set(reaches.compactMap(\.archivedTabID))
+        let closedIDs =
+            archivedIDs.isEmpty
+            ? [] : unlockedSpaces.reduce(into: Set<UUID>()) { $0.formUnion($1.archive.recentlyClosedIDs) }
+        func isClosed(_ reach: Reach) -> Bool { reach.archivedTabID.map(closedIDs.contains) ?? true }
+        guard !lockedSpaces.isEmpty else { return zip(items, reaches).filter { isClosed($1) }.map(\.0) }
         let lockedIDs = Set(lockedSpaces.map(\.id))
         let addresses = Set(reaches.compactMap(\.visitedAddress))
         let hiddenAddresses = Self.visited(
             addresses.subtracting(Self.visited(addresses, in: unlockedSpaces)), in: lockedSpaces)
-        let hiddenArchivedIDs =
-            reaches.contains { $0.archivedTabID != nil }
-            ? Set(lockedSpaces.flatMap { $0.archive.entries.map(\.tab.id) }) : []
         func isHidden(_ tabID: UUID) -> Bool {
             shownSpace.shownTab(tabID) == nil
                 && lockedSpaces.contains { $0.tabs.model(tabID) != nil || $0.folders.model(tabID) != nil }
@@ -152,7 +169,7 @@ struct OrbitPaletteSpaceAccess {
         return zip(items, reaches).compactMap { item, reach in
             guard lockedIDs.isDisjoint(with: reach.spaceIDs),
                 reach.tabID.map(isHidden) != true,
-                reach.archivedTabID.map(hiddenArchivedIDs.contains) != true,
+                isClosed(reach),
                 reach.visitedAddress.map(hiddenAddresses.contains) != true
             else { return nil }
             return item
@@ -282,13 +299,16 @@ final class OrbitPaletteSearchEngine {
     }
 
     // A key event can arrive before ranking finishes for the new field value.
-    func rows(for text: String) -> [PaletteRankedRow] { text == lastQueryText ? rankedRows : [] }
+    func rows(for text: String) -> [PaletteRankedRow] { isSettled(for: text) ? rankedRows : [] }
+    func isSettled(for text: String) -> Bool { text == lastQueryText }
 
     /// Keep the panel mounted during a prefix edit; resolve actions through rows(for:) or item(_:for:) with live text.
     func displayRows(for text: String, origin: PaletteOrigin) -> [PaletteRankedRow] {
+        // Read before the text is compared, so that whoever kept no rows hears of the ones that come.
         _ = displayRevision
+        let ranked = rankedRows
         guard rankedOrigin == origin else { return [] }
-        return Self.isEdit(text, of: lastQueryText) ? rankedRows : rows(for: text)
+        return isSettled(for: text) || Self.isEdit(text, of: lastQueryText) ? ranked : []
     }
 
     private static func isEdit(_ text: String, of earlier: String) -> Bool {

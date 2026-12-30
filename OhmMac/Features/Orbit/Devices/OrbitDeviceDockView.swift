@@ -29,6 +29,11 @@ struct OrbitDeviceDockView: View {
     var pendingRequestedDeviceID: String?
     var openError: (deviceID: String, message: String)?
     var onRetryOpen: ((String) -> Void)?
+    /// Opens a device picked from the menu, or lists this Mac's and opens a running one where none is. Both go through
+    /// the dock's state, which knows whether it is still there for them.
+    let onPick: (String) -> Void
+    let onFindDevices: (_ rescanning: Bool) async -> OhmDeviceDiscoveryReport
+    let onShutDown: (String) -> Void
     var onSendScreenshotToAsk: ((OhmDeviceScreenshotResult) async -> Bool)?
     var onAgentLeaseChange: ((Bool) -> Void)?
     var onCollapse: (() -> Void)?
@@ -39,7 +44,6 @@ struct OrbitDeviceDockView: View {
     @State private var activeLeases: [String: [String]] = [:]
     @State private var isRefreshing = false
     @State private var isPickerHovered = false
-    @State private var bootingName: String?
     @State private var isCapturing = false
     @State private var orientationIndex = 0
     @State private var appearance: OhmDeviceAppearance = .light
@@ -106,7 +110,7 @@ struct OrbitDeviceDockView: View {
                 lastLeaseRefreshID = id
                 let report = await controller.listDevices(forceRefresh: true)
                 guard !Task.isCancelled, activeDevice?.id == id else { return }
-                await applyDiscoveryReport(report, allowAutoSelect: false)
+                await show(report)
             }
         }
         .task(id: status?.id) {
@@ -185,7 +189,7 @@ struct OrbitDeviceDockView: View {
             if let onCollapse {
                 dockButton("arrow.down.right.and.arrow.up.left", "Collapse to Chat", true, onCollapse)
             }
-            dockButton("xmark", "Close Device Dock", true, closeDock)
+            dockButton("xmark", "Close Device Dock", true) { onClose?() }
         }
     }
 
@@ -216,7 +220,7 @@ struct OrbitDeviceDockView: View {
             if let onCollapse {
                 dockButton("arrow.down.right.and.arrow.up.left", "Collapse to Chat", true, onCollapse)
             }
-            dockButton("xmark", "Close Device Dock", true, closeDock)
+            dockButton("xmark", "Close Device Dock", true) { onClose?() }
         }
     }
 
@@ -306,7 +310,7 @@ struct OrbitDeviceDockView: View {
 
     private func deviceRow(_ d: OhmDeviceInfo) -> some View {
         Button(d.osVersion.map { "\(d.name) (\($0))" } ?? d.name, systemImage: Self.symbolName(for: d)) {
-            selectDevice(d)
+            onPick(d.id)
         }
     }
 
@@ -314,10 +318,12 @@ struct OrbitDeviceDockView: View {
         ZStack(alignment: .bottom) {
             if let remote {
                 remoteSurfaceArea(remote)
-            } else if let name = bootingName ?? pendingDeviceLabel {
+            } else if let pendingRequestedDeviceID {
+                let pending = devices.first { $0.id == pendingRequestedDeviceID }
+                let name = pending?.name ?? pendingRequestedDeviceID
                 VStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text(bootingName != nil ? "Booting \(name)…" : "Opening \(name)…")
+                    Text(pending?.isBooted == false ? "Booting \(name)…" : "Opening \(name)…")
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -463,11 +469,6 @@ struct OrbitDeviceDockView: View {
         .background(Color(nsColor: .underPageBackgroundColor))
     }
 
-    private var pendingDeviceLabel: String? {
-        guard let pendingRequestedDeviceID else { return nil }
-        return devices.first(where: { $0.id == pendingRequestedDeviceID })?.name ?? pendingRequestedDeviceID
-    }
-
     private func dockButton(
         _ symbol: String, _ label: LocalizedStringKey, _ enabled: Bool, _ action: @escaping () -> Void
     ) -> some View {
@@ -488,11 +489,10 @@ struct OrbitDeviceDockView: View {
     private func refreshDevices(forceRefresh: Bool) async {
         isRefreshing = true
         defer { isRefreshing = false }
-        let report = await controller.listDevices(forceRefresh: forceRefresh)
-        await applyDiscoveryReport(report, allowAutoSelect: true)
+        await show(onFindDevices(forceRefresh))
     }
 
-    private func applyDiscoveryReport(_ report: OhmDeviceDiscoveryReport, allowAutoSelect: Bool) async {
+    private func show(_ report: OhmDeviceDiscoveryReport) async {
         devices = report.devices
         activeLeases = report.activeLeases
         if let id = activeDevice?.id, let updated = devices.first(where: { $0.id == id }) {
@@ -501,24 +501,6 @@ struct OrbitDeviceDockView: View {
             let agentHoldsLease = activeLeases[id]?.contains(where: { $0 != Self.leaseOwner }) == true
             hasAgentLease = agentHoldsLease
             onAgentLeaseChange?(agentHoldsLease)
-        } else if allowAutoSelect, activeDevice == nil, pendingRequestedDeviceID == nil, openError == nil,
-            let b = devices.first(where: { $0.isBooted && $0.platform != .iosPhysical })
-        {
-            selectDevice(b)
-        }
-    }
-
-    private func selectDevice(_ device: OhmDeviceInfo) {
-        let previousID = activeDevice?.id
-        perform {
-            if let previousID, previousID != device.id {
-                await controller.releaseLease(deviceID: previousID, owner: Self.leaseOwner)
-            }
-            if !device.isBooted { bootingName = device.name }
-            defer { bootingName = nil }
-            let result = try await controller.openOrAttach(id: device.id, owner: Self.leaseOwner, asViewer: true)
-            lastLeaseRefreshID = nil
-            activeDevice = result.device
         }
     }
 
@@ -560,16 +542,9 @@ struct OrbitDeviceDockView: View {
     private func shutdownActiveDevice(_ device: OhmDeviceInfo) {
         perform {
             try await controller.closeDevice(id: device.id, owner: Self.leaseOwner, forceShutdown: true)
-            (activeDevice, canShutDown, hasAgentLease, lastLeaseRefreshID) = (nil, false, false, nil)
+            onShutDown(device.id)
             await refreshDevices(forceRefresh: true)
         }
-    }
-
-    private func closeDock() {
-        if !isRemote, onClose == nil, let id = activeDevice?.id {
-            Task { await controller.releaseLease(deviceID: id, owner: Self.leaseOwner) }
-        }
-        onClose?()
     }
 
     private func showStatus(_ message: String) {

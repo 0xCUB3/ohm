@@ -57,26 +57,13 @@ private final class TopbarStructureCache {
         }
         var ordered: [OrbitTabStripModel.Entry] = []
         var seen: Set<UUID> = []
-        var visitedFolders: Set<UUID> = []
         var folders: [FolderSnapshot] = []
-        func appendRows(_ rows: [SidebarRow]) {
-            for row in rows {
-                if row.kind == .folder {
-                    guard visitedFolders.insert(row.id).inserted else { continue }
-                    let childRows = space.sidebar.inside(row.id).rows
-                    folders.append(FolderSnapshot(id: row.id, rows: childRows))
-                    appendRows(childRows)
-                } else if row.kind == .split {
-                    let tabs = row.members.compactMap(space.shownTab).filter { seen.insert($0.id).inserted }
-                    if let first = tabs.first {
-                        ordered.append(OrbitTabStripModel.Entry(id: tabs.count > 1 ? row.id : first.id, tabs: tabs))
-                    }
-                } else if seen.insert(row.id).inserted, let tab = space.shownTab(row.id) {
-                    ordered.append(OrbitTabStripModel.Entry(id: tab.id, tabs: [tab]))
-                }
-            }
+        for row in space.leafRows(of: currentRows, onFolder: { folders.append(FolderSnapshot(id: $0, rows: $1)) }) {
+            let ids = row.kind == .split ? row.members : [row.id]
+            let tabs = ids.compactMap(space.shownTab).filter { seen.insert($0.id).inserted }
+            guard let first = tabs.first else { continue }
+            ordered.append(OrbitTabStripModel.Entry(id: tabs.count > 1 ? row.id : first.id, tabs: tabs))
         }
-        appendRows(currentRows)
         if !isAgentTabSelected {
             let missing = shownCards.filter { $0.placement != .pinned && seen.insert($0.id).inserted }
             if missing.count > 1, let groupID = missing.first?.splitGroupID,
@@ -175,13 +162,6 @@ private struct OrbitTabStripModel {
     let agents: [OrbitAgentTabGroup]
     let selectedID: UUID?
     let isAgentTabSelected: Bool
-
-    var needsStrip: Bool {
-        if !pins.isEmpty { return true }
-        if entries.count > 1 { return true }
-        if let first = entries.first, first.tabs.count > 1 { return true }
-        return !agents.isEmpty && !entries.isEmpty
-    }
 
     // MARK: - Initializers
 
@@ -313,8 +293,6 @@ struct OrbitTopbarView: View {
     @State private var structureCache = TopbarStructureCache()
 
     private var motion: Animation? { OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion) }
-    var supportsInlineEditing: Bool { Self.supportsInlineEditing(in: model) }
-    var needsStrip: Bool { Self.needsStrip(in: model) }
 
     // MARK: - Actions - Strip Queries
 
@@ -338,25 +316,9 @@ struct OrbitTopbarView: View {
         guard let space = model.browser.shownSpace, !model.spaceAccess.isLocked(space) else { return false }
         if !space.sidebar.section(.pinned).rows.isEmpty { return true }
         if model.browser.shownCards.count > 1 { return true }
-        var count = 0
-        var visitedFolders: Set<UUID> = []
-        func hasMoreThanOne(_ rows: [SidebarRow]) -> Bool {
-            for row in rows {
-                if row.kind == .folder {
-                    guard visitedFolders.insert(row.id).inserted else { continue }
-                    if hasMoreThanOne(space.sidebar.inside(row.id).rows) { return true }
-                } else if row.kind == .split {
-                    return true
-                } else {
-                    count += 1
-                    if count > 1 { return true }
-                }
-            }
-            return false
-        }
-        if hasMoreThanOne(space.sidebar.section(.current).rows) { return true }
-        if count == 1, space.tabs.models.contains(where: { $0.placement == .agent }) { return true }
-        return false
+        let listed = space.leafRows(of: space.sidebar.section(.current).rows, limit: 2)
+        if listed.count > 1 || listed.first?.kind == .split { return true }
+        return !listed.isEmpty && space.tabs.models.contains { $0.placement == .agent }
     }
 
     // MARK: - Body
@@ -661,7 +623,7 @@ struct OrbitTopbarView: View {
                     .padding(.leading, tab.placement == .pinned ? 30 : 0)
             }
         }
-        .frame(height: 32).animation(nil, value: editor != nil)
+        .frame(height: OrbitCompactAddressPill.height).animation(nil, value: editor != nil)
     }
 }
 
@@ -680,45 +642,50 @@ private struct OrbitFirstPinDropZone: View {
 
 /// Owns hover state for the active compact tab pill so pointer movement never re-evaluates `OrbitTopbarView`.
 private struct OrbitCompactAddressPill: View {
+    // MARK: - Static Variables
+
+    static let height: CGFloat = 32
+
+    // MARK: - Variables
+
     let tab: TabStateModel
     let space: SpaceModel
     let model: BrowserRootModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
+    // MARK: - Body
+
     var body: some View {
-        let showsClose = tab.placement != .pinned && isHovered
-        let dragItem = BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
+        let isPinned = tab.placement == .pinned
+        let showsClose = !isPinned && isHovered
         let assignment = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
         HStack(spacing: 0) {
             BrowserLocationButton(
-                model: model, compact: true, showsCloseButton: showsClose, followsPin: tab.placement == .pinned)
+                model: model, compact: true, hidesIcon: showsClose, followsPin: isPinned, hasMenu: false)
             if let audio = OrbitTabAudioButton(pages: model.pages, matching: assignment) {
                 audio.padding(.trailing, 8)
             }
         }
-        .draggable(OrbitTabDragTracker.shared.beginDrag(dragItem))
-        .overlay(alignment: .leading) {
-            if showsClose {
-                BrowserTabCloseButton(tab: tab, space: space, model: model, height: OrbitSidebarMetrics.rowHeight)
-                    .transition(.opacity)
-            }
-        }
+        .modifier(
+            OrbitTabBehavior(
+                tab: tab, space: space, model: model, isSelected: true, isInStrip: true, isNamed: false,
+                accessories: { _ in
+                    // At this height it is centered just where the site's icon is, which hides for it.
+                    if showsClose {
+                        BrowserTabCloseButton(tab: tab, space: space, model: model, height: Self.height)
+                            .frame(maxWidth: .infinity, alignment: .leading).transition(.identity)
+                    }
+                },
+                fieldItems: {
+                    Divider()
+                    BrowserLocationMenuItems(model: model, isInTabMenu: true)
+                })
+        )
         .onHover { hovering in
             withAnimation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion)) {
                 isHovered = hovering
             }
-        }
-        .contextMenu {
-            Group {
-                OrbitTabContextMenuContent(tab: tab, space: space, model: model, isInStrip: true)
-                Divider()
-                BrowserToolbarMenuItems()
-            }
-            .labelStyle(.titleAndIcon)
-        }
-        .orbitMiddleClick(isEnabled: tab.placement != .pinned) {
-            OrbitTabActions.close(tab: tab, in: space, model: model)
         }
     }
 }

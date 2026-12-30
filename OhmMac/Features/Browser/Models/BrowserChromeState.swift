@@ -15,6 +15,16 @@ enum BrowserAskDrawerRequest: Equatable {
     case show(UUID)
 }
 
+/// What a window's shell is asked to do by its menus, keys, palette and pages.
+enum BrowserShellRequest: Equatable {
+    /// Goes to the Agents tab of the window's Space, or back from it.
+    case toggleAgents
+    case toggleReaderFocus
+    case toggleDeviceDock
+    /// Has Ask look at a page that failed, or opens Health where Ask can't.
+    case fixSite
+}
+
 /// Asks the open command palette to become a question for Ask.
 struct BrowserCommandPaletteAskSwitchRequest: Equatable, Sendable {
     let id: Int
@@ -51,6 +61,8 @@ final class BrowserChromeState {
     var showsChatList: Bool?
     /// What the window's sidebar is to do next, which it takes once it can.
     var askDrawerRequest: BrowserAskDrawerRequest?
+    /// What the window's shell is to do next, which takes it at once.
+    var shellRequest: BrowserShellRequest?
 
     var isCommandPalettePresented: Bool { commandPaletteMode != nil }
 

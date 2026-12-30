@@ -10,7 +10,6 @@ struct OrbitWebContentSurface: View {
     let model: BrowserRootModel
     let transientBrowsing: BrowserTransientBrowsingCoordinator
     var isOverlayActive = false
-    var isCommandPalettePresented = false
     let onAskAboutSelection: ((BrowserAskPageContext) -> Void)?
     let onOpenCommandPalette: () -> Void
     let onOpenSettings: (BrowserSettingsDestination?) -> Void
@@ -53,7 +52,7 @@ struct OrbitWebContentSurface: View {
             if let peekRequest = activePeekRequest {
                 OrbitPeekOverlayView(
                     request: peekRequest, model: model, coordinator: transientBrowsing,
-                    allowsExpandShortcut: !isCommandPalettePresented && !model.chrome.isCommandPalettePresented
+                    allowsExpandShortcut: !model.chrome.isCommandPalettePresented
                 )
                 .id(peekRequest.id).transition(reduceMotion ? .opacity : .orbitFluidPop(anchor: .center)).zIndex(40)
             }
@@ -79,7 +78,7 @@ struct OrbitWebContentSurface: View {
             if cards.count == 1 {
                 OrbitPaneCardContent(
                     tab: cards[0], space: space, model: model, isFocused: true,
-                    isSplit: false, isSpaceLocked: false, isOverlayActive: isOverlayActive || hasPeek,
+                    isSplit: false, isOverlayActive: isOverlayActive || hasPeek,
                     onAskAboutSelection: onAskAboutSelection, onOpenCommandPalette: onOpenCommandPalette,
                     onOpenSettings: onOpenSettings, onDockAskToSidebar: onDockAskToSidebar)
             } else {
@@ -116,7 +115,6 @@ private struct OrbitSplitPanesView: View {
     // MARK: - Types
 
     private struct SplitDragEvaluation {
-        let visualFractions: [CGFloat]
         let committedFractions: [CGFloat]
         let panel: OrbitResizePhysics.PanelEvaluation
     }
@@ -208,7 +206,7 @@ private struct OrbitSplitPanesView: View {
             let count = cards.count
             let gap = OrbitTokens.bezel
             let usableWidth = max(1, proxy.size.width - gap * CGFloat(max(0, count - 1)))
-            let savedFractions = savedSplitFractions(for: count)
+            let savedFractions = model.browser.splitShares(of: count, in: space.id)
             let fractions = (liveSplitFractions?.count == count ? liveSplitFractions : nil) ?? savedFractions
             let geometry = SplitGeometry.compute(
                 usableWidth: usableWidth, gap: gap, fractions: fractions, scale: displayScale)
@@ -218,7 +216,7 @@ private struct OrbitSplitPanesView: View {
                         let tab = cards[index]
                         OrbitPaneCardContent(
                             tab: tab, space: space, model: model,
-                            isFocused: focusedTabID == tab.id, isSplit: true, isSpaceLocked: false,
+                            isFocused: focusedTabID == tab.id, isSplit: true,
                             isOverlayActive: isOverlayActive, onAskAboutSelection: onAskAboutSelection,
                             onOpenCommandPalette: onOpenCommandPalette, onOpenSettings: onOpenSettings,
                             onDockAskToSidebar: onDockAskToSidebar
@@ -362,16 +360,6 @@ private struct OrbitSplitPanesView: View {
 
     // MARK: - Actions - Layout
 
-    private func savedSplitFractions(for count: Int) -> [CGFloat] {
-        guard count > 1 else { return count == 1 ? [1.0] : [] }
-        if let settled = model.browser.windowModel?.cards(in: space.id), settled.columnShares.count == count {
-            let values = settled.columnShares.map { CGFloat($0) }
-            let sum = values.reduce(0, +)
-            if sum > 0.01 { return values.map { $0 / sum } }
-        }
-        return Array(repeating: 1.0 / CGFloat(count), count: count)
-    }
-
     private func evaluateSplitDrag(
         from base: [CGFloat], dividerIndex: Int, deltaX: CGFloat, usableWidth: CGFloat
     ) -> SplitDragEvaluation {
@@ -389,12 +377,10 @@ private struct OrbitSplitPanesView: View {
         let panel = OrbitResizePhysics.evaluatePanelWidth(
             start: startLeftPt, translation: deltaX, range: minLeftPt...maxLeftPt,
             defaultWidth: snapTargetPt, rubberBandLimit: 28)
-        let visualLeft = min(pairSum, panel.visualWidth / safeWidth)
         let committedLeft = panel.committedWidth / safeWidth
-        var (visual, committed) = (base, base)
-        (visual[dividerIndex], visual[dividerIndex + 1]) = (visualLeft, pairSum - visualLeft)
+        var committed = base
         (committed[dividerIndex], committed[dividerIndex + 1]) = (committedLeft, pairSum - committedLeft)
-        return .init(visualFractions: visual, committedFractions: committed, panel: panel)
+        return .init(committedFractions: committed, panel: panel)
     }
 
     private func commitSplitFractions(_ fractions: [CGFloat]) {
@@ -510,7 +496,6 @@ private struct OrbitPaneCardContent: View, Equatable {
     let model: BrowserRootModel
     let isFocused: Bool
     let isSplit: Bool
-    let isSpaceLocked: Bool
     let isOverlayActive: Bool
     let isAIEnabled: Bool
     let onAskAboutSelection: ((BrowserAskPageContext) -> Void)?
@@ -522,14 +507,14 @@ private struct OrbitPaneCardContent: View, Equatable {
 
     init(
         tab: TabStateModel, space: SpaceModel, model: BrowserRootModel, isFocused: Bool,
-        isSplit: Bool, isSpaceLocked: Bool, isOverlayActive: Bool,
+        isSplit: Bool, isOverlayActive: Bool,
         onAskAboutSelection: ((BrowserAskPageContext) -> Void)?, onOpenCommandPalette: @escaping () -> Void,
         onOpenSettings: @escaping (BrowserSettingsDestination?) -> Void, onDockAskToSidebar: (() -> Void)?
     ) {
         (self.tab, self.tabID, self.nativeView, self.surface) = (tab, tab.id, tab.nativeView, tab.surface)
         (self.space, self.spaceID, self.model) = (space, space.id, model)
         (self.isFocused, self.isSplit) = (isFocused, isSplit)
-        (self.isSpaceLocked, self.isOverlayActive) = (isSpaceLocked, isOverlayActive)
+        self.isOverlayActive = isOverlayActive
         self.isAIEnabled = OhmAIFeatures.shared.isEnabled
         (self.onAskAboutSelection, self.onOpenCommandPalette) = (onAskAboutSelection, onOpenCommandPalette)
         (self.onOpenSettings, self.onDockAskToSidebar) = (onOpenSettings, onDockAskToSidebar)
@@ -540,7 +525,7 @@ private struct OrbitPaneCardContent: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.tabID == rhs.tabID && lhs.spaceID == rhs.spaceID && lhs.nativeView == rhs.nativeView
             && lhs.surface == rhs.surface && lhs.isFocused == rhs.isFocused
-            && lhs.isSplit == rhs.isSplit && lhs.isSpaceLocked == rhs.isSpaceLocked
+            && lhs.isSplit == rhs.isSplit
             && lhs.isOverlayActive == rhs.isOverlayActive
             && lhs.isAIEnabled == rhs.isAIEnabled
             && (lhs.onAskAboutSelection != nil) == (rhs.onAskAboutSelection != nil)
@@ -571,7 +556,7 @@ private struct OrbitPaneCardContent: View, Equatable {
                         OrbitSelectionActionsOverlay(
                             page: page,
                             // Private windows omit Ask and system translation to keep selected text local.
-                            isAvailable: !isOverlayActive && !isSpaceLocked && !page.showsFailure
+                            isAvailable: !isOverlayActive && !page.showsFailure
                                 && !model.browser.isPrivateBrowsing,
                             onAsk: onAskAboutSelection
                         )

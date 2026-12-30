@@ -267,7 +267,7 @@ struct OrbitMobilePeekOverlay: View {
     let onAsk: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var activeLease: MobileBrowserTransientPageLease?
+    @State private var activeLease: BrowserTransientPageLease?
     @GestureState private var peekDragOffset: CGFloat = 0
     @State private var dismissHapticCount = 0
     @State private var promoteHapticCount = 0

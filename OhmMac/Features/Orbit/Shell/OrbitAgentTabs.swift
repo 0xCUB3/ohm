@@ -367,7 +367,6 @@ private struct OrbitAgentPreviewPicture: View {
     let room: CGSize
     let isLive: Bool
     let isWatched: Bool
-    var finishedSteps = 0
     var pointerSize: CGFloat = 15
     @State private var picture: CGImage?
     /// The last click made while the picture shows.
@@ -601,8 +600,7 @@ private struct OrbitAgentPreviewCard: View {
                 Rectangle().fill(.separator).frame(height: 0.5)
                 OrbitAgentPreviewPicture(
                     item: item, model: model, thread: thread, ask: ask, room: room,
-                    isLive: isWorking && isWatched, isWatched: isWatched,
-                    finishedSteps: thread.runningTurn?.steps.count { $0.isFinished } ?? 0
+                    isLive: isWorking && isWatched, isWatched: isWatched
                 )
                 .clipped()
             }

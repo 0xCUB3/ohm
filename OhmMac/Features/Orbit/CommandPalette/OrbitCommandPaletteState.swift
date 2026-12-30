@@ -30,36 +30,26 @@ struct OrbitPaletteRowModel: Identifiable {
     let action: Action
 }
 
-struct OrbitPaletteSectionCacheKey: Equatable {
+/// What the palette's sections are made from that isn't observed, or that every row is about.
+struct OrbitPaletteSectionKey: Equatable {
     let query: String
     let mode: OrbitCommandBarMode
-    let forDisplay: Bool
-    let floating: Bool
-    let sessionRevision: BrowserSessionRevision
-    let spaceID: UUID?
-    let isPrivate: Bool
-    let isLocked: Bool
-    let lockedSpaceIDs: Set<UUID>
-    let shownTabID: UUID?
-    let activePageID: UUID?
-    let canUseAsk: Bool
-    let hasAttachedWebPage: Bool
-    let allowsInlineCompletion: Bool
-    let askModifiersRaw: UInt
-    let selectedAskHostID: UUID?
-    let askHostsFingerprint: Int
-    let chatIndexRevision: Int
-    let chatThreadsFingerprint: Int
-    let rankedFingerprint: Int
     let completion: AddressCompletion?
-    let commandContextFingerprint: Int
-    let timeBucket: Int
+    /// Rows tell how long ago a chat was, to the minute.
+    let minute: Int
+    let isFloating: Bool
+    let hasWindows: Bool
+    let isRightToLeft: Bool
 }
 
-struct OrbitPaletteCachedSections {
-    let key: OrbitPaletteSectionCacheKey
+struct OrbitPaletteSections {
     let sections: [OrbitPaletteSectionModel]
     let flatRows: [OrbitPaletteRowModel]
+
+    init(_ sections: [OrbitPaletteSectionModel]) {
+        self.sections = sections
+        flatRows = sections.flatMap(\.rows)
+    }
 }
 
 /// Window-scoped state for Orbit's Safari-style address bar editing and Ask switcher.
@@ -69,6 +59,10 @@ final class OrbitCommandPaletteController {
     // MARK: - Variables
 
     let searchEngine = OrbitPaletteSearchEngine()
+    let library = OrbitLibraryCache()
+    /// The rows on screen. Return and the arrow keys go by them too, once they are for the text in the field.
+    let sections = OrbitObservedCache<OrbitPaletteSectionKey, OrbitPaletteSections>()
+    private let historyMetadata = OrbitObservedCache<UUID, [String: OrbitPaletteHistoryMetadata]>()
     var selectedID: String?
     // The toolbar and results are separate views. Both need the same reveal
     // state so Return can only activate a row that was offered to the user.
@@ -94,22 +88,17 @@ final class OrbitCommandPaletteController {
     /// True only when opened with prefilled text (such as `⌘L` editing the current URL).
     private(set) var selectAllOnFocus: Bool = false
 
-    /// Incremented whenever an off-main Ask text index build finishes so open overlays refresh.
-    private(set) var chatIndexRevision: Int = 0
+    /// Counts the Ask text indexes finished off the main actor. Whoever searched for chats before searches again.
+    private var chatIndexRevision: Int = 0
 
     @ObservationIgnored private weak var previousResponder: NSResponder?
     @ObservationIgnored private weak var previousWindow: NSWindow?
     @ObservationIgnored private weak var paletteTextField: NSTextField?
-    @ObservationIgnored private var cachedHostFavicons: (spaceID: UUID?, tabCount: Int, map: [String: Data])?
-    @ObservationIgnored private var cachedHistoryMeta:
-        (spaceID: UUID?, count: Int, firstID: UUID?, map: [String: OrbitPaletteHistoryMetadata])?
     @ObservationIgnored private var chatIndex: ChatSearchIndex?
     @ObservationIgnored private var chatIndexSpaceID: UUID?
     @ObservationIgnored private var chatIndexGeneration: Int = 0
     @ObservationIgnored private var pendingChatIndexRevision: ChatIndexRevision?
     @ObservationIgnored private var chatIndexTask: Task<Void, Never>?
-    @ObservationIgnored private var cachedDisplaySections: OrbitPaletteCachedSections?
-    @ObservationIgnored private var cachedCommitSections: OrbitPaletteCachedSections?
 
     private struct ThreadContentRevision: Equatable, Sendable {
         let id: UUID
@@ -367,12 +356,10 @@ final class OrbitCommandPaletteController {
         invalidateResultCaches()
     }
 
-    /// Drops cached host favicons, normalized history metadata, displayed sections, and Ask index for this session.
+    /// Drops the rows, the history's titles and the Ask index of this session.
     func invalidateResultCaches() {
-        cachedHostFavicons = nil
-        cachedHistoryMeta = nil
-        cachedDisplaySections = nil
-        cachedCommitSections = nil
+        sections.clear()
+        historyMetadata.clear()
         resetChatIndex()
     }
 
@@ -385,26 +372,13 @@ final class OrbitCommandPaletteController {
         chatIndex = nil
     }
 
-    func cachedSections(for key: OrbitPaletteSectionCacheKey) -> OrbitPaletteCachedSections? {
-        let slot = key.forDisplay ? cachedDisplaySections : cachedCommitSections
-        guard let slot, slot.key == key else { return nil }
-        return slot
-    }
-
-    func storeSections(_ value: OrbitPaletteCachedSections) {
-        if value.key.forDisplay {
-            cachedDisplaySections = value
-        } else {
-            cachedCommitSections = value
-        }
-    }
-
     /// Searches visible chats using an incrementally built off-main index keyed by content revision.
     func matchingChats(
         for query: String, in threads: [BrowserAskThread], spaceID: UUID?, limit: Int
     ) -> [(thread: BrowserAskThread, score: Int)] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, limit > 0 else { return [] }
+        _ = chatIndexRevision
         if chatIndexSpaceID != spaceID {
             resetChatIndex()
             chatIndexSpaceID = spaceID
@@ -438,50 +412,12 @@ final class OrbitCommandPaletteController {
         return index.matches(for: trimmed, threadsByID: threadsByID, limit: limit)
     }
 
-    /// Returns cached host->favicon data for the open session, rebuilding only when Space or tab count changes.
-    func hostFavicons(in model: BrowserRootModel) -> [String: Data] {
-        let spaceID = model.browser.shownSpace?.id
-        let totalTabs = model.browser.spaceModels.reduce(0) { total, space in
-            model.spaceAccess.isLocked(space) ? total : total + space.tabs.models.count + space.archive.entries.count
+    /// The titles of the pages in `space`'s history by their address, whose parsing is kept from one key to the next.
+    func historyMetadata(in space: SpaceModel?) -> [String: OrbitPaletteHistoryMetadata] {
+        guard let space else { return [:] }
+        return historyMetadata.value(for: space.id) {
+            OrbitPaletteCompletionHelper.historyMetadata(for: space.groupHistory)
         }
-        if let cached = cachedHostFavicons, cached.spaceID == spaceID, cached.tabCount == totalTabs {
-            return cached.map
-        }
-        var map: [String: Data] = [:]
-        let favicons = model.browser.core.state.favicons
-        for space in model.browser.spaceModels where !model.spaceAccess.isLocked(space) {
-            for tab in space.tabs.models {
-                guard let url = tab.url,
-                    let data = favicons.icon(of: tab.id)?.data,
-                    let host = OrbitPaletteCompletionHelper.normalizedHost(for: url),
-                    map[host] == nil
-                else { continue }
-                map[host] = data
-            }
-            for entry in space.archive.entries {
-                guard let url = entry.tab.url,
-                    let data = favicons.icon(of: entry.tab.id)?.data,
-                    let host = OrbitPaletteCompletionHelper.normalizedHost(for: url),
-                    map[host] == nil
-                else { continue }
-                map[host] = data
-            }
-        }
-        cachedHostFavicons = (spaceID, totalTabs, map)
-        return map
-    }
-
-    /// Returns cached normalized history metadata, avoiding URLComponents parsing on every keystroke or render.
-    func historyMetadata(for entries: [HistoryEntryState], spaceID: UUID?) -> [String: OrbitPaletteHistoryMetadata] {
-        let firstID = entries.first?.id
-        if let cached = cachedHistoryMeta, cached.spaceID == spaceID, cached.count == entries.count,
-            cached.firstID == firstID
-        {
-            return cached.map
-        }
-        let map = OrbitPaletteCompletionHelper.historyMetadata(for: entries)
-        cachedHistoryMeta = (spaceID, entries.count, firstID, map)
-        return map
     }
 
     func setMode(_ next: OrbitCommandBarMode, canUseAsk: Bool) {

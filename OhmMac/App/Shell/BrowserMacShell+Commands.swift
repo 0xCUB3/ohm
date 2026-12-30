@@ -159,8 +159,8 @@ extension BrowserMacShell {
         }
         guard canPerform(command) else { return }
         // Only the window knows what it showed before its Agents tab.
-        if command == .openAsk, let window = activeActions?.browser.windowID {
-            NotificationCenter.default.post(name: .orbitToggleAgents, object: window)
+        if command == .openAsk, let chrome = activeActions?.chrome {
+            chrome.shellRequest = .toggleAgents
             return
         }
         if let actions = actions(for: command) {

@@ -179,11 +179,6 @@ private final class SidebarRowCache {
     }
 }
 
-@MainActor
-private func visibleSpaces(in browser: BrowserStore) -> [SpaceModel] {
-    browser.spaceModels.filter { !browser.isDeleting($0.id) }
-}
-
 // MARK: - Sidebar View
 
 struct OrbitSidebarView: View {
@@ -223,7 +218,7 @@ struct OrbitSidebarView: View {
     // MARK: - Body
 
     var body: some View {
-        let spaces = visibleSpaces(in: model.browser)
+        let spaces = model.browser.availableSpaces
         rowCache.prune(keeping: spaces)
         return VStack(spacing: 4) {
             if let space = model.browser.shownSpace {
@@ -483,7 +478,7 @@ struct SidebarSpaceIndicators: View {
     let model: BrowserRootModel
 
     var body: some View {
-        let spaces = visibleSpaces(in: model.browser)
+        let spaces = model.browser.availableSpaces
         if spaces.count > 1 {
             ScrollViewReader { reader in
                 ScrollView(.horizontal) {
@@ -541,11 +536,8 @@ private struct OrbitFavoriteTile: View {
     // MARK: - Body
 
     var body: some View {
-        let title = tab.shownTitle(in: model.browser.core.state)
-        let dragItem = BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
         Button {
-            model.browser.selectTab(tab.id)
-            model.pages.select()
+            OrbitTabActions.select(tab: tab, model: model)
         } label: {
             OrbitTabFaviconView(
                 tab: tab, favicons: model.browser.core.state.favicons, size: OrbitSidebarMetrics.iconSize,
@@ -565,10 +557,12 @@ private struct OrbitFavoriteTile: View {
             if tileWidth != $0 { tileWidth = $0 }
         }
         .onHover { hovering in withAnimation(reduceMotion ? nil : OrbitTokens.microSpring) { isHovered = hovering } }
-        .draggable(OrbitTabDragTracker.shared.beginDrag(dragItem))
+        .modifier(
+            OrbitTabBehavior(tab: tab, space: space, model: model, isSelected: isActive, isInStrip: false) { audio in
+                if let audio { audio.badge().padding(6).orbitPinCorner() }
+            }
+        )
         .orbitPinDrop(tab, in: space, model: model, width: tileWidth, gap: 4)
-        .contextMenu { OrbitTabContextMenuContent(tab: tab, space: space, model: model) }
-        .help(title).accessibilityLabel(title).accessibilityAddTraits(isActive ? .isSelected : [])
     }
 }
 
@@ -733,7 +727,7 @@ private struct OrbitSidebarFolderRow: View {
                     item(
                         "Delete Folder", symbol: childRows.isEmpty ? "trash" : "folder.badge.minus",
                         role: childRows.isEmpty ? .destructive : nil, action: deleteFolder)
-                    if hasDescendantTab(in: folder.id) {
+                    if space.leafRows(of: childRows).contains(where: { $0.kind != .split || !$0.members.isEmpty }) {
                         item(
                             "Delete Folder and Tabs", symbol: "trash", role: .destructive, action: deleteFolderAndTabs)
                     }
@@ -783,22 +777,6 @@ private struct OrbitSidebarFolderRow: View {
         guard model.browser.deleteFolderAndContents(folder.id, matching: spaceAssignment) else { return }
         model.pages.reconcile()
         model.pages.select()
-    }
-
-    private func hasDescendantTab(in folderID: UUID) -> Bool {
-        var visited: Set<UUID> = []
-        var stack: [UUID] = [folderID]
-        while let current = stack.popLast() {
-            guard visited.insert(current).inserted else { continue }
-            for row in space.sidebar.inside(current).rows {
-                if row.kind == .folder {
-                    stack.append(row.id)
-                } else if row.kind != .split || !row.members.isEmpty {
-                    return true
-                }
-            }
-        }
-        return false
     }
 
     private func beginRename() {

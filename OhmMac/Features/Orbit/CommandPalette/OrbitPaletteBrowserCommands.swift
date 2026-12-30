@@ -252,8 +252,7 @@ enum OrbitPaletteBrowserCommands {
             )
         }
 
-        let isSpaceLocked = model.browser.shownSpace.map(model.spaceAccess.isLocked) ?? false
-        if let ohm, !model.browser.isPrivateBrowsing, !isSpaceLocked {
+        if let ohm, model.canViewScreen(through: ohm) {
             for device in ohm.intelligence?.deviceLink.pairedMacs ?? [] where device.isReachable {
                 let macID = device.id
                 let macName = device.name
@@ -292,9 +291,9 @@ enum OrbitPaletteBrowserCommands {
                 symbol: "iphone",
                 keywords: ["simulator", "emulator", "ios", "android", "device", "iphone"],
                 shortcut: "⇧⌘D",
-                action: { [windowID = model.windowID] in
+                action: {
                     actions.chrome.dismissCommandPalette()
-                    NotificationCenter.default.post(name: .orbitDeviceDockToggle, object: windowID)
+                    actions.chrome.shellRequest = .toggleDeviceDock
                 }
             )
         )

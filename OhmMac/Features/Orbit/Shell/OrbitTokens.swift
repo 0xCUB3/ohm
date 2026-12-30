@@ -85,9 +85,7 @@ enum OrbitTokens {
 // MARK: - Transitions & Elevation
 
 extension AnyTransition {
-    static func orbitFluidPop(
-        anchor: UnitPoint = .center, appearBlur: CGFloat = 4, dismissBlur: CGFloat = 5
-    ) -> AnyTransition {
+    static func orbitFluidPop(anchor: UnitPoint = .center) -> AnyTransition {
         .scale(scale: OhmMotion.entranceScale, anchor: anchor).combined(with: .opacity)
     }
 }

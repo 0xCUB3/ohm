@@ -125,11 +125,7 @@ struct OrbitMobileRecentlyClosedMenu: View {
 
     private var entries: [ArchivedTabState] {
         guard let space = model.browser.shownSpace, !model.selectedSpaceIsLocked else { return [] }
-        return Array(
-            space.archive.entries
-                .filter { !$0.reason.isExplicitDeletion && $0.tab.surface.showsPage }
-                .sorted { $0.archivedAt > $1.archivedAt }
-                .prefix(Self.recentLimit))
+        return Array(space.archive.recentlyClosed.prefix(Self.recentLimit))
     }
 
     // MARK: - Body
@@ -198,22 +194,28 @@ struct OrbitMobileTabMenu: View {
                 }
                 .labelStyle(.titleAndIcon)
             }
+            let actions = OrbitTabMenuActions(tab: tab, space: space, model: model)
             Section {
                 if tab.surface == .webPage, let url = page?.live.displayURL ?? savedURL {
                     let copied = browser.core.linkToCopy(url, title: page?.live.title ?? tab.displayTitle)
                     if let cleanURL = copied.url {
-                        ShareLink(item: cleanURL) { Label("Share", systemImage: "square.and.arrow.up") }
-                        Button("Copy Link", systemImage: "doc.on.doc") { BrowserPageLinkClipboard.copy(copied) }
+                        Button("Share", systemImage: "square.and.arrow.up") {
+                            actions.run {
+                                MobileBrowserDialogPresenter.present(
+                                    UIActivityViewController(activityItems: [cleanURL], applicationActivities: nil))
+                            }
+                        }
+                        Button("Copy Link", systemImage: "doc.on.doc") {
+                            actions.run { BrowserPageLinkClipboard.copy(copied) }
+                        }
                     }
                 }
-                Button(
-                    tab.placement == .pinned ? "Unpin" : "Pin",
-                    systemImage: tab.placement == .pinned ? "pin.slash" : "pin"
-                ) { _ = try? browser.togglePin(tab.id) }
+                OrbitTabMenuItems([actions.pin])
             }
             .labelStyle(.titleAndIcon)
             if tab.surface == .webPage { Section { pageItems(in: space) }.labelStyle(.titleAndIcon) }
-            Section { tabItems(in: space) }.labelStyle(.titleAndIcon)
+            Section { OrbitTabMenuItems(model.tabMenuItems(for: tab, in: space, offersSplit: offersSplit)) }
+                .labelStyle(.titleAndIcon)
         }
     }
 
@@ -253,50 +255,6 @@ struct OrbitMobileTabMenu: View {
         }
         if page != nil, !isInList {
             Button("Report a Problem", systemImage: "exclamationmark.bubble") { model.reportProblem() }
-        }
-    }
-
-    @ViewBuilder private func tabItems(in space: SpaceModel) -> some View {
-        let isShown = tab.id == browser.shownTab?.id
-        let assignment = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
-        if let audio = model.pages.mediaSession(matching: assignment), audio.isAudible || audio.isMuted {
-            Button(
-                audio.isMuted ? "Unmute Tab" : "Mute Tab",
-                systemImage: audio.isMuted ? "speaker.wave.2" : "speaker.slash"
-            ) { model.pages.setMuted(!audio.isMuted, matching: assignment) }
-            .labelStyle(.titleAndIcon)
-        }
-        if tab.surface == .webPage {
-            Button("Duplicate Tab", systemImage: "plus.square.on.square") {
-                _ = browser.duplicateTab(tab.id, in: space.id)
-                model.pages.select()
-            }
-            if !isShown { Button("Reload", systemImage: "arrow.clockwise") { model.reloadTab(tab.id) } }
-        }
-        if offersSplit,
-            browser.canSplitTabWithSelectedTab(tab.id, matching: BrowserSpaceRuntimeAssignment(space: space))
-        {
-            Button("Split with Current Tab", systemImage: "rectangle.split.2x1") { model.splitWithShownTab(tab.id) }
-        }
-        if tab.splitGroupID != nil, !model.selectedSpaceIsLocked, !isShown || browser.allows(.separateSplitTabs) {
-            Button("Separate Tabs", systemImage: "rectangle.split.2x1.slash") {
-                model.separateSplit(containing: tab.id)
-            }
-        }
-        let destinations = model.moveDestinations(for: tab)
-        if !destinations.isEmpty {
-            Menu("Move to Space", systemImage: "arrow.right.square") {
-                ForEach(destinations) { destination in
-                    Button(
-                        destination.settings.name,
-                        systemImage: OrbitSpacePicker.symbolName(for: destination, isLocked: false)
-                    ) { model.moveTab(tab.id, to: destination) }
-                }
-                .labelStyle(.titleAndIcon)
-            }
-        }
-        if !tab.placement.isDurable {
-            Button("Close Tab", systemImage: "xmark", role: .destructive) { model.closeTab(tab.id) }
         }
     }
 }
@@ -503,13 +461,7 @@ struct OrbitUnboxedTabListView: View {
         }
     }
     private static func allTabs(_ rows: [SidebarRow], in space: SpaceModel) -> [TabStateModel] {
-        rows.flatMap { row in
-            if row.kind.opensList, let folder = space.folders.model(row.id) {
-                allTabs(space.sidebar.inside(folder.id).rows, in: space)
-            } else {
-                visibleTabs(from: [row], in: space)
-            }
-        }
+        visibleTabs(from: space.leafRows(of: rows), in: space)
     }
     private static func entries(
         in rows: [SidebarRow], space: SpaceModel, depth: Int = 0
@@ -747,25 +699,41 @@ extension MobileBrowserRootModel {
     /// Whether the window is at the Space's Agents tab, alone or beside a page.
     var showsAgents: Bool { offersSidebarAgents && browser.shownTab?.nativeView == .ask }
 
-    // MARK: - Actions - Moving Tabs
+    // MARK: - Actions - Tab Menus
 
-    /// The open Spaces that `tab`, which the shown one holds, can move to.
-    func moveDestinations(for tab: TabStateModel) -> [SpaceModel] {
-        guard !browser.isPrivateBrowsing, let space = browser.shownSpace else { return [] }
-        let source = BrowserSpaceRuntimeAssignment(space: space)
-        return browser.availableTabMoveDestinationSpaces(from: source, accessController: spaceAccess).filter {
-            browser.canMoveTab(tab.id, matching: source, into: BrowserSpaceRuntimeAssignment(space: $0))
+    /// What the menu of `tab`, which the shown Space holds, does with the tab itself, last of all.
+    func tabMenuItems(for tab: TabStateModel, in space: SpaceModel, offersSplit: Bool) -> [OrbitTabMenuItem] {
+        let shared = OrbitTabMenuActions(tab: tab, space: space, model: self)
+        let isShown = tab.id == browser.shownTab?.id
+        let isPage = tab.surface == .webPage
+        var items = [shared.mute, isPage ? shared.duplicate : nil].compactMap { $0 }
+        if isPage, !isShown {
+            items.append(
+                shared.item(String(localized: "Reload"), "arrow.clockwise") { [self] in reloadTab(tab.id) })
         }
-    }
-
-    /// Moves a tab of the shown Space to `destination`, unless either locked while the menu was open.
-    func moveTab(_ tabID: UUID, to destination: SpaceModel) {
-        guard let space = browser.shownSpace, !selectedSpaceIsLocked, !spaceAccess.isLocked(destination),
-            browser.moveTab(
-                tabID, matching: BrowserSpaceRuntimeAssignment(space: space),
-                into: BrowserSpaceRuntimeAssignment(space: destination))
-        else { return }
-        synchronizeSelection()
+        if offersSplit,
+            browser.canSplitTabWithSelectedTab(tab.id, matching: BrowserSpaceRuntimeAssignment(space: space))
+        {
+            items.append(
+                shared.item(String(localized: "Split with Current Tab"), "rectangle.split.2x1") { [self] in
+                    splitWithShownTab(tab.id)
+                    if overview.phase.isOpenOrOpening { overview.close() }
+                })
+        }
+        if tab.splitGroupID != nil, !selectedSpaceIsLocked, !isShown || browser.allows(.separateSplitTabs) {
+            items.append(
+                shared.item(String(localized: "Separate Tabs"), "rectangle.split.2x1.slash") { [self] in
+                    separateSplit(containing: tab.id)
+                })
+        }
+        if let move = shared.moveToSpace { items.append(move) }
+        if !tab.placement.isDurable {
+            items.append(
+                shared.item(String(localized: "Close Tab"), "xmark", isDestructive: true) { [self] in
+                    closeTab(tab.id)
+                })
+        }
+        return items
     }
 
     // MARK: - Actions - Titles

@@ -27,19 +27,8 @@ struct BrowserPresentation: Equatable, Sendable {
         case live(UUID)
     }
 
-    /// Temporary compatibility view of `stage`, `layer`, and `modal` until unowned views migrate.
-    enum Surface: Equatable, Sendable {
-        case browsing(isCollapsed: Bool)
-        case searching(BrowserAddressSearch)
-        case finding
-        case overview
-        case sheet(Sheet)
-        case locked
-    }
-
     enum Sheet: Hashable, Identifiable, Sendable {
         case settings(OrbitSettingsView.SectionID)
-        case agents
         case downloads
         case history
         case archive
@@ -108,7 +97,7 @@ struct BrowserPresentation: Equatable, Sendable {
         case dismissed(Sheet)
         case close
 
-        /// Compatibility shim for unowned views sending `.present(.history)` etc.
+        /// Presents `sheet` as the window's modal.
         static func present(_ sheet: Sheet) -> Event { .present(.sheet(sheet)) }
     }
 
@@ -134,18 +123,6 @@ struct BrowserPresentation: Equatable, Sendable {
     var sheet: Sheet? { if case .sheet(let sheet)? = modal { sheet } else { nil } }
     var threadID: UUID? { conversation?.threadID }
     var draft: String { conversation.map(draft(of:)) ?? "" }
-
-    /// Temporary compatibility projection until unowned views read `stage`, `layer`, and `modal`.
-    var surface: Surface {
-        if stage == .locked { return .locked }
-        if case .sheet(let sheet)? = modal { return .sheet(sheet) }
-        switch layer {
-        case .none: return .browsing(isCollapsed: isBarsCollapsed)
-        case .search(let search): return .searching(search)
-        case .find: return .finding
-        case .switcher: return .overview
-        }
-    }
 
     var bars: Bars {
         if stage == .locked || modal != nil { return .full }
@@ -202,9 +179,6 @@ struct BrowserPresentation: Equatable, Sendable {
         }
         return []
     }
-
-    /// Temporary compatibility alias for callers still using `apply(_:)`.
-    mutating func apply(_ event: Event) -> [Effect] { send(event) }
 
     // MARK: - Actions - Window
 

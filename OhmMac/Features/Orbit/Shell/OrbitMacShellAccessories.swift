@@ -36,32 +36,6 @@ struct OrbitNoticeToastView: View {
 
 // MARK: - Reader Focus Mode
 
-extension Notification.Name {
-    static let orbitToggleReaderFocus = Notification.Name("app.ohm.browser.orbitToggleReaderFocus")
-    /// Diagnoses the active page through Ask when ready, or opens native Health Settings.
-    static let orbitFixThisSite = Notification.Name("app.ohm.browser.orbitFixThisSite")
-    /// Opens Settings directly to the native Check Ohm health pane.
-    static let orbitOpenHealthCheck = Notification.Name("app.ohm.browser.orbitOpenHealthCheck")
-}
-
-struct OrbitDiagnosticsNotificationBridge: ViewModifier {
-    let isWindowFocused: Bool
-    let onFixSite: () -> Void
-    let onOpenHealth: () -> Void
-
-    func body(content: Content) -> some View {
-        content
-            .onReceive(NotificationCenter.default.publisher(for: .orbitFixThisSite)) { _ in
-                guard isWindowFocused else { return }
-                onFixSite()
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .orbitOpenHealthCheck)) { _ in
-                guard isWindowFocused else { return }
-                onOpenHealth()
-            }
-    }
-}
-
 struct OrbitReaderFocusExitPill: View {
     let onExit: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

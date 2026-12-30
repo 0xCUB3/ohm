@@ -192,6 +192,15 @@ extension BrowserStore {
             DissolveSplit(workspaceID: family.workspaceID, spaceID: space.id, groupID: groupID), from: self)
     }
 
+    /// The part of the width each of the `count` cards `spaceID` shows has, as the person last left their dividers.
+    func splitShares(of count: Int, in spaceID: UUID) -> [CGFloat] {
+        if count > 1, let shares = windowModel?.cards(in: spaceID)?.columnShares, shares.count == count {
+            let sum = shares.reduce(0, +)
+            if sum > 0.01 { return shares.map { CGFloat($0 / sum) } }
+        }
+        return Array(repeating: 1 / CGFloat(max(1, count)), count: count)
+    }
+
     var nextSplitJoinCandidate: UUID? { (try? core.query(SplitJoinCandidate(windowID: windowID)))?.tabID }
 
     func canSplitTabWithSelectedTab(_ tabID: UUID, matching assignment: BrowserSpaceRuntimeAssignment) -> Bool {
@@ -219,6 +228,19 @@ extension BrowserStore {
             workspaceID: family.workspaceID, windowID: windowID, spaceID: assignment.spaceID,
             tabID: openedID, targetTabID: targetTabID, address: url.absoluteString)
         return sendCopying(cmd, in: assignment.spaceID) != nil ? openedID : nil
+    }
+
+    /// Opens `url` in a split with the tab on show, where the core allows one.
+    func openBesideShownTab(_ url: URL) -> Bool {
+        guard let space = shownSpace, let shown = shownTab else { return false }
+        return openLinkInSplit(url: url, joining: shown.id, matching: BrowserSpaceRuntimeAssignment(space: space))
+            != nil
+    }
+
+    /// Where the core's address rules for the shown Space take what a person typed.
+    func resolvedAddress(_ input: String) -> URL? {
+        let query = ResolveAddress(workspaceID: family.workspaceID, spaceID: shownSpace?.id, input: input)
+        return (try? core.query(query))?.url.flatMap(URL.init(string:))
     }
 
     /// Probes the core without committing so context menus omit unsupported split-link items.

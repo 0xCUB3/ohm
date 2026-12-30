@@ -241,9 +241,6 @@ private struct OrbitMobileShellSheets: ViewModifier {
             }
             .onChange(of: ask?.liveSession?.id, initial: true) { syncLiveSession() }
             .onChange(of: scenePhase) { _, phase in if phase == .active { syncLiveSession() } }
-            .onChange(of: model.presentation.modal, initial: true) { _, modal in
-                if modal == .sheet(.agents) { routeAgentsSheet() }
-            }
     }
 
     // MARK: - Actions - Live Session
@@ -281,12 +278,6 @@ private struct OrbitMobileShellSheets: ViewModifier {
         }
     }
 
-    private func routeAgentsSheet() {
-        model.send(.dismissed(.agents))
-        guard OhmAIFeatures.shared.isEnabled, model.presentation.layer != .switcher(.agents) else { return }
-        model.send(.openSwitcher(.agents))
-    }
-
     // MARK: - Actions - Sheets
 
     @ViewBuilder
@@ -299,8 +290,6 @@ private struct OrbitMobileShellSheets: ViewModifier {
                 onDismiss: dismiss
             )
             .presentationSizing(.page)
-        case .agents:
-            Color.clear.onAppear(perform: routeAgentsSheet)
         case .downloads:
             if let space = browser.shownSpace {
                 MobileDownloadsView(

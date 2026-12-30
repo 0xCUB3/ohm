@@ -18,6 +18,9 @@ final class BrowserWindowToolbar: NSObject {
     private static let askItemsWidth: CGFloat = 216
     private static let spacePriority = NSToolbarItem.VisibilityPriority(rawValue: 1)
     private static let restlessFlips = 20
+    private static let itemsAfterTransient = [
+        "downloads", "share", "activity", "newTab", BrowserToolbarArrangement.askToggle,
+    ]
 
     // MARK: - Variables
 
@@ -62,6 +65,16 @@ final class BrowserWindowToolbar: NSObject {
     }
 
     private var shownExtensions: [String] { state.extensions.items.filter(\.isPinned).map(\.id) }
+
+    /// The person's items, with the ones that come and go in front of the buttons that end the toolbar.
+    private var shownItems: [String] {
+        var items = arrangement.items(showing: shownExtensions)
+        for item in BrowserToolbarItem.transient where item.isShown(state) && !items.contains(item.name) {
+            let place = items.firstIndex { Self.itemsAfterTransient.contains($0) }
+            items.insert(item.name, at: place ?? items.count)
+        }
+        return items
+    }
 
     // MARK: - Initializers
 
@@ -159,27 +172,7 @@ final class BrowserWindowToolbar: NSObject {
         let shown: NSToolbar? = state.style == .items ? toolbar : state.style == .titleBar ? titleBar : nil
         if window?.toolbar !== shown { window?.toolbar = shown }
         if state.style == .items {
-            var ordered = arrangement.items(showing: shownExtensions)
-            if state.softwareUpdates?.showsIndicator == true,
-                !ordered.contains(BrowserToolbarArrangement.softwareUpdate)
-            {
-                let anchor =
-                    ordered.firstIndex(where: {
-                        ["downloads", "share", "activity", "newTab", BrowserToolbarArrangement.askToggle].contains($0)
-                    }) ?? ordered.count
-                ordered.insert(BrowserToolbarArrangement.softwareUpdate, at: anchor)
-            }
-            if !state.model.browser.isPrivateBrowsing, !state.isLocked,
-                state.ohm?.intelligence?.deviceLink.pairedMacs.contains(where: \.isReachable) == true,
-                !ordered.contains(BrowserToolbarArrangement.viewScreen)
-            {
-                let anchor =
-                    ordered.firstIndex(where: {
-                        ["downloads", "share", "activity", "newTab", BrowserToolbarArrangement.askToggle].contains($0)
-                    }) ?? ordered.count
-                ordered.insert(BrowserToolbarArrangement.viewScreen, at: anchor)
-            }
-            arrange(ordered)
+            arrange(shownItems)
         }
         let items = toolbar.items
         items.forEach(refresh)
@@ -343,7 +336,7 @@ final class BrowserWindowToolbar: NSObject {
             lastAskArrangementState = nextState
             Task {
                 guard state.style == .items else { return }
-                arrange(items)
+                arrange(shownItems)
                 dressAskItems()
             }
         } else if width == 0, lastDressedAskState?.width ?? 0 > 0 {
@@ -369,7 +362,7 @@ final class BrowserWindowToolbar: NSObject {
         let changed = extensions.items.filter { $0.isPinned != items.contains($0.id) }
         extensions.setPinned(true, changed.filter { !$0.isPinned }.map(\.extensionID))
         extensions.setPinned(false, changed.filter(\.isPinned).map(\.extensionID))
-        arrange(arrangement.items(showing: shownExtensions))
+        arrange(shownItems)
         toolbar.items.forEach(refresh)
     }
 
