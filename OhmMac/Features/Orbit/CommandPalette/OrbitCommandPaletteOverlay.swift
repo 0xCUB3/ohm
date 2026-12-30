@@ -385,7 +385,7 @@ struct OrbitCommandPaletteOverlay: View {
         return Button {
             controller.toggleMode(canUseAsk: canUseAsk)
         } label: {
-            if floating || (usesToolbar && (controller.toolbarField?.width ?? 0) < 260) {
+            if floating || (usesToolbar && (controller.toolbarField?.width ?? 0) < 320) {
                 HStack(spacing: 2) {
                     if floating { tabKeycap }
                     Image(systemName: symbol).font(.system(size: floating ? 16 : 12, weight: .medium))

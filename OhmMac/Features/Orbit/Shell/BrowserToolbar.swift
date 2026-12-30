@@ -97,11 +97,15 @@ final class BrowserToolbarState {
     nonisolated static func fieldWidth(besidePageOf width: CGFloat) -> CGFloat {
         min(max(minimumFieldWidth, (width * 0.41).rounded(.up)), max(96, width - gutter))
     }
+    /// The widest a tab of the compact strip gets beside a page of `width`, as in Safari.
+    nonisolated static func compactTabWidth(besidePageOf width: CGFloat) -> CGFloat {
+        max(280, (width * 29 / 120).rounded())
+    }
+    /// Where a strip `most` wide lies: centered on the page, or as near to that as `room` allows.
     nonisolated static func stripSpan(
-        in room: ClosedRange<CGFloat>, around center: CGFloat, comfortable: CGFloat, most: CGFloat
+        in room: ClosedRange<CGFloat>, around center: CGFloat, most: CGFloat
     ) -> ClosedRange<CGFloat> {
-        let centered = 2 * min(center - room.lowerBound, room.upperBound - center)
-        let width = max(0, min(room.upperBound - room.lowerBound, most, max(centered, comfortable)))
+        let width = max(0, min(room.upperBound - room.lowerBound, most))
         let start = max(room.lowerBound, min(center - width / 2, room.upperBound - width))
         return start...(start + width)
     }
@@ -421,79 +425,121 @@ struct BrowserLayoutPicker: View {
     }
 }
 
+/// What an address at rest shows for the window's tab: the core's published host, or what stands in for it.
+@MainActor
+struct BrowserLocationLabel {
+    // MARK: - Variables
+
+    let model: BrowserRootModel
+    let tab: TabStateModel?
+    let page: BrowserPage?
+    let location: String
+    let text: String
+    let isPlaceholder: Bool
+    private let isLocked: Bool
+    private let isAsk: Bool
+    private let isPrivate: Bool
+    private let floating: Bool
+    private let inTab: Bool
+
+    // MARK: - Initializers
+
+    /// - Parameter inTab: Whether it lies in a tab of the strip rather than in a field of its own.
+    init(model: BrowserRootModel, floating: Bool = false, inTab: Bool = false) {
+        self.model = model
+        self.floating = floating
+        self.inTab = inTab
+        isLocked = model.selectedSpaceIsLocked
+        isAsk = model.isShowingAskSurface
+        isPrivate = model.browser.isPrivateBrowsing
+        tab = isLocked ? nil : model.browser.shownTab
+        let showsPage = tab?.surface.showsPage == true
+        page = showsPage ? model.pages.activePage : nil
+        location = showsPage ? (page?.live.displayURL?.absoluteString ?? tab?.url ?? "") : ""
+        isPlaceholder =
+            location.isEmpty && !isAsk && (!inTab || tab?.nativeView == nil || tab?.surface == .startPage)
+        text =
+            if isLocked {
+                String(localized: "Locked")
+            } else if isAsk {
+                String(localized: "Agents")
+            } else if location.isEmpty {
+                if inTab, let view = tab?.nativeView, tab?.surface != .startPage {
+                    String(localized: view.title)
+                } else if floating && !isPrivate {
+                    tab?.nativeView.map { String(localized: $0.title) } ?? String(localized: "New Tab")
+                } else {
+                    isPrivate
+                        ? String(localized: "Private Browsing") : String(localized: "Search or enter website name")
+                }
+            } else if location.hasPrefix("data:") {
+                // Its address is the page itself, and its title is the page's own word for where it is.
+                String(localized: "Local Page")
+            } else {
+                BrowserAddressPresentation.publishedHost(page?.live.displayAddress, spelling: page?.live.address)
+                    ?? BrowserAddressPresentation(location).domain
+            }
+    }
+
+    // MARK: - Actions - Presentation
+
+    @ViewBuilder var icon: some View {
+        if isAsk {
+            Image(systemName: "sparkles")
+        } else if !floating, inTab || !isPrivate, let tab,
+            !location.isEmpty || (inTab && !isPlaceholder && tab.nativeView != nil)
+        {
+            OrbitTabFaviconView(tab: tab, favicons: model.browser.core.state.favicons, size: 16, cornerRadius: 4)
+        } else if isPrivate {
+            Image(systemName: "hand.raised.fill")
+        } else if location.isEmpty && !floating {
+            Image(systemName: isLocked ? "lock.fill" : "magnifyingglass")
+                .font(.system(size: 12, weight: .medium)).frame(width: OrbitSidebarMetrics.iconSize)
+        }
+    }
+}
+
 /// The native and floating toolbars use the core's published host when an address is at rest.
 struct BrowserLocationButton: View {
     // MARK: - Variables
 
     let model: BrowserRootModel
     var floating = false
-    /// Whether it lies in a tab of the strip, after the site's icon, rather than in a field of its own.
-    var compact = false
-    /// Whether the site's icon makes way for the close button, which takes its place.
-    var hidesIcon = false
-    /// Whether the site's icon is a pin's own button before it.
-    var followsPin = false
-    /// Whether it opens a menu of its own. In a tab, the tab's menu has its items.
-    var hasMenu = true
     @State private var isRoomy = true
 
     // MARK: - Body
 
     var body: some View {
-        let isLocked = model.selectedSpaceIsLocked
-        let tab = isLocked ? nil : model.browser.shownTab
-        let isAsk = model.isShowingAskSurface
-        let isPrivate = model.browser.isPrivateBrowsing
-        let page = tab?.surface.showsPage == true ? model.pages.activePage : nil
-        let location = tab?.surface.showsPage == true ? (page?.live.displayURL?.absoluteString ?? tab?.url ?? "") : ""
-        let isPlaceholder =
-            location.isEmpty && !isAsk && (!compact || tab?.nativeView == nil || tab?.surface == .startPage)
-        let text = label(
-            isLocked: isLocked, isAsk: isAsk, isPrivate: isPrivate, tab: tab, page: page, location: location)
+        let label = BrowserLocationLabel(model: model, floating: floating)
+        let page = label.page
+        let isMedium = floating || label.isPlaceholder
         HStack(spacing: 4) {
             if floating {
                 let blocking = BrowserBlockingButton(model: model)
                 if blocking.canAct { blocking.buttonStyle(BrowserFieldButtonStyle()) }
             }
             Button {
-                model.chrome.openLocation(location)
+                model.chrome.openLocation(label.location)
             } label: {
                 HStack(spacing: 5) {
-                    leadingIcon(
-                        isLocked: isLocked, isAsk: isAsk, isPrivate: isPrivate, tab: tab, location: location,
-                        isPlaceholder: isPlaceholder
-                    )
-                    .frame(width: compact && !followsPin ? OrbitSidebarMetrics.iconSize : nil)
-                    // At once, so that it and the close button are never seen through each other.
-                    .opacity(hidesIcon ? 0 : 1).animation(nil, value: hidesIcon)
+                    label.icon
                     OrbitFadingTitle(
-                        text: text,
-                        font: .systemFont(ofSize: 13, weight: floating || isPlaceholder ? .medium : .regular))
+                        text: label.text, font: .systemFont(ofSize: 13, weight: isMedium ? .medium : .regular))
                 }
-                .font(floating || isPlaceholder ? .system(size: 13, weight: .medium) : .body)
-                .foregroundStyle(isPlaceholder && !floating ? .secondary : .primary)
+                .font(isMedium ? .system(size: 13, weight: .medium) : .body)
+                .foregroundStyle(label.isPlaceholder && !floating ? .secondary : .primary)
                 .frame(
                     maxWidth: .infinity, minHeight: floating ? OrbitSidebarMetrics.rowHeight : 32,
-                    alignment: compact || (!floating && isPlaceholder) ? .leading : .center
+                    alignment: !floating && label.isPlaceholder ? .leading : .center
                 )
                 .contentShape(Rectangle())
             }
-            .padding(.leading, !compact && !floating && page != nil && isRoomy ? 26 : 0)
-            .accessibilityLabel("Smart Search Field").accessibilityValue(text)
-            .modifier(BrowserLocationMenu(model: model, floating: floating, isShown: hasMenu))
+            .padding(.leading, !floating && page != nil && isRoomy ? 26 : 0)
+            .accessibilityLabel("Smart Search Field").accessibilityValue(label.text)
+            .modifier(BrowserLocationMenu(model: model, floating: floating))
             // In a narrow floating pill, engine and translation stay in the address context menu.
             if let page, !floating || isRoomy {
-                if isRoomy {
-                    BrowserEngineIndicator(page: page)
-                } else if let engine = page.corePage.unusualEngine {
-                    Menu {
-                        BrowserEngineMenuRows(page: page).labelStyle(.titleAndIcon)
-                    } label: {
-                        Text(String(localized: engine.title).prefix(1)).font(.caption.bold())
-                    }
-                    .menuStyle(.button).menuIndicator(.hidden).buttonStyle(BrowserFieldButtonStyle())
-                    .accessibilityLabel(Text(engine.pageDescription)).help(engine.pageDescription)
-                }
+                BrowserFieldEngineIndicator(page: page, isRoomy: isRoomy)
                 BrowserTranslationButton(page: page)
             }
             if page != nil {
@@ -510,68 +556,45 @@ struct BrowserLocationButton: View {
         .overlay(alignment: .bottomLeading) {
             BrowserLoadingBar(page: page).frame(height: 2).padding(.horizontal, floating ? 6 : 10)
         }
-        .disabled(isLocked)
+        .disabled(model.selectedSpaceIsLocked)
     }
+}
 
-    // MARK: - Actions - Presentation
+/// The engine a page runs in where it isn't the usual one, by its name or, in a narrow field, by its initial.
+struct BrowserFieldEngineIndicator: View {
+    let page: BrowserPage
+    let isRoomy: Bool
 
-    private func label(
-        isLocked: Bool, isAsk: Bool, isPrivate: Bool, tab: TabStateModel?, page: BrowserPage?, location: String
-    ) -> String {
-        if isLocked { return String(localized: "Locked") }
-        if isAsk { return String(localized: "Agents") }
-        if location.isEmpty {
-            if compact, let view = tab?.nativeView, tab?.surface != .startPage { return String(localized: view.title) }
-            if floating && !isPrivate {
-                return tab?.nativeView.map { String(localized: $0.title) } ?? String(localized: "New Tab")
+    var body: some View {
+        if isRoomy {
+            BrowserEngineIndicator(page: page)
+        } else if let engine = page.corePage.unusualEngine {
+            Menu {
+                BrowserEngineMenuRows(page: page).labelStyle(.titleAndIcon)
+            } label: {
+                Text(String(localized: engine.title).prefix(1)).font(.caption.bold())
             }
-            return isPrivate ? String(localized: "Private Browsing") : String(localized: "Search or enter website name")
-        }
-        // Its address is the page itself, and its title is the page's own word for where it is.
-        if location.hasPrefix("data:") { return String(localized: "Local Page") }
-        return BrowserAddressPresentation.publishedHost(page?.live.displayAddress, spelling: page?.live.address)
-            ?? BrowserAddressPresentation(location).domain
-    }
-
-    @ViewBuilder
-    private func leadingIcon(
-        isLocked: Bool, isAsk: Bool, isPrivate: Bool, tab: TabStateModel?, location: String, isPlaceholder: Bool
-    ) -> some View {
-        if isAsk {
-            Image(systemName: "sparkles")
-        } else if !floating, !isPrivate, let tab, !followsPin,
-            !location.isEmpty || (compact && !isPlaceholder && tab.nativeView != nil)
-        {
-            OrbitTabFaviconView(tab: tab, favicons: model.browser.core.state.favicons, size: 16, cornerRadius: 4)
-        } else if isPrivate {
-            Image(systemName: "hand.raised.fill")
-        } else if location.isEmpty && !floating {
-            Image(systemName: isLocked ? "lock.fill" : "magnifyingglass")
-                .font(.system(size: 12, weight: .medium)).frame(width: OrbitSidebarMetrics.iconSize)
+            .menuStyle(.button).menuIndicator(.hidden).buttonStyle(BrowserFieldButtonStyle())
+            .accessibilityLabel(Text(engine.pageDescription)).help(engine.pageDescription)
         }
     }
 }
 
 /// The field's own menu, where it isn't part of a tab's.
-private struct BrowserLocationMenu: ViewModifier {
+struct BrowserLocationMenu: ViewModifier {
     let model: BrowserRootModel
-    let floating: Bool
-    let isShown: Bool
+    var floating = false
 
     func body(content: Content) -> some View {
-        if isShown {
-            content.contextMenu {
-                Group {
-                    BrowserLocationMenuItems(model: model, floating: floating)
-                    if !floating {
-                        if !model.selectedSpaceIsLocked { Divider() }
-                        BrowserToolbarMenuItems()
-                    }
+        content.contextMenu {
+            Group {
+                BrowserLocationMenuItems(model: model, floating: floating)
+                if !floating {
+                    if !model.selectedSpaceIsLocked { Divider() }
+                    BrowserToolbarMenuItems()
                 }
-                .labelStyle(.titleAndIcon)
             }
-        } else {
-            content
+            .labelStyle(.titleAndIcon)
         }
     }
 }
