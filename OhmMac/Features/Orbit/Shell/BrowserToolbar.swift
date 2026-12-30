@@ -477,7 +477,8 @@ struct BrowserLocationButton: View {
             .padding(.leading, !followsPin && !floating && page != nil && isRoomy ? 26 : 0)
             .accessibilityLabel("Smart Search Field").accessibilityValue(text)
             .contextMenu { locationContextMenu(isLocked: isLocked, tab: tab, page: page) }
-            if let page {
+            // In a narrow floating pill, engine and translation stay in the address context menu.
+            if let page, !floating || isRoomy {
                 if isRoomy {
                     BrowserEngineIndicator(page: page)
                 } else if let engine = page.corePage.unusualEngine {

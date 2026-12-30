@@ -1908,7 +1908,7 @@ final class AskSessionStore {
                 query.isEmpty || chat.title.localizedStandardContains(query)
                     || chat.contextLabel?.localizedStandardContains(query) == true
                     || chat.shortLiveSummary.localizedStandardContains(query)
-                    || chat.turns.last?.prompt.prefix(240).localizedStandardContains(query) == true
+                    || chat.turns.last?.promptPreview.localizedStandardContains(query) == true
             else { continue }
             let state = effectiveLifecycleStateSnapshot(of: chat)
             if state == .settled {

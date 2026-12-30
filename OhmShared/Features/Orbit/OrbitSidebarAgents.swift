@@ -25,6 +25,14 @@ struct OrbitSidebarAgents: View {
     @Environment(\.sidebarChatReservation) private var reservation
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var showsHost: Bool {
+        #if os(iOS)
+            ask.deviceLink.pairedMacs.count > 1
+        #else
+            true
+        #endif
+    }
+
     private var height: CGFloat { OrbitSidebarHeadingMetrics.height }
     private var filter: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var motion: Animation? { OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion) }
@@ -221,7 +229,7 @@ struct OrbitSidebarAgents: View {
                         Circle().fill(OhmStatusTone.warning.color).frame(width: 8, height: 8)
                     } else if status == .failed {
                         OrbitAskStatusMark(state: status)
-                    } else if status == .unreadDone || chat.hasUnread {
+                    } else if status == .unreadDone {
                         Circle().fill(.tint).frame(width: 8, height: 8)
                     } else {
                         Image(systemName: status.symbol ?? "bubble.left").foregroundStyle(.secondary)
@@ -235,7 +243,7 @@ struct OrbitSidebarAgents: View {
                     Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary)
                         .accessibilityLabel(String(localized: "Pinned"))
                 }
-                if let host = chat.hostDeviceID {
+                if let host = chat.hostDeviceID, showsHost {
                     let name = ask.hostName(for: host)
                     Image(systemName: "desktopcomputer").font(.caption).foregroundStyle(.secondary)
                         .help(name).accessibilityLabel(name)
