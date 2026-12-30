@@ -1139,6 +1139,68 @@ final class BrowserContentBlockingTests: XCTestCase {
         XCTAssertEqual(page.completedNavigationCount, returned)
     }
 
+    /// WebKit names the site a page is heading to before it leaves the last
+    /// one, and reloading then would load the last one again.
+    func testPausingASiteThePageIsHeadingToReloadsThatSiteOnceItCommits() async throws {
+        for isCommitted in [false, true] {
+            let site = try await PausableSite()
+            defer { site.close() }
+            try await site.compileScriptlets()
+            let page = try site.openPage()
+            try await site.load(site.url, in: page)
+
+            // The document waits for its response, or once there, its image does.
+            site.delay(isCommitted ? "/image" : "/", by: 0.5)
+            let count = page.completedNavigationCount
+            page.corePage.load(site.otherURL)
+            func isReached() -> Bool {
+                site.loads(of: site.otherURL) == 1 && page.live.documentURL == site.otherURL && page.live.isLoading
+                    && (page.navigationReporter?.pendingURL == nil) == isCommitted
+            }
+            for _ in 0..<200 where !isReached() { try await Task.sleep(for: .milliseconds(2)) }
+            XCTAssertTrue(isReached())
+            let action = try XCTUnwrap(
+                OrbitAdBlockAction(core: site.core, spaceID: page.spaceID, url: page.live.documentURL))
+            XCTAssertTrue(action.perform(core: site.core, pages: site.pool, targetPage: page))
+            try await waitForNavigation(after: count, on: page)
+
+            XCTAssertEqual(page.webView.url, site.otherURL)
+            XCTAssertEqual(site.loads(of: site.url), 1)
+            XCTAssertEqual(site.loads(of: site.otherURL), 2)
+            let hidden = try await site.hidesAd(in: page)
+            XCTAssertFalse(hidden)
+            XCTAssertFalse(site.hasScriptlets(in: page))
+        }
+    }
+
+    func testPausingWhileAFormIsSentNeverSendsItTwice() async throws {
+        let site = try await PausableSite()
+        defer { site.close() }
+        let page = try site.openPage()
+        try await site.load(site.url, in: page)
+
+        site.delay("/", by: 0.5)
+        let count = page.completedNavigationCount
+        _ = try await page.webView.callAsyncJavaScript(
+            """
+            const form = Object.assign(document.createElement("form"), { method: "post", action: url });
+            document.body.append(form);
+            form.submit();
+            """, arguments: ["url": site.otherURL.absoluteString], contentWorld: .page)
+        for _ in 0..<200 where site.loads(of: site.otherURL) == 0 || page.live.documentURL != site.otherURL {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        let action = try XCTUnwrap(
+            OrbitAdBlockAction(core: site.core, spaceID: page.spaceID, url: page.live.documentURL))
+        XCTAssertEqual(page.live.documentURL, site.otherURL)
+        XCTAssertTrue(action.perform(core: site.core, pages: site.pool, targetPage: page))
+        try await waitForNavigation(after: count, on: page)
+        try await Task.sleep(for: .milliseconds(200))
+
+        XCTAssertEqual(page.webView.url, site.otherURL)
+        XCTAssertEqual(site.loads(of: site.otherURL), 1)
+    }
+
     private func isolatedRuleListStore() throws -> IsolatedRuleListStore {
         try IsolatedRuleListStore()
     }
@@ -1304,7 +1366,7 @@ private struct TrackerDocuments {
 @MainActor
 private struct PausableSite {
     private static let document = """
-        <!doctype html><p class='ad'>Ad</p>
+        <!doctype html><p class='ad'>Ad</p><img src='/image'>
         <script>
         if (window.opener) addEventListener("message", event => opener.postMessage(event.data + " back", "*"));
         </script>
@@ -1325,7 +1387,9 @@ private struct PausableSite {
 
     init() async throws {
         server = try BrowserPrivacyHTTPServer()
-        server.overrideResponse = { _ in ("200 OK", "Content-Type: text/html\r\n", Data(Self.document.utf8)) }
+        server.overrideResponse = { _ in
+            ("200 OK", "Content-Type: text/html\r\nCache-Control: no-cache\r\n", Data(Self.document.utf8))
+        }
         try await server.start()
         url = server.url(host: "127.0.0.1", path: "/")
         otherURL = server.url(host: "localhost", path: "/")
@@ -1349,6 +1413,15 @@ private struct PausableSite {
         for tabID in pool.retainedTabIDs { pool.unloadPage(for: tabID) }
         server.stop()
         store.remove()
+    }
+
+    func delay(_ path: String, by delay: TimeInterval) {
+        server.delay = { $0.path == path ? delay : 0 }
+    }
+
+    /// How often a page asked for the document at `url`.
+    func loads(of url: URL) -> Int {
+        server.requests.count { $0.path == "/" && $0.host.hasPrefix(url.host()! + ":") }
     }
 
     func openPage() throws -> BrowserPage {

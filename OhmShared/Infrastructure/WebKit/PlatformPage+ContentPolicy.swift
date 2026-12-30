@@ -21,6 +21,12 @@ extension BrowserPlatformPage {
         guard spaceID == blockingSwitch.spaceID, live.documentURL == url,
             SiteContentBlockingSwitch(core: core, spaceID: spaceID, url: url)?.blocks == !blockingSwitch.blocks
         else { return }
+        // Until the site's document commits, a reload would give up its
+        // navigation and load the document before it again.
+        guard navigationReporter?.pendingURL == nil else {
+            webKitEngine?.reloadOnCommit()
+            return
+        }
         // Not the reload button's, which stops a page that is still loading.
         reload()
     }

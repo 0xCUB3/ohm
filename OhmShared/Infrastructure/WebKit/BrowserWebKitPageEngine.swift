@@ -6,6 +6,18 @@ import WebKit
 /// history stays with its engine rather than leaking WKBackForwardListItem to UI.
 @Observable @MainActor
 final class BrowserWebKitPageEngine: BrowserPageEngine {
+    // MARK: - Types
+
+    /// Why the document the page is heading to loads again once it commits.
+    private enum CommitReload {
+        /// A history restore brings it back from the cache, so an unloaded tab
+        /// refreshes, unless its response turns out fresh.
+        case restored
+        /// What blocks on its site changed after WebKit asked for it, when
+        /// WebKit had already settled what its rules hide in it.
+        case blockingChanged
+    }
+
     // MARK: - Variables
 
     let registration = BrowserEngineRegistration.webKit
@@ -25,9 +37,11 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
     @ObservationIgnored private var runsRestoredTraversalBridge = false
     /// Restored items the traversal bridge applies to; empty once left.
     @ObservationIgnored private var restoredTraversalEntries: Set<ObjectIdentifier> = []
-    /// Whether the current history restore should trigger a fresh reload once
-    /// its restored entry commits, so unloaded tabs refresh cached content.
-    @ObservationIgnored private var reloadsAfterRestore = false
+    /// Why the page loads again at its next commit, when it does.
+    @ObservationIgnored private var commitReload: CommitReload?
+    /// Whether the document the page last headed to answers a form, which
+    /// loading it again would send twice.
+    @ObservationIgnored private var sendsForm = false
     #if os(macOS)
         @ObservationIgnored private var closeCompletion: (@MainActor (Bool) -> Void)?
         @ObservationIgnored private var closeTimeout: Task<Void, Never>?
@@ -103,7 +117,7 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
         // before the restored entry commits, so wait for commit to refresh it.
         synchronizedItem = nil
         synchronizeHistory()
-        reloadsAfterRestore = true
+        commitReload = .restored
         return true
     }
 
@@ -128,21 +142,19 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
 
     // MARK: - Actions - Restored requests
 
-    /// Skips the post-restore reload when the restored entry would repost form
-    /// data.
-    func noteRestoredRequest(_ request: URLRequest) {
-        guard reloadsAfterRestore else { return }
-        if request.httpMethod?.uppercased() == "POST" {
-            reloadsAfterRestore = false
-        }
+    /// Notes the main frame's `request`, and skips the reload at its commit
+    /// when that would repost form data.
+    func noteRequest(_ request: URLRequest) {
+        sendsForm = request.httpMethod?.uppercased() == "POST"
+        if sendsForm { commitReload = nil }
     }
 
     /// Skips the post-restore reload when WebKit already fetched fresh content
     /// or the restored entry is not an HTTP response.
     func noteRestoredResponse(_ response: URLResponse) {
-        guard reloadsAfterRestore else { return }
+        guard commitReload == .restored else { return }
         guard let http = response as? HTTPURLResponse else {
-            reloadsAfterRestore = false
+            commitReload = nil
             return
         }
         let cacheControl = (http.value(forHTTPHeaderField: "Cache-Control") ?? "").lowercased()
@@ -152,22 +164,29 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
             || cacheControl.contains("max-age=0")
             || pragma.contains("no-cache")
         {
-            reloadsAfterRestore = false
+            commitReload = nil
         }
     }
 
-    /// Starts the fresh reload after a cached history restore commits, keeping
-    /// the restored back/forward list intact.
-    func reloadAfterRestoreIfNeeded() -> WKNavigation? {
-        guard reloadsAfterRestore else { return nil }
-        reloadsAfterRestore = false
+    /// Has the document the page is heading to load again once it commits,
+    /// since what blocks on its site changed. One that answers a form stays.
+    func reloadOnCommit() {
+        guard !sendsForm else { return }
+        commitReload = .blockingChanged
+    }
+
+    /// Starts the reload the committed document waits for, keeping a restored
+    /// back/forward list intact.
+    func reloadOnCommitIfNeeded() -> WKNavigation? {
+        guard commitReload != nil else { return nil }
+        commitReload = nil
         return webView.reload()
     }
 
-    /// Drops any pending post-restore reload when a restored navigation fails
-    /// or another navigation replaces it.
-    func cancelPendingRestoreReload() {
-        reloadsAfterRestore = false
+    /// Drops any reload waiting for a commit when the navigation fails or
+    /// another replaces it.
+    func cancelReloadOnCommit() {
+        commitReload = nil
     }
 
     // MARK: - Actions - Navigation
@@ -190,7 +209,7 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
     }
 
     func load(_ request: URLRequest) {
-        reloadsAfterRestore = false
+        commitReload = nil
         if let staged = stagedRequest {
             stagedRequest = nil
             if staged.url == request.url {
@@ -212,7 +231,7 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
     /// Shows the history entry `entryID` names, as WebKit keeps it; false
     /// when the page no longer keeps it.
     func goToHistoryEntry(_ entryID: UUID) -> Bool {
-        reloadsAfterRestore = false
+        commitReload = nil
         history.synchronize(with: webView.backForwardList)
         guard let item = history.item(entryID) else { return false }
         // WebKit starts nothing for an item it no longer keeps.

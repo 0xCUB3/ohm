@@ -17,6 +17,8 @@ final class BrowserPrivacyHTTPServer: @unchecked Sendable {
     private let lock = NSLock()
     private var captured: [Request] = []
     private let tls: Bool
+    /// How long a request waits for its response.
+    var delay: ((Request) -> TimeInterval)?
     var overrideResponse: ((Request) -> (status: String, headers: String, body: Data))?
     var port: UInt16 { listener.port!.rawValue }
     var requests: [Request] { lock.withLock { captured } }
@@ -149,8 +151,10 @@ final class BrowserPrivacyHTTPServer: @unchecked Sendable {
         let policy = response.headers.contains("text/html") ? "Content-Security-Policy: manifest-src 'none'\r\n" : ""
         let head =
             "HTTP/1.1 \(response.status)\r\n\(response.headers)\(policy)Content-Length: \(response.body.count)\r\nConnection: close\r\n\r\n"
-        connection.send(
-            content: Data(head.utf8) + response.body, completion: .contentProcessed { _ in connection.cancel() })
+        queue.asyncAfter(deadline: .now() + (delay?(request) ?? 0)) {
+            connection.send(
+                content: Data(head.utf8) + response.body, completion: .contentProcessed { _ in connection.cancel() })
+        }
     }
 
     private func stream(_ connection: NWConnection, remainingChunks: Int) {

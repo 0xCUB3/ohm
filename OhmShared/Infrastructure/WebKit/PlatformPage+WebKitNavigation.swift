@@ -259,13 +259,13 @@ extension BrowserPlatformPage {
         credentialState.didStartNavigation()
     }
 
-    /// Applies shared commit bookkeeping and returns `false` if a restore reload replaced this commit.
+    /// Applies shared commit bookkeeping and returns `false` if a reload replaced this commit.
     func commitWebKitNavigation(
         _ navigation: WKNavigation?, in webView: WKWebView, reporter: EnginePageReporter?,
         beforeHistoryCommit: () -> Void = {}
     ) -> Bool {
         guard isCurrentNavigation(navigation) else { return false }
-        if let reload = webKitEngine?.reloadAfterRestoreIfNeeded() {
+        if let reload = webKitEngine?.reloadOnCommitIfNeeded() {
             activeNavigation = reload
             return false
         }
@@ -320,7 +320,7 @@ extension BrowserPlatformPage {
 
     /// Resets per-document state shared by macOS and iOS after the web content process terminates.
     func resetForWebContentProcessTermination() {
-        webKitEngine?.cancelPendingRestoreReload()
+        webKitEngine?.cancelReloadOnCommit()
         sitePermissionSession.resetMediaGrants()
         sitePermissionRequests.cancelAll()
         translation.reset()
@@ -338,7 +338,7 @@ extension BrowserPlatformPage {
     ) {
         // A late WebKit callback must not reach the reporter of a replacement engine.
         guard webView === webKitView else { return }
-        webKitEngine?.cancelPendingRestoreReload()
+        webKitEngine?.cancelReloadOnCommit()
         if isCurrentNavigation(navigation) {
             navigationHistory.clearPendingLink()
             #if os(macOS)
