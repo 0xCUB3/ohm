@@ -41,8 +41,12 @@ struct OrbitWebContentSurface: View {
         let hasPeek = activePeekRequest != nil
         ZStack {
             mainContent(cards: cards, hasPeek: hasPeek)
-            OrbitSplitDropOverlay(edge: $activeSplitDropEdge, canJoin: canJoinDroppedTab, onDropTab: joinDroppedTab)
-                .zIndex(25)
+            OrbitSplitDropOverlay(
+                edge: $activeSplitDropEdge,
+                target: { [model.browser.shownTab?.id, model.browser.shownTab?.splitGroupID] + shownCards.map(\.id) },
+                canJoin: canJoinDroppedTab, onDropTab: joinDroppedTab
+            )
+            .zIndex(25)
             if let edge = activeSplitDropEdge {
                 OrbitSplitDropPreviewOverlay(edge: edge, currentPaneCount: max(1, cards.count)).zIndex(30)
             }

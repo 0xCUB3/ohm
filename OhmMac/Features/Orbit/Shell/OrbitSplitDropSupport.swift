@@ -51,6 +51,8 @@ struct OrbitSplitDropPreviewOverlay: View {
 /// would take the drag from SwiftUI. It is out of the way of clicks and scrolls unless a tab that can join is dragged.
 struct OrbitSplitDropOverlay: NSViewRepresentable {
     @Binding var edge: HorizontalEdge?
+    /// The tab, split and panes on show, which a drop joins only if they are the ones it came in over.
+    let target: @MainActor () -> [UUID?]
     let canJoin: @MainActor (BrowserTabDragItem) -> Bool
     let onDropTab: @MainActor (BrowserTabDragItem, HorizontalEdge) -> Bool
 
@@ -61,6 +63,7 @@ struct OrbitSplitDropOverlay: NSViewRepresentable {
         // MARK: - Variables
 
         var overlay: OrbitSplitDropOverlay
+        private var enteredTarget: [UUID?] = []
 
         // MARK: - Initializers
 
@@ -81,20 +84,26 @@ struct OrbitSplitDropOverlay: NSViewRepresentable {
                 if tracker.isDragging { tracker.endDrag() }
                 return nil
             }
-            if !tracker.isDragging, NSApp.currentEvent?.type == .leftMouseDown { tracker.forgetLastDrag() }
+            // A press has yet to drag anything.
+            if !tracker.isDragging, NSApp.currentEvent?.type == .leftMouseDown { tracker.endDrag() }
             guard let item = tracker.draggedItem, overlay.canJoin(item) else { return nil }
             return super.hitTest(point)
         }
 
-        private func target(for sender: NSDraggingInfo) -> (item: BrowserTabDragItem, edge: HorizontalEdge)? {
-            guard let item = OrbitTabDragTracker.shared.draggedItem, overlay.canJoin(item) else { return nil }
+        private func drop(for sender: NSDraggingInfo) -> (item: BrowserTabDragItem, edge: HorizontalEdge)? {
+            guard let item = OrbitTabDragTracker.shared.item(on: sender.draggingPasteboard),
+                overlay.target() == enteredTarget, overlay.canJoin(item)
+            else { return nil }
             return (item, convert(sender.draggingLocation, from: nil).x < bounds.midX ? .leading : .trailing)
         }
 
-        override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
+        override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+            enteredTarget = overlay.target()
+            return draggingUpdated(sender)
+        }
 
         override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-            let edge = target(for: sender)?.edge
+            let edge = drop(for: sender)?.edge
             if overlay.edge != edge {
                 overlay.edge = edge
                 if edge != nil { OrbitHaptics.tick() }
@@ -106,7 +115,7 @@ struct OrbitSplitDropOverlay: NSViewRepresentable {
 
         override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
             defer { draggingEnded(sender) }
-            return target(for: sender).map { overlay.onDropTab($0.item, $0.edge) } ?? false
+            return drop(for: sender).map { overlay.onDropTab($0.item, $0.edge) } ?? false
         }
 
         override func draggingEnded(_ sender: NSDraggingInfo) {

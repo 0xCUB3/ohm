@@ -21,17 +21,16 @@ final class OrbitTabDragTracker {
     @ObservationIgnored private var localMonitor: Any?
     @ObservationIgnored private var globalMonitor: Any?
     @ObservationIgnored private var resignObserver: NSObjectProtocol?
-    @ObservationIgnored private var cachedDrag: (changeCount: Int, item: BrowserTabDragItem?)?
+    @ObservationIgnored private var cachedDrag: (changeCount: Int, item: BrowserTabDragItem)?
+    /// What the drag pasteboard held when the last drag ended. It keeps that tab, which is no longer dragged.
+    @ObservationIgnored private var endedChangeCount: Int?
 
     var isDragging: Bool { activeItem != nil }
 
-    /// The tab being dragged, read from the drag pasteboard when its drag began without `beginDrag`.
+    /// The tab being dragged, even when its drag began without `beginDrag`, and none once a drag has ended.
     var draggedItem: BrowserTabDragItem? {
-        if let activeItem { return activeItem }
         let pasteboard = NSPasteboard(name: .drag)
-        let changeCount = pasteboard.changeCount
-        if cachedDrag?.changeCount != changeCount { cachedDrag = (changeCount, Self.decodeItem(from: pasteboard)) }
-        return cachedDrag?.item
+        return activeItem ?? (pasteboard.changeCount == endedChangeCount ? nil : item(on: pasteboard))
     }
 
     // MARK: - Initializers
@@ -55,8 +54,13 @@ final class OrbitTabDragTracker {
         return nil
     }
 
-    /// The drag pasteboard keeps its last tab after the drop. A new press isn't dragging that tab.
-    func forgetLastDrag() { cachedDrag = (NSPasteboard(name: .drag).changeCount, nil) }
+    /// The tab a live drag carries. A drop reads it here, as the mouse going up may have ended the drag already.
+    func item(on pasteboard: NSPasteboard) -> BrowserTabDragItem? {
+        let changeCount = pasteboard.changeCount
+        if let cachedDrag, cachedDrag.changeCount == changeCount { return cachedDrag.item }
+        cachedDrag = Self.decodeItem(from: pasteboard).map { (changeCount, $0) }
+        return cachedDrag?.item
+    }
 
     @discardableResult
     func beginDrag(_ item: BrowserTabDragItem) -> BrowserTabDragItem {
@@ -91,6 +95,7 @@ final class OrbitTabDragTracker {
     }
 
     func endDrag() {
+        endedChangeCount = NSPasteboard(name: .drag).changeCount
         if activeItem != nil { activeItem = nil }
         if let localMonitor {
             NSEvent.removeMonitor(localMonitor)
@@ -491,7 +496,9 @@ struct OrbitTabDropTarget: ViewModifier, DropDelegate {
     // MARK: - Actions - Dropping
 
     private func target(at location: CGPoint) -> (item: BrowserTabDragItem, zone: OrbitTabDropZone)? {
-        guard let item = OrbitTabDragTracker.shared.draggedItem, canAccept(item) else { return nil }
+        let tracker = OrbitTabDragTracker.shared
+        guard let item = tracker.activeItem ?? tracker.item(on: NSPasteboard(name: .drag)), canAccept(item)
+        else { return nil }
         let position = axis == .horizontal ? location.x : location.y
         if (0.25...0.75).contains(position / extent), let middle = middle(item) { return (item, middle) }
         return (item, position < extent / 2 ? .before : .after)
@@ -583,9 +590,9 @@ private struct OrbitTabRowDrop: ViewModifier {
             ? space.shownPins
             : space.tabs.models.filter { $0.placement == placement && $0.folderID == folderID }
         let next = siblings.drop { $0.id != last.id }.dropFirst().first { $0.id != item.tabID }
-        return model.browser.moveTab(
-            item, to: placement, folderID: folderID, before: zone == .before ? first.id : next?.id,
-            matching: assignment)
+        // An open Start Page shows after the other tabs, wherever it is among them.
+        let before = first.isStartPage && placement == .current ? nil : zone == .before ? first.id : next?.id
+        return model.browser.moveTab(item, to: placement, folderID: folderID, before: before, matching: assignment)
     }
 }
 
