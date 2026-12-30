@@ -384,9 +384,12 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
             turns: [BrowserAskTurn(id: UUID(), prompt: "Offloaded", reply: "", state: .running)],
             spaceID: space.id)
         ephemeral.isEphemeralOffload = true
-        ask.threads.append(contentsOf: [normal, ephemeral])
+        // Devices drop the turns of a chat rewound to its start, and keep the chat.
+        var rewound = BrowserAskThread(id: UUID(), title: "Rewound chat", spaceID: space.id)
+        rewound.rewoundTurnIDs = [UUID()]
+        ask.threads.append(contentsOf: [normal, ephemeral, rewound])
         defer {
-            ask.threads.removeAll { $0.id == normal.id || $0.id == ephemeral.id }
+            ask.threads.removeAll { [normal.id, ephemeral.id, rewound.id].contains($0.id) }
         }
         let host = OhmMacDeviceLinkHost(
             application: app, bridge: OhmDeviceLinkBridge(), ask: { ask })
@@ -394,6 +397,7 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         let listedIDs = Set(list.chats.map(\.id))
         XCTAssertTrue(listedIDs.contains(normal.id))
         XCTAssertFalse(listedIDs.contains(ephemeral.id))
+        XCTAssertEqual(list.chats.first { $0.id == rewound.id }?.rewoundTurnIDs, rewound.rewoundTurnIDs)
         XCTAssertEqual(list.handoffContextVersion, 1)
         XCTAssertGreaterThanOrEqual(list.hostLoad?.activeTurns ?? 0, 1)
         XCTAssertNil(ask.shellSummary(for: ephemeral.id))

@@ -105,9 +105,9 @@ extension MobileBrowserRootModel {
     }
 
     /// Visible parent or origin chat of the currently shown Agents thread (covering delegated subagents,
-    /// cross-device delegations, and side chats), used by both `stepBack()` and interactive edge-back gating.
+    /// cross-device delegations, and side chats, but not forks, which stand by themselves), used by both `stepBack()` and interactive edge-back gating.
     var agentsParentChat: BrowserAskThread? {
-        guard isOnAgentsStage, let chat = shownChat, let ask = askStore,
+        guard isOnAgentsStage, let chat = shownChat, !chat.isFork, let ask = askStore,
             let parent = ask.origin(of: chat)?.chat
         else { return nil }
         return ask.visibleThread(parent.id)

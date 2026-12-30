@@ -407,6 +407,7 @@ struct RemoteChatRelayTests {
         summary.parentThreadID = origin.threadID
         summary.delegatedFrom = origin
         summary.delegatedTaskID = delegation.delegatedTaskID
+        summary.rewoundTurnIDs = [UUID()]
         var list = RemoteChatList([summary])
         list.delegationVersion = RemoteChatDelegation.version
         #expect(try DeviceLinkCodec.decode(RemoteChatList.self, from: DeviceLinkCodec.encode(list)) == list)
@@ -416,6 +417,10 @@ struct RemoteChatRelayTests {
         let olderList = try DeviceLinkCodec.decode(
             RemoteChatList.self, from: Data(#"{"chats":[],"isComplete":true,"spaceIDs":[]}"#.utf8))
         #expect(olderList.delegationVersion == nil)
+        let olderSummary = try DeviceLinkCodec.decode(
+            RemoteChatSessionSummary.self,
+            from: DeviceLinkCodec.encode(RemoteChatSessionSummary(id: childID, title: "", spaceName: "", preview: "")))
+        #expect(olderSummary.rewoundTurnIDs == nil)
     }
 
     @Test("Tabs Only can list and read chats but cannot send, stop, or run; Approve can send and stop")

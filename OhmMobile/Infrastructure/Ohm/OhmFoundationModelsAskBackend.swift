@@ -178,6 +178,9 @@ final class OhmFoundationModelsAskBackend: BrowserAskBackend, LocalAskAvailabili
         evictSession(for: threadID)
     }
 
+    /// The next turn seeds a new session with the turns the chat still has.
+    func resetSession(threadID: UUID) { forget(threadID: threadID) }
+
     func shutdown() async {
         for threadID in Set(activeTasks.keys).union(sessions.keys) {
             _ = nextGeneration(for: threadID)

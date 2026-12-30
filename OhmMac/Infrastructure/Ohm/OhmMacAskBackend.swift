@@ -1196,6 +1196,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     for failure in stopDecision.failures {
                         Self.logger.warning("Stop hook: \(failure, privacy: .public)")
                     }
+                    guard !Task.isCancelled else { return }
                     if !stopDecision.allowed {
                         let reason = stopDecision.blockReason ?? "Stop hook requested continuation."
                         let attempt = stopHookRetryCount[request.threadID, default: 0] + 1
@@ -1475,6 +1476,21 @@ final class OhmMacAskBackend: BrowserAskBackend {
             if let host { await Self.close(host) }
             await OhmDeviceController.shared.releaseAllLeases(forOwner: owner)
         }
+    }
+
+    /// The next turn starts a new session, which hears of the turns the chat still has. Its browser host and devices
+    /// stay, since the chat goes on.
+    func resetSession(threadID: UUID) {
+        cancelPrompts(threadID: threadID)
+        handoffWatcher.cancel(threadID: threadID)
+        stopHookRetryCount.removeValue(forKey: threadID)
+        pendingStopHookRetryThreads.remove(threadID)
+        lastRequests.removeValue(forKey: threadID)
+        // A turn that is over may still wait for its hooks, which have nothing left to go on with.
+        turnTasks[threadID]?.task.cancel()
+        removeSavedSession(for: threadID)
+        guard let evicted = removeTransport(for: threadID) else { return }
+        Task { await evicted.transport.stop() }
     }
 
     /// Before the app's processes end, so the next launch can tell chats what was cut short.

@@ -1009,7 +1009,10 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         var chats: [RemoteChatSessionSummary] = []
         var activeShareableTurns = 0
         for thread in store?.threads ?? []
-        where thread.hasTurns && (thread.hostDeviceID == nil || store?.passesOn(thread) == true) {
+        // One rewound to its start stays listed, so that the devices with a copy of it drop its turns and not the chat.
+        where (thread.hasTurns || !thread.rewoundTurnIDs.isEmpty)
+            && (thread.hostDeviceID == nil || store?.passesOn(thread) == true)
+        {
             if thread.isEphemeralOffload {
                 if thread.hostDeviceID == nil, thread.isRunning { activeShareableTurns += 1 }
                 continue
@@ -1665,6 +1668,9 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         summary.delegatedFrom = thread.delegatedFrom
         summary.delegatedTaskID = thread.delegatedTaskID
         summary.delegatedRole = thread.delegatedRole
+        summary.forkedFromThreadID = thread.forkedFromThreadID
+        summary.isFolderAgents = thread.isFolderAgents ? true : nil
+        summary.rewoundTurnIDs = thread.rewoundTurnIDs.isEmpty ? nil : thread.rewoundTurnIDs
         if let store = ask() {
             let subagents = store.subagentSummary(for: thread.id)
             summary.isWaitingForBackgroundWork = subagents.isWaitingForBackground ? true : nil

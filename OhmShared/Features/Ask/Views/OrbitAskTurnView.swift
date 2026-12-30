@@ -14,6 +14,8 @@ struct OrbitAskTurnView: View, Equatable {
     var found = OrbitAskFound()
     var isCompact = false
     var bodyFontSize: CGFloat = 14
+    /// Whether changing a prompt takes the chat back to it, rather than only copying it to the message field.
+    var rewinds = false
     /// Puts these words in the chat's message field, ready to be changed and sent.
     let onEditAndResend: (String) -> Void
     var onRevealPath: ((String) -> Void)?
@@ -52,6 +54,12 @@ struct OrbitAskTurnView: View, Equatable {
         isLast && turn.steps.contains { $0.delegated != nil } && ask.subagentSummary(for: thread.id).showsPanel
     }
 
+    private var editAction: OrbitAskTextAction {
+        rewinds
+            ? OrbitAskTextAction(title: String(localized: "Edit from Here"), symbol: "pencil", perform: rewind)
+            : OrbitAskTextAction(title: String(localized: "Edit and Resend"), symbol: "pencil", perform: editAndResend)
+    }
+
     private func isRemoteAccessPermissionError(_ message: String) -> Bool {
         guard isRemoteHost else { return false }
         return message.contains("Run Agents & Tabs")
@@ -64,6 +72,31 @@ struct OrbitAskTurnView: View, Equatable {
 
     private func retry() {
         ask.retry(turn.id, in: thread.id)
+    }
+
+    /// Goes on from here in a chat of its own, and opens it.
+    private func fork() {
+        guard let forked = ask.forkThread(thread.id, upToTurnID: turn.id) else { return }
+        if let onOpenChat { onOpenChat(forked.id) } else { ask.show(forked.id) }
+    }
+
+    /// Takes the chat back to before the prompt, which goes to the message field. An Undo brings all of it back.
+    private func rewind() {
+        guard let backup = ask.rewind(thread.id, before: turn.id) else { return }
+        onEditAndResend(turn.displayPrompt)
+        let undo = BrowserNoticeAction(title: String(localized: "Undo")) {
+            [ask, onEditAndResend, threadID = thread.id] in
+            guard ask.undoRewind(backup, in: threadID) else {
+                BrowserNoticeCenter.shared.post(
+                    .failure(String(localized: "Can’t undo, because this chat has moved on.")))
+                return
+            }
+            onEditAndResend(backup.draft)
+        }
+        BrowserNoticeCenter.shared.post(
+            BrowserNotice(
+                message: String(localized: "Rewound to Earlier Message"), systemImage: "arrow.uturn.backward",
+                action: undo))
     }
 
     /// Puts the prompt back in the message field. What the person was writing there can be had back.
@@ -85,6 +118,7 @@ struct OrbitAskTurnView: View, Equatable {
     /// What the closures do goes by the chat and the turn, which are the same where these are.
     nonisolated static func == (one: Self, other: Self) -> Bool {
         one.isLast == other.isLast && one.isCompact == other.isCompact && one.bodyFontSize == other.bodyFontSize
+            && one.rewinds == other.rewinds && one.thread.isRunning == other.thread.isRunning
             && one.thread.hasSameTurnHeader(as: other.thread) && one.found == other.found && one.latest == other.latest
     }
 
@@ -101,7 +135,7 @@ struct OrbitAskTurnView: View, Equatable {
             } else {
                 OrbitAskPromptView(
                     turn: turn, isRemote: isRemoteTurn, found: found, isCompact: isCompact, fontSize: bodyFontSize,
-                    onResend: editAndResend)
+                    edit: editAction, canEdit: !rewinds || !thread.isRunning)
             }
 
             if showsTimeline {
@@ -126,6 +160,7 @@ struct OrbitAskTurnView: View, Equatable {
                     OrbitAskReplyView(turn: turn, fontSize: bodyFontSize)
                         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                         .environment(\.orbitAskSource, OrbitAskSource(.reply, of: turn))
+                        .environment(\.orbitAskTextActions, turn.state.isRunning ? [] : [forkAction])
                         .environment(
                             \.orbitAskFound,
                             found.current == nil
@@ -249,6 +284,7 @@ struct OrbitAskTurnView: View, Equatable {
         #if os(iOS)
             HStack(spacing: 0) {
                 OrbitCopyButton(text: turn.reply) { isActionCopied = $0 }
+                forkButton
                 // Touch has no pointer to bring the rest out over an older reply, which stays quiet.
                 if isLast { moreReplyActions }
                 Spacer(minLength: 0)
@@ -258,6 +294,7 @@ struct OrbitAskTurnView: View, Equatable {
         #else
             HStack(spacing: 8) {
                 OrbitCopyButton(text: turn.reply) { isActionCopied = $0 }
+                forkButton
                 moreReplyActions
                 Spacer(minLength: 0)
             }
@@ -265,20 +302,20 @@ struct OrbitAskTurnView: View, Equatable {
         #endif
     }
 
+    private var forkAction: OrbitAskTextAction {
+        OrbitAskTextAction(title: String(localized: "Fork from Here"), symbol: "arrow.triangle.branch", perform: fork)
+    }
+
+    private var forkButton: some View {
+        Button(action: fork) { actionSymbol(forkAction.symbol) }
+            .buttonStyle(.plain)
+            .help("Fork from This Response")
+            .accessibilityLabel("Fork from This Response")
+    }
+
     @ViewBuilder
     private var moreReplyActions: some View {
-        #if os(macOS)
-            if !isRemoteTurn, !isCompact {
-                Button {
-                    ask.branch(thread.id, after: turn.id)
-                } label: {
-                    actionSymbol("arrow.triangle.branch")
-                }
-                .buttonStyle(.plain)
-                .help("New Chat from Here")
-                .accessibilityLabel("New Chat from Here")
-            }
-        #else
+        #if os(iOS)
             ShareLink(item: turn.reply) { actionSymbol("square.and.arrow.up") }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Share")
@@ -470,7 +507,9 @@ private struct OrbitAskPromptView: View, Equatable {
     let found: OrbitAskFound
     let isCompact: Bool
     let fontSize: CGFloat
-    let onResend: @MainActor () -> Void
+    let edit: OrbitAskTextAction
+    /// Whether the prompt can be changed now, which going back to it can't while the chat runs.
+    let canEdit: Bool
 
     @Environment(\.orbitAskHoldPlace) private var holdPlace
     @Environment(\.orbitAskQuoting) private var quoting
@@ -488,6 +527,7 @@ private struct OrbitAskPromptView: View, Equatable {
             && one.turn.attachedPage == other.turn.attachedPage && one.turn.attachments == other.turn.attachments
             && one.isRemote == other.isRemote && one.found == other.found
             && one.isCompact == other.isCompact && one.fontSize == other.fontSize
+            && one.edit.title == other.edit.title && one.canEdit == other.canEdit
     }
 
     // MARK: - Body
@@ -536,7 +576,7 @@ private struct OrbitAskPromptView: View, Equatable {
                                     clipsToHeight: true, found: found
                                 )
                                 .environment(\.orbitAskSource, OrbitAskSource(.prompt, of: turn))
-                                .environment(\.orbitAskTextActions, [resend])
+                                .environment(\.orbitAskTextActions, canEdit ? [edit] : [])
                                 .clipped()
                                 Button(isOpen ? "Show Less" : "Show More") {
                                     holdPlace()
@@ -556,7 +596,7 @@ private struct OrbitAskPromptView: View, Equatable {
                             Button("Copy", systemImage: "doc.on.doc") {
                                 OrbitAskMarkdownView.copyString(turn.promptMarkdown)
                             }
-                            Button(resend.title, systemImage: resend.symbol, action: resend.perform)
+                            Button(edit.title, systemImage: edit.symbol, action: edit.perform).disabled(!canEdit)
                         }
                         .labelStyle(.titleAndIcon)
                     }
@@ -578,11 +618,6 @@ private struct OrbitAskPromptView: View, Equatable {
         OrbitAskProse(metrics: OrbitAskTextMetrics(size: fontSize), colorScheme: colorScheme)
     }
 
-    private var resend: OrbitAskTextAction {
-        OrbitAskTextAction(
-            title: String(localized: "Edit and Resend"), symbol: "pencil", perform: onResend)
-    }
-
     #if os(macOS)
         private var actionRow: some View {
             HStack(spacing: 8) {
@@ -591,7 +626,7 @@ private struct OrbitAskPromptView: View, Equatable {
                     .font(.orbitAsk(11.5, iOS: .caption))
                     .foregroundStyle(.tertiary)
                     .monospacedDigit()
-                OrbitAskEditButton(action: resend)
+                OrbitAskEditButton(action: edit).disabled(!canEdit)
                 OrbitCopyButton(text: turn.promptMarkdown) { isCopied = $0 }
             }
         }
@@ -667,13 +702,15 @@ private struct OrbitAskPromptView: View, Equatable {
     private struct OrbitAskEditButton: View {
         let action: OrbitAskTextAction
 
+        @Environment(\.isEnabled) private var isEnabled
         @State private var isHovering = false
 
         var body: some View {
             Button(action: action.perform) {
                 Image(systemName: action.symbol)
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(isHovering ? .primary : .secondary)
+                    .foregroundStyle(isHovering && isEnabled ? .primary : .secondary)
+                    .opacity(isEnabled ? 1 : 0.4)
                     .padding(.horizontal, 4)
                     .frame(minHeight: 18)
                     .contentShape(Rectangle().inset(by: OrbitAskStepMetrics.touchInset))
@@ -1003,6 +1040,7 @@ extension BrowserAskThread {
             && delegatedTaskID == other.delegatedTaskID && delegatedRole == other.delegatedRole
             && delegatedDepth == other.delegatedDepth && delegatedWorktreePath == other.delegatedWorktreePath
             && delegatedBranch == other.delegatedBranch && delegatedTrustCeiling == other.delegatedTrustCeiling
+            && forkedFromThreadID == other.forkedFromThreadID && forkedFromTitle == other.forkedFromTitle
             && isCold == other.isCold
     }
 }

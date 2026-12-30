@@ -532,6 +532,12 @@ public struct RemoteChatSessionSummary: Identifiable, Codable, Sendable, Equatab
     public var hasChildPendingApproval: Bool?
     /// Generic pending background items (schedules, watches, timers) keeping this chat waiting.
     public var pendingBackgroundTasks: [RemotePendingBackgroundTask]?
+    /// The chat of the same host that this one was forked from.
+    public var forkedFromThreadID: UUID?
+    /// Whether an agent rather than the person chose the chat's folder, which bounds what the chat may do there.
+    public var isFolderAgents: Bool?
+    /// The turns a rewind took out of the chat, for a device that keeps a copy of it to drop (nil from older hosts).
+    public var rewoundTurnIDs: [UUID]?
     /// Deterministic content revision over the session's messages (nil from older hosts).
     public var sessionRevision: Int?
     /// The last live frame of the running turn that a snapshot of the chat already tells of. Never set in a list.

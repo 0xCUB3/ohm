@@ -105,6 +105,13 @@ struct BrowserAskComposerBackup: Equatable {
     var draft: String { composer.draft }
 }
 
+/// A sent prompt put back in a message field, as the field was left then, and what the prompt took the place of.
+struct AskComposerEdit: Equatable {
+    let id: UUID
+    let composer: AskComposer
+    let displaced: BrowserAskComposerBackup?
+}
+
 struct AskOffer {
     var suggestion: String?
     var commands: [HarnessCommand] = []
@@ -306,8 +313,12 @@ final class AskSessionStore {
     }
     var composers: [UUID?: AskComposer] = [:]
     private var offers: [UUID: AskOffer] = [:]
-    /// The message field a sent prompt was last put back in, as it was left then, and what the prompt took the place of.
-    @ObservationIgnored private var lastEdit: (id: UUID, composer: AskComposer, displaced: BrowserAskComposerBackup?)?
+    /// The message field a sent prompt was last put back in.
+    @ObservationIgnored var lastEdit: AskComposerEdit?
+    /// The rewinds that can still be undone, by chat.
+    @ObservationIgnored var pendingRewinds: [UUID: BrowserAskRewindBackup] = [:]
+    /// How long a rewind keeps what its turns did, which outlasts the notice that offers to undo it.
+    @ObservationIgnored var rewindUndoWindow: Duration = .seconds(10)
     private(set) var providers: [BrowserAskProvider] = []
     var macModels: [UUID: AskMacModels] = [:]
     private var remoteRefreshes: [UUID: (task: Task<Void, Never>, isForced: Bool)] = [:]
@@ -410,7 +421,7 @@ final class AskSessionStore {
             }
     }
 
-    @ObservationIgnored private let local: (any BrowserAskBackend)?
+    @ObservationIgnored let local: (any BrowserAskBackend)?
     @ObservationIgnored let remote: any BrowserAskBackend
     @ObservationIgnored let deviceLink: DeviceLinkSessionStore
     @ObservationIgnored private let archive: OhmLocalArchive<[BrowserAskThread]>
@@ -1213,71 +1224,6 @@ final class AskSessionStore {
         return threadContentSnapshot(id)
     }
 
-    func branch(_ id: UUID, after turnID: UUID, quoting quote: ChatQuote? = nil) {
-        guard let thread = thread(id), thread.hostDeviceID == nil,
-            let end = thread.turns.firstIndex(where: { $0.id == turnID }), !thread.turns[end].state.isRunning
-        else { return }
-        _ = forkThread(id, upToTurnID: turnID, title: nil, quoting: quote, select: true)
-    }
-
-    /// Clones `sourceID` turns up to `upToTurnID` (default latest) into a new thread without auto-running.
-    @discardableResult
-    func forkThread(
-        _ sourceID: UUID, upToTurnID: UUID? = nil, title: String? = nil,
-        quoting quote: ChatQuote? = nil, select: Bool = false
-    ) -> BrowserAskThread? {
-        guard let source = thread(sourceID), !source.isCold else { return nil }
-        let slice: [BrowserAskTurn]
-        if let upToTurnID {
-            guard let end = source.turns.firstIndex(where: { $0.id == upToTurnID }) else { return nil }
-            slice = source.turns[...end].map { $0.copied() }
-        } else {
-            slice = source.turns.map { $0.copied() }
-        }
-        let copies = Dictionary(uniqueKeysWithValues: zip(source.turns, slice).map { ($0.id, $1.id) })
-        func remapped(_ quote: ChatQuote) -> ChatQuote {
-            var q = quote
-            q.turnID = copies[q.turnID] ?? q.turnID
-            return q
-        }
-        let turns = slice.map { original in
-            var turn = original
-            if turn.state.isRunning {
-                turn.state = .stopped
-                turn.finishedAt = turn.finishedAt ?? .now
-                turn.pendingApprovals = []
-            }
-            let quotes = turn.quotes.map(remapped)
-            if !quotes.isEmpty { turn.attachedPage?.quotes = quotes }
-            return turn
-        }
-        let cleanTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
-        var forked = BrowserAskThread(
-            id: UUID(),
-            title: cleanTitle?.isEmpty == false ? cleanTitle! : source.title,
-            hostDeviceID: source.hostDeviceID,
-            workspacePath: source.workspacePath,
-            providerID: source.providerID,
-            modelID: source.modelID,
-            effortID: source.effortID,
-            turns: turns,
-            spaceID: source.spaceID,
-            awaitsTitle: false)
-        forked.omitsPage = source.omitsPage
-        forked.takenOut = source.takenOut
-        if let quote { setQuotes([remapped(quote)], for: forked.id) }
-        withMutation(keyPath: \.threads) {
-            _threads.insert(forked, at: 0)
-        }
-        indexesDirty = true
-        syncShellStatusIfChanged()
-        markDirty(forked.id, content: true)
-        touchHydrated(forked.id)
-        if select { show(forked.id) }
-        save()
-        return forked
-    }
-
     /// Appends a structured `.system` merge-back handoff turn from `sourceID` into `targetID` in the same workspace.
     /// If `targetID` is currently running, queues the handoff as a wake notification so the running turn stays stoppable.
     @discardableResult
@@ -1554,7 +1500,7 @@ final class AskSessionStore {
             }
         #endif
         composers[threadID] = composer
-        lastEdit = (threadID, composer, displaced)
+        lastEdit = AskComposerEdit(id: threadID, composer: composer, displaced: displaced)
         persistDraft(for: threadID)
         return displaced
     }
@@ -2018,10 +1964,11 @@ final class AskSessionStore {
         }
         let children = childThreads(of: id).map(\.id)
         cancelAllPendingWork(in: id)
-        let turns = existing?.turns ?? []
+        let turns = (existing?.turns ?? []) + (pendingRewinds.removeValue(forKey: id)?.turns ?? [])
         withMutation(keyPath: \.threads) {
             _threads.removeAll { $0.id == id }
         }
+        forgetForkTitles(of: [id])
         indexesDirty = true
         syncShellStatusIfChanged()
         markDeleted(id)
@@ -2072,6 +2019,7 @@ final class AskSessionStore {
             && draft(for: thread.id).allSatisfy(\.isWhitespace) && composers[thread.id]?.page == nil
             && attachedTabs(for: thread.id).isEmpty && attachments(for: thread.id).isEmpty
             && elements(for: thread.id).isEmpty && pageErrors(for: thread.id) == nil && thread.queue.isEmpty
+            && pendingRewinds[thread.id] == nil
     }
 
     func setWorkspace(_ path: String?, for id: UUID) {
@@ -2151,6 +2099,7 @@ final class AskSessionStore {
         hydrateInPlace(id, waitForPendingWrite: true)
         guard let thread = threadMetadata(id), !thread.isCold else { return false }
         isSuspended = false
+        commitRewind(in: id)
         // A chat that wakes itself, or that another one started, is followed from wherever that one is.
         if let starterID = starterID ?? (wakeNotification == nil ? nil : id) {
             if askedElsewhere.contains(starterID) { askedElsewhere.insert(id) }
@@ -2935,6 +2884,7 @@ final class AskSessionStore {
 
     func shutdown() async {
         suspendForRestart()
+        for id in pendingRewinds.keys { commitRewind(in: id) }
         await memoryLearner?.finishLearning()
         deviceLink.bridge.publishPresence(leaving: true)
         notificationDestination = nil
@@ -4293,7 +4243,7 @@ final class AskSessionStore {
             _threads.flatMap { thread -> [String] in
                 let turns = thread.isCold ? (threadArchive(for: thread.id).read()?.turns ?? []) : thread.turns
                 var copy = thread
-                copy.turns = turns
+                copy.turns = turns + (pendingRewinds[thread.id]?.turns ?? [])
                 return copy.shownFiles + copy.turns.flatMap { OrbitAskMarkdown.linkedImageFiles(in: $0.reply) }
             }.map { ($0 as NSString).lastPathComponent })
         for folder in folders {
@@ -4309,7 +4259,9 @@ final class AskSessionStore {
         Task { [files] in await files.keep(only: chats) }
         let removed = Set(turns.flatMap(\.steps).compactMap(\.workID))
         guard !removed.isEmpty else { return }
-        let resident = Set(_threads.filter { !$0.isCold }.flatMap(\.turns).flatMap(\.steps).compactMap(\.workID))
+        // An Undo brings back the turns of a rewind with what they did.
+        let standing = _threads.filter { !$0.isCold }.flatMap(\.turns) + pendingRewinds.values.flatMap(\.turns)
+        let resident = Set(standing.flatMap(\.steps).compactMap(\.workID))
         let coldIDs = _threads.filter(\.isCold).map(\.id)
         let dir = threadsDirectory
         Task.detached(priority: .utility) { [works] in

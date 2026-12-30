@@ -970,6 +970,11 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var wakes: [AskWake] = []
     var settledOverride: String? = nil
     var lastVisitedAt: Date? = nil
+    /// The chat this one was forked from, and what that one was called then.
+    var forkedFromThreadID: UUID? = nil
+    var forkedFromTitle: String? = nil
+    /// The turns a rewind took out of this chat, which devices that keep a copy of it drop as well.
+    var rewoundTurnIDs: [UUID] = []
     struct ColdSummary: Hashable, Sendable, Codable {
         struct AttachedPlace: Hashable, Sendable, Codable {
             let tabID: UUID
@@ -1216,7 +1221,7 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
             isPinned, settledAt, hasUnread, leaseHeldByUser, awaitsTitle, omitsPage, takenOut, queue, isQueuePaused,
             parentThreadID, delegatedFrom, delegatedTaskID, delegatedRole, delegatedDepth, delegatedWorktreePath,
             delegatedBranch, delegatedTrustCeiling, delegatedTasks, wakes, settledOverride, lastVisitedAt,
-            hasPendingSecretPrompt
+            forkedFromThreadID, forkedFromTitle, rewoundTurnIDs, hasPendingSecretPrompt
     }
 }
 
@@ -1261,6 +1266,9 @@ extension BrowserAskThread {
         wakes = try c.val(.wakes, [])
         settledOverride = try c.opt(.settledOverride)
         lastVisitedAt = try c.opt(.lastVisitedAt)
+        forkedFromThreadID = try c.opt(.forkedFromThreadID)
+        forkedFromTitle = try c.opt(.forkedFromTitle)
+        rewoundTurnIDs = try c.val(.rewoundTurnIDs, [])
         hasPendingSecretPrompt = try c.val(.hasPendingSecretPrompt, false)
     }
 
@@ -1304,6 +1312,9 @@ extension BrowserAskThread {
         if !wakes.isEmpty { try c.encode(wakes, forKey: .wakes) }
         try c.encodeIfPresent(settledOverride, forKey: .settledOverride)
         try c.encodeIfPresent(lastVisitedAt, forKey: .lastVisitedAt)
+        try c.encodeIfPresent(forkedFromThreadID, forKey: .forkedFromThreadID)
+        try c.encodeIfPresent(forkedFromTitle, forKey: .forkedFromTitle)
+        if !rewoundTurnIDs.isEmpty { try c.encode(rewoundTurnIDs, forKey: .rewoundTurnIDs) }
         if hasPendingSecretPrompt { try c.encode(true, forKey: .hasPendingSecretPrompt) }
     }
 }
@@ -1798,6 +1809,9 @@ protocol BrowserAskBackend: AnyObject {
     func view(_ sessionID: UUID?, on hostDeviceID: UUID) async
     func shutdown() async
     func forget(threadID: UUID)
+    /// Has the next turn of a chat start a session of its own, which knows only the turns the chat still has. Unlike
+    /// `forget(threadID:)`, the chat keeps its tabs and devices.
+    func resetSession(threadID: UUID)
     func prewarm(
         threadID: UUID, providerID: String?, modelID: String?, effortID: String?, workspacePath: String?,
         page: BrowserAskPageContext?, boundTabID: UUID?, spaceID: UUID?
@@ -1844,6 +1858,7 @@ extension BrowserAskBackend {
     func view(_: UUID?, on _: UUID) async {}
     func keepAnswer(approvalID _: UUID, always _: Bool) {}
     func forget(threadID _: UUID) {}
+    func resetSession(threadID _: UUID) {}
     func prewarm(
         threadID _: UUID, providerID _: String?, modelID _: String?, effortID _: String?, workspacePath _: String?,
         page _: BrowserAskPageContext?, boundTabID _: UUID?, spaceID _: UUID?

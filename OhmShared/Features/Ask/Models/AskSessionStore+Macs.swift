@@ -584,6 +584,7 @@ extension AskSessionStore {
             for item in dirty { markDirty(item.id, content: item.content) }
         }
         if !removedTurns.isEmpty { forgetWorks(of: removedTurns) }
+        forgetForkTitles(of: removedIDs)
         // What the person reads here is read, whatever the Mac thought.
         let unreadViewed =
             threadsSnapshot.filter { $0.hostDeviceID == mac && $0.hasUnread && isViewedOnScreen($0.id) }.map(\.id)
@@ -591,7 +592,7 @@ extension AskSessionStore {
     }
 
     /// Brings chat `id`'s turns up to what its Mac says of them, and follows the one it still runs. Turns only this
-    /// device has, such as one that never reached the Mac, stay.
+    /// device has, such as one that never reached the Mac, stay, except those its Mac says a rewind took out.
     private func take(_ turns: [BrowserAskTurn], version: String?, in id: UUID) {
         threadArchiveCoordinator.invalidate(id)
         hydrateInPlace(id, evict: false, waitForPendingWrite: true)
@@ -599,13 +600,14 @@ extension AskSessionStore {
         let current = threadSnapshot(at: index)
         guard !isFollowing(current) else { return }
         let theirs = Set(turns.map(\.id))
+        let rewound = Set(current.rewoundTurnIDs)
         // Still cold, its file can't be read, and the one turn it has is only a summary.
         let before = current.isCold ? [] : current.turns
         let own = Dictionary(before.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         // The Mac names what its steps ran in its own way, and this device's copies go.
         defer { forgetWorks(of: before) }
         let updatedTurns =
-            (before.filter { !theirs.contains($0.id) }.map { turn in
+            (before.filter { !theirs.contains($0.id) && !rewound.contains($0.remoteMessageID ?? $0.id) }.map { turn in
                 var turn = turn
                 // The Mac doesn't know of it, so it never ran there.
                 if turn.state.isRunning { turn.state = .stopped }
@@ -682,6 +684,9 @@ extension BrowserAskThread {
         delegatedTaskID = chat.delegatedTaskID ?? delegatedTaskID
         remoteIsWorking = isRunning || chat.remoteIsWorking
         delegatedRole = chat.delegatedRole ?? delegatedRole
+        forkedFromThreadID = chat.forkedFromThreadID ?? forkedFromThreadID
+        isFolderAgents = chat.isFolderAgents
+        rewoundTurnIDs = chat.rewoundTurnIDs
         remoteIsWaitingForBackgroundWork = chat.remoteIsWaitingForBackgroundWork
         remoteWaitingSince = chat.remoteWaitingSince
         remoteHasChildPendingApproval = chat.remoteHasChildPendingApproval

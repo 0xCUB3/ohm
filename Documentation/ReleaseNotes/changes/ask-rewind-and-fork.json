@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "ask-edit-from-here",
+      "category": "new",
+      "platforms": ["mac", "ios"],
+      "message": "Go back to an earlier message in an agent chat with Edit from Here, change it, and go on from there. Undo brings everything back."
+    },
+    {
+      "id": "ask-fork-from-any-response",
+      "category": "new",
+      "platforms": ["mac", "ios"],
+      "message": "Fork an agent chat from any of its responses, or type /fork. The new chat links back to the one it came from."
+    },
+    {
+      "id": "ask-forks-keep-permissions",
+      "category": "fixed",
+      "platforms": ["mac", "ios"],
+      "message": "A forked agent chat now keeps the permission limits of the chat it came from."
+    }
+  ]
+}

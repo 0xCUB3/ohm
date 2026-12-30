@@ -453,6 +453,9 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         sessionDeltaOrder.removeAll { sessionDeltaCache[$0] == nil }
     }
 
+    /// A chat of this device may have had its first turn run on another Mac, whose session goes with that turn.
+    func resetSession(threadID: UUID) { forget(threadID: threadID) }
+
     private func releaseTurn(_ turnID: UUID, for sessionID: UUID, cancelSubscription: Bool = false) {
         if activeTurnsBySession[sessionID] == turnID { activeTurnsBySession.removeValue(forKey: sessionID) }
         if activeSubscriptionsBySession[sessionID]?.turnID == turnID {
@@ -716,6 +719,9 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         thread.delegatedTaskID = summary.delegatedTaskID
         thread.remoteIsWorking = summary.isRunning
         thread.delegatedRole = summary.delegatedRole
+        thread.forkedFromThreadID = summary.forkedFromThreadID
+        thread.isFolderAgents = summary.isFolderAgents ?? false
+        thread.rewoundTurnIDs = summary.rewoundTurnIDs ?? []
         thread.remoteIsWaitingForBackgroundWork = summary.isWaitingForBackgroundWork ?? false
         thread.remoteWaitingSince = summary.waitingSince
         thread.remoteHasChildPendingApproval = summary.hasChildPendingApproval ?? false

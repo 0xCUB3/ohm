@@ -1427,6 +1427,7 @@ private struct OrbitAskTabContent: View, Equatable {
     ) -> some View {
         let bodySize: CGFloat = 14
         let textWidth = max(0, contentWidth - 2 * OrbitTokens.inset)
+        let rewinds = ask.offersRewind(in: thread)
         return OrbitAskTranscriptScrollView(
             scrollIdentity: thread.id, isRunning: thread.isRunning, bottomInset: isDrawer ? 12 : 16,
             scrollToBottomTrigger: scrollToBottomTrigger, finder: finder, quoting: quoting, pace: pace,
@@ -1445,7 +1446,7 @@ private struct OrbitAskTabContent: View, Equatable {
                     }
                     OrbitAskTurnView(
                         latest: turn, thread: thread, ask: ask, found: finder.found(in: turn), isCompact: isDrawer,
-                        bodyFontSize: bodySize,
+                        bodyFontSize: bodySize, rewinds: rewinds,
                         onEditAndResend: {
                             ask.setDraft($0, for: thread.id)
                             requestComposerFocus()

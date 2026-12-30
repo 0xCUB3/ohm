@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// What sits above a chat that another one gave its task, or that was asked beside one: the way back to that one, how
-/// the chat stands, who answers in it and where it works.
+/// the chat stands, who answers in it and where it works. A fork stands by itself, and only says where it came from.
 struct OrbitAskParentBar: View {
     // MARK: - Types
 
@@ -24,11 +24,17 @@ struct OrbitAskParentBar: View {
     var body: some View {
         if let chat = ask.threadMetadata(chatID), let origin = ask.origin(of: chat) {
             VStack(spacing: 0) {
-                ViewThatFits(in: .horizontal) {
-                    line(of: chat, from: origin, telling: .branch)
-                    line(of: chat, from: origin, telling: .host)
-                    line(of: chat, from: origin, telling: .model)
-                    line(of: chat, from: origin, telling: .state)
+                Group {
+                    if chat.isFork {
+                        source(origin).frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        ViewThatFits(in: .horizontal) {
+                            line(of: chat, from: origin, telling: .branch)
+                            line(of: chat, from: origin, telling: .host)
+                            line(of: chat, from: origin, telling: .model)
+                            line(of: chat, from: origin, telling: .state)
+                        }
+                    }
                 }
                 .font(.orbitAsk(12, iOS: .footnote))
                 .lineLimit(1)
@@ -61,31 +67,50 @@ struct OrbitAskParentBar: View {
     @ViewBuilder
     private func back(to origin: (chat: BrowserAskThread?, title: String?)) -> some View {
         if let parent = origin.chat {
-            Button {
-                open(parent)
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "chevron.left").imageScale(.small).fontWeight(.semibold)
-                    Text(verbatim: parent.title)
-                }
-                .padding(.horizontal, 8)
-                .frame(height: OrbitAskStepMetrics.rowHeight)
-                .background(
-                    isHovered ? AnyShapeStyle(.fill.quaternary) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 6)
-                )
-                .contentShape(Rectangle().inset(by: OrbitAskStepMetrics.touchInset))
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal, -8)
-            .onHover { isHovered = $0 }
-            .help("Back to “\(parent.title)”")
-            .accessibilityLabel("Back to “\(parent.title)”")
-            .accessibilityIdentifier("orbit-ask-parent-chat")
+            link(to: parent, symbol: "chevron.left", title: parent.title)
+                .help("Back to “\(parent.title)”")
+                .accessibilityLabel("Back to “\(parent.title)”")
         } else {
-            Text(origin.title ?? String(localized: "Original chat unavailable"))
-                .foregroundStyle(.tertiary)
-                .help("Original chat unavailable")
+            missing(origin.title)
         }
+    }
+
+    /// The chat a fork was made of.
+    @ViewBuilder
+    private func source(_ origin: (chat: BrowserAskThread?, title: String?)) -> some View {
+        if let source = origin.chat {
+            let title = String(localized: "Forked from \(source.title)")
+            link(to: source, symbol: "arrow.triangle.branch", title: title).help("Open “\(source.title)”")
+        } else {
+            missing(origin.title.map { String(localized: "Forked from \($0)") })
+        }
+    }
+
+    private func missing(_ title: String?) -> some View {
+        Text(title ?? String(localized: "Original chat unavailable"))
+            .foregroundStyle(.tertiary)
+            .help("Original chat unavailable")
+    }
+
+    private func link(to chat: BrowserAskThread, symbol: String, title: String) -> some View {
+        Button {
+            open(chat)
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: symbol).imageScale(.small).fontWeight(.semibold)
+                Text(verbatim: title)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: OrbitAskStepMetrics.rowHeight)
+            .background(
+                isHovered ? AnyShapeStyle(.fill.quaternary) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 6)
+            )
+            .contentShape(Rectangle().inset(by: OrbitAskStepMetrics.touchInset))
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, -8)
+        .onHover { isHovered = $0 }
+        .accessibilityIdentifier("orbit-ask-parent-chat")
     }
 
     private func details(of chat: BrowserAskThread, telling detail: Detail) -> some View {
