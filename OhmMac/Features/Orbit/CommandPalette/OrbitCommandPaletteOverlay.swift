@@ -225,7 +225,7 @@ struct OrbitCommandPaletteOverlay: View {
     ) -> some View {
         let visible = page.intersection(CGRect(origin: .zero, size: window))
         let area = visible.width >= 320 ? visible : CGRect(origin: .zero, size: window)
-        let top = max(12, area.minY + area.height * 0.4 - 28)
+        let top = max(12, area.minY + OrbitTokens.titlebarHeight)
         let shape = RoundedRectangle(cornerRadius: Self.panelRadius, style: .continuous)
         let available = max(0, min(420, window.height - top - 80))
         return VStack(spacing: 0) {

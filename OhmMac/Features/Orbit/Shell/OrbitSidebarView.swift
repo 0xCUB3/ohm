@@ -10,11 +10,11 @@ enum OrbitSidebarMetrics {
     static let rowHeight: CGFloat = 34
     static let rowSpacing: CGFloat = 2
     static let fieldHeight: CGFloat = 36
-    static let rowRadius: CGFloat = 10
+    static let rowRadius = rowHeight / 2
     static let folderIndent: CGFloat = 14
     static let titleFont = Font.system(size: 13, weight: .regular)
     static let folderTitleFont = Font.system(size: 13, weight: .medium)
-    static let rowShape = RoundedRectangle(cornerRadius: rowRadius, style: .continuous)
+    static let rowShape = Capsule()
 }
 
 private struct FlattenedSidebarItem: Identifiable {
@@ -189,8 +189,6 @@ struct OrbitSidebarView: View {
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.layoutDirection) private var layoutDirection
     var paletteController: OrbitCommandPaletteController?
-    /// Goes back to the page the Space showed before its Agents tab.
-    let showTabs: () -> Void
     let showAgents: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pageID: UUID?
@@ -204,11 +202,10 @@ struct OrbitSidebarView: View {
 
     init(
         model: BrowserRootModel, paletteController: OrbitCommandPaletteController? = nil,
-        showTabs: @escaping () -> Void, showAgents: @escaping () -> Void
+        showAgents: @escaping () -> Void
     ) {
         self.model = model
         self.paletteController = paletteController
-        self.showTabs = showTabs
         self.showAgents = showAgents
         _pageID = State(initialValue: model.browser.shownSpace?.id)
     }
@@ -220,9 +217,6 @@ struct OrbitSidebarView: View {
         rowCache.prune(keeping: spaces)
         return VStack(spacing: 4) {
             if let space = model.browser.shownSpace {
-                BrowserLocationButton(model: model, inSidebar: true)
-                    .modifier(SidebarFieldSurface())
-                    .padding(.horizontal, 8)
                 if spaces.count > 1 { spacePager(spaces) } else { spacePage(space).id(space.id) }
             }
         }
@@ -273,41 +267,28 @@ struct OrbitSidebarView: View {
         if activeID != id { pageID = activeID }
     }
 
-    /// The Space's name, the way between its tabs and its agents, and whichever of the two shows. Only that changes, in
-    /// place, as sliding is for going from Space to Space.
+    @ViewBuilder
     private func spacePage(_ space: SpaceModel) -> some View {
-        let agents = model.offersAgents(in: space) ? ohm : nil
-        let showsAgents = agents != nil && model.isShowingAgents(in: space)
-        return VStack(spacing: 6) {
-            VStack(spacing: 6) {
-                OrbitSpacePickerView(model: model, style: .sidebarHeader, displayedSpace: space)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+        if model.spaceAccess.isLocked(space) {
+            Color.clear
+        } else {
+            let agents = model.offersAgents(in: space) ? ohm : nil
+            OrbitSidebarStream(space: space, offersAgents: agents != nil, newTab: model.openNewTab) {
+                BrowserClosedTabsMenuItems(model: model)
+            } tabs: {
+                sidebarList(in: space, listsAgentsTab: agents == nil)
+            } agents: {
                 if let agents {
-                    OrbitSidebarSwitch(
-                        space: space, showsAgents: showsAgents, ohm: agents, showTabs: showTabs,
-                        showAgents: showAgents)
+                    OrbitSidebarChats(space: space, model: model, ohm: agents, showAgents: showAgents)
                 }
             }
-            .padding(.horizontal, 8)
-            if model.spaceAccess.isLocked(space) {
-                Spacer(minLength: 0)
-            } else {
-                ZStack {
-                    if showsAgents, let agents {
-                        OrbitSidebarChats(space: space, model: model, ohm: agents).transition(.opacity)
-                    } else {
-                        sidebarList(in: space, listsAgentsTab: agents == nil).transition(.opacity)
-                    }
-                }
-                .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: showsAgents)
-            }
+            .task(id: agents != nil) { _ = agents?.activate() }
         }
-        .padding(.top, 4)
     }
 
     // MARK: - Actions - Tabs
 
-    /// Whether `row` is the Agents tab on its own, which the switch above stands for.
+    /// Whether `row` is the Agents tab on its own, which the chat list represents.
     private func isAgentsTab(_ row: SidebarRow, in space: SpaceModel) -> Bool {
         row.kind == .tab && space.shownTab(row.id)?.nativeView == .ask
     }
@@ -340,14 +321,16 @@ struct OrbitSidebarView: View {
                     OrbitTabTrailingDropZone(axis: .vertical, placement: .saved, space: space, model: model, length: 20)
                         .overlay { sidebarSeparator }
                 }
-                newTabRow
                 Group {
                     ForEach(cached.filteredCurrentItems) { item in
                         sidebarItemView(item, space: space, selectedTabID: selectedTabID, splitCardIDs: splitCardIDs)
                     }
                 }
                 .animation(rowMotion, value: cached.currentFingerprint)
-                OrbitTabTrailingDropZone(axis: .vertical, placement: .current, space: space, model: model, length: 40)
+                if OrbitTabDragTracker.shared.isDragging {
+                    OrbitTabTrailingDropZone(
+                        axis: .vertical, placement: .current, space: space, model: model, length: 40)
+                }
                 let agents = model.agentTabGroups(in: space, ask: ohm?.intelligence?.ask)
                 if !agents.isEmpty { OrbitAgentTabsSection(groups: agents, space: space, model: model) }
             }
@@ -412,29 +395,9 @@ struct OrbitSidebarView: View {
         }
     }
 
-    private var newTabRow: some View {
-        Menu {
-            Group { BrowserClosedTabsMenuItems(model: model) }.labelStyle(.titleAndIcon)
-        } label: {
-            HStack(spacing: OrbitSidebarMetrics.iconSpacing) {
-                Image(systemName: "plus")
-                    .frame(width: OrbitSidebarMetrics.iconSize, height: OrbitSidebarMetrics.iconSize)
-                Text("New Tab")
-            }
-            .font(OrbitSidebarMetrics.titleFont).padding(.horizontal, OrbitSidebarMetrics.rowInset)
-            .frame(maxWidth: .infinity, minHeight: OrbitSidebarMetrics.rowHeight, alignment: .leading)
-            .contentShape(Rectangle())
-        } primaryAction: {
-            model.openNewTab()
-        }
-        .menuStyle(.button).menuIndicator(.hidden)
-        .buttonStyle(SidebarActionStyle()).foregroundStyle(.secondary)
-        .contextMenu { Group { BrowserClosedTabsMenuItems(model: model) }.labelStyle(.titleAndIcon) }
-        .accessibilityIdentifier("orbit-sidebar-new-tab")
-    }
 }
 
-/// A Space's tabs, which are where they were scrolled to when they come back from its agents.
+/// Restores each Space's position after a collapse or Space change.
 private struct SidebarTabsScroll<Content: View>: View {
     let spaceID: UUID
     let cache: SidebarRowCache
@@ -463,35 +426,6 @@ private struct SidebarTabsScroll<Content: View>: View {
 private struct OrbitSpacePagerScrollLock: ViewModifier {
     let paletteController: OrbitCommandPaletteController?
     func body(content: Content) -> some View { content.scrollDisabled(paletteController?.isPresented == true) }
-}
-
-/// The address field's recessed capsule, quieter than the selected tab below it.
-private struct SidebarFieldSurface: ViewModifier {
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isHovered = false
-
-    func body(content: Content) -> some View {
-        let shape = Capsule()
-        content.padding(.horizontal, 4)
-            .frame(minHeight: OrbitSidebarMetrics.fieldHeight)
-            .background(
-                isHovered ? OrbitTokens.fieldHover(for: colorScheme) : OrbitTokens.fieldFill(for: colorScheme),
-                in: shape
-            )
-            .overlay {
-                shape
-                    .strokeBorder(OrbitTokens.fieldLine(for: colorScheme), lineWidth: 0.5)
-                    .allowsHitTesting(false)
-            }
-            .clipShape(shape)
-            .contentShape(shape)
-            .onHover { hovering in
-                withAnimation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion)) {
-                    isHovered = hovering
-                }
-            }
-    }
 }
 
 // MARK: - Action Style & Space Indicators

@@ -139,8 +139,8 @@ struct OrbitAgentTabRow: View {
                         .help("Close Tab")
                 }
                 .labelStyle(.iconOnly)
-                .buttonStyle(.borderless)
-                .padding(.trailing, OrbitSidebarMetrics.rowInset)
+                .buttonStyle(BrowserFieldButtonStyle())
+                .padding(.trailing, OrbitTokens.bezel)
             }
         }
         .onHover { hovering in
@@ -668,87 +668,54 @@ private struct OrbitAgentPreviewCard: View {
 
 // MARK: - Sidebar Agents
 
-/// The two sides of a Space in the vertical sidebar, its tabs and its agents, using the system's native Liquid Glass
-/// segmented control. Which one shows follows from what the Space has selected.
-struct OrbitSidebarSwitch: View {
+struct OrbitSidebarChats: View {
     // MARK: - Variables
 
     let space: SpaceModel
-    let showsAgents: Bool
+    let model: BrowserRootModel
     let ohm: OhmIntelligenceHost
-    let showTabs: () -> Void
     let showAgents: () -> Void
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var selection: Binding<Bool> {
-        Binding(
-            get: { showsAgents },
-            set: { next in
-                if next {
-                    showAgents()
-                } else if showsAgents {
-                    showTabs()
-                }
-            }
-        )
-    }
+    @Environment(OrbitAskChatState.self) private var chats: OrbitAskChatState?
 
     // MARK: - Body
 
     var body: some View {
-        // The most urgent of what the Space's chats are up to. One that touches a locked Space isn't among them.
-        let activity = ohm.intelligence?.ask.shellStatusSummaries(in: space.id).first?.lifecycleState
-        Picker("Sidebar", selection: selection) {
-            Text("Tabs")
-                .tag(false)
-                .accessibilityIdentifier("orbit-sidebar-tabs")
-            Text("Agents")
-                .tag(true)
-                .accessibilityIdentifier("orbit-sidebar-agents")
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .controlSize(.large)
-        .frame(maxWidth: .infinity)
-        .overlay {
-            // A segment holds only words, so the activity dot lies beside a hidden copy of them.
-            HStack(spacing: 0) {
-                Color.clear
-                Text("Agents")
-                    .font(.system(size: 13, weight: .medium))
-                    .hidden()
-                    .overlay(alignment: .trailing) {
-                        if activity != nil {
-                            Circle().fill(.tint).frame(width: 6, height: 6).offset(x: 11).transition(.opacity)
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-            }
-            .allowsHitTesting(false)
-        }
-        .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: activity == nil)
-        .accessibilityValue(Text(verbatim: activity?.title ?? ""))
-        // The chats come from the store, which holds nothing until something asks for it.
-        .task { ohm.activate() }
-    }
-}
-
-/// The chats of a Space on the Agents side of the vertical sidebar. What is done to them, the full Agents tab beside
-/// it does.
-struct OrbitSidebarChats: View {
-    let space: SpaceModel
-    let model: BrowserRootModel
-    let ohm: OhmIntelligenceHost
-    @Environment(OrbitAskChatState.self) private var chats: OrbitAskChatState?
-
-    var body: some View {
         if let ask = ohm.intelligence?.ask, let chats {
-            OrbitAskThreadSidebar(
-                actions: OrbitAskChatActions(state: chats, ask: ask, model: model), place: .sidebar,
-                spaceID: space.id, selectedThreadID: ask.shellCurrentSummary(in: space.id)?.id)
-        } else {
-            Color.clear
+            let actions = OrbitAskChatActions(state: chats, ask: ask, model: model)
+            list(actions)
         }
+    }
+
+    // MARK: - Actions
+
+    private func list(_ actions: OrbitAskChatActions) -> OrbitSidebarAgents {
+        let spaceID: UUID = space.id
+        let ask = actions.ask
+        let selected: UUID? = model.isShowingAgents(in: space) ? ask.shellCurrentSummary(in: spaceID)?.id : nil
+        let settled = actions.state.header.recentlySettled
+        let canUndo = settled.map { ask.spaceID(of: $0.chat) == spaceID } ?? false
+        let undo: (() -> Void)? = canUndo ? { actions.undoSettle() } : nil
+        return OrbitSidebarAgents(
+            ask: ask, browser: model.browser, spaceID: spaceID, selectedID: selected,
+            open: { id in
+                guard model.browser.shownSpace?.id == spaceID else { return }
+                showAgents()
+                actions.open(id)
+            },
+            start: {
+                guard model.browser.shownSpace?.id == spaceID else { return }
+                showAgents()
+                actions.start()
+            },
+            perform: { action, chat in
+                guard model.browser.shownSpace?.id == spaceID, ask.isVisible(chat) else { return }
+                if action == .delete {
+                    // The list already confirmed deletion, even when the chat isn't on screen.
+                    ask.deleteThread(chat.id)
+                } else {
+                    if action == .fork { showAgents() }
+                    actions.perform(action, on: chat)
+                }
+            }, undo: undo)
     }
 }

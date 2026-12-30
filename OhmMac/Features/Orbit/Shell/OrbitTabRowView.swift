@@ -226,8 +226,9 @@ private struct OrbitTabCellView: View {
             tabID: assignment.tabID, spaceID: assignment.spaceID, profileID: assignment.profileID)
         let badge = state.engineBadge(forTab: tab.id)
         let hasAudio = audio != nil
+        let showsClose = isHovered || (!centered && isActive)
         let padding = Self.horizontalPadding(
-            centered: centered, hasAudio: hasAudio, isHovered: isHovered, rowWidth: rowWidth)
+            centered: centered, hasAudio: hasAudio, isHovered: showsClose, rowWidth: rowWidth)
         let knownTitleWidth: CGFloat? = rowWidth.map {
             max(
                 0,
@@ -264,11 +265,14 @@ private struct OrbitTabCellView: View {
         }
         .draggable(OrbitTabDragTracker.shared.beginDrag(dragItem))
         .overlay(alignment: .trailing) {
-            if let audio { audio.padding(.trailing, !centered && isHovered ? 25 : 5) }
+            if let audio { audio.padding(.trailing, !centered && showsClose ? 31 : 5) }
         }
         .overlay(alignment: centered ? .leading : .trailing) {
-            if isHovered {
-                BrowserTabCloseButton(tab: tab, space: space, model: model, isShown: true).transition(.opacity)
+            if showsClose {
+                BrowserTabCloseButton(
+                    tab: tab, space: space, model: model,
+                    height: centered ? OrbitTokens.controlHeight : OrbitSidebarMetrics.rowHeight
+                ).transition(.opacity)
             }
         }
         .contextMenu {
@@ -290,12 +294,13 @@ private struct OrbitTabCellView: View {
         centered: Bool, hasAudio: Bool, isHovered: Bool, rowWidth: CGFloat?
     ) -> (leading: CGFloat, trailing: CGFloat) {
         guard centered else {
-            return (OrbitSidebarMetrics.rowInset, hasAudio ? 42 : OrbitSidebarMetrics.rowInset)
+            let trailing: CGFloat = isHovered ? (hasAudio ? 54 : 32) : (hasAudio ? 28 : OrbitSidebarMetrics.rowInset)
+            return (OrbitSidebarMetrics.rowInset, trailing)
         }
         // Keep the full 28pt close-button gutter on roomy tabs while letting narrower tabs and split cells use their
         // horizontal slack instead of fading short titles early.
         let side = min(28, max(10, (rowWidth ?? 200) * 0.14))
-        let leading = isHovered ? max(side, 26) : side
+        let leading = isHovered ? max(side, 29) : side
         let trailing = hasAudio ? 42 : side
         return (leading, trailing)
     }
@@ -349,28 +354,17 @@ struct BrowserTabCloseButton: View {
     let tab: TabStateModel
     let space: SpaceModel
     let model: BrowserRootModel
-    let isShown: Bool
-    @State private var isHovered = false
+    let height: CGFloat
 
     var body: some View {
         Button {
             OrbitTabActions.close(tab: tab, in: space, model: model)
         } label: {
-            Image(systemName: "xmark").font(.system(size: 9.5, weight: .semibold)).frame(width: 18, height: 18)
+            Image(systemName: "xmark")
         }
-        .buttonStyle(Style(isHovered: isHovered))
-        .onHover { hovering in withAnimation(OrbitTokens.hoverFade) { isHovered = hovering } }
-        .help("Close Tab").accessibilityLabel("Close Tab").padding(.horizontal, 5)
-        .opacity(isShown ? 1 : 0).allowsHitTesting(isShown).accessibilityHidden(!isShown)
-    }
-
-    private struct Style: ButtonStyle {
-        let isHovered: Bool
-        func makeBody(configuration: Configuration) -> some View {
-            configuration.label.foregroundStyle(isHovered ? .primary : .secondary)
-                .background(.primary.opacity(configuration.isPressed ? 0.2 : isHovered ? 0.1 : 0), in: Circle())
-                .contentShape(Circle().inset(by: -3))
-        }
+        .buttonStyle(BrowserFieldButtonStyle(symbolSize: 10))
+        .help("Close Tab").accessibilityLabel("Close Tab")
+        .padding(.horizontal, (height - 24) / 2)
     }
 }
 
@@ -713,10 +707,7 @@ struct OrbitInlineSplitTabRowView: View {
     private var spaceAssignment: BrowserSpaceRuntimeAssignment { BrowserSpaceRuntimeAssignment(space: space) }
 
     var body: some View {
-        let shape =
-            layoutMode == .sidebar
-            ? OrbitSidebarMetrics.rowShape
-            : RoundedRectangle(cornerRadius: OrbitTokens.controlHeight / 2, style: .continuous)
+        let shape = Capsule()
         let firstID = members.first?.id
         let memberRowWidth: CGFloat? = rowWidth.map {
             max(0, ($0 - CGFloat(max(0, members.count - 1))) / CGFloat(max(1, members.count)))

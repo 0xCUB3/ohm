@@ -54,8 +54,8 @@ extension BrowserAskPageContext {
 }
 
 extension EnvironmentValues {
-    /// Whether the window's buttons lie on the full Ask tab, which makes room for them.
-    @Entry var askHoldsWindowControls = false
+    /// Only a full chat in vertical layout owns the page toolbar. Split panes share the shell's.
+    @Entry var agentNavigation: OrbitPageNavigation?
     /// Whether the window's sidebar lists the chats beside the full Ask tab, whose title then opens no list.
     @Entry var sidebarListsChats = false
 }
@@ -233,7 +233,8 @@ private struct OrbitAskTabContent: View, Equatable {
         let pendingDraft: OrbitAskDraftState.Pending?
         let items: [ConversationItemKey]
         let workingID: UUID?
-        let holdsWindowControls: Bool
+        let hasNavigation: Bool
+        let reservesButtons: Bool
         let sidebarListsChats: Bool
         let isDrawer: Bool
         let usesWindowToolbar: Bool
@@ -409,7 +410,7 @@ private struct OrbitAskTabContent: View, Equatable {
     @Environment(BrowserRootModel.self) private var model: BrowserRootModel?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.appearsActive) private var appearsActive
-    @Environment(\.askHoldsWindowControls) private var holdsWindowControls
+    @Environment(\.agentNavigation) private var navigation
     @Environment(\.sidebarListsChats) private var sidebarListsChats
     @State private var isComposerFocused = false
     @State private var isDrawerActive = false
@@ -513,7 +514,7 @@ private struct OrbitAskTabContent: View, Equatable {
                     let conversationKey = ConversationKey(
                         room: room, thread: threadKey, pendingDraft: pendingDraft, items: itemKeys,
                         workingID: workingID,
-                        holdsWindowControls: holdsWindowControls,
+                        hasNavigation: navigation != nil, reservesButtons: navigation?.reservesButtons == true,
                         sidebarListsChats: sidebarListsChats, isDrawer: isDrawer, usesWindowToolbar: usesWindowToolbar,
                         canMove: onMove != nil,
                         isComposerFocused: isComposerFocused || isDrawerActive || finder.isShown,
@@ -1022,6 +1023,19 @@ private struct OrbitAskTabContent: View, Equatable {
         return VStack(spacing: 0) {
             if let onCloseDrawer, !usesWindowToolbar {
                 drawerHeader(close: onCloseDrawer).zIndex(1)
+            } else if !isDrawer, let navigation {
+                OrbitPageToolbar(navigation: navigation) {
+                    HStack(spacing: 4) {
+                        titleButton()
+                        OrbitAskGitPill(git: header.git, height: 28)
+                    }
+                } actions: {
+                    newThreadButton
+                    pageActions(in: room)
+                    moveButton
+                    if thread != nil { overflowMenu }
+                }
+                .menuStyle(.button).zIndex(1)
             } else if !isDrawer {
                 fullTabHeader(in: room).zIndex(1)
             }
@@ -1072,7 +1086,7 @@ private struct OrbitAskTabContent: View, Equatable {
                     // Keep one mounted composer across empty, populated, and first-send states.
                     composerBar(presentsCommandListBelow: isEmptyFullTab)
                         .frame(maxWidth: isDrawer ? .infinity : width)
-                        .padding(.bottom, !isEmptyFullTab && holdsWindowControls ? 8 : 0)
+                        .padding(.bottom, !isEmptyFullTab && navigation?.showsSidebar == false ? 8 : 0)
                         .zIndex(1)
                     if isEmptyFullTab {
                         Color.clear
@@ -1114,39 +1128,36 @@ private struct OrbitAskTabContent: View, Equatable {
             }
             OrbitAskGitPill(git: header.git)
             Spacer(minLength: 0)
-            if !room.hasRoom, let model, let thread, !chatItems.isEmpty {
-                OrbitAgentPreviewsButton(
-                    model: model, thread: thread, ask: ask, items: chatItems, isWatched: isPreviewWatched
-                )
-                .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
-            }
             HStack(spacing: 0) {
                 if !listsChats { newThreadButton }
-                if room.hasRoom, !chatItems.isEmpty {
-                    let isAway = !room.showsPages
-                    Button(
-                        isAway ? "Show Pages" : "Hide Pages",
-                        systemImage: isAway ? "rectangle.stack" : "rectangle.stack.fill"
-                    ) {
-                        hidesPages = !isAway
-                        if isAway { hiddenPreviews = [] }
-                    }
-                    .help(isAway ? "Show this chat's pages" : "Hide this chat's pages")
-                }
-                if holdsWindowControls { moveButton }
+                pageActions(in: room)
                 if thread != nil { overflowMenu }
             }
             .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
         }
         .buttonStyle(BrowserFieldButtonStyle.titlebar).menuStyle(.button).labelStyle(.iconOnly)
         .padding(.trailing, 8)
-        .padding(
-            .leading,
-            holdsWindowControls
-                ? OrbitTokens.windowControlsWidth + 8 : listsChats ? OrbitTokens.inset : 8
-        )
+        .padding(.leading, listsChats ? OrbitTokens.inset : 8)
         .frame(height: OrbitTokens.titlebarControlSize).padding(.top, 8)
-        .padding(.bottom, holdsWindowControls ? 8 : 0)
+    }
+
+    @ViewBuilder
+    private func pageActions(in room: ConversationRoom) -> some View {
+        if !room.hasRoom, let model, let thread, !chatItems.isEmpty {
+            OrbitAgentPreviewsButton(
+                model: model, thread: thread, ask: ask, items: chatItems, isWatched: isPreviewWatched)
+        }
+        if room.hasRoom, !chatItems.isEmpty {
+            let isAway = !room.showsPages
+            Button(
+                isAway ? "Show Pages" : "Hide Pages",
+                systemImage: isAway ? "rectangle.stack" : "rectangle.stack.fill"
+            ) {
+                hidesPages = !isAway
+                if isAway { hiddenPreviews = [] }
+            }
+            .help(isAway ? "Show this chat's pages" : "Hide this chat's pages")
+        }
     }
 
     /// The header where no toolbar reaches above the chat: what the toolbar shows there, in the same groups.

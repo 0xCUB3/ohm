@@ -7,6 +7,7 @@ enum OrbitMobileTokens {
 
     static let ipadTopbarHeight: CGFloat = 40
     static let ipadWebViewCornerRadius: CGFloat = 10.5
+    static let ipadSidebarRowHeight: CGFloat = 44
     static let ipadFieldHeight: CGFloat = 44
     static let ipadFieldWidth: CGFloat = 360
     static let ipadBarButtonsWidth: CGFloat = 224

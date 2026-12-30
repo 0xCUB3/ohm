@@ -30,13 +30,11 @@ enum OrbitTokens {
     /// Horizontal spacer width reserved for the three native traffic light buttons.
     static let trafficLightsSpacerWidth: CGFloat = 70
     /// The band the window's buttons are centered in beside a vertical sidebar.
-    static let titlebarHeight: CGFloat = 52
+    static let titlebarHeight: CGFloat = 54
     /// Where that band's own controls start, past the window's buttons.
     static let titlebarControlsInset: CGFloat = trafficLightsSpacerWidth + 18
     /// A control in that band, as large as the window toolbar's own.
     static let titlebarControlSize: CGFloat = if #available(macOS 26, *) { 36 } else { controlHeight }
-    /// What the window's buttons and the sidebar's take from that band.
-    static let windowControlsWidth: CGFloat = titlebarControlsInset + titlebarControlSize
 
     // MARK: - Motion
 

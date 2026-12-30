@@ -1898,6 +1898,30 @@ final class AskSessionStore {
         }.map(makeShellSummary(of:))
     }
 
+    /// A title filter in the sidebar stays in this Space and never opens cold transcripts.
+    func sidebarChats(in spaceID: UUID, host: UUID?, matching query: String) -> TriageBuckets {
+        _ = shellStatusVersion
+        var result = TriageBuckets()
+        for chat in _threads {
+            guard chat.isListedChat, !chat.isArchived, !chat.isEphemeralOffload,
+                host == nil || chat.hostDeviceID == host, self.spaceID(of: chat) == spaceID, isVisible(chat),
+                query.isEmpty || chat.title.localizedStandardContains(query)
+            else { continue }
+            let state = effectiveLifecycleStateSnapshot(of: chat)
+            if state == .settled {
+                result.settled.append(chat)
+            } else if chat.isPinned {
+                result.pinned.append(chat)
+            } else if state.showsSpinner || state == .needsInput || state == .waiting {
+                result.working.append(chat)
+            } else {
+                result.active.append(chat)
+            }
+        }
+        result.settled.sort { ($0.settledAt ?? $0.updatedAt) > ($1.settledAt ?? $1.updatedAt) }
+        return result
+    }
+
     func shellStatusSummaries(in spaceID: UUID? = nil) -> [AskShellThreadSummary] {
         _ = shellStatusVersion
         return filteredShellStatusThreads(in: spaceID).map(makeShellSummary(of:))
