@@ -102,6 +102,7 @@ struct OrbitAskProse {
         let spaceID: UUID?
         let workspacePath: String?
         let isRemote: Bool
+        let repository: ChatRepository?
         let iconRevision: Int
     }
 
@@ -327,6 +328,7 @@ struct OrbitAskProse {
             spaceID: usesLinks ? links?.spaceID : nil,
             workspacePath: usesLinks ? links?.workspacePath : nil,
             isRemote: usesLinks ? (links?.isRemote ?? false) : false,
+            repository: usesLinks ? links?.repository : nil,
             iconRevision: usesLinks ? (links?.sites.iconRevision ?? 0) : 0)
     }
 
@@ -432,6 +434,8 @@ struct OrbitAskProse {
         let text = NSMutableAttributedString()
         // A site named twice in a sentence or an item shows its icon once.
         var sites: Set<String> = []
+        let repository = links?.repository
+        var masked = repository == nil ? nil : Self.maskedEscapes(in: words)?.makeIterator()
         for run in BrowserAskRichParagraph.inlineRuns(in: words) {
             switch run {
             case .attributed(let words):
@@ -440,6 +444,7 @@ struct OrbitAskProse {
                     defer { last = run.link }
                     // A break inside a paragraph keeps to it, and an item's lines to their item.
                     let piece = String(words[run.range].characters).replacing("\n", with: "\u{2028}")
+                    let mask = masked?.next()
                     let intent = run.inlinePresentationIntent ?? []
                     let isCode = intent.contains(.code)
                     var font =
@@ -451,7 +456,21 @@ struct OrbitAskProse {
                     if isCode { look[.orbitChip] = Self.chip }
                     if intent.contains(.strikethrough) { look[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
                     guard let link = run.link else {
+                        let start = text.length
                         text.append(NSAttributedString(string: piece, attributes: look))
+                        if !isCode, let repository {
+                            for match in repository.matches(in: piece) {
+                                var range = NSRange(match.range, in: piece)
+                                if let mask {
+                                    guard let span = Range(range, in: mask), mask[span] == piece[match.range] else {
+                                        continue
+                                    }
+                                }
+                                range.location += start
+                                text.addAttributes(
+                                    [.link: match.url, .foregroundColor: OrbitPlatformColor.orbitAccent], range: range)
+                            }
+                        }
                         continue
                     }
                     if let fileLink = ChatFileLink(url: link) {
@@ -509,6 +528,17 @@ struct OrbitAskProse {
             }
         }
         return text
+    }
+
+    /// Markdown consumes the escape in `\#1`. Parse a same-width stand-in only for matching,
+    /// leaving the displayed characters, code and explicit link destinations entirely alone.
+    private static func maskedEscapes(in words: String) -> [String]? {
+        guard words.contains("\\#") || words.contains("\\!") else { return nil }
+        let masked = words.replacing("\\#", with: "\\%").replacing("\\!", with: "\\%")
+        return BrowserAskRichParagraph.inlineRuns(in: masked).flatMap { inline -> [String] in
+            guard case .attributed(let text) = inline else { return [] }
+            return text.runs.map { String(text[$0.range].characters) }
+        }
     }
 
     private func equation(_ latex: String, raw: String, link: URL?, size: CGFloat) -> NSAttributedString {

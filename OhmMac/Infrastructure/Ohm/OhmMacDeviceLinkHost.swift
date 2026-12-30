@@ -1046,8 +1046,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             list.folders = folderPaths.sorted().map { path in
                 let known = store.entry(of: AskFolder(path: path))
                 return ChatFolder(
-                    path: path, repository: known.repository, icon: known.icon, rules: known.rules,
-                    settings: known.settings,
+                    path: path, repository: known.repository, webRepository: known.webRepository, icon: known.icon,
+                    rules: known.rules, settings: known.settings,
                     rootCommitSHA: known.rootCommitSHA ?? delegation.rootCommitSHA(for: path))
             }
         }
