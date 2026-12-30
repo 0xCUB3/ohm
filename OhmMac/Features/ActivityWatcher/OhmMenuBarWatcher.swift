@@ -100,7 +100,7 @@ final class OhmMenuBarWatcher: NSObject {
     /// Opens a new chat in Ohm with a prompt written in its field, for the person to send.
     @ObservationIgnored var onAskHistory: (@MainActor (_ prompt: String) -> Void)?
     /// Whether Settings shows Context Awareness.
-    var showsSettings = false
+    var showsSettings = false { didSet { if showsSettings != oldValue { followAccess() } } }
     /// The episode the history in Settings shows next, picked in the menu bar.
     var episodeToShow: ContextEpisode?
 
@@ -156,6 +156,8 @@ final class OhmMenuBarWatcher: NSObject {
     }
     @ObservationIgnored private var follower: ActivityWindowFollower?
     @ObservationIgnored private var pageWatch = 0
+    @ObservationIgnored private var accessWatch = 0
+    @ObservationIgnored private var accessObservers: [Observer] = []
     @ObservationIgnored private var systemObservers: [Observer] = []
     @ObservationIgnored private var preferenceObservers: [Observer] = []
     @ObservationIgnored private var isStarted = false
@@ -246,7 +248,8 @@ final class OhmMenuBarWatcher: NSObject {
     func refresh() {
         let shown = OhmPage.inFront
         if shownSpaceID != shown?.spaceID { shownSpaceID = shown?.spaceID }
-        let page = Self.isOhmInFront ? shown : nil
+        // The history in Settings stays on screen behind another app.
+        let page = Self.isOhmInFront || showsSettings ? shown : nil
         let told = browserPrivacyProvider?() ?? (isPrivateSpace: false, isLockedSpace: false)
         let isPrivate = told.isPrivateSpace || page?.isPrivate == true
         let isLocked = told.isLockedSpace || page?.isLocked == true
@@ -359,14 +362,42 @@ final class OhmMenuBarWatcher: NSObject {
         return (found ?? []).map(ContextEntry.init)
     }
 
+    /// Follows the Space Ohm shows and its lock for as long as Settings shows the history, recorded or not.
+    private func followAccess() {
+        accessWatch &+= 1
+        removeObservers(&accessObservers)
+        guard showsSettings else { return }
+        accessObservers = [
+            NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+            NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
+        ].map { observe(.default, $0) { $0.refresh() } }
+        refresh()
+        observeAccess()
+    }
+
+    private func observeAccess() {
+        let watch = accessWatch
+        withObservationTracking {
+            _ = (OhmPage.inFront, browserPrivacyProvider?())
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.accessWatch == watch else { return }
+                self.refresh()
+                self.observeAccess()
+            }
+        }
+    }
+
     /// Reads the history as the person may see it now. Nothing comes of it when that changes meanwhile.
     private func read<Found: Sendable>(
         _ body: (MemoryAccessContext) async throws -> Found
     ) async -> Found? {
         refresh()
         let context = accessContext
-        guard !context.blocked, let found = try? await body(context), context == accessContext else { return nil }
-        return found
+        guard !context.blocked, let found = try? await body(context) else { return nil }
+        // Nothing else says that a Space was locked while recording is off.
+        refresh()
+        return context == accessContext ? found : nil
     }
 
     /// A part of what `entry` holds, word for word, from `offset` on.

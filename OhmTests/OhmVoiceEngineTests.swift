@@ -7,6 +7,11 @@ import XCTest
 
 @MainActor
 final class OhmVoiceEngineTests: XCTestCase {
+    // MARK: - Types
+
+    @Observable
+    final class LockableSpace { var isLocked = false }
+
     // MARK: - Variables
 
     private var folder = URL.temporaryDirectory
@@ -221,6 +226,50 @@ final class OhmVoiceEngineTests: XCTestCase {
             XCTAssertEqual(
                 [recent.count, found.count, text == nil ? 0 : 1, stats.revisionCount], .init(repeating: count, count: 4)
             )
+        }
+    }
+
+    func testASpaceLockedWhileTheHistoryIsReadOrShownClosesItWithRecordingOff() async throws {
+        let defaults = try makeDefaults()
+        var preferences = ActivityWatcherPreferences(isEnabled: true, meetingAudioCaptureEnabled: true)
+        preferences.save(to: defaults, notify: false)
+        let store = ContextBlockStore(
+            databaseURL: folder.appending(path: "context.sqlite"),
+            preferencesProvider: { ActivityWatcherPreferences(isEnabled: true, meetingAudioCaptureEnabled: true) })
+        let recording = OhmMenuBarWatcher(store: store, defaults: defaults, voiceDefaults: defaults)
+        recording.isSecureInputActive = { false }
+        recording.browserPrivacyProvider = { (false, false) }
+        _ = await recording.keepDictation("ship the build", in: context("com.apple.Notes"))
+        let kept = await recording.entries(limit: 5)
+        let entry = try XCTUnwrap(kept.first)
+        preferences.isEnabled = false
+        preferences.save(to: defaults, notify: false)
+        let watcher = OhmMenuBarWatcher(store: store, defaults: defaults, voiceDefaults: defaults)
+        XCTAssertEqual(watcher.status, .off)
+
+        // Each read begins in an open Space, which is locked by the time the store answers.
+        var looks = 0
+        watcher.browserPrivacyProvider = {
+            looks += 1
+            return (false, looks.isMultiple(of: 2))
+        }
+        let recent = await watcher.entries(limit: 5)
+        let found = await watcher.entries(matching: "build", limit: 5)
+        let text = await watcher.text(of: entry)
+        let stats = await watcher.stats()
+        XCTAssertEqual([recent.count, found.count, stats.revisionCount], [0, 0, 0])
+        XCTAssertNil(text)
+        XCTAssertEqual(looks, 8)
+
+        let space = LockableSpace()
+        watcher.browserPrivacyProvider = { (false, space.isLocked) }
+        watcher.showsSettings = true
+        defer { watcher.showsSettings = false }
+        XCTAssertFalse(watcher.accessContext.blocked)
+        for isLocked in [true, false, true] {
+            space.isLocked = isLocked
+            for _ in 0..<100 where watcher.accessContext.blocked != isLocked { await Task.yield() }
+            XCTAssertEqual(watcher.accessContext.isLockedSpace, isLocked)
         }
     }
 
