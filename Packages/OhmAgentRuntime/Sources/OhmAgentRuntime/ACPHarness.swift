@@ -16,6 +16,7 @@ public actor ACPHarness: WarmSessionHarness {
         let permissionMode: HarnessPermissionMode
         let isHandsFree: Bool
         let persistSession: Bool
+        let mcpServers: String
 
         init(request: HarnessRequest) {
             workingDirectoryPath = request.spawnDirectory.path
@@ -24,6 +25,7 @@ public actor ACPHarness: WarmSessionHarness {
                 request.effectivePermissionMode, request.policyContext.trustDialMode == .handsFree,
                 request.persistSession
             )
+            mcpServers = OhmUserMCPServer.fingerprint(of: request.activeMCPServers)
         }
     }
 
@@ -413,7 +415,9 @@ public actor ACPHarness: WarmSessionHarness {
                 + arguments.filter { allowSkipPermissions || !$0.contains("dangerously-skip-permissions") },
             environment: Self.childEnvironment(
                 nonce: request.mcpNonce,
-                extraEnvironment: extraEnvironment.merging(guardSetup?.environment(acpMode) ?? [:]) { $1 },
+                extraEnvironment: extraEnvironment.merging(
+                    guardSetup?.environment(acpMode, request.asksForMCPTools ? request.activeMCPServers : []) ?? [:]
+                ) { $1 },
                 strippedEnvironmentKeys: strippedEnvironmentKeys),
             workingDirectory: request.spawnDirectory)
     }
@@ -450,7 +454,8 @@ public actor ACPHarness: WarmSessionHarness {
         }
         let mcpServers = Self.buildMCPServersPayload(
             ohmExecutablePath: ohmExecutablePath, ohmMCPBaseArgs: ohmMCPBaseArgs,
-            socketPath: request.mcpSocketPath, nonce: request.mcpNonce)
+            socketPath: request.mcpSocketPath, nonce: request.mcpNonce, userServers: request.activeMCPServers,
+            remoteKinds: Self.remoteMCPKinds(in: initResult))
         let cwd = request.spawnDirectory.path
         let acpMode = Self.effectiveACPMode(for: request)
         let sessionPermissionMode: HarnessPermissionMode =
@@ -754,10 +759,20 @@ public actor ACPHarness: WarmSessionHarness {
     static func combinedPrompt(for request: HarnessRequest) -> String { combinedPromptText(for: request) }
 
     static func buildMCPServersPayload(
-        ohmExecutablePath: String, ohmMCPBaseArgs: [String], socketPath: String?, nonce: String?
+        ohmExecutablePath: String, ohmMCPBaseArgs: [String], socketPath: String?, nonce: String?,
+        userServers: [OhmUserMCPServer] = [], remoteKinds: Set<OhmUserMCPServer.RemoteKind> = []
     ) -> [[String: Any]] {
-        MCPSpec(command: ohmExecutablePath, baseArgs: ohmMCPBaseArgs, socketPath: socketPath, nonce: nonce)
-            .map { [["name": "ohm", "command": $0.command, "args": $0.args, "env": $0.envEntries]] } ?? []
+        let ohm = MCPSpec(command: ohmExecutablePath, baseArgs: ohmMCPBaseArgs, socketPath: socketPath, nonce: nonce)
+            .map { ["name": "ohm", "command": $0.command, "args": $0.args, "env": $0.envEntries] as [String: Any] }
+        return [ohm].compactMap(\.self)
+            + userServers.filter { $0.isUsable(byACPAgentWith: remoteKinds) }.map { $0.resolved().acpEntry }
+    }
+
+    /// The servers at an address the agent says it can reach.
+    static func remoteMCPKinds(in initializeResult: [String: Any]) -> Set<OhmUserMCPServer.RemoteKind> {
+        let capabilities = initializeResult["agentCapabilities"] as? [String: Any]
+        let mcp = capabilities?["mcpCapabilities"] as? [String: Any]
+        return Set(OhmUserMCPServer.RemoteKind.allCases.filter { mcp?[$0.rawValue] as? Bool == true })
     }
 
     /// What a turn's `session/update` notifications have said so far.
@@ -1222,8 +1237,12 @@ public actor ACPHarness: WarmSessionHarness {
             request.effectivePermissionMode == .fullAccess && !isUnrestricted
             && autoEditPermissionKinds.contains(kind)
             && isToolCallInsideFolder(toolCall, folder: request.workingDirectory)
+        // The agent names the kind of a call, which says nothing of what a tool of the person's own servers does.
+        let servers = [toolCall, toolCall?["_meta"], toolCall?["rawInput"], toolCall?["args"]]
+            .flatMap { mcpServerNames(in: $0 as? [String: Any]) }
+        let isOtherServers = !request.activeMCPServers.isEmpty && servers.contains { $0 != "ohm" }
         var allow =
-            isUnrestricted || guardAllowedPermissionKinds.contains(kind)
+            isUnrestricted || guardAllowedPermissionKinds.contains(kind) && !isOtherServers
             || isOhmMCPToolCall(toolCall, hasOhmMCP: request.hasOhmMCP) || isAutoFolderEdit
         let wasPrompted = !allow
         if wasPrompted {

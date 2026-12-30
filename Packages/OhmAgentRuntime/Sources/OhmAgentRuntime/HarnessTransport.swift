@@ -1186,7 +1186,7 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
         return token[..<eq].allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" }
     }
 
-    private static func shellTokens(from command: String) -> [String] {
+    static func shellTokens(from command: String) -> [String] {
         var tokens: [String] = []
         var current = ""
         var inToken = false
@@ -1312,6 +1312,8 @@ public struct HarnessRequest: Sendable {
     public let runTool: (@Sendable (AgentToolCall) async -> AgentToolResult)?
     /// Shows the questions an agent asks in its own words, not through Ohm's `ask_question`.
     public var questionHandler: UserQuestionHandler?
+    /// The person's own MCP servers, which `activeMCPServers` offers the agent when the turn may have them.
+    public var userMCPServers: [OhmUserMCPServer] = []
 
     // MARK: - Initializers
 
@@ -1430,6 +1432,16 @@ public struct HarnessRequest: Sendable {
     }
 
     var explicitResumeID: String? { resumeSessionID?.isEmpty == false ? resumeSessionID : nil }
+    /// The person's MCP servers this turn gets, beside Ohm's own. They are other programs and sites, so a private or
+    /// locked Space and a turn without tools get none.
+    var activeMCPServers: [OhmUserMCPServer] {
+        guard hasOhmMCP, !forbidsTools, !policyContext.isPrivateSpace else { return [] }
+        return userMCPServers.filter { $0.isEnabled && !$0.hasReservedName }
+    }
+    /// Whether the person can be asked before a tool of theirs runs.
+    var asksForMCPTools: Bool {
+        !activeMCPServers.isEmpty && policyContext.approvalHandler != nil && policyContext.trustDialMode != .look
+    }
     var hasOhmMCP: Bool { mcpSocketPath?.isEmpty == false }
     var isGuardBrowserTurn: Bool { effectivePermissionMode == .guardMode && hasOhmMCP }
     var usesLeanProfile: Bool { isGuardBrowserTurn || forbidsTools }

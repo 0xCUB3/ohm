@@ -17,8 +17,8 @@ struct ACPGuard: Sendable {
 
     /// The session mode that holds the agent, or nil when it needs none.
     var mode: String?
-    /// What the agent starts with in each permission mode.
-    var environment: @Sendable (HarnessPermissionMode) -> [String: String] = { _ in [:] }
+    /// What the agent starts with in each permission mode, given the person's MCP servers it may ask to use.
+    var environment: @Sendable (HarnessPermissionMode, [OhmUserMCPServer]) -> [String: String] = { _, _ in [:] }
 
     // MARK: - Helpers
 
@@ -31,13 +31,14 @@ struct ACPGuard: Sendable {
         let allowed = AgentToolCatalog.askMCPTools.map { #","ohm_\#($0.name)":"allow""# }.joined()
         return ACPGuard(
             mode: agent,
-            environment: { mode in
+            environment: { mode, servers in
                 guard mode != .fullAccess else { return [:] }
                 let reads = mode == .guardMode ? "" : #","read":"allow","glob":"allow","grep":"allow","list":"allow""#
                 let asks = mode == .askInFolder ? #","edit":"ask","bash":"ask""# : ""
+                let servers = servers.map { #","\#($0.name)_*":"ask""# }.joined()
                 let content =
                     #"{"default_agent":"\#(agent)","mcp":{"ohm":{"enabled":false}},"agent":{"\#(agent)":{"mode":"primary","#
-                    + #""permission":{"*":"deny"\#(reads)\#(asks)\#(allowed)}}}}"#
+                    + #""permission":{"*":"deny"\#(reads)\#(asks)\#(servers)\#(allowed)}}}}"#
                 return [
                     "OPENCODE_CONFIG_CONTENT": content, "OPENCODE_PURE": "1", "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
                 ]

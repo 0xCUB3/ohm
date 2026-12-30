@@ -278,7 +278,7 @@ struct FolderAccessTests {
             executablePath: script, arguments: ["--dangerously-skip-permissions"],
             guardSetup: ACPGuard(
                 mode: nil,
-                environment: { mode in
+                environment: { mode, _ in
                     guardModeSeen.withLock { $0 = mode }
                     return ["OHM_TEST_GUARD_MODE": mode.rawValue]
                 }))

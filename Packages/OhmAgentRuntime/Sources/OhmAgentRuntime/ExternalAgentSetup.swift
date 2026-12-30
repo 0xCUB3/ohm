@@ -373,6 +373,11 @@ public struct ExternalAgentSetup: Sendable {
         client == .antigravity && scope == .user ? home(".gemini/antigravity/mcp_config.json") : nil
     }
 
+    /// Every user config file `client` may read.
+    func userConfigURLs(for client: ExternalAgentClient) -> [URL] {
+        [home(client.spec.userPath), legacyURL(for: client, scope: .user)].compactMap(\.self)
+    }
+
     private func resolvedTargetURLs(for client: ExternalAgentClient, scope: ExternalAgentScope) throws -> [URL] {
         var urls = [try configURL(for: client, scope: scope).resolvingSymlinksInPath()]
         if let legacy = legacyURL(for: client, scope: scope)?.resolvingSymlinksInPath(),

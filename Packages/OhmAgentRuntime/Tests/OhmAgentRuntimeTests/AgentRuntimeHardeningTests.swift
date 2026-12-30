@@ -88,7 +88,7 @@ struct AgentRuntimeHardeningTests {
                 ohmPath: "ohm",
                 baseMCPArgs: ["mcp"],
                 request: socketRequest,
-                writer: { _, _, _, _ in throw ConfigFailure() }
+                writer: { _, _, _, _, _ in throw ConfigFailure() }
             )
         }
 

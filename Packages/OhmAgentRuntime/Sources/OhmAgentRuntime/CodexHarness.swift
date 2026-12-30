@@ -40,6 +40,7 @@ public actor CodexHarness: WarmSessionHarness {
         let baseInstructions: String?
         let persistSession: Bool
         let compactLimit: AskCompactionLimit?
+        let mcpServers: String
 
         init(request: HarnessRequest) {
             permissionMode = request.effectivePermissionMode
@@ -50,6 +51,7 @@ public actor CodexHarness: WarmSessionHarness {
             (model, baseInstructions) = (request.model, request.staticResolvedSystemInstructions)
             persistSession = request.persistSession
             compactLimit = request.compactLimit
+            mcpServers = OhmUserMCPServer.fingerprint(of: request.activeMCPServers)
         }
     }
 
@@ -300,7 +302,10 @@ public actor CodexHarness: WarmSessionHarness {
                 request: request, leanProfile: profile, overrideResumeID: resumeID ?? "",
                 packageRoot: nativePackageRoot, extraEnvironment: extraEnvironment, codexHome: codexHome),
             environment: Self.childEnvironment(
-                nonce: request.mcpNonce, packageRoot: nativePackageRoot, extraEnvironment: extraEnvironment),
+                nonce: request.mcpNonce, packageRoot: nativePackageRoot,
+                extraEnvironment: extraEnvironment.merging(
+                    Self.mcpOverrides(for: request, codexHome: codexHome).environment
+                ) { $1 }),
             workingDirectory: request.spawnDirectory)
         guard case .success(let (pid, handle)) = spawned else {
             if case .failure(let error) = spawned {
@@ -471,7 +476,10 @@ public actor CodexHarness: WarmSessionHarness {
                 request: request, modelCatalogPath: catalog?.1, packageRoot: nativePackageRoot,
                 extraEnvironment: extraEnvironment, codexHome: codexHome),
             environment: Self.childEnvironment(
-                nonce: request.mcpNonce, packageRoot: nativePackageRoot, extraEnvironment: extraEnvironment),
+                nonce: request.mcpNonce, packageRoot: nativePackageRoot,
+                extraEnvironment: extraEnvironment.merging(
+                    Self.mcpOverrides(for: request, codexHome: codexHome).environment
+                ) { $1 }),
             workingDirectory: request.spawnDirectory)
         guard case .success(let child) = spawned else {
             if let directory = catalog?.0 { SubprocessLifecycle.removePrivateTempDir(directory) }
@@ -660,6 +668,19 @@ public actor CodexHarness: WarmSessionHarness {
         return asks && request.policyContext.approvalHandler != nil ? "on-request" : "never"
     }
 
+    /// The call Codex asks about when a tool of one of the person's MCP servers needs their approval. A question a
+    /// server asks for itself isn't one.
+    static func mcpToolApproval(in params: [String: Any]?, for request: HarnessRequest) -> AgentApprovalRequest? {
+        guard let params, let meta = params["_meta"] as? [String: Any],
+            meta["codex_approval_kind"] as? String == "mcp_tool_call",
+            let server = params["serverName"] as? String, server.lowercased() != ExternalAgentSetup.serverName,
+            !request.activeMCPServers.isEmpty
+        else { return nil }
+        let tool = (meta["tool_name"] as? String).map { "mcp__\(server)__\($0)" } ?? server
+        let summary = sanitizedNonEmpty(params["message"] as? String) ?? "Use \(server)"
+        return .ofMCPTool(tool, summary: summary, arguments: meta["tool_params"])
+    }
+
     private static func isOhmMCPApproval(_ params: [String: Any]?) -> Bool {
         guard let params else { return false }
         return ["server", "serverName", "ServerName"].contains {
@@ -829,6 +850,12 @@ public actor CodexHarness: WarmSessionHarness {
                             Self.makeApprovalRequest(method: reqMethod, params: about), clock: clock)
                     }
                     reply = OhmMCPProtocol.result(id: reqID, ["decision": accept ? "accept" : "decline"])
+                } else if reqMethod == "mcpServer/elicitation/request",
+                    let approval = Self.mcpToolApproval(in: obj["params"] as? [String: Any], for: request)
+                {
+                    var accept = request.codexSandboxMode == .fullAccess
+                    if !accept { accept = await request.allows(approval, clock: clock) }
+                    reply = OhmMCPProtocol.result(id: reqID, ["action": accept ? "accept" : "decline"])
                 } else if reqMethod == "item/tool/requestUserInput" {
                     reply = await Self.answer(
                         toQuestionsIn: obj["params"] as? [String: Any] ?? [:], id: reqID, for: request, clock: clock,
@@ -1161,6 +1188,17 @@ public actor CodexHarness: WarmSessionHarness {
         for tool in AgentToolCatalog.allTools {
             args += ["-c", "mcp_servers.ohm.tools.\(tool.name).approval_mode=\"approve\""]
         }
+        args += mcpOverrides(for: request, codexHome: codexHome).arguments
+    }
+
+    private static func mcpOverrides(for request: HarnessRequest, codexHome: URL)
+        -> (arguments: [String], environment: [String: String])
+    {
+        let servers = request.activeMCPServers
+        guard !servers.isEmpty else { return ([], [:]) }
+        let own = ExternalAgentClient.codex.mcpServerNames(
+            in: (try? Data(contentsOf: codexHome.appendingPathComponent("config.toml"))) ?? Data())
+        return OhmUserMCPServer.codexOverrides(for: servers.map { $0.resolved() }, takenNames: own)
     }
 
     public static func appServerArguments(

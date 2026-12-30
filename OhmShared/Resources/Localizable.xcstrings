@@ -1658,6 +1658,11 @@
     "A space after a provider’s shortcut stays a space.": {},
     "A tab names a folder in another Space.": {},
     "A worktree needs a folder to make it from.": {},
+    "Add Header": {},
+    "Add one here, or from the servers your agents use below.": {},
+    "Add Server…": {},
+    "Add Variable": {},
+    "Added": {},
     "AFTER": {},
     "AI Assistant": {},
     "AI Assistants": {},
@@ -1665,6 +1670,7 @@
     "AI Providers": {},
     "AI features": {},
     "AI in Ohm": {},
+    "All Agents": {},
     "API key": {},
     "About": {},
     "About Ohm": {},
@@ -4337,6 +4343,7 @@
       }
     },
     "Dusk": {},
+    "Edit %@": {},
     "ESSENTIALS": {
       "comment": "A section heading in a browser import review. Keep it uppercase."
     },
@@ -4993,6 +5000,7 @@
         }
       }
     },
+    "Found in Your Agents": {},
     "Four": {
       "extractionState": "manual"
     },
@@ -5135,6 +5143,7 @@
     "Grove Moss": {},
     "Gules": {},
     "Gunmetal": {},
+    "Headers": {},
     "HTTP": {},
     "HTTP Basic": {},
     "HTTP Digest": {},
@@ -6069,6 +6078,8 @@
     "Material color": {},
     "Maximize": {},
     "Maximum delegation depth (%lld) reached. Do the work yourself instead of delegating further.": {},
+    "MCP servers": {},
+    "MCP Servers": {},
     "Meadow": {
       "localizations": {
         "ar": {
@@ -6574,6 +6585,7 @@
     "No Link to Open": {},
     "No Linked Macs": {},
     "No Lists": {},
+    "No MCP servers": {},
     "No Memory Notes": {},
     "No Notes": {},
     "No Open Tabs": {},
@@ -6595,6 +6607,7 @@
     "No Results for “%@”": {},
     "No Saved Passwords": {},
     "No Selection": {},
+    "No servers found": {},
     "No Shortcuts": {},
     "No Site Rules": {},
     "No Sites Found": {},
@@ -6783,6 +6796,7 @@
     "Now click Connect on “%@”.": {},
     "Now tap Connect on your %@.": {},
     "Number of trackers": {},
+    "Ohm’s agents can no longer use it. Your other agents keep theirs.": {},
     "OK": {
       "localizations": {
         "ar": {
@@ -8991,6 +9005,7 @@
     "SAVED": {
       "comment": "A section heading in a browser import review. Keep it uppercase."
     },
+    "Servers from your agents’ own configs. Adding one copies it to Ohm without changing their files.": {},
     "SF Symbol": {
       "extractionState": "manual",
       "localizations": {
@@ -9786,6 +9801,7 @@
     "Show Tab": {},
     "Show Translation Controls": {},
     "Show Translation Toolbar": {},
+    "Show values": {},
     "Show Web Inspector": {
       "localizations": {
         "ar": {
@@ -10226,6 +10242,7 @@
     "Sprout": {},
     "Square": {},
     "Square corners": {},
+    "SSE": {},
     "Stable": {},
     "Stag": {
       "extractionState": "manual",
@@ -11750,6 +11767,8 @@
     },
     "Using passkey": {},
     "Using verification code": {},
+    "Value": {},
+    "Variables": {},
     "Verification Code": {},
     "Verification code": {},
     "Verification didn’t match. Try again.": {},
