@@ -21,7 +21,7 @@ struct OrbitMobileAgentsButton: View {
     }
 
     private var isSelected: Bool {
-        model.presentation.stage == .agents
+        model.isOnAgentsStage || model.showsAgentsBeside
     }
 
     private var currentSummaries: [AskShellThreadSummary] {

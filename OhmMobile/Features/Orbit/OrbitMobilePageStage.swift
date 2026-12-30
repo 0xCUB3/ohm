@@ -12,6 +12,9 @@ struct OrbitMobilePageStage: View {
     let coversBottomSafeArea: Bool
     let bottomInset: CGFloat
 
+    @Environment(\.orbitPageIsCovered) private var isCovered
+    @Environment(\.layoutDirection) private var layoutDirection
+
     private var browser: BrowserStore { model.browser }
     private var drag: OrbitMobilePageDrag { model.overview.drag }
 
@@ -37,6 +40,24 @@ struct OrbitMobilePageStage: View {
             model.tabPictures.prefetch([-1, 1].compactMap { neighbor($0)?.id })
         }
         .gesture(OrbitMobilePagePinch(page: model.selectedPage, drag: drag))
+        .gesture(
+            OrbitMobileAskEdgeSwipe(
+                isEnabled: model.isOnAgentsStage && !model.selectedSpaceIsLocked && model.isSceneActive
+                    && neighbor(-1) != nil,
+                drag: drag,
+                layoutDirection: layoutDirection,
+                canShow: { direction in
+                    direction < 0 && neighbor(-1) != nil
+                },
+                show: { direction in
+                    guard direction < 0 else { return false }
+                    return model.showNeighbor(-1)
+                },
+                rested: {
+                    model.pages.select()
+                }
+            )
+        )
     }
 
     // MARK: - Actions - Pages
@@ -65,10 +86,12 @@ struct OrbitMobilePageStage: View {
                     systemSafeAreaBottom: coversBottomSafeArea ? safeArea.bottom : 0,
                     systemSafeAreaSides: isAsk ? safeArea : EdgeInsets()
                 )
-                .padding(.top, page == nil ? topBarInset : 0)
+                .padding(.top, page == nil ? safeArea.top + topBarInset : 0)
                 .padding(.leading, isAsk ? 0 : safeArea.leading).padding(.trailing, isAsk ? 0 : safeArea.trailing)
-                .ignoresSafeArea(.container, edges: page != nil ? .top : [])
-                .ignoresSafeArea(isAsk ? .container : .all, edges: .bottom).transition(.identity)
+                .ignoresSafeArea(isAsk ? .container : .all, edges: .bottom)
+                .allowsHitTesting(isShown)
+                .environment(\.orbitPageIsCovered, isCovered || !isShown)
+                .transition(.identity)
             }
             if awaitsPage, let tab = slot.tab {
                 placeholder(for: tab).zIndex(1).transition(
@@ -331,7 +354,7 @@ struct OrbitMobilePagePinch: UIGestureRecognizerRepresentable {
         switch recognizer.state {
         case .began, .changed: drag.pinch(to: recognizer.scale)
         case .ended: drag.endPinch(speed: recognizer.velocity)
-        case .cancelled, .failed: drag.endPinch(speed: 0)
+        case .cancelled, .failed: drag.cancel()
         default: break
         }
     }
@@ -350,5 +373,90 @@ struct OrbitMobilePagePinch: UIGestureRecognizerRepresentable {
             _ gestureRecognizer: UIGestureRecognizer,
             shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool { otherGestureRecognizer is UIPinchGestureRecognizer }
+    }
+}
+
+/// Interactive leading-edge swipe on the Agents stage that slides back to the
+/// origin webpage using the same `OrbitMobilePageDrag` motion as tab swipes.
+private struct OrbitMobileAskEdgeSwipe: UIGestureRecognizerRepresentable {
+    // MARK: - Static Variables
+
+    private static let edgeWidth: CGFloat = 36
+
+    // MARK: - Variables
+
+    let isEnabled: Bool
+    let drag: OrbitMobilePageDrag
+    let layoutDirection: LayoutDirection
+    let canShow: (Int) -> Bool
+    let show: (Int) -> Bool
+    let rested: () -> Void
+
+    // MARK: - Actions
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let recognizer = UIPanGestureRecognizer()
+        recognizer.maximumNumberOfTouches = 1
+        recognizer.isEnabled = isEnabled
+        recognizer.delegate = context.coordinator
+        context.coordinator.isEnabled = isEnabled
+        context.coordinator.isRTL = layoutDirection == .rightToLeft
+        return recognizer
+    }
+
+    func updateUIGestureRecognizer(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        recognizer.isEnabled = isEnabled
+        context.coordinator.isEnabled = isEnabled
+        context.coordinator.isRTL = layoutDirection == .rightToLeft
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        guard let hostView = recognizer.view?.window ?? recognizer.view else { return }
+        let sign: CGFloat = layoutDirection == .rightToLeft ? -1 : 1
+        let translation = recognizer.translation(in: hostView)
+        let horizontal = max(0, translation.x * sign)
+        switch recognizer.state {
+        case .began:
+            UIApplication.shared.sendAction(
+                #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            drag.move(by: CGSize(width: horizontal, height: 0), canLift: false, canShow: canShow)
+        case .changed:
+            drag.move(by: CGSize(width: horizontal, height: 0), canLift: false, canShow: canShow)
+        case .ended:
+            let velocity = recognizer.velocity(in: hostView)
+            drag.end(
+                velocity: CGSize(width: max(0, velocity.x * sign), height: 0),
+                canLift: false,
+                show: show,
+                rested: rested
+            )
+        case .cancelled, .failed:
+            drag.cancel()
+        default:
+            break
+        }
+    }
+
+    // MARK: - Types
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var isEnabled = false
+        var isRTL = false
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard isEnabled, UIApplication.shared.applicationState == .active,
+                let pan = gestureRecognizer as? UIPanGestureRecognizer,
+                let view = pan.view
+            else { return false }
+            let location = pan.location(in: view)
+            let edge = OrbitMobileAskEdgeSwipe.edgeWidth
+            let isNearLeadingEdge = isRTL ? location.x >= view.bounds.width - edge : location.x <= edge
+            guard isNearLeadingEdge else { return false }
+            let velocity = pan.velocity(in: view)
+            let sign: CGFloat = isRTL ? -1 : 1
+            return velocity.x * sign > 0 && abs(velocity.x) > abs(velocity.y) * 1.15
+        }
     }
 }

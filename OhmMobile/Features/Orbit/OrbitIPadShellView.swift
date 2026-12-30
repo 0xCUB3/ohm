@@ -414,6 +414,9 @@ private struct OrbitIPadAgentsSidePanel: View {
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var layoutDirection
+    @State private var dismissDragOffset: CGFloat = 0
 
     // MARK: - Body
 
@@ -421,9 +424,99 @@ private struct OrbitIPadAgentsSidePanel: View {
         OrbitMobileAskPane(model: model, placement: .beside)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(OrbitMobileAskPane.ground)
-            .overlay(alignment: .leading) {
-                Divider()
-            }
+            .overlay(alignment: .leading) { Divider() }
+            .offset(x: dismissDragOffset)
+            .gesture(
+                OrbitIPadSidePanelDismissGesture(
+                    layoutDirection: layoutDirection,
+                    onChanged: { delta in
+                        dismissDragOffset = delta > 0 ? delta : OrbitMobilePageDrag.band(delta, limit: 16)
+                    },
+                    onEnded: { projected in
+                        if projected > 90 {
+                            dismissDragOffset = 0
+                            model.send(.setAgentsBeside(false))
+                        } else {
+                            withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) {
+                                dismissDragOffset = 0
+                            }
+                        }
+                    },
+                    onCancelled: {
+                        withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) {
+                            dismissDragOffset = 0
+                        }
+                    }
+                )
+            )
+    }
+}
+
+/// Interactive leading-edge horizontal pan on the iPad Agents side panel that
+/// dismisses it without intercepting taps or vertical transcript scrolls.
+private struct OrbitIPadSidePanelDismissGesture: UIGestureRecognizerRepresentable {
+    // MARK: - Static Variables
+
+    private static let edgeWidth: CGFloat = 32
+
+    // MARK: - Variables
+
+    let layoutDirection: LayoutDirection
+    let onChanged: (CGFloat) -> Void
+    let onEnded: (CGFloat) -> Void
+    let onCancelled: () -> Void
+
+    // MARK: - Actions
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let recognizer = UIPanGestureRecognizer()
+        recognizer.maximumNumberOfTouches = 1
+        recognizer.delegate = context.coordinator
+        context.coordinator.isRTL = layoutDirection == .rightToLeft
+        return recognizer
+    }
+
+    func updateUIGestureRecognizer(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        context.coordinator.isRTL = layoutDirection == .rightToLeft
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        guard let hostView = recognizer.view?.superview ?? recognizer.view else { return }
+        let sign: CGFloat = layoutDirection == .rightToLeft ? -1 : 1
+        let translation = recognizer.translation(in: hostView).x * sign
+        switch recognizer.state {
+        case .began, .changed:
+            onChanged(translation)
+        case .ended:
+            let velocity = recognizer.velocity(in: hostView).x * sign
+            onEnded(translation + velocity * 0.2)
+        case .cancelled, .failed:
+            onCancelled()
+        default:
+            break
+        }
+    }
+
+    // MARK: - Types
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var isRTL = false
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard UIApplication.shared.applicationState == .active,
+                let pan = gestureRecognizer as? UIPanGestureRecognizer,
+                let view = pan.view
+            else { return false }
+            let location = pan.location(in: view)
+            let edge = OrbitIPadSidePanelDismissGesture.edgeWidth
+            let isNearLeadingEdge = isRTL ? location.x >= view.bounds.width - edge : location.x <= edge
+            guard isNearLeadingEdge else { return false }
+            let velocity = pan.velocity(in: view)
+            let sign: CGFloat = isRTL ? -1 : 1
+            return velocity.x * sign > 0 && abs(velocity.x) > abs(velocity.y) * 1.15
+        }
     }
 }
 

@@ -47,6 +47,10 @@ final class MobileBrowserRootModel {
     var tabStripHeight: CGFloat = 0
     weak var ohm: OhmIntelligenceHost?
     private(set) var isSceneActive = false
+    /// The web tab from which Agents was entered, so swiping back and forth stays paired with it.
+    var agentsOriginTabID: UUID?
+    /// Whether leaving full-screen Agents on iPad should reopen the Agents side panel.
+    var restoresAgentsBesideOnLeave = false
 
     // MARK: - Initializers
 
@@ -224,7 +228,13 @@ extension MobileBrowserRootModel {
 // MARK: - Navigation
 
 extension MobileBrowserRootModel {
-    func selectTab(_ id: UUID) { openTab(id, picturing: true) }
+    func selectTab(_ id: UUID) {
+        if browser.shownSpace?.shownTab(id)?.nativeView != .ask {
+            agentsOriginTabID = nil
+            restoresAgentsBesideOnLeave = false
+        }
+        openTab(id, picturing: true)
+    }
 
     func tabs(matching query: String) -> [TabStateModel] {
         guard let space = browser.shownSpace, !selectedSpaceIsLocked else { return [] }
@@ -242,6 +252,8 @@ extension MobileBrowserRootModel {
     }
 
     func openNewTab() {
+        agentsOriginTabID = nil
+        restoresAgentsBesideOnLeave = false
         picturePage()
         guard !selectedSpaceIsLocked, browser.openNewTab() != nil else { return }
         pages.select()
@@ -250,18 +262,23 @@ extension MobileBrowserRootModel {
     func openSettings(section: OrbitSettingsView.SectionID = .general) { send(.present(.settings(section))) }
 
     func selectSpace(_ id: UUID) {
+        agentsOriginTabID = nil
+        restoresAgentsBesideOnLeave = false
         picturePage()
         browser.selectSpace(id)
         synchronizeSelection()
     }
 
     func closeTab(_ id: UUID) {
+        if id == agentsOriginTabID { agentsOriginTabID = nil }
         guard browser.closeTab(id) else { return }
         tabPictures.forget(tab: id)
         synchronizeSelection()
     }
 
     func closeAllTabs() {
+        agentsOriginTabID = nil
+        restoresAgentsBesideOnLeave = false
         guard browser.clearShownSpaceTabs(accessController: spaceAccess, keepingShownTab: false) else { return }
         synchronizeSelection()
     }

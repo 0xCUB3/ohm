@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "mobile-web-taps-and-light-bar-restored",
+      "category": "fixed",
+      "platforms": ["ios"],
+      "message": "Webpages on iPhone accept taps reliably again, scroll cleanly under the status bar, and keep translucent Liquid Glass controls without a white bottom slab in Light mode."
+    },
+    {
+      "id": "mobile-native-agents-gestures",
+      "category": "improved",
+      "platforms": ["ios"],
+      "message": "Agents on iPhone and iPad now share native tab swipe, edge-swipe back, pull-up switcher, and side-panel dismiss gestures for moving effortlessly between pages and chats."
+    },
+    {
+      "id": "mobile-no-accidental-overview-on-reopen",
+      "category": "fixed",
+      "platforms": ["ios"],
+      "message": "Returning to Ohm on iPhone no longer lands in Tab Overview after a home-indicator swipe or cancelled pinch gesture."
+    }
+  ]
+}

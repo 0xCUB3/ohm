@@ -149,6 +149,7 @@ struct MobileBrowserWindowScene: View {
                     model.activateWindow()
                     sync?.refresh()
                 case .inactive:
+                    startsInOverview = false
                     model.prepareForInactiveScene()
                 case .background:
                     startsInOverview = false

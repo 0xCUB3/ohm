@@ -57,9 +57,11 @@ struct OrbitMobileAskConversation: View {
     private var margin: CGFloat { horizontalSizeClass == .regular ? 24 : 16 }
 
     /// The chat being read, which clears its unread mark.
+    /// Requires Agents to be actively shown (not mounted merely as a swipe neighbor preview).
     /// Keeps `viewedID` active while a Live Page takeover sheet/cover is open so the host Mac does not re-notify.
     private var viewedID: UUID? {
-        scenePhase == .active && (model.presentation.sheet == nil || ask?.activeTakeover != nil) ? chatID : nil
+        guard scenePhase == .active, model.isOnAgentsStage || model.showsAgentsBeside else { return nil }
+        return (model.presentation.sheet == nil || ask?.activeTakeover != nil) ? chatID : nil
     }
 
     private var turnsLoadKey: TurnsLoadKey {

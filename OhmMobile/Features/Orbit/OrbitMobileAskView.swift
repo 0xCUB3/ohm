@@ -136,7 +136,9 @@ struct OrbitMobileAskPane: View {
             HStack(spacing: 8) {
                 Group {
                     if model.canChat {
-                        OrbitMobileAskChatSwitcher(model: model, title: title, usesPopover: usesPopoverSwitcher)
+                        OrbitMobileAskChatSwitcher(
+                            model: model, title: title, usesPopover: usesPopoverSwitcher,
+                            keepsBeside: placement == .beside)
                     } else {
                         Text(verbatim: String(localized: "Agents"))
                             .font(.headline)
@@ -171,11 +173,22 @@ struct OrbitMobileAskPane: View {
                     }
                     .glassEffect(.regular.interactive(), in: .capsule)
                 }
-                Button("Close", systemImage: "xmark", action: closePane)
+                if placement == .beside {
+                    Button("Close", systemImage: "xmark", action: closePane)
+                        .labelStyle(.iconOnly)
+                        .frame(width: 44, height: 44)
+                        .contentShape(.circle)
+                        .glassEffect(.regular.interactive(), in: .circle)
+                } else if isRegular {
+                    Button("Show Beside Page", systemImage: "sidebar.right") {
+                        model.restoresAgentsBesideOnLeave = true
+                        model.leaveAsk()
+                    }
                     .labelStyle(.iconOnly)
                     .frame(width: 44, height: 44)
                     .contentShape(.circle)
                     .glassEffect(.regular.interactive(), in: .circle)
+                }
             }
         }
         .buttonStyle(.plain)
@@ -344,6 +357,7 @@ private struct OrbitMobileAskChatSwitcher: View {
     let model: MobileBrowserRootModel
     let title: String
     let usesPopover: Bool
+    var keepsBeside = false
     @State private var isPresented = false
 
     // MARK: - Body
@@ -353,7 +367,7 @@ private struct OrbitMobileAskChatSwitcher: View {
             if usesPopover {
                 isPresented = true
             } else {
-                model.send(.openSwitcher(.agents))
+                model.overview.open(side: .agents)
             }
         } label: {
             HStack(spacing: 6) {
@@ -370,7 +384,7 @@ private struct OrbitMobileAskChatSwitcher: View {
         .accessibilityLabel(Text("Chats"))
         .accessibilityValue(Text(verbatim: title))
         .ohmPopover(isPresented: $isPresented, arrowEdge: .top) {
-            OrbitMobileAskChatList(model: model) { isPresented = false }
+            OrbitMobileAskChatList(model: model, keepsBeside: keepsBeside) { isPresented = false }
                 .padding(.top, 8)
                 .frame(width: 340, height: 480)
         }

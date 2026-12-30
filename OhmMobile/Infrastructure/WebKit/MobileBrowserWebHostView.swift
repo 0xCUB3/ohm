@@ -36,6 +36,8 @@ final class MobileBrowserWebHostView: UIView {
     /// scroll-into-view doesn't clamp against a sudden inset drop.
     private var isHoldingBottomInset = false
     private var heldViewport: MobileBrowserPageViewport?
+    /// Whether an overlay covers this host; applied only while this host owns `hostedWebView`.
+    private var isCovered = false
 
     // MARK: - Initializers
 
@@ -106,7 +108,19 @@ final class MobileBrowserWebHostView: UIView {
             clipsToBounds = true
         }
         addSubview(webView)
+        applyCoverage()
         applyViewportInsets()
+    }
+
+    func setCovered(_ covered: Bool) {
+        isCovered = covered
+        applyCoverage()
+    }
+
+    private func applyCoverage() {
+        guard let hostedWebView, hostedWebView.superview === self else { return }
+        hostedWebView.accessibilityElementsHidden = isCovered
+        hostedWebView.isUserInteractionEnabled = !isCovered
     }
 
     // MARK: - Actions - Layout
@@ -125,6 +139,7 @@ final class MobileBrowserWebHostView: UIView {
         super.didAddSubview(subview)
         guard subview === hostedWebView else { return }
         appliedViewport = nil
+        applyCoverage()
         applyViewportInsets()
     }
 

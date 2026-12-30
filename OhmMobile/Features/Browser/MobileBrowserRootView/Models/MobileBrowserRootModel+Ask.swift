@@ -137,10 +137,18 @@ extension MobileBrowserRootModel {
         guard !selectedSpaceIsLocked else { return }
         // Leaving Ask goes back to the page.
         if let tabID { showInPlace(tabID) }
+        let originTabID =
+            tabID
+            ?? (browser.shownTab?.nativeView != .ask ? browser.shownTab?.id : nil)
+            ?? agentsOriginTabID
+        if let originTabID { agentsOriginTabID = originTabID }
         let place = place ?? tabID.map(chatPlace(about:))
         guard place.map(prepare) != false else { return }
         let alreadyInAgents =
             tabID == nil && shownAskTab != nil && browser.shownTab?.nativeView == .ask && isOnAgentsStage
+        if isWide, showsAgentsBeside, !alreadyInAgents {
+            restoresAgentsBesideOnLeave = true
+        }
         send(.ask(at: place, about: tabID, takesKeyboard: focus && hasChatBackend))
         if alreadyInAgents { return }
         picturePage()
@@ -149,14 +157,25 @@ extension MobileBrowserRootModel {
         followSelection()
     }
 
-    /// Navigates directly to Agents, opening the most urgent waiting/failed/unread/running thread in the Space if one
-    /// needs attention, else the last thread, else a new chat — without attaching the current web page and without
-    /// forcing the keyboard up. Tapping again while already in Agents returns to the previous web page.
+    /// Navigates directly to Agents. On compact iPhone, opens the most urgent waiting/failed/unread/running thread
+    /// in the Space (or last thread / new chat) and returns to the origin web page when tapped again.
+    /// On regular-width iPad, toggles the native side panel beside the current webpage, or leaves full-screen Agents.
     func showAgents() {
         guard OhmAIFeatures.shared.isEnabled, !browser.isPrivateBrowsing else { return }
         _ = ohm?.activate()
         guard !selectedSpaceIsLocked else { return }
         if presentation.stage == .agents { return leaveAsk() }
+        if isWide {
+            if showsAgentsBeside {
+                send(.setAgentsBeside(false))
+                return
+            }
+            let place = urgentOrLastAgentPlace()
+            guard prepare(place) else { return }
+            send(.ask(at: place, about: nil, takesKeyboard: false))
+            send(.setAgentsBeside(true))
+            return
+        }
         showAsk(urgentOrLastAgentPlace(), attaching: nil, focus: false)
     }
 
@@ -211,19 +230,24 @@ extension MobileBrowserRootModel {
     /// Takes Ask to `place`, without showing its tab.
     func goTo(_ place: AskPlace) { if prepare(place) { send(.goTo(place)) } }
 
-    /// Puts Ask away, which stays open: what the window showed before it comes back, or else the Start Page. A page
-    /// beside it takes its room.
+    /// Puts Ask away, which stays open: returns to the tab Ask was entered from when still open,
+    /// or else the Space's dismissal fallback. Restores the iPad side panel if expanded from it.
     func leaveAsk() {
         guard let space = browser.shownSpace, !selectedSpaceIsLocked, let ask = shownAskTab else { return }
+        let shouldRestoreBeside = isWide && restoresAgentsBesideOnLeave
+        restoresAgentsBesideOnLeave = false
         if let page = presentedSplitMembers.first(where: { $0.id != ask.id }) {
             showInPlace(page.id)
             _ = browser.removeTabFromSplit(ask.id, matching: BrowserSpaceRuntimeAssignment(space: space))
             pages.reconcile()
+        } else if let originID = agentsOriginTabID, originID != ask.id, space.shownTab(originID) != nil {
+            showInPlace(originID)
         } else {
             browser.selectDismissalFallback(afterDismissing: ask.id)
         }
         pages.select()
         followSelection()
+        if shouldRestoreBeside { send(.setAgentsBeside(true)) }
     }
 
     /// Goes from Ask to the page beside it, or puts Ask away.
