@@ -252,19 +252,15 @@ tear-off placement geometry, drag geometry and default-browser prompt cadence.
   `build-chromium-baseline.py`, then `package-chromium-host.py` in review mode
   with a throwaway user-data directory. Never launch the unbranded Chromium
   build directly, because its keychain item prompts.
-- Product packaging: `.github/workflows/release-publish.yml` and
-  `.github/workflows/experimental-release.yml` download
-  the prebuilt engine, packages `OhmChromiumUIProduct`, signs it with Ohm's
-  entitlements and embedded provisioning profile, and notarizes it.
+- Product packaging downloads the prebuilt engine, packages
+  `OhmChromiumUIProduct`, signs it with Ohm's entitlements and embedded
+  provisioning profile, and notarizes it.
   Never use the review entitlements file for the product: it turns on the app
   sandbox and would strand installed data.
 - The Safe Storage keychain item name must not change. A rename rotates the
   encryption key and resets Chromium's tracked preferences.
 - `release-publish.yml` publishes the Chromium composition as the only Mac download.
-  Each feed keeps a `-webkit` twin that offers the same installer, so an
-  installed WebKit-only build updates into it. `project.yml` defaults to the
-  development update channel. Update feeds follow the product family,
-  independently of the chosen engine preference.
+  Both Mac compositions default to the same signed Development feed.
 
 ## Not built, by decision
 

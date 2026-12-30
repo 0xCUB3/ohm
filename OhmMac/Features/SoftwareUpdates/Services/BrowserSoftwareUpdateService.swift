@@ -392,6 +392,9 @@ final class BrowserSoftwareUpdateService {
                 saved: UpdateChannel.named(preferences?.string(forKey: Self.channelPreferenceKey)),
                 fallback: nil)
         )
+        if selection?.forgetsSaved == true {
+            preferences?.removeObject(forKey: Self.channelPreferenceKey)
+        }
         let channel = selection?.followed.flatMap(BrowserSoftwareUpdateChannel.init) ?? bundledDefaultChannel
         let updaterDelegate = UpdaterDelegate(channel: channel, feedURLOverride: feedURLOverride)
         let userDriver = GuardedSparkleUserDriver(hostBundle: .main) { [weak updaterDelegate] item in

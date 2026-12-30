@@ -164,7 +164,7 @@
 	<key>SUEnableAutomaticChecks</key>
 	<true/>
 	<key>SUFeedURL</key>
-	<string>https://raw.githubusercontent.com/0xCUB3/ohm/updates/appcast-experimental.xml</string>
+	<string>https://raw.githubusercontent.com/0xCUB3/ohm/updates/appcast-development.xml</string>
 	<key>SUPublicEDKey</key>
 	<string>LF4tgLwFomWuKfM3GRavVHwCkfug+ABSgBG+STNS16E=</string>
 	<key>SURequireSignedFeed</key>

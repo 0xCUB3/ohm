@@ -1,0 +1,5 @@
+{
+  "entries": [
+    { "id": "mac-experimental-to-development", "category": "improved", "message": "If you were on the Experimental update channel, you have been moved to the Development update channel.", "platforms": ["mac"] }
+  ]
+}
