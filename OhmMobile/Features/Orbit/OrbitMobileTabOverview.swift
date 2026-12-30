@@ -26,7 +26,9 @@ struct OrbitMobileTabOverview: View {
     @FocusState private var isFieldFocused: Bool
 
     private var overview: OrbitMobileOverviewTransition { model.overview }
-    private var activeSide: BrowserPresentation.Side { model.switcherSide ?? .tabs }
+    private var activeSide: BrowserPresentation.Side {
+        model.switcherSide ?? (model.isOnAgentsStage ? .agents : .tabs)
+    }
     private var canShowAgents: Bool {
         OhmAIFeatures.shared.isEnabled && !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked
     }
@@ -364,17 +366,19 @@ private struct OrbitMobileSwitcherSideToggle: View {
     }
 }
 
-/// Fades a bar's UIKit hosting view directly inside the single overview `UIViewPropertyAnimator`.
+/// Fades overview bars via their UIKit hosting view inside the single `UIViewPropertyAnimator`,
+/// and fades page bars directly in SwiftUI so no extra `UIHostingController` intercepts webpage touches.
 struct OrbitMobileOverviewFade: ViewModifier {
     let overview: OrbitMobileOverviewTransition
     let opacity: KeyPath<OrbitMobileOverviewTransition, Double>
 
+    @ViewBuilder
     func body(content: Content) -> some View {
-        OrbitMobileOverviewBarHost(
-            overview: overview,
-            isOverview: opacity == \.overviewBarOpacity,
-            content: content
-        )
+        if opacity == \.overviewBarOpacity {
+            OrbitMobileOverviewBarHost(overview: overview, isOverview: true, content: content)
+        } else {
+            content.opacity(overview.pageBarOpacity)
+        }
     }
 }
 

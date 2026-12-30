@@ -376,8 +376,15 @@ private struct OrbitMobileShellObservers: ViewModifier {
                 model.send(.findChanged(isPresented: isPresented))
             }
             .modifier(OrbitMobileChatObservers(model: model))
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+                model.overview.cancelForSceneDeactivation()
+            }
             .onChange(of: scenePhase) { _, phase in
+                if phase == .inactive {
+                    model.overview.cancelForSceneDeactivation()
+                }
                 if phase == .background {
+                    model.overview.cancelForSceneDeactivation()
                     model.tabPictures.dropDecoded()
                     model.send(.sceneChanged)
                 }

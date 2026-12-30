@@ -31,6 +31,8 @@ struct OrbitMobileAskChatList: View {
 
     let model: MobileBrowserRootModel
     var showsNewChat = true
+    /// Keeps the iPad side panel docked beside the page instead of promoting to full screen.
+    var keepsBeside = false
     /// Puts away what the list is in once the person has picked a chat or a new one.
     var onChoose: () -> Void = {}
 
@@ -181,6 +183,15 @@ struct OrbitMobileAskChatList: View {
         }
     }
 
+    private func openChat(_ chat: BrowserAskThread) {
+        onChoose()
+        if keepsBeside, let ask = model.askStore, ask.spaceID(of: chat) == model.browser.shownSpace?.id {
+            model.goTo(.chat(chat.id))
+        } else {
+            model.showAsk(.chat(chat.id))
+        }
+    }
+
     @ViewBuilder
     private func liveRow(_ thread: BrowserAskThread, in ask: AskSessionStore) -> some View {
         let chatID = thread.id
@@ -191,8 +202,7 @@ struct OrbitMobileAskChatList: View {
             ask: ask,
             canAnswer: { !isBlocked },
             open: { target in
-                onChoose()
-                model.showAsk(.chat(target.id))
+                openChat(target)
             }
         )
         .listRowInsets(EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10))
@@ -247,8 +257,7 @@ struct OrbitMobileAskChatList: View {
                 isDeleting: dialog?.deleting?.id == chatID)
             OrbitMobileAskKeptRow(key: key) {
                 Button {
-                    onChoose()
-                    model.showAsk(.chat(chatID))
+                    openChat(chat)
                 } label: {
                     OrbitAskSidebarRowContent(snapshot: snapshot, showHost: ctx.showHost, isSelected: isShown)
                         .contentShape(.rect)

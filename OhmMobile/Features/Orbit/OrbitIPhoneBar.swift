@@ -31,11 +31,7 @@ struct OrbitIPhoneBar: View {
     /// Whether there is a way to Ask, which the Ask tab has no use for.
     private var offersAsk: Bool { effectiveCanAsk && browser.shownTab?.nativeView != .ask }
     private var showsAgentsButton: Bool { OhmAIFeatures.shared.isEnabled && !browser.isPrivateBrowsing }
-    private var isOnAgentsStage: Bool { model.isOnAgentsStage }
-    private var spaceChats: [BrowserAskThread] {
-        guard isOnAgentsStage, let spaceID = browser.shownSpace?.id, !isSpaceLocked else { return [] }
-        return model.askStore?.chats(in: spaceID) ?? []
-    }
+    private var visibleTabCount: Int { tabs.filter { $0.nativeView != .ask }.count }
     private var drag: OrbitMobilePageDrag { model.overview.drag }
     private var isSpaceLocked: Bool { model.selectedSpaceIsLocked }
     private var shownLabelWidth: CGFloat? { browser.shownTab.flatMap { labelWidths[$0.id] } }
@@ -52,8 +48,6 @@ struct OrbitIPhoneBar: View {
     private var pillCenterOffset: CGFloat {
         (leadingGroupWidth - trailingGroupWidth) / 2
     }
-    @State private var chatDragOffset: CGFloat = 0
-    @State private var chatStepCount = 0
 
     // MARK: - Body
 
@@ -65,7 +59,6 @@ struct OrbitIPhoneBar: View {
         .allowsHitTesting(bars != .field && !model.overview.phase.hidesPage)
         .accessibilityHidden(bars == .field || model.overview.phase.hidesPage)
         .sensoryFeedback(.selection, trigger: browser.shownTab?.id) { _, _ in drag.isMoving }
-        .sensoryFeedback(.selection, trigger: chatStepCount)
         .animation(OhmMotion.resolved(OrbitMobileTokens.contentMotion, reduceMotion: reduceMotion)) {
             $0.opacity(drag.hidesBar ? 0 : 1)
         }
@@ -131,7 +124,7 @@ struct OrbitIPhoneBar: View {
                 OrbitMobileAgentsButton(model: model, size: barHeight - 4)
             }
             OrbitIPhoneTabsButton(
-                model: model, count: tabs.count,
+                model: model, count: visibleTabCount,
                 width: showsAgentsButton ? barHeight - 4 : barHeight,
                 height: barHeight, privateBrowsing: privateBrowsing)
         }
@@ -162,7 +155,7 @@ struct OrbitIPhoneBar: View {
 
     private var tabsButton: some View {
         OrbitIPhoneTabsButton(
-            model: model, count: tabs.count, width: barHeight, height: barHeight, privateBrowsing: privateBrowsing)
+            model: model, count: visibleTabCount, width: barHeight, height: barHeight, privateBrowsing: privateBrowsing)
     }
 
     // MARK: - Actions - Address
@@ -172,17 +165,14 @@ struct OrbitIPhoneBar: View {
             model: model,
             canAddTab: canAddTab,
             canAsk: offersAsk,
-            isOnAgentsStage: isOnAgentsStage,
             isSpaceLocked: isSpaceLocked,
             scroll: scroll,
             isOnTop: isOnTop,
             fullWidth: fullWidth,
             labelWidth: shownLabelWidth,
             barHeight: barHeight,
-            chatDragOffset: chatDragOffset,
             dragGesture: dragGesture,
             neighbor: neighbor,
-            stepChat: stepChat,
             onLabelWidth: { id, newWidth in
                 if labelWidths[id] != newWidth { labelWidths[id] = newWidth }
             }
@@ -195,49 +185,26 @@ struct OrbitIPhoneBar: View {
         DragGesture(minimumDistance: 10)
             .updating($isDragging) { _, state, _ in state = true }
             .onChanged { value in
-                guard !isSpaceLocked else { return }
-                if isOnAgentsStage {
-                    let translation = value.translation.width
-                    let direction = translation < 0 ? 1 : -1
-                    chatDragOffset =
-                        neighborChat(direction) != nil
-                        ? max(-40, min(40, translation * 0.45))
-                        : OrbitMobilePageDrag.band(translation, limit: 20)
-                } else {
-                    drag.move(by: value.translation, canLift: !isOnTop) {
-                        neighbor($0) != nil || $0 > 0 && canAddTab
-                    }
+                guard !isSpaceLocked, model.isSceneActive, UIApplication.shared.applicationState == .active else {
+                    return
+                }
+                drag.move(by: value.translation, canLift: !isOnTop) {
+                    neighbor($0) != nil || $0 > 0 && canAddTab
                 }
             }
-            .onEnded { endDrag(velocity: $0.velocity, translation: $0.translation) }
+            .onEnded { endDrag(velocity: $0.velocity) }
     }
 
     private func cancelDrag() {
-        if chatDragOffset != 0 {
-            withAnimation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion)) {
-                chatDragOffset = 0
-            }
-        }
         drag.cancel()
     }
 
-    private func endDrag(velocity: CGSize = .zero, translation: CGSize = .zero) {
-        guard model.isSceneActive else { return cancelDrag() }
-        if isOnAgentsStage {
-            let projected = translation.width + velocity.width * 0.16
-            if abs(projected) > 48 {
-                _ = stepChat(projected < 0 ? 1 : -1)
-            }
-            if chatDragOffset != 0 {
-                withAnimation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion)) {
-                    chatDragOffset = 0
-                }
-            }
-            return
-        }
+    private func endDrag(velocity: CGSize = .zero) {
+        guard model.isSceneActive, UIApplication.shared.applicationState == .active else { return cancelDrag() }
         let left = model.selectedPage
         drag.end(
-            velocity: velocity, shown: browser.shownTab, isAdding: canAddTab, show: model.showNeighbor,
+            velocity: velocity, shown: browser.shownTab, isAdding: canAddTab, canLift: !isOnTop,
+            show: model.showNeighbor,
             rested: {
                 guard let left, left !== model.selectedPage, !model.selectedSpaceIsLocked else { return }
                 model.tabPictures.capture(left)
@@ -246,24 +213,6 @@ struct OrbitIPhoneBar: View {
 
     private func neighbor(_ direction: Int) -> TabStateModel? {
         drag.neighbor(direction, of: browser.shownTab, in: tabs)
-    }
-
-    private func neighborChat(_ direction: Int) -> BrowserAskThread? {
-        let chats = spaceChats
-        guard !chats.isEmpty else { return nil }
-        guard let shownID = model.shownChat?.id, let index = chats.firstIndex(where: { $0.id == shownID }) else {
-            return direction > 0 ? chats.first : chats.last
-        }
-        let next = index + direction
-        return chats.indices.contains(next) ? chats[next] : nil
-    }
-
-    @discardableResult
-    private func stepChat(_ direction: Int) -> Bool {
-        guard let target = neighborChat(direction) else { return false }
-        chatStepCount += 1
-        model.goTo(.chat(target.id))
-        return true
     }
 }
 
@@ -275,17 +224,14 @@ private struct OrbitIPhoneAddressPillSlots<DragContent: Gesture>: View {
     let model: MobileBrowserRootModel
     let canAddTab: Bool
     let canAsk: Bool
-    let isOnAgentsStage: Bool
     let isSpaceLocked: Bool
     let scroll: OrbitWebViewScrollObserver
     let isOnTop: Bool
     let fullWidth: CGFloat
     let labelWidth: CGFloat?
     let barHeight: CGFloat
-    let chatDragOffset: CGFloat
     let dragGesture: DragContent
     let neighbor: (Int) -> TabStateModel?
-    let stepChat: (Int) -> Bool
     let onLabelWidth: (UUID, CGFloat) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -318,8 +264,7 @@ private struct OrbitIPhoneAddressPillSlots<DragContent: Gesture>: View {
             fullWidth: fullWidth,
             labelWidth: labelWidth,
             barHeight: barHeight,
-            label: label(slot, baseWidth: baseWidth, away: away)
-                .offset(x: isShown && isOnAgentsStage ? chatDragOffset : 0),
+            label: label(slot, baseWidth: baseWidth, away: away),
             dragGesture: dragGesture
         ) {
             if isShown {
@@ -357,9 +302,7 @@ private struct OrbitIPhoneAddressPillSlots<DragContent: Gesture>: View {
         }
         .buttonStyle(.plain)
         .modifier(
-            OrbitIPhoneAddressControls(
-                model: model, canAsk: canAsk, isOnAgentsStage: isOnAgentsStage,
-                stepChat: { stepChat($0) }, scroll: scroll, isOnTop: isOnTop)
+            OrbitIPhoneAddressControls(model: model, canAsk: canAsk, scroll: scroll, isOnTop: isOnTop)
         )
         .accessibilityHidden(slot.side != 0)
     }
@@ -391,12 +334,12 @@ private struct OrbitIPhoneAddressPillSlots<DragContent: Gesture>: View {
     }
 }
 
-/// Subtle appearance-matched backing gradient behind the bottom bar capsules so
-/// high-contrast webpage content softens before crossing the liquid glass edge.
-/// Isolated as its own view so scroll fraction updates skip shell layout.
+/// Subtle dark-appearance backing gradient behind the bottom bar capsules so
+/// bright webpage content softens before crossing the liquid glass edge.
+/// Bounded to the bar area and non-interactive so webpage touches pass straight through.
 struct OrbitIPhoneBottomBarScrim: View {
-    private static let expandedHeight: CGFloat = OrbitMobileTokens.iphoneCapsuleHeight + 88
-    private static let collapsedScale: CGFloat = (expandedHeight - 48) / expandedHeight
+    private static let expandedHeight: CGFloat = OrbitMobileTokens.iphoneCapsuleHeight + 72
+    private static let collapsedScale: CGFloat = (expandedHeight - 40) / expandedHeight
     private static let darkGradient = LinearGradient(
         stops: [
             .init(color: .clear, location: 0),
@@ -407,28 +350,17 @@ struct OrbitIPhoneBottomBarScrim: View {
         startPoint: .top,
         endPoint: .bottom
     )
-    private static let lightGradient = LinearGradient(
-        stops: [
-            .init(color: .clear, location: 0),
-            .init(color: .white.opacity(0.28), location: 0.25),
-            .init(color: .white.opacity(0.64), location: 0.58),
-            .init(color: .white.opacity(0.84), location: 1),
-        ],
-        startPoint: .top,
-        endPoint: .bottom
-    )
 
     let model: MobileBrowserRootModel
     let scroll: OrbitWebViewScrollObserver
     let bars: BrowserPresentation.Bars
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let tuck = scroll.effectiveTuck
         let scaleY = 1 - (1 - Self.collapsedScale) * tuck
         let hidesForDrag = model.overview.drag.hidesBar
-        (colorScheme == .dark ? Self.darkGradient : Self.lightGradient)
+        Self.darkGradient
             .frame(maxWidth: .infinity)
             .frame(height: Self.expandedHeight, alignment: .bottom)
             .scaleEffect(y: scaleY, anchor: .bottom)
@@ -438,8 +370,6 @@ struct OrbitIPhoneBottomBarScrim: View {
             .animation(OhmMotion.resolved(OrbitMobileTokens.contentMotion, reduceMotion: reduceMotion)) {
                 $0.opacity(hidesForDrag ? 0 : 1)
             }
-            .frame(maxHeight: .infinity, alignment: .bottom)
-            .ignoresSafeArea(.all)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
@@ -459,12 +389,22 @@ private struct OrbitIPhoneHistoryButton: View {
     let height: CGFloat
     var body: some View {
         let page = model.selectedPage
-        Button(action: { if isForward { model.selectedPage?.goForward() } else { model.selectedPage?.goBack() } }) {
+        let leavesAgents = !isForward && model.isOnAgentsStage && !model.selectedSpaceIsLocked
+        let isEnabled = leavesAgents || (isForward ? page?.live.canGoForward : page?.live.canGoBack) == true
+        Button(action: {
+            if leavesAgents {
+                model.leaveAsk()
+            } else if isForward {
+                model.selectedPage?.goForward()
+            } else {
+                model.selectedPage?.goBack()
+            }
+        }) {
             Image(systemName: isForward ? "chevron.right" : "chevron.left").font(.title3.weight(.medium))
                 .frame(width: width, height: height)
                 .contentShape(.rect)
         }
-        .buttonStyle(.plain).disabled((isForward ? page?.live.canGoForward : page?.live.canGoBack) != true)
+        .buttonStyle(.plain).disabled(!isEnabled)
         .accessibilityLabel(isForward ? "Forward" : "Back")
         .contextMenu {
             if let page {
@@ -483,7 +423,7 @@ private struct OrbitIPhoneTabsButton: View {
     let privateBrowsing: MobilePrivateBrowsingSwitch
     var body: some View {
         let isLocked = model.selectedSpaceIsLocked
-        Button(action: { model.overview.open() }) {
+        Button(action: { model.overview.open(side: .tabs) }) {
             Image(systemName: "square.on.square").font(.title2).foregroundStyle(.primary)
                 .frame(width: width, height: height).contentShape(.rect)
         }
@@ -731,8 +671,6 @@ private struct OrbitIPhoneTuckLabelName<LabelContent: View>: View {
 private struct OrbitIPhoneAddressControls: ViewModifier {
     let model: MobileBrowserRootModel
     let canAsk: Bool
-    let isOnAgentsStage: Bool
-    let stepChat: (Int) -> Bool
     let scroll: OrbitWebViewScrollObserver
     let isOnTop: Bool
     @State private var hapticCount = 0
@@ -754,10 +692,7 @@ private struct OrbitIPhoneAddressControls: ViewModifier {
                         model.showAgents()
                     }
                 }
-                if isOnAgentsStage {
-                    Button("Previous") { _ = stepChat(-1) }
-                    Button("Next") { _ = stepChat(1) }
-                } else if !model.selectedSpaceIsLocked {
+                if !model.selectedSpaceIsLocked {
                     Button("Previous Tab") { step(-1) }
                     Button("Next Tab") { step(1) }
                     Button("Tab Overview") { model.overview.open() }

@@ -39,10 +39,10 @@ final class OrbitMobileOverviewTransition {
     @ObservationIgnored private var animator: UIViewPropertyAnimator?
     @ObservationIgnored private var flying: OrbitMobileCardFace?
     @ObservationIgnored private var heldPicture: Picture?
-    @ObservationIgnored private var pageBarViews = NSHashTable<UIView>.weakObjects()
     @ObservationIgnored private var overviewBarViews = NSHashTable<UIView>.weakObjects()
     @ObservationIgnored private var isApplyingPresentation = false
     @ObservationIgnored private var capturedPageTabID: UUID?
+    @ObservationIgnored private var dragOpenedAt: ContinuousClock.Instant?
     @ObservationIgnored private var generation = 0
     private(set) var phase: Phase
     private(set) var hiddenTabID: UUID?
@@ -68,27 +68,44 @@ final class OrbitMobileOverviewTransition {
     // MARK: - Actions - Bars
 
     func registerBarView(_ view: UIView, isOverview: Bool) {
-        let table = isOverview ? overviewBarViews : pageBarViews
-        table.add(view)
+        guard isOverview else { return }
+        overviewBarViews.add(view)
         if let animator, animator.isRunning, phase == .opening || phase == .closing {
-            let targetAlpha: CGFloat = (isOverview == (phase == .opening)) ? 1 : 0
+            let targetAlpha: CGFloat = phase == .opening ? 1 : 0
             view.alpha = targetAlpha == 1 ? 0 : 1
             animator.addAnimations { [weak view] in view?.alpha = targetAlpha }
         } else {
-            view.alpha = CGFloat(isOverview ? overviewBarOpacity : pageBarOpacity)
+            view.alpha = CGFloat(overviewBarOpacity)
         }
     }
 
     func unregisterBarView(_ view: UIView, isOverview: Bool) {
-        let table = isOverview ? overviewBarViews : pageBarViews
-        table.remove(view)
+        guard isOverview else { return }
+        overviewBarViews.remove(view)
     }
 
     private func setBarAlpha(page: Double, overview: Double) {
-        pageBarOpacity = page
-        overviewBarOpacity = overview
-        for view in pageBarViews.allObjects { view.alpha = CGFloat(page) }
+        if pageBarOpacity != page { pageBarOpacity = page }
+        if overviewBarOpacity != overview { overviewBarOpacity = overview }
         for view in overviewBarViews.allObjects { view.alpha = CGFloat(overview) }
+    }
+
+    /// Cancels an active drag or reverts a drag-triggered overview opened right as the app leaves the foreground
+    /// (for example, an iPhone home-indicator swipe up that fired `DragGesture.onEnded` just before resigning active).
+    func cancelForSceneDeactivation() {
+        drag.cancel()
+        if phase == .interactive {
+            rest(.closed)
+            return
+        }
+        if phase.isOpenOrOpening, let dragOpenedAt, ContinuousClock.now - dragOpenedAt < .seconds(1.2) {
+            self.dragOpenedAt = nil
+            interrupt()
+            isApplyingPresentation = true
+            model.send(.close)
+            isApplyingPresentation = false
+            rest(.closed)
+        }
     }
 
     private static func showsSwitcher(_ presentation: BrowserPresentation) -> Bool {
@@ -138,11 +155,16 @@ final class OrbitMobileOverviewTransition {
         }
     }
 
-    func open(from frame: CGRect? = nil, velocity: CGVector = .zero) {
+    func open(
+        side: BrowserPresentation.Side? = nil, from frame: CGRect? = nil, velocity: CGVector = .zero,
+        fromDrag: Bool = false
+    ) {
         guard canOpen else { return }
+        let targetSide = side ?? (model.isOnAgentsStage ? .agents : .tabs)
+        dragOpenedAt = fromDrag ? .now : nil
         if !Self.showsSwitcher(model.presentation) {
             isApplyingPresentation = true
-            model.send(.openSwitcher(.tabs))
+            model.send(.openSwitcher(targetSide))
             isApplyingPresentation = false
         }
         guard Self.showsSwitcher(model.presentation) else { return }
@@ -161,12 +183,12 @@ final class OrbitMobileOverviewTransition {
         if !wasRevealed { tab.map { grid?.reveal($0.id) } }
         let place = pageFrame()
         let start = left ?? place.flatMap { place in frame?.offsetBy(dx: place.minX, dy: place.minY) } ?? place
-        let target = tab.flatMap { cardFrame(of: $0.id) }
+        let target = model.presentation.layer == .switcher(.tabs) ? tab.flatMap { cardFrame(of: $0.id) } : nil
         let radius = frame.flatMap { frame in
             place.map { OrbitMobileTokens.pageCornerRadius * frame.width / $0.width }
         }
         let card =
-            model.presentation.layer == .switcher(.tabs)
+            (model.presentation.layer == .switcher(.tabs) || frame != nil)
             ? start.flatMap { fly(picture, from: $0, isCard: false, cornerRadius: radius ?? pageCornerRadius) }
             : nil
         card?.closeButton.isHidden = tab?.placement.isDurable != false
@@ -251,23 +273,27 @@ final class OrbitMobileOverviewTransition {
             reducesMotion
             ? UICubicTimingParameters(animationCurve: .easeOut)
             : UISpringTimingParameters(dampingRatio: 0.9, initialVelocity: velocity)
-        let animator = UIViewPropertyAnimator(
-            duration: reducesMotion ? Self.duration / 2 : Self.duration, timingParameters: timing)
-        let outgoingBars = (showsOverviewBars ? pageBarViews : overviewBarViews).allObjects
-        let incomingBars = (showsOverviewBars ? overviewBarViews : pageBarViews).allObjects
-        // Drive card flight, grid transform/alpha, focus blur, and bar opacity in one interruptible animator.
+        let totalDuration = reducesMotion ? Self.duration / 2 : Self.duration
+        let animator = UIViewPropertyAnimator(duration: totalDuration, timingParameters: timing)
+        let overviewTargetAlpha: CGFloat = showsOverviewBars ? 1 : 0
+        let pageTargetOpacity: Double = showsOverviewBars ? 0 : 1
+        // Drive card flight, grid transform/alpha, focus blur, and overview bar opacity in one interruptible animator.
         animator.addAnimations(animations)
         animator.addAnimations(
-            {
-                for view in outgoingBars { view.alpha = 0 }
-            }, delayFactor: 0)
-        animator.addAnimations(
-            {
-                for view in incomingBars { view.alpha = 1 }
-            }, delayFactor: showsOverviewBars ? 0.17 : 0.35)
+            { [overviewBarViews] in
+                for view in overviewBarViews.allObjects { view.alpha = overviewTargetAlpha }
+            }, delayFactor: showsOverviewBars ? 0.17 : 0)
         animator.addCompletion { [weak self] _ in
             guard let self, generation == started else { return }
             rest(end)
+        }
+        let pageFade =
+            reducesMotion
+            ? Animation.easeOut(duration: totalDuration * 0.5)
+            : Animation.easeOut(duration: totalDuration * (showsOverviewBars ? 0.45 : 0.65))
+                .delay(showsOverviewBars ? 0 : totalDuration * 0.25)
+        withAnimation(pageFade) {
+            pageBarOpacity = pageTargetOpacity
         }
         self.animator = animator
         animator.startAnimation()
@@ -277,9 +303,6 @@ final class OrbitMobileOverviewTransition {
         generation += 1
         let isRunning = animator?.isRunning == true
         if isRunning {
-            for view in pageBarViews.allObjects {
-                view.alpha = CGFloat(view.layer.presentation()?.opacity ?? Float(view.alpha))
-            }
             for view in overviewBarViews.allObjects {
                 view.alpha = CGFloat(view.layer.presentation()?.opacity ?? Float(view.alpha))
             }
@@ -296,6 +319,7 @@ final class OrbitMobileOverviewTransition {
         phase = end
         hiddenTabID = nil
         heldPicture = nil
+        if end == .closed { dragOpenedAt = nil }
         flying?.removeFromSuperview()
         flying = nil
         animator = nil

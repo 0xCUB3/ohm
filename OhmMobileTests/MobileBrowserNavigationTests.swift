@@ -456,6 +456,104 @@ final class MobileBrowserNavigationTests: XCTestCase {
         XCTAssertTrue(firstPage.isCredentialAccessEnabled, "Selecting after deactivation must reconcile credentials.")
     }
 
+    /// Loaded webpages in the iPhone shell must receive mid-page taps in both
+    /// Light and Dark appearances without being intercepted by bottom-bar
+    /// scrims or overview transition hosting views.
+    func testMountedIPhoneWebPageReceivesMidPageTapsInLightAndDarkMode() async throws {
+        var space = makeSpace(index: 213)
+        let webTab = TabState.Seed(
+            id: UUID(fixed: 2131),
+            title: "Example",
+            url: URL(string: "https://taps.ohm.test/"),
+            placement: .current
+        )
+        space.tabs = [webTab]
+        let browser = BrowserStore.hostingPages(
+            SessionState.Seed(spaces: [space]),
+            showing: space.id,
+            tabs: [space.id: webTab.id]
+        )
+        let pages = MobileBrowserPageStore(browser: browser, usesEphemeralWebsiteDataStores: true)
+        let access = BrowserSpaceAccessController(core: browser.core)
+        let model = MobileBrowserRootModel(
+            browser: browser,
+            pages: pages,
+            spaceAccess: access,
+            windowState: nil,
+            startupBehavior: .lastActiveTab
+        )
+        let shell = OrbitMobileShellView(
+            model: model,
+            dataDeleter: MobileBrowserPageStoreRegistry(primary: pages),
+            transientBrowsing: BrowserTransientBrowsingCoordinator(),
+            togglePrivateBrowsing: {}
+        )
+        let window = mountBrowserSurface(
+            safeAreaInsets: UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0),
+            content: shell
+        )
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        try await waitUntil("browser prepared", timeout: .seconds(5)) { model.hasPreparedBrowser }
+        try await waitUntil("page selected", timeout: .seconds(5)) { pages.activePage?.tabID == webTab.id }
+        try await showDocument(in: try XCTUnwrap(pages.activePage))
+        try await waitUntil("web host mounted", timeout: .seconds(5)) {
+            self.flushLayout(in: window)
+            return self.firstWebHostView(in: window) != nil
+        }
+
+        for style in [UIUserInterfaceStyle.light, UIUserInterfaceStyle.dark] {
+            window.overrideUserInterfaceStyle = style
+            flushLayout(in: window)
+            try await Task.sleep(for: .milliseconds(50))
+            flushLayout(in: window)
+
+            let webHost = try XCTUnwrap(firstWebHostView(in: window))
+            let hit = window.hitTest(CGPoint(x: 196, y: 400), with: nil)
+            XCTAssertNotNil(hit)
+            XCTAssertTrue(
+                hit?.isDescendant(of: webHost) == true,
+                "Mid-page tap in \(style == .dark ? "Dark" : "Light") mode hit \(String(describing: hit)) instead of the webpage host."
+            )
+        }
+    }
+
+    /// Marking an outgoing host covered must not disable user interaction on a
+    /// `WKWebView` that has already moved to a newer host, and reattaching
+    /// restores the surviving host's covered state.
+    func testWebHostCoverageDoesNotDisableWebViewMovedToAnotherHost() {
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        let oldHost = MobileBrowserWebHostView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        let newHost = MobileBrowserWebHostView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+
+        oldHost.attach(webView)
+        newHost.attach(webView)
+        XCTAssertTrue(webView.superview === newHost)
+        XCTAssertTrue(webView.isUserInteractionEnabled)
+
+        oldHost.setCovered(true)
+        XCTAssertTrue(
+            webView.isUserInteractionEnabled,
+            "An outgoing host must not disable touches on a web view owned by another host."
+        )
+
+        newHost.setCovered(true)
+        XCTAssertFalse(webView.isUserInteractionEnabled)
+
+        newHost.setCovered(false)
+        XCTAssertTrue(webView.isUserInteractionEnabled)
+
+        // When the newer host lets go, the surviving host's covered state applies.
+        oldHost.setCovered(false)
+        newHost.setCovered(true)
+        newHost.detach(stopsLoading: false)
+        XCTAssertTrue(webView.superview === oldHost)
+        XCTAssertTrue(webView.isUserInteractionEnabled)
+    }
+
     /// Has `page` show a document of its own, which the core then holds,
     /// since memory pressure never unloads a page that showed none.
     private func showDocument(in page: MobileBrowserPage) async throws {

@@ -166,7 +166,7 @@ final class OrbitMobilePageDrag {
 
     /// Lets go with the page growing at `speed` times its size a second.
     func endPinch(speed: CGFloat) {
-        end(velocity: CGSize(width: 0, height: pinchLift(of: speed)))
+        end(velocity: CGSize(width: 0, height: pinchLift(of: speed)), canLift: true)
     }
 
     /// How far up a finger would have the page smaller by `share`.
@@ -230,14 +230,16 @@ final class OrbitMobilePageDrag {
     /// tab in a direction and answers whether the window shows it. `rested`
     /// runs once the pages stand still, with the one just left still on screen.
     func end(
-        velocity: CGSize, shown: TabStateModel? = nil, isAdding: Bool = false, show: (Int) -> Bool = { _ in false },
+        velocity: CGSize, shown: TabStateModel? = nil, isAdding: Bool = false, canLift: Bool = true,
+        show: (Int) -> Bool = { _ in false },
         rested: @escaping () -> Void = {}
     ) {
         guard start != nil else { return }
         start = nil
         let lift = place.lift - velocity.height * Self.lookahead
-        if phase == .overTabs
-            || lift > window.height * Self.openShare && abs(velocity.height) >= abs(velocity.width)
+        if canLift,
+            phase == .overTabs
+                || lift > window.height * Self.openShare && abs(velocity.height) >= abs(velocity.width)
         {
             return open(velocity: velocity)
         }
@@ -278,7 +280,8 @@ final class OrbitMobilePageDrag {
             from: frame,
             velocity: CGVector(
                 dx: min(2, max(-2, velocity.width / window.width)),
-                dy: min(2, max(-2, velocity.height / window.height))))
+                dy: min(2, max(-2, velocity.height / window.height))),
+            fromDrag: true)
         generation += 1
         rest()
     }

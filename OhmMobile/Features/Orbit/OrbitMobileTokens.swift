@@ -48,8 +48,7 @@ enum OrbitMobileTokens {
 
     /// Readable Liquid Glass style for chrome floating over webpages.
     static func barGlass(for colorScheme: ColorScheme, interactive: Bool = true) -> Glass {
-        let base: Glass =
-            colorScheme == .dark ? .regular.tint(darkGlassTint) : .regular.tint(Color.white.opacity(0.55))
+        let base: Glass = colorScheme == .dark ? .regular.tint(darkGlassTint) : .regular
         return interactive ? base.interactive() : base
     }
 
@@ -137,10 +136,8 @@ struct OrbitMobileWebHostRepresentable: UIViewRepresentable {
                     bottomChromeHeight: bottomOverlayInset)
                 : .inline)
         host.attach(page.webView)
-        // The page's content comes from WebKit's own process, which SwiftUI's
-        // modifiers and the host's flags don't reach. Only the web view's do.
-        page.webView.accessibilityElementsHidden = isCovered
-        page.webView.isUserInteractionEnabled = !isCovered
+        // Coverage is tracked per host and applied only while this host owns the web view.
+        host.setCovered(isCovered)
         coordinator.onFocusTap = onFocusTap
         if onFocusTap != nil, coordinator.tapRecognizer.view == nil {
             host.addGestureRecognizer(coordinator.tapRecognizer)

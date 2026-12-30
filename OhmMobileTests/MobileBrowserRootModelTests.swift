@@ -319,6 +319,111 @@ final class MobileBrowserRootModelTests: XCTestCase {
         await offlineHost.shutdown()
     }
 
+    /// Agents sits right after the tab the person came from in the swipe rail,
+    /// returns to that origin tab on swipe-back or leave, clears its origin on
+    /// direct tab switches, stays hidden in locked or private spaces, and toggles
+    /// the side panel on regular-width iPad.
+    func testAgentsSwipeNeighborOrderAndWideToggle() async throws {
+        var space = makeSpace(index: 70)
+        let pinned = TabState.Seed(
+            id: UUID(fixed: 700), title: "Pinned", url: URL(string: "https://pinned.example"), placement: .pinned)
+        let first = TabState.Seed(
+            id: UUID(fixed: 701), title: "First", url: URL(string: "https://first.example"), placement: .current)
+        let second = TabState.Seed(
+            id: UUID(fixed: 702), title: "Second", url: URL(string: "https://second.example"), placement: .current)
+        space.tabs = [pinned, first, second]
+        let (fixture, host, _) = makeAsking(in: space, chatCount: 1)
+        let model = fixture.model
+
+        model.selectTab(first.id)
+        model.followSelection()
+        model.showAsk()
+        let askID = try XCTUnwrap(fixture.browser.shownTab?.id)
+        XCTAssertEqual(fixture.browser.shownTab?.nativeView, .ask)
+        XCTAssertEqual(model.neighboringTabs.map(\.id), [first.id, askID, second.id])
+
+        // Swiping back moves cleanly from Agents to its origin tab.
+        XCTAssertTrue(model.showNeighbor(-1))
+        XCTAssertEqual(fixture.browser.shownTab?.id, first.id)
+        XCTAssertEqual(model.presentation.stage, .page(first.id))
+
+        // Swiping forward again returns to Agents right beside the origin tab.
+        XCTAssertTrue(model.showNeighbor(1))
+        XCTAssertEqual(fixture.browser.shownTab?.id, askID)
+        XCTAssertEqual(model.presentation.stage, .agents)
+
+        // Entering Agents from a pinned tab keeps that pinned tab directly before Agents.
+        model.selectTab(pinned.id)
+        model.followSelection()
+        model.showAsk()
+        XCTAssertEqual(model.neighboringTabs.suffix(2).map(\.id), [pinned.id, askID])
+        XCTAssertTrue(model.showNeighbor(-1))
+        XCTAssertEqual(fixture.browser.shownTab?.id, pinned.id)
+        XCTAssertEqual(model.presentation.stage, .page(pinned.id))
+
+        // Direct tab selection drops the temporary Agents neighbor slot.
+        model.selectTab(second.id)
+        model.followSelection()
+        XCTAssertEqual(model.neighboringTabs.map(\.id), [first.id, second.id])
+
+        // Regular-width iPad toggles the Agents side panel without hijacking an unrelated chat's page context,
+        // whereas askAboutPage() explicitly attaches the current webpage.
+        model.isWide = true
+        model.showAgents()
+        XCTAssertTrue(model.showsAgentsBeside)
+        XCTAssertEqual(model.presentation.stage, .page(second.id))
+        XCTAssertNil(
+            model.askPageContext,
+            "Generic showAgents() must not attach the current page to an unrelated chat."
+        )
+        model.showAgents()
+        XCTAssertFalse(model.showsAgentsBeside)
+
+        model.askAboutPage()
+        XCTAssertTrue(model.showsAgentsBeside)
+        XCTAssertEqual(model.askPageContext?.tabID, second.id)
+        XCTAssertTrue(model.attachesPage)
+        await host.shutdown()
+    }
+
+    /// Cancelling an interrupted pinch/bar drag never opens Tab Overview, and
+    /// resigning active immediately after an accidental drag-open reverts the
+    /// overview so returning to the app lands back on the webpage.
+    func testSceneDeactivationCancelsDragAndRevertsRecentDragOpenedOverview() {
+        var space = makeSpace(index: 71)
+        let tab = TabState.Seed(
+            id: UUID(fixed: 711), title: "Home", url: URL(string: "https://home.example"), placement: .current)
+        space.tabs = [tab]
+        let fixture = makeFixture(spaces: [space], selectedSpaceID: space.id, startupBehavior: .lastActiveTab)
+        let model = fixture.model
+        model.prepareBrowser()
+        model.sceneDidChange(to: .active)
+
+        let overview = model.overview
+        overview.drag.window = CGSize(width: 393, height: 852)
+
+        // Interrupted upward drag cancels instead of opening Tab Overview.
+        overview.drag.move(by: CGSize(width: 0, height: -220), canLift: true, canShow: { _ in false })
+        overview.drag.cancel()
+        XCTAssertEqual(overview.phase, .closed)
+        XCTAssertNil(model.switcherSide)
+
+        // A drag-triggered open immediately followed by scene deactivation reverts.
+        overview.open(side: .tabs, fromDrag: true)
+        XCTAssertTrue(overview.phase.isOpenOrOpening)
+        XCTAssertEqual(model.switcherSide, .tabs)
+        overview.cancelForSceneDeactivation()
+        XCTAssertEqual(overview.phase, .closed)
+        XCTAssertNil(model.switcherSide)
+
+        // An intentional button-triggered open stays open across deactivation.
+        overview.open(side: .tabs, fromDrag: false)
+        XCTAssertTrue(overview.phase.isOpenOrOpening)
+        overview.cancelForSceneDeactivation()
+        XCTAssertTrue(overview.phase.isOpenOrOpening)
+        XCTAssertEqual(model.switcherSide, .tabs)
+    }
+
     func testMissingNotificationChatClearsTheRequestAndShowsANotice() async {
         let previous = MobileAgentRuns.current
         let answer = AgentAnswerIntent.answer

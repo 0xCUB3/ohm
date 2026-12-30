@@ -56,16 +56,36 @@ extension MobileBrowserRootModel {
         send(.search(address: "", inNewTab: !opensInShownTab))
     }
 
-    /// The tabs a swipe along the address goes through, none of them a locked Space's.
+    /// The tabs a swipe along the address goes through, placing the Space's Agents tab
+    /// immediately after the page it was entered from so swiping back and forth feels native.
     var neighboringTabs: [TabStateModel] {
         guard let space = browser.shownSpace, !selectedSpaceIsLocked else { return [] }
-        return OrbitUnboxedTabListView.orderedTabs(in: space)
+        var tabs = OrbitUnboxedTabListView.orderedTabs(in: space)
+        guard OhmAIFeatures.shared.isEnabled, !browser.isPrivateBrowsing,
+            let askTab = space.tabs.models.first(where: { $0.nativeView == .ask })
+        else { return tabs }
+        tabs.removeAll { $0.id == askTab.id }
+        if let originID = agentsOriginTabID {
+            if let index = tabs.firstIndex(where: { $0.id == originID }) {
+                tabs.insert(askTab, at: index + 1)
+            } else if let pinnedOrigin = space.shownTab(originID),
+                browser.shownTab?.id == askTab.id || browser.shownTab?.id == originID
+            {
+                tabs.append(pinnedOrigin)
+                tabs.append(askTab)
+            } else if browser.shownTab?.id == askTab.id {
+                tabs.append(askTab)
+            }
+        } else if browser.shownTab?.id == askTab.id {
+            tabs.append(askTab)
+        }
+        return tabs
     }
 
-    /// Whether past the last of `tabs` comes a new one, unless that one is empty.
+    /// Whether past the last of `tabs` comes a new one, unless that one is empty or Agents.
     func canAddTab(after tabs: [TabStateModel]) -> Bool {
         guard let shown = browser.shownTab, !selectedSpaceIsLocked else { return false }
-        return !OrbitMobileTokens.isStartSurface(shown) && tabs.last?.id == shown.id
+        return !OrbitMobileTokens.isStartSurface(shown) && shown.nativeView != .ask && tabs.last?.id == shown.id
     }
 
     /// Shows the tab before (-1) or after (1) the shown one, or a new one
@@ -78,9 +98,12 @@ extension MobileBrowserRootModel {
             guard direction > 0, canAddTab else { return false }
             openNewTab()
             // Wherever new tabs go, this one is where the finger went for it.
-            return browser.shownTab.map { browser.moveTab($0.id, to: .current) } == true
+            let moved = browser.shownTab.map { browser.moveTab($0.id, to: .current) } == true
+            followSelection()
+            return moved
         }
         showInPlace(target.id)
+        followSelection()
         return browser.shownTab?.id == target.id
     }
 

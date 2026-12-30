@@ -110,7 +110,7 @@ struct OrbitIPhoneShellView: View {
                 bottomInset: pageBottomInset
             )
             .background { OrbitMobileOverviewAnchor { overview.pageView = $0 } }
-            .ignoresSafeArea(.container, edges: [.horizontal, .bottom])
+            .ignoresSafeArea(.container)
             .opacity(overview.phase.hidesPage || hidesStartPageForField ? 0 : 1)
             .allowsHitTesting(!overview.phase.hidesPage && !hidesStartPageForField)
             .accessibilityHidden(overview.phase.hidesPage || hidesStartPageForField)
@@ -118,12 +118,13 @@ struct OrbitIPhoneShellView: View {
             .environment(\.orbitPageIsCovered, overview.phase.hidesPage || bars == .field)
             .zIndex(2)
 
-            if showsBar, !barIsOnTop, !model.selectedSpaceIsLocked,
+            if showsBar, !barIsOnTop, colorScheme == .dark, !model.selectedSpaceIsLocked,
                 let page = activePage, page.live.failure == nil, browser.shownTab?.surface == .webPage
             {
                 OrbitIPhoneBottomBarScrim(model: model, scroll: scrollObserver, bars: bars)
                     .modifier(OrbitMobileOverviewFade(overview: overview, opacity: \.pageBarOpacity))
-                    .ignoresSafeArea(.all)
+                    .allowsHitTesting(false)
+                    .ignoresSafeArea(.container, edges: .bottom)
                     .zIndex(9)
             }
 

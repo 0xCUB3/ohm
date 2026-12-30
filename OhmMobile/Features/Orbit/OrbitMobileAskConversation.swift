@@ -37,6 +37,7 @@ struct OrbitMobileAskConversation: View {
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.orbitPageIsCovered) private var isCovered
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var surfaceID = UUID()
@@ -57,9 +58,15 @@ struct OrbitMobileAskConversation: View {
     private var margin: CGFloat { horizontalSizeClass == .regular ? 24 : 16 }
 
     /// The chat being read, which clears its unread mark.
+    /// Covers full-screen Agents, iPad Split View Ask, and the iPad side panel while excluding
+    /// swipe neighbor previews and conversations covered by the Switcher or search overlay.
     /// Keeps `viewedID` active while a Live Page takeover sheet/cover is open so the host Mac does not re-notify.
     private var viewedID: UUID? {
-        scenePhase == .active && (model.presentation.sheet == nil || ask?.activeTakeover != nil) ? chatID : nil
+        let isVisible = model.shownAskTab != nil || (model.isWide && model.showsAgentsBeside)
+        guard scenePhase == .active, isVisible else { return nil }
+        if ask?.activeTakeover != nil { return chatID }
+        guard !isCovered, model.presentation.sheet == nil else { return nil }
+        return chatID
     }
 
     private var turnsLoadKey: TurnsLoadKey {
