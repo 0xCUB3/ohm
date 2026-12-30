@@ -316,13 +316,12 @@ extension OrbitAskPageCards.Item {
         }
     }
 
-    /// Whether `thread` works in it now, of all of its `items`.
+    /// Whether `thread` works in it now.
     @MainActor
-    func isWorking(for thread: BrowserAskThread, among items: [Self], in ask: AskSessionStore) -> Bool {
+    func isWorking(for thread: BrowserAskThread, in ask: AskSessionStore) -> Bool {
         switch self {
         case .page(let page):
-            thread.isRunning && ask.previewTabIDs[thread.id]?.first == page.id
-                && !items.contains { if case .app(let app) = $0 { app.phase == .working } else { false } }
+            ask.isWorking(on: page.id, in: thread)
         case .app(let app): app.phase == .working
         case .remote(let surface): surface.isWorking
         }
@@ -356,7 +355,7 @@ struct OrbitAgentPreviewIcon: View {
     }
 }
 
-/// A picture of what an agent works in, with its pointer. Only what `isLive` is looked at again and again.
+/// A watched page keeps its picture between calls. Its pointer follows active work.
 private struct OrbitAgentPreviewPicture: View {
     // MARK: - Variables
 
@@ -470,7 +469,7 @@ struct OrbitAgentPreviewRail: View {
                 ForEach(items) { item in
                     OrbitAgentPreviewCard(
                         item: item, model: model, thread: thread, ask: ask,
-                        isWorking: item.isWorking(for: thread, among: items, in: ask), isWatched: isWatched,
+                        isWorking: item.isWorking(for: thread, in: ask), isWatched: isWatched,
                         onHide: { onHide(item.id) }, onOpen: onOpen
                     )
                     .transition(OhmMotion.inPlaceTransition)

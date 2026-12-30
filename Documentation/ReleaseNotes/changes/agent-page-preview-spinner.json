@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "agent-page-preview-spinner",
+      "category": "fixed",
+      "message": "Fixed an issue where the page preview spinner would sometimes be left on after the agent was done with a page.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

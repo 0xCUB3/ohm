@@ -309,7 +309,10 @@ final class AskSessionStore {
     private func signalTextChanged(for id: UUID) {
         textSignals[id]?.revision &+= 1
     }
+
+    /// Recent pages remain available to inspect across turns. Only in-flight operations need live previews.
     private(set) var previewTabIDs: [UUID: [UUID]] = [:]
+    private(set) var activePageTabIDs: [UUID: Set<UUID>] = [:]
     var shown: [UUID: Shown] = [:]
     @ObservationIgnored var chatsBesideTabs: [UUID: UUID] = [:]
     /// Where the person left each chat they aren't at the end of, for the sidebar and the Ask tab alike.
@@ -1074,7 +1077,6 @@ final class AskSessionStore {
             for approval in turn.pendingApprovals { answerDeliveries[approval.id] = nil }
             concealed[turn.id] = nil
         }
-        previewTabIDs[thread.id] = nil
         forgetThreadState(thread.id)
         remote.forget(threadID: thread.id)
         markDeleted(thread.id)
@@ -1916,7 +1918,6 @@ final class AskSessionStore {
         } else {
             runningRemoteStop = nil
         }
-        previewTabIDs[id] = nil
         onThreadOver?(id)
         // Whoever deleted a subagent's chat wants no word of it, and its own subagents go with it.
         if let (parentID, task) = delegatedTask(of: id) {
@@ -1954,6 +1955,8 @@ final class AskSessionStore {
     }
 
     private func forgetThreadState(_ id: UUID) {
+        previewTabIDs[id] = nil
+        activePageTabIDs[id] = nil
         composers[id] = nil
         persistDraft(for: id)
         readingPlaces[id] = nil
@@ -2053,6 +2056,10 @@ final class AskSessionStore {
     }
 
     // MARK: - Actions - Turns
+
+    func isWorking(on tabID: UUID, in thread: BrowserAskThread) -> Bool {
+        thread.isRunning && activePageTabIDs[thread.id]?.contains(tabID) == true
+    }
 
     @discardableResult
     func send(
@@ -2373,6 +2380,7 @@ final class AskSessionStore {
                 case .failed(let message)
                 where dispatchedRequest.hostDeviceID == nil && AskFailure(message).passesByItself:
                     batcher.flushNow()
+                    self?.activePageTabIDs[id] = nil
                     delay = self?.reconnectDelays.dropFirst(tries).first
                     if delay == nil { self?.apply(event, to: turnID, in: id) }
                 case .textDelta(let text): batcher.appendText(text)
@@ -3437,6 +3445,8 @@ final class AskSessionStore {
             return
         case .leftToPerson(let step):
             setTurn(turnID, in: id) { $0.leftToPerson = step }
+        case .activePageTabs(let ids):
+            activePageTabIDs[id] = ids.isEmpty ? nil : ids
         case .previewTabs(let ids):
             let previous = previewTabIDs[id, default: []].filter { !ids.contains($0) }
             previewTabIDs[id] = Array((ids.sorted { $0.uuidString < $1.uuidString } + previous).prefix(6))
@@ -3630,6 +3640,7 @@ final class AskSessionStore {
         case .offloadUnavailable:
             break
         case .lost:
+            activePageTabIDs[id] = nil
             running[turnID] = nil
             setTurn(turnID, in: id) { $0.isReconnecting = true }
             rejoin(id)
@@ -4164,6 +4175,7 @@ final class AskSessionStore {
         if notifiesStructure { signalContentChanged(for: id) }
         let isAsking = !updated.pendingApprovals.isEmpty
         if wasRunning, !updated.state.isRunning {
+            activePageTabIDs[id] = nil
             if updated.state == .done {
                 memoryLearner?.completedTurn(at: turn, in: _threads[index])
             }

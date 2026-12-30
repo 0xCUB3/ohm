@@ -5,7 +5,7 @@ import SwiftUI
 // MARK: - Inline Remote Surface Deck
 
 /// Shows the live remote browser tabs, app windows and simulators driven by a paired Mac for one Ask chat.
-/// Actively working surfaces come first; when multiple surfaces exist, a compact pill switcher lets the user flip.
+/// Chips stay in place as work moves between surfaces. An explicit selection stays with the person.
 struct OrbitAskRemoteSurfaceDeck: View {
     // MARK: - Variables
 
@@ -25,28 +25,22 @@ struct OrbitAskRemoteSurfaceDeck: View {
     #endif
     @State private var selectedID: UUID?
     @State private var isExpanded = false
-    @State private var lastWorkingIDs: Set<UUID> = []
 
     /// What there is still a reason to show. A page is done with once the chat is, unless the person took it over and
     /// needs the way back. Apps and simulators stay, as only the Mac has them.
-    private var orderedSurfaces: [AskRemoteSurface] {
-        let shown = surfaces.filter {
+    private var shownSurfaces: [AskRemoteSurface] {
+        surfaces.filter {
             $0.kind != .tab || thread.isRunning || $0.isWorking || thread.leaseHeldByUser
         }
-        return shown.filter(\.isWorking) + shown.filter { !$0.isWorking }
     }
 
     private var selectedSurface: AskRemoteSurface? {
-        guard let selectedID else { return orderedSurfaces.first }
-        return orderedSurfaces.first { $0.id == selectedID } ?? orderedSurfaces.first
-    }
-
-    private var workingIDs: Set<UUID> {
-        Set(surfaces.lazy.filter(\.isWorking).map(\.id))
+        let shown = shownSurfaces
+        return shown.first { $0.id == selectedID } ?? shown.first(where: \.isWorking) ?? shown.first
     }
 
     private var surfaceIDs: [UUID] {
-        orderedSurfaces.map(\.id)
+        shownSurfaces.map(\.id)
     }
 
     /// Only expand the live preview card automatically when the person took over.
@@ -93,27 +87,8 @@ struct OrbitAskRemoteSurfaceDeck: View {
                     }
                 }
                 .transition(reduceMotion ? .opacity : OhmMotion.inPlaceTransition)
-                .onAppear {
-                    lastWorkingIDs = workingIDs
-                    if selectedID == nil || !orderedSurfaces.contains(where: { $0.id == selectedID }) {
-                        selectedID = orderedSurfaces.first?.id
-                    }
-                }
                 .onChange(of: surfaceIDs) { _, ids in
-                    if let current = selectedID, !ids.contains(current) {
-                        selectedID = ids.first
-                    } else if selectedID == nil {
-                        selectedID = ids.first
-                    }
-                }
-                .onChange(of: workingIDs) { _, current in
-                    let newlyWorking = current.subtracting(lastWorkingIDs)
-                    lastWorkingIDs = current
-                    if let next = orderedSurfaces.first(where: { newlyWorking.contains($0.id) }) {
-                        withAnimation(OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion)) {
-                            selectedID = next.id
-                        }
-                    }
+                    if let selectedID, !ids.contains(selectedID) { self.selectedID = nil }
                 }
                 .accessibilityIdentifier("orbit-ask-remote-surface-deck")
             }
@@ -137,11 +112,11 @@ struct OrbitAskRemoteSurfaceDeck: View {
     private func surfaceSwitcher(selected: AskRemoteSurface) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                ForEach(orderedSurfaces) { surface in
+                ForEach(shownSurfaces) { surface in
                     let isSelected = surface.id == selected.id && showsPreviewCard
                     Button {
                         withAnimation(OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion)) {
-                            if selectedID == surface.id, showsPreviewCard, !thread.leaseHeldByUser {
+                            if isSelected, !thread.leaseHeldByUser {
                                 isExpanded = false
                             } else {
                                 selectedID = surface.id

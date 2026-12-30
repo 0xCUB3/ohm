@@ -745,6 +745,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             onWork(tabID)
             continuation.yield(.previewTabs([tabID]))
         }
+        hand.onActivePageTabs = { continuation.yield(.activePageTabs($0)) }
         hand.onLeftToPerson = { [weak self] tabID, step in
             continuation.yield(.leftToPerson(step))
             guard let self, let tabID else { return }

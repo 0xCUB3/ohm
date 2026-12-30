@@ -897,7 +897,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting, AgentRelayHosting {
             return .completed(finalText: finalText.flatMap { $0.utf8.count > 256_000 ? nil : $0 })
         case .failed(let message): return .failed(message: message)
         case .stopped: return .stopped
-        case .previewTabs, .leftToPerson, .reply, .workSynced, .approvalResolved, .approvalExpired, .approvalsSynced,
+        case .previewTabs, .activePageTabs, .leftToPerson, .reply, .workSynced, .approvalResolved, .approvalExpired,
+            .approvalsSynced,
             .questionSynced,
             .acknowledged, .actionReceiptsSynced, .workspacePathSynced, .spaceSynced, .workspaceBound, .signInUsed,
             .memoryUsed, .pageRead,

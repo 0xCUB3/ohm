@@ -231,7 +231,7 @@ private struct OrbitAskTabContent: View, Equatable {
         let room: ConversationRoom
         let thread: ThreadChromeKey?
         let items: [ConversationItemKey]
-        let workingID: UUID?
+        let recentTabID: UUID?
         let hasNavigation: Bool
         let reservesButtons: Bool
         let sidebarListsChats: Bool
@@ -492,8 +492,8 @@ private struct OrbitAskTabContent: View, Equatable {
 
     var body: some View {
         let items = chatItems.filter { !hiddenPreviews.contains($0.id) }
-        let (itemKeys, threadKey) = (items.map(Self.itemKey), thread.map(ThreadChromeKey.init))
-        let workingID = thread.flatMap { ask.previewTabIDs[$0.id]?.first }
+        let (itemKeys, threadKey) = (items.map(itemKey), thread.map(ThreadChromeKey.init))
+        let recentTabID = thread.flatMap { ask.previewTabIDs[$0.id]?.first }
         GeometryReader { proxy in
             // Vertical tabs have the chats in their own sidebar, and never a second list of them here.
             let hasRoomForChatList =
@@ -510,7 +510,7 @@ private struct OrbitAskTabContent: View, Equatable {
                 GeometryReader { pane in
                     let room = room(in: pane.size.width, showsChatList: showsChatList, items: items)
                     let conversationKey = ConversationKey(
-                        room: room, thread: threadKey, items: itemKeys, workingID: workingID,
+                        room: room, thread: threadKey, items: itemKeys, recentTabID: recentTabID,
                         hasNavigation: navigation != nil, reservesButtons: navigation?.reservesButtons == true,
                         sidebarListsChats: sidebarListsChats, isDrawer: isDrawer, usesWindowToolbar: usesWindowToolbar,
                         canMove: onMove != nil,
@@ -823,13 +823,8 @@ private struct OrbitAskTabContent: View, Equatable {
             composerID: { current?.id ?? spaceID }, ensureActiveThread: { current ?? startFreshThread() })
     }
 
-    private static func itemKey(_ item: OrbitAskPageCards.Item) -> ConversationItemKey {
-        switch item {
-        case .page(let page): ConversationItemKey(id: page.id.uuidString, isWorking: false)
-        case .app(let app): ConversationItemKey(id: app.id, isWorking: app.phase == .working)
-        case .remote(let surface):
-            ConversationItemKey(id: "remote-\(surface.id.uuidString)", isWorking: surface.isWorking)
-        }
+    private func itemKey(_ item: OrbitAskPageCards.Item) -> ConversationItemKey {
+        ConversationItemKey(id: item.id, isWorking: thread.map { item.isWorking(for: $0, in: ask) } ?? false)
     }
 
     /// What the pages of a chat on a paired Mac are read again for, or nil where none show.
@@ -932,19 +927,9 @@ private struct OrbitAskTabContent: View, Equatable {
         return model.agentPreviews(of: thread, in: ask)
     }
 
-    /// What Ask works in now, unless it is the page the person has beside the chat.
-    private func workingItem(in items: [OrbitAskPageCards.Item]) -> OrbitAskPageCards.Item? {
-        guard let model, let thread, thread.isRunning else { return nil }
-        if thread.hostDeviceID != nil {
-            return items.first { if case .remote(let surface) = $0 { surface.isWorking } else { false } }
-                ?? items.first
-        }
-        let workingID = ask.previewTabIDs[thread.id]?.first
-        return items.first { if case .app(let app) = $0 { app.phase == .working } else { false } }
-            ?? items.first {
-                guard case .page(let page) = $0 else { return false }
-                return page.id == workingID && !model.browser.shownCards.contains { $0.id == page.id }
-            }
+    private func compactItem(in items: [OrbitAskPageCards.Item]) -> OrbitAskPageCards.Item? {
+        guard let model, let thread else { return nil }
+        return OrbitAskPageCards.compactItem(in: items, for: thread, ask: ask, model: model)
     }
 
     private func startFreshThread() -> BrowserAskThread {
@@ -1004,7 +989,7 @@ private struct OrbitAskTabContent: View, Equatable {
         let width = room.width
         let showsInlineRemoteDeck =
             OhmAIFeatures.shared.isEnabled && !hidesPages && thread?.hostDeviceID != nil && !room.showsPages
-        let working = (room.hasRoom || showsInlineRemoteDeck) ? nil : workingItem(in: items)
+        let working = (room.hasRoom || showsInlineRemoteDeck) ? nil : compactItem(in: items)
         let isEmptyFullTab = !isDrawer && (thread?.turns.isEmpty ?? true)
         return VStack(spacing: 0) {
             if let onCloseDrawer, !usesWindowToolbar {

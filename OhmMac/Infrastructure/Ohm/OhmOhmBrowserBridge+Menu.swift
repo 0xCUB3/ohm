@@ -57,6 +57,8 @@ extension OhmOhmBrowserBridge {
 
     func runMenuCommand(_ name: String, tabID: UUID?) async throws {
         let actions = try await windowActions(showing: tabID)
+        let finishWork = tabID.map { beginPageWork(on: $0) }
+        defer { finishWork?() }
         if name == Self.settings.name, let window = actions.targetWindowID {
             application.openSettings(in: window)
         } else if name == "muteTab", let media = media(in: actions) {
@@ -169,6 +171,8 @@ extension OhmOhmBrowserBridge {
 
     func savePDF(tabID: UUID) async throws -> URL {
         let page = try page(tabID, reading: true)
+        let finishWork = beginPageWork(on: tabID)
+        defer { finishWork() }
         await settle(page)
         let shown = try await page.shownPDFDocument(running: probe(page, timeout: .seconds(120)).page.runProbe)
         let data = if let shown { shown } else { try await page.pdfData() }

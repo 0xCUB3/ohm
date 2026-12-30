@@ -389,7 +389,7 @@ final class OhmTakeoverHost {
             let spaceID: UUID
             let tabID: UUID
             let url: String?
-            let surface: RemoteAgentSurface
+            let previewJPEG: Data?
         }
         struct CapturedApp {
             let appID: String
@@ -422,21 +422,8 @@ final class OhmTakeoverHost {
                             && ($0.agentID == liveThread.id || liveWorkedTabIDs.contains($0.id))
                     })
                 else { continue }
-                let liveRawURL = liveTab.url.flatMap(URL.init(string:))
-                let liveCopiedURL = liveRawURL.flatMap { core.linkToCopy($0, title: liveTab.displayTitle).url }
-                let liveHost = liveCopiedURL?.host() ?? liveRawURL?.host() ?? ""
-                let liveWorkingTabID = liveStore.previewTabIDs[liveThread.id]?.first
-                let liveWorksInApp = OhmUsedApps.shared.apps(of: liveThread.id).contains { $0.phase == .working }
-                let surface = RemoteAgentSurface(
-                    id: liveTab.id, kind: .tab,
-                    title: liveTab.displayTitle.isEmpty
-                        ? (liveHost.isEmpty ? "Page" : liveHost) : liveTab.displayTitle,
-                    siteHost: liveHost.isEmpty ? nil : liveHost, urlString: liveCopiedURL?.absoluteString,
-                    bundleID: nil,
-                    isWorking: liveThread.isRunning && liveTab.id == liveWorkingTabID && !liveWorksInApp,
-                    isAgentTab: liveTab.placement == .agent, previewJPEG: previewJPEG)
                 capturedTabs.append(
-                    CapturedTab(spaceID: space.id, tabID: liveTab.id, url: capturedURL, surface: surface))
+                    CapturedTab(spaceID: space.id, tabID: liveTab.id, url: capturedURL, previewJPEG: previewJPEG))
             }
         }
         for app in usedApps {
@@ -495,12 +482,22 @@ final class OhmTakeoverHost {
         surfaces += capturedDevices.filter { finalDeviceIDs.contains($0.deviceID) }.map(\.surface)
         for item in capturedTabs {
             guard let space = finalSpaces[item.spaceID],
-                space.tabs.models.contains(where: {
+                let tab = space.tabs.models.first(where: {
                     $0.id == item.tabID && OhmOhmBrowserBridge.showsWebPage($0) && $0.url == item.url
                         && ($0.agentID == finalThread.id || finalWorkedTabIDs.contains($0.id))
                 })
             else { continue }
-            surfaces.append(item.surface)
+            // A call may have finished while the other previews were captured.
+            let rawURL = tab.url.flatMap(URL.init(string:))
+            let copiedURL = rawURL.flatMap { core.linkToCopy($0, title: tab.displayTitle).url }
+            let host = copiedURL?.host() ?? rawURL?.host() ?? ""
+            surfaces.append(
+                RemoteAgentSurface(
+                    id: tab.id, kind: .tab,
+                    title: tab.displayTitle.isEmpty ? (host.isEmpty ? "Page" : host) : tab.displayTitle,
+                    siteHost: host.isEmpty ? nil : host, urlString: copiedURL?.absoluteString,
+                    isWorking: finalStore.isWorking(on: tab.id, in: finalThread),
+                    isAgentTab: tab.placement == .agent, previewJPEG: item.previewJPEG))
         }
         for item in capturedApps where finalAppIDs.contains(item.appID) {
             surfaces.append(item.surface)
