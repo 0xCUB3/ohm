@@ -200,12 +200,14 @@ struct OrbitAskLinks: Equatable {
     let spaceID: UUID?
     var workspacePath: String? = nil
     var isRemote: Bool = false
+    var repository: ChatRepository?
 
     // MARK: - Actions
 
     static func == (one: Self, other: Self) -> Bool {
         one.turn.id == other.turn.id && one.turn.citedPage == other.turn.citedPage && one.spaceID == other.spaceID
             && one.workspacePath == other.workspacePath && one.isRemote == other.isRemote
+            && one.repository == other.repository
     }
 
     /// The site whose icon goes before a link to `url`: only when Ohm has a real favicon for that site, and never for
@@ -257,10 +259,12 @@ struct OrbitAskLinks: Equatable {
 
 extension AskSessionStore {
     func links(of turn: BrowserAskTurn, in thread: BrowserAskThread) -> OrbitAskLinks? {
-        sites.map {
-            OrbitAskLinks(
-                sites: $0, ask: self, turn: turn, threadID: thread.id, spaceID: turn.spaceID ?? thread.spaceID,
-                workspacePath: thread.workspacePath, isRemote: thread.hostDeviceID != nil)
+        sites.map { sites in
+            let folder = AskFolder(hostID: thread.hostDeviceID, path: thread.workspacePath)
+            return OrbitAskLinks(
+                sites: sites, ask: self, turn: turn, threadID: thread.id, spaceID: turn.spaceID ?? thread.spaceID,
+                workspacePath: thread.workspacePath, isRemote: thread.hostDeviceID != nil,
+                repository: entry(of: folder).webRepository)
         }
     }
 }
