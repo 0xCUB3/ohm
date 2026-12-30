@@ -1780,6 +1780,7 @@ enum BrowserAskEvent: Sendable {
     case stepOutput(id: String, String)
     case signInUsed(VaultUse)
     case previewTabs(Set<UUID>)
+    case activePageTabs(Set<UUID>)
     /// The agent handed the person a step only they can do.
     case leftToPerson(String)
     case approval(BrowserAskApproval)

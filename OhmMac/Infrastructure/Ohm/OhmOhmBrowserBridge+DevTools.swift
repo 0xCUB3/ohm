@@ -37,6 +37,8 @@ extension OhmOhmBrowserBridge {
             throw BrowserBridgeError.tabNotFound(tabID)
         }
         let targetPage = try page(tabID, reading: true)
+        let finishWork = beginPageWork(on: tabID)
+        defer { finishWork() }
         guard !targetPage.isPrivateBrowsing else {
             throw BrowserBridgeError.scriptError("Element inspection is blocked in Private browsing.")
         }

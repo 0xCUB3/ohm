@@ -39,6 +39,8 @@ extension OhmOhmBrowserBridge {
         let clampedWidth = viewportWidth.map { min(max($0, 240), 3840) }
         guard clampedWidth != nil || normalizedScheme != nil else {
             let page = try page(tabID, reading: true)
+            let finishWork = beginPageWork(on: tabID)
+            defer { finishWork() }
             await settle(page)
             return try await capturePicture(
                 of: page, secretTabID: tabID, fullPage: fullPage, part: PagePart.script(ref: ref, selector: selector))
@@ -48,6 +50,8 @@ extension OhmOhmBrowserBridge {
                 "Element `ref` screenshots cannot be combined with `width` or `colorScheme`; use `selector` instead.")
         }
         let source = try page(tabID, reading: true)
+        let finishWork = beginPageWork(on: tabID)
+        defer { finishWork() }
         guard !source.isPrivateBrowsing, let space = locate(tabID)?.0, !application.spaceAccess.isLocked(space) else {
             throw AgentDispatchError.privateSpaceReadBlocked
         }
@@ -141,6 +145,8 @@ extension OhmOhmBrowserBridge {
         tabID: UUID, aroundSeconds: Double?, windowSeconds: Double, storyboardFrames: Int?
     ) async throws -> (picture: BrowserPagePicture, storyboard: OhmMediaInspector.StoryboardResult?) {
         let targetPage = try page(tabID, reading: true)
+        let finishWork = beginPageWork(on: tabID)
+        defer { finishWork() }
         let visit = targetPage.committedNavigationCount
         let pageURL = targetPage.live.documentURL ?? targetPage.live.url.flatMap(URL.init(string:))
         let isPrivate = targetPage.isPrivateBrowsing
@@ -198,6 +204,8 @@ extension OhmOhmBrowserBridge {
         tabID: UUID, aroundSeconds: Double?, windowSeconds: Double, language: String?, maxChars: Int
     ) async throws -> OhmMediaInspector.TranscriptionResult {
         let targetPage = try page(tabID, reading: true)
+        let finishWork = beginPageWork(on: tabID)
+        defer { finishWork() }
         guard !targetPage.isPrivateBrowsing else {
             return .empty(.privateBlocked)
         }

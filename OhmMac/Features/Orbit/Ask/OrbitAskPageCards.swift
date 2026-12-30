@@ -54,6 +54,29 @@ enum OrbitAskPageCards {
         }
         return items + apps.map(Item.app)
     }
+
+    /// Keep the most recent page above the composer between calls, unless it is already beside the chat.
+    @MainActor
+    static func compactItem(
+        in items: [Item], for thread: BrowserAskThread, ask: AskSessionStore, model: BrowserRootModel
+    ) -> Item? {
+        guard thread.isRunning else { return nil }
+        if thread.hostDeviceID != nil {
+            return items.first { $0.isWorking(for: thread, in: ask) } ?? items.first
+        }
+        if let app = items.first(where: { if case .app(let app) = $0 { app.phase == .working } else { false } }) {
+            return app
+        }
+        let recent = ask.previewTabIDs[thread.id]?.first
+        let shown = model.browser.shownCards
+        var fallback: Item?
+        for item in items {
+            guard case .page(let page) = item, !shown.contains(where: { $0.id == page.id }) else { continue }
+            if item.isWorking(for: thread, in: ask) { return item }
+            if page.id == recent { fallback = item }
+        }
+        return fallback
+    }
 }
 
 /// Live view of the window Ask works in, falling back to its icon when capture is unavailable.
@@ -113,7 +136,8 @@ struct OrbitAskWorkingCard: View {
                     case .page(let page):
                         OrbitAskPagePicture(
                             picture: $picture, model: model, entry: (page.tab, page.space), isWatched: isWatched,
-                            room: CGSize(width: 84, height: 52), isLive: true, pointerSize: 11
+                            room: CGSize(width: 84, height: 52), isLive: item.isWorking(for: thread, in: ask),
+                            pointerSize: 11
                         ).frame(width: 84, height: 52)
                     case .app(let app):
                         OrbitAskAppPicture(app: app, room: CGSize(width: 84, height: 52), pointerSize: 11)

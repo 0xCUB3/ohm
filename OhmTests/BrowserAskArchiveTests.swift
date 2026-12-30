@@ -1846,13 +1846,43 @@ final class BrowserAskArchiveTests: XCTestCase {
         await backend.waitForRun()
         let opened = UUID()
         backend.emit(.previewTabs([opened]))
+        backend.emit(.activePageTabs([opened]))
+        await waitUntil { store.activePageTabIDs[thread.id] == [opened] }
+        let running = try XCTUnwrap(store.thread(thread.id))
+        XCTAssertTrue(store.isWorking(on: opened, in: running))
+        XCTAssertFalse(store.isWorking(on: UUID(), in: running))
+        backend.emit(.activePageTabs([]))
+        await waitUntil { store.activePageTabIDs[thread.id] == nil }
+        XCTAssertFalse(store.isWorking(on: opened, in: running))
+        XCTAssertEqual(store.previewTabIDs[thread.id], [opened])
+
         backend.emit(.previewTabs([opened]))
+        backend.emit(.activePageTabs([opened]))
         backend.emit(.completed("Done"))
         backend.finishStream()
         await waitUntil { store.thread(thread.id)?.turns.last?.state == .done }
+        XCTAssertNil(store.activePageTabIDs[thread.id])
+        store.send("Summarize that", in: thread.id)
+        await backend.waitForRun()
+        backend.emit(.reasoningDelta("Thinking"))
+        let next = try XCTUnwrap(store.thread(thread.id))
+        XCTAssertTrue(next.isRunning)
+        XCTAssertFalse(store.isWorking(on: opened, in: next))
         XCTAssertEqual(store.previewTabIDs[thread.id], [opened])
         let archived = try JSONEncoder().encode(store.threads)
         XCTAssertFalse(String(decoding: archived, as: UTF8.self).contains(opened.uuidString))
+        backend.emit(.completed("Summary"))
+        backend.finishStream()
+        await waitUntil { store.thread(thread.id)?.turns.last?.state == .done }
+
+        store.send("Read it again", in: thread.id)
+        await backend.waitForRun()
+        backend.emit(.activePageTabs([opened]))
+        await waitUntil { store.activePageTabIDs[thread.id] == [opened] }
+        XCTAssertEqual(store.activePageTabIDs[thread.id], [opened])
+        store.stop(thread.id)
+        XCTAssertNil(store.activePageTabIDs[thread.id])
+        XCTAssertEqual(store.previewTabIDs[thread.id], [opened])
         store.deleteThread(thread.id)
         XCTAssertNil(store.previewTabIDs[thread.id])
     }

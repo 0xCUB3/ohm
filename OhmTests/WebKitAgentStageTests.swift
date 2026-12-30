@@ -765,6 +765,45 @@ final class WebKitAgentStageTests: XCTestCase {
         XCTAssertNil(webView.window)
     }
 
+    func testPageWorkFollowsOverlappingCallsThroughFailureAndCancellation() async throws {
+        let app = try BrowserMacApplication()
+        let bridge = OhmOhmBrowserBridge(application: app)
+        defer { bridge.release() }
+        let server = try await OhmHiddenCopyTests.Server(html: "<title>Working</title>")
+        defer { server.listener.cancel() }
+        let first = try await bridge.openTab(url: server.url, background: true).id
+        let second = try await bridge.openTab(url: server.url.appendingPathComponent("other"), background: true).id
+        var changes: [Set<UUID>] = []
+        bridge.onActivePageTabs = { changes.append($0) }
+        let running = Task {
+            try await bridge.evaluateScript(
+                tabID: first, expression: "await new Promise((done) => setTimeout(() => done('done'), 5000))")
+        }
+        defer { running.cancel() }
+        try await waitUntil("the script starts") { changes.last == [first] }
+        _ = try await bridge.readPage(tabID: first)
+        XCTAssertEqual(changes, [[first]])
+        do {
+            _ = try await bridge.navigate(tabID: second, action: "goto", url: nil)
+            XCTFail("Navigation without an address succeeded")
+        } catch BrowserBridgeError.navigationFailed {}
+        XCTAssertEqual(changes, [[first], [first, second], [first]])
+        running.cancel()
+        _ = await running.result
+        XCTAssertEqual(changes.last, [])
+
+        let finishOld = bridge.beginPageWork(on: first)
+        bridge.release()
+        XCTAssertEqual(changes.last, [])
+        bridge.begin()
+        bridge.onActivePageTabs = { changes.append($0) }
+        let finishNew = bridge.beginPageWork(on: first)
+        finishOld()
+        XCTAssertEqual(changes.last, [first])
+        finishNew()
+        XCTAssertEqual(changes.last, [])
+    }
+
     func testALongScriptKeepsItsPageRenderingUntilItEnds() async throws {
         let app = try BrowserMacApplication()
         let bridge = OhmOhmBrowserBridge(application: app)

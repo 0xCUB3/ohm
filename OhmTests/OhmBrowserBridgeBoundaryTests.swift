@@ -4,6 +4,7 @@ import OhmCore
 import OhmDeviceLink
 import OhmDeviceLinkHost
 import OhmMemory
+import SwiftUI
 import Synchronization
 import WebKit
 import XCTest
@@ -728,6 +729,55 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         }
     }
 
+    func testCompactPreviewReceivesItsPictureAfterNavigationHasFinished() async throws {
+        let mac = try LinkedMac()
+        defer { mac.remove() }
+        let app = mac.app
+        let id = mac.ask.startThread(in: nil).id
+        mac.ask.send("Read the page", in: id)
+        await mac.backend.waitForRun()
+        defer { mac.ask.stop(id) }
+
+        let server = try await OhmHiddenCopyTests.Server(html: "<title>Report</title><p>Results</p>")
+        defer { server.listener.cancel() }
+        let tabID = try XCTUnwrap(app.browser.openNewTab())
+        let hand = OhmOhmBrowserBridge(application: app, agentID: id)
+        defer { hand.release() }
+        var activity: [Set<UUID>] = []
+        hand.onWork = { mac.backend.emit(.previewTabs([$0])) }
+        hand.onActivePageTabs = { tabs in
+            activity.append(tabs)
+            mac.backend.emit(.activePageTabs(tabs))
+        }
+        _ = try await hand.navigate(tabID: tabID, action: "goto", url: server.url)
+        XCTAssertEqual(activity, [[tabID], []])
+        try await waitUntil("the idle page in the chat") {
+            mac.ask.previewTabIDs[id] == [tabID] && mac.ask.activePageTabIDs[id] == nil
+        }
+
+        // Reopen the chat after the tool returned, with the page no longer beside it.
+        _ = app.browser.openNewTab()
+        let model = BrowserRootModel(
+            browser: app.browser, pages: app.pages, chrome: BrowserChromeState(), spaceAccess: app.spaceAccess,
+            windowState: nil, startupBehavior: .lastActiveTab)
+        let thread = try XCTUnwrap(mac.ask.thread(id))
+        let items = model.agentPreviews(of: thread, in: mac.ask)
+        let item = try XCTUnwrap(OrbitAskPageCards.compactItem(in: items, for: thread, ask: mac.ask, model: model))
+        XCTAssertEqual(item.id, tabID.uuidString)
+        XCTAssertFalse(item.isWorking(for: thread, in: mac.ask))
+        guard case .page(let page) = item else { return XCTFail("Expected a page") }
+
+        var picture: CGImage?
+        let preview = OrbitAskPagePicture(
+            picture: Binding(get: { picture }, set: { picture = $0 }), model: model, entry: (page.tab, page.space),
+            isWatched: true, room: CGSize(width: 84, height: 52), isLive: false)
+        let window = NSWindow()
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = NSHostingView(rootView: preview)
+        try await waitUntil("the idle card's initial picture") { picture != nil }
+    }
+
     /// A Start Page has nothing to watch, so it is neither noted as worked in, listed for a linked device, nor opened.
     /// A page behind it is, and its picture shows it.
     func testAStartPageIsNeverALivePage() async throws {
@@ -759,6 +809,12 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         while mini.ask.previewTabIDs[chat.id] == nil { try await Task.sleep(for: .milliseconds(10)) }
         let surfaces = try await book.bridge.remoteSurfaces(chatID: chat.id, on: mini.id)
         XCTAssertEqual(surfaces.map(\.id), [pageID])
+        XCTAssertEqual(surfaces.first?.isWorking, false)
+        mini.backend.emit(.activePageTabs([pageID]))
+        try await waitUntil("the page is in use") { mini.ask.activePageTabIDs[chat.id] == [pageID] }
+        let active = try await book.bridge.remoteSurfaces(chatID: chat.id, on: mini.id)
+        XCTAssertEqual(active.first?.isWorking, true)
+        mini.backend.emit(.activePageTabs([]))
         let picture = try XCTUnwrap(surfaces.first?.previewJPEG.flatMap(NSBitmapImageRep.init(data:)))
         let (top, bottom) = (
             try XCTUnwrap(picture.colorAt(x: picture.pixelsWide / 2, y: 4)),

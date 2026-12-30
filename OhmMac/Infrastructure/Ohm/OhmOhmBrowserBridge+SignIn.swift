@@ -44,6 +44,8 @@ extension OhmOhmBrowserBridge {
 
     func loginList(tabID: UUID) async throws -> VaultLoginResponse {
         let target = try committedVaultTarget(tabID: tabID)
+        let finishWork = beginPageWork(on: tabID)
+        defer { finishWork() }
         let frames = await target.page.enginePage.agentFrames()
         outlines.frames[tabID] = frames
         let frameURLs = frames.compactMap { URL(string: $0.origin) }
@@ -55,6 +57,8 @@ extension OhmOhmBrowserBridge {
 
     func loginFill(tabID: UUID, id: UUID, allowed: Bool) async throws -> VaultLoginResponse {
         let mainTarget = try committedVaultTarget(tabID: tabID)
+        let finishWork = beginPageWork(on: tabID)
+        defer { finishWork() }
         if allowed {
             application.vault.allow(
                 id, for: vaultAsker,

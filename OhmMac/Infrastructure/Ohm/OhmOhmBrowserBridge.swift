@@ -167,7 +167,14 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     var isRunningScript = false
     private var opening: Set<UUID> = []
     private var hasEnded = false
+    private var pageOperations: [UUID: Set<UUID>] = [:]
     var onWork: ((UUID) -> Void)?
+    var onActivePageTabs: ((Set<UUID>) -> Void)? {
+        didSet {
+            // A steered turn takes over calls still running on the same hand.
+            if !pageOperations.isEmpty { onActivePageTabs?(Set(pageOperations.keys)) }
+        }
+    }
     /// Hears of a step the agent leaves to the person, on a page (with its tab ID) or in an app.
     var onLeftToPerson: ((UUID?, String) -> Void)?
 
@@ -200,6 +207,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     /// Lets the agent reach pages again, as its next turn starts, for `request` if the person asked for something.
     func begin(for request: String = "") {
+        resetPageWork()
         goOn()
         personsTurnStart = request.contains { !$0.isWhitespace } ? .now : nil
     }
@@ -220,6 +228,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// Releases every tab Ask held at turn end (stops rendering and activity observation).
     func release() {
         isReleased = true
+        resetPageWork()
         evaluating.removeAll()
         releaseRenderingHolds()
         for (tabID, pageID) in observed {
@@ -247,7 +256,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         lastMoved.removeAll()
         for tabID in marked { OhmPageMarks.shared.marks[tabID] = nil }
         marked.removeAll()
-        (onWork, onLeftToPerson) = (nil, nil)
+        onLeftToPerson = nil
         for hold in residency.values { hold.release() }
         residency.removeAll()
         Self.reapAgentTabOverflow(in: application)
@@ -476,6 +485,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             })
         {
             touchAgentTab(reusable.id)
+            let finishWork = beginPageWork(on: reusable.id)
+            defer { finishWork() }
             reapIdleAgentTabs(in: space, keeping: reusable.id)
             return summary(of: reusable, in: space, activeID: await activeTabID())
         }
@@ -492,6 +503,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             self.opening.insert(id)
             defer { self.opening.remove(id) }
             let opened = try? self.page(id)
+            let finishWork = self.beginPageWork(on: id)
+            defer { finishWork() }
             if !background { _ = await self.focusTab(id: id) }
             if let opened {
                 await self.settle(opened)
@@ -590,6 +603,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     func focusTab(id: UUID) async -> Bool {
         guard let (space, _) = locate(id) else { return false }
+        let finishWork = beginPageWork(on: id)
+        defer { finishWork() }
         if let shown = await activeTabID() {
             if shown != id, let page = application.pages.residentPage(ofTab: shown),
                 (try? await takeTurn(on: page, tabID: shown)) == nil
@@ -612,6 +627,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool {
         guard let page = try? page(tabID), let current = page.corePage.state?.engine else { return false }
+        let finishWork = beginPageWork(on: tabID)
+        defer { finishWork() }
         // Agents ask for Chromium as `compatibility` and for WebKit as `default`, whichever one the person made theirs.
         let target: EngineKind = compatibility ? .chromium : .webKit
         guard core.state.engines?.engines.contains(where: { $0.kind == target }) == true else { return false }
@@ -641,6 +658,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         hiddenCopies.beginUse(tabID)
         defer { hiddenCopies.endUse(tabID) }
         let page = try page(tabID)
+        let tab = onActivePageTabs == nil ? nil : locate(tabID)?.1
+        var finishWork = tab?.isStartPage == true ? nil : beginPageWork(on: tabID)
+        defer { finishWork?() }
         try await takeTurn(on: page, tabID: tabID)
         defer { endTurn(tabID) }
         desk(tabID, page).touch()
@@ -663,18 +683,55 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         default: throw BrowserBridgeError.unsupportedAction("navigate(\(action))")
         }
         forget(tabID)
-        await settle(page)
+        // A Start Page becomes watchable during the load. Share the existing settle deadline.
+        var timeout = Self.loadTimeout
+        if finishWork == nil, let tab, url == nil || url?.webScheme != nil {
+            let deadline = ContinuousClock.now + timeout
+            _ = await page.waitUntil(timeout: timeout) {
+                Self.showsWebPage(tab) || page.enginePage.closed || page.live.failure != nil
+            }
+            finishWork = beginPageWork(on: tabID)
+            timeout = max(.zero, deadline - .now)
+        }
+        await settle(page, timeout: timeout)
         if hiddenCopies.page(tabID) != nil { await silence(page) }
-        // A Start Page only now shows a page.
         noteWork(on: tabID)
         OhmPagePreviewCoordinator.shared.markPageDirty(page.enginePage.id)
         return try await summary(ofTab: tabID)
     }
 
+    /// Each call owns one token. A late return after release cannot end a newer call on the same tab.
+    func beginPageWork(on tabID: UUID) -> () -> Void {
+        guard noteWork(on: tabID), let onActivePageTabs else { return {} }
+        let operation = UUID()
+        pageOperations[tabID, default: []].insert(operation)
+        if pageOperations[tabID]?.count == 1 { onActivePageTabs(Set(pageOperations.keys)) }
+        return { [weak self] in
+            guard let self, self.pageOperations[tabID]?.remove(operation) != nil,
+                self.pageOperations[tabID]?.isEmpty == true
+            else { return }
+            self.pageOperations[tabID] = nil
+            self.onActivePageTabs?(Set(self.pageOperations.keys))
+        }
+    }
+
+    private func resetPageWork() {
+        if !pageOperations.isEmpty {
+            pageOperations.removeAll()
+            onActivePageTabs?([])
+        }
+        onActivePageTabs = nil
+        onWork = nil
+    }
+
     /// Tells of work on `tabID` once it shows a page someone could watch.
-    private func noteWork(on tabID: UUID) {
-        guard let (_, tab) = locate(tabID), Self.showsWebPage(tab) else { return }
+    @discardableResult
+    private func noteWork(on tabID: UUID) -> Bool {
+        guard !isReleased, !Task.isCancelled, onWork != nil || onActivePageTabs != nil,
+            let (_, tab) = locate(tabID), Self.showsWebPage(tab)
+        else { return false }
         onWork?(tabID)
+        return true
     }
 
     private func reloadPage(_ page: BrowserPage) -> Bool {
@@ -991,6 +1048,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     func vaultNewPassword(tabID: UUID, account: String?) async throws -> VaultFillResult {
         let target = try committedVaultTarget(tabID: tabID)
+        let finishWork = beginPageWork(on: tabID)
+        defer { finishWork() }
         let (space, page, expectedOrigin) = (target.space, target.page, target.origin)
         let id = UUID()
         try await rejectIfCustomScriptRan(on: target, origin: expectedOrigin, credentialID: id, action: .savePassword)
@@ -1181,6 +1240,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         hiddenCopies.beginUse(tabID)
         defer { hiddenCopies.endUse(tabID) }
         let page = try page(tabID, reading: true)
+        let finishWork = beginPageWork(on: tabID)
+        defer { finishWork() }
         await settle(page)
         let document = Outlines.Document(of: page)
         if sharesOutlines, let listing = outlines.listings[tabID], listing.document != document {
@@ -1292,6 +1353,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     func ref(at point: CGPoint?, tabID: UUID) async throws -> PageRef {
         let page = try page(tabID)
+        let finishWork = beginPageWork(on: tabID)
+        defer { finishWork() }
         guard let answer = try await probe(page).evaluateJSON(ProbeScript.refAtPointScript(point)) as? [String: Any]
         else { throw BrowserBridgeError.scriptError("Nothing is at that point of the page.") }
         if let known = answer["known"] as? String, let listed = outlines.refs[tabID]?.first(where: { $0.raw == known })
@@ -1311,6 +1374,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     func resolveRef(_ query: AgentElementQuery, in tabID: UUID) async throws -> PageRef {
         let page = try page(tabID)
+        let finishWork = beginPageWork(on: tabID)
+        defer { finishWork() }
         let script = ProbeScript.refForSelectorScript(
             query.selector, role: query.role, name: query.name, exactName: query.isExactName)
         guard let answer = try await probe(page).evaluateJSON(script) as? [String: Any] else {
@@ -1362,6 +1427,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         hiddenCopies.beginUse(tabID)
         defer { hiddenCopies.endUse(tabID) }
         let page = try page(tabID, reading: true)
+        let finishWork = beginPageWork(on: tabID)
+        defer { finishWork() }
         await settle(page)
         if let document = try await pdfText(of: page, options: options) { return document }
         let initialEditors = options.offset > 0 ? await editors(of: page, tabID: tabID) : "[]"
@@ -1405,6 +1472,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     func transcript(tabID: UUID, language: String?, offset: Int, maxChars: Int) async throws -> PageTranscript {
         let page = try page(tabID, reading: true)
+        let finishWork = beginPageWork(on: tabID)
+        defer { finishWork() }
         await settle(page)
         let raw = try await probe(page).transcript(language: language, offset: offset, maxChars: maxChars)
         let known = application.vault.recentSecrets(forTab: tabID)
@@ -1413,6 +1482,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     func mediaMoment(tabID: UUID, _ request: PageMediaMoment.Request) async throws -> PageMediaMoment {
         let page = try page(tabID, reading: true)
+        let finishWork = beginPageWork(on: tabID)
+        defer { finishWork() }
         await settle(page)
         let raw = try await probe(page).mediaMoment(request)
         let known = application.vault.recentSecrets(forTab: tabID)
@@ -1421,6 +1492,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     func show(_ target: AgentShowTarget, tabID: UUID) async throws -> PageShowOutcome {
         let page = try page(tabID)
+        let finishWork = beginPageWork(on: tabID)
+        defer { finishWork() }
         try await takeTurn(on: page, tabID: tabID)
         defer { endTurn(tabID) }
         let probe = probe(page)
@@ -1443,12 +1516,16 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             guard let desk = desks[tabID], desk.answer(action == "accept", text: text) else {
                 throw BrowserBridgeError.scriptError("The page shows no dialog.")
             }
+            let finishWork = beginPageWork(on: tabID)
+            defer { finishWork() }
             try? await Task.sleep(for: .milliseconds(200))
             return AgentActResult(ok: true, ref: "", action: action, detail: desk.report)
         }
         hiddenCopies.beginUse(tabID)
         defer { hiddenCopies.endUse(tabID) }
         let page = try page(tabID)
+        let finishWork = beginPageWork(on: tabID)
+        defer { finishWork() }
         try ensureSnapshotGeneration(expectedGeneration, for: tabID, ref: ref)
         try await takeTurn(on: page, tabID: tabID)
         defer { endTurn(tabID) }
@@ -1591,6 +1668,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         hiddenCopies.beginUse(tabID)
         defer { hiddenCopies.endUse(tabID) }
         guard let page = try? page(tabID) else { return }
+        let finishWork = beginPageWork(on: tabID)
+        defer { finishWork() }
         await settle(page, timeout: .milliseconds(max(0, timeoutMs)))
         if hiddenCopies.page(tabID) != nil { await silence(page) }
     }
@@ -1606,6 +1685,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 })
         else { throw BrowserBridgeError.scriptError("Only Ohm's read-only page queries run here.") }
         let page = try page(tabID, reading: true)
+        let finishWork = beginPageWork(on: tabID)
+        defer { finishWork() }
         if page.committedNavigationCount == 0 { await settle(page) }
         var raw = try await probe(page).evaluate(safe)
         if safe == AgentToolDispatcher.paymentPageQuery {
@@ -1659,6 +1740,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             "The page navigated to a different origin during approval. Request approval again.")
         let targetPage = try validateCustomScriptTarget(
             tabID: tabID, expectedOrigin: expectedOrigin, blocked: blocked, originMismatch: originMismatch)
+        let finishWork = beginPageWork(on: tabID)
+        defer { finishWork() }
         evaluating[tabID, default: 0] += 1
         defer {
             evaluating[tabID] = max(0, evaluating[tabID, default: 1] - 1)
@@ -1758,6 +1841,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         hiddenCopies.beginUse(tabID)
         defer { hiddenCopies.endUse(tabID) }
         let page = try page(tabID, reading: true)
+        let finishWork = beginPageWork(on: tabID)
+        defer { finishWork() }
         await settle(page)
         let enginePage = page.enginePage
         let image: Data? =
@@ -1788,7 +1873,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     func consoleEntries(tabID: UUID, level: AgentConsoleLevel?, limit: Int, clear: Bool) async throws
         -> [AgentConsoleEntry]
     {
-        let log = try page(tabID, reading: true).enginePage.console(after: consoleRead[tabID] ?? 0)
+        let enginePage = try page(tabID, reading: true).enginePage
+        let finishWork = beginPageWork(on: tabID)
+        defer { finishWork() }
+        let log = enginePage.console(after: consoleRead[tabID] ?? 0)
         guard !log.messages.isEmpty else { return [] }
         if clear, let last = log.messages.last { consoleRead[tabID] = last.sequence }
         let knownSecrets = application.vault.recentSecrets(forTab: tabID)
@@ -1806,6 +1894,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         -> [AgentNetworkEntry]
     {
         let enginePage = try page(tabID, reading: true).enginePage
+        let finishWork = beginPageWork(on: tabID)
+        defer { finishWork() }
         let log = enginePage.network(after: networkRead[tabID] ?? 0)
         guard !log.requests.isEmpty else { return [] }
         if clear, let last = log.requests.last { networkRead[tabID] = last.sequence }
@@ -2103,7 +2193,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 residency.removeValue(forKey: tabID)?.release()
                 residency[tabID] = hold
             }
-            noteWork(on: tabID)
         }
         OhmUsedApps.shared.rest(agentID)
         let enginePage = page.enginePage
