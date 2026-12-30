@@ -300,12 +300,17 @@ private struct OrbitMobileOverviewBarStyle: ViewModifier {
             .padding(.horizontal, 16)
             .frame(maxWidth: .infinity)
         // Out of sight it keeps its room and stays registered with the animator so opening never flashes.
-        bar
-            .modifier(OrbitMobileOverviewFade(overview: overview, opacity: \.overviewBarOpacity))
+        let canvas = Color(uiColor: OrbitMobileTokens.canvas)
+        OrbitMobileOverviewBarHost(overview: overview, content: bar)
             .background {
-                OrbitMobileOverviewGradient(overview: overview, edge: edge)
-                    .ignoresSafeArea()
-                    .allowsHitTesting(false)
+                LinearGradient(
+                    colors: [canvas, canvas.opacity(0.8), .clear],
+                    startPoint: edge == .top ? .top : .bottom,
+                    endPoint: edge == .top ? .bottom : .top
+                )
+                .opacity(overview.overviewBarOpacity)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
             }
             .allowsHitTesting(overview.phase != .closed)
             .accessibilityHidden(overview.phase == .closed)
@@ -366,25 +371,9 @@ private struct OrbitMobileSwitcherSideToggle: View {
     }
 }
 
-/// Fades overview bars via their UIKit hosting view inside the single `UIViewPropertyAnimator`,
-/// and fades page bars directly in SwiftUI so no extra `UIHostingController` intercepts webpage touches.
-struct OrbitMobileOverviewFade: ViewModifier {
-    let overview: OrbitMobileOverviewTransition
-    let opacity: KeyPath<OrbitMobileOverviewTransition, Double>
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if opacity == \.overviewBarOpacity {
-            OrbitMobileOverviewBarHost(overview: overview, isOverview: true, content: content)
-        } else {
-            content.opacity(overview.pageBarOpacity)
-        }
-    }
-}
-
+/// Hosts an overview bar so the single `UIViewPropertyAnimator` fades it smoothly in lockstep with the grid.
 private struct OrbitMobileOverviewBarHost<Content: View>: UIViewControllerRepresentable {
     let overview: OrbitMobileOverviewTransition
-    let isOverview: Bool
     let content: Content
 
     func makeUIViewController(context: Context) -> Controller {
@@ -393,18 +382,16 @@ private struct OrbitMobileOverviewBarHost<Content: View>: UIViewControllerRepres
         controller.view.clipsToBounds = false
         controller.safeAreaRegions = []
         controller.overview = overview
-        controller.isOverview = isOverview
-        overview.registerBarView(controller.view, isOverview: isOverview)
+        overview.registerBarView(controller.view)
         return controller
     }
 
     func updateUIViewController(_ controller: Controller, context: Context) {
         controller.rootView = content
-        if controller.overview !== overview || controller.isOverview != isOverview {
-            controller.overview?.unregisterBarView(controller.view, isOverview: controller.isOverview)
+        if controller.overview !== overview {
+            controller.overview?.unregisterBarView(controller.view)
             controller.overview = overview
-            controller.isOverview = isOverview
-            overview.registerBarView(controller.view, isOverview: isOverview)
+            overview.registerBarView(controller.view)
         }
         controller.view.invalidateIntrinsicContentSize()
     }
@@ -420,80 +407,11 @@ private struct OrbitMobileOverviewBarHost<Content: View>: UIViewControllerRepres
     }
 
     static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
-        controller.overview?.unregisterBarView(controller.view, isOverview: controller.isOverview)
+        controller.overview?.unregisterBarView(controller.view)
     }
 
     final class Controller: UIHostingController<Content> {
         weak var overview: OrbitMobileOverviewTransition?
-        var isOverview = false
-    }
-}
-
-/// Fades the overview bar ground gradient in lockstep with the single `UIViewPropertyAnimator`.
-private struct OrbitMobileOverviewGradient: UIViewRepresentable {
-    let overview: OrbitMobileOverviewTransition
-    let edge: VerticalEdge
-
-    func makeUIView(context: Context) -> GradientView {
-        let view = GradientView(edge: edge)
-        view.overview = overview
-        overview.registerBarView(view, isOverview: true)
-        return view
-    }
-
-    func updateUIView(_ view: GradientView, context: Context) {
-        view.edge = edge
-        if view.overview !== overview {
-            view.overview?.unregisterBarView(view, isOverview: true)
-            view.overview = overview
-            overview.registerBarView(view, isOverview: true)
-        }
-        view.updateColors()
-    }
-
-    static func dismantleUIView(_ view: GradientView, coordinator: ()) {
-        view.overview?.unregisterBarView(view, isOverview: true)
-    }
-
-    final class GradientView: UIView {
-        weak var overview: OrbitMobileOverviewTransition?
-        var edge: VerticalEdge { didSet { if edge != oldValue { updatePoints() } } }
-        private let gradient = CAGradientLayer()
-
-        init(edge: VerticalEdge) {
-            self.edge = edge
-            super.init(frame: .zero)
-            isUserInteractionEnabled = false
-            layer.addSublayer(gradient)
-            updatePoints()
-            updateColors()
-            registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: Self, _) in view.updateColors() }
-        }
-
-        @available(*, unavailable)
-        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            gradient.frame = bounds
-            CATransaction.commit()
-        }
-
-        private func updatePoints() {
-            gradient.startPoint = CGPoint(x: 0.5, y: edge == .top ? 0 : 1)
-            gradient.endPoint = CGPoint(x: 0.5, y: edge == .top ? 1 : 0)
-        }
-
-        func updateColors() {
-            let ground = OrbitMobileTokens.canvas.resolvedColor(with: traitCollection)
-            gradient.colors = [
-                ground.cgColor,
-                ground.withAlphaComponent(0.8).cgColor,
-                ground.withAlphaComponent(0).cgColor,
-            ]
-        }
     }
 }
 

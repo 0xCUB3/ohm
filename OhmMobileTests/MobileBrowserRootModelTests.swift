@@ -386,6 +386,63 @@ final class MobileBrowserRootModelTests: XCTestCase {
         await host.shutdown()
     }
 
+    /// Unified `stepBack()` and `canEdgeStepBack` route consistently across
+    /// child webpages opened from Agents (closing the child and returning to
+    /// chat when WebKit has no history), subagent chats (returning to parent
+    /// before leaving Agents), and native WebKit history precedence.
+    func testUnifiedStepBackHandlesSubagentParentAgentsOriginAndCoreOnlyWebBack() async throws {
+        var space = makeSpace(index: 72)
+        let origin = TabState.Seed(
+            id: UUID(fixed: 721), title: "Origin", url: URL(string: "https://origin.example"), placement: .current)
+        space.tabs = [origin]
+        let (fixture, host, chats) = makeAsking(in: space, chatCount: 1)
+        let model = fixture.model
+        let ask = host.activate().ask
+
+        // Subagent child chat returns to its parent chat first, then leaves Agents to origin webpage.
+        let parentID = chats[0]
+        let childID = UUID()
+        ask.threads.append(
+            BrowserAskThread(
+                id: childID, title: "Subagent", turns: [.init(id: UUID(), prompt: "Go", reply: "Done", state: .done)],
+                spaceID: space.id, parentThreadID: parentID))
+
+        model.selectTab(origin.id)
+        model.followSelection()
+        model.showAsk(.chat(childID))
+        XCTAssertTrue(model.canStepBack)
+        XCTAssertTrue(model.canEdgeStepBack)
+
+        model.stepBack()
+        XCTAssertEqual(model.shownChat?.id, parentID)
+        XCTAssertTrue(model.isOnAgentsStage)
+
+        model.stepBack()
+        XCTAssertEqual(fixture.browser.shownTab?.id, origin.id)
+        XCTAssertFalse(model.isOnAgentsStage)
+
+        // Opening a link from Agents creates a child tab whose core Back closes it and returns to Agents,
+        // and `canEdgeStepBack` activates because WebKit itself has no back history yet.
+        model.showAsk(.chat(parentID))
+        let askTabID = try XCTUnwrap(fixture.browser.shownTab?.id)
+        XCTAssertTrue(fixture.pages.openFromAsk(try XCTUnwrap(URL(string: "https://child.ohm.test/"))))
+        model.followSelection()
+        let childTabID = try XCTUnwrap(fixture.browser.shownTab?.id)
+        XCTAssertNotEqual(childTabID, askTabID)
+        let childPage = try XCTUnwrap(model.selectedPage)
+        XCTAssertTrue(childPage.live.canGoBack)
+        XCTAssertFalse(childPage.webView.canGoBack)
+        XCTAssertTrue(model.canStepBack)
+        XCTAssertTrue(model.canEdgeStepBack)
+
+        model.stepBack()
+        try await waitUntil("child tab closed back to Agents", timeout: .seconds(5)) {
+            fixture.browser.shownTab?.id == askTabID
+        }
+        XCTAssertFalse(fixture.browser.openTabIDs.contains(childTabID))
+        await host.shutdown()
+    }
+
     /// Cancelling an interrupted pinch/bar drag never opens Tab Overview, and
     /// resigning active immediately after an accidental drag-open reverts the
     /// overview so returning to the app lands back on the webpage.

@@ -13,7 +13,6 @@ struct OrbitMobilePageStage: View {
     let bottomInset: CGFloat
 
     @Environment(\.orbitPageIsCovered) private var isCovered
-    @Environment(\.layoutDirection) private var layoutDirection
 
     private var browser: BrowserStore { model.browser }
     private var drag: OrbitMobilePageDrag { model.overview.drag }
@@ -40,25 +39,7 @@ struct OrbitMobilePageStage: View {
             model.tabPictures.prefetch([-1, 1].compactMap { neighbor($0)?.id })
         }
         .gesture(OrbitMobilePagePinch(page: model.selectedPage, drag: drag))
-        .gesture(
-            OrbitMobileAskEdgeSwipe(
-                isEnabled: model.isOnAgentsStage && !model.selectedSpaceIsLocked && model.isSceneActive
-                    && neighbor(-1) != nil,
-                drag: drag,
-                shown: browser.shownTab,
-                layoutDirection: layoutDirection,
-                canShow: { direction in
-                    direction < 0 && neighbor(-1) != nil
-                },
-                show: { direction in
-                    guard direction < 0 else { return false }
-                    return model.showNeighbor(-1)
-                },
-                rested: {
-                    model.pages.select()
-                }
-            )
-        )
+        .modifier(OrbitMobileEdgeBackModifier(model: model))
     }
 
     // MARK: - Actions - Pages
@@ -349,6 +330,7 @@ struct OrbitMobilePagePinch: UIGestureRecognizerRepresentable {
 
     func updateUIGestureRecognizer(_ recognizer: UIPinchGestureRecognizer, context: Context) {
         context.coordinator.scrollView = page?.webView.scrollView
+        context.coordinator.canOpenOverview = drag.overview?.canOpen == true
     }
 
     func handleUIGestureRecognizerAction(_ recognizer: UIPinchGestureRecognizer, context: Context) {
@@ -364,35 +346,129 @@ struct OrbitMobilePagePinch: UIGestureRecognizerRepresentable {
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         weak var scrollView: UIScrollView?
+        var canOpenOverview = false
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard let pinch = gestureRecognizer as? UIPinchGestureRecognizer, pinch.scale < 1 else { return false }
+            guard canOpenOverview, let pinch = gestureRecognizer as? UIPinchGestureRecognizer, pinch.scale < 1 else {
+                return false
+            }
             return scrollView.map { $0.zoomScale <= $0.minimumZoomScale + 0.01 } ?? true
         }
 
         func gestureRecognizer(
             _ gestureRecognizer: UIGestureRecognizer,
             shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
-        ) -> Bool { otherGestureRecognizer is UIPinchGestureRecognizer }
+        ) -> Bool {
+            guard canOpenOverview else { return false }
+            if let scrollView { return otherGestureRecognizer === scrollView.pinchGestureRecognizer }
+            return otherGestureRecognizer is UIPinchGestureRecognizer
+        }
     }
 }
 
-/// Interactive leading-edge swipe on the Agents stage that slides back to the
-/// origin webpage using the same `OrbitMobilePageDrag` motion as tab swipes.
-private struct OrbitMobileAskEdgeSwipe: UIGestureRecognizerRepresentable {
-    // MARK: - Static Variables
+/// Applies the shared leading-edge Back gesture to both compact (`OrbitMobilePageStage`) and regular-width iPad
+/// (`contentStage`) browsing surfaces, checking native WebKit history live at touch-down and validating page/chat
+/// identity before committing.
+struct OrbitMobileEdgeBackModifier: ViewModifier {
+    // MARK: - Types
 
-    private static let edgeWidth: CGFloat = 36
+    private struct StartSnapshot: Equatable {
+        let tabID: UUID?
+        let pageID: ObjectIdentifier?
+        let navigationCount: Int?
+        let chatID: UUID?
+    }
 
     // MARK: - Variables
 
+    let model: MobileBrowserRootModel
+
+    @Environment(\.orbitPageIsCovered) private var isCovered
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var layoutDirection
+    @State private var offset: CGFloat = 0
+    @State private var startSnapshot: StartSnapshot?
+    @State private var stageWidth: CGFloat = 0
+
+    private var currentSnapshot: StartSnapshot {
+        let page = model.selectedPage
+        return StartSnapshot(
+            tabID: model.browser.shownTab?.id,
+            pageID: page.map(ObjectIdentifier.init),
+            navigationCount: page?.committedNavigationCount,
+            chatID: model.shownChatID
+        )
+    }
+
+    // MARK: - Body
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGFloat.self, of: \.size.width) { stageWidth = $0 }
+            .offset(x: offset)
+            .onChange(of: model.browser.shownTab?.id) { _, _ in reset() }
+            .onChange(of: model.shownChatID) { _, _ in reset() }
+            .onChange(of: model.isSceneActive) { _, active in if !active { reset() } }
+            .onChange(of: model.selectedSpaceIsLocked) { _, locked in if locked { reset() } }
+            .gesture(
+                OrbitMobileEdgeBackGesture(
+                    isEnabled: !isCovered,
+                    canBegin: { [model] in
+                        let split = model.presentedSplitMembers
+                        if split.count > 1, model.browser.shownTab?.id != split.first?.id { return false }
+                        return model.canEdgeStepBack
+                    },
+                    edgeWidth: 36,
+                    containerWidth: stageWidth,
+                    layoutDirection: layoutDirection,
+                    onBegan: { startSnapshot = currentSnapshot },
+                    onChanged: { delta in
+                        let clamped = max(0, delta)
+                        offset = clamped <= 140 ? clamped : 140 + OrbitMobilePageDrag.band(clamped - 140, limit: 60)
+                    },
+                    onEnded: { projected in
+                        let threshold = max(96, stageWidth * 0.28)
+                        let matchesStart = startSnapshot == currentSnapshot
+                        startSnapshot = nil
+                        if projected > threshold, matchesStart, !isCovered, model.canEdgeStepBack {
+                            offset = 0
+                            model.stepBack()
+                        } else {
+                            withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) {
+                                offset = 0
+                            }
+                        }
+                    },
+                    onCancelled: {
+                        startSnapshot = nil
+                        withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) {
+                            offset = 0
+                        }
+                    }
+                )
+            )
+    }
+
+    private func reset() {
+        offset = 0
+        startSnapshot = nil
+    }
+}
+
+/// Shared leading-edge horizontal pan gesture for stepping back on full-screen stages
+/// (webpage core-only Back to opener/chat, Agents to parent/origin) and dismissing the iPad Agents side panel.
+struct OrbitMobileEdgeBackGesture: UIGestureRecognizerRepresentable {
+    // MARK: - Variables
+
     let isEnabled: Bool
-    let drag: OrbitMobilePageDrag
-    let shown: TabStateModel?
+    var canBegin: () -> Bool = { true }
+    let edgeWidth: CGFloat
+    let containerWidth: CGFloat
     let layoutDirection: LayoutDirection
-    let canShow: (Int) -> Bool
-    let show: (Int) -> Bool
-    let rested: () -> Void
+    var onBegan: (() -> Void)? = nil
+    let onChanged: (CGFloat) -> Void
+    let onEnded: (CGFloat) -> Void
+    let onCancelled: () -> Void
 
     // MARK: - Actions
 
@@ -401,42 +477,42 @@ private struct OrbitMobileAskEdgeSwipe: UIGestureRecognizerRepresentable {
     func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
         let recognizer = UIPanGestureRecognizer()
         recognizer.maximumNumberOfTouches = 1
+        recognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         recognizer.isEnabled = isEnabled
         recognizer.delegate = context.coordinator
-        context.coordinator.isEnabled = isEnabled
-        context.coordinator.isRTL = layoutDirection == .rightToLeft
+        sync(context.coordinator)
         return recognizer
     }
 
     func updateUIGestureRecognizer(_ recognizer: UIPanGestureRecognizer, context: Context) {
         recognizer.isEnabled = isEnabled
-        context.coordinator.isEnabled = isEnabled
-        context.coordinator.isRTL = layoutDirection == .rightToLeft
+        sync(context.coordinator)
+    }
+
+    private func sync(_ coordinator: Coordinator) {
+        coordinator.isEnabled = isEnabled
+        coordinator.canBegin = canBegin
+        coordinator.edgeWidth = edgeWidth
+        coordinator.containerWidth = containerWidth
+        coordinator.isRTL = layoutDirection == .rightToLeft
     }
 
     func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
-        guard let hostView = recognizer.view?.window ?? recognizer.view else { return }
+        guard let hostView = recognizer.view?.superview ?? recognizer.view else { return }
         let sign: CGFloat = layoutDirection == .rightToLeft ? -1 : 1
-        let translation = recognizer.translation(in: hostView)
-        let horizontal = max(0, translation.x * sign)
+        let translation = recognizer.translation(in: hostView).x * sign
         switch recognizer.state {
         case .began:
-            UIApplication.shared.sendAction(
-                #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-            drag.move(by: CGSize(width: horizontal, height: 0), canLift: false, canShow: canShow)
+            UIApplication.shared.dismissKeyboard()
+            onBegan?()
+            onChanged(translation)
         case .changed:
-            drag.move(by: CGSize(width: horizontal, height: 0), canLift: false, canShow: canShow)
+            onChanged(translation)
         case .ended:
-            let velocity = recognizer.velocity(in: hostView)
-            drag.end(
-                velocity: CGSize(width: max(0, velocity.x * sign), height: 0),
-                shown: shown,
-                canLift: false,
-                show: show,
-                rested: rested
-            )
+            let velocity = recognizer.velocity(in: hostView).x * sign
+            onEnded(translation + velocity * 0.2)
         case .cancelled, .failed:
-            drag.cancel()
+            onCancelled()
         default:
             break
         }
@@ -447,20 +523,24 @@ private struct OrbitMobileAskEdgeSwipe: UIGestureRecognizerRepresentable {
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         let converter: CoordinateSpaceConverter
         var isEnabled = false
+        var canBegin: () -> Bool = { true }
+        var edgeWidth: CGFloat = 36
+        var containerWidth: CGFloat = 0
         var isRTL = false
 
         init(converter: CoordinateSpaceConverter) { self.converter = converter }
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard isEnabled, UIApplication.shared.applicationState == .active,
+            guard isEnabled, UIApplication.shared.applicationState == .active, canBegin(),
                 let pan = gestureRecognizer as? UIPanGestureRecognizer,
                 let view = pan.view
             else { return false }
             let local = converter.localLocation
             let translation = converter.localTranslation ?? pan.translation(in: view)
             let startX = local.x - translation.x
-            let edge = OrbitMobileAskEdgeSwipe.edgeWidth
-            let isNearLeadingEdge = isRTL ? startX >= view.bounds.width - edge : startX <= edge
+            let width = containerWidth > 0 ? containerWidth : view.bounds.width
+            let isNearLeadingEdge =
+                isRTL ? (startX >= width - edgeWidth && startX <= width) : (startX >= 0 && startX <= edgeWidth)
             guard isNearLeadingEdge else { return false }
             let velocity = pan.velocity(in: view)
             let sign: CGFloat = isRTL ? -1 : 1

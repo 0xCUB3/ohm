@@ -67,8 +67,7 @@ final class OrbitMobileOverviewTransition {
 
     // MARK: - Actions - Bars
 
-    func registerBarView(_ view: UIView, isOverview: Bool) {
-        guard isOverview else { return }
+    func registerBarView(_ view: UIView) {
         overviewBarViews.add(view)
         if let animator, animator.isRunning, phase == .opening || phase == .closing {
             let targetAlpha: CGFloat = phase == .opening ? 1 : 0
@@ -79,8 +78,7 @@ final class OrbitMobileOverviewTransition {
         }
     }
 
-    func unregisterBarView(_ view: UIView, isOverview: Bool) {
-        guard isOverview else { return }
+    func unregisterBarView(_ view: UIView) {
         overviewBarViews.remove(view)
     }
 
@@ -294,6 +292,7 @@ final class OrbitMobileOverviewTransition {
                 .delay(showsOverviewBars ? 0 : totalDuration * 0.25)
         withAnimation(pageFade) {
             pageBarOpacity = pageTargetOpacity
+            overviewBarOpacity = Double(overviewTargetAlpha)
         }
         self.animator = animator
         animator.startAnimation()

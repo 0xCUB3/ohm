@@ -1665,9 +1665,6 @@
     "AI Providers": {},
     "AI features": {},
     "AI in Ohm": {},
-    "Answered": {
-      "extractionState": "manual"
-    },
     "API key": {},
     "About": {},
     "About Ohm": {},
@@ -2088,6 +2085,9 @@
     "Another search provider already uses this shortcut.": {},
     "Answer Agent": {},
     "Answer it before settling": {},
+    "Answered": {
+      "extractionState": "manual"
+    },
     "Answers arithmetic such as 24 * 7. Return copies the answer.": {},
     "Antique Gold": {},
     "Apartment, suite, etc.": {},
@@ -2284,9 +2284,6 @@
     },
     "Asked an agent": {},
     "Asked you": {
-      "extractionState": "manual"
-    },
-    "asked you": {
       "extractionState": "manual"
     },
     "Asking an agent": {},
@@ -3008,6 +3005,7 @@
     "Checking console": {},
     "Checking for Updates": {},
     "Checking iCloud": {},
+    "Checking iCloud…": {},
     "Checking memory": {},
     "Checking network": {},
     "Checking passkey access": {
@@ -6529,9 +6527,6 @@
     "No AGENTS.md or CLAUDE.md": {},
     "No Active Agents": {},
     "No Agent Activity": {},
-    "No answer": {
-      "extractionState": "manual"
-    },
     "No Apps": {},
     "No Archived Tabs": {
       "localizations": {
@@ -6620,6 +6615,9 @@
     "No active Space available.": {},
     "No additional browser permissions requested.": {},
     "No agents installed": {},
+    "No answer": {
+      "extractionState": "manual"
+    },
     "No app on this Mac opens “%@” links.": {},
     "No archived tabs in this Space match “%@”.": {
       "localizations": {
@@ -10420,6 +10418,9 @@
     "Sub-Spaces": {},
     "Subagent": {},
     "Subagent needs approval": {},
+    "Subagents": {},
+    "Subagents, %lld complete": {},
+    "Subagents, %lld of %lld complete, %lld active": {},
     "Submit": {
       "extractionState": "manual"
     },
@@ -11859,6 +11860,7 @@
     "Waiting for private input": {},
     "Waiting for private input on %@": {},
     "Waiting for you to sign in": {},
+    "Waiting for your input": {},
     "Waiting for “%@”": {},
     "Waiting on %@": {},
     "Waiting on %lld PRs": {},
@@ -12160,6 +12162,9 @@
     "another copy linked": {},
     "archived tabs": {},
     "asked other agents": {},
+    "asked you": {
+      "extractionState": "manual"
+    },
     "background work": {},
     "block element zapper remove ads annoyance picker filter": {},
     "browser startup default Space typing spelling spell check text editing Picture in Picture video developer toolbar localhost local pages translation system permissions access camera microphone location notifications passkeys files folders downloads allow blocked repair new tab floating sidebar": {},

@@ -243,6 +243,7 @@ struct OrbitMobileAskConversation: View {
         }
         .defaultScrollAnchor(.bottom)
         .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.always, axes: .vertical)
         .scrollDismissesKeyboard(.interactively)
         .contentShape(.rect)
         .onTapGesture {
@@ -432,7 +433,12 @@ struct OrbitMobileAskConversation: View {
                     message: String(localized: "The quoted words have changed"), systemImage: "text.quote"))
         }
         .onChange(of: model.askQuoting.sends) { model.sendPrompt() }
+        .scrollBounceBehavior(.always, axes: .vertical)
         .scrollDismissesKeyboard(.interactively)
+        .simultaneousGesture(
+            TapGesture().onEnded { UIApplication.shared.dismissKeyboard() },
+            including: model.presentation.isKeyboardShown ? .all : .subviews
+        )
         // The chat's name stands over what scrolls under it.
         .scrollEdgeEffectStyle(.soft, for: .top)
         .modifier(OrbitAskFinding(finder: model.askFinder, thread: chat, ask: ask))

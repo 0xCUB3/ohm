@@ -88,6 +88,43 @@ extension MobileBrowserRootModel {
         return !OrbitMobileTokens.isStartSurface(shown) && shown.nativeView != .ask && tabs.last?.id == shown.id
     }
 
+    /// Whether the unified Back action (toolbar button, keyboard shortcut, or edge swipe) has a destination.
+    var canStepBack: Bool {
+        guard !selectedSpaceIsLocked else { return false }
+        if isOnAgentsStage { return true }
+        return selectedPage?.live.canGoBack == true
+    }
+
+    /// Whether the leading-edge back gesture should handle Back instead of WebKit's native history swipe.
+    /// WebKit keeps exclusive ownership whenever `webView.canGoBack` is true on a live webpage.
+    var canEdgeStepBack: Bool {
+        guard !selectedSpaceIsLocked, isSceneActive else { return false }
+        if isOnAgentsStage { return true }
+        guard let page = selectedPage else { return false }
+        return page.live.canGoBack && (page.live.failure != nil || !page.webView.canGoBack)
+    }
+
+    /// Steps back along Ohm's unified navigation chain: subagent to parent chat, full-screen Agents back to its
+    /// origin page, or webpage back through core `StepHistory(-1)` (history, failure recovery, or close to opener).
+    func stepBack() {
+        guard !selectedSpaceIsLocked else { return }
+        if isOnAgentsStage {
+            if let chat = shownChat, let ask = askStore, let parent = ask.origin(of: chat)?.chat,
+                ask.visibleThread(parent.id) != nil
+            {
+                if ask.spaceID(of: parent) == browser.shownSpace?.id {
+                    goTo(.chat(parent.id))
+                } else {
+                    showAsk(.chat(parent.id))
+                }
+            } else {
+                leaveAsk()
+            }
+            return
+        }
+        selectedPage?.goBack()
+    }
+
     /// Shows the tab before (-1) or after (1) the shown one, or a new one
     /// after the last, and answers whether the window does. A Settings tab
     /// opens as a sheet over the shown one.

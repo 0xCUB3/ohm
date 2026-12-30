@@ -2079,6 +2079,65 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertEqual(finalThread.turns.last?.reply, "NO_ACTION")
     }
 
+    func testVisibleSubagentsExcludesLockedSpaceChildrenIncludingAfterMidSessionLock() {
+        let store = makeStore(local: makeBackend())
+        let openSpace = UUID()
+        let lockedSpace = UUID()
+        var lockedSpaces: Set<UUID> = []
+        store.isSpaceLocked = { lockedSpaces.contains($0) }
+
+        let parent = BrowserAskThread(id: UUID(), title: "Parent", spaceID: openSpace)
+        var openChild = BrowserAskThread(id: UUID(), title: "Open Child", spaceID: openSpace)
+        openChild.parentThreadID = parent.id
+        var secretChild = BrowserAskThread(id: UUID(), title: "Secret Child", spaceID: lockedSpace)
+        secretChild.parentThreadID = parent.id
+        store.threads = [parent, openChild, secretChild]
+
+        XCTAssertEqual(Set(store.visibleSubagents(of: parent.id).map(\.title)), ["Open Child", "Secret Child"])
+        XCTAssertTrue(store.canStopSubagent(secretChild.id))
+
+        // Locking the child's Space hides it from presentation immediately while keeping internal orchestration aware.
+        lockedSpaces.insert(lockedSpace)
+        XCTAssertEqual(store.visibleSubagents(of: parent.id).map(\.title), ["Open Child"])
+        XCTAssertEqual(store.subagents(of: parent.id).count, 2)
+        XCTAssertFalse(store.canStopSubagent(secretChild.id))
+    }
+
+    func testUnhydratedRemoteSubagentStandingAndCancelStopsRemoteSession() async throws {
+        let linked = await makeLinked()
+        let store = linked.store
+        let peer = linked.peer
+        let space = linked.space
+
+        let parent = BrowserAskThread(
+            id: UUID(), title: "Remote Parent", hostDeviceID: peer, remoteSessionID: UUID(), spaceID: space)
+        let runningSessionID = UUID()
+        var runningChild = BrowserAskThread(
+            id: UUID(), title: "Running Worker", hostDeviceID: peer, remoteSessionID: runningSessionID, spaceID: space)
+        runningChild.parentThreadID = parent.id
+        runningChild.remoteIsWorking = true
+
+        let finishedSessionID = UUID()
+        var finishedChild = BrowserAskThread(
+            id: UUID(), title: "Done Worker", hostDeviceID: peer, remoteSessionID: finishedSessionID, spaceID: space)
+        finishedChild.parentThreadID = parent.id
+        finishedChild.remoteIsWorking = false
+
+        store.threads = [parent, runningChild, finishedChild]
+
+        let items = store.visibleSubagents(of: parent.id)
+        let runningItem = try XCTUnwrap(items.first { $0.childThreadID == runningChild.id })
+        let finishedItem = try XCTUnwrap(items.first { $0.childThreadID == finishedChild.id })
+        XCTAssertEqual(runningItem.state, .running)
+        XCTAssertTrue(runningItem.isActive)
+        XCTAssertEqual(finishedItem.state, .done)
+        XCTAssertFalse(finishedItem.isActive)
+
+        // Stopping an unhydrated running remote subagent sends remote.stopSession directly.
+        store.cancelSubagent(childThreadID: runningChild.id)
+        try await waitUntil { linked.remote.stopsAsked.contains(runningSessionID) }
+        XCTAssertTrue(linked.remote.stopsAsked.contains(runningSessionID))
+    }
 }
 
 @MainActor

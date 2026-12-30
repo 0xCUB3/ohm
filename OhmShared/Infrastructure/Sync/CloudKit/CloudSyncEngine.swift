@@ -195,8 +195,10 @@ actor BrowserCloudSyncEngine {
                 try await handleFetchedDatabaseChanges(event, syncEngine: syncEngine)
             case .sentRecordZoneChanges(let event):
                 try await handleSentRecordZoneChanges(event, syncEngine: syncEngine)
+            case .didSendChanges:
+                if status == .idle { await updateStatus(.idle) }
             case .willFetchChanges, .willFetchRecordZoneChanges, .didFetchRecordZoneChanges, .didFetchChanges,
-                .willSendChanges, .didSendChanges, .sentDatabaseChanges:
+                .willSendChanges, .sentDatabaseChanges:
                 break
             @unknown default: break
             }
@@ -413,15 +415,25 @@ actor BrowserCloudSyncEngine {
             if let saved = codec.uploadedRecord(record) { uploaded.append(saved) }
         }
         var removed = event.deletedRecordIDs.compactMap(codec.reference(for:))
-        for (id, error) in event.failedRecordDeletes where error.code == .unknownItem {
-            if let reference = codec.reference(for: id) { removed.append(reference) }
+        var failedDeletes: [CKError] = []
+        for (id, error) in event.failedRecordDeletes where codec.contains(id.zoneID) {
+            switch error.code {
+            case .unknownItem:
+                if let reference = codec.reference(for: id) { removed.append(reference) }
+            case .networkFailure, .networkUnavailable, .zoneBusy, .serviceUnavailable, .notAuthenticated,
+                .operationCancelled, .requestRateLimited, .accountTemporarilyUnavailable, .zoneNotFound:
+                break
+            default:
+                failedDeletes.append(error)
+            }
         }
         if !uploaded.isEmpty || !removed.isEmpty {
             try await deliver(AcknowledgeUploads(records: uploaded, removed: removed))
+            if !transport.requiresFullPull {
+                await activityHandler?(.uploaded(recordCount: uploaded.count + removed.count))
+            }
         }
-        if !uploaded.isEmpty, !transport.requiresFullPull {
-            await activityHandler?(.uploaded(recordCount: uploaded.count))
-        }
+        for error in failedDeletes { await recordFailure(error) }
         for failure in event.failedRecordSaves {
             let recordID = failure.record.recordID
             guard codec.contains(recordID.zoneID) else { continue }
@@ -454,10 +466,10 @@ actor BrowserCloudSyncEngine {
                 }
                 syncEngine.state.add(pendingRecordZoneChanges: [.saveRecord(recordID)])
             case .networkFailure, .networkUnavailable, .zoneBusy, .serviceUnavailable, .notAuthenticated,
-                .operationCancelled:
+                .operationCancelled, .requestRateLimited, .accountTemporarilyUnavailable:
                 break
             default:
-                syncEngine.state.add(pendingRecordZoneChanges: [.saveRecord(recordID)])
+                await recordFailure(failure.error)
             }
         }
         try await record(&fields)

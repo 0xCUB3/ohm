@@ -40,4 +40,28 @@ final class BrowserSyncStateTests: XCTestCase {
         XCTAssertEqual(state(.waiting(.iCloud(nil)), .upToDate), .waiting(.iCloud(nil)))
         XCTAssertEqual(state(.syncing, .needsYou(.chooseCopy), .upToDate), .needsYou(.chooseCopy))
     }
+
+    /// Queued local edits waiting for CloudKit's background batching and initial
+    /// launch checks report distinct non-spinning states instead of `.syncing`
+    /// so the Start Page never shows a stuck spinning "Syncing…" pill while
+    /// Settings still reflects accurate status.
+    func testQueuedCloudUploadsAndInitialCheckDoNotReportSpinningSyncingState() {
+        func status(_ phase: CloudSyncPhase) -> CloudSyncStatus {
+            CloudSyncStatus(
+                isEnabled: true, account: .available, phase: phase, problem: nil, failureMessage: nil,
+                lastAttemptAt: nil, lastSuccessAt: nil, lastFetchedRecords: 0, lastUploadedRecords: 0,
+                observedCloudRecords: nil, conflict: nil, skippedRecords: 0, requiresAppUpdate: false,
+                cloudDataRemoved: false)
+        }
+
+        XCTAssertEqual(BrowserCloudSyncController.state(for: status(.checking)), .checking)
+        XCTAssertEqual(BrowserCloudSyncController.state(for: status(.waitingToUpload)), .pendingUploads)
+        XCTAssertEqual(BrowserCloudSyncController.state(for: status(.ready)), .upToDate)
+        XCTAssertEqual(BrowserCloudSyncController.state(for: status(.syncing)), .syncing)
+        XCTAssertEqual(BrowserCloudSyncController.state(for: status(.disabled)), .off)
+
+        XCTAssertEqual(BrowserSyncState.over([.upToDate, .pendingUploads], choice: .on), .pendingUploads)
+        XCTAssertEqual(BrowserSyncState.over([.upToDate, .checking], choice: .on), .upToDate)
+        XCTAssertEqual(BrowserSyncState.over([.waiting(.device("Mac")), .checking], choice: .on), .checking)
+    }
 }

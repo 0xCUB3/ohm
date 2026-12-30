@@ -278,15 +278,19 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
     }
 
     @objc private func followSwipe() {
-        let distance = swipe.translation(in: self).x
-        let velocity = swipe.velocity(in: self).x
+        let isRTL = effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let sign: CGFloat = isRTL ? -1 : 1
+        let distance = swipe.translation(in: self).x * sign
+        let velocity = swipe.velocity(in: self).x * sign
         switch swipe.state {
         case .began, .changed:
             // The other way there is nothing to do, so the card holds on.
-            slide(to: distance < 0 ? distance : OrbitMobilePageDrag.band(distance, limit: 42))
+            let offset = distance < 0 ? distance : OrbitMobilePageDrag.band(distance, limit: 42)
+            slide(to: offset * sign)
         case .ended where distance < 0 && distance + velocity * Self.lookahead < -bounds.width * Self.closeShare:
             // The card itself goes on out of the window while the others take its place.
-            UIView.animate(springDuration: 0.3) { slide(to: -frame.maxX) }
+            let exitOffset = isRTL ? (superview?.bounds.width ?? bounds.width) - frame.minX : -frame.maxX
+            UIView.animate(springDuration: 0.3) { slide(to: exitOffset) }
             close()
         case .ended, .cancelled, .failed:
             UIView.animate(springDuration: 0.3, bounce: 0.1) { slide(to: 0) }
@@ -306,7 +310,8 @@ extension OrbitMobileOverviewCell: UIGestureRecognizerDelegate {
     override func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
         guard recognizer === swipe else { return super.gestureRecognizerShouldBegin(recognizer) }
         let velocity = swipe.velocity(in: self)
-        return abs(velocity.x) > abs(velocity.y) * 1.25
+        let sign: CGFloat = effectiveUserInterfaceLayoutDirection == .rightToLeft ? -1 : 1
+        return velocity.x * sign < 0 && abs(velocity.x) > abs(velocity.y) * 1.25
     }
 }
 

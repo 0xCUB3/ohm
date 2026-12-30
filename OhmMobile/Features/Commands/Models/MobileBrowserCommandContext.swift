@@ -25,6 +25,21 @@ struct MobileBrowserCommandContext {
     var showsPeek: Bool { activePeekRequest != nil }
     var page: MobileBrowserPage? { showsPeek ? activePeekPage : model.selectedPage }
     var isPrivate: Bool { browser.isPrivateBrowsing }
+    var canStepBack: Bool {
+        guard !model.selectedSpaceIsLocked, model.presentation.sheet == nil, !model.presentation.isKeyboardShown else {
+            return false
+        }
+        return showsPeek ? page?.live.canGoBack == true : model.canStepBack
+    }
+
+    func stepBack() {
+        guard canStepBack else { return }
+        if showsPeek {
+            page?.goBack()
+        } else {
+            model.stepBack()
+        }
+    }
 
     private var assignment: BrowserSpaceRuntimeAssignment? {
         browser.shownSpace.map(BrowserSpaceRuntimeAssignment.init(space:))
