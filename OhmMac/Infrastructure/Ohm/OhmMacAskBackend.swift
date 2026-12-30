@@ -421,13 +421,13 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     // The turn this message joins ended as it was sent, and let go of the pages the agent works with.
                     host?.hand.goOn()
                     let priorTokens = await host?.server.inFlightToolTokens() ?? []
+                    let hadPendingApproval = self.approvals.hasPending(turnID: prior.turnID)
                     if let steeredStream = await cached.transport.steer(prompt: request.prompt) {
                         handledByLiveSteer = true
                         // Let healthy fast tool calls finish naturally, but unblock any orphaned approval immediately
                         // and interrupt still-wedged prior tool calls after a short grace period.
                         let unblockTask = Task { @MainActor [weak self, weak host] in
                             guard let self else { return }
-                            let hadPendingApproval = self.approvals.hasPending(turnID: prior.turnID)
                             if !hadPendingApproval, !priorTokens.isEmpty {
                                 let deadline = ContinuousClock.now + .milliseconds(2_500)
                                 while ContinuousClock.now < deadline, !Task.isCancelled {
@@ -459,6 +459,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                             await prior.task.value
                         } else {
                             await self.threadHosts[request.threadID]?.server.cancelAllInFlightRequests()
+                            self.approvals.deny(turnID: prior.turnID)
                             if let oldTransport = self.transports[request.threadID]?.transport {
                                 let interrupted = await oldTransport.interrupt()
                                 if !interrupted {
@@ -1829,11 +1830,14 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     private func finish(threadID: UUID, turnID: UUID, cleanupSecrets: Bool = false) {
         turns.finish(threadID: threadID, turnID: turnID)
-        approvals.deny(turnID: turnID)
         cancelPrompts(turnID: turnID)
-        guard let host = threadHosts[threadID] else { return }
+        guard let host = threadHosts[threadID] else {
+            approvals.deny(turnID: turnID)
+            return
+        }
         let ownsTurn = host.activeTurn?.turnID == turnID
         if ownsTurn {
+            approvals.deny(turnID: turnID)
             host.activeTurn = nil
             host.configureTools(for: nil)
         }

@@ -724,4 +724,28 @@ struct ScopedReadAndApprovalWordTests {
             #expect(!AgentToolDispatcher.grantsAccessOrDeletesAccount(targetName: name), "\(name)")
         }
     }
+
+    @Test("REPL setTimeout survives user sleep shadowing and clearTimeout cancels pending timers")
+    func replSetTimeoutAndClearTimeout() async throws {
+        let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: ScopedReadBridge()), timeoutSeconds: 5)
+        let context = AgentPolicyContext(trustDialMode: .handsFree, approvalHandler: nil)
+        let first = try await repl.evaluate(
+            """
+            clearTimeout(999);
+            const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+            let fired = [];
+            const cancelled = setTimeout(() => fired.push('cancelled'), 40);
+            clearTimeout(cancelled);
+            setTimeout((label) => fired.push(label), 25, 'kept');
+            await sleep(60);
+            fired
+            """, context: context)
+        #expect(first.valueJSON == #"["kept"]"#)
+
+        let second = try await repl.evaluate(
+            """
+            await new Promise((resolve) => setTimeout(() => resolve('ok'), 20))
+            """, context: context)
+        #expect(second.valueJSON == #""ok""#)
+    }
 }

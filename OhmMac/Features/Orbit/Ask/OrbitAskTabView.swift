@@ -1042,7 +1042,11 @@ private struct OrbitAskTabContent: View, Equatable {
             } else if !isDrawer {
                 fullTabHeader(in: room).zIndex(1)
             }
-            if isDrawer {
+            let showsDrawerStrip =
+                header.git.snapshot != nil
+                || (usesWindowToolbar
+                    && thread.map { ask.subagentSummary(for: $0.id, visibleOnly: true).totalCount > 0 } == true)
+            if isDrawer, showsDrawerStrip {
                 // The window's toolbar has no room beside the title.
                 HStack(spacing: 6) {
                     OrbitAskGitPill(git: header.git, height: 26)
