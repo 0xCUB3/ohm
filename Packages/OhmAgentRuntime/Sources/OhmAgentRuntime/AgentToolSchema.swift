@@ -203,12 +203,6 @@ public protocol AgentDownloadWatchHost: Sendable {
     func listWatchedDownloads(threadID: UUID) async -> [AgentWatchedDownload]
 }
 
-/// Optional extension for hosts supporting reactive wake notifications.
-public protocol AgentThreadLifecycleHost: Sendable {
-    func enqueueWake(source: String, outcome: String, summary: String, taskIDs: [String], prompt: String, mode: String)
-        async
-}
-
 /// Ephemeral secret file store for `request_secret`. File deliveries write `0600` files inside a
 /// private `0700` session directory with atomic rollback, TTL expiry, and guaranteed cleanup.
 public actor EphemeralSecretVault {

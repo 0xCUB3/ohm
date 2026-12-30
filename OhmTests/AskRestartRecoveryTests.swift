@@ -22,17 +22,15 @@ final class AskRestartRecoveryTests: XCTestCase {
     func testAQuitKeepsItsWatchesAndGoesOnOnce() async throws {
         let first = await launch()
         let chat = first.store.startThread(in: spaceID)
-        var cancelled = 0
-        first.store.orchestration.onCancelAllBackgroundTasks = { _ in cancelled += 1 }
-        first.store.orchestration.onCancelBackgroundTask = { _, _ in cancelled += 1 }
+        let work = TestPendingWork(in: first.store)
         first.store.send("Compare the fares", in: chat.id)
-        first.store.registerBackgroundTask(AskPendingBackgroundTask(id: "job", title: "Build"), in: chat.id)
+        work.jobs[chat.id] = [AskPendingBackgroundTask(id: "job", title: "Build")]
         XCTAssertTrue(first.store.enqueue("Then book one", in: chat.id))
         XCTAssertTrue(FileManager.default.fileExists(atPath: ledgerURL().path), "A crash finds the running turn.")
 
         // The app may exit as soon as this returns.
         first.store.suspendForRestart()
-        XCTAssertEqual(cancelled, 0)
+        XCTAssertEqual(work.cancelledIDs, [])
         let permissions = try FileManager.default.attributesOfItem(atPath: ledgerURL().path)[.posixPermissions]
         XCTAssertEqual((permissions as? NSNumber)?.intValue, 0o600)
 

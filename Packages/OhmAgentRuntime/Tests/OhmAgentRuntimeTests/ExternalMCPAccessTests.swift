@@ -50,22 +50,25 @@ private actor DevToolsBridge: StubOhmBrowserBridge {
     func closeTab(id: UUID) async -> Bool { true }
     func focusTab(id: UUID) async -> Bool { true }
     func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool { true }
-    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
-        -> AgentSnapshotResult
+    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?)
+        async throws -> AgentSnapshotResult
     {
         AgentSnapshotResult(
             tree: "[e1] button \"Save\"", diff: "", generation: 1, url: localTab.urlString, title: "Dev", refsCount: 1)
     }
-    func readPage(tabID: UUID) async throws -> AgentPageReadResult {
+    func readPage(tabID: UUID, options: AgentPageReadOptions) async throws -> AgentPageReadResult {
         let tab = await listTabs(includePrivate: true).first { $0.id == tabID }
         return AgentPageReadResult(
             title: tab?.title ?? "", url: tab?.urlString ?? "",
             paragraphs: ["Hello from \(tab?.title ?? "?")."], links: [])
     }
-    func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
+    func act(
+        tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?,
+        place: AgentActPlace
+    ) async throws -> AgentActResult {
         AgentActResult(ok: true, ref: ref, action: action)
     }
-    func screenshot(tabID: UUID, annotated: Bool) async throws -> Data {
+    func screenshot(tabID: UUID, annotated: Bool, fullPage: Bool) async throws -> Data {
         if slowScreenshots {
             screenshotStarted = true
             do { try await Task.sleep(for: .seconds(30)) } catch {

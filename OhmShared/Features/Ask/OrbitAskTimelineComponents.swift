@@ -23,21 +23,18 @@ struct OrbitAskHandoffRow: View {
 
     let from: OrbitAskHandoffEndpoint
     let to: OrbitAskHandoffEndpoint
-    var isPending = false
 
     private var isDeviceMove: Bool { from.deviceSymbol != nil || to.deviceSymbol != nil }
     private var isModelOnlyChange: Bool {
         !isDeviceMove && Self.normalizedID(from.providerID) == Self.normalizedID(to.providerID)
     }
-    private var handoffLabel: LocalizedStringKey {
-        isDeviceMove ? (isPending ? "Moving chat" : "Chat moved") : (isPending ? "Switching agents" : "Switched agents")
-    }
+    private var handoffLabel: LocalizedStringKey { isDeviceMove ? "Chat moved" : "Switched agents" }
 
     // MARK: - Body
 
     var body: some View {
         Group { if isModelOnlyChange { modelChangeNote } else { handoffRow } }
-            .frame(maxWidth: .infinity, alignment: .leading).opacity(isPending ? 0.78 : 1)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .help(Text(verbatim: "\(from.label) → \(to.label)"))
     }
 
@@ -50,19 +47,6 @@ struct OrbitAskHandoffRow: View {
         transition(
             from: prevTurn, toProviderID: nextTurn.providerID, modelID: nextTurn.modelID,
             modelTitle: nextTurn.modelTitle, host: nextTurn.host, fallbackProviderID: fallbackProviderID, ask: ask)
-    }
-
-    @MainActor
-    static func pendingTransition(for thread: BrowserAskThread, ask: AskSessionStore) -> Self? {
-        guard !thread.turns.isEmpty, !thread.isRunning, let lastTurn = thread.turns.last else { return nil }
-        let (providerID, modelID, _) = ask.selection(of: thread)
-        let provider = ask.provider(providerID, for: thread.hostDeviceID)
-        let modelTitle = provider?.models.first(where: { $0.id == modelID })?.title ?? provider?.defaultModel?.title
-        var row = transition(
-            from: lastTurn, toProviderID: providerID, modelID: modelID, modelTitle: modelTitle,
-            host: .init(deviceID: thread.hostDeviceID), fallbackProviderID: providerID, ask: ask)
-        row?.isPending = true
-        return row
     }
 
     @MainActor

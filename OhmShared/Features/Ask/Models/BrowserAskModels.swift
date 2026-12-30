@@ -517,6 +517,19 @@ enum AskWakeSource: String, Codable, Hashable, Sendable {
     case download
     case scheduledTask
     case system
+
+    /// What an agent's own tools call a job of kind `harnessKind`.
+    init(harnessKind: String) {
+        self =
+            switch harnessKind.lowercased() {
+            case "subagent", "local_agent", "remote_agent", "in_process_teammate", "local_workflow",
+                "collabagenttoolcall":
+                .delegatedTask
+            case "monitor": .monitor
+            case "timer": .scheduledTask
+            default: .backgroundTask
+            }
+    }
 }
 
 /// Structured metadata distinguishing an automated wake turn from a human-typed message.
@@ -584,7 +597,6 @@ struct AskPendingBackgroundTask: Identifiable, Hashable, Sendable {
     var startedAt = Date()
     var command: String? = nil
     var output: String? = nil
-    var childThreadID: UUID? = nil
 }
 
 /// Delivery strategy when enqueueing a reactive wake turn.

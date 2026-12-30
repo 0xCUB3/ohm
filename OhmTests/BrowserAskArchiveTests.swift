@@ -14,12 +14,13 @@ import XCTest
 final class BrowserAskArchiveTests: XCTestCase {
     private let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     private lazy var archive = OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
+    private weak var lastStore: AskSessionStore?
 
     override func tearDown() async throws {
         try? FileManager.default.removeItem(at: dir)
     }
 
-    /// A store that keeps its chats in this test's own folder, as it finds them there.
+    /// A store that keeps its chats in this test's own folder, as it finds them there once the last one quit.
     private func makeStore(
         local: (any BrowserAskBackend)? = nil,
         remote: any BrowserAskBackend = TestBrowserAskBackend(takesAnswers: true, receipts: [:]),
@@ -27,12 +28,16 @@ final class BrowserAskArchiveTests: XCTestCase {
         archive: OhmLocalArchive<[BrowserAskThread]>? = nil, lastFolders: AskLastFolders = .shared,
         reconnectDelays: [Duration] = AskSessionStore.reconnectDelays
     ) -> AskSessionStore {
-        AskSessionStore(
+        lastStore?.saveNow()
+        let store = AskSessionStore(
             local: local, remote: remote, deviceLink: deviceLink, archive: archive ?? self.archive,
             lastFolders: lastFolders, reconnectDelays: reconnectDelays)
+        lastStore = store
+        return store
     }
 
     private func persistedThreads() -> [BrowserAskThread]? {
+        lastStore?.saveNow()
         let indexArchive = OhmLocalArchive<AskThreadIndex>(url: dir.appending(path: "index.json"))
         guard let index = indexArchive.read() else { return archive.read() }
         return index.threads.map { summary in
@@ -421,6 +426,53 @@ final class BrowserAskArchiveTests: XCTestCase {
         await backend.waitForRun()
         XCTAssertEqual(backend.requests.last?.boundTabID, tabID)
         reopened.stop(thread.id)
+    }
+
+    func testAFieldStartsWhereItWasToldAndSendsAllItHoldsOnce() async throws {
+        let backend = Self.makeReadyEventStreamBackend()
+        let store = makeStore(local: backend)
+        let (space, locked, tabID) = (UUID(), UUID(), UUID())
+        store.isSpaceLocked = { $0 == locked }
+        await store.refreshProviders()
+
+        // Choosing where to start saves no chat, and what was written for one folder waits while another shows.
+        store.setFolder(AskFolder(path: "/work/app"), for: space)
+        store.setDraft("For the app", for: space)
+        store.prepareNew(in: space, folder: AskFolder(path: "/work/site"))
+        XCTAssertEqual(store.draft(for: space), "")
+        store.prepareNew(in: space, folder: AskFolder(path: "/work/app"))
+        XCTAssertEqual(store.draft(for: space), "For the app")
+        XCTAssertTrue(store.threads.isEmpty)
+        let id = store.startThread(in: space).id
+        XCTAssertEqual(store.thread(id)?.workspacePath, "/work/app")
+        XCTAssertEqual(store.composers[space], nil)
+
+        func submit(_ prompt: String, tabs: [BrowserAskPageContext.Source] = []) -> UUID? {
+            guard case .sent(let id) = store.submitComposer(of: id, saying: prompt, tabs: tabs) else { return nil }
+            return id
+        }
+        store.setAttachedPage(BrowserAskPageContext(link: nil, title: "Secret", spaceID: locked), for: id)
+        XCTAssertNil(submit("What does it say?"), "A page of a locked Space never goes along.")
+        XCTAssertEqual(store.draft(for: id), "For the app")
+
+        // An excerpt put back for editing goes along beside the tabs attached since.
+        let excerpt = BrowserAskPageContext.Source(
+            id: UUID(), address: "https://example.com/a", title: "A", excerpt: "Quoted", spaceID: space)
+        let tab = BrowserAskPageContext.Source(id: tabID, address: "https://example.com/b", title: "B", spaceID: space)
+        store.setAttachedPage(
+            BrowserAskPageContext(link: nil, title: "A", spaceID: space, sources: [excerpt]), for: id)
+        XCTAssertEqual(submit("For the app", tabs: [tab]), id)
+        await backend.waitForRun()
+        XCTAssertEqual(backend.requests.last?.page?.sources, [excerpt, tab])
+        XCTAssertEqual(store.composers[id] ?? .init(), .init())
+
+        // Nothing was answered yet, so there is nothing to fork from, and the field keeps the message.
+        store.setDraft("/fork Try again", for: id)
+        guard case .refused(_?) = store.submitComposer(of: id, saying: "/fork Try again") else {
+            return XCTFail("A fork that can't start says why.")
+        }
+        XCTAssertEqual(store.draft(for: id), "/fork Try again")
+        store.stop(id)
     }
 
     func testATabTakenOutStaysOutUntilThePersonPutsThatTabBack() async throws {
@@ -1737,12 +1789,6 @@ final class BrowserAskArchiveTests: XCTestCase {
             OrbitAskHandoffRow.transition(from: restored[1], to: restored[2], fallbackProviderID: nil, ask: store))
         XCTAssertNotNil(move.from.deviceSymbol)
         XCTAssertNotNil(move.to.deviceSymbol)
-        let moved = makeThread(
-            "Move", turns: [local], hostDeviceID: remote.host?.deviceID, providerID: "codex", modelID: "gpt-5.2")
-        XCTAssertEqual(OrbitAskHandoffRow.pendingTransition(for: moved, ask: store)?.to, move.to)
-
-        let switched = makeThread("Switch", turns: [first], providerID: "codex-2", modelID: "gpt-5.2")
-        XCTAssertNotNil(OrbitAskHandoffRow.pendingTransition(for: switched, ask: store))
 
         for (raw, expected) in [
             ("GPT-5.2", "GPT-5.2"), ("OpenAI GPT-5.2", "GPT-5.2"), ("Gemini 3 Pro", "Gemini 3 Pro"),
@@ -2608,7 +2654,6 @@ final class BrowserAskArchiveTests: XCTestCase {
         keep(.handsFree)
         store.setWorkspace("/work/app", for: moved)
         XCTAssertEqual(store.dial(of: moved), .ask)
-        XCTAssertNil(store.startingFolder(in: store.thread(moved)?.spaceID))
         store.setWorkspace(nil, for: moved)
         store.setWorkspace("/work/app", for: moved)
         XCTAssertEqual(store.dial(of: moved), .handsFree)
@@ -3471,8 +3516,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         }
 
         // Background task keeps thread in waitingForBackground while idle, then wakes to working.
-        store.registerBackgroundTask(
-            AskPendingBackgroundTask(id: "job-1", source: .backgroundTask, title: "Build"), in: thread.id)
+        TestPendingWork(in: store).jobs[thread.id] = [AskPendingBackgroundTask(id: "job-1", title: "Build")]
         XCTAssertTrue(store.isWaitingForBackgroundWork(for: thread.id))
         store.cancelBackgroundTask(id: "job-1", in: thread.id)
         XCTAssertFalse(store.isWaitingForBackgroundWork(for: thread.id))
@@ -3520,7 +3564,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         store.stop(thread.id)
     }
 
-    func testForkMergeBackSnoozeAndSetModelPreservesGlobalDefault() async throws {
+    func testForkAndSetModelPreservesGlobalDefault() async throws {
         let sonnet = BrowserAskModel(
             id: "sonnet", title: "Sonnet", efforts: [], defaultEffortID: "medium", isDefault: true)
         let opus = BrowserAskModel(
@@ -3559,16 +3603,6 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(forked.turns.map(\.prompt), ["One"])
         XCTAssertFalse(forked.isRunning)
         XCTAssertTrue(localBackend.requests.isEmpty)
-
-        // mergeBackThread appends a structured .system handoff turn when workspaces match.
-        XCTAssertTrue(store.mergeBackThread(forked.id, into: source.id, summary: "Adopted approach A"))
-        let merged = try XCTUnwrap(store.thread(source.id)?.turns.last)
-        XCTAssertEqual(merged.wakeNotification?.source, .system)
-        XCTAssertEqual(merged.wakeNotification?.outcome, "merged")
-        XCTAssertEqual(merged.wakeNotification?.taskIDs, [forked.id.uuidString])
-
-        let otherWS = store.startThread(in: spaceID, workspacePath: dir.appending(path: "other").path)
-        XCTAssertFalse(store.mergeBackThread(forked.id, into: otherWS.id, summary: "Should fail"))
     }
 
     func testAskFailureQualifiesRemoteHostAndAvoidsAccessibilityFalsePositive() {

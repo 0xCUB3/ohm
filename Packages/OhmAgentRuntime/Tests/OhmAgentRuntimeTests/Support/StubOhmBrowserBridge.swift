@@ -18,18 +18,21 @@ extension StubOhmBrowserBridge {
     func closeTab(id: UUID) async -> Bool { false }
     func focusTab(id: UUID) async -> Bool { false }
     func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool { false }
-    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
-        -> AgentSnapshotResult
+    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?)
+        async throws -> AgentSnapshotResult
     {
         throw BrowserBridgeError.noActiveTab
     }
-    func readPage(tabID: UUID) async throws -> AgentPageReadResult {
+    func readPage(tabID: UUID, options: AgentPageReadOptions) async throws -> AgentPageReadResult {
         throw BrowserBridgeError.noActiveTab
     }
-    func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
+    func act(
+        tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?,
+        place: AgentActPlace
+    ) async throws -> AgentActResult {
         throw BrowserBridgeError.noActiveTab
     }
-    func screenshot(tabID: UUID, annotated: Bool) async throws -> Data { Data() }
+    func screenshot(tabID: UUID, annotated: Bool, fullPage: Bool) async throws -> Data { Data() }
     func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String { "" }
 }
 

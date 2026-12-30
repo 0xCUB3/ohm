@@ -1577,12 +1577,6 @@ final class OhmLinkedMemoryBackend: BrowserMemoryBackend {
         try await send(.summary, for: access)
     }
 
-    func blocks(matching query: String, scope: BrowserMemoryScope?, for access: BrowserMemoryAccess) async throws
-        -> [BrowserMemoryBlockRow]
-    {
-        try await send(.blocks(query: query, shared: scope.map { $0 == .shared }), for: access)
-    }
-
     func remember(_ text: String, scope: BrowserMemoryScope, for access: BrowserMemoryAccess) async throws {
         let _: Bool = try await send(.remember(text: text, shared: scope == .shared), for: access)
     }

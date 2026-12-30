@@ -30,13 +30,13 @@ struct OhmVaultRuntimeTests {
             return true
         }
         func focusTab(id: UUID) async -> Bool { true }
-        func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
-            -> AgentSnapshotResult
+        func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?)
+            async throws -> AgentSnapshotResult
         {
             AgentSnapshotResult(
                 tree: "", diff: "", generation: 1, url: "https://github.com/login", title: "Login", refsCount: 0)
         }
-        func readPage(tabID: UUID) async throws -> AgentPageReadResult {
+        func readPage(tabID: UUID, options: AgentPageReadOptions) async throws -> AgentPageReadResult {
             AgentPageReadResult(title: "Login", url: "https://github.com/login", paragraphs: [], links: [])
         }
 

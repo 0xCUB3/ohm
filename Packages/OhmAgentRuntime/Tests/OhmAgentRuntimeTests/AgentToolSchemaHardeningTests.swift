@@ -130,22 +130,20 @@ private actor HardeningTestBridge: StubOhmBrowserBridge {
             ?? AgentTabSummary(
                 id: tabID, title: "", urlString: url?.absoluteString ?? "", isPrivate: false, isActive: true)
     }
-    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
-        -> AgentSnapshotResult
+    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?)
+        async throws -> AgentSnapshotResult
     {
         snapshotResult
     }
-    func readPage(tabID: UUID) async throws -> AgentPageReadResult {
+    func readPage(tabID: UUID, options: AgentPageReadOptions) async throws -> AgentPageReadResult {
         if let readPageDelay {
             try await Task.sleep(for: readPageDelay)
         }
         return pageResult
     }
-    func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
-        try await act(tabID: tabID, ref: ref, action: action, text: text, clearFirst: false, expectedGeneration: nil)
-    }
     func act(
-        tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?
+        tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?,
+        place: AgentActPlace
     ) async throws -> AgentActResult {
         recordedExpectedGenerations.append(expectedGeneration)
         if rejectStaleGeneration, let expectedGeneration, expectedGeneration != snapshotResult.generation {
@@ -161,12 +159,6 @@ private actor HardeningTestBridge: StubOhmBrowserBridge {
         return OhmJSON.string([
             "title": tabs[0].title, "text": pageResult.paragraphs.joined(separator: " "), "hasCardFields": false,
         ])
-    }
-    func evaluateScript(tabID: UUID, expression: String) async throws -> String {
-        try await evaluateScript(tabID: tabID, expression: expression, inPageWorld: false, expectedOrigin: nil)
-    }
-    func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool) async throws -> String {
-        try await evaluateScript(tabID: tabID, expression: expression, inPageWorld: inPageWorld, expectedOrigin: nil)
     }
     func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool, expectedOrigin: String?) async throws
         -> String
@@ -359,7 +351,6 @@ struct AgentToolSchemaHardeningTests {
         struct UnverifiedBridge: StubOhmBrowserBridge {
             let tabID = UUID()
             func activeTabID() async -> UUID? { tabID }
-            func evaluateScript(tabID: UUID, expression: String) async throws -> String { "\"unchecked\"" }
         }
 
         let bridge = UnverifiedBridge()
@@ -374,13 +365,6 @@ struct AgentToolSchemaHardeningTests {
                 expectedOrigin: "https://app.example"
             )
         }
-        let unchecked = try await bridge.evaluateScript(
-            tabID: bridge.tabID,
-            expression: "1 + 1",
-            inPageWorld: false,
-            expectedOrigin: nil
-        )
-        #expect(unchecked == "\"unchecked\"")
     }
 
     @Test("Numeric argument parsing rejects NaN, infinities, overflow, booleans, and clamps limits")

@@ -23,7 +23,7 @@ extension MobileBrowserRootModel {
     }
 
     /// What is written goes by the chat, or by the Space while it has a new one.
-    private var composerID: UUID? { shownChat?.id ?? browser.shownSpace?.id }
+    var composerID: UUID? { shownChat?.id ?? browser.shownSpace?.id }
 
     /// The tabs that go with the next prompt beside its page. Ones attached in
     /// another Space stay out of it.

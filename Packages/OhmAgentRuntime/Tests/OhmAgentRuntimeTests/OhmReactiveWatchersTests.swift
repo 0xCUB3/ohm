@@ -510,7 +510,7 @@ private final class EventLog<T: Sendable>: Sendable {
     func append(_ item: T) { storage.withLock { $0.append(item) } }
 }
 
-private final class StubLifecycleHost: AgentOrchestrationHost, AgentThreadLifecycleHost, @unchecked Sendable {
+private final class StubLifecycleHost: AgentOrchestrationHost, @unchecked Sendable {
     let events = Mutex<[String]>([])
     func capabilities(search: String?) async throws -> AgentOrchestratorCapabilities {
         throw AgentDelegationError.unavailable
@@ -535,7 +535,4 @@ private final class StubLifecycleHost: AgentOrchestrationHost, AgentThreadLifecy
     func threadSend(_ request: AgentThreadSendRequest) async throws -> AgentThreadSendResult {
         throw AgentDelegationError.unavailable
     }
-    func enqueueWake(
-        source: String, outcome: String, summary: String, taskIDs: [String], prompt: String, mode: String
-    ) async {}
 }

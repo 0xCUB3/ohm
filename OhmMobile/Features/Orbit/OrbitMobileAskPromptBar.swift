@@ -180,9 +180,8 @@ struct OrbitMobilePromptOptions: View {
 
     /// The provider and model the next prompt runs on.
     private var selection: ModelSelection? {
-        guard let ask else { return nil }
-        let metadata = model.shownChatID.flatMap { ask.threadMetadata($0) }
-        let (id, modelID, effortID) = metadata.map(ask.selection) ?? ask.defaultSelection(for: model.askFolder)
+        guard let ask, let chat = model.askChat else { return nil }
+        let (id, modelID, effortID) = ask.selection(of: chat)
         guard
             let provider = ask.provider(id, for: model.askMac?.id)
                 ?? providers.first(where: \.isReady) ?? providers.first

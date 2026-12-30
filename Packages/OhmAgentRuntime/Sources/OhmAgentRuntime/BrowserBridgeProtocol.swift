@@ -817,14 +817,11 @@ public protocol OhmBrowserBridge: Sendable {
     func focusTab(id: UUID) async -> Bool
     func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool
     func navigate(tabID: UUID, action: String, url: URL?) async throws -> AgentTabSummary
-    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
-        -> AgentSnapshotResult
     func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?)
         async throws -> AgentSnapshotResult
     /// The outline this agent was last shown of the document `tabID` still shows, without looking at the page again. Its
     /// refs are refused as stale if another agent has outlined the page since.
     func cachedSnapshot(for tabID: UUID) async -> AgentTabOutline?
-    func readPage(tabID: UUID) async throws -> AgentPageReadResult
     func readPage(tabID: UUID, options: AgentPageReadOptions) async throws -> AgentPageReadResult
     func transcript(tabID: UUID, language: String?, offset: Int, maxChars: Int) async throws -> PageTranscript
     /// The tab's media, and what is said in the main one around a moment, without playing, seeking or showing anything.
@@ -843,10 +840,6 @@ public protocol OhmBrowserBridge: Sendable {
     func openHiddenCopy(of url: URL, like source: UUID?) async throws -> AgentTabSummary
     /// The search page address the person's default search engine opens for `query`, or nil when unavailable.
     func searchAddress(for query: String) async -> URL?
-    func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult
-    func act(tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool) async throws -> AgentActResult
-    func act(tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?)
-        async throws -> AgentActResult
     func act(
         tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?,
         place: AgentActPlace
@@ -860,7 +853,6 @@ public protocol OhmBrowserBridge: Sendable {
     func library(_ list: String, matching query: String, offset: Int, limit: Int) async throws -> String
     func savePDF(tabID: UUID) async throws -> URL
     func waitForNavigationSettle(tabID: UUID, timeoutMs: Int) async
-    func screenshot(tabID: UUID, annotated: Bool) async throws -> Data
     func screenshot(tabID: UUID, annotated: Bool, fullPage: Bool) async throws -> Data
     func picture(tabID: UUID, fullPage: Bool, ref: String?, selector: String?) async throws -> BrowserPagePicture
     func picture(
@@ -877,8 +869,6 @@ public protocol OhmBrowserBridge: Sendable {
         remember: @Sendable (UUID) async throws -> (note: SpaceSetupReport.Item, forget: @Sendable () async -> Void)?
     ) async throws -> SpaceSetupReport
     func controlAdBlocker(action: String, values: [String]) async throws -> String
-    func evaluateScript(tabID: UUID, expression: String) async throws -> String
-    func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool) async throws -> String
     /// Fails closed if the tab's live committed origin no longer equals `expectedOrigin` when non-nil.
     func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool, expectedOrigin: String?) async throws
         -> String
@@ -957,13 +947,6 @@ extension OhmBrowserBridge {
         _ = access
         throw BrowserBridgeError.unsupportedAction("ohm_repair(undo:\(record.actionKind))")
     }
-    public func evaluateScript(tabID: UUID, expression: String) async throws -> String {
-        throw BrowserBridgeError.unsupportedAction("evaluateScript")
-    }
-    public func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool) async throws -> String {
-        guard !inPageWorld else { throw BrowserBridgeError.unsupportedAction("evaluateScript(world: page)") }
-        return try await evaluateScript(tabID: tabID, expression: expression)
-    }
     public func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool, expectedOrigin: String?)
         async throws -> String
     {
@@ -971,7 +954,7 @@ extension OhmBrowserBridge {
             throw BrowserBridgeError.unsupportedAction(
                 "Origin-verified script evaluation is not supported by this bridge")
         }
-        return try await evaluateScript(tabID: tabID, expression: expression, inPageWorld: inPageWorld)
+        throw BrowserBridgeError.unsupportedAction("evaluateScript")
     }
     public func recall(query: String, sources: Set<RecallHit.Source>, access: MemoryAccessContext, limit: Int) async
         -> [[RecallHit]]
@@ -979,9 +962,6 @@ extension OhmBrowserBridge {
     public func searchBrowserHistory(
         query: String, since: Date?, limit: Int, access: MemoryAccessContext
     ) async -> [AgentHistoryEntry] { [] }
-    public func screenshot(tabID: UUID, annotated: Bool, fullPage: Bool) async throws -> Data {
-        try await screenshot(tabID: tabID, annotated: annotated)
-    }
     public func picture(tabID: UUID, fullPage: Bool, ref: String?, selector: String?) async throws
         -> BrowserPagePicture
     {
@@ -1006,9 +986,6 @@ extension OhmBrowserBridge {
         -> PageDevToolsInspection
     { throw BrowserBridgeError.unsupportedAction("browser_inspect") }
     public func newDevErrors(for tabID: UUID) async -> [String] { [] }
-    public func readPage(tabID: UUID, options: AgentPageReadOptions) async throws -> AgentPageReadResult {
-        try await readPage(tabID: tabID)
-    }
     public func transcript(tabID: UUID, language: String?, offset: Int, maxChars: Int) async throws -> PageTranscript {
         throw BrowserBridgeError.unsupportedAction("transcript")
     }
@@ -1043,31 +1020,7 @@ extension OhmBrowserBridge {
     public func navigate(tabID: UUID, action: String, url: URL?) async throws -> AgentTabSummary {
         throw BrowserBridgeError.unsupportedAction("navigate(\(action))")
     }
-    public func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?)
-        async throws -> AgentSnapshotResult
-    {
-        try await snapshot(tabID: tabID, interactiveOnly: interactiveOnly, showHidden: showHidden, selector: selector)
-    }
     public func cachedSnapshot(for tabID: UUID) async -> AgentTabOutline? { nil }
-    public func act(tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool) async throws
-        -> AgentActResult
-    {
-        try await act(tabID: tabID, ref: ref, action: action, text: text)
-    }
-    public func act(
-        tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?
-    ) async throws -> AgentActResult {
-        try await act(tabID: tabID, ref: ref, action: action, text: text, clearFirst: clearFirst)
-    }
-    public func act(
-        tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?,
-        place: AgentActPlace
-    ) async throws -> AgentActResult {
-        guard place == AgentActPlace() else { throw BrowserBridgeError.unsupportedAction(action) }
-        return try await act(
-            tabID: tabID, ref: ref, action: action, text: text, clearFirst: clearFirst,
-            expectedGeneration: expectedGeneration)
-    }
     public func ref(at point: CGPoint?, tabID: UUID) async throws -> PageRef {
         throw BrowserBridgeError.unsupportedAction("act at a point")
     }
@@ -1103,5 +1056,35 @@ extension OhmBrowserBridge {
     }
     public func controlAdBlocker(action: String, values: [String]) async throws -> String {
         throw BrowserBridgeError.unsupportedAction("browser_adblock")
+    }
+}
+
+// MARK: - Conveniences
+
+/// The usual calls with fewer arguments. Each forwards to the one method a bridge implements, so none is ever dropped.
+extension OhmBrowserBridge {
+    public func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
+        -> AgentSnapshotResult
+    {
+        try await snapshot(
+            tabID: tabID, interactiveOnly: interactiveOnly, showHidden: showHidden, selector: selector, rootRef: nil)
+    }
+    public func readPage(tabID: UUID) async throws -> AgentPageReadResult {
+        try await readPage(tabID: tabID, options: AgentPageReadOptions())
+    }
+    public func act(
+        tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool = false,
+        expectedGeneration: Int? = nil
+    ) async throws -> AgentActResult {
+        try await act(
+            tabID: tabID, ref: ref, action: action, text: text, clearFirst: clearFirst,
+            expectedGeneration: expectedGeneration, place: AgentActPlace())
+    }
+    public func screenshot(tabID: UUID, annotated: Bool) async throws -> Data {
+        try await screenshot(tabID: tabID, annotated: annotated, fullPage: false)
+    }
+    public func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool = false) async throws -> String {
+        try await evaluateScript(
+            tabID: tabID, expression: expression, inPageWorld: inPageWorld, expectedOrigin: nil)
     }
 }

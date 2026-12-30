@@ -141,9 +141,8 @@ final class AskSessionStoreLazyArchiveTests: XCTestCase {
         let activeTurnID = try XCTUnwrap(store.thread(thread.id)?.runningTurn?.id)
         let genBefore = store.currentCancellationGeneration(for: thread.id)
 
-        store.registerBackgroundTask(
-            AskPendingBackgroundTask(id: "bg-1", source: .backgroundTask, title: "Build"),
-            in: thread.id)
+        let work = TestPendingWork(in: store)
+        work.jobs[thread.id] = [AskPendingBackgroundTask(id: "bg-1", title: "Build")]
         let wakeID = try XCTUnwrap(
             store.enqueueWake(
                 AskWakeNotification(source: .delegatedTask, outcome: "done", summary: "Child done", taskIDs: ["c-1"]),
@@ -153,13 +152,13 @@ final class AskSessionStoreLazyArchiveTests: XCTestCase {
         store.stop(thread.id, turn: UUID())
         XCTAssertEqual(store.currentCancellationGeneration(for: thread.id), genBefore)
         XCTAssertEqual(store.wakeDeliveryState(for: wakeID), .pending)
-        XCTAssertEqual(store.pendingBackgroundTasksByThread[thread.id]?.count, 1)
+        XCTAssertEqual(work.cancelledIDs, [])
 
         // Matching stop increments generation and disposes pending wakes and jobs.
         store.stop(thread.id, turn: activeTurnID)
         XCTAssertGreaterThan(store.currentCancellationGeneration(for: thread.id), genBefore)
         XCTAssertEqual(store.wakeDeliveryState(for: wakeID), .disposed)
-        XCTAssertNil(store.pendingBackgroundTasksByThread[thread.id])
+        XCTAssertEqual(work.cancelledIDs, ["bg-1"])
 
         // Late completion from the older generation must not enqueue a wake.
         XCTAssertNil(
@@ -167,29 +166,6 @@ final class AskSessionStoreLazyArchiveTests: XCTestCase {
                 AskWakeNotification(source: .backgroundTask, outcome: "done", summary: "Stale", taskIDs: ["bg-1"]),
                 prompt: "Stale wake", in: thread.id, mode: .immediate, generation: genBefore))
         XCTAssertEqual(store.thread(thread.id)?.turns.count, 1)
-    }
-
-    func testMergeBackThreadDoesNotClobberRunningDestinationTurn() async throws {
-        let backend = makeBackend(ready: true)
-        let store = makeStore(local: backend)
-        await store.refreshProviders()
-
-        let spaceID = UUID()
-        let workspace = dir.appending(path: "repo").path
-        let source = store.startThread(in: spaceID, workspacePath: workspace)
-        let target = store.startThread(in: spaceID, workspacePath: workspace)
-        store.send("Run task", in: target.id)
-        await backend.waitForRun()
-        let runningID = try XCTUnwrap(store.thread(target.id)?.runningTurn?.id)
-
-        XCTAssertTrue(store.mergeBackThread(source.id, into: target.id, summary: "Branch result"))
-        XCTAssertTrue(store.thread(target.id)?.isRunning == true)
-        XCTAssertEqual(store.thread(target.id)?.runningTurn?.id, runningID)
-        XCTAssertEqual(store.thread(target.id)?.turns.count, 1)
-
-        // The running turn stays stoppable.
-        store.stop(target.id, turn: runningID)
-        XCTAssertFalse(store.thread(target.id)?.isRunning == true)
     }
 
     func testFailedThreadWriteSkipsIndexCommitAndPreservesExistingIndex() throws {

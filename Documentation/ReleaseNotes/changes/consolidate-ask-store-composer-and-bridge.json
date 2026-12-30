@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "consolidate-ask-store-composer-and-bridge",
+      "category": "internal",
+      "message": "Agents on Mac, iPhone and iPad share one way to save chats, send messages and track background jobs.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

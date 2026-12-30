@@ -258,8 +258,8 @@ private actor CLIFlagTestBridge: StubOhmBrowserBridge {
         lastInspectPoint = (x, y)
         return PageDevToolsInspection(found: false, error: "ok")
     }
-    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
-        -> AgentSnapshotResult
+    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?)
+        async throws -> AgentSnapshotResult
     {
         AgentSnapshotResult(
             tree: "[e1] button \"Save -10\"", diff: "", generation: 1, url: "https://demo.test/", title: "Demo",
@@ -270,7 +270,10 @@ private actor CLIFlagTestBridge: StubOhmBrowserBridge {
         if let name = query.name { resolvedNames.append(name) }
         return ref
     }
-    func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
+    func act(
+        tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?,
+        place: AgentActPlace
+    ) async throws -> AgentActResult {
         callCount += 1
         return AgentActResult(ok: true, ref: ref, action: action)
     }

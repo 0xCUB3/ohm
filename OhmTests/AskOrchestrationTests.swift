@@ -995,9 +995,8 @@ final class AskOrchestrationTests: XCTestCase {
 
         // Background task with earlier start time puts parent into Waiting state with exact timestamp.
         let started = Date().addingTimeInterval(-180)
-        store.registerBackgroundTask(
-            AskPendingBackgroundTask(id: "job-wait", source: .backgroundTask, title: "Build", startedAt: started),
-            in: parent.id)
+        let work = TestPendingWork(in: store)
+        work.jobs[parent.id] = [AskPendingBackgroundTask(id: "job-wait", title: "Build", startedAt: started)]
         XCTAssertTrue(store.isWaitingForBackgroundWork(for: parent.id))
         XCTAssertEqual(store.waitingSince(for: parent.id), started)
         XCTAssertEqual(store.effectiveLifecycleState(of: try XCTUnwrap(store.thread(parent.id))), .waiting)
@@ -1264,7 +1263,7 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertEqual(turn.reasoning, "Looking.")
     }
 
-    func testCancelBackgroundTaskInvokesWatcherHookAndDisposesMatchingWakes() async throws {
+    func testCancelBackgroundTaskEndsItsJobAndDisposesMatchingWakes() async throws {
         let backend = makeBackend()
         let store = makeStore(local: backend)
         await store.refreshProviders()
@@ -1277,21 +1276,10 @@ final class AskOrchestrationTests: XCTestCase {
         backend.finish(threadID: parent.id)
         while store.thread(parent.id)?.isRunning == true { await Task.yield() }
 
-        var cancelledPairs: [(UUID, String)] = []
-        var cancelledAllThreads: [UUID] = []
-        store.orchestration.onCancelBackgroundTask = { threadID, taskID in
-            cancelledPairs.append((threadID, taskID))
-        }
-        store.orchestration.onCancelAllBackgroundTasks = { threadID in
-            cancelledAllThreads.append(threadID)
-        }
-
-        store.registerBackgroundTask(
-            AskPendingBackgroundTask(id: "job-1", source: .backgroundTask, title: "Build"),
-            in: parent.id)
-        store.registerBackgroundTask(
-            AskPendingBackgroundTask(id: "job-2", source: .backgroundTask, title: "Lint"),
-            in: parent.id)
+        let work = TestPendingWork(in: store)
+        work.jobs[parent.id] = [
+            AskPendingBackgroundTask(id: "job-1", title: "Build"), AskPendingBackgroundTask(id: "job-2", title: "Lint"),
+        ]
         let wake1 = try XCTUnwrap(
             store.enqueueWake(
                 AskWakeNotification(
@@ -1305,18 +1293,15 @@ final class AskOrchestrationTests: XCTestCase {
 
         // Cancelling one job stops only that watcher and disposes only its wake.
         store.cancelBackgroundTask(id: "job-1", in: parent.id)
-        XCTAssertEqual(cancelledPairs.count, 1)
-        XCTAssertEqual(cancelledPairs[0].0, parent.id)
-        XCTAssertEqual(cancelledPairs[0].1, "job-1")
+        XCTAssertEqual(work.cancelledIDs, ["job-1"])
         XCTAssertEqual(store.wakeDeliveryState(for: wake1), .disposed)
         XCTAssertEqual(store.wakeDeliveryState(for: wake2), .pending)
         XCTAssertTrue(store.isWaitingForBackgroundWork(for: parent.id))
         XCTAssertEqual(store.awaitedBackgroundTasks(for: parent.id).map(\.id), ["job-2"])
 
-        // Stopping all pending work cancels the remaining job, calls thread-wide cancel, and clears Waiting.
+        // Stopping all pending work cancels the remaining job and clears Waiting.
         store.cancelAllPendingWork(in: parent.id)
-        XCTAssertEqual(cancelledPairs.map(\.1), ["job-1", "job-2"])
-        XCTAssertEqual(cancelledAllThreads, [parent.id])
+        XCTAssertEqual(work.cancelledIDs, ["job-1", "job-2"])
         XCTAssertEqual(store.wakeDeliveryState(for: wake2), .disposed)
         XCTAssertFalse(store.isWaitingForBackgroundWork(for: parent.id))
     }
@@ -1383,7 +1368,7 @@ final class AskOrchestrationTests: XCTestCase {
         ]
         store.registerPendingWorkProvider(
             AskSessionStore.PendingWorkProvider(
-                id: "test-provider",
+                id: "test-schedules", endsWithTurn: false,
                 tasks: { threadID in threadID == parent.id ? liveTasks : [] },
                 cancelTask: { threadID, taskID in
                     guard threadID == parent.id else { return false }
@@ -1422,10 +1407,9 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertFalse(store.isWaitingForBackgroundWork(for: parent.id))
 
         // A Stop that ends a watch tells the agent which one won't report, and leaves what isn't its to end.
-        let watch = AskPendingBackgroundTask(id: "watch-3", source: .monitor, title: "wBlock #1298")
-        let schedule = AskPendingBackgroundTask(id: "sched-4", source: .scheduledTask, title: "Nightly check")
-        liveTasks = [watch, schedule]
-        store.orchestration.onCancelAllBackgroundTasks = { _ in liveTasks.removeAll { $0.source == .monitor } }
+        liveTasks = [AskPendingBackgroundTask(id: "sched-4", source: .scheduledTask, title: "Nightly check")]
+        let work = TestPendingWork(in: store)
+        work.jobs[parent.id] = [AskPendingBackgroundTask(id: "watch-3", source: .monitor, title: "wBlock #1298")]
         store.stop(parent.id)
         XCTAssertEqual(store.awaitedBackgroundTasks(for: parent.id).map(\.id), ["sched-4"])
         XCTAssertEqual(

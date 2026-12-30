@@ -55,9 +55,8 @@ struct OrbitAskChatActions {
 
     /// Shows an unsaved new chat draft in `folder`, or keeps the current draft and refocuses it.
     func start(in folder: AskFolder? = nil) {
-        let drafts = OrbitAskDraftState.shared(for: ask)
         if ask.current(in: spaceID) != nil || folder != nil {
-            drafts.prepareNew(in: spaceID, folder: folder, ask: ask)
+            ask.prepareNew(in: spaceID, folder: folder)
             ask.showNew(in: spaceID)
         }
         state.header.showsThreadList = false
@@ -130,34 +129,6 @@ struct OrbitAskThreadSidebar: View {
         let hostDeviceID: UUID?
         let workspacePath: String?
         let leaseHeldByUser: Bool
-    }
-
-    private final class RowSnapshotCache {
-        struct Key: Hashable {
-            let id: UUID
-            let groupID: String?
-        }
-
-        struct Signature: Equatable {
-            let updatedAt: Date
-            let title: String
-            let isPinned, isSettled, hostIsReachable: Bool
-            let status: BrowserAskLifecycleState
-            let providerSymbol: String
-            let providerID, hostName, workspacePath, spaceName, spaceSymbol, summary: String?
-            let hostDeviceID, lastTurnID: UUID?
-            let turnCount, minuteBucket: Int
-            let waitingSince, workingSince: Date?
-            let activeSubagentCount, totalSubagentCount: Int
-            let hasChildPendingApproval: Bool
-        }
-
-        var entries: [Key: (signature: Signature, snapshot: OrbitAskSidebarRowSnapshot)] = [:]
-
-        func prune(keeping validIDs: Set<UUID>) {
-            guard entries.count > validIDs.count * 2 + 32 else { return }
-            entries = entries.filter { validIDs.contains($0.key.id) }
-        }
     }
 
     /// What the list shows, which few of the words its chats get change.
@@ -289,7 +260,6 @@ struct OrbitAskThreadSidebar: View {
 
     @AppStorage(OrbitAskFolderFilter.groupsKey) private var groupsByFolder = false
     private let closedFolders = OrbitAskClosedFolders()
-    @State private var rowCache = RowSnapshotCache()
 
     private var ask: AskSessionStore { actions.ask }
     private var browser: BrowserStore? { actions.model?.browser }
@@ -409,7 +379,6 @@ struct OrbitAskThreadSidebar: View {
             includeSettledRows ? buckets.settled : buckets.settled.filter { $0.id == selectedThreadID }
         let chats = visibleChats + settledOpen
         let now = Date()
-        let minuteBucket = Int(now.timeIntervalSince1970 / 60)
         var rows: [OrbitAskSidebarRowSnapshot] = []
         rows.reserveCapacity(chats.count)
         var headers: [RowHeader] = []
@@ -417,8 +386,7 @@ struct OrbitAskThreadSidebar: View {
         for chat in chats {
             let subagents = ask.subagentSummary(for: chat.id)
             let state = ask.effectiveLifecycleState(of: chat, subagents: subagents)
-            rows.append(
-                snapshot(of: chat, now: now, minuteBucket: minuteBucket, subagents: subagents, state: state))
+            rows.append(snapshot(of: chat, now: now, subagents: subagents, state: state))
             headers.append(
                 RowHeader(
                     id: chat.id,
@@ -430,7 +398,6 @@ struct OrbitAskThreadSidebar: View {
                     workspacePath: chat.workspacePath,
                     leaseHeldByUser: chat.leaseHeldByUser))
         }
-        rowCache.prune(keeping: Set(chats.map(\.id)))
         return ListKey(
             ids: buckets.ids, rows: rows, headers: headers,
             summaries: groupsByFolder ? chats.map(\.shortLiveSummary) : [], folders: folders.map(\.id),
@@ -441,32 +408,12 @@ struct OrbitAskThreadSidebar: View {
     }
 
     private func snapshot(
-        of item: BrowserAskThread, group: AskFolderGroup? = nil, now: Date = Date(), minuteBucket: Int? = nil,
-        subagents precomputedSubagents: AskSessionStore.AskSubagentSummary? = nil,
-        state precomputedState: BrowserAskLifecycleState? = nil
+        of item: BrowserAskThread, group: AskFolderGroup? = nil, now: Date = Date(),
+        subagents: AskSessionStore.AskSubagentSummary? = nil, state: BrowserAskLifecycleState? = nil
     ) -> OrbitAskSidebarRowSnapshot {
-        let host = ask.host(of: item)
         let space = ask.spaceID(of: item).flatMap { $0 == spaceID ? nil : browser?.spaceModel($0) }
-        let provider = OrbitAskSidebarRowSnapshot.provider(of: item, in: ask)
-        let subagents = precomputedSubagents ?? ask.subagentSummary(for: item.id)
-        let state = precomputedState ?? ask.effectiveLifecycleState(of: item, subagents: subagents)
-        let signature = RowSnapshotCache.Signature(
-            updatedAt: item.updatedAt, title: item.title, isPinned: item.isPinned, isSettled: state == .settled,
-            hostIsReachable: host?.isReachable ?? false, status: state, providerSymbol: provider.symbol,
-            providerID: provider.id, hostName: host?.name, workspacePath: item.workspacePath,
-            spaceName: space?.settings.name,
-            spaceSymbol: space?.settings.symbol,
-            summary: group == nil ? item.questionPreview : item.shortLiveSummary, hostDeviceID: item.hostDeviceID,
-            lastTurnID: item.turns.last?.id, turnCount: item.turnCount,
-            minuteBucket: minuteBucket ?? Int(now.timeIntervalSince1970 / 60),
-            waitingSince: subagents.waitingSince, workingSince: item.runningTurn?.startedAt,
-            activeSubagentCount: subagents.activeCount, totalSubagentCount: subagents.totalCount,
-            hasChildPendingApproval: subagents.hasChildPendingApproval)
-        let cacheKey = RowSnapshotCache.Key(id: item.id, groupID: group?.id)
-        if let entry = rowCache.entries[cacheKey], entry.signature == signature { return entry.snapshot }
-        let built = OrbitAskSidebarRowSnapshot.from(thread: item, ask: ask, space: space, group: group, now: now)
-        rowCache.entries[cacheKey] = (signature, built)
-        return built
+        return .from(
+            thread: item, ask: ask, space: space, group: group, now: now, subagents: subagents, state: state)
     }
 
     // MARK: - Actions - Rows

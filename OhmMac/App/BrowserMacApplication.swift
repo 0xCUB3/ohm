@@ -331,7 +331,7 @@ final class BrowserMacApplication {
         }
         memoryPressure?.ohmIntelligence = { [unowned self] in OhmAIFeatures.shared.isEnabled ? intelligence : nil }
         memoryPressure?.onRelieve = { [unowned self] _ in
-            OhmOhmBrowserBridge.reapIdleAgentTabsAggressively(in: self)
+            OhmOhmBrowserBridge.reapAgentTabsUnderPressure(in: self)
         }
         memoryPressure?.start()
         // Clearing Context Awareness forgets what it taught, even before anyone opens Agents.
