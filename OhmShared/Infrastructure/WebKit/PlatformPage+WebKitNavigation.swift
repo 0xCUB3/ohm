@@ -3,8 +3,16 @@ import WebKit
 
 /// The page's navigation gates that read WebKit's own navigation objects.
 extension BrowserPlatformPage {
+    // MARK: - Static Variables
+
+    private static let blockedLoadSelector = NSSelectorFromString("blockedLoad")
+
+    // MARK: - Variables
+
     /// The WebKit port behind this page, or nil when another engine hosts it.
     var webKitEngine: BrowserWebKitPageEngine? { (pageEngine as any BrowserPageEngine) as? BrowserWebKitPageEngine }
+
+    // MARK: - Actions - Navigation
 
     /// Tells the core WebKit ended the page's web content process. The core
     /// decides whether WebKit reloads it now, once a window shows it, or
@@ -172,11 +180,11 @@ extension BrowserPlatformPage {
             return
         }
         decisionHandler(
-            BrowserNavigationDecider.decidePolicy(
+            BrowserNavigationResponseIntent.classify(
                 canShowMIMEType: navigationResponse.canShowMIMEType,
                 response: navigationResponse.response,
                 isForMainFrame: navigationResponse.isForMainFrame
-            )
+            ).policy
         )
     }
 
@@ -200,12 +208,14 @@ extension BrowserPlatformPage {
         return activeNavigation === navigation
     }
 
-    // MARK: - Actions - Shared Delegate Helpers
+    // MARK: - Actions - Navigation Delegate
 
-    private static let blockedLoadSelector = NSSelectorFromString("blockedLoad")
-
-    /// Records a blocked request reported by WebKit's private content-rule action callback.
-    func recordBlockedContentRuleAction(_ action: NSObject, forURL url: URL) {
+    /// WebKit names this only privately. A system without it reports nothing, and the page shows no count.
+    @objc(_webView:contentRuleListWithIdentifier:performedAction:forURL:)
+    func webView(
+        _ webView: WKWebView, contentRuleListWithIdentifier identifier: String, performedAction action: NSObject,
+        forURL url: URL
+    ) {
         typealias BooleanGetter = @convention(c) (AnyObject, Selector) -> Bool
         guard action.responds(to: Self.blockedLoadSelector),
             unsafeBitCast(action.method(for: Self.blockedLoadSelector), to: BooleanGetter.self)(
@@ -213,6 +223,28 @@ extension BrowserPlatformPage {
             let host = url.host()
         else { return }
         blockedRequests.record(host)
+    }
+
+    @objc(webView:didReceiveServerRedirectForProvisionalNavigation:)
+    func webView(
+        _ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation?
+    ) {
+        guard webView === webKitView, isCurrentNavigation(navigation), let redirectedURL = webView.url else { return }
+        prepareStorefront(for: redirectedURL)
+        navigationHistory.redirectLink(to: redirectedURL)
+        navigationReporter?.redirected(to: redirectedURL)
+    }
+
+    @objc(webView:didFailNavigation:withError:)
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation?, withError error: any Error) {
+        recordWebKitNavigationFailure(error, in: webView, replacedDocument: true, navigation: navigation)
+    }
+
+    @objc(webView:didFailProvisionalNavigation:withError:)
+    func webView(
+        _ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation?, withError error: any Error
+    ) {
+        recordWebKitNavigationFailure(error, in: webView, replacedDocument: false, navigation: navigation)
     }
 
     /// Resets per-document state shared by macOS and iOS when a provisional navigation begins.
@@ -310,10 +342,20 @@ extension BrowserPlatformPage {
     /// which `replacedDocument` when it came after the new document took the
     /// page's place. A navigation that became a download or was cancelled is
     /// no failure, and only ends.
-    func recordWebKitNavigationFailure(
-        _ error: any Error, replacedDocument: Bool, navigation: WKNavigation?, reporter: EnginePageReporter?
+    private func recordWebKitNavigationFailure(
+        _ error: any Error, in webView: WKWebView, replacedDocument: Bool, navigation: WKNavigation?
     ) {
-        guard isCurrentNavigation(navigation), let reporter else { return }
+        // A late WebKit callback must not reach the reporter of a replacement engine.
+        guard webView === webKitView else { return }
+        webKitEngine?.cancelPendingRestoreReload()
+        if isCurrentNavigation(navigation) {
+            navigationHistory.clearPendingLink()
+            #if os(macOS)
+                invalidateDesktopNavigation()
+            #endif
+        }
+        httpAuthenticationSession.authenticationFailed()
+        guard isCurrentNavigation(navigation), let reporter = navigationReporter else { return }
         activeNavigation = nil
         // A load that ends here commits no entry to take the core's identity.
         navigationHistory.expectEntry(nil)
@@ -337,7 +379,7 @@ extension BrowserPlatformPage {
         return true
     }
 
-    func receiveSharedCredentialMessage(_ scriptMessage: WKScriptMessage) {
+    func receiveCredentialMessage(_ scriptMessage: WKScriptMessage) {
         guard let webView = webKitView else { return }
         if forwardForeignScriptMessage(
             scriptMessage, in: webView, using: { $0.receiveCredentialMessage(scriptMessage) })
@@ -347,7 +389,7 @@ extension BrowserPlatformPage {
         credentialSession.receive(scriptMessage, in: webView)
     }
 
-    func receiveSharedCosmeticFilterMessage(_ scriptMessage: WKScriptMessage) {
+    func receiveCosmeticFilterMessage(_ scriptMessage: WKScriptMessage) {
         guard let webView = webKitView else { return }
         if forwardForeignScriptMessage(
             scriptMessage, in: webView, using: { $0.receiveCosmeticFilterMessage(scriptMessage) })

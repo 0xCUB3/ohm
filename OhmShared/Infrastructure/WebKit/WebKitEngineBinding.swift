@@ -175,7 +175,7 @@ final class WebKitEngineBinding: EngineBinding {
             // acting too, so a popup the person asked for stays theirs.
             let isAgents = !isPersons && enginePages.agents.isActing(in: opener.id)
             if isAgents { foreground = false }
-            let window = popup.wantsWindow && !isAgents ? source?.spaceID : nil
+            let window = popup.geometry != nil && !isAgents ? source?.spaceID : nil
         #else
             let window: UUID? = nil
         #endif
@@ -186,7 +186,7 @@ final class WebKitEngineBinding: EngineBinding {
         guard let page = adoptedOffers.removeValue(forKey: offerID) else {
             DiagnosticLog.popups.notice(
                 "The core gave the window page \(opener.id) asked for no page of its own "
-                    + "(window: \(popup.wantsWindow))")
+                    + "(window: \(popup.geometry != nil))")
             return nil
         }
         engines.core.drain()
@@ -281,7 +281,7 @@ final class WebKitEngineBinding: EngineBinding {
                         ContentBlockingApplies(spaceID: spaceID, origin: url.flatMap(SiteOrigin.init(url:))))) ?? true
             },
             ownsUserContentController: popup == nil, isPrivate: creation.isPrivate, restoring: creation.restoreState,
-            popupWindowGeometry: popup?.wantsWindow == true ? popup?.features.geometry : nil)
+            popupWindowGeometry: popup?.geometry)
     }
 
     private func mediaActivityMayHaveChanged(in webView: WKWebView?) {

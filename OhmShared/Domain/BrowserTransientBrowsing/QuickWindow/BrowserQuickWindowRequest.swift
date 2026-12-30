@@ -41,8 +41,6 @@ struct BrowserQuickWindowRequest: Hashable, Identifiable, Sendable {
     let openedPageID: UUID?
     /// Requested popup geometry from `window.open` features, if any.
     let geometry: BrowserQuickWindowGeometry?
-    /// The schemeless input validated for the initial palette navigation.
-    let paletteFallbackInput: String?
 
     var spaceID: UUID { spaceAssignment.spaceID }
 
@@ -57,8 +55,7 @@ struct BrowserQuickWindowRequest: Hashable, Identifiable, Sendable {
         targetWindowID: UUID? = nil,
         sourcePresentation: BrowserPeekSourcePresentation? = nil,
         openedPageID: UUID? = nil,
-        geometry: BrowserQuickWindowGeometry? = nil,
-        paletteFallbackInput: String? = nil
+        geometry: BrowserQuickWindowGeometry? = nil
     ) {
         self.id = id
         self.url = url
@@ -67,7 +64,6 @@ struct BrowserQuickWindowRequest: Hashable, Identifiable, Sendable {
         self.sourcePresentation = sourcePresentation
         self.openedPageID = openedPageID
         self.geometry = geometry
-        self.paletteFallbackInput = paletteFallbackInput
     }
 
     static func empty(

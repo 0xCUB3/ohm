@@ -22,7 +22,7 @@ protocol BrowserPageOwner: AnyObject, BrowserTabCopying, BrowserSpaceDataDeletin
         url: URL, in space: SpaceModel, presentation: TransientPresentation,
         engineNavigation: BrowserEngineNavigation?, opener: UUID?, onUserActivity: @escaping () -> Void,
         onDownloadOnlyNavigation: (() -> Void)?
-    ) -> BrowserPlatformTransientPageLease?
+    ) -> BrowserTransientPageLease?
     func hostAdoptedPage(_ opened: Engines.OpenedPage, as tab: BrowserPageTab, in space: SpaceModel, shows: Bool)
 }
 
@@ -172,7 +172,7 @@ extension BrowserPageOwner {
 extension BrowserPageOwner {
     func makePeekPageLease(
         request: BrowserPeekRequest, in space: SpaceModel, onDownloadOnlyNavigation: @escaping () -> Void
-    ) -> BrowserPlatformTransientPageLease? {
+    ) -> BrowserTransientPageLease? {
         guard request.assignment == BrowserSpaceRuntimeAssignment(space: space) else { return nil }
         let opener = request.engineNavigation?.sourcePageID ?? host.page(for: request.sourceTabID)?.corePage.id
         return host.peekPageLease(for: request) {

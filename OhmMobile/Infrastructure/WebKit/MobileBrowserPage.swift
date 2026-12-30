@@ -62,7 +62,6 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     }()
     @ObservationIgnored let permissionCenter: BrowserSitePermissionCenter
     @ObservationIgnored let serverTrustOverrides: BrowserServerTrustOverrideStore
-    @ObservationIgnored let navigationDecider: BrowserNavigationDecider
     @ObservationIgnored let popupCoordinator: BrowserPopupCoordinator
     @ObservationIgnored let externalSchemeCoordinator: BrowserExternalSchemeCoordinator
     /// Only an app-initiated load may reach a `file:` URL.
@@ -155,7 +154,6 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
             ruleLists: webKitPage.contentRuleLists, additionalRuleList: nil, blocksSite: webKitPage.blocksSite)
         spaceName = space.settings.name
         navigationContext = BrowserPageNavigationContext(tab: tab.state, spaceID: space.id, profileID: space.profileID)
-        navigationDecider = BrowserNavigationDecider()
         let externalSchemeCoordinator = BrowserExternalSchemeCoordinator(
             spaceID: space.id, spaceName: space.settings.name, permissionCenter: permissionCenter,
             prompt: { origin, destinationURL, requestedSpaceName in
@@ -516,10 +514,6 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         faviconSession.invalidate()
         reporter.heading(to: url)
     }
-    func recordNavigationFailure(_ error: any Error, replacedDocument: Bool, navigation: WKNavigation?) {
-        recordWebKitNavigationFailure(
-            error, replacedDocument: replacedDocument, navigation: navigation, reporter: reporter)
-    }
     func refreshNavigationState() {
         synchronizeNavigationHistory()
         reporter.stateChanged()
@@ -531,12 +525,6 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
 
     // MARK: - Actions - Script messages
 
-    func receiveCredentialMessage(_ scriptMessage: WKScriptMessage) {
-        receiveSharedCredentialMessage(scriptMessage)
-    }
-    func receiveCosmeticFilterMessage(_ scriptMessage: WKScriptMessage) {
-        receiveSharedCosmeticFilterMessage(scriptMessage)
-    }
     /// Popups share the opener's user content controller, so filter to own view.
     private func isOwnScriptMessage(_ scriptMessage: WKScriptMessage) -> Bool { scriptMessage.webView === webView }
     private func receiveLinkActivationMessage(_ message: WKScriptMessage) {

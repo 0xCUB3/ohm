@@ -1,15 +1,26 @@
 import Foundation
 import UniformTypeIdentifiers
+import WebKit
 
-enum BrowserNavigationResponseIntent: Equatable {
-    case display
-    case download
-
+struct BrowserNavigationResponseIntent: Equatable, Sendable {
     // MARK: - Static Variables
+
+    static let display = Self(policy: .allow)
+    static let download = Self(policy: .download)
 
     private static let pageMIMETypes: Set<String> = ["text/html", "application/xhtml+xml"]
     /// The HTTP statuses whose responses carry no body to save.
     private static let bodilessStatuses: Set<Int> = [204, 205, 304]
+
+    // MARK: - Variables
+
+    let policy: WKNavigationResponsePolicy
+
+    // MARK: - Initializers
+
+    private init(policy: WKNavigationResponsePolicy) {
+        self.policy = policy
+    }
 
     // MARK: - Actions - Classification
 

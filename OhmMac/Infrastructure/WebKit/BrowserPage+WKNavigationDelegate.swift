@@ -41,27 +41,6 @@ extension BrowserPage: WKNavigationDelegate {
         webKitAdapter?.webKitPage.resetAutomaticDownloads()
     }
 
-    /// WebKit names this only privately. A system without it reports nothing, and the page shows no count.
-    @objc(_webView:contentRuleListWithIdentifier:performedAction:forURL:)
-    func webView(
-        _ webView: WKWebView, contentRuleListWithIdentifier identifier: String, performedAction action: NSObject,
-        forURL url: URL
-    ) {
-        recordBlockedContentRuleAction(action, forURL: url)
-    }
-
-    func webView(
-        _ webView: WKWebView,
-        didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation?
-    ) {
-        guard isCurrentNavigation(navigation),
-            let redirectedURL = webView.url
-        else { return }
-        prepareStorefront(for: redirectedURL)
-        navigationHistory.redirectLink(to: redirectedURL)
-        webKitAdapter?.reporter?.redirected(to: redirectedURL)
-    }
-
     func webView(
         _ webView: WKWebView,
         decidePolicyFor navigationAction: WKNavigationAction,
@@ -75,8 +54,8 @@ extension BrowserPage: WKNavigationDelegate {
                 Self.installNoteBridge(in: webView.configuration.userContentController)
             }
         }
-        let decision = navigationDecider.decision(
-            for: navigationAction, isAppInitiated: isAppInitiated(navigationAction, in: webView))
+        let decision = BrowserNavigationDecision.classify(
+            navigationAction, isAppInitiated: isAppInitiated(navigationAction, in: webView))
         decision.apply(to: self, for: navigationAction, in: webView, decisionHandler: decisionHandler)
     }
 
@@ -230,18 +209,6 @@ extension BrowserPage: WKNavigationDelegate {
         reportWebContentProcessStopped()
     }
 
-    func webView(
-        _ webView: WKWebView,
-        didReceive challenge: URLAuthenticationChallenge,
-        completionHandler:
-            @escaping @MainActor @Sendable (
-                URLSession.AuthChallengeDisposition,
-                URLCredential?
-            ) -> Void
-    ) {
-        answerChallenge(challenge, completionHandler: completionHandler)
-    }
-
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation?) {
         guard isCurrentNavigation(navigation) else { return }
         activeNavigation = nil
@@ -265,43 +232,9 @@ extension BrowserPage: WKNavigationDelegate {
         }
     }
 
-    func webView(
-        _ webView: WKWebView,
-        didFail navigation: WKNavigation?,
-        withError error: any Error
-    ) {
-        webKitAdapter?.webKitPage.engine.cancelPendingRestoreReload()
-        if isCurrentNavigation(navigation) {
-            navigationHistory.clearPendingLink()
-            linkHover?.didFailNavigation()
-            linkDrag?.didFinishNavigation()
-            devNavigationDidFail()
-        }
-        httpAuthenticationSession.authenticationFailed()
-        recordNavigationFailure(
-            error,
-            replacedDocument: true,
-            navigation: navigation
-        )
-    }
-
-    func webView(
-        _ webView: WKWebView,
-        didFailProvisionalNavigation navigation: WKNavigation?,
-        withError error: any Error
-    ) {
-        webKitAdapter?.webKitPage.engine.cancelPendingRestoreReload()
-        if isCurrentNavigation(navigation) {
-            navigationHistory.clearPendingLink()
-            linkHover?.didFailNavigation()
-            linkDrag?.didFinishNavigation()
-            devNavigationDidFail()
-        }
-        httpAuthenticationSession.authenticationFailed()
-        recordNavigationFailure(
-            error,
-            replacedDocument: false,
-            navigation: navigation
-        )
+    func invalidateDesktopNavigation() {
+        linkHover?.didFailNavigation()
+        linkDrag?.didFinishNavigation()
+        devNavigationDidFail()
     }
 }

@@ -4,6 +4,41 @@ import WebKit
 /// The alerts, confirmations and prompts a page's script opens, asked through
 /// the core.
 extension BrowserPlatformPage {
+    @objc(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:)
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptAlertPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping @MainActor @Sendable () -> Void
+    ) {
+        askScriptDialog(.alert, message: message, defaultText: nil, frame: frame) { _, _ in completionHandler() }
+    }
+
+    @objc(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:)
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptConfirmPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping @MainActor @Sendable (Bool) -> Void
+    ) {
+        askScriptDialog(.confirm, message: message, defaultText: nil, frame: frame) { accepted, _ in
+            completionHandler(accepted)
+        }
+    }
+
+    @objc(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:)
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptTextInputPanelWithPrompt prompt: String,
+        defaultText: String?,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping @MainActor @Sendable (String?) -> Void
+    ) {
+        askScriptDialog(.prompt, message: prompt, defaultText: defaultText, frame: frame) { accepted, text in
+            completionHandler(accepted ? text ?? "" : nil)
+        }
+    }
+
     /// Asks the core the script dialog `frame`'s document opened, which this
     /// page shows once the core asks the person. A page WebKit's binding did
     /// not build has no one to ask, and declines.

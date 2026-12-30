@@ -11,7 +11,6 @@ final class BrowserNavigationPolicyTests: XCTestCase {
         XCTAssertEqual(
             BrowserNavigationDecision.classify(
                 url: mailURL,
-                hasTargetFrame: false,
                 shouldPerformDownload: true
             ),
             .handOffToSystem(mailURL)
@@ -19,7 +18,6 @@ final class BrowserNavigationPolicyTests: XCTestCase {
         XCTAssertEqual(
             BrowserNavigationDecision.classify(
                 url: try XCTUnwrap(URL(string: "javascript:alert(1)")),
-                hasTargetFrame: true,
                 shouldPerformDownload: false
             ),
             .blockScheme
@@ -27,7 +25,6 @@ final class BrowserNavigationPolicyTests: XCTestCase {
         XCTAssertEqual(
             BrowserNavigationDecision.classify(
                 url: try XCTUnwrap(URL(string: "https://example.com/next")),
-                hasTargetFrame: true,
                 shouldPerformDownload: false
             ),
             .allow
@@ -44,21 +41,19 @@ final class BrowserNavigationPolicyTests: XCTestCase {
             for navigationType in [WKNavigationType.other, .reload, .backForward, .formSubmitted, .formResubmitted] {
                 XCTAssertEqual(
                     BrowserNavigationDecision.classify(
-                        url: page, hasTargetFrame: true, shouldPerformDownload: true,
+                        url: page, shouldPerformDownload: true,
                         isAppInitiated: isAppInitiated, navigationType: navigationType),
                     .allow, "type \(navigationType.rawValue), app-initiated \(isAppInitiated)")
             }
-            for hasTargetFrame in [true, false] {
-                XCTAssertEqual(
-                    BrowserNavigationDecision.classify(
-                        url: page, hasTargetFrame: hasTargetFrame, shouldPerformDownload: true,
-                        isAppInitiated: isAppInitiated, navigationType: .linkActivated),
-                    .download)
-            }
+            XCTAssertEqual(
+                BrowserNavigationDecision.classify(
+                    url: page, shouldPerformDownload: true,
+                    isAppInitiated: isAppInitiated, navigationType: .linkActivated),
+                .download)
         }
         XCTAssertEqual(
             BrowserNavigationDecision.classify(
-                url: URL(fileURLWithPath: "/tmp/ohm-download-fixture.html"), hasTargetFrame: true,
+                url: URL(fileURLWithPath: "/tmp/ohm-download-fixture.html"),
                 shouldPerformDownload: true, navigationType: .linkActivated),
             .blockScheme, "A web page's link to a local file stays blocked.")
     }
@@ -324,6 +319,18 @@ final class BrowserExternalSchemeCoordinatorTests: XCTestCase {
 
 @MainActor
 final class BrowserPopupSchemeRoutingTests: XCTestCase {
+
+    func testExternalPopupSeeksConsentWithTheOpenerOriginWithoutOfferingAPage() throws {
+        let harness = Harness()
+        let mail = try XCTUnwrap(URL(string: "mailto:person@example.com"))
+        let opener = try XCTUnwrap(URL(string: "https://mail.example/inbox"))
+
+        XCTAssertNil(harness.resolveOpen(url: mail, navigationType: .linkActivated, currentURL: opener))
+        XCTAssertEqual(
+            harness.handedOff,
+            [.init(url: mail, trigger: .explicitUserNavigation, origin: SiteOrigin(url: opener))])
+        XCTAssertTrue(harness.offeredURLs.isEmpty)
+    }
 
     func testABlockedSchemePopupIsDroppedWithoutAHandOffOrAPage() throws {
         for address in ["javascript:alert(1)", "file:///etc/passwd"] {

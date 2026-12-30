@@ -474,7 +474,7 @@ final class MobileBrowserPageStore: BrowserPageOwner, BrowserDefaultPageZoomObse
         url: URL, in space: SpaceModel, presentation: TransientPresentation = .quickWindow,
         engineNavigation: BrowserEngineNavigation? = nil, opener: UUID? = nil,
         onUserActivity: @escaping () -> Void = {}, onDownloadOnlyNavigation: (() -> Void)? = nil
-    ) -> MobileBrowserTransientPageLease? {
+    ) -> BrowserTransientPageLease? {
         let transientTab = BrowserPageTab.transient(showing: url)
         return host.makeTransientPageLease(
             url: url, in: space, presentation: presentation, engineNavigation: engineNavigation,

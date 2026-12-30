@@ -23,22 +23,6 @@ extension BrowserCredentialSession {
         )
     }
 
-    func fill(_ credential: BrowserCredential, for requestID: UUID, in webView: WKWebView) async throws {
-        try await fill(credential, for: requestID, evaluate: Self.evaluator(in: webView))
-    }
-
-    func fillGeneratedPassword(_ password: String, for requestID: UUID, in webView: WKWebView) async throws {
-        try await fillGeneratedPassword(password, for: requestID, evaluate: Self.evaluator(in: webView))
-    }
-
-    func currentUsername(for requestID: UUID, in webView: WKWebView) async -> String? {
-        await currentUsername(for: requestID, evaluate: Self.evaluator(in: webView))
-    }
-
-    func holdKeys(_ hold: Bool, for requestID: UUID, in webView: WKWebView) async {
-        await holdKeys(hold, for: requestID, evaluate: Self.evaluator(in: webView))
-    }
-
     /// Evaluates in the credential bridge's world of `webView`'s current main
     /// document.
     static func mainFrameEvaluator(in webView: WKWebView) -> EvaluateInMainFrame {
