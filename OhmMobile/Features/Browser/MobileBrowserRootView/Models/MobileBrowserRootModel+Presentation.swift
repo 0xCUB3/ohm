@@ -104,14 +104,21 @@ extension MobileBrowserRootModel {
         return page.live.canGoBack && (page.live.failure != nil || !page.webView.canGoBack)
     }
 
+    /// Visible parent or origin chat of the currently shown Agents thread (covering delegated subagents,
+    /// cross-device delegations, and side chats), used by both `stepBack()` and interactive edge-back gating.
+    var agentsParentChat: BrowserAskThread? {
+        guard isOnAgentsStage, let chat = shownChat, let ask = askStore,
+            let parent = ask.origin(of: chat)?.chat
+        else { return nil }
+        return ask.visibleThread(parent.id)
+    }
+
     /// Steps back along Ohm's unified navigation chain: subagent to parent chat, full-screen Agents back to its
     /// origin page, or webpage back through core `StepHistory(-1)` (history, failure recovery, or close to opener).
     func stepBack() {
         guard !selectedSpaceIsLocked else { return }
         if isOnAgentsStage {
-            if let chat = shownChat, let ask = askStore, let parent = ask.origin(of: chat)?.chat,
-                ask.visibleThread(parent.id) != nil
-            {
+            if let parent = agentsParentChat, let ask = askStore {
                 if ask.spaceID(of: parent) == browser.shownSpace?.id {
                     goTo(.chat(parent.id))
                 } else {

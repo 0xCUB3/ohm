@@ -412,10 +412,27 @@ final class MobileBrowserRootModelTests: XCTestCase {
         model.showAsk(.chat(childID))
         XCTAssertTrue(model.canStepBack)
         XCTAssertTrue(model.canEdgeStepBack)
+        XCTAssertEqual(model.agentsParentChat?.id, parentID)
 
         model.stepBack()
         XCTAssertEqual(model.shownChat?.id, parentID)
+        XCTAssertNil(model.agentsParentChat)
         XCTAssertTrue(model.isOnAgentsStage)
+
+        // Side chats also resolve `agentsParentChat` so edge-back steps back to their parent rather than leaving Agents.
+        let sideChatID = UUID()
+        var sidePage = BrowserAskPageContext(link: nil, title: "Parent", spaceID: space.id)
+        sidePage.side = BrowserAskSideContext(chatID: parentID, spaceIDs: [space.id], excerpt: "Hi")
+        let sideChat = BrowserAskThread(
+            id: sideChatID, title: "Side Chat",
+            turns: [.init(id: UUID(), prompt: "Aside", reply: "Here", state: .done, attachedPage: sidePage)],
+            spaceID: space.id)
+        ask.threads.append(sideChat)
+        model.showAsk(.chat(sideChatID))
+        XCTAssertEqual(model.agentsParentChat?.id, parentID)
+        model.stepBack()
+        XCTAssertEqual(model.shownChat?.id, parentID)
+        XCTAssertNil(model.agentsParentChat)
 
         model.stepBack()
         XCTAssertEqual(fixture.browser.shownTab?.id, origin.id)

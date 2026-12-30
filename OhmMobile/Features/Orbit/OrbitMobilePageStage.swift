@@ -405,8 +405,10 @@ struct OrbitMobileEdgeBackModifier: ViewModifier {
     }
 
     private var canDriveInteractiveDrag: Bool {
-        guard let interactiveNeighbor else { return false }
-        return model.isOnAgentsStage && model.shownChat?.parentThreadID == nil && interactiveNeighbor() != nil
+        guard layoutDirection == .leftToRight, model.isOnAgentsStage, model.agentsParentChat == nil,
+            let origin = interactiveNeighbor?()
+        else { return false }
+        return origin.id == model.agentsOriginTabID
     }
 
     // MARK: - Body
@@ -435,6 +437,7 @@ struct OrbitMobileEdgeBackModifier: ViewModifier {
                         isInteractiveDrag = canDriveInteractiveDrag
                     },
                     onChanged: { delta in
+                        guard startSnapshot != nil else { return }
                         let clamped = max(0, delta)
                         if isInteractiveDrag {
                             model.overview.drag.move(
