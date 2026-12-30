@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "ask-issue-pr-autolinks",
+      "category": "new",
+      "platforms": ["mac", "ios"],
+      "message": "Issue and pull request references such as #123, owner/repo#123, GH-123, and GitLab !123 in Ask chats now link directly to the workspace repository on Mac, iPhone, and iPad."
+    }
+  ]
+}
