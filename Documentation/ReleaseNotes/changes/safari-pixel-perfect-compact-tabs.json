@@ -19,7 +19,7 @@
     {
       "id": "private-tabs-keep-icon-requests-in-session",
       "category": "fixed",
-      "message": "A private tab whose page hasn’t loaded no longer asks its site for an icon outside the private session.",
+      "message": "Private tabs no longer ask a site for its icon outside the private session.",
       "platforms": [
         "mac",
         "ios"

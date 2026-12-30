@@ -117,9 +117,22 @@ final class BrowserFaviconPrivacyTests: XCTestCase {
         }
     }
 
-    private func makeWebView() -> WKWebView {
+    func testAPrivatePageNeverFallsBackToTheSharedLoader() async throws {
+        let server = try BrowserPrivacyHTTPServer()
+        try await server.start()
+        defer { server.stop() }
+        for (store, host) in [
+            (WKWebsiteDataStore.nonPersistent(), "parent.localhost"), (.default(), "other.localhost"),
+        ] {
+            let document = BrowserWebKitFaviconDocument(webView: makeWebView(store: store), profileID: UUID())
+            _ = await document.fallback(for: server.url(host: host, path: "/page"))
+            XCTAssertEqual(server.requests.contains { $0.host.hasPrefix(host) }, store.isPersistent)
+        }
+    }
+
+    private func makeWebView(store: WKWebsiteDataStore = .nonPersistent()) -> WKWebView {
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
+        configuration.websiteDataStore = store
         return WKWebView(frame: CGRect(x: 0, y: 0, width: 400, height: 300), configuration: configuration)
     }
 
