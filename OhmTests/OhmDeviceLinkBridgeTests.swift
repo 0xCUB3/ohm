@@ -1660,9 +1660,11 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
             if reconnects { host.handleSessionEnded(earlier.sessionID) }
             let retried = await prepare(from: current)
             XCTAssertEqual(retried.status, .ready)
+            XCTAssertTrue(host.latestPreparations.isEmpty, "The first attempt is refused without the retry's entry.")
             await release.open()
             let refused = await stale.value
             XCTAssertEqual(refused.status, .refused)
+            XCTAssertTrue(host.latestPreparations.isEmpty)
 
             let newest = try XCTUnwrap(retried.workspacePath)
             XCTAssertEqual(host.ownedWorktree(for: request.taskID)?.path, newest)
@@ -1740,6 +1742,7 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         }
         let beyond = await prepare(from: peer)
         XCTAssertEqual(beyond, .refused)
+        XCTAssertEqual(host.latestPreparations.count, limit)
         let other = await prepare(from: delegationPeer())
         XCTAssertEqual(other, .ready, "Each device has a limit of its own.")
         await release.open()
@@ -1752,7 +1755,12 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         host.handlePeerRevoked(peerID: peer.peerID)
         let again = await prepare(from: peer)
         XCTAssertEqual(again, .ready)
+        let canceled = Task { await prepare(from: peer) }
+        while host.latestPreparations.isEmpty { await Task.yield() }
         host.cancelAll()
+        let last = await canceled.value
+        XCTAssertEqual(last, .refused)
+        XCTAssertTrue(host.latestPreparations.isEmpty)
     }
 
     /// Devices compare digests of a turn's record, so its bytes can't depend on the order a dictionary happens to have.

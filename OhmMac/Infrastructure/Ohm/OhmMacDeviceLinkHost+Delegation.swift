@@ -94,8 +94,9 @@ final class DelegatedRepoHost {
     private var reservedExports = 0
     /// By device, the worktrees being made, which count toward its limit.
     private var reservedWorktrees: [UUID: Int] = [:]
-    /// By task, its newest preparation. An earlier one still under way neither replaces nor removes what that made.
-    private var latestPreparations: [UUID: UUID] = [:]
+    /// By task, its newest preparation while that is under way. An earlier one that finds another here, or none, neither
+    /// replaces nor removes what the newest made.
+    private(set) var latestPreparations: [UUID: UUID] = [:]
     /// By task, the worktrees no chat has taken over yet.
     private var preparedWorktrees: [UUID: Worktree] = [:]
     /// By task, every worktree made here, which only the device it was made for may have results from.
@@ -229,7 +230,12 @@ final class DelegatedRepoHost {
             }
         }
         inFlightPreparations[preparationID] = InFlightPreparation(peer: peer, task: task)
-        defer { inFlightPreparations.removeValue(forKey: preparationID) }
+        defer {
+            inFlightPreparations.removeValue(forKey: preparationID)
+            if latestPreparations[request.taskID] == preparationID {
+                latestPreparations.removeValue(forKey: request.taskID)
+            }
+        }
         return await withTaskCancellationHandler {
             await task.value
         } onCancel: {
