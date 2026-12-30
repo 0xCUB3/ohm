@@ -12,6 +12,7 @@ struct ChatRepositoryTests {
         arguments: [
             "https://user:secret@GitHub.com:443/Team/Project.git", "https://secret@github.com/Team/Project",
             "ssh://git@github.com:22/Team/Project.git", "git@github.com:Team/Project.git",
+            "ssh://git@ssh.github.com:443/Team/Project.git", "git@ssh.github.com:Team/Project.git",
         ])
     func origin(_ address: String) throws {
         let repo = try #require(ChatRepository(remoteURL: address))
@@ -33,6 +34,25 @@ struct ChatRepositoryTests {
         #expect(folder.webRepository == nil)
     }
 
+    @Test(
+        "Unrecognized or invalid web metadata leaves the rest of a synced folder intact",
+        arguments: [
+            #"{"forge":"bitbucket","host":"bitbucket.org","namespace":"Team","name":"Project"}"#,
+            #"{"forge":"github","host":"github.com","namespace":"../private","name":"Project"}"#,
+        ])
+    func unsupportedRepository(_ metadata: String) throws {
+        let json = """
+            {"path":"/work","repository":"opaque","webRepository":\(metadata),"rootCommitSHA":"abc",
+             "icon":"AQI=","rules":["AGENTS.md"],"settings":{"name":"Dev"}}
+            """
+        var settings = ChatFolderSettings()
+        settings.name = "Dev"
+        let expected = ChatFolder(
+            path: "/work", repository: "opaque", icon: Data([1, 2]), rules: ["AGENTS.md"], settings: settings,
+            rootCommitSHA: "abc")
+        #expect(try JSONDecoder().decode(ChatFolder.self, from: Data(json.utf8)) == expected)
+    }
+
     @Test("A peer cannot supply arbitrary link destinations")
     func invalidMetadata() {
         let data = Data(#"{"forge":"github","host":"github.com@bad.test","namespace":"a","name":"b"}"#.utf8)
@@ -43,7 +63,8 @@ struct ChatRepositoryTests {
         "Rejects unknown hosts, unsafe paths and unsupported transports",
         arguments: [
             "https://github.io/a/b", "/tmp/repo.git", "file:///tmp/repo", "http://github.com/a/b",
-            "git@example.org:a/b.git",
+            "git@example.org:a/b.git", "https://gist.github.com/a/b", "git@work.github.com:Team/App.git",
+            "ssh://git@github.com:443/a/b", "https://gitlab.github.com/a/b",
             "https://notgithub.com/team/repo", "https://github.com.evil.test/team/repo", "https://github.com/a/b/c",
             "https://gitlab.com/a//repo",
             "git@gitlab.com:a/../repo", "https://gitlab.com/a/%2e%2e/repo", "https://github.com/a/b?token=x",
@@ -58,15 +79,15 @@ struct ChatRepositoryTests {
 
     @Test("GitHub references retain their original ranges and resolve against the checkout")
     func github() throws {
-        let repo = try #require(ChatRepository(remoteURL: "https://work.github.com/Team/App.git"))
-        let text = "👩🏽‍💻 (#1303), owner/repo#42 owner#9 GH-123 gh-5."
+        let repo = try #require(ChatRepository(remoteURL: "https://work.ghe.com/octo_corp/App.git"))
+        let text = "👩🏽‍💻 (#1303), other_corp/repo#42 owner#9 GH-123 gh-5."
         let matches = repo.matches(in: text)
-        #expect(matches.map { String(text[$0.range]) } == ["#1303", "owner/repo#42", "owner#9", "GH-123", "gh-5"])
+        #expect(matches.map { String(text[$0.range]) } == ["#1303", "other_corp/repo#42", "GH-123", "gh-5"])
         #expect(
             matches.map { $0.url.absoluteString } == [
-                "https://work.github.com/Team/App/issues/1303", "https://work.github.com/owner/repo/issues/42",
-                "https://work.github.com/owner/App/issues/9", "https://work.github.com/Team/App/issues/123",
-                "https://work.github.com/Team/App/issues/5",
+                "https://work.ghe.com/octo_corp/App/issues/1303", "https://work.ghe.com/other_corp/repo/issues/42",
+                "https://work.ghe.com/octo_corp/App/issues/123",
+                "https://work.ghe.com/octo_corp/App/issues/5",
             ])
         #expect(repo.matches(in: "!45 GL-123 a/b/c#1").isEmpty)
     }
@@ -86,8 +107,25 @@ struct ChatRepositoryTests {
             matches.map { $0.url.path } == [
                 "/Group/Sub/Project/-/issues/1", "/Group/Sub/Project/-/merge_requests/45",
                 "/Group/Sub/Project/-/issues/12", "/other/app/-/issues/2", "/a/b/c/-/merge_requests/3",
-                "/Group/Sub/app/-/issues/4", "/Group/Sub/app/-/merge_requests/5",
             ])
+    }
+
+    @Test(
+        "Words and source paths are not repository qualifiers",
+        arguments: ["https://github.com/Team/App", "https://gitlab.com/Team/App"])
+    func qualifiers(_ address: String) throws {
+        let repo = try #require(ChatRepository(remoteURL: address))
+        let text = "C#12 PR#42 issue#7 wow!10 project!4 src/main.swift#40 foo/bar.ts#12 /src/main#40 ./foo/bar#8"
+        #expect(repo.matches(in: text).isEmpty)
+    }
+
+    @Test("Only nearby color syntax on the same line suppresses a number")
+    func colors() throws {
+        let repo = try #require(ChatRepository(remoteURL: "https://github.com/Team/App"))
+        let colors = "color: #123456; background: #333; from #222 to #333; accent #336699; use #333 for text"
+        #expect(repo.matches(in: colors).isEmpty)
+        let issues = "border: fixed by #123, color:\u{2028}#456, fill:\n#789, issue #123456"
+        #expect(repo.matches(in: issues).map { String(issues[$0.range]) } == ["#123", "#456", "#789", "#123456"])
     }
 
     @Test("Escapes, URLs, colors and invalid numbers stay plain")

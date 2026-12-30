@@ -24,7 +24,7 @@ public struct ChatFolder: Codable, Sendable, Hashable {
     // MARK: - Variables
 
     public let path: String
-    /// The same for two checkouts of one repository, and nothing to read it by: a digest of where it is hosted.
+    /// Opaque digest used to group matching checkouts independently of the optional web destination.
     public var repository: String?
     /// The sanitized origin for issue and pull request links, when known to the host.
     public var webRepository: ChatRepository?
@@ -49,5 +49,17 @@ public struct ChatFolder: Codable, Sendable, Hashable {
         self.icon = icon
         self.rules = rules
         self.settings = settings
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        path = try values.decode(String.self, forKey: .path)
+        repository = try values.decodeIfPresent(String.self, forKey: .repository)
+        // An unfamiliar forge or invalid destination disables links without losing the peer's folder list.
+        webRepository = try? values.decodeIfPresent(ChatRepository.self, forKey: .webRepository)
+        rootCommitSHA = try values.decodeIfPresent(String.self, forKey: .rootCommitSHA)
+        icon = try values.decodeIfPresent(Data.self, forKey: .icon)
+        rules = try values.decode([String].self, forKey: .rules)
+        settings = try values.decode(ChatFolderSettings.self, forKey: .settings)
     }
 }
