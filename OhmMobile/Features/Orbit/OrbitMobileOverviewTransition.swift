@@ -292,6 +292,7 @@ final class OrbitMobileOverviewTransition {
                 .delay(showsOverviewBars ? 0 : totalDuration * 0.25)
         withAnimation(pageFade) {
             pageBarOpacity = pageTargetOpacity
+            overviewBarOpacity = Double(overviewTargetAlpha)
         }
         self.animator = animator
         animator.startAnimation()

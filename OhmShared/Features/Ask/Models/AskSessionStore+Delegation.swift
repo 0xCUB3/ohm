@@ -437,10 +437,27 @@ extension AskSessionStore {
         guard let child = threadMetadata(childThreadID) else { return }
         if child.isRunning || delegatedTask(of: childThreadID)?.task.isOpen == true {
             stop(childThreadID)
+        } else if child.remoteIsWorking, let mac = child.hostDeviceID, let session = child.remoteSessionID {
+            stopRemoteSubagent(session, on: mac)
         } else {
             cancelAllPendingWork(in: childThreadID)
         }
         backgroundWorkRevision &+= 1
+    }
+
+    /// Whether a visible subagent can be stopped from this device (its remote Mac must be reachable).
+    func canStopSubagent(_ childThreadID: UUID) -> Bool {
+        guard let child = visibleThread(childThreadID) else { return false }
+        if let mac = child.hostDeviceID { return canReach(mac) }
+        return true
+    }
+
+    private func stopRemoteSubagent(_ session: UUID, on mac: UUID) {
+        let remote = remote
+        Task { [weak self] in
+            guard await remote.stopSession(session, on: mac) != nil else { return }
+            await self?.syncChats(with: mac)
+        }
     }
 
     /// Cancels every active subagent, pending wake, and background task for `threadID`, on the Mac that runs it.
@@ -544,9 +561,19 @@ extension AskSessionStore {
 
     /// The subagents of `threadID`, those that need the person first and then those at work.
     func subagents(of threadID: UUID) -> [AskSubagentItem] {
+        subagentItems(from: childThreads(of: threadID), in: threadID)
+    }
+
+    /// The visible subagents of `threadID`, excluding any child belonging to or touching a locked Space.
+    func visibleSubagents(of threadID: UUID) -> [AskSubagentItem] {
+        guard visibleThread(threadID) != nil else { return [] }
+        return subagentItems(from: childThreads(of: threadID).filter(isVisible), in: threadID)
+    }
+
+    private func subagentItems(from children: [BrowserAskThread], in threadID: UUID) -> [AskSubagentItem] {
         _ = backgroundWorkRevision
         let given = threadMetadata(threadID)?.delegatedTasks ?? []
-        return childThreads(of: threadID).map { child in
+        return children.map { child in
             let task = given.first { $0.childThreadID == child.id }
             let standing = standing(of: child)
             let last = child.turns.last

@@ -196,6 +196,12 @@ final class BrowserSync {
 extension BrowserCloudSyncController {
     /// How syncing through iCloud stands.
     var state: BrowserSyncState {
+        Self.state(for: status, conflict: conflict, localErrorDescription: localErrorDescription)
+    }
+
+    static func state(
+        for status: CloudSyncStatus, conflict: CloudContentComparison? = nil, localErrorDescription: String? = nil
+    ) -> BrowserSyncState {
         guard status.isEnabled else { return .off }
         if conflict != nil { return .needsYou(.chooseCopy) }
         switch status.problem {
@@ -207,8 +213,9 @@ extension BrowserCloudSyncController {
         if status.requiresAppUpdate { return .needsYou(.updateApp) }
         if status.cloudDataRemoved { return .needsYou(.iCloudErased) }
         switch status.phase {
-        // Queued local changes flush quietly via CKSyncEngine; reserve `.syncing` for active transfers.
-        case .ready, .waitingToUpload, .checking: return .upToDate
+        case .ready: return .upToDate
+        case .waitingToUpload: return .pendingUploads
+        case .checking: return .checking
         case .waitingForAccount:
             switch status.account {
             case .noAccount: return .needsYou(.signInToICloud)

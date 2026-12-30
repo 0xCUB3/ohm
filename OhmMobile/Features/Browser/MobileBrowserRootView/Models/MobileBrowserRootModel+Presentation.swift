@@ -109,8 +109,14 @@ extension MobileBrowserRootModel {
     func stepBack() {
         guard !selectedSpaceIsLocked else { return }
         if isOnAgentsStage {
-            if let chat = shownChat, let parent = askStore?.origin(of: chat)?.chat {
-                goTo(.chat(parent.id))
+            if let chat = shownChat, let ask = askStore, let parent = ask.origin(of: chat)?.chat,
+                ask.visibleThread(parent.id) != nil
+            {
+                if ask.spaceID(of: parent) == browser.shownSpace?.id {
+                    goTo(.chat(parent.id))
+                } else {
+                    showAsk(.chat(parent.id))
+                }
             } else {
                 leaveAsk()
             }

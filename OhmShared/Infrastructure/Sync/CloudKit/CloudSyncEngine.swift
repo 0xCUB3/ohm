@@ -415,8 +415,17 @@ actor BrowserCloudSyncEngine {
             if let saved = codec.uploadedRecord(record) { uploaded.append(saved) }
         }
         var removed = event.deletedRecordIDs.compactMap(codec.reference(for:))
-        for (id, error) in event.failedRecordDeletes where error.code == .unknownItem {
-            if let reference = codec.reference(for: id) { removed.append(reference) }
+        var failedDeletes: [CKError] = []
+        for (id, error) in event.failedRecordDeletes where codec.contains(id.zoneID) {
+            switch error.code {
+            case .unknownItem:
+                if let reference = codec.reference(for: id) { removed.append(reference) }
+            case .networkFailure, .networkUnavailable, .zoneBusy, .serviceUnavailable, .notAuthenticated,
+                .operationCancelled, .requestRateLimited, .accountTemporarilyUnavailable, .zoneNotFound:
+                break
+            default:
+                failedDeletes.append(error)
+            }
         }
         if !uploaded.isEmpty || !removed.isEmpty {
             try await deliver(AcknowledgeUploads(records: uploaded, removed: removed))
@@ -424,6 +433,7 @@ actor BrowserCloudSyncEngine {
                 await activityHandler?(.uploaded(recordCount: uploaded.count + removed.count))
             }
         }
+        for error in failedDeletes { await recordFailure(error) }
         for failure in event.failedRecordSaves {
             let recordID = failure.record.recordID
             guard codec.contains(recordID.zoneID) else { continue }
@@ -456,7 +466,7 @@ actor BrowserCloudSyncEngine {
                 }
                 syncEngine.state.add(pendingRecordZoneChanges: [.saveRecord(recordID)])
             case .networkFailure, .networkUnavailable, .zoneBusy, .serviceUnavailable, .notAuthenticated,
-                .operationCancelled, .requestRateLimited:
+                .operationCancelled, .requestRateLimited, .accountTemporarilyUnavailable:
                 break
             default:
                 await recordFailure(failure.error)

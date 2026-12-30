@@ -65,7 +65,9 @@ enum BrowserSyncState: Hashable, Sendable {
     }
 
     case off
+    case checking
     case upToDate
+    case pendingUploads
     case syncing
     case waiting(Reason)
     case needsYou(Need)
@@ -77,10 +79,12 @@ enum BrowserSyncState: Hashable, Sendable {
     /// since one working path is enough.
     private var weight: Int {
         switch self {
-        case .needsYou(.chooseCopy), .needsYou(.unsavedChanges), .needsYou(.updateApp), .needsYou(.iCloudErased): 7
-        case .syncing: 6
-        case .waiting(.network), .waiting(.iCloud): 5
-        case .upToDate: 4
+        case .needsYou(.chooseCopy), .needsYou(.unsavedChanges), .needsYou(.updateApp), .needsYou(.iCloudErased): 9
+        case .syncing: 8
+        case .waiting(.network), .waiting(.iCloud): 7
+        case .pendingUploads: 6
+        case .upToDate: 5
+        case .checking: 4
         case .waiting(.syncOff): 3
         case .waiting(.device): 2
         case .needsYou(.signInToICloud), .needsYou(.iCloudNotAllowed), .needsYou(.linkDevice): 1
@@ -89,13 +93,15 @@ enum BrowserSyncState: Hashable, Sendable {
     }
 
     /// Whether something stopped sync until the person deals with it.
-    var isStopped: Bool { weight == 7 }
+    var isStopped: Bool { weight == 9 }
 
     /// The status line, or nil while sync is off.
     var text: String? {
         switch self {
         case .off: nil
+        case .checking: String(localized: "Checking iCloud…")
         case .upToDate: String(localized: "Up to date")
+        case .pendingUploads: String(localized: "Waiting to upload")
         case .syncing: String(localized: "Syncing…")
         case .waiting(.network): String(localized: "Waiting for a connection")
         case .waiting(.iCloud(let reason)):

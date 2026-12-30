@@ -57,7 +57,7 @@ struct MobileBrowserCommand {
             run: { $0.togglePrivateBrowsing() }),
         // The page
         .openLocation: .init(menuTitle: { _ in "Open Location" }, run: { $0.model.editAddress() }),
-        .back: .init(isEnabled: { $0.model.canStepBack }, run: { $0.model.stepBack() }),
+        .back: .init(isEnabled: { $0.canStepBack }, run: { $0.stepBack() }),
         .forward: .init(isEnabled: { $0.page?.live.canGoForward == true }, run: { $0.page?.goForward() }),
         .reloadPage: .init(isEnabled: hasPage, run: { $0.page?.reloadOrStop() }),
         .stopLoading: .init(isEnabled: { $0.page?.live.isLoading == true }, run: { $0.page?.stopLoading() }),

@@ -133,6 +133,7 @@ struct OrbitIPadShellView: View {
                         OrbitMobileStripShift(shownHeight: stripHeight, height: stripHeight).ignoredByLayout())
                 }
                 .gesture(OrbitMobilePagePinch(page: model.selectedPage, drag: overview.drag))
+                .modifier(OrbitMobileEdgeBackModifier(model: model))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.trailing, sidePanelInset)
                 .transaction(value: showsSidePanel) { $0.animation = nil }

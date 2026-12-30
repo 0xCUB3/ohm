@@ -25,6 +25,15 @@ struct MobileBrowserCommandContext {
     var showsPeek: Bool { activePeekRequest != nil }
     var page: MobileBrowserPage? { showsPeek ? activePeekPage : model.selectedPage }
     var isPrivate: Bool { browser.isPrivateBrowsing }
+    var canStepBack: Bool { showsPeek ? page?.live.canGoBack == true : model.canStepBack }
+
+    func stepBack() {
+        if showsPeek {
+            page?.goBack()
+        } else {
+            model.stepBack()
+        }
+    }
 
     private var assignment: BrowserSpaceRuntimeAssignment? {
         browser.shownSpace.map(BrowserSpaceRuntimeAssignment.init(space:))

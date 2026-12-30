@@ -328,7 +328,9 @@ final class OrbitMobileOverviewGridController: UIViewController {
             model.overview.phase == .open,
             !model.overview.isTransitioning
         else { return }
-        collectionView.transform = CGAffineTransform(translationX: view.bounds.width * (forward ? 0.3 : -0.3), y: 0)
+        let sign: CGFloat = view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? -1 : 1
+        collectionView.transform = CGAffineTransform(
+            translationX: view.bounds.width * (forward ? 0.3 : -0.3) * sign, y: 0)
         collectionView.alpha = 0
         UIView.animate(springDuration: 0.3, options: .allowUserInteraction) {
             collectionView.transform = .identity
@@ -341,7 +343,8 @@ final class OrbitMobileOverviewGridController: UIViewController {
     @objc private func closeOverview() { model.overview.close() }
     @objc private func stepSpace() {
         guard spaceSwipe.state == .ended, query.isEmpty else { return }
-        let headed = spaceSwipe.translation(in: view).x + spaceSwipe.velocity(in: view).x * 0.16
+        let sign: CGFloat = view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? -1 : 1
+        let headed = (spaceSwipe.translation(in: view).x + spaceSwipe.velocity(in: view).x * 0.16) * sign
         if abs(headed) > 72 { model.step(by: headed < 0 ? 1 : -1) }
     }
 }
@@ -387,6 +390,7 @@ extension OrbitMobileOverviewGridController: UIGestureRecognizerDelegate {
     }
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard gestureRecognizer === spaceSwipe else { return true }
+        guard query.isEmpty else { return false }
         let velocity = spaceSwipe.velocity(in: view)
         return abs(velocity.x) > abs(velocity.y) * 1.4
     }

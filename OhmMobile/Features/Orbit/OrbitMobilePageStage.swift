@@ -13,11 +13,6 @@ struct OrbitMobilePageStage: View {
     let bottomInset: CGFloat
 
     @Environment(\.orbitPageIsCovered) private var isCovered
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.layoutDirection) private var layoutDirection
-    @State private var edgeBackOffset: CGFloat = 0
-    @State private var edgeBackStartTabID: UUID?
-    @State private var stageWidth: CGFloat = 0
 
     private var browser: BrowserStore { model.browser }
     private var drag: OrbitMobilePageDrag { model.overview.drag }
@@ -39,63 +34,12 @@ struct OrbitMobilePageStage: View {
             $0.size
         } action: {
             drag.window = $0
-            stageWidth = $0.width
-        }
-        .offset(x: edgeBackOffset)
-        .onChange(of: browser.shownTab?.id) { _, _ in
-            edgeBackOffset = 0
-            edgeBackStartTabID = nil
-        }
-        .onChange(of: model.isSceneActive) { _, active in
-            if !active {
-                edgeBackOffset = 0
-                edgeBackStartTabID = nil
-            }
-        }
-        .onChange(of: model.selectedSpaceIsLocked) { _, locked in
-            if locked {
-                edgeBackOffset = 0
-                edgeBackStartTabID = nil
-            }
         }
         .onChange(of: drag.isMoving, initial: true) {
             model.tabPictures.prefetch([-1, 1].compactMap { neighbor($0)?.id })
         }
         .gesture(OrbitMobilePagePinch(page: model.selectedPage, drag: drag))
-        .gesture(
-            OrbitMobileEdgeBackGesture(
-                isEnabled: !isCovered && model.canEdgeStepBack,
-                edgeWidth: 36,
-                containerWidth: stageWidth,
-                layoutDirection: layoutDirection,
-                onBegan: {
-                    edgeBackStartTabID = browser.shownTab?.id
-                },
-                onChanged: { delta in
-                    let clamped = max(0, delta)
-                    edgeBackOffset = clamped <= 140 ? clamped : 140 + OrbitMobilePageDrag.band(clamped - 140, limit: 60)
-                },
-                onEnded: { projected in
-                    let threshold = max(96, stageWidth * 0.28)
-                    let matchesStart = edgeBackStartTabID == browser.shownTab?.id
-                    edgeBackStartTabID = nil
-                    if projected > threshold, matchesStart, !isCovered, model.canEdgeStepBack {
-                        edgeBackOffset = 0
-                        model.stepBack()
-                    } else {
-                        withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) {
-                            edgeBackOffset = 0
-                        }
-                    }
-                },
-                onCancelled: {
-                    edgeBackStartTabID = nil
-                    withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) {
-                        edgeBackOffset = 0
-                    }
-                }
-            )
-        )
+        .modifier(OrbitMobileEdgeBackModifier(model: model))
     }
 
     // MARK: - Actions - Pages
@@ -414,7 +358,96 @@ struct OrbitMobilePagePinch: UIGestureRecognizerRepresentable {
         func gestureRecognizer(
             _ gestureRecognizer: UIGestureRecognizer,
             shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
-        ) -> Bool { canOpenOverview && otherGestureRecognizer is UIPinchGestureRecognizer }
+        ) -> Bool {
+            guard canOpenOverview else { return false }
+            if let scrollView { return otherGestureRecognizer === scrollView.pinchGestureRecognizer }
+            return otherGestureRecognizer is UIPinchGestureRecognizer
+        }
+    }
+}
+
+/// Applies the shared leading-edge Back gesture to both compact (`OrbitMobilePageStage`) and regular-width iPad
+/// (`contentStage`) browsing surfaces, checking native WebKit history live at touch-down and validating page/chat
+/// identity before committing.
+struct OrbitMobileEdgeBackModifier: ViewModifier {
+    // MARK: - Types
+
+    private struct StartSnapshot: Equatable {
+        let tabID: UUID?
+        let pageID: ObjectIdentifier?
+        let navigationCount: Int?
+        let chatID: UUID?
+    }
+
+    // MARK: - Variables
+
+    let model: MobileBrowserRootModel
+
+    @Environment(\.orbitPageIsCovered) private var isCovered
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var layoutDirection
+    @State private var offset: CGFloat = 0
+    @State private var startSnapshot: StartSnapshot?
+    @State private var stageWidth: CGFloat = 0
+
+    private var currentSnapshot: StartSnapshot {
+        let page = model.selectedPage
+        return StartSnapshot(
+            tabID: model.browser.shownTab?.id,
+            pageID: page.map(ObjectIdentifier.init),
+            navigationCount: page?.committedNavigationCount,
+            chatID: model.shownChatID
+        )
+    }
+
+    // MARK: - Body
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGFloat.self, of: \.size.width) { stageWidth = $0 }
+            .offset(x: offset)
+            .onChange(of: model.browser.shownTab?.id) { _, _ in reset() }
+            .onChange(of: model.shownChatID) { _, _ in reset() }
+            .onChange(of: model.isSceneActive) { _, active in if !active { reset() } }
+            .onChange(of: model.selectedSpaceIsLocked) { _, locked in if locked { reset() } }
+            .gesture(
+                OrbitMobileEdgeBackGesture(
+                    isEnabled: !isCovered,
+                    canBegin: { [model] in model.canEdgeStepBack },
+                    edgeWidth: 36,
+                    containerWidth: stageWidth,
+                    layoutDirection: layoutDirection,
+                    onBegan: { startSnapshot = currentSnapshot },
+                    onChanged: { delta in
+                        let clamped = max(0, delta)
+                        offset = clamped <= 140 ? clamped : 140 + OrbitMobilePageDrag.band(clamped - 140, limit: 60)
+                    },
+                    onEnded: { projected in
+                        let threshold = max(96, stageWidth * 0.28)
+                        let matchesStart = startSnapshot == currentSnapshot
+                        startSnapshot = nil
+                        if projected > threshold, matchesStart, !isCovered, model.canEdgeStepBack {
+                            offset = 0
+                            model.stepBack()
+                        } else {
+                            withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) {
+                                offset = 0
+                            }
+                        }
+                    },
+                    onCancelled: {
+                        startSnapshot = nil
+                        withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) {
+                            offset = 0
+                        }
+                    }
+                )
+            )
+    }
+
+    private func reset() {
+        offset = 0
+        startSnapshot = nil
     }
 }
 
@@ -424,6 +457,7 @@ struct OrbitMobileEdgeBackGesture: UIGestureRecognizerRepresentable {
     // MARK: - Variables
 
     let isEnabled: Bool
+    var canBegin: () -> Bool = { true }
     let edgeWidth: CGFloat
     let containerWidth: CGFloat
     let layoutDirection: LayoutDirection
@@ -453,6 +487,7 @@ struct OrbitMobileEdgeBackGesture: UIGestureRecognizerRepresentable {
 
     private func sync(_ coordinator: Coordinator) {
         coordinator.isEnabled = isEnabled
+        coordinator.canBegin = canBegin
         coordinator.edgeWidth = edgeWidth
         coordinator.containerWidth = containerWidth
         coordinator.isRTL = layoutDirection == .rightToLeft
@@ -484,6 +519,7 @@ struct OrbitMobileEdgeBackGesture: UIGestureRecognizerRepresentable {
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         let converter: CoordinateSpaceConverter
         var isEnabled = false
+        var canBegin: () -> Bool = { true }
         var edgeWidth: CGFloat = 36
         var containerWidth: CGFloat = 0
         var isRTL = false
@@ -491,7 +527,7 @@ struct OrbitMobileEdgeBackGesture: UIGestureRecognizerRepresentable {
         init(converter: CoordinateSpaceConverter) { self.converter = converter }
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard isEnabled, UIApplication.shared.applicationState == .active,
+            guard isEnabled, UIApplication.shared.applicationState == .active, canBegin(),
                 let pan = gestureRecognizer as? UIPanGestureRecognizer,
                 let view = pan.view
             else { return false }

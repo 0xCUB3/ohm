@@ -408,7 +408,7 @@ private struct OrbitMobileAskChatSwitcher: View {
 }
 
 /// Compact floating Liquid Glass pill above the composer showing live and completed subagents
-/// for the current chat (`👥 active/total`), opening a native list sheet to inspect any subagent.
+/// for the current chat (`completed/total`), opening a native list sheet to inspect any subagent.
 private struct OrbitMobileSubagentsPill: View {
     // MARK: - Variables
 
@@ -422,7 +422,7 @@ private struct OrbitMobileSubagentsPill: View {
     // MARK: - Body
 
     var body: some View {
-        let items = ask.subagents(of: chatID)
+        let items = ask.visibleSubagents(of: chatID)
         if !items.isEmpty {
             let active = items.count(where: \.isActive)
             let completed = items.count - active
@@ -484,7 +484,7 @@ private struct OrbitMobileSubagentsSheet: View {
     // MARK: - Body
 
     var body: some View {
-        let items = ask.subagents(of: chatID)
+        let items = ask.visibleSubagents(of: chatID)
         let active = items.filter(\.isActive)
         let finished = items.filter { !$0.isActive }
         NavigationStack {
@@ -514,8 +514,10 @@ private struct OrbitMobileSubagentsSheet: View {
     // MARK: - Actions - Rows
 
     private func row(_ item: AskSessionStore.AskSubagentItem) -> some View {
-        HStack(spacing: 10) {
+        let canStop = item.isActive && ask.canStopSubagent(item.childThreadID)
+        return HStack(spacing: 10) {
             Button {
+                guard ask.visibleThread(item.childThreadID) != nil else { return }
                 onOpen(item.childThreadID)
             } label: {
                 HStack(spacing: 10) {
@@ -547,15 +549,17 @@ private struct OrbitMobileSubagentsSheet: View {
             .buttonStyle(.plain)
             if item.isActive {
                 Button("Stop", systemImage: "stop.fill") {
+                    guard ask.visibleThread(item.childThreadID) != nil else { return }
                     ask.cancelSubagent(childThreadID: item.childThreadID)
                 }
                 .labelStyle(.iconOnly)
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(canStop ? .secondary : .quaternary)
                 .frame(width: 44, height: 44)
                 .contentShape(.rect)
                 .padding(-7)
                 .buttonStyle(.plain)
+                .disabled(!canStop)
             }
         }
     }
@@ -567,11 +571,11 @@ private struct OrbitMobileSubagentsSheet: View {
                 .foregroundStyle(BrowserAskLifecycleState.needsInput.tone.color)
         } else if item.isActive {
             OrbitQuietProgressRing(size: 16).foregroundStyle(ohmAccent)
-        } else if item.providerID != nil {
-            OrbitProviderIcon(providerID: item.providerID, size: 16)
         } else if item.state == .failed {
             Image(systemName: "xmark.circle.fill")
                 .foregroundStyle(BrowserAskLifecycleState.failed.tone.color)
+        } else if item.providerID != nil {
+            OrbitProviderIcon(providerID: item.providerID, size: 16)
         } else {
             Image(systemName: "checkmark.circle.fill")
                 .foregroundStyle(.secondary)
@@ -631,6 +635,15 @@ private struct OrbitMobileKeyboardDismissPan: UIGestureRecognizerRepresentable {
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard isEnabled, let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = pan.view else {
                 return false
+            }
+            var touched = view.hitTest(pan.location(in: view), with: nil)
+            while let current = touched {
+                if let textView = current as? UITextView, textView.isScrollEnabled,
+                    textView.contentOffset.y > -textView.adjustedContentInset.top + 1
+                {
+                    return false
+                }
+                touched = current.superview
             }
             let velocity = pan.velocity(in: view)
             return velocity.y > 0 && abs(velocity.y) > abs(velocity.x) * 1.3
