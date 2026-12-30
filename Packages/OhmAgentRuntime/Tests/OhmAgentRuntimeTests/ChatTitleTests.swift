@@ -91,6 +91,20 @@ struct ChatTitleTests {
         #expect(settings([("claude", [("tiny", "Fastest")])], signedIn: .unknown).snapshot().titleModels == [])
     }
 
+    @Test("Catalog names keep embedded versions and distinguish them from context sizes")
+    func modelReleaseNames() {
+        for (id, name) in [
+            ("gpt-4o", "GPT-4o"), ("deepseek-v3.2", "DeepSeek V3.2"), ("kimi-k3", "Kimi K3"),
+            ("gpt-oss-120b", "gpt-oss-120b"),
+        ] {
+            let model = HarnessListedModel(id: "lab/\(id)", name: name, summary: "", fullName: id)
+            #expect(model.releaseName == name)
+        }
+        let opus = HarnessListedModel(
+            id: "opus[1m]", name: "Opus (1M context)", summary: "", fullName: "claude-opus-5-6[1m]")
+        #expect(opus.releaseName.contains("5.6") && opus.releaseName.contains("1M context"))
+    }
+
     @Test("Each agent's own catalog is read as it is written")
     func catalogsAreRead() throws {
         let claude = ClaudeCodeHarness.listedModels(

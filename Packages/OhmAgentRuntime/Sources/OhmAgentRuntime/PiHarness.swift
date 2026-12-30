@@ -37,9 +37,7 @@ public actor PiHarness: WarmSessionHarness {
             guard reasoning == true else { return [.off] }
             // Pi supplies basic levels implicitly. A null entry removes a level.
             var levels: Set<HarnessReasoningEffort> = [.off, .minimal, .low, .medium, .high]
-            guard let thinkingLevelMap else { return levels.sorted() }
-            guard thinkingLevelMap.values.contains(where: { $0 != nil }) else { return [.off] }
-            for (id, spelling) in thinkingLevelMap {
+            for (id, spelling) in thinkingLevelMap ?? [:] {
                 guard let level = HarnessReasoningEffort(rawValue: id) else { continue }
                 if spelling == nil { levels.remove(level) } else { levels.insert(level) }
             }

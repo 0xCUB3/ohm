@@ -24,8 +24,11 @@ public struct HarnessListedModel: Codable, Sendable, Equatable {
 
     /// The name with its release, which some lists leave out of it.
     var releaseName: String {
-        resolvedID == nil || resolvedID == id || name.contains(/\b\d+(?:\.\d+)*\b/) || version.isEmpty
-            ? name : "\(name) \(version.map(String.init).joined(separator: "."))"
+        guard let resolvedID, resolvedID != id, !version.isEmpty else { return name }
+        // A context size is separate from the release, which can be part of a word like K3.
+        let modelName = name.replacing(/(?i)\b\d+(?:\.\d+)?\s*[km]\s*context\b/, with: "")
+        guard !modelName.contains(where: \.isNumber) else { return name }
+        return "\(name) \(version.map(String.init).joined(separator: "."))"
     }
 
     /// What one small request, mostly read, costs next to another model's.
