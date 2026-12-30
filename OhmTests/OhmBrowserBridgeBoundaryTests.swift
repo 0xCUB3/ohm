@@ -1231,6 +1231,48 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         XCTAssertEqual(owner.asked, 2)
     }
 
+    func testAutoApprovalForAPasswordChangeBelongsToTheLocalMCPClient() async throws {
+        let vault = OhmAgentVaultController(isolated: true)
+        vault.isDeviceUnlocked = { true }
+        let app = try BrowserMacApplication(vault: vault)
+        let (host, _) = try await commandLine(of: app)
+        let original = OhmAskTrust.saved
+        defer {
+            host.stop()
+            original.save()
+        }
+        OhmAskTrust(dial: .ask).save()
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let login = try await app.browser.saveCredential(
+            username: "person@example.com", password: "current-test-password", for: Self.signInAddress, in: space.id)
+        let (tabID, page) = try await signInPage(in: space, of: app)
+        _ = try await page.webView.evaluateJavaScript(
+            """
+            document.forms[0].insertAdjacentHTML('beforeend',
+                '<input id="new" type="password" autocomplete="new-password">')
+            """)
+        let local = OhmOhmBrowserBridge(application: app, agentClient: "ohm-cli")
+        let dispatcher = AgentToolDispatcher(bridge: local, allowedToolNames: AgentToolCatalog.mcpToolNames)
+        let request = AgentToolCall(
+            name: "vault_new_password", argumentsJSON: OhmJSON.string(["tabID": tabID.uuidString]))
+        let result = await dispatcher.dispatchFromREPL(
+            request, context: AgentPolicyContext(approvalHandler: { $0.toolName == "vault_new_password" }))
+        XCTAssertFalse(result.isError, result.contentJSON)
+        let fields = try await page.webView.evaluateJavaScript(
+            "[document.getElementById('password').value, document.getElementById('new').value]")
+        let passwords = try XCTUnwrap(fields as? [String])
+        XCTAssertEqual(passwords.first, "current-test-password")
+        let generated = try XCTUnwrap(passwords.last)
+        XCTAssertFalse(generated.isEmpty || generated == passwords.first)
+        let events = await vault.auditLog.recent()
+        let savedID = try XCTUnwrap(events.first { $0.action == .savePassword && $0.outcome == .allowed }?.credentialID)
+        let saved = try await app.browser.credentialVault.credential(id: savedID)
+        XCTAssertEqual(saved?.password, generated)
+        XCTAssertFalse(result.contentJSON.contains(generated) || result.contentJSON.contains("current-test-password"))
+        let askNeedsApproval = await vault.asksFirst(for: login.id, asker: .ask)
+        XCTAssertTrue(askNeedsApproval)
+    }
+
     /// An agent's use of the vault fills only a page of the login's own site, never one its own script ran in, and the
     /// log keeps each use and refusal without the secret.
     func testTheVaultFillsOnlyItsOwnSitesPageAndLogsEveryUse() async throws {

@@ -1,2 +1,1 @@
 Full Access pre-approves clicking, form filling, accepting terms, send, submit, delete, and memory/files; act directly without asking in chat. Payments still require approval.
-At sign-in, call `browser_login` without `id` first. Pick the matching account and call once with its `id`. Ohm handles saved passwords, TOTP and passkeys. Never retry a rejected password. Only use `browser_show(reason)` and stop if no login fits or a CAPTCHA, device code or passkey prompt needs the person.

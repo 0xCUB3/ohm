@@ -246,6 +246,38 @@ struct ExternalCLISetupAndScriptTests {
         #expect(!FileManager.default.fileExists(atPath: codex.path))
     }
 
+    @Test("Refreshing a connection keeps uninstalled skills absent even when the CLI path changes")
+    func refreshAfterUninstall() throws {
+        let home = try temporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let setup = ExternalAgentSetup(homeDirectory: home, searchPaths: [])
+        let binary = home.appendingPathComponent("Ohm.app/Contents/Helpers/ohm").path
+        let installed = try setup.connect(target: .client(.codex), bundledBinaryPath: binary)
+        #expect(states(installed.skills)["codex"] == .installed)
+        try ExternalAgentSetup.uninstallSkills(homeDirectory: home)
+
+        for path in [installed.binaryPath, "/Old/Ohm.app/Contents/Helpers/ohm"] {
+            try setup.install(client: .codex, binaryPath: path)
+            _ = setup.refreshConnections(bundledBinaryPath: binary, known: nil)
+            #expect(setup.status(for: .codex).isCurrent(binaryPath: installed.binaryPath))
+            let after = states(ExternalAgentSetup.skillsStatus(homeDirectory: home, detectedAgents: [.codex]))
+            #expect(after["codex"] == .notInstalled && after["agents"] == .notInstalled)
+        }
+    }
+
+    @Test("A custom MCP wrapper does not opt the person into installing skills")
+    func refreshCustomWrapper() throws {
+        let home = try temporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let setup = ExternalAgentSetup(homeDirectory: home, searchPaths: [])
+        try setup.install(client: .codex, binaryPath: "/custom/wrapper")
+        let binary = home.appendingPathComponent("Ohm.app/Contents/Helpers/ohm").path
+        _ = setup.refreshConnections(bundledBinaryPath: binary, known: nil)
+        #expect(setup.status(for: .codex).isCurrent(binaryPath: "/custom/wrapper"))
+        let after = states(ExternalAgentSetup.skillsStatus(homeDirectory: home, detectedAgents: [.codex]))
+        #expect(after["codex"] == .notInstalled && after["agents"] == .notInstalled)
+    }
+
     @Test("The person's own skill folders and symlinks are reported as foreign and left alone")
     func foreignSkillFolders() throws {
         let home = try temporaryHome()

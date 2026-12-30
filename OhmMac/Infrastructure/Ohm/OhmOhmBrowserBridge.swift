@@ -1076,7 +1076,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
         // In Full Access at this Mac the owner's one approval lets it through instead.
         let isAllowedInChat = !hasFullAccess || !isPersonHere
-        if isAllowedInChat { application.vault.allow(id) }
+        if isAllowedInChat { application.vault.allow(id, for: vaultAsker) }
         try await refuseUnseenQuestion(about: id)
         let policy = try await application.vault.enforceAgentPolicy(
             credentialID: id, in: space.id, origin: expectedOrigin,
@@ -1093,7 +1093,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             ).options.first(where: { $0.fields.contains("password") && (username.isEmpty || $0.account == username) })
         {
             username = current.account
-            if isAllowedInChat { application.vault.allow(current.id) }
+            if isAllowedInChat { application.vault.allow(current.id, for: vaultAsker) }
             _ = try await fillLogin(current.id, into: target)
         }
         let saved = try await browser.saveCredential(
