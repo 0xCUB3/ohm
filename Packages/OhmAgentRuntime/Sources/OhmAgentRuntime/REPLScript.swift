@@ -25,6 +25,7 @@ struct REPLScript {
         let afterNewline: Bool
         let identifier: Bool
         let endsExpression: Bool
+        let closes: Bool
         var partner: Int?
     }
 
@@ -62,8 +63,8 @@ struct REPLScript {
             let previous = index > 0 ? tokens[index - 1].text : nil
             let start = token.range.lowerBound
             let offset = rewritten.count + start - cursor
-            if previous == ";" { lastStatement = offset }
-            if token.afterNewline { lastLine = offset }
+            if previous == ";", !token.closes { lastStatement = offset }
+            if token.afterNewline, !token.closes { lastLine = offset }
             if previous == nil || previous == ";" || token.afterNewline, previous != ".",
                 ["const", "let", "var"].contains(token.text),
                 index + 2 < tokens.count, tokens[index + 1].identifier, tokens[index + 2].text == "="
@@ -108,9 +109,10 @@ struct REPLScript {
                 } else if previous?.text == "=>" {
                     skipThrough = close
                 } else if previous?.text == ")", let open = previous?.partner,
-                    open > 0, !controlFlowKeywords.contains(tokens[open - 1].text)
+                    open > 0, !controlFlowKeywords.contains(tokens[open - 1].text),
+                    !token.afterNewline || isFunctionHeader(in: tokens, before: open)
                 {
-                    // Function or method body. Control statements do not introduce a function scope.
+                    // A call can end the line before a separate block that still runs at top level.
                     skipThrough = close
                 }
             }
@@ -124,6 +126,13 @@ struct REPLScript {
             if ["(", "[", "`", "+", "-"].contains(next.text) { return true }
         }
         return false
+    }
+
+    private static func isFunctionHeader(in tokens: [Token], before open: Int) -> Bool {
+        var index = open - 1
+        if tokens[index].identifier && tokens[index].text != "function" { index -= 1 }
+        if index >= 0, tokens[index].text == "*" { index -= 1 }
+        return index >= 0 && tokens[index].text == "function"
     }
 
     private static func continuesExpression(_ text: String) -> Bool {
@@ -162,7 +171,9 @@ struct REPLScript {
                 case "'", "\"":
                     index = skipQuotedString(in: units, from: start)
                     ends = true
-                case "/" where previous?.endsExpression != true && previous?.text != ".":
+                case "/"
+                where (previous?.endsExpression != true && previous?.text != ".")
+                    || (previous?.text == "}" && trivia.sawNewline):
                     index = skipRegexLiteral(in: units, from: start)
                     while index < units.count, isIdentifierPart(units[index]) { index += 1 }
                     ends = true
@@ -205,7 +216,8 @@ struct REPLScript {
             tokens.append(
                 Token(
                     text: text, range: start..<index, depth: openings.count,
-                    afterNewline: trivia.sawNewline, identifier: identifier, endsExpression: ends, partner: partner))
+                    afterNewline: trivia.sawNewline, identifier: identifier, endsExpression: ends,
+                    closes: partner != nil, partner: partner))
             if opens { openings.append(tokens.count - 1) }
         }
         return tokens

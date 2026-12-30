@@ -595,6 +595,58 @@ struct OhmJSREPLTopLevelAwaitTests {
         #expect(afterSyncArrow.valueJSON == "9")
     }
 
+    @Test("An async script returns the entire last expression when its closing delimiter follows a line or statement")
+    func returnsCompleteExpression() async throws {
+        let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: MockBrowserBridge()), timeoutSeconds: 5)
+        let mapped = try await repl.evaluate(
+            """
+            const r = await Promise.resolve([3, 4])
+            r.map(
+              (x) => x + 1
+            )
+            """)
+        #expect(mapped.valueJSON == "[4,5]")
+        let object = try await repl.evaluate(
+            """
+            const n = await Promise.resolve(5)
+            const obj = {
+              value: n
+            }
+            """)
+        #expect(object.valueJSON == #"{"value":5}"#)
+        let arrow = try await repl.evaluate("await Promise.resolve(1); const h = () => { return 1; }")
+        let saved = try await repl.evaluate("h")
+        #expect(arrow.valueJSON == saved.valueJSON)
+        #expect(try await repl.evaluate("h()").valueJSON == "1")
+    }
+
+    @Test("A regex after a function declaration leaves the next binding available to later scripts")
+    func regexAfterDeclaration() async throws {
+        let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: MockBrowserBridge()), timeoutSeconds: 5)
+        _ = try await repl.evaluate(
+            #"""
+            function q(s) { return s }
+            /["]/.test('"')
+            const z = 5
+            z
+            """#)
+        #expect(try await repl.evaluate("globalThis.z").valueJSON == "5")
+    }
+
+    @Test("A block on the line after a call can await at top level")
+    func awaitsInsideStandaloneBlock() async throws {
+        let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: MockBrowserBridge()), timeoutSeconds: 5)
+        let answer = try await repl.evaluate(
+            """
+            const f = () => 0
+            const g = async (x) => x + 1
+            f()
+            { await (g(1)) }
+            42
+            """)
+        #expect(answer.valueJSON == "42")
+    }
+
     @Test("Only outer declarations persist across regex, template, and comment boundaries")
     func preservesNestedLexicalBoundaries() async throws {
         let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: MockBrowserBridge()), timeoutSeconds: 5)
@@ -628,6 +680,7 @@ struct OhmJSREPLTopLevelAwaitTests {
             "const obj = { await(n) { return n + 2; } }; obj.await(4)",
             "const fn = async () => await (Promise.resolve(1)); typeof fn",
             "const fn = async function() { return await (Promise.resolve(1)); }; typeof fn",
+            "async function foo()\n{ return await (1); }\ntypeof foo",
             "const obj = { async m() { return await (Promise.resolve(1)); } }; typeof obj.m",
             #"const obj = { await(n = /[;)]/.test(")")) { return n; } }; obj.await()"#,
             "const nested = `${(async () => await (1))()}`; nested",
