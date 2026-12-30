@@ -992,7 +992,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         case .stopped: return .stopped
         case .previewTabs, .leftToPerson, .reply, .workSynced, .approvalResolved, .approvalExpired, .approvalsSynced,
             .questionSynced,
-            .actionReceiptsSynced, .workspacePathSynced, .spaceSynced, .workspaceBound, .signInUsed,
+            .acknowledged, .actionReceiptsSynced, .workspacePathSynced, .spaceSynced, .workspaceBound, .signInUsed,
             .memoryUsed, .pageRead,
             .remoteSession, .steeredLive, .offloadUnavailable, .lost:
             return nil
@@ -1467,9 +1467,13 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         {
             return .reply(refusal(of: request))
         }
-        // The new chat takes its name and limits from the one it was forked from.
-        if let source = request.forkedFromSessionID.flatMap({ ask()?.threadMetadata($0) }), !isShareableThread(source) {
-            return .reply(refusal(of: request))
+        // The new chat takes its name and limits from the one it was forked from, and without that one has none.
+        if let sourceID = request.forkedFromSessionID, request.sessionID.flatMap({ ask()?.threadMetadata($0) }) == nil {
+            guard let source = ask()?.threadMetadata(sourceID) else {
+                let message = String(localized: "The chat this one was forked from is no longer on your Mac.")
+                return .reply(refusal(of: request, message: message))
+            }
+            guard isShareableThread(source) else { return .reply(refusal(of: request)) }
         }
         if let side = request.sideContext {
             for sideSpaceID in side.spaceIDs {
@@ -1547,7 +1551,10 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                         "Your Mac can’t use this Space. Unlock it there, or sync Spaces with your Mac, then try again.")
         )
         chat.turns = [turn]
-        return detail(chat, includeLiveSecretPrompts: false)
+        let shown = detail(chat, includeLiveSecretPrompts: false)
+        var session = shown.session
+        session.wasRefused = true
+        return RemoteChatSessionDetail(session: session, messages: shown.messages)
     }
 
     static func openPages(in core: OhmKernel) -> [(id: UUID, address: String)] {

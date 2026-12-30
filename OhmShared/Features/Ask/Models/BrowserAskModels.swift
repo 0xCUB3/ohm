@@ -973,6 +973,9 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     /// The chat this one was forked from, and what that one was called then.
     var forkedFromThreadID: UUID? = nil
     var forkedFromTitle: String? = nil
+    /// What its Mac calls the chat it goes back to, of those that Mac has: the one it was forked from, or where that one
+    /// was itself a fork the Mac never heard of, the one before it.
+    var forkedFromRemoteSessionID: UUID? = nil
     /// The turns a rewind took out of this chat, which devices that keep a copy of it drop as well.
     var rewoundTurnIDs: [UUID] = []
     struct ColdSummary: Hashable, Sendable, Codable {
@@ -1221,7 +1224,7 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
             isPinned, settledAt, hasUnread, leaseHeldByUser, awaitsTitle, omitsPage, takenOut, queue, isQueuePaused,
             parentThreadID, delegatedFrom, delegatedTaskID, delegatedRole, delegatedDepth, delegatedWorktreePath,
             delegatedBranch, delegatedTrustCeiling, delegatedTasks, wakes, settledOverride, lastVisitedAt,
-            forkedFromThreadID, forkedFromTitle, rewoundTurnIDs, hasPendingSecretPrompt
+            forkedFromThreadID, forkedFromTitle, forkedFromRemoteSessionID, rewoundTurnIDs, hasPendingSecretPrompt
     }
 }
 
@@ -1268,6 +1271,7 @@ extension BrowserAskThread {
         lastVisitedAt = try c.opt(.lastVisitedAt)
         forkedFromThreadID = try c.opt(.forkedFromThreadID)
         forkedFromTitle = try c.opt(.forkedFromTitle)
+        forkedFromRemoteSessionID = try c.opt(.forkedFromRemoteSessionID)
         rewoundTurnIDs = try c.val(.rewoundTurnIDs, [])
         hasPendingSecretPrompt = try c.val(.hasPendingSecretPrompt, false)
     }
@@ -1314,6 +1318,7 @@ extension BrowserAskThread {
         try c.encodeIfPresent(lastVisitedAt, forKey: .lastVisitedAt)
         try c.encodeIfPresent(forkedFromThreadID, forKey: .forkedFromThreadID)
         try c.encodeIfPresent(forkedFromTitle, forKey: .forkedFromTitle)
+        try c.encodeIfPresent(forkedFromRemoteSessionID, forKey: .forkedFromRemoteSessionID)
         if !rewoundTurnIDs.isEmpty { try c.encode(rewoundTurnIDs, forKey: .rewoundTurnIDs) }
         if hasPendingSecretPrompt { try c.encode(true, forKey: .hasPendingSecretPrompt) }
     }
@@ -1746,6 +1751,8 @@ struct BrowserAskHostedChat: Sendable {
 enum BrowserAskEvent: Sendable {
     case textDelta(String)
     case reply(String, messageID: UUID?)
+    /// The Mac that runs the turn has it, as this message.
+    case acknowledged(UUID)
     case reasoningDelta(String)
     /// What the turn thought and did so far, as the Mac that runs it has it.
     case workSynced(reasoning: String, steps: [BrowserAskStep])

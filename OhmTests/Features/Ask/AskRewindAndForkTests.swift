@@ -368,12 +368,18 @@ final class AskRewindAndForkTests: XCTestCase {
             XCTAssertEqual(fork.delegatedTrustCeiling, .look)
             XCTAssertEqual(fork.delegatedDepth, 2)
         }
-        store.send("Go on", in: fork.id)
+        // The Mac never hears of the fork between them.
+        store.deleteThread(fork.id)
+        store.send("Go on", in: again.id)
         await remote.waitForRun()
         let sent = try XCTUnwrap(remote.requests.last)
         XCTAssertEqual(sent.trustDial, .look)
         XCTAssertEqual(sent.delegatedDepth, 2)
         XCTAssertEqual(sent.forkedFromSessionID, session)
+        remote.emit(.acknowledged(sent.turnID))
+        remote.complete(again.id)
+        while store.thread(again.id)?.isRunning == true { await Task.yield() }
+        XCTAssertEqual(store.thread(again.id)?.turns.last?.remoteMessageID, sent.turnID)
 
         // The Mac holds the fork to its own chat's limits, even for a device that says nothing of them.
         let host = makeStore(local: makeBackend())
@@ -395,7 +401,6 @@ final class AskRewindAndForkTests: XCTestCase {
         XCTAssertEqual(host.dial(of: hosted.id), .look)
         XCTAssertEqual(hosted.delegatedDepth, 2)
         XCTAssertEqual(hosted.forkedFromThreadID, source.id)
-        store.stop(fork.id)
         host.stop(hosted.id)
     }
 

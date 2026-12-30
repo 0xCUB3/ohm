@@ -684,7 +684,7 @@ extension BrowserAskThread {
         delegatedTaskID = chat.delegatedTaskID ?? delegatedTaskID
         remoteIsWorking = isRunning || chat.remoteIsWorking
         delegatedRole = chat.delegatedRole ?? delegatedRole
-        forkedFromThreadID = chat.forkedFromThreadID ?? forkedFromThreadID
+        forkedFromThreadID = forkedFromThreadID ?? chat.forkedFromThreadID
         isFolderAgents = chat.isFolderAgents
         hold(to: chat.delegatedTrustCeiling, depth: chat.delegatedDepth)
         rewoundTurnIDs = chat.rewoundTurnIDs

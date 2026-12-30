@@ -260,6 +260,14 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             }
             return
         }
+        if detail.session.wasRefused == true {
+            // The Mac has no such chat, so the next try starts it anew, with all that the first message of one says.
+            guard activeTurnsBySession[plannedSessionID] == turnID else { return }
+            if request.remoteSessionID == nil { sessionByThread.removeValue(forKey: request.threadID) }
+            let reason = detail.messages.last { $0.role == "assistant" }?.errorMessage
+            continuation.yield(.failed(reason ?? String(localized: "Your Mac didn’t take this message.")))
+            return
+        }
         cacheDeltaSnapshot(detail, sessionID: detail.session.id, on: host)
         var detailEpoch = sendStartEpoch
         var detailStep = sendStartStep
@@ -294,6 +302,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             }
         }
 
+        var acknowledgedID: UUID?
         /// Yields the steps a snapshot tells of. False when it has nothing newer to say.
         func syncWork(of message: RemoteChatMessage?) -> Bool {
             guard liveTerminalEvent == nil, let record = message?.record,
@@ -316,6 +325,11 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             let isTaken =
                 !isStreaming || isNews
                 || sequence == nil && !isBehind && (readsReply || !sawLiveFrame || !liveStreamActive)
+            // Live frames may bring every word, and then no reply says that the Mac has the turn.
+            if let last, last.id != acknowledgedID {
+                acknowledgedID = last.id
+                continuation.yield(.acknowledged(last.id))
+            }
             defer {
                 if isStreaming, sequence != nil || !isTaken { for frame in frames { show(frame.event) } }
             }

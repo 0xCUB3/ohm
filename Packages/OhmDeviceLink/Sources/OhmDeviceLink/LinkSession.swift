@@ -513,6 +513,8 @@ public struct RemoteChatSessionSummary: Identifiable, Codable, Sendable, Equatab
     public var takesUnlocking: Bool?
     /// True when the chat exists but the host withholds its details (e.g., locked Space).
     public var isWithheld: Bool?
+    /// True when the host took no message and has no such chat for it, only the reason to show. Never set in a list.
+    public var wasRefused: Bool?
     /// True while waiting for a local private secret prompt on the host Mac.
     public var hasPendingSecretPrompt: Bool?
     /// The question the chat waits on, which a device that may approve can answer.
@@ -1141,7 +1143,7 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
     public let handoffContext: String?
     /// True when the receiving Mac should run this thread without listing it in sidebars, shells, or peer lists.
     public let isEphemeralOffload: Bool?
-    /// The host's chat that this new one was forked from, whose limits hold for it.
+    /// The host's chat that this new one was forked from, whose limits hold for it. A host without it refuses.
     public let forkedFromSessionID: UUID?
 
     public init(

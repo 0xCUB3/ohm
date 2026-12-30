@@ -2054,6 +2054,8 @@ final class AskSessionStore {
                 $0.modelID = defaults.modelID
                 $0.effortID = defaults.effortID
             }
+            // Another Mac knows nothing of the chat this one was forked from.
+            if $0.hostDeviceID != hostDeviceID { $0.forkedFromRemoteSessionID = nil }
             $0.hostDeviceID = hostDeviceID
             $0.remoteSessionID = nil
         }
@@ -2204,7 +2206,7 @@ final class AskSessionStore {
                 takenOutPages: thread.takenOut.pages, supportsHandwriting: supportsHandwriting,
                 trustDial: forwardedTrustDial, delegatedDepth: forwardedDepth, delegation: delegation,
                 compactLimit: compactLimit(of: id), handoffContext: handoffContext,
-                forkedFromSessionID: forkedSessionID(startedBy: thread)),
+                forkedFromSessionID: thread.remoteSessionID == nil ? thread.forkedFromRemoteSessionID : nil),
             allowOffload: allowOffload, allowsProviderFallback: allowsProviderFallback)
         return true
     }
@@ -3279,7 +3281,8 @@ final class AskSessionStore {
             thread.delegatedDepth = delegatedDepth ?? 0
             thread.isEphemeralOffload = isEphemeralOffload
             // Whatever the device that asks knew of them, the limits of a fork are those of this Mac's own chat.
-            if let source = sourceID.flatMap(threadMetadata) {
+            if let sourceID {
+                guard let source = threadMetadata(sourceID) else { return nil }
                 limit(&thread, asForkOf: source)
                 (thread.title, thread.awaitsTitle) = (source.forkTitle, false)
             }
@@ -3403,6 +3406,8 @@ final class AskSessionStore {
                 $0.reply = text
                 $0.remoteMessageID = messageID ?? $0.remoteMessageID
             }
+        case .acknowledged(let messageID):
+            setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) { $0.remoteMessageID = messageID }
         case .reasoningDelta(let text):
             setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) { $0.reasoning += text }
         case .workSynced(let reasoning, let steps):

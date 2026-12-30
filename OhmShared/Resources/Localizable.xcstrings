@@ -10730,6 +10730,7 @@
     "The chat can’t move now.": {},
     "The chat can’t move while its agent works.": {},
     "The chat didn’t arrive whole.": {},
+    "The chat this one was forked from is no longer on your Mac.": {},
     "The chat went on while it was moving.": {},
     "The checkpoint could not be restored. Your original files have been preserved.": {},
     "The cleared tabs are no longer in the Archive.": {},
@@ -12122,6 +12123,7 @@
     "Your Lists": {},
     "Your Mac": {},
     "Your Mac can’t use this Space. Unlock it there, or sync Spaces with your Mac, then try again.": {},
+    "Your Mac didn’t take this message.": {},
     "Your Mac is offline. Try again when it connects.": {},
     "Your Mac’s Screen, Anywhere": {},
     "Your Space": {

@@ -132,6 +132,7 @@ extension AskSessionStore {
         forked.takenOut = source.takenOut
         limit(&forked, asForkOf: source)
         forked.forkedFromTitle = source.title
+        forked.forkedFromRemoteSessionID = source.remoteSessionID ?? source.forkedFromRemoteSessionID
         if let quote { setQuotes([quote.following(copies)], for: forked.id) }
         mutateThreads { $0.insert(forked, at: 0) }
         markDirty(forked.id, content: true)
@@ -147,14 +148,6 @@ extension AskSessionStore {
         if source.isFolderAgents, fork.workspacePath == source.workspacePath { fork.isFolderAgents = true }
         fork.hold(to: forkTrustCeiling(of: source), depth: max(source.delegatedDepth, source.isDelegatedChild ? 1 : 0))
         fork.forkedFromThreadID = source.id
-    }
-
-    /// What the Mac of `fork`, which hasn't heard of it yet, calls the chat it was made of.
-    func forkedSessionID(startedBy fork: BrowserAskThread) -> UUID? {
-        guard fork.hostDeviceID != nil, fork.remoteSessionID == nil, let id = fork.forkedFromThreadID else {
-            return nil
-        }
-        return threadMetadata(id)?.remoteSessionID ?? id
     }
 
     /// Leaves the names of the chats `ids`, which are gone, out of the forks made of them.
