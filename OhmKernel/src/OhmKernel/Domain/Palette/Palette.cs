@@ -32,6 +32,9 @@ public sealed partial class Palette {
     /// The most search providers the palette offers as chips for one word.
     private const int MaximumMatchingProviders = 8;
 
+    /// The fewest characters of a website's name that search it before more words.
+    private const int MinimumSiteNameLength = 3;
+
     #endregion
 
     #region Variables
@@ -93,8 +96,7 @@ public sealed partial class Palette {
             return home is null ? Answered([]) : Answered([new(PaletteSection.Intent,
                 [PaletteRow.Of(PaletteRowKind.OpenAddress, provider.Title, home, provider: provider, address: home)])]);
         }
-        var row = PaletteRow.Of(PaletteRowKind.Search, query.Text, provider.Kind.RowTitle(provider.Title), provider: provider,
-            address: provider.Search(query.Text));
+        var row = Searching(query.Text, provider);
         List<PaletteGroup> groups = [new(PaletteSection.Intent, [row])];
         var suggestions = Suggestions(question.Text, question.Remote, [row], provider);
         if (suggestions.Count > 0) groups.Add(new(PaletteSection.SearchSuggestions, suggestions));
@@ -136,6 +138,7 @@ public sealed partial class Palette {
         bool completes = question.AllowsCompletion && (!searches || query.IsName);
         var habit = Preferences.LearnsChoices ? context.Memory.Habit(query.Text, context.Now) : null;
         var completion = completes ? Completion(question) : null;
+        var completedSite = completion is null ? null : SiteNamed(completion.Text);
         if (completion is not null && habit is not null && habit != PaletteDestination.Address(completion.Opens)) completion = null;
         var ranked = Rank(query, question, found.FirstOrDefault());
         var lead = PaletteLeadRule.First(context, new(query, completion, completes ? habit : null, ranked, completes, searches));
@@ -145,9 +148,7 @@ public sealed partial class Palette {
         if (lead is not null && Preferences.ShowsTopHit) groups.Add(new(PaletteSection.TopHit, [lead.Row]));
         else if (lead is not null) intents.Add(lead.Row);
         intents.AddRange(found.Where(intent => intent.Address != lead?.Row.Address));
-        var matching = MatchingProviders(query);
-        var offered = matching.Count == 0
-            ? null : new SearchOffer(matching[0], matching[0].HasShortcut(PaletteNotation.Provider.Word(query.Text)));
+        if (SiteSearch(query) is { } site) intents.Add(site);
         foreach (var offer in PaletteSource.All.Where(Preferences.Offers).SelectMany(source => source.Offers(context, query, question)))
             if (offer.Address is null || offer.Address != lead?.Row.Address && intents.All(kept => kept.Address != offer.Address))
                 intents.Add(offer);
@@ -159,8 +160,8 @@ public sealed partial class Palette {
             if (suggestions.Count > 0) groups.Add(new(PaletteSection.SearchSuggestions, suggestions));
         }
         return new(groups, completion is null ? null : new(question.Text, completion.Text[question.Text.Length..], Accepted(completion)),
-            SuggestionAddress(question.Text), offered, Preferences.Offers(PaletteSource.Scopes) ? PaletteScope.Keyed(query.Text) : null,
-            matching, null);
+            SuggestionAddress(question.Text), new(completedSite, SiteNamed(question.Text)),
+            Preferences.Offers(PaletteSource.Scopes) ? PaletteScope.Keyed(query.Text) : null, MatchingProviders(query), null);
     }
 
     private static PaletteAnswer Answered(IReadOnlyList<PaletteGroup> groups) => new(groups, null, null, null, null, [], null);
@@ -193,6 +194,23 @@ public sealed partial class Palette {
         context.Space is not null && (Preferences.SearchesSitesWithTab || Preferences.ProviderSpaceTrigger.IsEnabled)
             && !query.Text.Any(char.IsWhiteSpace)
             ? [.. context.Catalog.Matching(PaletteNotation.Provider.Word(query.Text)).Take(MaximumMatchingProviders)] : [];
+
+    /// The provider Tab searches for `word`, which is one of its shortcuts,
+    /// its title or its site exactly, or null. An assistant takes the
+    /// notation's sign, since Tab next to its bare name asks Ohm.
+    private SearchProvider? SiteNamed(string word) =>
+        context.Space is not null && Preferences.SearchesSitesWithTab && !word.Any(char.IsWhiteSpace)
+            && context.Catalog.NamedBy(PaletteNotation.Provider.Word(word)) is { } provider
+            && (provider.Kind != SearchProviderKind.Assistant || word[0] == PaletteNotation.Provider.Sign) ? provider : null;
+
+    /// The search a website's name and more words also spell, as "youtube
+    /// lofi beats" does, or null. A shorter name is too often a word of the search.
+    private PaletteRow? SiteSearch(PaletteQuery query) {
+        int space = query.Text.AsSpan().IndexOfAny(' ', '\t');
+        if (space < MinimumSiteNameLength || SiteNamed(query.Text[..space]) is not { } site || site.Kind != SearchProviderKind.Website)
+            return null;
+        return Searching(query.Text[space..].TrimStart(), site);
+    }
 
     #endregion
 

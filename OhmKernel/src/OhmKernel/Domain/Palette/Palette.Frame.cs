@@ -27,15 +27,13 @@ public sealed partial class Palette {
                 answer.Entry?.Scope ?? question.Scope));
     }
 
-    /// Builds the three Tab moves using the current provider preference and the shared ranker's offers.
+    /// Builds the three Tab moves using the shared ranker's offers.
     private PaletteTabChoices TabChoices(PaletteAnswer answer) {
         var next = new PaletteNextMove();
-        var offered = Preferences.SearchesSitesWithTab ? answer.OfferedSearch : null;
-        var provider = offered is not null ? PaletteProjection.Enter(offered.Provider, "") : null;
-        PaletteMove without = (PaletteMove?)provider
-            ?? (answer.OfferedScope is { } scope ? PaletteProjection.Enter(scope, "") : next);
-        PaletteMove with = offered?.BeatsCompletion == true ? provider! : new PaletteAcceptMove();
-        return new(with, without, next);
+        PaletteMove? typed = answer.OfferedSearch?.Typed is { } named ? PaletteProjection.Enter(named, "") : null;
+        PaletteMove? completed = answer.OfferedSearch?.Completed is { } site ? PaletteProjection.Enter(site, "") : null;
+        return new(completed ?? typed ?? new PaletteAcceptMove(),
+            typed ?? (answer.OfferedScope is { } scope ? PaletteProjection.Enter(scope, "") : next), next);
     }
 
     /// Attaches the scheme and host boundary in UTF-16, as the platform editor uses it.

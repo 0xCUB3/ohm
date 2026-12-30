@@ -19,9 +19,13 @@ On Mac, search suggestions, open tabs, history, recent chats, Spaces and closed 
 
 As you type the start of a site you know, the field fills in the rest. **Return** opens what the field shows. Press **Right Arrow** to accept the completion and keep typing, or **Delete** to reject it.
 
+## Search one site
+
+Type a site's name, such as "youtube," and press **Tab** to search only that site. The name moves into the field and what you type next searches there. **Delete** in the empty field brings the name back. On iPhone and iPad, tap **Search YouTube** in the suggestions, and tap the name in the field to search everything again.
+
 ## Search or ask
 
-On Mac, press **Tab** to switch the field between Search and Ask. **Command bar opens with**, in **Settings → General**, chooses which one comes first. With a page open, Ask can use it as context.
+On Mac, press **Tab** to switch the field between Search and Ask whenever the text names no site. **Command bar opens with**, in **Settings → General**, chooses which one comes first. With a page open, Ask can use it as context.
 
 Choose your search engine, the one private windows use, and whether suggestions show in **Settings → Search** on Mac, or **Settings → General** on iPhone and iPad. Suggestions are never fetched in a private window.
 

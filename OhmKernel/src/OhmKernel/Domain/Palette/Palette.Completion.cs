@@ -27,18 +27,19 @@ public sealed partial class Palette {
             return [];
         }
         if (resolution is null || !Uri.TryCreate(resolution.Url, UriKind.Absolute, out var url)) return [];
-        if (resolution.SearchQuery is { } searched) return [Searching(searched, resolution.Url)];
+        if (resolution.SearchQuery is { } searched) return [Searching(searched, context.Search) with { Address = resolution.Url }];
         bool typedScheme = Uri.TryCreate(query.Text, UriKind.Absolute, out var typed) && WebScheme.Named(typed.Scheme) is not null;
         string? known = Known(resolution.Url, typedScheme ? url.Scheme : null);
         string address = known is null ? resolution.Url : WithFragment(known, resolution.Url);
         string host = url.Host.Length > 0 ? PaletteMemory.WithoutWww(url.Host) : resolution.Url;
         return [PaletteRow.Of(PaletteRowKind.OpenAddress, $"Open {host}", address, address: address,
                 httpFallback: known is null ? resolution.HttpFallback : null),
-            Searching(query.Text, context.Search.Search(query.Text))];
+            Searching(query.Text, context.Search)];
     }
 
-    private PaletteRow Searching(string text, string address) =>
-        Searching(PaletteRowKind.Search, context.Search.Kind.RowTitle(context.Search.Title), text, address, context.Search);
+    /// The row that searches `text` with `provider`.
+    private static PaletteRow Searching(string text, SearchProvider provider) =>
+        Searching(PaletteRowKind.Search, provider.Kind.RowTitle(provider.Title), text, provider.Search(text), provider);
 
     /// The address the Space knows for the same place as `url`: an open or
     /// kept tab's, else history's; null when it knows none. Only an address

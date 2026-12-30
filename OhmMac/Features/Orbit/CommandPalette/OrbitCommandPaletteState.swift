@@ -34,6 +34,7 @@ struct OrbitPaletteRowModel: Identifiable {
 struct OrbitPaletteSectionKey: Equatable {
     let query: String
     let mode: OrbitCommandBarMode
+    let site: OrbitSiteSearch?
     let completion: AddressCompletion?
     /// Rows tell how long ago a chat was, to the minute.
     let minute: Int
@@ -58,6 +59,8 @@ final class OrbitCommandPaletteController {
     // MARK: - Variables
 
     let searchEngine = OrbitPaletteSearchEngine()
+    /// The one site the field searches, as a pill before the query.
+    var site: OrbitSiteSearch? { searchEngine.site }
     let library = OrbitLibraryCache()
     /// The rows on screen. Return and the arrow keys go by them too, once they are for the text in the field.
     let sections = OrbitObservedCache<OrbitPaletteSectionKey, OrbitPaletteSections>()
@@ -305,6 +308,7 @@ final class OrbitCommandPaletteController {
             invalidateResultCaches()
         }
         if isPresented && mode == .ask { askDraft = query }
+        searchEngine.site = nil
 
         let requested = explicitMode ?? defaultMode
         let resolved: OrbitCommandBarMode = (requested == .ask && canUseAsk) ? .ask : .search
@@ -330,7 +334,7 @@ final class OrbitCommandPaletteController {
     func selection(in ids: [String]) -> String? {
         guard revealsMatches else { return nil }
         if let selectedID { return ids.contains(selectedID) ? selectedID : nil }
-        return query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : ids.first
+        return site == nil && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : ids.first
     }
 
     func reselectLocation() {
@@ -348,6 +352,7 @@ final class OrbitCommandPaletteController {
 
     /// Clears both the Ask draft and any live query when the active Space changes or locks.
     func resetForSpaceChange() {
+        searchEngine.site = nil
         askDraft = ""
         query = ""
         openedAddress = ""
@@ -423,6 +428,7 @@ final class OrbitCommandPaletteController {
         let resolved: OrbitCommandBarMode = (next == .ask && canUseAsk) ? .ask : .search
         guard resolved != mode else { return }
         selectAllOnFocus = false
+        leaveSite()
         if mode == .ask {
             askDraft = query
             if query.isEmpty, !openedAddress.isEmpty {
@@ -440,10 +446,33 @@ final class OrbitCommandPaletteController {
     @discardableResult
     func toggleMode(canUseAsk: Bool) -> Bool {
         guard canUseAsk else { return false }
-        if mode == .search && query.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(">") {
+        if mode == .search && site == nil && query.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(">") {
             return false
         }
         setMode(mode.toggled, canUseAsk: canUseAsk)
+        return true
+    }
+
+    /// The site Tab searches for the query, by whether the field completes it. The page's own address names none.
+    func offeredSite(completing: Bool) -> SearchProvider? {
+        mode == .search && query != openedAddress ? searchEngine.offeredSite(completing: completing) : nil
+    }
+
+    /// Searches only `provider`, in place of the word that named it.
+    func enterSite(_ provider: SearchProvider) {
+        searchEngine.site = OrbitSiteSearch(provider: provider, word: query)
+        query = ""
+        selectedID = nil
+        revealsMatches = true
+    }
+
+    /// Searches everything again, with the word that named the site if nothing followed it. Returns `false` when the
+    /// field searched no site.
+    @discardableResult
+    func leaveSite() -> Bool {
+        guard let site else { return false }
+        searchEngine.site = nil
+        if query.isEmpty { query = site.word }
         return true
     }
 

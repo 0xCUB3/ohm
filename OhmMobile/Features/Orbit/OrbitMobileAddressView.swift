@@ -95,6 +95,7 @@ struct OrbitMobileAddressView: View {
     private var isHandingOffToAsk: Bool {
         !presentation.isComposing && (presentation.promptWantsFocus || presentation.stage == .agents)
     }
+    private var canAsk: Bool { OhmAIFeatures.shared.isEnabled && presentation.conversation != nil }
     private var isExpanded: Bool { isOpen || reduceMotion }
     private var fieldHeight: CGFloat {
         isCompact ? OrbitMobileTokens.iphoneCapsuleHeight : OrbitMobileTokens.ipadFieldHeight
@@ -140,10 +141,15 @@ struct OrbitMobileAddressView: View {
             }
             .onChange(of: presentation.search, initial: true) { old, search in
                 guard let search else { return }
+                if old == nil { engine.site = nil }
                 lastSearch = search
                 guard old?.text != search.text || old == search else { return }
                 selectedIndex = nil
                 suggestions.refresh()
+            }
+            .onChange(of: engine.site) {
+                selectedIndex = nil
+                suggestions.refresh(now: true)
             }
             .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
             .onChange(of: presentation.isComposing) { _, composing in if !composing { holdsSplitKeys = false } }
@@ -347,22 +353,27 @@ struct OrbitMobileAddressView: View {
 
     private func field(_ offer: Offer) -> some View {
         HStack(spacing: 8) {
-            if !isCompact, !model.showsSidebar || (model.barField?.bounds.width ?? 0) >= 260 {
+            if let provider = engine.site?.provider {
+                Button(action: { suggestions.leaveSite() }) {
+                    Label(provider.title, systemImage: provider.kind.symbol).font(.subheadline.weight(.medium))
+                        .lineLimit(1).fixedSize().padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(OrbitMobileTokens.fieldFill(for: colorScheme), in: .capsule)
+                }
+                .buttonStyle(.plain).hoverEffect(.highlight)
+                .accessibilityLabel(String(localized: "Stop searching \(provider.title)"))
+            } else if !isCompact, !model.showsSidebar || (model.barField?.bounds.width ?? 0) >= 260 {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary).frame(width: 24)
             }
             OrbitMobileSearchField(
-                model: model, completes: $completes,
+                model: model, site: engine.site, completes: $completes,
                 completion: selectedIndex ?? 0 == 0 ? offer.completion : nil,
                 isCompact: isCompact,
                 holdsSplitKeys: holdsSplitKeys,
-                submit: submitSelection
+                submit: submitSelection, tab: handleTab(isAtEnd:), deleteWhenEmpty: suggestions.leaveSite
             )
-            if OhmAIFeatures.shared.isEnabled, presentation.conversation != nil {
-                Button("Switch to Agents", systemImage: "sparkles") {
-                    askCount += 1
-                    model.askOhm()
-                }
-                .labelStyle(.iconOnly).frame(width: 44, height: fieldHeight).contentShape(.rect).buttonStyle(.plain)
+            if canAsk {
+                Button("Switch to Agents", systemImage: "sparkles", action: ask)
+                    .labelStyle(.iconOnly).frame(width: 44, height: fieldHeight).contentShape(.rect).buttonStyle(.plain)
             }
         }
         .frame(height: fieldHeight)
@@ -451,12 +462,14 @@ struct OrbitMobileAddressView: View {
         guard hasCompletion,
             key == .rightArrow,
             modifiers.isEmpty,
-            layoutDirection == .leftToRight,
-            let selection,
-            selection.isInsertion,
-            case .selection(let range) = selection.indices
+            layoutDirection == .leftToRight
         else { return false }
-        return range.lowerBound == text.endIndex && range.upperBound == text.endIndex
+        return isAtEnd(selection, of: text)
+    }
+
+    static func isAtEnd(_ selection: TextSelection?, of text: String) -> Bool {
+        guard let selection, case .selection(let range) = selection.indices else { return false }
+        return range.lowerBound == text.endIndex
     }
 
     // MARK: - Actions - Choosing
@@ -473,7 +486,22 @@ struct OrbitMobileAddressView: View {
         return nil
     }
 
+    /// Tab searches the site the text names, and in one asks Ohm instead.
+    private func handleTab(isAtEnd: Bool) -> Bool {
+        if isAtEnd, suggestions.enterSite() { return true }
+        guard engine.site != nil, canAsk else { return false }
+        ask()
+        return true
+    }
+
+    private func ask() {
+        askCount += 1
+        suggestions.leaveSite()
+        model.askOhm()
+    }
+
     private func submitSelection(_ opening: PaletteOpening = .here) {
+        if engine.site != nil { suggestions.refresh(now: true) }
         if let row = selectedRow(in: offer.sections) {
             row.action(opening)
         } else if opening == .splitView {
@@ -494,11 +522,14 @@ struct OrbitMobileAddressView: View {
 /// The address or search being typed, selected whole when it opens on an address.
 private struct OrbitMobileSearchField: View {
     let model: MobileBrowserRootModel
+    let site: OrbitSiteSearch?
     @Binding var completes: Bool
     let completion: AddressCompletion?
     let isCompact: Bool
     let holdsSplitKeys: Bool
     let submit: (PaletteOpening) -> Void
+    let tab: (_ isAtEnd: Bool) -> Bool
+    let deleteWhenEmpty: () -> Bool
     @Environment(\.layoutDirection) private var layoutDirection
     @State private var selection: TextSelection?
     @State private var lastText = ""
@@ -509,7 +540,7 @@ private struct OrbitMobileSearchField: View {
         let text = text
         return HStack(spacing: 4) {
             TextField(
-                "Search or enter website name",
+                site?.placeholder ?? String(localized: "Search or enter website name"),
                 text: Binding(
                     get: { text },
                     set: { next in
@@ -526,6 +557,13 @@ private struct OrbitMobileSearchField: View {
                 guard !isCompact, press.modifiers == .shift else { return .ignored }
                 submit(.splitView)
                 return .handled
+            }
+            .onKeyPress(.tab, phases: .down) { press in
+                press.modifiers.isEmpty && tab(OrbitMobileAddressView.isAtEnd(selection, of: self.text))
+                    ? .handled : .ignored
+            }
+            .onKeyPress(.delete, phases: .down) { _ in
+                self.text.isEmpty && deleteWhenEmpty() ? .handled : .ignored
             }
             .onKeyPress(.rightArrow, phases: .down) { press in
                 guard
@@ -555,6 +593,7 @@ private struct OrbitMobileSearchField: View {
         }
         .accessibilityElement(children: .contain)
         .onChange(of: model.presentation.search?.text, initial: true) { _, text in if let text { lastText = text } }
+        .onChange(of: site) { selection = TextSelection(insertionPoint: self.text.endIndex) }
         .onChange(of: model.presentation.isFieldFocused, initial: true) { _, focused in
             // Ask's message field takes the keyboard over, which would leave and come back otherwise.
             if focused || !model.presentation.promptWantsFocus { isFocused = focused }

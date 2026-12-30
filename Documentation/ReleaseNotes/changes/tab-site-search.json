@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "tab-site-search",
+      "category": "new",
+      "message": "Type a site's name, such as youtube, and press Tab in the address bar to search that site. On iPhone and iPad, tap Search YouTube in the suggestions.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

@@ -6,7 +6,7 @@ namespace OhmKernel.Contracts;
 /// address the Space already knows, or is null. `SuggestionAddress` is where
 /// the platform may fetch search suggestions for the text, or null when the
 /// window is private, the Space does not offer them, the person narrowed the
-/// palette, or the provider has none. `OfferedSearch` is the search provider
+/// palette, or the provider has none. `OfferedSearch` names the search providers
 /// Tab would enter for the text, and `OfferedScope` the scope; each is null
 /// when Tab offers none. `MatchingProviders` are every provider the text
 /// names or starts to name while it is one word, closest first, which the
@@ -31,11 +31,10 @@ internal sealed record PaletteAnswer(IReadOnlyList<PaletteGroup> Groups, Address
 /// for Tab, and keeps `Text`, what followed the space, as what is typed.
 internal sealed record PaletteEntry(SearchProvider? Provider, PaletteScope? Scope, string Text);
 
-/// The search provider Tab enters for what a person typed: the closest that
-/// the text names or starts to name. Tab takes the offer over accepting a
-/// completion when the text is exactly one of the provider's shortcuts,
-/// `BeatsCompletion`; any other waits until no completion shows.
-internal sealed record SearchOffer(SearchProvider Provider, bool BeatsCompletion);
+/// The search providers Tab enters for what a person typed: `Completed`, whose
+/// site the address completing the text is, while that shows, else `Typed`,
+/// which the whole text names exactly.
+internal sealed record SearchOffer(SearchProvider? Completed, SearchProvider? Typed);
 
 /// Completes what a person typed, `Typed`, as an address the Space already
 /// knows: `Suffix` follows the text as typed, and accepting the completion

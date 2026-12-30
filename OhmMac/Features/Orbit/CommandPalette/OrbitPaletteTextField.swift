@@ -275,6 +275,9 @@ struct OrbitPaletteTextField: NSViewRepresentable {
             guard !textView.hasMarkedText() else { return false }
             let modifiers = NSApp.currentEvent?.modifierFlags ?? []
             switch selector {
+            case _
+            where Self.deletingCommands.contains(selector) && textView.string.isEmpty && parent.onDeleteWhenEmpty():
+                return true
             case _ where Self.deletingCommands.contains(selector):
                 isDeleting = true
                 defer { isDeleting = false }
@@ -288,7 +291,7 @@ struct OrbitPaletteTextField: NSViewRepresentable {
             case #selector(NSResponder.moveUp(_:)):
                 parent.onMoveUp()
                 return true
-            case #selector(NSResponder.insertTab(_:)) where parent.onTab():
+            case #selector(NSResponder.insertTab(_:)) where parent.onTab(isAtEnd(of: textView)):
                 return true
             case #selector(NSResponder.moveDown(_:)), #selector(NSResponder.insertTab(_:)):
                 parent.onMoveDown()
@@ -329,6 +332,12 @@ struct OrbitPaletteTextField: NSViewRepresentable {
             let range = textView.selectedRange()
             return range.location == parent.text.utf16.count && range.length == parent.inlineSuffix.utf16.count
                 && textView.string == parent.text + parent.inlineSuffix
+        }
+
+        /// Whether the caret follows everything typed, with or without a completion after it.
+        private func isAtEnd(of textView: NSTextView) -> Bool {
+            textView.selectedRange() == NSRange(location: textView.string.utf16.count, length: 0)
+                || hasHighlightedInlineSuffix(in: textView)
         }
 
         private func syncLiveText() {
@@ -422,8 +431,10 @@ struct OrbitPaletteTextField: NSViewRepresentable {
     /// Opens copied text without editing it first, or nil where the field takes no address.
     let onPasteAndGo: ((String) -> Void)?
     let onEscape: () -> Void
-    /// Tab's own action; returning false lets Tab move the selection down as before.
-    let onTab: () -> Bool
+    /// Tab's own action, by whether the caret is at the end; returning false lets Tab move the selection down as before.
+    let onTab: (_ isAtEnd: Bool) -> Bool
+    /// A delete with nothing left to take away; returning false leaves it to the text field.
+    let onDeleteWhenEmpty: () -> Bool
     let onAcceptInlineCompletion: () -> Void
     /// Hears of each edit the person makes before `text` changes, and whether it only took text away.
     let onEdit: (_ isDeletion: Bool) -> Void

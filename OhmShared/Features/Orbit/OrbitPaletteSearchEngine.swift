@@ -36,6 +36,8 @@ struct OrbitPaletteNavigationItem: Identifiable {
     let faviconData: Data?
     let kind: PaletteRowKind
     let action: OrbitPaletteNavigationAction
+    /// The website a search row searches, rather than a search engine.
+    var site: SearchProvider?
 
     // MARK: - Actions
 
@@ -87,7 +89,13 @@ struct OrbitPaletteNavigationItem: Identifiable {
                 } else {
                     .openAddress(fallback)
                 }
-            return item(row.title, row.kind == .history ? host : nil, symbol, faviconData, action)
+            guard row.kind == .search, let site = row.provider, site.kind == .website else {
+                return item(row.title, row.kind == .history ? host : nil, symbol, faviconData, action)
+            }
+            var search = item(
+                String(localized: "Search \(site.title) for “\(row.subtitle)”"), nil, symbol, faviconData, action)
+            search.site = site
+            return search
         default:
             return nil
         }
@@ -231,21 +239,38 @@ final class OrbitObservedCache<Key: Equatable, Value> {
 
 // MARK: - Off-Main OhmKernel Ranking & OpenSearch Suggestions Engine
 
+/// The one site the address field searches, entered with Tab from the word that named it.
+struct OrbitSiteSearch: Equatable {
+    let provider: SearchProvider
+    let word: String
+
+    var placeholder: String { "\(provider.actionTitle)…" }
+}
+
 @MainActor
 @Observable
 final class OrbitPaletteSearchEngine {
     // MARK: - Variables
 
+    /// The site every query searches, or nil for everything. A change drops what the last one found.
+    var site: OrbitSiteSearch? {
+        didSet {
+            guard site != oldValue else { return }
+            reset()
+            lastQueryText = nil
+        }
+    }
+    private var tab: PaletteTabChoices?
     private var rankedRows: [PaletteRankedRow] = []
     private(set) var inlineCompletion: AddressCompletion? = nil
     private var rankedOrigin: PaletteOrigin?
     private var displayRevision = 0
 
     /// Updated on every settled query without invalidating SwiftUI when visible state is unchanged.
-    @ObservationIgnored private var lastQueryText: String = ""
+    @ObservationIgnored private var lastQueryText: String? = ""
     @ObservationIgnored private var answered: (text: String, suggestions: [String]) = ("", [])
     @ObservationIgnored private var lastRequest:
-        (text: String, origin: PaletteOrigin, allowsCompletion: Bool, allowsRemoteSuggestions: Bool)?
+        (text: String, site: String?, origin: PaletteOrigin, allowsCompletion: Bool, allowsRemoteSuggestions: Bool)?
     @ObservationIgnored private var sequence = 0
     @ObservationIgnored private var task: Task<Void, Never>?
     /// The shown Space's open and visited addresses, apart so that a visit never parses the tabs again.
@@ -255,11 +280,17 @@ final class OrbitPaletteSearchEngine {
     // MARK: - Actions
 
     func clear() {
-        cancel()
+        site = nil
         openAddresses.clear()
         visitedAddresses.clear()
+        reset()
+    }
+
+    private func reset() {
+        cancel()
         answered = ("", [])
         lastQueryText = ""
+        if tab != nil { tab = nil }
         if rankedOrigin != nil { rankedOrigin = nil }
         if !rankedRows.isEmpty { rankedRows = [] }
         if inlineCompletion != nil { inlineCompletion = nil }
@@ -272,15 +303,11 @@ final class OrbitPaletteSearchEngine {
         lastRequest = nil
     }
 
-    func queryLocation(
-        text: String, windowID: UUID, spaceID: UUID, tabID: UUID?, pageID: UUID?, core: OhmKernel,
-        allowsCompletion: Bool, allowsRemoteSuggestions: Bool = true
-    ) {
-        let origin = PaletteOrigin(
-            windowID: windowID, spaceID: spaceID, tabID: tabID, pageID: pageID, surface: .location)
-        query(
-            text: text, origin: origin, core: core, allowsCompletion: allowsCompletion,
-            allowsRemoteSuggestions: allowsRemoteSuggestions)
+    /// The site Tab searches, by whether the field shows a completion. Query with `now` first to act on it.
+    func offeredSite(completing: Bool) -> SearchProvider? {
+        guard case .paletteProviderMove(let move) = completing ? tab?.withCompletion : tab?.withoutCompletion
+        else { return nil }
+        return move.provider
     }
 
     /// The first address `text` begins among the Space's open tabs, then its group's history. A locked Space completes
@@ -311,8 +338,9 @@ final class OrbitPaletteSearchEngine {
         return isSettled(for: text) || Self.isEdit(text, of: lastQueryText) ? ranked : []
     }
 
-    private static func isEdit(_ text: String, of earlier: String) -> Bool {
-        !text.isEmpty && !earlier.isEmpty && (text.hasPrefix(earlier) || earlier.hasPrefix(text))
+    private static func isEdit(_ text: String, of earlier: String?) -> Bool {
+        guard let earlier else { return false }
+        return !text.isEmpty && !earlier.isEmpty && (text.hasPrefix(earlier) || earlier.hasPrefix(text))
     }
 
     func mappedNavigationItems(
@@ -342,11 +370,25 @@ final class OrbitPaletteSearchEngine {
         }.first
     }
 
+    /// Ranks `text` off the main actor, or with `now` before it returns, for a key that acts on the answer.
     func query(
         text: String, origin: PaletteOrigin, core: OhmKernel, allowsCompletion: Bool,
-        allowsRemoteSuggestions: Bool = true
+        allowsRemoteSuggestions: Bool = true, now: Bool = false
     ) {
-        let request = (text, origin, allowsCompletion, allowsRemoteSuggestions)
+        let site = site?.provider.name
+        @Sendable func match(_ remote: PaletteRemoteReply? = nil) -> PaletteFrame? {
+            try? core.query(
+                PaletteMatches(
+                    origin: origin, text: text,
+                    narrowing: site.map { .paletteProviderFilter(PaletteProviderFilter(name: $0)) }
+                        ?? .paletteUnfiltered(PaletteUnfiltered()),
+                    allowsCompletion: allowsCompletion, pasteboard: nil, remote: remote, pageFacts: nil))
+        }
+        if now {
+            guard !isSettled(for: text) || rankedOrigin != origin else { return }
+            show(match(), for: text, origin: origin)
+        }
+        let request = (text, site, origin, allowsCompletion, allowsRemoteSuggestions)
         if task != nil, let lastRequest, lastRequest == request { return }
         lastRequest = request
         sequence &+= 1
@@ -356,10 +398,7 @@ final class OrbitPaletteSearchEngine {
 
         @Sendable func rank(with remote: PaletteRemoteReply? = nil) async -> PaletteFrame? {
             guard !Task.isCancelled else { return nil }
-            let match = PaletteMatches(
-                origin: origin, text: text, narrowing: .paletteUnfiltered(PaletteUnfiltered()),
-                allowsCompletion: allowsCompletion, pasteboard: nil, remote: remote, pageFacts: nil)
-            return await Task.detached(priority: .userInitiated) { try? core.query(match) }.value
+            return await Task.detached(priority: .userInitiated) { match(remote) }.value
         }
 
         task = Task { [weak self] in
@@ -405,6 +444,7 @@ final class OrbitPaletteSearchEngine {
         let sameCompletion = inlineCompletion == nextCompletion
         let wasPrefixEdit = sameOrigin && Self.isEdit(text, of: lastQueryText)
         lastQueryText = text
+        if tab != frame?.tab { tab = frame?.tab }
         if !sameOrigin { rankedOrigin = origin }
         if !sameRows { rankedRows = nextRows }
         if !sameCompletion { inlineCompletion = nextCompletion }

@@ -630,6 +630,40 @@ final class MobileBrowserRootModelTests: XCTestCase {
         XCTAssertEqual(model.tabSources([mine.id]).map(\.id), [])
     }
 
+    func testAddressFieldSearchesOnlyTheSiteItsTextNamesUntilItLeaves() throws {
+        let space = makeSpace(index: 71)
+        let fixture = makeFixture(spaces: [space], selectedSpaceID: space.id, startupBehavior: .lastActiveTab)
+        let model = fixture.model
+        model.prepareBrowser()
+        model.sceneDidChange(to: .active)
+        let engine = OrbitPaletteSearchEngine()
+        var field: OrbitMobileAddressSuggestions {
+            OrbitMobileAddressSuggestions(
+                model: model, search: model.presentation.search, engine: engine, completes: true, supportsSplit: false,
+                toggleLayout: nil, togglePrivateBrowsing: {})
+        }
+        func rows() -> [OrbitMobileAddressSuggestions.Row] {
+            field.refresh(now: true)
+            return field.sections(with: nil).flatMap(\.rows)
+        }
+
+        model.send(.search(address: "", inNewTab: false))
+        model.send(.typedSearch("youtube lofi"))
+        XCTAssertEqual(rows().first?.title, "youtube lofi")
+        XCTAssertTrue(rows().contains { $0.title == "Search YouTube for “lofi”" })
+        XCTAssertFalse(field.enterSite())
+
+        model.send(.typedSearch("youtube"))
+        XCTAssertTrue(field.enterSite())
+        XCTAssertEqual(model.presentation.search?.text, "")
+        model.send(.typedSearch("lofi"))
+        XCTAssertEqual(rows().map(\.title), ["Search YouTube for “lofi”"])
+        model.send(.typedSearch(""))
+        XCTAssertTrue(field.leaveSite())
+        XCTAssertEqual(model.presentation.search?.text, "youtube")
+        XCTAssertFalse(field.leaveSite())
+    }
+
     func testAddressFieldCompletionAcceptsOnlyUnmodifiedRightArrowAtCollapsedEnd() {
         let text = "exam"
         let mid = text.index(text.startIndex, offsetBy: 2)
