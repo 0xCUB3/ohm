@@ -415,8 +415,10 @@ private struct OrbitIPadAgentsSidePanel: View {
 
     let model: MobileBrowserRootModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.layoutDirection) private var layoutDirection
     @State private var dismissDragOffset: CGFloat = 0
+    @State private var panelWidth: CGFloat = 0
 
     // MARK: - Body
 
@@ -424,17 +426,25 @@ private struct OrbitIPadAgentsSidePanel: View {
         OrbitMobileAskPane(model: model, placement: .beside)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(OrbitMobileAskPane.ground)
-            .overlay(alignment: .leading) { Divider() }
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(Color(uiColor: .separator))
+                    .frame(width: 1 / max(1, displayScale))
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+            }
+            .onGeometryChange(for: CGFloat.self, of: \.size.width) { panelWidth = $0 }
             .offset(x: dismissDragOffset)
+            .onDisappear { dismissDragOffset = 0 }
             .gesture(
                 OrbitIPadSidePanelDismissGesture(
+                    panelWidth: panelWidth,
                     layoutDirection: layoutDirection,
                     onChanged: { delta in
                         dismissDragOffset = delta > 0 ? delta : OrbitMobilePageDrag.band(delta, limit: 16)
                     },
                     onEnded: { projected in
                         if projected > 90 {
-                            dismissDragOffset = 0
                             model.send(.setAgentsBeside(false))
                         } else {
                             withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) {
@@ -461,6 +471,7 @@ private struct OrbitIPadSidePanelDismissGesture: UIGestureRecognizerRepresentabl
 
     // MARK: - Variables
 
+    let panelWidth: CGFloat
     let layoutDirection: LayoutDirection
     let onChanged: (CGFloat) -> Void
     let onEnded: (CGFloat) -> Void
@@ -468,17 +479,19 @@ private struct OrbitIPadSidePanelDismissGesture: UIGestureRecognizerRepresentabl
 
     // MARK: - Actions
 
-    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator(converter: converter) }
 
     func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
         let recognizer = UIPanGestureRecognizer()
         recognizer.maximumNumberOfTouches = 1
         recognizer.delegate = context.coordinator
+        context.coordinator.panelWidth = panelWidth
         context.coordinator.isRTL = layoutDirection == .rightToLeft
         return recognizer
     }
 
     func updateUIGestureRecognizer(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        context.coordinator.panelWidth = panelWidth
         context.coordinator.isRTL = layoutDirection == .rightToLeft
     }
 
@@ -502,16 +515,25 @@ private struct OrbitIPadSidePanelDismissGesture: UIGestureRecognizerRepresentabl
     // MARK: - Types
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        let converter: CoordinateSpaceConverter
+        var panelWidth: CGFloat = 0
         var isRTL = false
+
+        init(converter: CoordinateSpaceConverter) { self.converter = converter }
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard UIApplication.shared.applicationState == .active,
                 let pan = gestureRecognizer as? UIPanGestureRecognizer,
                 let view = pan.view
             else { return false }
-            let location = pan.location(in: view)
+            let local = converter.localLocation
+            let translation = converter.localTranslation ?? pan.translation(in: view)
+            let startX = local.x - translation.x
             let edge = OrbitIPadSidePanelDismissGesture.edgeWidth
-            let isNearLeadingEdge = isRTL ? location.x >= view.bounds.width - edge : location.x <= edge
+            let isNearLeadingEdge =
+                isRTL
+                ? (panelWidth > 0 && startX >= panelWidth - edge && startX <= panelWidth)
+                : (startX >= 0 && startX <= edge)
             guard isNearLeadingEdge else { return false }
             let velocity = pan.velocity(in: view)
             let sign: CGFloat = isRTL ? -1 : 1

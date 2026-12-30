@@ -81,9 +81,14 @@ extension MobileBrowserRootModel {
     /// The Ask tab on screen, alone or beside a page.
     var shownAskTab: TabStateModel? { presentedSplitMembers.first { $0.nativeView == .ask } }
 
-    /// The tab whose page can go with the next prompt: the one beside Ask, or else the one the chat is about.
+    /// The tab whose page can go with the next prompt: the one beside Ask in Split View,
+    /// or else the page explicitly attached to this conversation or bound to this chat.
     private var askPageTab: TabStateModel? {
-        if let beside = presentedSplitMembers.lazy.compactMap({ self.attachableTab($0.id) }).first { return beside }
+        if shownAskTab != nil,
+            let beside = presentedSplitMembers.lazy.compactMap({ self.attachableTab($0.id) }).first
+        {
+            return beside
+        }
         let conversation = presentation.conversation
         let isNew = conversation?.threadID == nil || conversation?.threadID == conversation?.begunID
         return ((isNew ? conversation?.pageTabID : nil) ?? shownChatSummary?.boundTabID).flatMap(attachableTab)

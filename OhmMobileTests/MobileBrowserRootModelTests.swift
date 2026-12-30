@@ -325,11 +325,13 @@ final class MobileBrowserRootModelTests: XCTestCase {
     /// the side panel on regular-width iPad.
     func testAgentsSwipeNeighborOrderAndWideToggle() async throws {
         var space = makeSpace(index: 70)
+        let pinned = TabState.Seed(
+            id: UUID(fixed: 700), title: "Pinned", url: URL(string: "https://pinned.example"), placement: .pinned)
         let first = TabState.Seed(
             id: UUID(fixed: 701), title: "First", url: URL(string: "https://first.example"), placement: .current)
         let second = TabState.Seed(
             id: UUID(fixed: 702), title: "Second", url: URL(string: "https://second.example"), placement: .current)
-        space.tabs = [first, second]
+        space.tabs = [pinned, first, second]
         let (fixture, host, _) = makeAsking(in: space, chatCount: 1)
         let model = fixture.model
 
@@ -350,18 +352,37 @@ final class MobileBrowserRootModelTests: XCTestCase {
         XCTAssertEqual(fixture.browser.shownTab?.id, askID)
         XCTAssertEqual(model.presentation.stage, .agents)
 
+        // Entering Agents from a pinned tab keeps that pinned tab directly before Agents.
+        model.selectTab(pinned.id)
+        model.followSelection()
+        model.showAsk()
+        XCTAssertEqual(model.neighboringTabs.suffix(2).map(\.id), [pinned.id, askID])
+        XCTAssertTrue(model.showNeighbor(-1))
+        XCTAssertEqual(fixture.browser.shownTab?.id, pinned.id)
+        XCTAssertEqual(model.presentation.stage, .page(pinned.id))
+
         // Direct tab selection drops the temporary Agents neighbor slot.
         model.selectTab(second.id)
         model.followSelection()
         XCTAssertEqual(model.neighboringTabs.map(\.id), [first.id, second.id])
 
-        // Regular-width iPad toggles the Agents side panel directly from showAgents().
+        // Regular-width iPad toggles the Agents side panel without hijacking an unrelated chat's page context,
+        // whereas askAboutPage() explicitly attaches the current webpage.
         model.isWide = true
         model.showAgents()
         XCTAssertTrue(model.showsAgentsBeside)
         XCTAssertEqual(model.presentation.stage, .page(second.id))
+        XCTAssertNil(
+            model.askPageContext,
+            "Generic showAgents() must not attach the current page to an unrelated chat."
+        )
         model.showAgents()
         XCTAssertFalse(model.showsAgentsBeside)
+
+        model.askAboutPage()
+        XCTAssertTrue(model.showsAgentsBeside)
+        XCTAssertEqual(model.askPageContext?.tabID, second.id)
+        XCTAssertTrue(model.attachesPage)
         await host.shutdown()
     }
 

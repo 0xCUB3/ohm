@@ -389,9 +389,7 @@ private struct OrbitIPhoneHistoryButton: View {
     let height: CGFloat
     var body: some View {
         let page = model.selectedPage
-        let leavesAgents =
-            !isForward && model.isOnAgentsStage && !model.selectedSpaceIsLocked
-            && model.neighboringTabs.contains { $0.nativeView != .ask }
+        let leavesAgents = !isForward && model.isOnAgentsStage && !model.selectedSpaceIsLocked
         let isEnabled = leavesAgents || (isForward ? page?.live.canGoForward : page?.live.canGoBack) == true
         Button(action: {
             if leavesAgents {

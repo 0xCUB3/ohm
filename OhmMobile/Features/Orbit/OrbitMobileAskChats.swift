@@ -183,6 +183,15 @@ struct OrbitMobileAskChatList: View {
         }
     }
 
+    private func openChat(_ chat: BrowserAskThread) {
+        onChoose()
+        if keepsBeside, chat.spaceID == model.browser.shownSpace?.id {
+            model.goTo(.chat(chat.id))
+        } else {
+            model.showAsk(.chat(chat.id))
+        }
+    }
+
     @ViewBuilder
     private func liveRow(_ thread: BrowserAskThread, in ask: AskSessionStore) -> some View {
         let chatID = thread.id
@@ -193,8 +202,7 @@ struct OrbitMobileAskChatList: View {
             ask: ask,
             canAnswer: { !isBlocked },
             open: { target in
-                onChoose()
-                if keepsBeside { model.goTo(.chat(target.id)) } else { model.showAsk(.chat(target.id)) }
+                openChat(target)
             }
         )
         .listRowInsets(EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10))
@@ -249,8 +257,7 @@ struct OrbitMobileAskChatList: View {
                 isDeleting: dialog?.deleting?.id == chatID)
             OrbitMobileAskKeptRow(key: key) {
                 Button {
-                    onChoose()
-                    if keepsBeside { model.goTo(.chat(chatID)) } else { model.showAsk(.chat(chatID)) }
+                    openChat(chat)
                 } label: {
                     OrbitAskSidebarRowContent(snapshot: snapshot, showHost: ctx.showHost, isSelected: isShown)
                         .contentShape(.rect)

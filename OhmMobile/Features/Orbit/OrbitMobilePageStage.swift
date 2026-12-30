@@ -45,6 +45,7 @@ struct OrbitMobilePageStage: View {
                 isEnabled: model.isOnAgentsStage && !model.selectedSpaceIsLocked && model.isSceneActive
                     && neighbor(-1) != nil,
                 drag: drag,
+                shown: browser.shownTab,
                 layoutDirection: layoutDirection,
                 canShow: { direction in
                     direction < 0 && neighbor(-1) != nil
@@ -387,6 +388,7 @@ private struct OrbitMobileAskEdgeSwipe: UIGestureRecognizerRepresentable {
 
     let isEnabled: Bool
     let drag: OrbitMobilePageDrag
+    let shown: TabStateModel?
     let layoutDirection: LayoutDirection
     let canShow: (Int) -> Bool
     let show: (Int) -> Bool
@@ -394,7 +396,7 @@ private struct OrbitMobileAskEdgeSwipe: UIGestureRecognizerRepresentable {
 
     // MARK: - Actions
 
-    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator(converter: converter) }
 
     func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
         let recognizer = UIPanGestureRecognizer()
@@ -428,6 +430,7 @@ private struct OrbitMobileAskEdgeSwipe: UIGestureRecognizerRepresentable {
             let velocity = recognizer.velocity(in: hostView)
             drag.end(
                 velocity: CGSize(width: max(0, velocity.x * sign), height: 0),
+                shown: shown,
                 canLift: false,
                 show: show,
                 rested: rested
@@ -442,17 +445,22 @@ private struct OrbitMobileAskEdgeSwipe: UIGestureRecognizerRepresentable {
     // MARK: - Types
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        let converter: CoordinateSpaceConverter
         var isEnabled = false
         var isRTL = false
+
+        init(converter: CoordinateSpaceConverter) { self.converter = converter }
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard isEnabled, UIApplication.shared.applicationState == .active,
                 let pan = gestureRecognizer as? UIPanGestureRecognizer,
                 let view = pan.view
             else { return false }
-            let location = pan.location(in: view)
+            let local = converter.localLocation
+            let translation = converter.localTranslation ?? pan.translation(in: view)
+            let startX = local.x - translation.x
             let edge = OrbitMobileAskEdgeSwipe.edgeWidth
-            let isNearLeadingEdge = isRTL ? location.x >= view.bounds.width - edge : location.x <= edge
+            let isNearLeadingEdge = isRTL ? startX >= view.bounds.width - edge : startX <= edge
             guard isNearLeadingEdge else { return false }
             let velocity = pan.velocity(in: view)
             let sign: CGFloat = isRTL ? -1 : 1

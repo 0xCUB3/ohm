@@ -65,8 +65,17 @@ extension MobileBrowserRootModel {
             let askTab = space.tabs.models.first(where: { $0.nativeView == .ask })
         else { return tabs }
         tabs.removeAll { $0.id == askTab.id }
-        if let originID = agentsOriginTabID, let index = tabs.firstIndex(where: { $0.id == originID }) {
-            tabs.insert(askTab, at: index + 1)
+        if let originID = agentsOriginTabID {
+            if let index = tabs.firstIndex(where: { $0.id == originID }) {
+                tabs.insert(askTab, at: index + 1)
+            } else if let pinnedOrigin = space.tabs.models.first(where: { $0.id == originID }),
+                browser.shownTab?.id == askTab.id || browser.shownTab?.id == originID
+            {
+                tabs.append(pinnedOrigin)
+                tabs.append(askTab)
+            } else if browser.shownTab?.id == askTab.id {
+                tabs.append(askTab)
+            }
         } else if browser.shownTab?.id == askTab.id {
             tabs.append(askTab)
         }
