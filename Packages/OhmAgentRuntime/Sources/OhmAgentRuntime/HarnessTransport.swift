@@ -1186,7 +1186,7 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
         return token[..<eq].allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" }
     }
 
-    private static func shellTokens(from command: String) -> [String] {
+    static func shellTokens(from command: String) -> [String] {
         var tokens: [String] = []
         var current = ""
         var inToken = false
@@ -1312,6 +1312,8 @@ public struct HarnessRequest: Sendable {
     public let runTool: (@Sendable (AgentToolCall) async -> AgentToolResult)?
     /// Shows the questions an agent asks in its own words, not through Ohm's `ask_question`.
     public var questionHandler: UserQuestionHandler?
+    /// The person's own MCP servers, which `activeMCPServers` offers the agent when the turn may have them.
+    public var userMCPServers: [OhmUserMCPServer] = []
 
     // MARK: - Initializers
 
@@ -1430,6 +1432,19 @@ public struct HarnessRequest: Sendable {
     }
 
     var explicitResumeID: String? { resumeSessionID?.isEmpty == false ? resumeSessionID : nil }
+    /// The person's MCP servers this turn gets, beside Ohm's own. An agent starts them before any tool of theirs is
+    /// asked for, so a turn gets them only where it could use them: never in a private or locked Space, without tools,
+    /// while it may only look, or with nobody to ask outside Full Access.
+    var activeMCPServers: [OhmUserMCPServer] {
+        guard hasOhmMCP, !forbidsTools, !policyContext.isPrivateSpace, policyContext.trustDialMode != .look,
+            effectivePermissionMode != .readFolder, isFullAccess || policyContext.approvalHandler != nil
+        else { return [] }
+        return userMCPServers.filter { $0.isEnabled && !$0.hasReservedName }
+    }
+    /// Whether the person can be asked before a tool of theirs runs.
+    var asksForMCPTools: Bool {
+        !activeMCPServers.isEmpty && policyContext.approvalHandler != nil
+    }
     var hasOhmMCP: Bool { mcpSocketPath?.isEmpty == false }
     var isGuardBrowserTurn: Bool { effectivePermissionMode == .guardMode && hasOhmMCP }
     var usesLeanProfile: Bool { isGuardBrowserTurn || forbidsTools }
@@ -1441,7 +1456,7 @@ public struct HarnessRequest: Sendable {
         let agent = "\(pack[.fullAccessAgent]) \(browserGuide)"
         return isFullAccess ? "\(agent) \(pack[.fullAccessYes])" : agent
     }
-    private var isFullAccess: Bool {
+    var isFullAccess: Bool {
         effectivePermissionMode == .fullAccess && policyContext.trustDialMode == .handsFree
             && !policyContext.isPrivateSpace
     }
@@ -1470,6 +1485,12 @@ public struct HarnessRequest: Sendable {
     func withPrompt(_ newPrompt: String) -> HarnessRequest {
         var request = self
         request.prompt = newPrompt
+        return request
+    }
+
+    func withoutMCPServers() -> HarnessRequest {
+        var request = self
+        request.userMCPServers = []
         return request
     }
 

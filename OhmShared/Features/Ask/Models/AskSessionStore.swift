@@ -4645,6 +4645,7 @@ final class AskSessionStore {
             for (path, exists) in available where self.folderAvailability[path] != exists {
                 self.folderAvailability[path] = exists
             }
+            await self.readFolderFacts(at: Set(resolved.values))
         }
     }
 

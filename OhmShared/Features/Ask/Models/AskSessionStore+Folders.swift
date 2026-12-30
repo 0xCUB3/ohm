@@ -120,9 +120,8 @@ extension AskSessionStore {
     /// actor and resolves uncached symlinks asynchronously in the background.
     func resolved(_ folder: AskFolder) -> AskFolder {
         guard folder.hostID == nil, let path = folder.path else { return folder }
-        if let known = resolvedPaths[path] { return AskFolder(path: known) }
-        scheduleFolderRefresh(for: [path])
-        return folder
+        if folderAvailability[path] == nil { scheduleFolderRefresh(for: [path]) }
+        return resolvedPaths[path].map { AskFolder(path: $0) } ?? folder
     }
 
     /// Canonical resolution used for authorization (`dial(of:)`) and settings writes (`keep(_:for:)`) so symlinked
@@ -146,13 +145,18 @@ extension AskSessionStore {
 
     /// Reads again what this Mac's own folders say of themselves off the main actor.
     func readFolders() async {
-        guard let readFolder else { return }
+        guard readFolder != nil else { return }
         let rawPaths = Set(threads.filter { $0.hostDeviceID == nil }.compactMap(\.workspacePath))
         let (resolved, available) = await AskThreadArchive.resolveFolders(Array(rawPaths))
         resolvedPaths = resolved
         folderAvailability = available
-        let existingPaths = Set(resolved.values.filter { available[$0] == true })
-        for path in existingPaths {
+        await readFolderFacts(at: Set(resolved.values))
+    }
+
+    /// A chat can start in a new checkout before the folder list is shown.
+    func readFolderFacts(at paths: Set<String>) async {
+        guard let readFolder else { return }
+        for path in paths where folderAvailability[path] == true {
             var read = await readFolder(path)
             read.settings = folders[path]?.settings ?? ChatFolderSettings()
             if folders[path] != read { folders[path] = read }

@@ -438,6 +438,14 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
                 ? nil : ApprovalTextSanitizer.bounded(details.joined(separator: "\n\n"), limit: 16_000),
             kind: .command)
     }
+    /// A call of a tool from one of the person's own MCP servers, with what it is given.
+    static func ofMCPTool(_ tool: String, summary: String, arguments: Any?) -> AgentApprovalRequest {
+        let detail = arguments.map { OhmJSON.string($0) }.flatMap { $0 == "{}" ? nil : $0 }
+        return AgentApprovalRequest(
+            toolName: ApprovalTextSanitizer.bounded(tool, limit: 128), domain: "",
+            actionSummary: ApprovalTextSanitizer.bounded(summary, limit: 180), reversibility: .irreversible,
+            detail: detail.map { ApprovalTextSanitizer.bounded($0, limit: 16_000) }, kind: .command)
+    }
     func withScopeContext(taint: ScopeTaintGate, sourceOrigin: String?, reason: String? = nil)
         -> AgentApprovalRequest
     {

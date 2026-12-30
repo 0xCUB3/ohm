@@ -22,14 +22,18 @@ public struct WorkspaceFolderFacts: Codable, Sendable, Hashable {
 
     /// Digest of the normalized hosted `origin` URL and checkout subfolder, matching `ChatFolder.repository`.
     public let repositoryFingerprint: String?
+    public let webRepository: ChatRepository?
     /// Deterministic root commit SHA from `git rev-list --max-parents=0 HEAD` for originless or mirrored repos.
     public let rootCommitSHA: String?
 
     // MARK: - Initializers
 
-    public init(repositoryFingerprint: String? = nil, rootCommitSHA: String? = nil) {
+    public init(
+        repositoryFingerprint: String? = nil, rootCommitSHA: String? = nil, webRepository: ChatRepository? = nil
+    ) {
         self.repositoryFingerprint = repositoryFingerprint
         self.rootCommitSHA = rootCommitSHA
+        self.webRepository = webRepository
     }
 
     // MARK: - Actions
@@ -37,8 +41,10 @@ public struct WorkspaceFolderFacts: Codable, Sendable, Hashable {
     @concurrent
     public static func facts(of path: String) async -> ChatFolder {
         let folder = URL(filePath: path, directoryHint: .isDirectory)
+        let origin = origin(of: folder)
         return ChatFolder(
-            path: path, repository: repository(of: folder), icon: icon(of: folder),
+            path: path, repository: origin.repositoryFingerprint, webRepository: origin.webRepository,
+            icon: icon(of: folder),
             rules: ruleNames.filter { FileManager.default.fileExists(atPath: folder.appending(path: $0).path) })
     }
 
@@ -50,7 +56,10 @@ public struct WorkspaceFolderFacts: Codable, Sendable, Hashable {
 
     /// Reads the repository identity (normalized hosted `origin` fingerprint and root commit fallback) of `folder`.
     public static func identity(of folder: URL) -> WorkspaceFolderFacts {
-        WorkspaceFolderFacts(repositoryFingerprint: repository(of: folder), rootCommitSHA: rootCommit(of: folder))
+        let origin = origin(of: folder)
+        return WorkspaceFolderFacts(
+            repositoryFingerprint: origin.repositoryFingerprint, rootCommitSHA: rootCommit(of: folder),
+            webRepository: origin.webRepository)
     }
 
     // MARK: - Actions - Repository
@@ -74,11 +83,19 @@ public struct WorkspaceFolderFacts: Codable, Sendable, Hashable {
 
     /// Names the repository `folder` is a checkout of and the place in it, the same on every Mac, without saying which.
     static func repository(of folder: URL) -> String? {
-        guard let root = gitRoot(of: folder) else { return nil }
-        guard let remote = remote(in: root.appending(path: ".git")) else { return nil }
+        origin(of: folder).repositoryFingerprint
+    }
+
+    private static func origin(of folder: URL) -> WorkspaceFolderFacts {
+        guard let root = gitRoot(of: folder), let address = remote(in: root.appending(path: ".git")) else {
+            return WorkspaceFolderFacts()
+        }
+        let webRepository = ChatRepository(remoteURL: address)
+        guard let remote = hosted(address) else { return WorkspaceFolderFacts(webRepository: webRepository) }
         let place = folder.standardizedFileURL.path.dropFirst(root.path.count)
         let digest = SHA256.hash(data: Data("\(remote)\n\(place)".utf8))
-        return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+        let fingerprint = digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+        return WorkspaceFolderFacts(repositoryFingerprint: fingerprint, webRepository: webRepository)
     }
 
     /// Returns the deterministic root commit SHA (`git rev-list --max-parents=0 HEAD`, sorted) for `folder`.
@@ -104,7 +121,7 @@ public struct WorkspaceFolderFacts: Codable, Sendable, Hashable {
         return nil
     }
 
-    /// The host and path `git`'s origin is at. A worktree's is with the repository it belongs to.
+    /// The original address of the checkout's origin. A worktree's is with the repository it belongs to.
     private static func remote(in git: URL) -> String? {
         var common = git
         if let link = try? String(contentsOf: git, encoding: .utf8), let path = link.firstMatch(of: /gitdir: (.+)/)?.1 {
@@ -118,7 +135,7 @@ public struct WorkspaceFolderFacts: Codable, Sendable, Hashable {
         guard let config = try? String(contentsOf: common.appending(path: "config"), encoding: .utf8),
             let origin = config.firstMatch(of: /\[remote "origin"\][^\[]*?\n\s*url\s*=\s*(\S+)/)
         else { return nil }
-        return hosted(String(origin.1))
+        return String(origin.1)
     }
 
     /// `address` as its host and path alone, however git was told to reach it, or nil for a folder of this Mac's.

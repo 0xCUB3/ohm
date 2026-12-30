@@ -301,6 +301,7 @@ struct OrbitAIMemorySettingsPane: View {
             if macs.scope == .thisMac || macs.snapshot?.titleChoice != nil {
                 OrbitSettingsRow("Chats") { Button("Manage…") { showsChats = true } }.orbitSettingsGroup()
             }
+            if macs.scope == .thisMac { OrbitMCPServersRow() }
             if macs.scope != .allMacs, let memory = displayedMemory {
                 OrbitSettingsRow("Memory") { memoryControls(memory) }
                 OrbitSettingsCaption(failure: memory.failure)

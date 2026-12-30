@@ -1,10 +1,36 @@
 import Foundation
+import OhmCore
 import Testing
 
 @testable import OhmAgentRuntime
 
 @Suite("What a folder says about itself")
 struct WorkspaceFolderFactsTests {
+    // MARK: - Actions - Repository
+
+    @Test("A worktree shares the case-preserved web origin and the existing opaque digest")
+    func worktreeOrigin() async throws {
+        let root = URL(filePath: "/private/tmp/ohm-origin-\(UUID())", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repo = root.appending(path: "repo", directoryHint: .isDirectory)
+        let tree = root.appending(path: "tree", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        let git = Git(repo.path)
+        _ = try git("init", "-q")
+        _ = try git("remote", "add", "origin", "https://user:secret@github.com/Team/Repo.git")
+        _ = try git("commit", "-qm", "root", "--allow-empty")
+        _ = try git("worktree", "add", "-q", "--detach", tree.path)
+        let expected = try #require(ChatRepository(remoteURL: "git@github.com:Team/Repo"))
+        for path in [repo.path, tree.path] {
+            let folder = await WorkspaceFolderFacts.facts(of: path)
+            let identity = await WorkspaceFolderFacts.identity(of: path)
+            #expect(folder.repository == "aa7ca39ef62c4736836bc80cb1273e4e")
+            #expect(identity.repositoryFingerprint == folder.repository)
+            #expect(folder.webRepository == expected)
+            #expect(identity.webRepository == expected)
+        }
+    }
+
     @Test(
         "Tells a repository by its host and path, and drops every name, password and token",
         arguments: [
