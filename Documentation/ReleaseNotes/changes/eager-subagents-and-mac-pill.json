@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "eager-subagents-and-mac-pill",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Ask agents now see Ohm's subagent delegation tools up front, can run up to 20 parallel subagents without blocking tool calls, and show a live Subagents pill above the Mac composer to monitor, open, or stop running children."
+    }
+  ]
+}
