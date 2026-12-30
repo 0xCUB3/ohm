@@ -17,6 +17,7 @@ struct OrbitIPadShellView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(BrowserTabLayout.storageKey) private var tabLayout = BrowserTabLayout.standard
+    @State private var filteringChats = false
     @State private var detailWidth: CGFloat = 0
     @State private var windowControlsLeadingInset: CGFloat = 0
     @State private var hasTabsReady = false
@@ -106,7 +107,7 @@ struct OrbitIPadShellView: View {
         .navigationSplitViewStyle(.balanced)
         .onGeometryChange(for: CGFloat.self, of: \.safeAreaInsets.top) { windowTopInset = $0 }
         .ignoresSafeArea(
-            isShowingAsk || showsAgentsBeside || overview.phase.isOpenOrOpening ? [] : .keyboard
+            filteringChats || isShowingAsk || showsAgentsBeside || overview.phase.isOpenOrOpening ? [] : .keyboard
         )
         .overlay {
             OrbitMobilePeekOverlay(
@@ -213,7 +214,7 @@ struct OrbitIPadShellView: View {
     private var sidebar: some View {
         VStack(spacing: 0) {
             if let openSpace {
-                OrbitIPadSpaceList(model: model, space: openSpace)
+                OrbitIPadSpaceList(model: model, space: openSpace, filteringChats: $filteringChats)
                     .frame(maxHeight: .infinity)
             } else if let space = browser.shownSpace {
                 ContentUnavailableView {
@@ -234,7 +235,11 @@ struct OrbitIPadShellView: View {
                 OrbitGround.raised(for: .dark).ignoresSafeArea()
             }
         }
-        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .ignoresSafeArea(filteringChats ? [] : .keyboard, edges: .bottom)
+        .onChange(of: openSpace?.id) { filteringChats = false }
+        .onChange(of: model.showsSidebar && !hidesSidebarForOverview && model.offersSidebarAgents) { _, visible in
+            if !visible { filteringChats = false }
+        }
     }
 
     /// The Space under the tabs on a wide iPhone.

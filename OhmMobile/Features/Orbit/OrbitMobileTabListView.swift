@@ -398,6 +398,7 @@ struct OrbitIPadSpaceList: View {
 
     let model: MobileBrowserRootModel
     let space: SpaceModel
+    @Binding var filteringChats: Bool
 
     // MARK: - Body
 
@@ -409,9 +410,9 @@ struct OrbitIPadSpaceList: View {
         } agents: {
             if let ask = model.askStore {
                 OrbitSidebarAgents(
-                    ask: ask, browser: model.browser, spaceID: space.id, hostID: ask.shownMac?.id,
+                    ask: ask, browser: model.browser, spaceID: space.id, filtering: $filteringChats,
                     selectedID: model.showsAgents ? model.shownChatID : nil,
-                    open: { model.showAsk(.chat($0), focus: true) },
+                    open: { model.showAsk(.chat($0), focus: false) },
                     start: { model.showAsk(.new, focus: true) }, perform: model.perform)
             }
         }

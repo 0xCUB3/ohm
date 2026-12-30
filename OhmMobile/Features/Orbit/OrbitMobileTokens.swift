@@ -42,11 +42,6 @@ enum OrbitMobileTokens {
         colorScheme == .dark ? .white.opacity(0.06) : .black.opacity(0.05)
     }
 
-    /// The one hairline around that fill.
-    static func fieldLine(for colorScheme: ColorScheme) -> Color {
-        colorScheme == .dark ? .white.opacity(0.05) : .black.opacity(0.05)
-    }
-
     /// Readable Liquid Glass style for chrome floating over webpages.
     static func barGlass(for colorScheme: ColorScheme, interactive: Bool = true) -> Glass {
         let base: Glass = colorScheme == .dark ? .regular.tint(darkGlassTint) : .regular

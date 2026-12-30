@@ -7,7 +7,7 @@ struct OrbitSidebarAgents: View {
     let ask: AskSessionStore
     let browser: BrowserStore
     let spaceID: UUID
-    var hostID: UUID?
+    @Binding var filtering: Bool
     let selectedID: UUID?
     let open: (UUID) -> Void
     let start: () -> Void
@@ -15,14 +15,14 @@ struct OrbitSidebarAgents: View {
     var undo: (() -> Void)?
 
     @State private var expanded = true
-    @State private var filtering = false
     @State private var query = ""
     @State private var hoveredID: UUID?
-    @State private var renaming: BrowserAskThread?
+    @State private var renaming: UUID?
     @State private var draft = ""
-    @State private var deleting: BrowserAskThread?
+    @State private var deleting: UUID?
     @State private var settledOpen = false
     @FocusState private var focused: Bool
+    @Environment(\.sidebarChatReservation) private var reservation
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var height: CGFloat { OrbitSidebarHeadingMetrics.height }
@@ -32,9 +32,10 @@ struct OrbitSidebarAgents: View {
     // MARK: - Body
 
     var body: some View {
+        let buckets = expanded ? ask.sidebarChats(in: spaceID, matching: filter) : .init()
         VStack(spacing: 0) {
             if filtering {
-                filterField
+                filterField(buckets)
             } else {
                 OrbitSidebarHeading(title: String(localized: "Agents"), expanded: $expanded) {
                     if let undo {
@@ -53,15 +54,28 @@ struct OrbitSidebarAgents: View {
                     .help(String(localized: "New Chat")).accessibilityIdentifier("orbit-ask-new-thread")
                 }
             }
-            if expanded {
-                list(ask.sidebarChats(in: spaceID, host: hostID, matching: filter))
-            }
+            if expanded { list(buckets) }
         }
         .animation(motion, value: expanded)
-        .alert(String(localized: "Rename Chat"), isPresented: .isPresent($renaming), presenting: renaming) { chat in
+        .onChange(of: filtering) { _, active in
+            if !active {
+                focused = false
+                query = ""
+            }
+        }
+        .onChange(of: renaming.flatMap(currentChat)?.id) { _, id in
+            if id == nil {
+                renaming = nil
+                draft = ""
+            }
+        }
+        .onChange(of: deleting.flatMap(currentChat)?.id) { _, id in
+            if id == nil { deleting = nil }
+        }
+        .alert(String(localized: "Rename Chat"), isPresented: .isPresent($renaming), presenting: renaming) { id in
             TextField(String(localized: "Chat title"), text: $draft)
             Button(String(localized: "Save")) {
-                if ask.isVisible(chat) { ask.renameThread(chat.id, to: draft) }
+                if currentChat(id) != nil { ask.renameThread(id, to: draft) }
             }
             .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             Button(String(localized: "Cancel"), role: .cancel) {}
@@ -69,21 +83,31 @@ struct OrbitSidebarAgents: View {
         .confirmationDialog(
             String(localized: "Delete Chat?"), isPresented: .isPresent($deleting), titleVisibility: .visible,
             presenting: deleting
-        ) { chat in
-            Button(String(localized: "Delete"), role: .destructive) { perform(.delete, chat) }
-        } message: { chat in
-            Text(String(localized: "“\(chat.title)” will be permanently deleted."))
+        ) { id in
+            Button(String(localized: "Delete"), role: .destructive) {
+                if let chat = currentChat(id) { perform(.delete, chat) }
+            }
+        } message: { id in
+            if let chat = currentChat(id) {
+                Text(String(localized: "“\(chat.title)” will be permanently deleted."))
+            }
         }
     }
 
     // MARK: - Actions - Filter
 
-    private var filterField: some View {
+    private func filterField(_ buckets: AskSessionStore.TriageBuckets) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
             TextField(String(localized: "Search Chats"), text: $query)
                 .textFieldStyle(.plain).focused($focused)
                 .onAppear { focused = true }
+                .onSubmit {
+                    let first = buckets.pinned.first ?? buckets.working.first ?? buckets.active.first
+                    if let chat = first ?? (filter.isEmpty && !settledOpen ? nil : buckets.settled.first) {
+                        select(chat.id)
+                    }
+                }
                 #if os(macOS)
                     .onExitCommand(perform: dismissFilter)
                 #else
@@ -113,13 +137,29 @@ struct OrbitSidebarAgents: View {
 
     // MARK: - Actions - Chats
 
+    /// Resolve again after a dialog or menu. A chat can move, disappear, or touch a newly locked Space.
+    private func currentChat(_ id: UUID) -> BrowserAskThread? {
+        guard browser.shownSpace?.id == spaceID, !browser.isPrivateBrowsing, OhmAIFeatures.shared.isEnabled,
+            let chat = ask.visibleThreadMetadata(id), ask.spaceID(of: chat) == spaceID,
+            chat.isListedChat, !chat.isArchived, !chat.isEphemeralOffload
+        else { return nil }
+        return chat
+    }
+
+    private func select(_ id: UUID) {
+        guard currentChat(id) != nil else { return }
+        dismissFilter()
+        open(id)
+    }
+
     private func list(_ buckets: AskSessionStore.TriageBuckets) -> some View {
         let recent = buckets.pinned + buckets.working + buckets.active
         let settled = buckets.settled
         let showsDisclosure = filter.isEmpty && !settled.isEmpty
         let shown = settledOpen || !showsDisclosure ? settled : []
         let count = recent.count + shown.count + (showsDisclosure ? 1 : 0)
-        let rows = filtering ? 5 : min(5, max(1, count))
+        // Tabs get their natural height after reserving up to five rows. Results fill the rest.
+        let reservedRows = filtering ? 5 : min(5, max(1, count))
         return ScrollViewReader { scroll in
             List {
                 ForEach(recent) { row($0) }
@@ -145,12 +185,15 @@ struct OrbitSidebarAgents: View {
                 }
                 ForEach(shown) { row($0) }
                 if count == 0 {
-                    Text(filter.isEmpty ? String(localized: "No Chats") : String(localized: "No matching agents"))
+                    Text(filter.isEmpty ? String(localized: "No Chats") : String(localized: "No matching chats"))
                         .foregroundStyle(.secondary).padding(.leading, 10).frame(height: height)
                         .modifier(BareRow())
                 }
             }
             .listStyle(.plain).scrollContentBackground(.hidden)
+            #if os(iOS)
+                .scrollDismissesKeyboard(.interactively)
+            #endif
             .environment(\.defaultMinListRowHeight, height)
             .onChange(of: selectedID, initial: true) { _, id in
                 guard let id else { return }
@@ -161,16 +204,14 @@ struct OrbitSidebarAgents: View {
                 if !searching, let selectedID { scroll.scrollTo(selectedID) }
             }
         }
-        .frame(maxHeight: CGFloat(rows) * (height + 2))
+        .frame(minHeight: min(reservation, CGFloat(reservedRows) * (height + 2)), maxHeight: .infinity)
     }
 
     private func row(_ chat: BrowserAskThread) -> some View {
         let status = ask.shellSummary(for: chat.id)?.lifecycleState ?? chat.lifecycleState
         let selected = selectedID == chat.id
         return Button {
-            guard ask.isVisible(chat) else { return }
-            dismissFilter()
-            open(chat.id)
+            select(chat.id)
         } label: {
             HStack(spacing: 10) {
                 Group {
@@ -178,15 +219,27 @@ struct OrbitSidebarAgents: View {
                         OrbitQuietProgressRing(size: 14)
                     } else if status == .needsInput {
                         Circle().fill(OhmStatusTone.warning.color).frame(width: 8, height: 8)
+                    } else if status == .failed {
+                        OrbitAskStatusMark(state: status)
+                    } else if status == .unreadDone || chat.hasUnread {
+                        Circle().fill(.tint).frame(width: 8, height: 8)
                     } else {
-                        Image(systemName: chat.isPinned ? "pin.fill" : status.symbol ?? "bubble.left")
-                            .foregroundStyle(.secondary)
+                        Image(systemName: status.symbol ?? "bubble.left").foregroundStyle(.secondary)
                     }
                 }
                 .frame(width: 16).accessibilityLabel(status.title)
                 Text(verbatim: chat.title.isEmpty ? String(localized: "New Chat") : chat.title)
                     .font(OrbitSidebarHeadingMetrics.font).fontWeight(selected ? .medium : .regular)
                     .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                if chat.isPinned {
+                    Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary)
+                        .accessibilityLabel(String(localized: "Pinned"))
+                }
+                if let host = chat.hostDeviceID {
+                    let name = ask.hostName(for: host)
+                    Image(systemName: "desktopcomputer").font(.caption).foregroundStyle(.secondary)
+                        .help(name).accessibilityLabel(name)
+                }
                 TimelineView(.everyMinute) { time in
                     Text(verbatim: status.showsSpinner ? status.title : chat.shortRelativeTime(relativeTo: time.date))
                         .font(.caption).monospacedDigit().foregroundStyle(.secondary)
@@ -203,7 +256,9 @@ struct OrbitSidebarAgents: View {
         .onHover { over in
             if over { hoveredID = chat.id } else if hoveredID == chat.id { hoveredID = nil }
         }
-        .askChatSwipes(for: chat, perform: act)
+        #if os(iOS)
+            .askChatSwipes(for: chat, perform: act)
+        #endif
         .contextMenu {
             Group {
                 ForEach(AskChatAction.allCases.filter { $0 != .delete }) { action in
@@ -213,8 +268,9 @@ struct OrbitSidebarAgents: View {
                 }
                 Divider()
                 Button(String(localized: "Rename"), systemImage: "pencil") {
-                    draft = chat.title
-                    renaming = chat
+                    guard let current = currentChat(chat.id) else { return }
+                    draft = current.title
+                    renaming = current.id
                 }
                 AskChatSpaceMenu(chat: chat, ask: ask, browser: browser)
                 AskChatMacMenu(chat: chat, ask: ask)
@@ -226,8 +282,12 @@ struct OrbitSidebarAgents: View {
     }
 
     private func act(_ action: AskChatAction, _ chat: BrowserAskThread) {
-        guard let chat = ask.visibleThread(chat.id) else { return }
-        if action == .delete { deleting = chat } else { perform(action, chat) }
+        guard let current = currentChat(chat.id) else { return }
+        if action == .delete {
+            deleting = current.id
+        } else if let visible = ask.visibleThread(current.id) {
+            perform(action, visible)
+        }
     }
 
     private struct BareRow: ViewModifier {

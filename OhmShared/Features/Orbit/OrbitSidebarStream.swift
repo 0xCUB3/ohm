@@ -1,5 +1,10 @@
 import SwiftUI
 
+extension EnvironmentValues {
+    /// Room left for chat rows after both headers and one scrollable tab row.
+    @Entry var sidebarChatReservation: CGFloat = .infinity
+}
+
 /// Tabs take the height of their contents up to the room left by the chat list.
 /// Each list keeps its own scroll position and native drag and swipe handling.
 struct OrbitSidebarStream<Tabs: View, Closed: View, Agents: View>: View {
@@ -23,40 +28,45 @@ struct OrbitSidebarStream<Tabs: View, Closed: View, Agents: View>: View {
     // MARK: - Body
 
     var body: some View {
-        VStack(spacing: 0) {
-            OrbitSidebarHeading(title: String(localized: "Tabs"), count: count, expanded: $expanded) {
-                Menu {
-                    closedTabs().labelStyle(.titleAndIcon)
-                } label: {
-                    Label(String(localized: "New Tab"), systemImage: "plus")
-                } primaryAction: {
-                    expanded = true
-                    newTab()
-                }
-                .menuStyle(.button).menuIndicator(.hidden)
-                .contextMenu { closedTabs().labelStyle(.titleAndIcon) }
-                .help(String(localized: "New Tab"))
-                .accessibilityIdentifier("orbit-sidebar-new-tab")
-            }
-            if expanded {
-                tabs()
-                    .onScrollGeometryChange(for: CGFloat.self) {
-                        $0.contentSize.height
-                    } action: { _, height in
-                        tabHeight = max(1, height)
+        GeometryReader { proxy in
+            let headers = OrbitSidebarHeadingMetrics.height * (expanded ? 3 : 2)
+            let divider = OrbitSidebarHeadingMetrics.gap * 2 + 1
+            VStack(spacing: 0) {
+                OrbitSidebarHeading(title: String(localized: "Tabs"), count: count, expanded: $expanded) {
+                    Menu {
+                        closedTabs().labelStyle(.titleAndIcon)
+                    } label: {
+                        Label(String(localized: "New Tab"), systemImage: "plus")
+                    } primaryAction: {
+                        expanded = true
+                        newTab()
                     }
-                    // Even a short window leaves a scrollable tab row beside a full chat list.
-                    .frame(
-                        minHeight: min(tabHeight ?? 0, OrbitSidebarHeadingMetrics.height),
-                        maxHeight: tabHeight, alignment: .top)
+                    .menuStyle(.button).menuIndicator(.hidden)
+                    .contextMenu { closedTabs().labelStyle(.titleAndIcon) }
+                    .help(String(localized: "New Tab"))
+                    .accessibilityIdentifier("orbit-sidebar-new-tab")
+                }
+                if expanded {
+                    tabs()
+                        .onScrollGeometryChange(for: CGFloat.self) {
+                            $0.contentSize.height
+                        } action: { _, height in
+                            tabHeight = max(1, height)
+                        }
+                        .frame(
+                            minHeight: min(tabHeight ?? 0, OrbitSidebarHeadingMetrics.height),
+                            maxHeight: tabHeight, alignment: .top
+                        )
+                        .layoutPriority(1)
+                }
+                if offersAgents {
+                    Divider().padding(.horizontal, 20).padding(.vertical, OrbitSidebarHeadingMetrics.gap)
+                    agents().environment(\.sidebarChatReservation, max(0, proxy.size.height - headers - divider))
+                }
             }
-            if offersAgents {
-                Divider().padding(.horizontal, 20).padding(.vertical, OrbitSidebarHeadingMetrics.gap)
-                agents().layoutPriority(1)
-            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: expanded)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: expanded)
     }
 }
 

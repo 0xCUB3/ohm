@@ -626,11 +626,13 @@ final class AskSessionStoreLazyArchiveTests: XCTestCase {
         XCTAssertNil(store.hydratedThreadSnapshot(cold.id))
         XCTAssertEqual(store.visibleThreadMetadata(cold.id)?.isCold, true)
 
-        let matches = store.sidebarChats(in: spaceID, host: nil, matching: cold.title.lowercased())
+        let matches = store.sidebarChats(in: spaceID, matching: cold.title.lowercased())
         XCTAssertEqual(matches.active.map(\.id), [cold.id])
-        XCTAssertTrue(store.sidebarChats(in: UUID(), host: nil, matching: cold.title).active.isEmpty)
+        XCTAssertEqual(store.sidebarChats(in: spaceID, matching: "reply 9").active.map(\.id), [cold.id])
+        XCTAssertEqual(store.sidebarChats(in: spaceID, matching: "prompt 9").active.map(\.id), [cold.id])
+        XCTAssertTrue(store.sidebarChats(in: UUID(), matching: cold.title).active.isEmpty)
         store.isSpaceLocked = { $0 == spaceID }
-        XCTAssertTrue(store.sidebarChats(in: spaceID, host: nil, matching: cold.title).active.isEmpty)
+        XCTAssertTrue(store.sidebarChats(in: spaceID, matching: cold.title).active.isEmpty)
         store.isSpaceLocked = { _ in false }
         XCTAssertFalse(store.isThreadHydrated(cold.id))
 

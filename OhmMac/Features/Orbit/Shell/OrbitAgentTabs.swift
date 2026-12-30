@@ -675,6 +675,7 @@ struct OrbitSidebarChats: View {
     let model: BrowserRootModel
     let ohm: OhmIntelligenceHost
     let showAgents: () -> Void
+    @Binding var filtering: Bool
     @Environment(OrbitAskChatState.self) private var chats: OrbitAskChatState?
 
     // MARK: - Body
@@ -696,7 +697,7 @@ struct OrbitSidebarChats: View {
         let canUndo = settled.map { ask.spaceID(of: $0.chat) == spaceID } ?? false
         let undo: (() -> Void)? = canUndo ? { actions.undoSettle() } : nil
         return OrbitSidebarAgents(
-            ask: ask, browser: model.browser, spaceID: spaceID, selectedID: selected,
+            ask: ask, browser: model.browser, spaceID: spaceID, filtering: $filtering, selectedID: selected,
             open: { id in
                 guard model.browser.shownSpace?.id == spaceID else { return }
                 showAgents()
@@ -708,10 +709,12 @@ struct OrbitSidebarChats: View {
                 actions.start()
             },
             perform: { action, chat in
-                guard model.browser.shownSpace?.id == spaceID, ask.isVisible(chat) else { return }
+                guard model.browser.shownSpace?.id == spaceID, model.offersAgents(in: space),
+                    let current = ask.visibleThreadMetadata(chat.id), ask.spaceID(of: current) == spaceID
+                else { return }
                 if action == .delete {
                     // The list already confirmed deletion, even when the chat isn't on screen.
-                    ask.deleteThread(chat.id)
+                    ask.deleteThread(current.id)
                 } else {
                     if action == .fork { showAgents() }
                     actions.perform(action, on: chat)

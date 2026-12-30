@@ -193,6 +193,7 @@ struct OrbitSidebarView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pageID: UUID?
     @State private var swipeOrigin: UUID?
+    @State private var filteringSpaceID: UUID?
     @State private var listWidth: CGFloat?
     @State private var rowCache = SidebarRowCache()
 
@@ -220,6 +221,10 @@ struct OrbitSidebarView: View {
                 if spaces.count > 1 { spacePager(spaces) } else { spacePage(space).id(space.id) }
             }
         }
+        .onChange(of: activeID) { filteringSpaceID = nil }
+        .onChange(of: model.browser.shownSpace.map(model.offersAgents) == true) { _, offered in
+            if !offered { filteringSpaceID = nil }
+        }
     }
 
     // MARK: - Actions - Spaces
@@ -229,6 +234,8 @@ struct OrbitSidebarView: View {
             LazyHStack(spacing: 0) {
                 ForEach(spaces) { space in
                     spacePage(space)
+                        // Lock just the pager. Filtered results still scroll vertically.
+                        .environment(\.isScrollEnabled, true)
                         // The page slides in whole without re-laying out its texts per frame.
                         .transaction(value: activeID) { $0.animation = nil }
                         .containerRelativeFrame(.horizontal)
@@ -238,7 +245,7 @@ struct OrbitSidebarView: View {
             .scrollTargetLayout()
         }
         .scrollIndicators(.hidden).scrollTargetBehavior(.paging)
-        .modifier(OrbitSpacePagerScrollLock(paletteController: paletteController))
+        .modifier(OrbitSpacePagerScrollLock(paletteController: paletteController, filtering: filteringSpaceID != nil))
         .scrollPosition(id: $pageID, anchor: .center)
         .onAppear { pageID = activeID }
         .onChange(of: activeID) { previous, selected in
@@ -259,7 +266,9 @@ struct OrbitSidebarView: View {
     }
 
     private func selectSpace(_ id: UUID) {
-        guard id != activeID, paletteController?.isPresented != true, !model.browser.isDeleting(id) else {
+        guard id != activeID, filteringSpaceID == nil, paletteController?.isPresented != true,
+            !model.browser.isDeleting(id)
+        else {
             pageID = activeID
             return
         }
@@ -279,7 +288,17 @@ struct OrbitSidebarView: View {
                 sidebarList(in: space, listsAgentsTab: agents == nil)
             } agents: {
                 if let agents {
-                    OrbitSidebarChats(space: space, model: model, ohm: agents, showAgents: showAgents)
+                    OrbitSidebarChats(
+                        space: space, model: model, ohm: agents, showAgents: showAgents,
+                        filtering: Binding(
+                            get: { filteringSpaceID == space.id },
+                            set: { filtering in
+                                if filtering {
+                                    filteringSpaceID = space.id
+                                } else if filteringSpaceID == space.id {
+                                    filteringSpaceID = nil
+                                }
+                            }))
                 }
             }
             .task(id: agents != nil) { _ = agents?.activate() }
@@ -425,7 +444,10 @@ private struct SidebarTabsScroll<Content: View>: View {
 /// Reads `paletteController.isPresented` in isolation so palette changes never re-evaluate `OrbitSidebarView`.
 private struct OrbitSpacePagerScrollLock: ViewModifier {
     let paletteController: OrbitCommandPaletteController?
-    func body(content: Content) -> some View { content.scrollDisabled(paletteController?.isPresented == true) }
+    let filtering: Bool
+    func body(content: Content) -> some View {
+        content.scrollDisabled(filtering || paletteController?.isPresented == true)
+    }
 }
 
 // MARK: - Action Style & Space Indicators

@@ -485,13 +485,22 @@ struct OrbitMacShellView: View {
 
     /// How narrow the page may get beside Ask.
     private var minimumPageWidth: CGFloat {
-        usesToolbar ? BrowserToolbarState.minimumPageWidth : 0
+        if usesToolbar { return BrowserToolbarState.minimumPageWidth }
+        guard sidebarTitlebar else { return 0 }
+        return OrbitPageNavigation.minimumWidth(showsSidebar: showsSidebar)
     }
 
     /// How narrow the window may get: with Ask open, no narrower than leaves the address readable above the page.
     private var minimumWidth: CGFloat? {
         guard stylesWindow else { return nil }
         let base = BrowserMacWindowKind.browserMinimumContentSize.width
+        if sidebarTitlebar {
+            // AppKit restores each pane to its saved width. Reserve that space so the two
+            // outer edges stay inside the window even when the drawer opens at minimum size.
+            let sidebar = showsSidebar ? clampedSidebarWidth + Self.dividerWidth : 0
+            let drawer = isAskDrawerVisible ? clampedAskDrawerWidth + Self.dividerWidth : 0
+            return max(base, sidebar + minimumPageWidth + drawer)
+        }
         guard usesToolbar, isAskDrawerVisible else { return base }
         return max(base, minimumPageWidth + 1 + Self.minimumAskWidth)
     }
@@ -507,6 +516,7 @@ struct OrbitMacShellView: View {
         // Keep native traffic lights centered above both vertical layouts.
         state.set(\.style, usesToolbar ? .items : (sidebarTitlebar ? .titleBar : .none))
         state.set(\.layout, layout)
+        state.set(\.verticalPageMinimum, sidebarTitlebar ? minimumPageWidth : 0)
         state.set(\.hasAsk, aiEnabled && !model.browser.isPrivateBrowsing && ohm != nil)
         state.set(\.canUseAsk, canUseAsk)
         state.set(\.canShowAsk, canShowAskDrawer)
@@ -696,20 +706,37 @@ struct OrbitMacShellView: View {
         let actions = model.commandActions(windows: windows, layoutDirection: layoutDirection)
         let extensions = WebKitExtensionActions(model: model)
         let items = extensions.items
-        return OrbitPageToolbar(navigation: pageNavigation) {
+        let pinned = items.filter(\.isPinned)
+        return OrbitPageToolbar(navigation: pageNavigation, hidesTitle: paletteController.isPresented) {
             BrowserLocationButton(model: model, floating: true)
         } actions: {
             if !model.selectedSpaceIsLocked, actions.hasCommandPage || canUseAsk || !items.isEmpty {
                 ViewThatFits(in: .horizontal) {
+                    if !pinned.isEmpty {
+                        HStack(spacing: 0) {
+                            pageActions(actions, extensions: extensions, items: items.filter { !$0.isPinned })
+                            ForEach(pinned) { item in extensions.button(for: item) }
+                        }
+                        .fixedSize()
+                    }
                     HStack(spacing: 0) { pageActions(actions, extensions: extensions, items: items) }
                         .fixedSize()
                     Menu(String(localized: "More"), systemImage: "ellipsis") {
                         pageActions(actions, extensions: extensions, items: items).labelStyle(.titleAndIcon)
                     }
                     .menuStyle(.button).menuIndicator(.hidden)
+                    .background { extensionAnchors(items) }
                 }
             }
         }
+    }
+
+    /// Point popups at the visible menu when an extension has no button of its own.
+    private func extensionAnchors(_ items: [WebKitExtensionActions.Item]) -> some View {
+        ZStack {
+            ForEach(items) { item in BrowserExtensionAnchor(extensionID: item.extensionID) }
+        }
+        .allowsHitTesting(false)
     }
 
     @ViewBuilder
@@ -728,13 +755,24 @@ struct OrbitMacShellView: View {
         if !items.isEmpty {
             Menu(String(localized: "Extensions"), systemImage: "puzzlepiece.extension") {
                 ForEach(items) { item in
-                    Menu(extensions.title(of: item), systemImage: "puzzlepiece.extension") {
+                    Menu {
                         WebKitExtensionOverflowMenu(actions: extensions, item: item).labelStyle(.titleAndIcon)
+                    } label: {
+                        Label {
+                            Text(verbatim: extensions.title(of: item))
+                        } icon: {
+                            if let icon = extensions.icon(for: item) {
+                                Image(nsImage: icon)
+                            } else {
+                                Image(systemName: "puzzlepiece.extension")
+                            }
+                        }
                     }
                 }
                 .labelStyle(.titleAndIcon)
             }
             .menuIndicator(.hidden).menuStyle(.button).help(String(localized: "Extensions"))
+            .background { extensionAnchors(items) }
         }
     }
 
@@ -782,6 +820,7 @@ struct OrbitMacShellView: View {
                 OrbitElementPickerBarHost(model: model)
             }
         }
+        .frame(minWidth: sidebarTitlebar ? minimumPageWidth : nil)
         .modifier(OrbitPaletteHitTestingModifier(controller: paletteController, usesToolbar: usesToolbar))
         .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
         .onGeometryChange(for: CGRect.self) {
@@ -2955,6 +2994,7 @@ struct OrbitPageToolbar<Title: View, Actions: View>: View {
     // MARK: - Variables
 
     let navigation: OrbitPageNavigation
+    var hidesTitle = false
     @ViewBuilder let title: () -> Title
     @ViewBuilder let actions: () -> Actions
 
@@ -2967,6 +3007,7 @@ struct OrbitPageToolbar<Title: View, Actions: View>: View {
             title()
                 .frame(maxWidth: .infinity).frame(height: height)
                 .clipShape(.capsule).orbitGlassSurface(in: Capsule())
+                .opacity(hidesTitle ? 0 : 1).allowsHitTesting(!hidesTitle).accessibilityHidden(hidesTitle)
                 .layoutValue(key: OrbitChromeSlot.self, value: .center)
             HStack(spacing: 0) { actions() }
                 .orbitGlassSurface(in: Capsule())
@@ -3007,7 +3048,11 @@ private struct OrbitChromeLayout: Layout {
         let proposal: ProposedViewSize =
             preferredWidth == nil
             ? .unspecified
-            : ProposedViewSize(width: max(34, bounds.width - leadingSize.width - 128), height: bounds.height)
+            : ProposedViewSize(
+                width: max(
+                    OrbitSidebarMetrics.rowHeight,
+                    bounds.width - leadingSize.width - 2 * spacing - OrbitPageNavigation.minimumAddressWidth),
+                height: bounds.height)
         let trailingSize = subviews.first { $0[OrbitChromeSlot.self] == .trailing }?.sizeThatFits(proposal) ?? .zero
         let leadingWidth = leadingSize.width > 0 ? leadingSize.width + spacing : 0
         let trailingWidth = trailingSize.width > 0 ? trailingSize.width + spacing : 0

@@ -56,7 +56,7 @@ extension BrowserAskPageContext {
 extension EnvironmentValues {
     /// Only a full chat in vertical layout owns the page toolbar. Split panes share the shell's.
     @Entry var agentNavigation: OrbitPageNavigation?
-    /// Whether the window's sidebar lists the chats beside the full Ask tab, whose title then opens no list.
+    /// Whether the sidebar provides the chat list alongside the full Agents tab.
     @Entry var sidebarListsChats = false
 }
 

@@ -32,6 +32,7 @@ final class BrowserToolbarState {
     @ObservationIgnored weak var windows: BrowserMacWindows?
     @ObservationIgnored weak var paletteController: OrbitCommandPaletteController?
     var style = BrowserWindowToolbar.Style.none
+    var verticalPageMinimum: CGFloat = 0
     var layout = BrowserTabLayout.standard
     var isEditing = false
     /// Whether the window has Ask at all, which a locked Space keeps from use.
@@ -652,10 +653,27 @@ struct BrowserHistoryDirection: Sendable {
 
 /// Back and Forward keep their positions as the page changes.
 struct OrbitPageNavigation: View {
+    // MARK: - Static Variables
+
+    nonisolated static let minimumAddressWidth: CGFloat = 120
+    private static let historyWidth: CGFloat = 56
+    private static let sidebarButtonWidth: CGFloat = 34
+
+    // MARK: - Variables
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let model: BrowserRootModel
     let showsSidebar: Bool
     let reservesButtons: Bool
     let toggle: () -> Void
+
+    /// Outer insets, history, two gaps, the address and a collapsed actions menu.
+    static func minimumWidth(showsSidebar: Bool) -> CGFloat {
+        let leading = showsSidebar ? 0 : OrbitTokens.titlebarControlsInset - 8 + sidebarButtonWidth + 6
+        return 16 + leading + historyWidth + 12 + minimumAddressWidth + OrbitSidebarMetrics.rowHeight
+    }
+
+    // MARK: - Body
 
     var body: some View {
         HStack(spacing: 6) {
@@ -674,6 +692,7 @@ struct OrbitPageNavigation: View {
             .orbitGlassSurface(in: Capsule())
         }
         .padding(.leading, !showsSidebar && reservesButtons ? OrbitTokens.titlebarControlsInset - 8 : 0)
+        .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: reservesButtons)
     }
 }
 

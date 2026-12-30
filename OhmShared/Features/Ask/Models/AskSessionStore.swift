@@ -1898,14 +1898,17 @@ final class AskSessionStore {
         }.map(makeShellSummary(of:))
     }
 
-    /// A title filter in the sidebar stays in this Space and never opens cold transcripts.
-    func sidebarChats(in spaceID: UUID, host: UUID?, matching query: String) -> TriageBuckets {
+    /// Search the Space across all hosts using only the metadata kept for cold chats.
+    func sidebarChats(in spaceID: UUID, matching query: String) -> TriageBuckets {
         _ = shellStatusVersion
         var result = TriageBuckets()
         for chat in _threads {
             guard chat.isListedChat, !chat.isArchived, !chat.isEphemeralOffload,
-                host == nil || chat.hostDeviceID == host, self.spaceID(of: chat) == spaceID, isVisible(chat),
+                self.spaceID(of: chat) == spaceID, isVisible(chat),
                 query.isEmpty || chat.title.localizedStandardContains(query)
+                    || chat.contextLabel?.localizedStandardContains(query) == true
+                    || chat.shortLiveSummary.localizedStandardContains(query)
+                    || chat.turns.last?.prompt.prefix(240).localizedStandardContains(query) == true
             else { continue }
             let state = effectiveLifecycleStateSnapshot(of: chat)
             if state == .settled {

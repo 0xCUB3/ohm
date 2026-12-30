@@ -271,12 +271,22 @@ struct OrbitMobileAddressView: View {
         return max(0, windowMaxY - keyboardOverlap - globalFrame.minY)
     }
 
+    /// Overview can start editing before the toolbar has returned to the window.
+    private func addressFrame(in proxy: GeometryProxy) -> CGRect {
+        let origin = proxy.frame(in: .global).origin
+        if let field = model.barField, field.window != nil, !field.bounds.isEmpty {
+            return field.convert(field.bounds, to: nil).offsetBy(dx: -origin.x, dy: -origin.y)
+        }
+        let width = min(OrbitMobileTokens.ipadFieldWidth, max(1, proxy.size.width - 16))
+        return CGRect(
+            x: (proxy.size.width - width) / 2, y: proxy.safeAreaInsets.top + 8,
+            width: width, height: OrbitMobileTokens.ipadFieldHeight)
+    }
+
     private func barBody(_ offer: Offer) -> some View {
         GeometryReader { proxy in
             let sections = offer.sections
-            let origin = proxy.frame(in: .global).origin
-            let bar = (model.barField.map { $0.convert($0.bounds, to: nil) } ?? .zero)
-                .offsetBy(dx: -origin.x, dy: -origin.y)
+            let bar = addressFrame(in: proxy)
             let room = min(
                 proxy.size.width - 2 * OrbitMobileTokens.ipadBarButtonsWidth,
                 2 * min(bar.midX, proxy.size.width - bar.midX) - 16)
