@@ -1671,7 +1671,7 @@ struct RemoteChatRelayTests {
                     updatedAt: baseDate, isRunning: false, messageCount: current.count)
                 summary.sessionRevision = rev
                 var list = RemoteChatList([summary], isComplete: true)
-                list.deltaSyncVersion = 1
+                list.deltaSyncVersion = RemoteChatList.currentDeltaSyncVersion
                 return list
             },
             onFetchChatSession: { req in
@@ -1714,7 +1714,7 @@ struct RemoteChatRelayTests {
         let client = DeviceLinkClient(session: clientSession)
 
         let list = try await client.listChatSessions()
-        #expect(list.deltaSyncVersion == 1)
+        #expect(list.deltaSyncVersion == RemoteChatList.currentDeltaSyncVersion)
         let listedRev = try #require(list.chats.first?.sessionRevision)
 
         // Full baseline fetch.

@@ -11,7 +11,7 @@ public enum DeviceLinkCodec {
 
     public static let encoder = JSONEncoder()
     /// The same words for the same value on every device, for digests.
-    static let sortedEncoder: JSONEncoder = {
+    public static let sortedEncoder: JSONEncoder = {
         let e = JSONEncoder()
         e.outputFormatting = .sortedKeys
         return e

@@ -537,6 +537,9 @@ public struct RemoteChatSessionSummary: Identifiable, Codable, Sendable, Equatab
 
 /// The chats a host has.
 public struct RemoteChatList: Codable, Sendable, Equatable {
+    /// Goes up whenever `RemoteChatMessage.contentDigest` changes, as only devices that agree on it can send deltas.
+    public static let currentDeltaSyncVersion = 2
+
     public var notificationRoutingVersion: Int?
     /// Nil from a host that would run a delegated chat as one of its own, in a folder of its own choosing.
     public var delegationVersion: Int?
@@ -544,7 +547,7 @@ public struct RemoteChatList: Codable, Sendable, Equatable {
     public var delegatedGitVersion: Int?
     /// Non-nil (>= 1) once the host honors out-of-band `RemoteChatSendRequest.handoffContext`.
     public var handoffContextVersion: Int?
-    /// Non-nil (>= 1) once the host supports incremental session deltas and unchanged checks.
+    /// How the host digests messages for incremental session deltas and unchanged checks (nil from older hosts).
     public var deltaSyncVersion: Int?
     public var chats: [RemoteChatSessionSummary]
     /// True when omitted chats are deleted (Ohm sets this; `ohmd` has no chats to list).

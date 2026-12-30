@@ -523,7 +523,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         let list = try await bridge.call(hostDeviceID, retryOnTransportError: true) { try await $0.listChatSessions() }
         guard list.isComplete else { throw CancellationError() }
         supportsHandoffContextByHost[hostDeviceID] = (list.handoffContextVersion ?? 0) >= 1
-        supportsDeltaSyncByHost[hostDeviceID] = (list.deltaSyncVersion ?? 0) >= 1
+        supportsDeltaSyncByHost[hostDeviceID] = list.deltaSyncVersion == RemoteChatList.currentDeltaSyncVersion
         bridge.negotiateNotifications(with: hostDeviceID, version: list.notificationRoutingVersion)
         return .init(
             chats: list.chats.map { Self.chat($0, on: hostDeviceID) }, spaceIDs: list.spaceIDs,
@@ -537,7 +537,8 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         return await Self.decodeTurns(from: detail, on: hostDeviceID)
     }
 
-    /// Fetches a remote session using negotiated incremental deltas when the host advertises `deltaSyncVersion >= 1`.
+    /// Fetches a remote session using negotiated incremental deltas when the host digests messages as this
+    /// device does, and full snapshots otherwise.
     /// Falls back transparently to a full snapshot if the cache drifts or a revision mismatch occurs.
     func fetchSessionDetail(_ sessionID: UUID, on hostDeviceID: UUID) async throws -> RemoteChatSessionDetail {
         func fetchFull() async throws -> RemoteChatSessionDetail {

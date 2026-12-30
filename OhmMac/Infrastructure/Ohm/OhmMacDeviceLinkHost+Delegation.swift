@@ -31,12 +31,14 @@ final class DelegatedRepoHost {
             _ peer: PeerContext, or reason: String = "Session is no longer authorized.",
             allows: @MainActor () -> Bool = { true }
         ) async throws {
-            guard !Task.isCancelled, await isPeerActive(peer), allows() else { throw Refusal(reason) }
+            guard await isPeerActive(peer), !Task.isCancelled, allows() else { throw Refusal(reason) }
         }
     }
 
     /// A worktree made for one delegated task, from its preparation until its chat takes it over.
     struct Worktree: Sendable {
+        /// The preparation that made it, as a task that is asked for again gets another.
+        fileprivate let preparationID: UUID
         let taskID: UUID
         let peer: PeerContext
         let repoPath: String
@@ -90,6 +92,10 @@ final class DelegatedRepoHost {
     private var uploads: [UUID: PendingUpload] = [:]
     private var exports: [UUID: PendingExport] = [:]
     private var reservedExports = 0
+    /// By device, the worktrees being made, which count toward its limit.
+    private var reservedWorktrees: [UUID: Int] = [:]
+    /// By task, its newest preparation. An earlier one still under way neither replaces nor removes what that made.
+    private var latestPreparations: [UUID: UUID] = [:]
     /// By task, the worktrees no chat has taken over yet.
     private var preparedWorktrees: [UUID: Worktree] = [:]
     /// By task, every worktree made here, which only the device it was made for may have results from.
@@ -163,7 +169,9 @@ final class DelegatedRepoHost {
     }
 
     private func disown(_ worktree: Worktree) {
-        ownedWorktrees.removeValue(forKey: worktree.taskID)
+        if ownedWorktrees[worktree.taskID]?.preparationID == worktree.preparationID {
+            ownedWorktrees.removeValue(forKey: worktree.taskID)
+        }
         worktree.revokeApproval?(worktree.path)
     }
 
@@ -208,18 +216,20 @@ final class DelegatedRepoHost {
         if let branch = request.branch, !GitName.isSafeRef(branch) {
             return .init(status: .refused, message: "Invalid branch name.")
         }
-        let prepToken = UUID()
+        let preparationID = UUID()
+        latestPreparations[request.taskID] = preparationID
         let task = Task { @MainActor [weak self] () -> DelegatedRepoSyncResponse in
             do {
                 guard let self else { throw Refusal("Host is unavailable.") }
                 return try await self.performPrepareRepo(
-                    request, from: peer, candidateRepos: candidateRepos, worktreesRoot: worktreesRoot, auth: auth)
+                    request, id: preparationID, from: peer, candidateRepos: candidateRepos,
+                    worktreesRoot: worktreesRoot, auth: auth)
             } catch {
                 return .init(status: .refused, message: error.localizedDescription)
             }
         }
-        inFlightPreparations[prepToken] = InFlightPreparation(peer: peer, task: task)
-        defer { inFlightPreparations.removeValue(forKey: prepToken) }
+        inFlightPreparations[preparationID] = InFlightPreparation(peer: peer, task: task)
+        defer { inFlightPreparations.removeValue(forKey: preparationID) }
         return await withTaskCancellationHandler {
             await task.value
         } onCancel: {
@@ -229,6 +239,7 @@ final class DelegatedRepoHost {
 
     private func performPrepareRepo(
         _ request: DelegatedRepoSyncRequest,
+        id preparationID: UUID,
         from peer: PeerContext,
         candidateRepos: [String],
         worktreesRoot: URL,
@@ -286,7 +297,12 @@ final class DelegatedRepoHost {
             repoPath = match
         }
 
-        func recheck() async throws { try await auth.recheck(peer) { auth.isWorkspaceAllowed(repoPath) } }
+        func recheck() async throws {
+            try await auth.recheck(peer) { auth.isWorkspaceAllowed(repoPath) }
+            guard latestPreparations[request.taskID] == preparationID else {
+                throw Refusal("A newer request for this task took its place.")
+            }
+        }
         try await recheck()
 
         if let transferID = request.transferID {
@@ -327,18 +343,26 @@ final class DelegatedRepoHost {
             return .init(status: .ready, workspacePath: repoPath, baseCommit: request.baseCommit)
         }
 
+        try await recheck()
         pruneExpired()
         discardPreparedWorktree(for: request.taskID)
-        guard
-            preparedWorktrees.values.count(where: { $0.peer.peerID == peer.peerID }) < Self.maxPreparedWorktreesPerPeer
-        else { throw Refusal("Too many prepared worktrees for this Mac.") }
-        try await recheck()
+        let held =
+            preparedWorktrees.values.count { $0.peer.peerID == peer.peerID }
+            + reservedWorktrees[peer.peerID, default: 0]
+        guard held < Self.maxPreparedWorktreesPerPeer else {
+            throw Refusal("Too many prepared worktrees for this Mac.")
+        }
+        reservedWorktrees[peer.peerID, default: 0] += 1
+        defer { reservedWorktrees[peer.peerID, default: 0] -= 1 }
 
-        let folderName = "task-\(request.taskID.uuidString.lowercased().prefix(12))"
+        // A folder of its own, since the one of an earlier preparation may still be going away.
+        let folderName =
+            "task-\(request.taskID.uuidString.lowercased().prefix(12))-\(preparationID.uuidString.lowercased().prefix(8))"
         let created = try await FolderMover(elsewhere: worktreesRoot).createWorktree(
             in: repoPath, baseCommit: request.baseCommit, branch: request.branch, name: folderName)
         var worktree = Worktree(
-            taskID: request.taskID, peer: peer, repoPath: repoPath, baseCommit: request.baseCommit,
+            preparationID: preparationID, taskID: request.taskID, peer: peer, repoPath: repoPath,
+            baseCommit: request.baseCommit,
             branch: request.branch ?? "HEAD", path: created)
         do {
             try await recheck()

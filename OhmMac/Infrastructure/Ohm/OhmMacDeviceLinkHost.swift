@@ -954,7 +954,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting, AgentRelayHosting {
             list.delegationVersion = RemoteChatDelegation.version
             list.delegatedGitVersion = DelegatedGitWire.version
             list.handoffContextVersion = 1
-            list.deltaSyncVersion = 1
+            list.deltaSyncVersion = RemoteChatList.currentDeltaSyncVersion
         }
         list.hostLoad = currentHostLoad(activeTurns: activeShareableTurns)
         if let store {
@@ -1643,7 +1643,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting, AgentRelayHosting {
         turn.memoryReceipts = []
         for file in turn.attachments.indices { turn.attachments[file].path = "" }
         for step in turn.steps.indices { turn.steps[step].page?.tabID = nil }
-        return try? DeviceLinkCodec.encode(turn)
+        // Digests cover these bytes, so one turn must always come out the same.
+        return try? DeviceLinkCodec.sortedEncoder.encode(turn)
     }
 
     nonisolated private static func messages(for turn: BrowserAskTurn) -> (

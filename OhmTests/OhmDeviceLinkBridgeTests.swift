@@ -1318,6 +1318,15 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         let fullFallbackCount = await mac.fullFetchCount
         XCTAssertGreaterThanOrEqual(fullFallbackCount, 2)
 
+        // A Mac that digests messages another way is asked for all of the chat, whatever was kept before.
+        await mac.advertise(deltaSyncVersion: 1)
+        _ = try await remote.chats(on: host.deviceID)
+        let full = try await remote.turns(of: sessionID, on: host.deviceID)
+        XCTAssertEqual(full.count, 2)
+        let plainRequest = await mac.lastRequest
+        XCTAssertNil(plainRequest?.sinceRevision)
+        XCTAssertNil(plainRequest?.knownMessageDigests)
+
         await bridge.closeAll()
     }
 
@@ -1577,24 +1586,12 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
 
     /// A Mac that reconnects has its new session before the old one is told of as ended.
     func testDelegatedRepoHostKeepsTheTransfersOfAReconnectedMac() async throws {
-        let root = FileManager.default.temporaryDirectory
-            .appending(path: "ohm-delegation-reconnect-\(UUID().uuidString.lowercased())", directoryHint: .isDirectory)
-        let repo = root.appending(path: "repo", directoryHint: .isDirectory)
+        let (root, repo, _) = try await makeDelegationRepo()
         defer { try? FileManager.default.removeItem(at: root) }
-        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
-        try runGit(["init", "-q"], in: repo.path)
-        let canonicalRepo = AgentWorktreeManager.canonicalPath(repo.path)
-
         let host = DelegatedRepoHost()
-        let macID = UUID()
-        func session() -> PeerContext {
-            PeerContext(
-                peerID: macID, peerName: "Mac", peerKind: .macDesktop, publicKeyFingerprint: "fp",
-                effectiveScope: .approve)
-        }
         let auth = DelegatedRepoHost.AuthorizationCheck(
             isPeerActive: { _ in true },
-            isWorkspaceAllowed: { $0 == canonicalRepo },
+            isWorkspaceAllowed: { $0 == repo },
             isTaskWorktreeAllowed: { _, _, _ in false },
             approveTemporaryWorktree: { _ in nil },
             revokeTemporaryApproval: { _ in })
@@ -1602,7 +1599,7 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
             let reply = await host.prepareRepo(
                 DelegatedRepoSyncRequest(
                     taskID: UUID(), identity: .init(), baseCommit: String(repeating: "a", count: 40),
-                    workspacePath: canonicalRepo),
+                    workspacePath: repo),
                 from: peer, candidateRepos: [], worktreesRoot: root, auth: auth)
             XCTAssertEqual(reply.status, .needsBundle)
             return try XCTUnwrap(reply.transferID)
@@ -1612,7 +1609,8 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
                 .init(transferID: transferID, offset: 0, data: Data([1]), isLast: false), from: peer)
         }
 
-        let (earlier, current) = (session(), session())
+        let earlier = delegationPeer()
+        let current = delegationPeer(id: earlier.peerID)
         let abandoned = try await beginUpload(over: earlier)
         let underway = try await beginUpload(over: current)
         host.handleSessionEnded(earlier.sessionID)
@@ -1620,6 +1618,168 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         XCTAssertNil(sendChunk(underway, over: earlier), "A transfer stays with the session it began in.")
         XCTAssertNotNil(sendChunk(underway, over: current))
         host.cancelAll()
+    }
+
+    /// A retry of a task may finish while the first attempt still waits to hear that it may go on.
+    func testDelegatedRepoHostKeepsTheNewestWorktreeOfATask() async throws {
+        for reconnects in [true, false] {
+            let (root, repo, base) = try await makeDelegationRepo()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let host = DelegatedRepoHost()
+            let (waits, release) = (AsyncSignal(), AsyncSignal())
+            let earlier = delegationPeer()
+            let current = reconnects ? delegationPeer(id: earlier.peerID) : earlier
+            var approved: [String] = []
+            var isHeld = false
+            let auth = DelegatedRepoHost.AuthorizationCheck(
+                isPeerActive: { _ in
+                    // The first attempt's last question, asked once its worktree is there.
+                    guard approved.count == 1, !isHeld else { return true }
+                    isHeld = true
+                    await waits.open()
+                    await release.wait()
+                    return true
+                },
+                isWorkspaceAllowed: { $0 == repo },
+                isTaskWorktreeAllowed: { _, _, _ in true },
+                approveTemporaryWorktree: { path in
+                    approved.append(path)
+                    return (AgentWorktreeManager.canonicalPath(path), true)
+                },
+                revokeTemporaryApproval: { _ in })
+            let request = DelegatedRepoSyncRequest(
+                taskID: UUID(), identity: .init(), baseCommit: base, workspacePath: repo)
+            func prepare(from peer: PeerContext) async -> DelegatedRepoSyncResponse {
+                await host.prepareRepo(
+                    request, from: peer, candidateRepos: [], worktreesRoot: root.appending(path: "worktrees"),
+                    auth: auth)
+            }
+
+            let stale = Task { await prepare(from: earlier) }
+            await waits.wait()
+            if reconnects { host.handleSessionEnded(earlier.sessionID) }
+            let retried = await prepare(from: current)
+            XCTAssertEqual(retried.status, .ready)
+            await release.open()
+            let refused = await stale.value
+            XCTAssertEqual(refused.status, .refused)
+
+            let newest = try XCTUnwrap(retried.workspacePath)
+            XCTAssertEqual(host.ownedWorktree(for: request.taskID)?.path, newest)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: newest))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: approved[0]))
+            XCTAssertEqual(host.consumePreparedWorktree(for: request.taskID, peer: current)?.path, newest)
+        }
+    }
+
+    /// The chat of a first attempt may fail to start after a retry has a worktree of its own.
+    func testDelegatedRepoHostRollbackLeavesTheRetrysWorktree() async throws {
+        let (root, repo, base) = try await makeDelegationRepo()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let host = DelegatedRepoHost()
+        let earlier = delegationPeer()
+        let current = delegationPeer(id: earlier.peerID)
+        var revoked: [String] = []
+        let auth = DelegatedRepoHost.AuthorizationCheck(
+            isPeerActive: { _ in true },
+            isWorkspaceAllowed: { $0 == repo },
+            isTaskWorktreeAllowed: { _, _, _ in true },
+            approveTemporaryWorktree: { (AgentWorktreeManager.canonicalPath($0), true) },
+            revokeTemporaryApproval: { revoked.append($0) })
+        let request = DelegatedRepoSyncRequest(
+            taskID: UUID(), identity: .init(), baseCommit: base, workspacePath: repo)
+        func prepare(from peer: PeerContext) async throws -> String {
+            let reply = await host.prepareRepo(
+                request, from: peer, candidateRepos: [], worktreesRoot: root.appending(path: "worktrees"), auth: auth)
+            return try XCTUnwrap(reply.workspacePath, reply.message ?? "")
+        }
+
+        _ = try await prepare(from: earlier)
+        let consumed = try XCTUnwrap(host.consumePreparedWorktree(for: request.taskID, peer: earlier))
+        let newest = try await prepare(from: current)
+        await host.rollbackPreparedWorktree(consumed)
+
+        XCTAssertEqual(revoked, [consumed.path])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: consumed.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: newest))
+        XCTAssertEqual(host.ownedWorktree(for: request.taskID)?.path, newest)
+        XCTAssertEqual(host.consumePreparedWorktree(for: request.taskID, peer: current)?.path, newest)
+    }
+
+    func testDelegatedRepoHostCountsWorktreesBeingMadeTowardADevicesLimit() async throws {
+        let (root, repo, base) = try await makeDelegationRepo()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let host = DelegatedRepoHost()
+        let peer = delegationPeer()
+        let limit = DelegatedRepoHost.maxPreparedWorktreesPerPeer
+        let release = AsyncSignal()
+        var made: [XCTestExpectation] = (0..<limit).map { expectation(description: "worktree \($0)") }
+        let auth = DelegatedRepoHost.AuthorizationCheck(
+            isPeerActive: { _ in true },
+            isWorkspaceAllowed: { $0 == repo },
+            isTaskWorktreeAllowed: { _, _, _ in true },
+            approveTemporaryWorktree: { path in
+                if !made.isEmpty {
+                    made.removeFirst().fulfill()
+                    await release.wait()
+                }
+                return (AgentWorktreeManager.canonicalPath(path), true)
+            },
+            revokeTemporaryApproval: { _ in })
+        func prepare(from peer: PeerContext) async -> DelegatedRepoSyncResponse.Status {
+            await host.prepareRepo(
+                DelegatedRepoSyncRequest(taskID: UUID(), identity: .init(), baseCommit: base, workspacePath: repo),
+                from: peer, candidateRepos: [], worktreesRoot: root.appending(path: "worktrees"), auth: auth
+            ).status
+        }
+
+        var underway: [Task<DelegatedRepoSyncResponse.Status, Never>] = []
+        for expected in made {
+            underway.append(Task { await prepare(from: peer) })
+            await fulfillment(of: [expected], timeout: 20)
+        }
+        let beyond = await prepare(from: peer)
+        XCTAssertEqual(beyond, .refused)
+        let other = await prepare(from: delegationPeer())
+        XCTAssertEqual(other, .ready, "Each device has a limit of its own.")
+        await release.open()
+        for task in underway {
+            let status = await task.value
+            XCTAssertEqual(status, .ready)
+        }
+
+        // What is no longer being made or kept makes room again.
+        host.handlePeerRevoked(peerID: peer.peerID)
+        let again = await prepare(from: peer)
+        XCTAssertEqual(again, .ready)
+        host.cancelAll()
+    }
+
+    /// Devices compare digests of a turn's record, so its bytes can't depend on the order a dictionary happens to have.
+    func testATurnsRecordIsTheSameHoweverItsDictionariesAreOrdered() throws {
+        let state = try JSONDecoder().decode(
+            OrbitAskVisualState.self, from: Data(#"{"text":"1","fields":[true],"open":[],"shown":[],"sorted":[]}"#.utf8)
+        )
+        let keys = (0..<40).map { "visual-\($0)" }
+        func turn(_ keys: [String], capacity: Int, like original: BrowserAskTurn?) -> BrowserAskTurn {
+            var turn = original ?? BrowserAskTurn(id: UUID(), prompt: "Plot it", reply: "Done", state: .done)
+            var states = [String: OrbitAskVisualState](minimumCapacity: capacity)
+            for key in keys { states[key] = state }
+            turn.visualStates = states
+            return turn
+        }
+        let first = turn(keys, capacity: 0, like: nil)
+        let second = turn(keys.reversed(), capacity: 5_000, like: first)
+        XCTAssertEqual(first, second)
+        XCTAssertNotEqual(first.visualStates.map { Array($0.keys) }, second.visualStates.map { Array($0.keys) })
+        let record = try XCTUnwrap(OhmMacDeviceLinkHost.record(of: first))
+        XCTAssertEqual(record, OhmMacDeviceLinkHost.record(of: second))
+
+        // The other device digests what it decoded, which must match what was sent.
+        var message = RemoteChatMessage(id: first.id, role: "assistant", text: first.reply)
+        message.record = record
+        let received = try DeviceLinkCodec.decode(RemoteChatMessage.self, from: DeviceLinkCodec.encode(message))
+        XCTAssertEqual(received.contentDigest, message.contentDigest)
     }
 
     func testDelegatedRepoHostEnforcesMaxActiveExportsCap() async throws {
@@ -1680,6 +1840,31 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         for task in tasks where await task.value { exportedCount += 1 }
         XCTAssertEqual(exportedCount, DelegatedRepoHost.maxActiveExports)
         host.cancelAll()
+    }
+
+    private func delegationPeer(id: UUID = UUID()) -> PeerContext {
+        PeerContext(
+            peerID: id, peerName: "Mac", peerKind: .macDesktop, publicKeyFingerprint: "fp-\(id)",
+            effectiveScope: .approve)
+    }
+
+    /// A repository of one commit, in a folder of its own.
+    private func makeDelegationRepo() async throws -> (root: URL, repo: String, base: String) {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "ohm-delegation-\(UUID().uuidString.lowercased())", directoryHint: .isDirectory)
+        let repo = root.appending(path: "repo", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        try runGit(["init", "-q"], in: repo.path)
+        try runGit(
+            [
+                "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m",
+                "base",
+            ],
+            in: repo.path)
+        return (
+            root, AgentWorktreeManager.canonicalPath(repo.path),
+            try await DelegatedGitTransfer.headCommit(in: repo.path)
+        )
     }
 
     private func runGit(_ args: [String], in directory: String) throws {
@@ -2130,6 +2315,7 @@ private actor DeltaScriptedMac: LinkTransport, AgentRelayHosting {
     private(set) var lastRequest: RemoteChatSessionRequest?
     private(set) var fullFetchCount = 0
     private var corruptNextRevision = false
+    private var deltaSyncVersion = RemoteChatList.currentDeltaSyncVersion
 
     init(host: DeviceIdentity, sessionID: UUID) {
         self.host = host
@@ -2155,6 +2341,8 @@ private actor DeltaScriptedMac: LinkTransport, AgentRelayHosting {
             id: last.id, role: last.role, text: reply, timestamp: last.timestamp)
     }
 
+    func advertise(deltaSyncVersion version: Int) { deltaSyncVersion = version }
+
     func corruptNextIncrementalRevision() { corruptNextRevision = true }
 
     func listChatSessions() -> RemoteChatList {
@@ -2164,7 +2352,7 @@ private actor DeltaScriptedMac: LinkTransport, AgentRelayHosting {
             isRunning: false, messageCount: messages.count)
         summary.sessionRevision = RemoteChatSessionDetail.revision(of: digests)
         var list = RemoteChatList([summary], isComplete: true)
-        list.deltaSyncVersion = 1
+        list.deltaSyncVersion = deltaSyncVersion
         return list
     }
 
