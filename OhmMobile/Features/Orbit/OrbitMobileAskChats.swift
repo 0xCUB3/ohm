@@ -185,7 +185,7 @@ struct OrbitMobileAskChatList: View {
 
     private func openChat(_ chat: BrowserAskThread) {
         onChoose()
-        if keepsBeside, chat.spaceID == model.browser.shownSpace?.id {
+        if keepsBeside, let ask = model.askStore, ask.spaceID(of: chat) == model.browser.shownSpace?.id {
             model.goTo(.chat(chat.id))
         } else {
             model.showAsk(.chat(chat.id))

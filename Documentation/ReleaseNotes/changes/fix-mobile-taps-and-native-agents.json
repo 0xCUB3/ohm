@@ -4,7 +4,7 @@
       "id": "mobile-web-taps-and-light-bar-restored",
       "category": "fixed",
       "platforms": ["ios"],
-      "message": "Webpages on iPhone accept taps reliably again, scroll cleanly under the status bar, and keep translucent Liquid Glass controls without a white bottom slab in Light mode."
+      "message": "Webpages on iPhone accept taps reliably again, scroll cleanly under the status bar, and keep translucent Liquid Glass controls without an extra white bar tint in Light mode."
     },
     {
       "id": "mobile-native-agents-gestures",

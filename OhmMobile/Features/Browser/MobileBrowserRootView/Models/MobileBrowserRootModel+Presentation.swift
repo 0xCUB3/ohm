@@ -68,7 +68,7 @@ extension MobileBrowserRootModel {
         if let originID = agentsOriginTabID {
             if let index = tabs.firstIndex(where: { $0.id == originID }) {
                 tabs.insert(askTab, at: index + 1)
-            } else if let pinnedOrigin = space.tabs.models.first(where: { $0.id == originID }),
+            } else if let pinnedOrigin = space.shownTab(originID),
                 browser.shownTab?.id == askTab.id || browser.shownTab?.id == originID
             {
                 tabs.append(pinnedOrigin)

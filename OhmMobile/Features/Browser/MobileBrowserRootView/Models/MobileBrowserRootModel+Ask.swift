@@ -169,7 +169,7 @@ extension MobileBrowserRootModel {
         guard OhmAIFeatures.shared.isEnabled, !browser.isPrivateBrowsing else { return }
         _ = ohm?.activate()
         guard !selectedSpaceIsLocked else { return }
-        if presentation.stage == .agents { return leaveAsk() }
+        if presentation.stage == .agents || shownAskTab != nil { return leaveAsk() }
         if isWide {
             if showsAgentsBeside {
                 send(.setAgentsBeside(false))
@@ -332,7 +332,8 @@ extension MobileBrowserRootModel {
         _ = ohm?.activate()
         guard !selectedSpaceIsLocked else { return }
         let staysInPlace =
-            (isOnAgentsStage && shownAskTab != nil && browser.shownTab?.nativeView == .ask) || showsAgentsBeside
+            (isOnAgentsStage && shownAskTab != nil && browser.shownTab?.nativeView == .ask)
+            || (isWide && showsAgentsBeside)
         if staysInPlace {
             guard prepare(.new) else { return }
             if presentation.layer != .none { send(.close) }
