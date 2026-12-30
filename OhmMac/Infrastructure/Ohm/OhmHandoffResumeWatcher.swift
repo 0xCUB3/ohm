@@ -146,7 +146,7 @@ final class OhmHandoffResumeWatcher {
           const typing = !!(el && (
             (tag === 'INPUT' && !nonTextTypes.has(type)) || tag === 'TEXTAREA' || el.isContentEditable
           ));
-          const authRe = /\\b(otp|2fa|mfa|passcode|verification.?code|security.?code|one.?time)\\b/;
+          const authRe = /(^|[^a-z])(otp|totp|2fa|mfa|passcode|verification.?code|security.?code|one.?time)([^a-z]|$)/;
           const visibleAuth = Array.from(document.querySelectorAll('input')).some((input) => {
             if (!isShown(input)) return false;
             const t = (input.getAttribute('type') || 'text').toLowerCase();
@@ -154,9 +154,21 @@ final class OhmHandoffResumeWatcher {
             if (nonTextTypes.has(t)) return false;
             const ac = (input.getAttribute('autocomplete') || '').toLowerCase();
             if (ac.includes('one-time-code') || ac.includes('current-password')) return true;
-            const hint = ((input.name || '') + ' ' + (input.id || '') + ' ' + (input.getAttribute('aria-label') || '')).toLowerCase();
+            const rawHint = (input.name || '') + ' ' + (input.id || '') + ' ' + (input.getAttribute('aria-label') || '');
+            const hint = rawHint.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
             return authRe.test(hint);
           });
+          const captchaKind = (src) => {
+            if (src.includes('recaptcha')) return 'recaptcha';
+            if (src.includes('hcaptcha')) return 'hcaptcha';
+            if (src.includes('turnstile') || src.includes('challenges.cloudflare')) return 'turnstile';
+            return null;
+          };
+          const tokenSelector = {
+            recaptcha: 'textarea[name="g-recaptcha-response"]',
+            hcaptcha: 'textarea[name="h-captcha-response"]',
+            turnstile: 'input[name="cf-turnstile-response"]'
+          };
           const captchaIframes = Array.from(document.querySelectorAll(
             'iframe[src*="recaptcha"],iframe[src*="hcaptcha"],iframe[src*="turnstile"],iframe[src*="challenges.cloudflare"]'
           )).filter((frame) => {
@@ -166,10 +178,29 @@ final class OhmHandoffResumeWatcher {
             const r = frame.getBoundingClientRect();
             return r.width >= 120 && r.height >= 50;
           });
-          const solvedToken = Array.from(document.querySelectorAll(
-            'textarea[name="g-recaptcha-response"],textarea[name="h-captcha-response"],input[name="cf-turnstile-response"]'
-          )).some((field) => ((field.value || '').trim().length > 0));
-          const unsolvedCaptcha = captchaIframes.length > 0 && !solvedToken;
+          const framesByKind = { recaptcha: 0, hcaptcha: 0, turnstile: 0 };
+          let unsolvedCaptcha = false;
+          for (const frame of captchaIframes) {
+            const kind = captchaKind((frame.getAttribute('src') || '').toLowerCase());
+            if (!kind) continue;
+            framesByKind[kind] += 1;
+            const scope = frame.closest('form') || frame.parentElement;
+            const scoped = scope ? Array.from(scope.querySelectorAll(tokenSelector[kind])) : [];
+            if (scoped.length > 0 && !scoped.some((f) => ((f.value || '').trim().length > 0))) {
+              unsolvedCaptcha = true;
+            }
+          }
+          if (!unsolvedCaptcha) {
+            for (const kind of Object.keys(framesByKind)) {
+              if (framesByKind[kind] === 0) continue;
+              const solvedCount = Array.from(document.querySelectorAll(tokenSelector[kind]))
+                .filter((f) => ((f.value || '').trim().length > 0)).length;
+              if (solvedCount < framesByKind[kind]) {
+                unsolvedCaptcha = true;
+                break;
+              }
+            }
+          }
           return JSON.stringify({
             href: location.href,
             dialogs,
@@ -220,7 +251,7 @@ final class OhmHandoffResumeWatcher {
 
     /// Decides whether a watched handoff page has settled after a meaningful user-driven change.
     nonisolated static func evaluate(_ input: ReadinessInput) -> ReadinessDecision {
-        guard input.isTurnIdle, !input.current.isLoading else { return .wait }
+        guard input.isTurnIdle, !input.current.isLoading, input.current.hasDigest else { return .wait }
         if let sinceInteraction = input.secondsSinceLastInteraction, sinceInteraction < interactionSettleSeconds {
             return .wait
         }
@@ -245,8 +276,9 @@ final class OhmHandoffResumeWatcher {
             return .resume(changeDescription: "the page navigated")
         }
 
-        // Same-page CAPTCHA solved (challenge disappeared or response token populated).
+        // Same-page CAPTCHA solved (challenge disappeared or response token populated), unless an auth form remains.
         if input.baseline.hasUnsolvedCaptcha, !input.current.hasUnsolvedCaptcha,
+            !input.current.hasVisibleAuthInput, !input.current.isTypingInTextField,
             input.userInteractedOnPage, (input.secondsSinceLastInteraction ?? 0) >= interactionSettleSeconds
         {
             return .resume(changeDescription: "the verification challenge updated")
@@ -257,11 +289,15 @@ final class OhmHandoffResumeWatcher {
             sinceInteraction >= interactionSettleSeconds,
             !input.current.isTypingInTextField,
             !input.current.hasVisibleAuthInput,
-            input.baseline.hasDigest, input.current.hasDigest
+            input.baseline.hasDigest
         else { return .wait }
 
         if input.current.dialogCount < input.baseline.dialogCount {
             return .resume(changeDescription: "a dialog closed")
+        }
+        // Opening a new dialog (such as a confirmation or error modal) is never completion.
+        if input.current.dialogCount > input.baseline.dialogCount {
+            return .wait
         }
         let textChanged =
             input.current.textHead != input.baseline.textHead
@@ -397,23 +433,20 @@ final class OhmHandoffResumeWatcher {
                     self.cancel(threadID: watch.threadID)
                     return
                 }
-                guard self.watchesByThread[watch.threadID] === watch,
-                    self.isPageAllowed(watch.threadID, watch.tabID),
-                    self.isThreadIdle(watch.threadID)
-                else {
-                    if self.watchesByThread[watch.threadID] === watch,
-                        !self.isPageAllowed(watch.threadID, watch.tabID)
-                    {
-                        self.cancel(threadID: watch.threadID)
-                    }
+                guard self.watchesByThread[watch.threadID] === watch else { return }
+                guard self.isPageAllowed(watch.threadID, watch.tabID) else {
+                    self.cancel(threadID: watch.threadID)
                     return
                 }
-                // Upgrade a fallback baseline if the page finished loading before the person interacted.
+                guard self.isThreadIdle(watch.threadID) else { continue }
+                // Upgrade a fallback baseline once the first full digest arrives before any user interaction.
                 if let existing = watch.baseline, !existing.hasDigest, !watch.userInteractedOnPage,
-                    !current.isLoading, current.hasDigest,
-                    current.url == existing.url, current.navigationCount == existing.navigationCount
+                    !current.isLoading, current.hasDigest
                 {
                     watch.baseline = current
+                    watch.lastObservedURL = current.url
+                    watch.lastObservedNavCount = current.navigationCount
+                    watch.navigationChangedAt = nil
                 }
                 guard let baseline = watch.baseline else { continue }
                 if current.url != watch.lastObservedURL || current.navigationCount != watch.lastObservedNavCount {
@@ -492,6 +525,12 @@ final class OhmHandoffResumeWatcher {
         guard watchesByThread.isEmpty, let monitor else { return }
         NSEvent.removeMonitor(monitor)
         self.monitor = nil
+    }
+
+    func noteInteractionForTesting(threadID: UUID, at instant: ContinuousClock.Instant = .now) {
+        guard let watch = watchesByThread[threadID] else { return }
+        watch.userInteractedOnPage = true
+        watch.lastInteractionAt = instant
     }
 
     private func noteUserEvent(_ event: NSEvent) {

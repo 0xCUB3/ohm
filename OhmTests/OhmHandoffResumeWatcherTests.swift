@@ -16,8 +16,9 @@ final class OhmHandoffResumeWatcherTests: XCTestCase {
             textHead: "Invite Sent 8Y9GAY3 Continue", textTail: "Previous Continue", isLoading: false,
             isTypingInTextField: false, hasVisibleAuthInput: false, hasUnsolvedCaptcha: false, hasDigest: true)
         let extraDialogOpened = OhmHandoffResumeWatcher.PageState(
-            url: "https://studentaid.gov/fafsa/invite", navigationCount: 2, dialogCount: 2, textLength: 420,
-            textHead: "Confirm parent invite Send Invite", textTail: "Cancel Send Invite", isLoading: false,
+            url: "https://studentaid.gov/fafsa/invite", navigationCount: 2, dialogCount: 2, textLength: 560,
+            textHead: "Confirm parent invite Send Invite Are you sure you want to proceed?",
+            textTail: "Dismiss Confirm", isLoading: false,
             isTypingInTextField: false, hasVisibleAuthInput: false, hasUnsolvedCaptcha: false, hasDigest: true)
 
         // Never resumes while the handoff turn is running, without user interaction, or when a dialog opens.
@@ -90,11 +91,37 @@ final class OhmHandoffResumeWatcherTests: XCTestCase {
             url: "https://example.com/verify", navigationCount: 1, dialogCount: 0, textLength: 100,
             textHead: "Verify you are human", textTail: "Submit", isLoading: false, isTypingInTextField: false,
             hasVisibleAuthInput: false, hasUnsolvedCaptcha: false, hasDigest: true)
+        let captchaSolvedWithPassword = OhmHandoffResumeWatcher.PageState(
+            url: "https://example.com/verify", navigationCount: 1, dialogCount: 0, textLength: 100,
+            textHead: "Verify you are human", textTail: "Submit", isLoading: false, isTypingInTextField: false,
+            hasVisibleAuthInput: true, hasUnsolvedCaptcha: false, hasDigest: true)
+        let failedCaptchaDigest = OhmHandoffResumeWatcher.PageState.fallback(
+            url: "https://example.com/verify", navigationCount: 1, isLoading: false)
+        let failedAuthNavDigest = OhmHandoffResumeWatcher.PageState.fallback(
+            url: "https://studentaid.gov/sign-in/two-step", navigationCount: 2, isLoading: false)
         XCTAssertEqual(
             OhmHandoffResumeWatcher.evaluate(
                 .init(
                     baseline: captchaBaseline, current: captchaBaseline, userInteractedOnPage: true,
                     secondsSinceLastInteraction: 2.0, secondsSinceNavigation: nil, isTurnIdle: true)),
+            .wait)
+        XCTAssertEqual(
+            OhmHandoffResumeWatcher.evaluate(
+                .init(
+                    baseline: captchaBaseline, current: captchaSolvedWithPassword, userInteractedOnPage: true,
+                    secondsSinceLastInteraction: 2.0, secondsSinceNavigation: nil, isTurnIdle: true)),
+            .wait)
+        XCTAssertEqual(
+            OhmHandoffResumeWatcher.evaluate(
+                .init(
+                    baseline: captchaBaseline, current: failedCaptchaDigest, userInteractedOnPage: true,
+                    secondsSinceLastInteraction: 2.0, secondsSinceNavigation: nil, isTurnIdle: true)),
+            .wait)
+        XCTAssertEqual(
+            OhmHandoffResumeWatcher.evaluate(
+                .init(
+                    baseline: authBaseline, current: failedAuthNavDigest, userInteractedOnPage: true,
+                    secondsSinceLastInteraction: 2.0, secondsSinceNavigation: 2.0, isTurnIdle: true)),
             .wait)
         XCTAssertEqual(
             OhmHandoffResumeWatcher.evaluate(
@@ -151,6 +178,64 @@ final class OhmHandoffResumeWatcherTests: XCTestCase {
         watcher.arm(threadID: threadID, turnID: failedTurn, tabID: tab.id, reason: "Sign in", generation: 2)
         watcher.activateOrCancelOnFinish(threadID: threadID, turnID: failedTurn)
         XCTAssertTrue(watcher.pendingWatches(in: threadID).isEmpty)
+        watcher.cancelAll()
+    }
+
+    func testLifecycleFiresReadyOnceAndClearsWatchAfterRealPageUpdate() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "ohm-handoff-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let htmlURL = dir.appending(path: "handoff.html")
+        try """
+        <html><body><div id="status">Confirm invite</div><dialog open>Send Invite?</dialog></body></html>
+        """.write(to: htmlURL, atomically: true, encoding: .utf8)
+
+        let tab = TabState.Seed.startPage()
+        let space = SpaceState.Seed(
+            name: "Handoff", symbol: "circle", accent: .indigo, folders: [], tabs: [tab])
+        let pool = BrowserPagePool(browser: .hostingPages(SessionState.Seed(spaces: [space])))
+        self.pool = pool
+        pool.present(tab: tab.id, in: space.id)
+        let page = try XCTUnwrap(pool.activePage)
+        page.load(htmlURL)
+        for _ in 0..<40
+        where page.live.isLoading || page.live.documentURL?.standardizedFileURL != htmlURL.standardizedFileURL {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+
+        var events: [OhmHandoffResumeWatcher.WakeEvent] = []
+        let watcher = OhmHandoffResumeWatcher(
+            resolvePage: { $0 == tab.id ? page : nil },
+            isPageAllowed: { _, candidate in candidate == tab.id },
+            isThreadIdle: { _ in true },
+            onChanged: {},
+            onReady: { events.append($0) })
+
+        let threadID = UUID()
+        let turnID = UUID()
+        watcher.arm(threadID: threadID, turnID: turnID, tabID: tab.id, reason: "Click Send Invite", generation: 7)
+        try await Task.sleep(for: .milliseconds(250))
+        watcher.markTurnCompleted(threadID: threadID, turnID: turnID)
+        watcher.activateOrCancelOnFinish(threadID: threadID, turnID: turnID)
+        XCTAssertEqual(watcher.pendingWatches(in: threadID).count, 1)
+
+        // Close the dialog and update page text after recording user interaction settled >1.5s ago.
+        _ = await page.enginePage.evaluate(
+            "(() => { document.querySelector('dialog')?.remove(); document.getElementById('status').textContent = 'Invite Sent'; return 'ok'; })()",
+            in: .agent, timeout: .seconds(2))
+        watcher.noteInteractionForTesting(threadID: threadID, at: ContinuousClock.now.advanced(by: .seconds(-2)))
+
+        for _ in 0..<20 where events.isEmpty {
+            try await Task.sleep(for: .milliseconds(150))
+        }
+        XCTAssertEqual(events.count, 1)
+        XCTAssertEqual(events.first?.changeDescription, "a dialog closed")
+        XCTAssertEqual(events.first?.generation, 7)
+        XCTAssertTrue(watcher.pendingWatches(in: threadID).isEmpty)
+
+        // Confirm it never fires a second time.
+        try await Task.sleep(for: .milliseconds(650))
+        XCTAssertEqual(events.count, 1)
         watcher.cancelAll()
     }
 }
