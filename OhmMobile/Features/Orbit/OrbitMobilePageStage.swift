@@ -39,7 +39,7 @@ struct OrbitMobilePageStage: View {
             model.tabPictures.prefetch([-1, 1].compactMap { neighbor($0)?.id })
         }
         .gesture(OrbitMobilePagePinch(page: model.selectedPage, drag: drag))
-        .modifier(OrbitMobileEdgeBackModifier(model: model))
+        .modifier(OrbitMobileEdgeBackModifier(model: model, interactiveNeighbor: { neighbor(-1) }))
     }
 
     // MARK: - Actions - Pages
@@ -382,12 +382,16 @@ struct OrbitMobileEdgeBackModifier: ViewModifier {
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
+    /// When provided (iPhone stage), root Agents edge-back drives `OrbitMobilePageDrag` so the origin webpage slides
+    /// in 1:1 under the finger with the exact same spring physics as tab swiping.
+    var interactiveNeighbor: (() -> TabStateModel?)? = nil
 
     @Environment(\.orbitPageIsCovered) private var isCovered
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.layoutDirection) private var layoutDirection
     @State private var offset: CGFloat = 0
     @State private var startSnapshot: StartSnapshot?
+    @State private var isInteractiveDrag = false
     @State private var stageWidth: CGFloat = 0
 
     private var currentSnapshot: StartSnapshot {
@@ -398,6 +402,13 @@ struct OrbitMobileEdgeBackModifier: ViewModifier {
             navigationCount: page?.committedNavigationCount,
             chatID: model.shownChatID
         )
+    }
+
+    private var canDriveInteractiveDrag: Bool {
+        guard layoutDirection == .leftToRight, model.isOnAgentsStage, model.agentsParentChat == nil,
+            let origin = interactiveNeighbor?()
+        else { return false }
+        return origin.id == model.agentsOriginTabID
     }
 
     // MARK: - Body
@@ -421,15 +432,46 @@ struct OrbitMobileEdgeBackModifier: ViewModifier {
                     edgeWidth: 36,
                     containerWidth: stageWidth,
                     layoutDirection: layoutDirection,
-                    onBegan: { startSnapshot = currentSnapshot },
-                    onChanged: { delta in
-                        let clamped = max(0, delta)
-                        offset = clamped <= 140 ? clamped : 140 + OrbitMobilePageDrag.band(clamped - 140, limit: 60)
+                    onBegan: {
+                        startSnapshot = currentSnapshot
+                        isInteractiveDrag = canDriveInteractiveDrag
                     },
-                    onEnded: { projected in
-                        let threshold = max(96, stageWidth * 0.28)
+                    onChanged: { delta in
+                        guard startSnapshot != nil else { return }
+                        let clamped = max(0, delta)
+                        if isInteractiveDrag {
+                            model.overview.drag.move(
+                                by: CGSize(width: clamped, height: 0),
+                                canLift: false,
+                                canShow: { direction in direction < 0 && interactiveNeighbor?() != nil }
+                            )
+                        } else {
+                            offset = clamped <= 140 ? clamped : 140 + OrbitMobilePageDrag.band(clamped - 140, limit: 60)
+                        }
+                    },
+                    onEnded: { projected, velocity in
                         let matchesStart = startSnapshot == currentSnapshot
+                        let wasInteractive = isInteractiveDrag
                         startSnapshot = nil
+                        isInteractiveDrag = false
+                        if wasInteractive {
+                            guard matchesStart, !isCovered, model.canEdgeStepBack else {
+                                model.overview.drag.cancel()
+                                return
+                            }
+                            model.overview.drag.end(
+                                velocity: CGSize(width: max(0, velocity), height: 0),
+                                shown: model.browser.shownTab,
+                                canLift: false,
+                                show: { direction in
+                                    guard direction < 0 else { return false }
+                                    return model.showNeighbor(-1)
+                                },
+                                rested: { model.pages.select() }
+                            )
+                            return
+                        }
+                        let threshold = max(96, stageWidth * 0.28)
                         if projected > threshold, matchesStart, !isCovered, model.canEdgeStepBack {
                             offset = 0
                             model.stepBack()
@@ -440,9 +482,15 @@ struct OrbitMobileEdgeBackModifier: ViewModifier {
                         }
                     },
                     onCancelled: {
+                        let wasInteractive = isInteractiveDrag
                         startSnapshot = nil
-                        withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) {
-                            offset = 0
+                        isInteractiveDrag = false
+                        if wasInteractive {
+                            model.overview.drag.cancel()
+                        } else {
+                            withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) {
+                                offset = 0
+                            }
                         }
                     }
                 )
@@ -452,6 +500,10 @@ struct OrbitMobileEdgeBackModifier: ViewModifier {
     private func reset() {
         offset = 0
         startSnapshot = nil
+        if isInteractiveDrag {
+            isInteractiveDrag = false
+            model.overview.drag.cancel()
+        }
     }
 }
 
@@ -467,7 +519,7 @@ struct OrbitMobileEdgeBackGesture: UIGestureRecognizerRepresentable {
     let layoutDirection: LayoutDirection
     var onBegan: (() -> Void)? = nil
     let onChanged: (CGFloat) -> Void
-    let onEnded: (CGFloat) -> Void
+    let onEnded: (CGFloat, CGFloat) -> Void
     let onCancelled: () -> Void
 
     // MARK: - Actions
@@ -510,7 +562,7 @@ struct OrbitMobileEdgeBackGesture: UIGestureRecognizerRepresentable {
             onChanged(translation)
         case .ended:
             let velocity = recognizer.velocity(in: hostView).x * sign
-            onEnded(translation + velocity * 0.2)
+            onEnded(translation + velocity * 0.2, velocity)
         case .cancelled, .failed:
             onCancelled()
         default:
