@@ -1,12 +1,15 @@
 import Foundation
 
-// MARK: - History and Cleanup
-
 extension BrowserStore {
-    func clearHistory() {
-        guard shownSpace != nil else { return }
-        clearHistory(in: selectedSpaceID)
-    }
+    // MARK: - Static Variables
+
+    /// How long an active scene waits between sweeps of each Space's tab
+    /// cleanup and stored-data retention. The policies are hour-granular, so a
+    /// low-frequency sweep keeps up with them; the core spaces the sweeps
+    /// windows ask for together.
+    private static let expiredDataSweepInterval: Duration = .seconds(15 * 60)
+
+    // MARK: - Actions - History and Cleanup
 
     /// Removes the history entry for `address` from the Space and every Space
     /// of its group, matching how history records it without its fragment.
@@ -23,14 +26,6 @@ extension BrowserStore {
         sendRecords(ClearHistory(workspaceID: family.workspaceID, spaceID: spaceID, range: range))
     }
 
-    @discardableResult
-    func clearHistory(
-        matching assignment: BrowserSpaceRuntimeAssignment
-    ) -> Bool {
-        guard spaceModel(matching: assignment) != nil else { return false }
-        return sendRecords(ClearHistory(workspaceID: family.workspaceID, spaceID: assignment.spaceID, range: .allTime))
-    }
-
     /// Applies every Space's tab, stored-record and download retention
     /// policies to a session that is already running, rather than only at
     /// launch. Windows share one session, and the core sweeps it at most once
@@ -40,12 +35,6 @@ extension BrowserStore {
     func sweepExpiredBrowsingData() {
         sendRecords(SweepExpiredRecords(workspaceID: family.workspaceID))
     }
-
-    /// How long an active scene waits between sweeps of each Space's tab
-    /// cleanup and stored-data retention. The policies are hour-granular, so a
-    /// low-frequency sweep keeps up with them; the core spaces the sweeps
-    /// windows ask for together.
-    private static let expiredDataSweepInterval: Duration = .seconds(15 * 60)
 
     /// Sweeps once for the scene that just became active, then keeps sweeping on
     /// `expiredDataSweepInterval`, so a session that stays open for days still
@@ -102,25 +91,5 @@ extension BrowserStore {
     @discardableResult
     private func sendRecords(_ intent: some Intent) -> Bool {
         family.send(intent, from: self)
-    }
-}
-
-// MARK: - Data Retention
-
-extension BrowserStore {
-    /// Sets how long a Space keeps what it browses. The core sweeps the Space
-    /// under the new retention as it accepts it, so a changed retention is
-    /// never held back by the last sweep.
-    func updateDataRetentionPreferences(
-        _ retention: DataRetentionPreferences,
-        in spaceID: UUID
-    ) {
-        guard var preferences = spaceModel(spaceID)?.settings.browsingPreferences,
-            preferences.dataRetention != retention
-        else {
-            return
-        }
-        preferences.dataRetention = retention
-        updateBrowsingPreferences(preferences, in: spaceID)
     }
 }

@@ -20,7 +20,7 @@ public sealed class GettingStartedPracticeTests {
         using var app = NewApp();
         var (workspaceId, windowId, spaceId) = OpenPractice(app);
 
-        // Pin Gmail moves Mail to Pinned; re-pinning is a no-op as `BrowserStore.pinTab`.
+        // Pin Gmail moves Mail to Pinned only once.
         _ = app.Send(new PerformPracticeAction(workspaceId, windowId, PracticeAction.PinMail));
         var afterPin = PracticeSpace(app, workspaceId);
         Assert.Equal(TabPlacement.Pinned, TabByUrl(afterPin, PracticeTab.Mail).Placement);

@@ -1,13 +1,9 @@
 import Foundation
 import Observation
 
-/// A set whose membership is observed element by element. Reading whether it
-/// holds one element observes only that element's slot, so a change notifies
-/// only the readers of the elements that joined or left: a window showing
-/// another tab redraws the two rows it concerns and no list, and a lookup in
-/// an `ObservedList` redraws only when its own record joins or leaves. Every
-/// membership is stored before it is announced; see
-/// `BrowserStoreFirstObservable`.
+/// A set whose membership is observed element by element. A menu item
+/// observes only its own command's availability. All memberships are
+/// stored before any change is announced.
 @MainActor
 final class ObservedSet<Element: Hashable> {
     // MARK: - Variables

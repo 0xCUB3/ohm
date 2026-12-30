@@ -114,13 +114,6 @@ final class OhmKernel {
         state.linkPreferences = try query(GetLinkPreferences())
         state.filterLists = try query(GetFilterLists())
         state.blockingSites = try query(GetSiteContentBlocking())
-        let catalog = SettingsCatalog()
-        state.settingsCatalog = try query(catalog)
-        follow(catalog, owner: self) { [weak self] in
-            guard let self, let refreshed = try? self.query(catalog), refreshed != self.state.settingsCatalog
-            else { return }
-            self.state.settingsCatalog = refreshed
-        }
     }
 
     deinit {

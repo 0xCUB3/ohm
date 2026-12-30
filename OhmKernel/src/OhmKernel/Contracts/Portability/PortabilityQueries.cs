@@ -22,14 +22,6 @@ public sealed record ImportPasswordStore(string Id, string ProfileName, string P
 /// where its installed extensions are kept.
 public sealed record ImportProfile(string Id, string Name, string? BookmarksPath, string? SessionPath, string? ProfilePath = null);
 
-/// An app on the Mac that opens web pages, which setup may find keeping a
-/// Chromium browser's data: its `BundleIdentifier` and the `Name` it shows.
-public sealed record ImportBrowserApp(string BundleIdentifier, string Name);
-
-/// A browser setup does not list that keeps Chromium's data in `DataFolder`:
-/// the app, by `BundleIdentifier` and `Name`, and the profiles found there.
-public sealed record ImportFoundBrowser(string BundleIdentifier, string Name, string DataFolder, ImportData Data);
-
 /// The Spaces an import would bring, in order, each with new identities, the
 /// way `ImportSpaces` takes them, the extensions each of those Spaces offers,
 /// for those that offer any, and what the read left out, in the order it met

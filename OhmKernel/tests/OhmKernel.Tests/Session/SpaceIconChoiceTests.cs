@@ -1,36 +1,10 @@
-using OhmKernel.Application;
 using OhmKernel.Contracts;
 
 using Xunit;
 
 namespace OhmKernel.Tests.Session;
 
-/// A Space's icon and its colors are separate choices: a ohm worn as the
-/// icon changes only the icon, wherever the look then travels, while a
-/// template is a full set and replaces both.
 public sealed class SpaceIconChoiceTests {
-    [Fact]
-    public void AOhmWornAsTheIconKeepsTheSpacesOwnColors() {
-        var own = OwnLook();
-
-        foreach (var house in SpaceHouse.All) {
-            var crowned = house.WearingOhm(own);
-
-            Assert.Equal(SpaceIconStyle.LayeredOhm, crowned.IconStyle);
-            Assert.Equal((house.Look.Ohm.Backplate, house.Look.Ohm.Symbol, house.Name),
-                (crowned.Ohm.Backplate, crowned.Ohm.Symbol, crowned.Ohm.StartingPresetId));
-            // Nothing but the icon changed: the colors, the gradients they run
-            // on into, the icon's own color, the sidebar and its strengths.
-            Assert.Equal(own, crowned with {
-                IconStyle = own.IconStyle,
-                Ohm = own.Ohm,
-                RenderingVersion = own.RenderingVersion
-            });
-            // A relaunch reads the icon and the colors back as they were.
-            Assert.Equal(crowned, SpaceBranding.Normalized(StoredSessionCodec.DecodeBranding(StoredSessionCodec.Encode(crowned))));
-        }
-    }
-
     [Fact]
     public void ATemplateReplacesTheColorsAndTheIconTogether() {
         var own = OwnLook();
@@ -44,8 +18,6 @@ public sealed class SpaceIconChoiceTests {
         Assert.Equal(SpaceIconStyle.LayeredOhm, started.IconStyle);
         Assert.Equal(house.Name, started.Ohm.StartingPresetId);
         Assert.False(started.HasCustomAppearance);
-        // Wearing the house's own ohm over its own colors leaves the template whole.
-        Assert.Equal(started, house.WearingOhm(started));
     }
 
     /// A look the person made before the wells: three colors set by hex

@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "id": "core-contract-cleanup",
+      "category": "internal",
+      "message": "Removed unused core messages and simplified how the Apple apps observe changes from the core."
+    }
+  ]
+}

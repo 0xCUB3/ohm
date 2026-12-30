@@ -245,15 +245,6 @@ extension SecureOriginCheck {
     }
 }
 
-extension SettingsCatalog {
-    func isRefreshed(by change: Change) -> Bool {
-        switch change {
-        case .enginesChanged: true
-        default: false
-        }
-    }
-}
-
 extension SettingsSpaceTabContent {
     func isRefreshed(by change: Change) -> Bool {
         switch change {
@@ -3644,9 +3635,6 @@ struct CancelExtensionReview: Intent, Equatable, Sendable {
     let installID: UUID
 }
 
-struct CancelImportRead: Intent, SetupFlowIntent, Equatable, Sendable {
-}
-
 struct CancelQuitPreparation: Intent, CloseIntent, Equatable, Sendable {
     let requestID: UUID
 }
@@ -6327,12 +6315,6 @@ struct ImportedTab: Equatable, Sendable {
     let tabID: UUID
     let source: Int
     let sourceTabID: UUID
-}
-
-struct IncludeImportExtension: Intent, SetupFlowIntent, Equatable, Sendable {
-    let sourceSpaceID: UUID
-    let extensionID: String
-    let included: Bool
 }
 
 struct IncludeImportPasswords: Intent, SetupFlowIntent, Equatable, Sendable {
@@ -9957,18 +9939,6 @@ struct SettingsActionControl: Sendable {
 
 struct SettingsAppearanceNumberTarget: Equatable, Sendable {
     let number: AppearanceNumber
-}
-
-struct SettingsCatalog: Query, Equatable, Sendable {
-    typealias Answer = SettingsCatalogAnswer
-
-}
-
-struct SettingsCatalogAnswer: Equatable, Sendable {
-    let leading: [SettingsDestination]
-    let trailing: [SettingsDestination]
-    let offered: [SettingsDestination]
-    let spaceTabs: [SettingsSpaceTab]
 }
 
 struct SettingsConfirmedCommit: Sendable {
@@ -48136,7 +48106,6 @@ final class TabStateModel: ObservedModel, Identifiable {
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum FallbackTabIndex {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum FaviconColors {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum FaviconPalette {}
-@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum FindChromiumBrowsers {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum FindImportData {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum FindLabel {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum FolderContextMenu {}
@@ -48147,9 +48116,7 @@ final class TabStateModel: ObservedModel, Identifiable {
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum HistoryMenuDirection {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum HistoryUtilityRow {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum HouseTilePaint {}
-@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ImportBrowserApp {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ImportData {}
-@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ImportFoundBrowser {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ImportPasswordDestinations {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ImportPasswordRoute {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ImportPasswordRoutes {}
@@ -48223,6 +48190,8 @@ final class TabStateModel: ObservedModel, Identifiable {
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SelectedTabs {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SelectionContextMenu {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SelectionPreview {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SettingsCatalog {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SettingsCatalogAnswer {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SettingsClearingOutcome {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SettingsPageContent {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SetupLabel {}
@@ -48302,7 +48271,6 @@ final class TabStateModel: ObservedModel, Identifiable {
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum UtilityListSections {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum UtilitySurfaceMenu {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum UtilityTimeSection {}
-@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum WearHouseOhm {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum WebsiteDataMenu {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum WindowCatchUp {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum WindowCloseQuits {}

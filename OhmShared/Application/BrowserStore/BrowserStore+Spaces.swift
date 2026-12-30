@@ -106,11 +106,6 @@ extension BrowserStore {
         }
     }
 
-    func setDefaultSpace(_ spaceID: UUID) {
-        sendSpaceSettings(
-            SetDefaultSpace(workspaceID: profileSettingsBrowser.family.workspaceID, spaceID: spaceID))
-    }
-
     /// Sets whether a Space asks for the device's owner before it shows, and
     /// locks it at once when it does. Answers the rule that refused it, such as
     /// taking the lock off a Space that is locked.
@@ -147,28 +142,6 @@ extension BrowserStore {
         let row = page?.sections.lazy.flatMap(\.rows).first { $0.item == item }
         guard case .settingsMenuControl(let menu) = row?.control else { return [] }
         return menu.options
-    }
-
-    /// Sets a Space's browsing preferences through the core: when it cleans up
-    /// current tabs, how it blocks content and how long it keeps what it
-    /// browses, only when they differ from what the read model holds. What the
-    /// Space searches with is `setSearch`'s.
-    func updateBrowsingPreferences(
-        _ preferences: BrowsingPreferences,
-        in spaceID: UUID
-    ) {
-        let owner = profileSettingsBrowser
-        guard let current = owner.spaceModel(spaceID)?.settings.browsingPreferences else { return }
-        guard
-            preferences.currentTabCleanup != current.currentTabCleanup
-                || preferences.contentBlocking != current.contentBlocking
-                || preferences.dataRetention != current.dataRetention
-        else { return }
-        sendSpaceSettings(
-            SetBrowsingPreferences(
-                workspaceID: owner.family.workspaceID, spaceID: spaceID,
-                currentTabCleanup: preferences.currentTabCleanup,
-                contentBlocking: preferences.contentBlocking, dataRetention: preferences.dataRetention))
     }
 }
 
@@ -224,12 +197,6 @@ extension BrowserStore {
     }
 
     @discardableResult
-    func renameFolder(_ folderID: UUID, in spaceID: UUID, title: String) -> Bool {
-        guard renameSessionFolder(folderID, in: spaceID, title: title) else { return false }
-        return true
-    }
-
-    @discardableResult
     func renameFolder(
         _ folderID: UUID,
         matching assignment: BrowserSpaceRuntimeAssignment,
@@ -237,7 +204,9 @@ extension BrowserStore {
     ) -> Bool {
         guard let space = spaceModel(matching: assignment), space.folders.contains(folderID)
         else { return false }
-        return renameFolder(folderID, in: assignment.spaceID, title: title)
+        return family.send(
+            RenameFolder(workspaceID: family.workspaceID, spaceID: space.id, folderID: folderID, title: title),
+            from: self)
     }
 
     @discardableResult
@@ -246,14 +215,10 @@ extension BrowserStore {
         in spaceID: UUID,
         isCollapsed: Bool
     ) -> Bool {
-        guard
-            collapseSessionFolder(
-                folderID,
-                in: spaceID,
-                isCollapsed: isCollapsed
-            )
-        else { return false }
-        return true
+        family.send(
+            CollapseFolder(
+                workspaceID: family.workspaceID, spaceID: spaceID, folderID: folderID, collapsed: isCollapsed),
+            from: self)
     }
 
     /// Collapses every open folder of the Space, however deep, as the core's
@@ -261,7 +226,7 @@ extension BrowserStore {
     @discardableResult
     func collapseAllFolders(matching assignment: BrowserSpaceRuntimeAssignment) -> Bool {
         guard spaceModel(matching: assignment) != nil else { return false }
-        return collapseAllSessionFolders(in: assignment.spaceID)
+        return family.send(CollapseAllFolders(workspaceID: family.workspaceID, spaceID: assignment.spaceID), from: self)
     }
 
     /// Whether the Space this window shows is unlocked and has a folder open
@@ -281,8 +246,7 @@ extension BrowserStore {
 
     @discardableResult
     func deleteFolder(_ folderID: UUID, in spaceID: UUID) -> Bool {
-        guard deleteSessionFolder(folderID, in: spaceID) else { return false }
-        return true
+        family.send(DeleteFolder(workspaceID: family.workspaceID, spaceID: spaceID, folderID: folderID), from: self)
     }
 
     @discardableResult

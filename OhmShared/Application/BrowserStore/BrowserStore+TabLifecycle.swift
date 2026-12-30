@@ -163,21 +163,12 @@ extension BrowserStore {
     }
 }
 
-// MARK: - Metadata
+// MARK: - Closing and Navigation
 
 extension BrowserStore {
     @discardableResult
     func closeTab(_ id: UUID) -> Bool {
         guard let space = shownSpace, space.shownTab(id)?.placement == .current else { return false }
-        return closeTab(id, in: space)
-    }
-
-    @discardableResult
-    func closeTab(
-        _ id: UUID,
-        matching assignment: BrowserSpaceRuntimeAssignment
-    ) -> Bool {
-        guard let space = spaceModel(matching: assignment) else { return false }
         return closeTab(id, in: space)
     }
 
@@ -232,24 +223,6 @@ extension BrowserStore {
     func clearShownSpaceTabs(accessController: BrowserSpaceAccessController, keepingShownTab: Bool) -> Bool {
         guard let space = shownSpace, !accessController.isLocked(space) else { return false }
         return clearCurrentTabs(matching: BrowserSpaceRuntimeAssignment(space: space), keepingShownTab: keepingShownTab)
-    }
-
-    @discardableResult
-    func setTabCustomTitle(
-        _ title: String?,
-        for id: UUID,
-        in spaceID: UUID
-    ) -> Bool {
-        renameSessionTab(title, tabID: id, in: spaceID)
-    }
-
-    func setTabFavicon(
-        _ faviconData: Data,
-        iconAccent: BrowserTabIconAccent?,
-        for id: UUID,
-        in spaceID: UUID
-    ) {
-        _ = setSessionTabIcon(.pulled, faviconData: faviconData, iconAccent: iconAccent, tabID: id, in: spaceID)
     }
 
     /// Archives the tab this window shows, where the core allows it.

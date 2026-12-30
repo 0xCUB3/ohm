@@ -216,23 +216,6 @@ public sealed class SpaceHouse {
         });
     }
 
-    /// `branding` wearing the house's arms as the Space's icon and
-    /// nothing else of the house: its colors, sidebar and every other choice
-    /// stay the person's, and the arms take the Space's colors. The ohm
-    /// records the house it started from, unless the look started from a
-    /// scheme, whose record it keeps. A look that doesn't wear the house's
-    /// own colors is one the person made.
-    public SpaceBranding WearingOhm(SpaceBranding branding) {
-        ArgumentNullException.ThrowIfNull(branding);
-        bool wearsHouseColors = branding.Colors == Look.Colors && Equals(branding.ColorGradients, Look.ColorGradients);
-        string? startingPoint = SpaceScheme.Named(branding.Ohm.StartingPresetId) is null ? Name : branding.Ohm.StartingPresetId;
-        return SpaceBranding.Normalized(branding with {
-            IconStyle = SpaceIconStyle.LayeredOhm,
-            Ohm = Look.Ohm with { StartingPresetId = startingPoint },
-            HasCustomAppearance = wearsHouseColors ? branding.HasCustomAppearance : true
-        });
-    }
-
     #endregion
 
     #region Actions - Looks

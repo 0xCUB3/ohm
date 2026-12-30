@@ -1,16 +1,12 @@
 import Foundation
-import Observation
 
 /// A Space of the read model. Its settings, each tab and each folder are
 /// objects of their own, its sidebar lists are observed apart, and its
 /// history and archive are kept apart, so a change notifies only the readers
 /// of what it changed: a tab's new title redraws that tab's row, a move
 /// redraws the one list it moves within, and a visit never redraws the
-/// sidebar. Each of its
-/// own values is stored before it is announced; see
-/// `BrowserStoreFirstObservable`.
+/// sidebar. `ObservedValue` stores each change before announcing it.
 @MainActor
-@Observable
 final class SpaceModel: ObservedModel, Identifiable {
     // MARK: - Variables
 
@@ -26,30 +22,14 @@ final class SpaceModel: ObservedModel, Identifiable {
     let ownProfileID: UUID
     /// The profile the Space browses with: its own, or the session it shares
     /// as a Sub-Space.
-    private(set) var profileID: UUID {
-        get { observed(\.profileIDStorage, as: \.profileID) }
-        set { publish(newValue, into: \.profileIDStorage, as: \.profileID) }
-    }
-    @ObservationIgnored private var profileIDStorage: UUID
+    @ObservedValue private(set) var profileID: UUID
     /// The session the Space shares besides its own, as the core resolved it.
-    private(set) var membership: SpaceMembership? {
-        get { observed(\.membershipStorage, as: \.membership) }
-        set { publish(newValue, into: \.membershipStorage, as: \.membership) }
-    }
-    @ObservationIgnored private var membershipStorage: SpaceMembership?
+    @ObservedValue private(set) var membership: SpaceMembership?
     /// The Space whose pinned tabs this Space's sidebar shows in place of its
     /// own, as the core resolved it: its primary while its group shares pins.
-    private(set) var pinOwnerID: UUID? {
-        get { observed(\.pinOwnerIDStorage, as: \.pinOwnerID) }
-        set { publish(newValue, into: \.pinOwnerIDStorage, as: \.pinOwnerID) }
-    }
-    @ObservationIgnored private var pinOwnerIDStorage: UUID?
+    @ObservedValue private(set) var pinOwnerID: UUID?
     /// What a person chose for each split. Membership stays on the tabs.
-    private(set) var splitGroups: [SplitGroupState] {
-        get { observed(\.splitGroupsStorage, as: \.splitGroups) }
-        set { publish(newValue, into: \.splitGroupsStorage, as: \.splitGroups) }
-    }
-    @ObservationIgnored private var splitGroupsStorage: [SplitGroupState]
+    @ObservedValue private(set) var splitGroups: [SplitGroupState]
 
     var value: SpaceState {
         SpaceState(
@@ -61,7 +41,7 @@ final class SpaceModel: ObservedModel, Identifiable {
 
     /// The Spaces of the workspace that holds this one, which the workspace
     /// links so a Sub-Space can read the pinned tabs its group shares.
-    @ObservationIgnored weak var siblings: ObservedList<SpaceModel>?
+    weak var siblings: ObservedList<SpaceModel>?
 
     /// The Space whose pinned tabs this Space's sidebar shows: its primary
     /// while its group shares them, otherwise itself.
@@ -79,14 +59,14 @@ final class SpaceModel: ObservedModel, Identifiable {
     init(_ value: SpaceState) {
         id = value.id
         ownProfileID = value.ownProfileID
-        profileIDStorage = value.profileID
-        membershipStorage = value.membership
-        pinOwnerIDStorage = value.pinOwnerID
+        profileID = value.profileID
+        membership = value.membership
+        pinOwnerID = value.pinOwnerID
         settings = SpaceSettingsModel(value.settings)
         tabs = ObservedList(value.tabs)
         folders = ObservedList(value.folders)
         sidebar = SidebarModel(value.sidebar)
-        splitGroupsStorage = value.splitGroups
+        splitGroups = value.splitGroups
         history = HistoryModel(value.history)
         archive = ArchiveModel(value.archivedTabs)
     }
@@ -178,5 +158,3 @@ final class SpaceModel: ObservedModel, Identifiable {
         archive.apply(change)
     }
 }
-
-extension SpaceModel: BrowserStoreFirstObservable {}
