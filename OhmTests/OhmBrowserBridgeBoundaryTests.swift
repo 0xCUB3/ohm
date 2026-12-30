@@ -21,7 +21,7 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
     private static let signInDocument = """
         <!doctype html>
         <style>input { display: block; width: 220px; height: 32px; margin: 12px; }</style>
-        <form onsubmit="event.preventDefault()">
+        <form onsubmit="event.preventDefault(); this.hidden = true">
           <input id="email" aria-label="Email" autocomplete="username">
           <input id="password" aria-label="Password" type="password" autocomplete="current-password">
           <button>Sign In</button>
@@ -879,41 +879,6 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         XCTAssertTrue(refused.contentJSON.contains("You took this page out of the chat."), refused.contentJSON)
     }
 
-    /// A chat `ohmd` runs reaches Ohm as any command line agent does, and says which chat it is. The pages out of that
-    /// one stay out of it alone.
-    func testAChatOfTheDaemonFollowsThePagesTakenOutOfIt() async throws {
-        let app = try BrowserMacApplication()
-        let (host, socket) = try await commandLine(of: app)
-        defer { host.stop() }
-        let space = try XCTUnwrap(app.browser.shownSpace)
-        let tabID = try Self.openTab("https://out.ohm.test/", in: space, of: app.browser)
-        let address = try XCTUnwrap(
-            OhmMacDeviceLinkHost.openPages(in: app.browser.core).first { $0.id == tabID }?.address)
-        let (chatID, otherID) = (UUID(), UUID())
-        func sees(_ chatID: UUID?) async throws -> Bool {
-            try await Self.callOhm(socket, chatID: chatID, "browser_tabs").contains(tabID.uuidString)
-        }
-        func takeOut(_ pages: [String], of chatID: UUID) async {
-            let client = OhmSocketClient(target: OhmLiveTarget(socketPath: socket.path), timeoutSeconds: 20)
-            let answered = await Task.detached { client.socket(forChat: chatID, takenOutPages: pages) }.value
-            XCTAssertEqual(answered, socket.path)
-        }
-
-        let unknown = try await sees(chatID)
-        XCTAssertFalse(unknown, "A chat Ohm hasn't heard about reads no tab")
-        await takeOut([], of: otherID)
-        await takeOut([BrowserAskPageContext.fingerprint(of: address)], of: chatID)
-        let seen = try await [sees(chatID), sees(otherID), sees(nil)]
-        XCTAssertEqual(seen, [false, true, true])
-        await assertRefused("browser_read") {
-            _ = try await Self.callOhm(socket, chatID: chatID, "browser_read", ["tabID": tabID.uuidString])
-        }
-
-        await takeOut([], of: chatID)
-        let back = try await sees(chatID)
-        XCTAssertTrue(back)
-    }
-
     // MARK: - Actions - Private windows
 
     /// A private window's tab is never listed, even to an agent that asks for
@@ -955,7 +920,7 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
             let spaces = try await Self.callOhm(socket, "browser_repl", ["code": "await spaces({})"])
             XCTAssertFalse(spaces.contains(space.id.uuidString))
             for refused in [tabID, privateTabID] {
-                for tool in ["browser_snapshot", "browser_read", "browser_screenshot"] {
+                for tool in ["browser_snapshot", "browser_read", "browser_screenshot", "browser_login"] {
                     await assertRefused("\(tool) on \(refused)") {
                         _ = try await Self.callOhm(socket, tool, ["tabID": refused.uuidString])
                     }
@@ -1195,6 +1160,119 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
 
     // MARK: - Actions - Vault
 
+    func testLocalMCPLoginFollowsTheDialAndPerLoginChoices() async throws {
+        let suite = "ohm.tests.local-login.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let owner = DeviceOwner()
+        let vault = OhmAgentVaultController(isolated: true, defaults: defaults, deviceAuthenticator: owner)
+        vault.isDeviceUnlocked = { true }
+        let app = try BrowserMacApplication(vault: vault)
+        let (host, socket) = try await commandLine(of: app)
+        let original = OhmAskTrust.saved
+        defer {
+            host.stop()
+            original.save()
+        }
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let password = "local-test-password"
+        let login = try await app.browser.saveCredential(
+            username: "person@example.com", password: password, for: Self.signInAddress, in: space.id)
+        let (tabID, page) = try await signInPage(in: space, of: app)
+        let list = ["tabID": tabID.uuidString]
+        let fill = ["tabID": tabID.uuidString, "id": login.id.uuidString]
+        func call(_ arguments: [String: String]) async throws -> String {
+            let reply = try await Self.callOhm(socket, "browser_login", arguments)
+            XCTAssertFalse(reply.contains(password))
+            return reply
+        }
+
+        OhmAskTrust(dial: .look).save()
+        await assertRefused("Read Only") { _ = try await call(fill) }
+        OhmAskTrust(dial: .ask).save()
+        let listed = try await call(list)
+        XCTAssertTrue(listed.contains(login.id.uuidString))
+        let local = OhmOhmBrowserBridge(application: app, agentClient: "ohm-cli")
+        let dispatcher = AgentToolDispatcher(bridge: local, allowedToolNames: AgentToolCatalog.mcpToolNames)
+        let request = AgentToolCall(name: "browser_login", argumentsJSON: OhmJSON.string(fill))
+        let declined = await dispatcher.dispatch(
+            request, context: AgentPolicyContext(approvalHandler: { _ in false }))
+        XCTAssertTrue(declined.isError)
+        let empty = try await page.webView.evaluateJavaScript("document.getElementById('password').value")
+        XCTAssertEqual(empty as? String, "")
+        let approved = await dispatcher.dispatch(
+            request, context: AgentPolicyContext(approvalHandler: { $0.toolName == "browser_login" }))
+        XCTAssertFalse(approved.isError, approved.contentJSON)
+        XCTAssertFalse(approved.contentJSON.contains(password))
+        let typed = try await page.webView.evaluateJavaScript("document.getElementById('password').value")
+        XCTAssertEqual(typed as? String, password)
+        XCTAssertEqual(owner.asked, 0)
+
+        func resetForm() async throws {
+            _ = try await page.webView.evaluateJavaScript("document.forms[0].reset(); document.forms[0].hidden = false")
+        }
+        try await resetForm()
+        OhmAskTrust(dial: .handsFree).save()
+        let remote = OhmOhmBrowserBridge(application: app, agentClient: "ohm-device-link")
+        XCTAssertEqual(remote.vaultAsker, .agent)
+        vault.setOwnPolicy(.never, of: login.id)
+        let hidden = try await call(list)
+        XCTAssertFalse(hidden.contains(login.id.uuidString))
+        await assertRefused("Never") { _ = try await call(fill) }
+        XCTAssertEqual(owner.asked, 0)
+        vault.setOwnPolicy(nil, of: login.id)
+        let filled = try await call(fill)
+        XCTAssertTrue(filled.contains("password"), filled)
+        XCTAssertEqual(owner.asked, 1)
+        try await resetForm()
+        vault.setOwnPolicy(.ask, of: login.id)
+        owner.approves = false
+        await assertRefused("Ask even in Full Access") { _ = try await call(fill) }
+        XCTAssertEqual(owner.asked, 2)
+    }
+
+    func testAutoApprovalForAPasswordChangeBelongsToTheLocalMCPClient() async throws {
+        let vault = OhmAgentVaultController(isolated: true)
+        vault.isDeviceUnlocked = { true }
+        let app = try BrowserMacApplication(vault: vault)
+        let (host, _) = try await commandLine(of: app)
+        let original = OhmAskTrust.saved
+        defer {
+            host.stop()
+            original.save()
+        }
+        OhmAskTrust(dial: .ask).save()
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let login = try await app.browser.saveCredential(
+            username: "person@example.com", password: "current-test-password", for: Self.signInAddress, in: space.id)
+        let (tabID, page) = try await signInPage(in: space, of: app)
+        _ = try await page.webView.evaluateJavaScript(
+            """
+            document.forms[0].insertAdjacentHTML('beforeend',
+                '<input id="new" type="password" autocomplete="new-password">')
+            """)
+        let local = OhmOhmBrowserBridge(application: app, agentClient: "ohm-cli")
+        let dispatcher = AgentToolDispatcher(bridge: local, allowedToolNames: AgentToolCatalog.mcpToolNames)
+        let request = AgentToolCall(
+            name: "vault_new_password", argumentsJSON: OhmJSON.string(["tabID": tabID.uuidString]))
+        let result = await dispatcher.dispatchFromREPL(
+            request, context: AgentPolicyContext(approvalHandler: { $0.toolName == "vault_new_password" }))
+        XCTAssertFalse(result.isError, result.contentJSON)
+        let fields = try await page.webView.evaluateJavaScript(
+            "[document.getElementById('password').value, document.getElementById('new').value]")
+        let passwords = try XCTUnwrap(fields as? [String])
+        XCTAssertEqual(passwords.first, "current-test-password")
+        let generated = try XCTUnwrap(passwords.last)
+        XCTAssertFalse(generated.isEmpty || generated == passwords.first)
+        let events = await vault.auditLog.recent()
+        let savedID = try XCTUnwrap(events.first { $0.action == .savePassword && $0.outcome == .allowed }?.credentialID)
+        let saved = try await app.browser.credentialVault.credential(id: savedID)
+        XCTAssertEqual(saved?.password, generated)
+        XCTAssertFalse(result.contentJSON.contains(generated) || result.contentJSON.contains("current-test-password"))
+        let askNeedsApproval = await vault.asksFirst(for: login.id, asker: .ask)
+        XCTAssertTrue(askNeedsApproval)
+    }
+
     /// An agent's use of the vault fills only a page of the login's own site, never one its own script ran in, and the
     /// log keeps each use and refusal without the secret.
     func testTheVaultFillsOnlyItsOwnSitesPageAndLogsEveryUse() async throws {
@@ -1314,9 +1392,9 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
     }
 
     private nonisolated static func callOhm(
-        _ socket: URL, chatID: UUID? = nil, _ tool: String, _ arguments: [String: any Sendable] = [:]
+        _ socket: URL, _ tool: String, _ arguments: [String: any Sendable] = [:]
     ) async throws -> String {
-        let client = OhmSocketClient(target: OhmLiveTarget(socketPath: socket.path, chatID: chatID), timeoutSeconds: 20)
+        let client = OhmSocketClient(target: OhmLiveTarget(socketPath: socket.path), timeoutSeconds: 20)
         return try await Task.detached { try client.callTool(tool, arguments: arguments) }.value
     }
 

@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "external-agent-login-parity",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Other agents on your Mac will attempt to use your saved logins before prompting you to sign in. The permissions you have set in Settings → Agents will be respected."
+    },
+    {
+      "id": "remove-daemon-chat-transport",
+      "category": "internal",
+      "platforms": ["mac"],
+      "message": "Removed the unused daemon chat transport and redundant checks for external agent scheduling and sign-in."
+    }
+  ]
+}

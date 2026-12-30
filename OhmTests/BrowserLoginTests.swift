@@ -37,6 +37,7 @@ final class BrowserLoginTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let controller = OhmAgentVaultController(isolated: true, defaults: defaults)
         controller.defaultPolicy = .always
+        let client = VaultAsker.local(clientID: UUID(), hasFullAccess: true)
 
         let parent = try XCTUnwrap(URL(string: "http://127.0.0.1:4001/login"))
         let frame = try XCTUnwrap(URL(string: "http://localhost:4002/frame"))
@@ -45,7 +46,7 @@ final class BrowserLoginTests: XCTestCase {
 
         // Login saved ONLY for the unrelated cross-site frame origin must not be listed on the parent page.
         let excluded = try await controller.loginOptions(
-            forPage: parent, frames: [frame], asker: .ask, browser: browser)
+            forPage: parent, frames: [frame], asker: client, browser: browser)
         XCTAssertTrue(excluded.options.isEmpty)
         XCTAssertFalse(excluded.hasMatchingPasskey)
 
@@ -56,7 +57,7 @@ final class BrowserLoginTests: XCTestCase {
             username: "dev@apple.example", password: "apple-password", for: appleFrame, in: space.id)
         try await vault.saveExtras(BrowserCredentialExtras(notes: "", codeLink: Self.totpURI), for: apple)
         let listed = try await controller.loginOptions(
-            forPage: appleParent, frames: [appleFrame], asker: .ask, browser: browser)
+            forPage: appleParent, frames: [appleFrame], asker: client, browser: browser)
         XCTAssertEqual(listed.options.count, 1)
         XCTAssertEqual(listed.options.first?.id, apple.id)
         XCTAssertEqual(listed.options.first?.fields, ["username", "password", "code"])
@@ -65,7 +66,7 @@ final class BrowserLoginTests: XCTestCase {
         // Never-policy logins are omitted from the listing.
         controller.setOwnPolicy(.never, of: apple.id)
         let afterNever = try await controller.loginOptions(
-            forPage: appleParent, frames: [appleFrame], asker: .ask, browser: browser)
+            forPage: appleParent, frames: [appleFrame], asker: client, browser: browser)
         XCTAssertTrue(afterNever.options.isEmpty)
         XCTAssertNotEqual(saved.id, apple.id)
     }

@@ -475,14 +475,14 @@ public struct AgentPolicyContext: Sendable {
     public let computerUseEnabled: Bool
     /// True only for Ohm's own internal Ask turns; false for external MCP clients so self-heal tools
     /// (`ohm_diagnose`, `ohm_repair`) are blocked even via nested `browser_repl` dispatch.
-    public let allowInternalAskTools: Bool
+    public private(set) var allowInternalAskTools: Bool
     public let memoryAccess: MemoryAccessContext?
     public let approvalHandler: (@Sendable (AgentApprovalRequest) async -> Bool)?
     public let workspaceApprovalHandler: (@Sendable (WorkspaceApprovalRequest) async -> WorkspaceApprovalDecision)?
     public let onWorkspaceBound: (@Sendable (WorkspaceBindingEvent) async -> Void)?
     public let permissions: (@Sendable () async -> AgentPermissions)?
     public let onVaultUsed: (@Sendable (VaultUse) async -> Void)?
-    public let excludedToolNames: Set<String>
+    public private(set) var excludedToolNames: Set<String>
 
     public init(
         isPrivateSpace: Bool = false, trustDialMode: TrustDialMode = .ask, autoStartDriving: Bool = true,
@@ -505,16 +505,14 @@ public struct AgentPolicyContext: Sendable {
         )
         self.excludedToolNames = excludedToolNames
     }
-    public func withExcludedToolNames(_ excluded: Set<String>) -> AgentPolicyContext {
-        guard !excluded.isEmpty else { return self }
-        return AgentPolicyContext(
-            isPrivateSpace: isPrivateSpace, trustDialMode: trustDialMode, autoStartDriving: autoStartDriving,
-            isHumanDirectAction: isHumanDirectAction, computerUseEnabled: computerUseEnabled,
-            allowInternalAskTools: allowInternalAskTools, memoryAccess: memoryAccess,
-            approvalHandler: approvalHandler, workspaceApprovalHandler: workspaceApprovalHandler,
-            onWorkspaceBound: onWorkspaceBound, permissions: permissions, onVaultUsed: onVaultUsed,
-            excludedToolNames: excludedToolNames.union(excluded))
+
+    func forSocket(allowWorkspaceTools: Bool, excluding excluded: Set<String>) -> Self {
+        var policy = self
+        if !allowWorkspaceTools { policy.allowInternalAskTools = false }
+        policy.excludedToolNames.formUnion(excluded)
+        return policy
     }
+
     func currentPermissions() async -> AgentPermissions {
         await permissions?() ?? AgentPermissions(mode: trustDialMode)
     }
@@ -988,7 +986,7 @@ public enum AgentToolCatalog {
     public static let selfHealToolNames: Set<String> = ["ohm_diagnose", "ohm_repair"]
     public static let eagerToolOrder: [String] = [
         "browser_tabs", "browser_open", "browser_snapshot", "browser_act", "browser_read",
-        "browser_fetch", "browser_search", "browser_repl", toolSearchToolName, toolCallToolName,
+        "browser_fetch", "browser_search", "browser_login", "browser_repl", toolSearchToolName, toolCallToolName,
         "delegate_task", "orchestrator_capabilities", "task_status",
     ]
     public static let eagerToolNames: Set<String> = Set(eagerToolOrder)
@@ -1093,8 +1091,6 @@ public actor AgentToolDispatcher {
     private var downloadWatchHostProvider: (@Sendable () async -> (any AgentDownloadWatchHost)?)?
     private var onDeviceOpened: (@Sendable (String) async -> Void)?
     private var isTabOwnedByOtherAgent: (@Sendable (UUID) async -> Bool)?
-    private var allowsUnthreadedScheduleAccess = false
-    private var scheduleSpaces: (@Sendable () async -> Set<UUID>)?
     public private(set) var drivingSession = DrivingSession()
     public private(set) var scopeTaintGate = ScopeTaintGate()
     public private(set) var dispatchGrantGate = DispatchGrantGate()
@@ -1159,10 +1155,6 @@ public actor AgentToolDispatcher {
             }
     }
     public func setOtherAgentTabCheck(_ check: (@Sendable (UUID) async -> Bool)?) { isTabOwnedByOtherAgent = check }
-    public func setAllowsUnthreadedScheduleAccess(_ allowed: Bool, spaces: (@Sendable () async -> Set<UUID>)? = nil) {
-        allowsUnthreadedScheduleAccess = allowed
-        scheduleSpaces = spaces
-    }
     public func setScheduledTaskStoreProvider(_ provider: (@Sendable () async -> OhmScheduledTaskStore?)?) {
         scheduledTaskStoreProvider = provider
     }
@@ -2539,23 +2531,15 @@ public actor AgentToolDispatcher {
         } else {
             spaceID = nil
         }
-        let threadID = watcherThreadID
-        guard threadID != nil || allowsUnthreadedScheduleAccess else {
+        guard let threadID = watcherThreadID else {
             throw Self.blocked("schedule_task requires an active thread.")
         }
-        let visible = await scheduleSpaces?()
-        let tasks =
-            threadID == nil
-            ? store.allTasks().filter { task in
-                guard let visible else { return true }
-                return task.ownerSpaceID.map(visible.contains) ?? false
-            } : store.list(ownerThreadID: threadID, ownerSpaceID: spaceID)
+        let tasks = store.list(ownerThreadID: threadID, ownerSpaceID: spaceID)
         if action == "list" {
             let base = await store.webhookServer?.publicBaseURL()
             return OhmJSON.string(tasks.map { store.reply(for: $0, publicBase: base) })
         }
         if action == "create" {
-            guard let threadID else { throw Self.blocked("schedule_task requires an active thread.") }
             let schedule = try await taskSchedule(args)
             let title = try Self.req("title", args)
             let prompt = try Self.req("prompt", args)
@@ -2589,7 +2573,6 @@ public actor AgentToolDispatcher {
         let space = existing.ownerSpaceID
         switch action {
         case "update":
-            guard threadID != nil else { throw Self.blocked("schedule_task requires an active thread.") }
             let schedule = try await taskSchedule(args, existing: existing.schedule)
             let title = Self.str("title", args) ?? existing.title
             let prompt = Self.str("prompt", args) ?? existing.prompt

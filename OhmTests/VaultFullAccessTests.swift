@@ -102,7 +102,7 @@ final class VaultFullAccessTests: XCTestCase {
 
     // MARK: - Actions - Who it covers
 
-    func testOnlyAskGainsAndOnlyWhereThePersonChoseNothing() async {
+    func testLocalClientsShareFullAccessOnlyWhereThePersonChoseNothing() async {
         let vault = vault()
         let login = UUID()
         func policy(asker: VaultAsker = .fullAccess) async -> VaultAgentPolicy {
@@ -112,7 +112,14 @@ final class VaultFullAccessTests: XCTestCase {
         let others = await policy(asker: .agent)
         XCTAssertEqual(others, .never)
         XCTAssertEqual(owner.asked, 0)
+        let clientID = UUID()
+        vault.allow(login, for: .local(clientID: clientID, hasFullAccess: false))
+        let external = VaultAsker.local(clientID: clientID, hasFullAccess: true)
+        let first = await policy(asker: external)
+        XCTAssertEqual(owner.asked, 1, "The client's Auto approval cannot replace the owner's Full Access check")
+        XCTAssertEqual(first, .whileUnlocked)
         let unchosen = await policy()
+        XCTAssertEqual(owner.asked, 1)
         XCTAssertEqual(unchosen, .whileUnlocked)
         XCTAssertTrue(vault.stillAllows(login, under: .whileUnlocked, asker: .fullAccess))
         XCTAssertFalse(vault.stillAllows(login, under: .whileUnlocked, asker: .agent))
@@ -123,7 +130,7 @@ final class VaultFullAccessTests: XCTestCase {
             XCTAssertEqual(ofAll, choice, "The choice for every login")
             vault.defaultPolicy = nil
             vault.setOwnPolicy(choice, of: login)
-            let ofLogin = await policy()
+            let ofLogin = await policy(asker: external)
             XCTAssertEqual(ofLogin, choice, "The login's own choice")
             XCTAssertFalse(
                 vault.stillAllows(login, under: .whileUnlocked, asker: .fullAccess),

@@ -644,7 +644,7 @@ struct OhmWorkspaceServiceTests {
         func serve(allowWorkspaceTools: Bool) async throws -> (names: Set<String>, call: [String: Any]) {
             let socket = box.root.appendingPathComponent(allowWorkspaceTools ? "ask/mcp.sock" : "ext/mcp.sock")
             let server = OhmUnixMCPServer(
-                socketURL: socket, dispatcher: box.dispatcher(), requireNonceHandshake: false,
+                socketURL: socket, dispatcher: box.dispatcher(),
                 allowWorkspaceTools: allowWorkspaceTools)
             try await server.start()
             defer { Task { await server.stop() } }
@@ -657,6 +657,9 @@ struct OhmWorkspaceServiceTests {
                 let line = try #require(await readLineOffPool(fd))
                 return try #require(OhmJSON.parseObject(line))
             }
+            _ = try await rpc([
+                "jsonrpc": "2.0", "id": 0, "method": "ohm_auth", "params": ["nonce": await server.sessionNonce],
+            ])
             let list = try await rpc(["jsonrpc": "2.0", "id": 1, "method": "tools/list"])
             let tools = ((list["result"] as? [String: Any])?["tools"] as? [[String: Any]]) ?? []
             let reply = try await rpc([
@@ -672,6 +675,7 @@ struct OhmWorkspaceServiceTests {
         #expect((external.call["error"] as? [String: Any])?["message"] as? String == "Tool not found: workspace_locate")
         let ask = try await serve(allowWorkspaceTools: true)
         #expect(ask.names == AgentToolCatalog.eagerToolNames)
+        #expect(ask.names.contains("browser_login"))
         #expect(ask.names.subtracting(external.names) == ["delegate_task", "orchestrator_capabilities", "task_status"])
         #expect((ask.call["error"] as? [String: Any])?["message"] as? String == "Tool not found: workspace_locate")
     }
@@ -683,7 +687,8 @@ struct OhmWorkspaceServiceTests {
         func bridgeToolNames(socket: String, server: OhmUnixMCPServer?) async throws -> Set<String> {
             if let server { try await server.start() }
             defer { if let server { Task { await server.stop() } } }
-            let bridge = StdioHarness(options: .init(socketPath: socket, socketIsExplicit: true))
+            let bridge = StdioHarness(
+                options: .init(socketPath: socket, socketIsExplicit: true, nonce: await server?.sessionNonce))
             let reply = try await bridge.request(1, "tools/list")
             _ = await bridge.finish()
             let tools = ((reply["result"] as? [String: Any])?["tools"] as? [[String: Any]]) ?? []
@@ -692,7 +697,7 @@ struct OhmWorkspaceServiceTests {
         for allow in [false, true] {
             let socket = box.root.appendingPathComponent(allow ? "ask/mcp.sock" : "ext/mcp.sock").path
             let server = OhmUnixMCPServer(
-                socketURL: URL(fileURLWithPath: socket), dispatcher: box.dispatcher(), requireNonceHandshake: false,
+                socketURL: URL(fileURLWithPath: socket), dispatcher: box.dispatcher(),
                 allowWorkspaceTools: allow)
             let names = try await bridgeToolNames(socket: socket, server: server)
             let allowed = allow ? AgentToolCatalog.askMCPToolNames : AgentToolCatalog.mcpToolNames

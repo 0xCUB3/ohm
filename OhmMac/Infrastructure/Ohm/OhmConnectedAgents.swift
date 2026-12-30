@@ -7,7 +7,9 @@ enum OhmConnectedAgents {
 
     /// The agents Ohm has seen here, so one installed later is connected and one the person took out isn't.
     private static let knownKey = "ohm.cli.knownAgents"
-    static let binary = Bundle.main.bundleURL.appending(path: "Contents/Helpers/ohm").path
+    static let binary =
+        Bundle.main.url(forResource: "ohm", withExtension: nil, subdirectory: "Helpers")?.path
+        ?? Bundle.main.bundleURL.appending(path: "Contents/Helpers/ohm").path
 
     // MARK: - Actions
 
@@ -20,41 +22,32 @@ enum OhmConnectedAgents {
     @concurrent static func set(isOn: Bool) async -> [String] {
         let setup = ExternalAgentSetup()
         let clients = setup.detectClients().filter { isOn ? $0.isDetected : $0.isRegistered }
-        do {
-            if isOn { try setup.installCLISymlink(from: binary) } else { try setup.removeCLISymlink(from: binary) }
-        } catch ExternalAgentSetupError.pathOccupied {
-            // The person keeps something else there. The agents run the tool from inside the app.
-        } catch { return [error.localizedDescription] }
-        let failures = clients.compactMap { client -> String? in
+        // With no agents installed the switch still controls the command line.
+        let targets: [ExternalAgentTarget] = clients.isEmpty ? [.allDetected] : clients.map { .client($0.client) }
+        let failures = targets.compactMap { target -> String? in
             do {
                 if isOn {
-                    try setup.connect(target: .client(client.client), bundledBinaryPath: binary)
+                    try setup.connect(target: target, bundledBinaryPath: binary)
                 } else {
-                    try setup.disconnect(target: .client(client.client), bundledBinaryPath: binary)
+                    try setup.disconnect(target: target, bundledBinaryPath: binary)
                 }
                 return nil
-            } catch { return "\(client.displayName): \(error.localizedDescription)" }
+            } catch {
+                guard case .client(let client) = target else { return error.localizedDescription }
+                return "\(client.displayName): \(error.localizedDescription)"
+            }
         }
         remember(setup.detectClients())
         return failures
     }
 
-    /// Brings the connected agents up to date with this Ohm, and connects one that is new here. Nothing is touched
-    /// before the person has connected any.
-    static func keepUp(binary: String) {
+    /// Connect new agents only after the person has connected at least one.
+    static func keepUp() {
+        guard FileManager.default.isExecutableFile(atPath: binary) else { return }
         let setup = ExternalAgentSetup()
-        let clients = setup.detectClients()
-        guard clients.contains(where: \.isRegistered) else { return }
         let known = UserDefaults.standard.stringArray(forKey: knownKey).map(Set.init)
-        for client in clients where client.isDetected {
-            let isNew = !client.isRegistered && known?.contains(client.client.rawValue) == false
-            let isOutdated =
-                client.isRegistered && !client.isCurrent(binaryPath: ExternalAgentSetup.defaultCLILinkPath)
-                && !client.isCurrent(binaryPath: binary)
-            guard isNew || isOutdated else { continue }
-            _ = try? setup.connect(target: .client(client.client), bundledBinaryPath: binary)
-        }
-        remember(clients)
+        let clients = setup.refreshConnections(bundledBinaryPath: binary, known: known)
+        if clients.contains(where: \.isRegistered) { remember(clients) }
     }
 
     private static func remember(_ clients: [ExternalAgentClientStatus]) {

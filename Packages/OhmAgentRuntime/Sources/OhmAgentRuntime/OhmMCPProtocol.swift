@@ -106,8 +106,6 @@ public struct MCPClientIdentity: Sendable, Equatable, Hashable, Codable {
     public let clientPID: Int32?
     /// Kernel-verified PID of the process on the other end of the socket (usually `ohm mcp`).
     public let peerPID: Int32
-    /// The chat `ohmd` runs that the connection works for, which has rules of its own about the person's tabs.
-    public let chatID: UUID?
     /// The Space the connection works in, or nil for the one on screen.
     public let spaceID: UUID?
 
@@ -117,7 +115,6 @@ public struct MCPClientIdentity: Sendable, Equatable, Hashable, Codable {
         clientVersion: String? = nil,
         clientPID: Int32? = nil,
         peerPID: Int32 = 0,
-        chatID: UUID? = nil,
         spaceID: UUID? = nil
     ) {
         self.connectionID = connectionID
@@ -125,7 +122,6 @@ public struct MCPClientIdentity: Sendable, Equatable, Hashable, Codable {
         self.clientVersion = clientVersion
         self.clientPID = clientPID
         self.peerPID = peerPID
-        self.chatID = chatID
         self.spaceID = spaceID
     }
 
@@ -220,8 +216,6 @@ public enum OhmMCPProtocol {
     public static let serverName = "ohm"
     public static let serverVersion = "1.0.0"
 
-    /// Tells Ohm which pages the person took out of a chat `ohmd` runs, as fingerprints of their addresses.
-    static let chatPagesMethod = "ohm_chat_pages"
     static let stoppedByUserKind = "stopped_by_user"
     public static let stoppedByUserMessage =
         "The user stopped this agent's access to Ohm. Don't retry; tell the user and wait for new instructions."

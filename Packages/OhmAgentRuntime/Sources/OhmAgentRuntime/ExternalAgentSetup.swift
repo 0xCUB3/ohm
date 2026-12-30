@@ -271,6 +271,16 @@ public struct ExternalAgentSetup: Sendable {
         var pathComponents: [String] { root + ["skills", "ohm", "SKILL.md"] }
     }
 
+    private struct SkillMutation {
+        static let refresh = Self(allowed: [.stale, .installed])
+        static let install = Self(allowed: [.stale, .installed, .notInstalled])
+        static let connect = Self(allowed: [.stale, .installed, .notInstalled, .removedByUser])
+        static let uninstall = Self(allowed: [.stale, .installed], removes: true)
+
+        let allowed: Set<ManagedSkillTargetStatus.State>
+        var removes = false
+    }
+
     /// What Ohm last wrote for each target, so it can tell its own copy from an edited, deleted or foreign one.
     private struct SkillManifest: Codable, Equatable {
         struct Entry: Codable, Equatable {
@@ -395,32 +405,84 @@ public struct ExternalAgentSetup: Sendable {
     public func install(client: ExternalAgentClient, scope: ExternalAgentScope = .user, binaryPath: String) throws
         -> ExternalAgentInstallResult
     {
-        let expected = [binaryPath] + Self.serverArguments
-        let urls = try resolvedTargetURLs(for: client, scope: scope)
-        let primaryExisting = try registeredCommand(for: client, at: urls[0])
-        var changed = false
-        for url in urls.dropFirst() where try registeredCommand(for: client, at: url) != expected {
-            try writeEntry(for: client, scope: scope, at: url, binaryPath: binaryPath)
-            changed = true
-        }
-        if primaryExisting == expected { return changed ? .updated : .alreadyInstalled }
-        try writeEntry(for: client, scope: scope, at: urls[0], binaryPath: binaryPath)
-        return primaryExisting == nil ? .installed : .updated
+        try updateRegistration(client, scope: scope, binaryPath: expand(binaryPath)) ?? .alreadyInstalled
     }
 
     /// Removes the `ohm` entry; returns false when there was none.
     @discardableResult
     public func uninstall(client: ExternalAgentClient, scope: ExternalAgentScope = .user) throws -> Bool {
-        var removed = false
-        for url in try resolvedTargetURLs(for: client, scope: scope)
-        where try registeredCommand(for: client, at: url) != nil {
-            try writeEntry(for: client, scope: scope, at: url, binaryPath: nil)
-            removed = true
+        try updateRegistration(client, scope: scope, binaryPath: nil) != nil
+    }
+
+    private func updateRegistration(
+        _ client: ExternalAgentClient, scope: ExternalAgentScope, binaryPath: String?
+    ) throws -> ExternalAgentInstallResult? {
+        let expected = binaryPath.map { [$0] + Self.serverArguments }
+        let urls = try resolvedTargetURLs(for: client, scope: scope)
+        var result: ExternalAgentInstallResult?
+        for url in urls {
+            let current = try registeredCommand(for: client, at: url)
+            guard current != expected else { continue }
+            try writeEntry(for: client, scope: scope, at: url, binaryPath: binaryPath)
+            if result == nil { result = current == nil && url == urls.first ? .installed : .updated }
         }
-        return removed
+        return result
     }
 
     // MARK: - Actions - Unified Connect / Disconnect / Doctor
+
+    /// Repairs a missing CLI and refreshes only registrations Ohm manages. A current command can still
+    /// have an older skill, and the person may have edited or removed either one independently.
+    public func refreshConnections(bundledBinaryPath: String, known: Set<String>?) -> [ExternalAgentClientStatus] {
+        let binary = expand(bundledBinaryPath)
+        let link = expand(Self.defaultCLILinkPath)
+        switch cliSymlinkHealth(expectedTarget: binary) {
+        case .missing, .linkedElsewhere(_, true):
+            _ = try? installCLISymlink(from: binary)
+        case .linked, .linkedElsewhere(_, false), .foreign, .occupied:
+            break
+        }
+        let clients = detectClients()
+        guard clients.contains(where: \.isRegistered) else { return clients }
+        var connected = Set<ExternalAgentClient>()
+        for status in clients where status.isDetected {
+            if status.isRegistered {
+                connected.insert(status.client)
+                guard let command = status.registeredCommand?.first else { continue }
+                let path = expand(command)
+                guard path != link, path != binary, Self.isBundledCLI(path),
+                    (try? ownsRegistration(status.client, binaryPath: command)) == true
+                else { continue }
+            } else if known?.contains(status.client.rawValue) != false {
+                continue
+            }
+            _ = try? connect(
+                [status.client], scope: .user, bundledBinaryPath: binary, linkDestination: link,
+                manifestURL: nil, skills: status.isRegistered ? .refresh : .install)
+        }
+        // Uninstalling a skill also removes its manifest entry. Only refresh copies that are still present.
+        _ = try? Self.mutateSkills(
+            targetIDs: nil, homeDirectory: homeDirectory, detectedAgents: connected, manifestURL: nil, mode: .refresh)
+        return clients
+    }
+
+    /// An old bundle path alone doesn't make a custom server entry ours to rewrite.
+    private func ownsRegistration(_ client: ExternalAgentClient, binaryPath: String) throws -> Bool {
+        for url in try resolvedTargetURLs(for: client, scope: .user)
+        where FileManager.default.fileExists(atPath: url.path) {
+            if client == .codex {
+                let lines = Self.lines(try readText(url))
+                guard let block = Self.codexBlockRange(in: lines) else { return false }
+                return lines[block].elementsEqual(Self.lines(Self.codexBlock(binaryPath: binaryPath)).dropLast())
+            }
+            let root = try readJSONObject(url)
+            let servers = root[client.jsonSectionKey] as? [String: Any]
+            guard let entry = servers?[Self.serverName] as? NSDictionary,
+                entry.isEqual(to: Self.jsonEntry(for: client, binaryPath: binaryPath))
+            else { return false }
+        }
+        return true
+    }
 
     /// Links the CLI (for user scope), writes MCP config(s), and installs `SKILL.md` in one rollback-safe operation.
     @discardableResult
@@ -428,20 +490,25 @@ public struct ExternalAgentSetup: Sendable {
         target: ExternalAgentTarget, scope: ExternalAgentScope = .user, bundledBinaryPath: String,
         linkDestination: String = ExternalAgentSetup.defaultCLILinkPath, manifestURL: URL? = nil
     ) throws -> ExternalAgentConnectResult {
-        let clients = try resolveClients(for: target, scope: scope, installing: true)
+        try connect(
+            resolveClients(for: target, scope: scope, installing: true), scope: scope,
+            bundledBinaryPath: bundledBinaryPath, linkDestination: linkDestination, manifestURL: manifestURL,
+            skills: .connect)
+    }
+
+    private func connect(
+        _ clients: [ExternalAgentClient], scope: ExternalAgentScope, bundledBinaryPath: String,
+        linkDestination: String, manifestURL: URL?, skills mode: SkillMutation
+    ) throws -> ExternalAgentConnectResult {
         let linkPath = expand(linkDestination)
         let previousLink = cliSymlinkHealth(at: linkPath, expectedTarget: bundledBinaryPath)
-        let resolvedBinary: String
+        var resolvedBinary = expand(bundledBinaryPath)
         if scope == .user {
             do {
-                resolvedBinary =
-                    try installCLISymlink(from: bundledBinaryPath, to: linkPath) == .linked
-                    ? linkPath : expand(bundledBinaryPath)
+                if try installCLISymlink(from: resolvedBinary, to: linkPath) == .linked { resolvedBinary = linkPath }
             } catch ExternalAgentSetupError.pathOccupied {
-                resolvedBinary = expand(bundledBinaryPath)
+                // A foreign link or file belongs to the person. Register the bundled tool directly.
             }
-        } else {
-            resolvedBinary = expand(bundledBinaryPath)
         }
         let snapshots = snapshotConfigs(for: clients, scope: scope, manifestURL: manifestURL)
         do {
@@ -455,7 +522,7 @@ public struct ExternalAgentSetup: Sendable {
                 ? try Self.mutateSkills(
                     targetIDs: skillTargetIDs(for: clients, includeShared: true),
                     homeDirectory: homeDirectory, detectedAgents: Set(clients), manifestURL: manifestURL,
-                    install: true, allowReinstallRemoved: true)
+                    mode: mode)
                 : Self.skillsStatus(homeDirectory: homeDirectory, manifestURL: manifestURL)
             return ExternalAgentConnectResult(
                 binaryPath: resolvedBinary, cliLink: cliSymlinkHealth(at: linkPath, expectedTarget: bundledBinaryPath),
@@ -494,7 +561,7 @@ public struct ExternalAgentSetup: Sendable {
             ? try Self.mutateSkills(
                 targetIDs: skillTargetIDs(for: clients, includeShared: !anyRemaining),
                 homeDirectory: homeDirectory, detectedAgents: nil, manifestURL: manifestURL,
-                install: false, allowReinstallRemoved: false)
+                mode: .uninstall)
             : Self.skillsStatus(homeDirectory: homeDirectory, manifestURL: manifestURL)
         let linkPath = expand(linkDestination)
         let expected = bundledBinaryPath ?? linkPath
@@ -661,7 +728,7 @@ public struct ExternalAgentSetup: Sendable {
     ) throws -> [ManagedSkillTargetStatus] {
         try mutateSkills(
             targetIDs: nil, homeDirectory: homeDirectory, detectedAgents: detectedAgents,
-            manifestURL: manifestURL, install: true, allowReinstallRemoved: false)
+            manifestURL: manifestURL, mode: .install)
     }
 
     /// Removes Ohm-owned skill files (`.installed` or `.stale` recorded in the manifest).
@@ -672,12 +739,12 @@ public struct ExternalAgentSetup: Sendable {
     ) throws -> [ManagedSkillTargetStatus] {
         try mutateSkills(
             targetIDs: targetIDs, homeDirectory: homeDirectory, detectedAgents: nil,
-            manifestURL: manifestURL, install: false, allowReinstallRemoved: false)
+            manifestURL: manifestURL, mode: .uninstall)
     }
 
     private static func mutateSkills(
         targetIDs: Set<String>?, homeDirectory: URL, detectedAgents: Set<ExternalAgentClient>?,
-        manifestURL: URL?, install: Bool, allowReinstallRemoved: Bool
+        manifestURL: URL?, mode: SkillMutation
     ) throws -> [ManagedSkillTargetStatus] {
         let setup = ExternalAgentSetup(homeDirectory: homeDirectory, searchPaths: [])
         let saved = try setup.readSkillManifest(at: manifestURL)
@@ -686,23 +753,25 @@ public struct ExternalAgentSetup: Sendable {
         let hash = sha256(skill)
         let detected = detectedAgents ?? detectSkillAgents(homeDirectory: homeDirectory)
         var failure: Error?
-        var allowed: Set<ManagedSkillTargetStatus.State> = [.notInstalled, .stale, .installed]
-        if allowReinstallRemoved { allowed.insert(.removedByUser) }
         for target in skillTargets where targetIDs?.contains(target.id) ?? true {
             let destination = target.pathComponents.reduce(setup.homeDirectory) { $0.appendingPathComponent($1) }
             let entry = manifest.skills[target.id].flatMap { $0.path == destination.path ? $0 : nil }
-            if install && !(target.client.map(detected.contains) ?? true) { continue }
-            if !install && entry == nil { continue }
+            if mode.removes {
+                guard entry != nil else { continue }
+            } else if let client = target.client, !detected.contains(client) {
+                continue
+            }
             let state = setup.skillState(
                 components: target.pathComponents, writtenSHA256: entry?.sha256, skillSHA256: hash)
+            guard mode.allowed.contains(state) else { continue }
             do {
-                if install, allowed.contains(state) {
-                    if state != .installed { try setup.writeAtomically(skill, to: destination, scope: .project) }
-                    manifest.skills[target.id] = .init(path: destination.path, sha256: hash)
-                } else if !install, state == .installed || state == .stale {
+                if mode.removes {
                     try FileManager.default.removeItem(at: destination)
                     rmdir(destination.deletingLastPathComponent().path)
                     manifest.skills.removeValue(forKey: target.id)
+                } else {
+                    if state != .installed { try setup.writeAtomically(skill, to: destination, scope: .project) }
+                    manifest.skills[target.id] = .init(path: destination.path, sha256: hash)
                 }
             } catch { failure = failure ?? error }
         }
@@ -812,11 +881,7 @@ public struct ExternalAgentSetup: Sendable {
     private func snapshotConfigs(for clients: [ExternalAgentClient], scope: ExternalAgentScope, manifestURL: URL?)
         -> [FileSnapshot]
     {
-        var urls: [URL] = []
-        for client in clients {
-            if let url = try? configURL(for: client, scope: scope).resolvingSymlinksInPath() { urls.append(url) }
-            if let legacy = legacyURL(for: client, scope: scope)?.resolvingSymlinksInPath() { urls.append(legacy) }
-        }
+        var urls = clients.flatMap { (try? resolvedTargetURLs(for: $0, scope: scope)) ?? [] }
         if scope == .user { urls.append(skillManifestURL(manifestURL)) }
         let fm = FileManager.default
         return urls.map { url in

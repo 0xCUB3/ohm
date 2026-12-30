@@ -2,9 +2,9 @@ import Foundation
 import LocalAuthentication
 import OhmCore
 
-/// The device owner's one approval for Ask to sign in by itself in Full Access. They prove who they are
+/// The device owner's shared approval for Ask and local agents to sign in with Full Access. They prove who they are
 /// once, with Touch ID or a password, when Full Access first needs it on this device; leaving Full Access
-/// ends it at once. Nothing but Ask reads it.
+/// ends it at once.
 ///
 /// The approval has two halves that must agree, one in the Keychain and one in Ohm's preferences: another
 /// program that edits the preferences can't make one, and ending it never waits for the Keychain.

@@ -422,7 +422,7 @@ struct OhmReactiveWatchersTests {
             defer { try? FileManager.default.removeItem(at: sockDir) }
             let sock = sockDir.appendingPathComponent("compact.sock")
             let server = OhmUnixMCPServer(
-                socketURL: sock, dispatcher: dispatcher, requireNonceHandshake: false, allowWorkspaceTools: true)
+                socketURL: sock, dispatcher: dispatcher, allowWorkspaceTools: true)
             try await server.start()
             defer { Task { await server.stop() } }
             let fd = try #require(OhmMCPStdioBridge.connectUnixSocket(path: sock.path))
@@ -433,6 +433,9 @@ struct OhmReactiveWatchersTests {
                 #expect(OhmMCPStdioBridge.writeAll(fd: fd, data: data))
                 return try #require(await readLineOffPool(fd).flatMap(OhmJSON.parseObject))
             }
+            _ = try await rpc([
+                "jsonrpc": "2.0", "id": 0, "method": "ohm_auth", "params": ["nonce": await server.sessionNonce],
+            ])
             let listReply = try await rpc(["jsonrpc": "2.0", "id": 1, "method": "tools/list"])
             let listed = ((listReply["result"] as? [String: Any])?["tools"] as? [[String: Any]]) ?? []
             #expect(Set(listed.compactMap { $0["name"] as? String }) == AgentToolCatalog.eagerToolNames)
