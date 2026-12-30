@@ -146,8 +146,7 @@ struct BrowserSetupView: View {
     @State private var failedSyncDeviceID: UUID?
     @State private var isRetryingSync = false
     #if os(macOS)
-        @State private var opensExternalLinksInMiniWindow =
-            BrowserAppPreferenceStore.shared.opensExternalLinksInMiniWindow
+        @State private var miniWindowChoice: Bool?
         @State private var showsBrowserImport = false
         @State private var detectedImportSources: [ImportSource] = []
         @State private var isLoadingImportSources = false
@@ -192,6 +191,14 @@ struct BrowserSetupView: View {
             [.space, .importData, .aiChoice, .home]
         #endif
     }
+
+    #if os(macOS)
+        private var opensExternalLinksInMiniWindow: Binding<Bool> {
+            Binding(
+                get: { miniWindowChoice ?? BrowserAppPreferenceStore.shared.opensExternalLinksInMiniWindow },
+                set: { miniWindowChoice = $0 })
+        }
+    #endif
 
     private var homeBackStep: Step {
         #if os(macOS)
@@ -888,7 +895,7 @@ struct BrowserSetupView: View {
                 #if os(macOS)
                     homeSwitch("iCloud Sync", isOn: $syncsWithICloud)
                     homeSwitch("Passwords", isOn: $syncsPasswords)
-                    homeSwitch("Open links from other apps in a Mini Window", isOn: $opensExternalLinksInMiniWindow)
+                    homeSwitch("Open links from other apps in a Mini Window", isOn: opensExternalLinksInMiniWindow)
                 #else
                     Toggle("iCloud Sync", isOn: $syncsWithICloud)
                     Toggle("Passwords", isOn: $syncsPasswords)
@@ -1110,7 +1117,9 @@ struct BrowserSetupView: View {
         sync.setOn(syncsWithICloud)
         PasswordSync.shared.isOn = syncsPasswords
         #if os(macOS)
-            BrowserAppPreferenceStore.shared.opensExternalLinksInMiniWindow = opensExternalLinksInMiniWindow
+            if let miniWindowChoice {
+                BrowserAppPreferenceStore.shared.opensExternalLinksInMiniWindow = miniWindowChoice
+            }
         #endif
         onComplete()
     }
