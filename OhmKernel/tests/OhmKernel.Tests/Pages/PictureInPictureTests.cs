@@ -40,6 +40,10 @@ public sealed partial class BrowserContractsTests {
         app.Send(new SetAppPreferences(workspace, AppPreferences.Default with { RedocksVideoOnFocus = false }));
         app.Send(new FocusPictureInPictureSource(foreground));
         Assert.Equal(1, Exits(binding, foreground));
+
+        app.Send(new FocusPictureInPictureSource(background, Explicit: true));
+        app.Send(new FocusPictureInPictureSource(foreground, Explicit: true));
+        Assert.Equal((0, 2), (Exits(binding, background), Exits(binding, foreground)));
     }
 
     [Fact]

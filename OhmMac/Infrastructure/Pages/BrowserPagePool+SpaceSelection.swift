@@ -32,7 +32,8 @@ extension BrowserPagePool {
     /// Space returns, even if the Space remembered a different tab.
     private func restoreAutomaticallyFloatedVideo(in space: SpaceModel) -> Bool {
         guard BrowserAppPreferenceStore.shared.redocksVideoOnFocus,
-            let page = BrowserPictureInPicturePresenter.automaticallyFloatedPage,
+            let client = BrowserAutomaticPictureInPictureCoordinator.shared.automaticClient,
+            client.isPictureInPictureActive, let page = livePages.first(where: { $0.pictureInPicture === client }),
             let source = page.corePage.state, source.windowID == windowID, source.spaceID == space.id,
             let tabID = source.tabID, !runtimeStore.isPresented(tabID, outside: windowID),
             residentPage(

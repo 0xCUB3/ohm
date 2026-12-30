@@ -109,13 +109,6 @@ extension BrowserPagePictureInPictureController {
         BrowserAutomaticPictureInPictureCoordinator.shared.requestManualEntry(from: self)
     }
 
-    /// The desktop player has one presentation across all windows. Restore
-    /// it just as its Return to Tab control does, independent of redocking.
-    func exitPictureInPicture() {
-        guard isPictureInPictureActive else { return }
-        NSApp.windows.compactMap { $0 as? BrowserPictureInPictureWindow }.first(where: \.isVisible)?.onRestore()
-    }
-
     var canRestoreSource: Bool { false }
     var protectsPageResidency: Bool { false }
     func navigationDidCommit() {}

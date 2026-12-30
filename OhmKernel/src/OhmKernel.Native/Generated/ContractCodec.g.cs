@@ -12,7 +12,7 @@ namespace OhmKernel.Native;
 public static class ContractCodec {
     /// SHA-256 of the canonical contract schema.
     public static ReadOnlySpan<byte> Fingerprint => [
-        0x94, 0x8c, 0xbb, 0xa9, 0x80, 0xbd, 0x3c, 0xc6, 0xf2, 0x71, 0x92, 0x12, 0xb7, 0xa7, 0xaf, 0xab, 0xce, 0xb9, 0x15, 0xa4, 0xbc, 0x35, 0x30, 0xa3, 0x6b, 0x8f, 0x96, 0xad, 0x00, 0x15, 0x82, 0xb0
+        0x76, 0xb2, 0x91, 0x71, 0x4c, 0x0d, 0x05, 0x51, 0x55, 0x40, 0x07, 0x95, 0x5d, 0x08, 0x42, 0xda, 0xeb, 0x5f, 0x37, 0x66, 0x5b, 0xe3, 0x8e, 0x59, 0x29, 0xc4, 0x1a, 0x66, 0x58, 0xaf, 0xdd, 0xc7
     ];
 
     /// SHA-256 of the engine contract alone, which an engine binding registers with.
@@ -17256,13 +17256,15 @@ public static class ContractCodec {
     public static FocusPictureInPictureSource ReadFocusPictureInPictureSource(WireReader reader) {
         ArgumentNullException.ThrowIfNull(reader);
         return new FocusPictureInPictureSource(
-            reader.ReadGuid());
+            reader.ReadGuid(),
+            reader.ReadBool());
     }
 
     public static void WriteFocusPictureInPictureSource(WireWriter writer, FocusPictureInPictureSource value) {
         ArgumentNullException.ThrowIfNull(writer);
         ArgumentNullException.ThrowIfNull(value);
         writer.WriteGuid(value.PageId);
+        writer.WriteBool(value.Explicit);
     }
 
     public static FolderAlreadyExists ReadFolderAlreadyExists(WireReader reader) {

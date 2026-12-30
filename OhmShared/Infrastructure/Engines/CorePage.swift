@@ -338,9 +338,9 @@ final class CorePage {
 
     // MARK: - Actions - Picture in Picture
 
-    func returnPictureInPictureToSource() {
+    func returnPictureInPictureToSource(explicit: Bool = false) {
         guard !isReleased, let core else { return }
-        _ = try? core.send(FocusPictureInPictureSource(pageID: id))
+        _ = try? core.send(FocusPictureInPictureSource(pageID: id, explicit: explicit))
     }
 
     // MARK: - Actions - Reports

@@ -5888,6 +5888,7 @@ struct FirstInstallSession: Query, Equatable, Sendable {
 
 struct FocusPictureInPictureSource: Intent, PageIntent, Equatable, Sendable {
     let pageID: UUID
+    let explicit: Bool
 }
 
 struct FolderAlreadyExists: Equatable, Sendable {

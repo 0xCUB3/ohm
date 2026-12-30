@@ -1,5 +1,6 @@
 #if OHM_CHROMIUM_HOST
     import AppKit
+    import Observation
 
     /// The desktop Chromium adapter for one page. The engine presents its page
     /// through `ChromiumNativePage` as the page's engine-neutral events; this
@@ -22,8 +23,7 @@
             context: { [weak self] in self?.page?.linkNavigationContext },
             dragsLinksToPeek: { [weak self] in self?.page?.corePage.linkPreferences?.dragsLinksToPeek == true },
             handle: { [weak self] event in self?.page?.handleLinkDrag(event) })
-        private(set) lazy var pictureInPicture: (any BrowserPagePictureInPictureController)? =
-            ChromiumPictureInPicturePageController(page: enginePage)
+        private(set) var pictureInPicture: (any BrowserPagePictureInPictureController)?
         /// Reader Mode runs through the engine's content scripting, sharing the
         /// exact same core-owned script and session as WebKit.
         private(set) lazy var readerModeSession: BrowserReaderModeSession? = page.map {
@@ -75,6 +75,7 @@
 
         func attach(to page: BrowserPage, allowsCredentialAccess: Bool) {
             self.page = page
+            pictureInPicture = ChromiumPictureInPicturePageController(page: enginePage, source: page.corePage)
             native.profileID = page.profileID
             native.observer = { [weak page] event in page?.receive(event) }
             native.promptPresenter = page
@@ -120,16 +121,16 @@
     {
         // MARK: - Static Variables
 
-        private static let lateEntryCheckInterval: Duration = .milliseconds(100)
         private static let entryTimeout: Duration = .seconds(2)
 
         // MARK: - Variables
 
         private let page: EnginePage
+        private let source: CorePage
         private let coordinator: BrowserAutomaticPictureInPictureCoordinator
         private var completion: (@MainActor (Bool) -> Void)?
         private var reconcileLateEntry: (@MainActor () -> Void)?
-        private var check: Task<Void, Never>?
+        private var timeout: Task<Void, Never>?
 
         var isPictureInPictureActive: Bool { page.mediaActivity.contains(.pictureInPicture) }
         var protectsPageResidency: Bool { isPictureInPictureActive || completion != nil }
@@ -140,13 +141,21 @@
 
         // MARK: - Initializers
 
-        init(page: EnginePage, coordinator: BrowserAutomaticPictureInPictureCoordinator = .shared) {
+        init(
+            page: EnginePage, source: CorePage, coordinator: BrowserAutomaticPictureInPictureCoordinator = .shared
+        ) {
             self.page = page
+            self.source = source
             self.coordinator = coordinator
             coordinator.register(self)
+            followPresentation()
         }
 
         // MARK: - Actions - Picture in Picture
+
+        func exitPictureInPicture() {
+            source.returnPictureInPictureToSource(explicit: true)
+        }
 
         func requestAutomaticEntry(
             for trigger: BrowserAutomaticPictureInPictureCoordinator.Trigger,
@@ -158,6 +167,17 @@
             coordinator.returnToSource(self)
             // An entry already sent to Chromium's renderer cannot be withdrawn.
             if completion != nil { self.reconcileLateEntry = reconcileLateEntry }
+        }
+
+        /// Chromium reports native entry and dismissal in its page snapshot,
+        /// including presentations started by the site.
+        private func followPresentation() {
+            let active = withObservationTracking {
+                source.live.media.contains(.pictureInPicture)
+            } onChange: { [weak self] in
+                Task { @MainActor in self?.followPresentation() }
+            }
+            nativePresentationDidChange(isActive: active)
         }
 
         func nativePresentationDidChange(isActive: Bool) {
@@ -175,22 +195,10 @@
                 return
             }
             self.completion = completion
-            check = Task { @MainActor [weak self] in
-                // Keep the reservation and any redock request while the
-                // renderer can still complete automatic entry.
-                let clock = ContinuousClock()
-                let deadline = clock.now + Self.entryTimeout
-                var nextCheck = clock.now + Self.lateEntryCheckInterval
-                while true {
-                    do { try await clock.sleep(until: nextCheck) } catch { return }
-                    guard let self else { return }
-                    let entered = isPictureInPictureActive
-                    if entered || clock.now >= deadline {
-                        finishAutomaticEntry(entered)
-                        return
-                    }
-                    nextCheck = min(clock.now + Self.lateEntryCheckInterval, deadline)
-                }
+            timeout = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: Self.entryTimeout) } catch { return }
+                guard let self else { return }
+                finishAutomaticEntry(isPictureInPictureActive)
             }
         }
 
@@ -200,15 +208,15 @@
             reconcileLateEntry = nil
             let complete = completion
             completion = nil
-            check?.cancel()
-            check = nil
+            timeout?.cancel()
+            timeout = nil
             complete?(entered)
             if entered { reconcile?() }
         }
 
         func cancelAutomaticPictureInPicture() {
-            check?.cancel()
-            check = nil
+            timeout?.cancel()
+            timeout = nil
             reconcileLateEntry = nil
             let complete = completion
             completion = nil
