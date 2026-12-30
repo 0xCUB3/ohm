@@ -192,6 +192,14 @@ final class OhmVoiceEngineTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: database.path))
 
         watcher.browserPrivacyProvider = { (false, false) }
+        // Recheck a supplied dictation context even when the caller did not mark it closed.
+        var browser = context("com.apple.Safari", address: "https://example.org")
+        for title in ["Start Page, Private Browsing", ""] {
+            browser.title = title
+            let privateDictation = await watcher.keepDictation("never kept", in: browser)
+            XCTAssertNil(privateDictation)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: database.path))
         var closed = notes
         closed.isClosed = true
         let excluded = await watcher.keepDictation("never kept", in: closed)

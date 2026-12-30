@@ -108,6 +108,51 @@ struct ActivityWatcherGateTests {
         #expect(transitions == 2_048)
     }
 
+    @Test("Private browser windows and all of Tor Browser are always protected")
+    func privateBrowserWindows() {
+        #expect(ActivityWatcherExclusion.builtInProtectedLabels.contains("Private and incognito windows"))
+        #expect(ActivityWatcherExclusion.isExcluded(bundleID: "org.torproject.torbrowser", appName: nil))
+        #expect(ActivityWatcherExclusion.isExcluded(bundleID: nil, appName: " Tor Browser "))
+        for (bundle, title) in [
+            ("com.google.Chrome", "Example - Google Chrome (Incognito)"),
+            ("com.google.Chrome.beta", "Example (INCOGNITO) "),
+            ("com.brave.Browser", "Example - Brave (Private)"),
+            ("com.brave.Browser", "Example - Brave (Private Window with Tor)"),
+            ("com.brave.Browser.nightly", "Example — Private"),
+            ("com.microsoft.edgemac", "Example - Microsoft Edge (InPrivate)"),
+            ("com.microsoft.edgemac", "Example [InPrivate] - Microsoft Edge"),
+            ("com.microsoft.edgemac.dev", "Example - InPrivate"),
+            ("com.apple.Safari", "Start Page, Private Browsing"),
+            ("com.apple.Safari", "Private Browsing — Example"),
+            ("com.apple.SafariTechnologyPreview", "Start Page — Private Browsing"),
+            ("org.mozilla.firefox", "Example — Mozilla Firefox Private Browsing"),
+            ("org.mozilla.firefox", "Private Browsing"),
+            ("company.thebrowser.Browser", "Example — Incognito"),
+            ("company.thebrowser.dia", "Example (Private)"),
+            ("app.zen-browser.zen", "Example (Private Browsing)"),
+            ("org.chromium.Chromium", "Example - Incognito"),
+            ("com.kagi.kagimacOS", "Private Window"),
+        ] {
+            #expect(
+                ActivityWatcherExclusion.match(bundleID: bundle, appName: nil, windowTitle: title) == .privateWindow)
+        }
+    }
+
+    @Test("Ordinary windows can discuss private browsing without being excluded")
+    func ordinaryWindows() {
+        for (bundle, title) in [
+            ("com.google.Chrome", "How Incognito Mode Works - Example"),
+            ("com.google.Chrome", "Incognito Mode Explained - Wikipedia"),
+            ("com.apple.Safari", "Private Browsing tips"),
+            ("com.duckduckgo.macos.browser", "Example"),
+            ("com.apple.Terminal", "Private notes"),
+            ("com.apple.Notes", "Notes (Private)"),
+            ("com.apple.Notes", "Private Browsing"),
+        ] {
+            #expect(!ActivityWatcherExclusion.isExcluded(bundleID: bundle, appName: nil, windowTitle: title))
+        }
+    }
+
     @Test("Built-in password managers and user exclusions are always blocked")
     func passwordManagersAndUserExclusions() {
         let protectedApps: [(String, String)] = [

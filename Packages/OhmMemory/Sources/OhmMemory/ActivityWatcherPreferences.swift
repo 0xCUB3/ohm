@@ -93,6 +93,8 @@ public struct ActivityClearRange: Identifiable, Sendable {
 public enum ActivityExclusionMatch: Sendable, Equatable {
     case passwordManager
     case signInPrompt
+    case privateWindow
+    case unknownWindowPrivacy
     case app
     case domain(String)
 }
@@ -124,7 +126,7 @@ extension ActivityWatcherGate {
 }
 
 /// Built-in and user-configured exclusions for Context Awareness.
-/// Password managers and system authentication prompts are always excluded and cannot be opted back in.
+/// Password managers, system authentication prompts and private browsing windows cannot be opted back in.
 public struct ActivityWatcherExclusion: Sendable, Equatable {
     // MARK: - Static Variables
 
@@ -213,6 +215,19 @@ public struct ActivityWatcherExclusion: Sendable, Equatable {
 
     public static let builtInProtectedLabels = [
         "Password managers", "Authenticators", "Sign-in pages", "Banking and payments", "Health portals",
+        String(localized: "Private and incognito windows"),
+    ]
+
+    private static let browserBundlePrefixes = [
+        "com.apple.safari", "com.google.chrome", "com.brave.browser", "com.microsoft.edgemac",
+        "org.mozilla.firefox", "com.vivaldi.vivaldi", "com.operasoftware.opera",
+    ]
+
+    private static let browserBundleIDs: Set<String> = [
+        "org.chromium.chromium", "company.thebrowser.browser", "company.thebrowser.dia", "app.zen-browser.zen",
+        "net.waterfox.waterfox", "com.kagi.kagimacos", "net.imput.helium", "com.sigmaos.sigmaos.macos",
+        "ai.perplexity.comet", "com.duckduckgo.macos.browser", "org.mozilla.nightly",
+        "org.mozilla.librewolf", "io.gitlab.librewolf-community", "com.openai.atlas",
     ]
 
     /// The system's own password and sign-in prompts, among the bundle identifiers above.
@@ -222,29 +237,51 @@ public struct ActivityWatcherExclusion: Sendable, Equatable {
 
     // MARK: - Actions - Matching
 
-    /// Returns `true` when the given app or URL matches a built-in password manager or user exclusion.
+    /// Includes browser channels that may not be registered as HTML handlers.
+    public static func isKnownBrowser(_ bundleID: String) -> Bool {
+        let bundle = bundleID.lowercased()
+        return browserBundleIDs.contains(bundle) || browserBundlePrefixes.contains(where: bundle.hasPrefix)
+    }
+
+    /// Match browser decorations, not prose about private browsing in a page title.
+    private static func hasPrivateMarker(_ windowTitle: String) -> Bool {
+        let title = windowTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if title.contains(/[(\[](incognito|inprivate|private)( browsing| window)?( with tor)?[)\]]/) { return true }
+        return title.split(separator: /\s+[-–—]\s+|,\s+/).contains {
+            $0.wholeMatch(
+                of: /(?:mozilla firefox )?(?:incognito|inprivate|private)(?: browsing| window)?(?: with tor)?/)
+                != nil
+        }
+    }
+
+    /// Whether a built-in or user exclusion protects this app, window or URL.
     public static func isExcluded(
         bundleID: String?,
         appName: String?,
         url: String? = nil,
+        windowTitle: String? = nil,
         userExcludedBundleIDs: [String] = [],
         userExcludedDomains: [String] = []
     ) -> Bool {
         match(
-            bundleID: bundleID, appName: appName, url: url, userExcludedBundleIDs: userExcludedBundleIDs,
-            userExcludedDomains: userExcludedDomains) != nil
+            bundleID: bundleID, appName: appName, url: url, windowTitle: windowTitle,
+            userExcludedBundleIDs: userExcludedBundleIDs, userExcludedDomains: userExcludedDomains) != nil
     }
 
-    /// The rule that excludes the given app or URL, or nil when none does.
+    /// The rule that excludes the given app, window or URL, or nil when none does.
     public static func match(
         bundleID: String?,
         appName: String?,
         url: String? = nil,
+        windowTitle: String? = nil,
         userExcludedBundleIDs: [String] = [],
         userExcludedDomains: [String] = []
     ) -> ActivityExclusionMatch? {
         let normalizedBundle = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         let normalizedApp = appName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+
+        if normalizedBundle == "org.torproject.torbrowser" || normalizedApp == "tor browser" { return .privateWindow }
+        if let windowTitle, isKnownBrowser(normalizedBundle), hasPrivateMarker(windowTitle) { return .privateWindow }
 
         if !normalizedBundle.isEmpty {
             if signInPromptBundleIDs.contains(normalizedBundle) { return .signInPrompt }

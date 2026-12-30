@@ -155,6 +155,7 @@ final class OhmMenuBarWatcher: NSObject {
         self?.record($0)
     }
     @ObservationIgnored private var follower: ActivityWindowFollower?
+    @ObservationIgnored private var browserFocusChange = 0
     @ObservationIgnored private var pageWatch = 0
     @ObservationIgnored private var accessWatch = 0
     @ObservationIgnored private var accessObservers: [Observer] = []
@@ -549,17 +550,23 @@ final class OhmMenuBarWatcher: NSObject {
         guard preferences.nativeAppCaptureEnabled, allows(app), gate.lastAccessibilityTextAllowed else { return }
         Task(priority: .utility) {
             let window = await ActivitySnapshotReader.window(of: pid)
-            guard mayReadText(of: window, in: app), allows(app, addresses: [window.url]) else { return }
-            let content = await ActivitySnapshotReader.accessibilityText(of: pid)
+            guard mayReadText(of: window, in: app), allows(app, window: window) else { return }
+            let content = await ActivitySnapshotReader.accessibilityText(of: pid, in: window)
             guard !ActivitySnapshotReader.isBlind(content.text), await isUnchanged(window, pid: pid),
-                allows(app, addresses: [window.url])
+                allows(app, window: window)
             else { return }
             await record(app, window: window, content: content, trigger: .appSwitch)
         }
     }
 
-    private func windowDidChange(to title: String) {
-        guard let lastSight, lastSight.title != ActivitySnapshotReader.stableTitle(title) else { return }
+    private func windowDidChange(to title: String, changedFocus: Bool, in app: ActivityApp) {
+        if changedFocus && ActivitySnapshotReader.isWebBrowser(app.bundleID) {
+            // A pending copy can belong to the private window just left.
+            browserFocusChange &+= 1
+            clipboard.passOver()
+        } else if lastSight?.title == ActivitySnapshotReader.stableTitle(title) {
+            return
+        }
         scheduleCapture()
     }
 
@@ -654,21 +661,29 @@ final class OhmMenuBarWatcher: NSObject {
     }
 
     private func capture(_ app: ActivityApp, pid: pid_t) async {
-        guard preferences.nativeAppCaptureEnabled else { return }
+        guard
+            preferences.nativeAppCaptureEnabled
+                || (preferences.clipboardCaptureEnabled && ActivitySnapshotReader.isWebBrowser(app.bundleID))
+        else { return }
         let window = await ActivitySnapshotReader.window(of: pid)
-        guard !Task.isCancelled, permits(app, addresses: [window.url]) else { return }
-        let trigger: ContextCaptureTrigger = lastSight?.pid == pid ? .windowChange : .appSwitch
-        lastSight = Sight(pid: pid, title: window.title)
-        if follower?.pid != pid {
-            follower = ActivityWindowFollower(pid: pid, readsText: gate.lastAccessibilityTextAllowed) {
+        guard !Task.isCancelled, Self.appInFront?.pid == pid else { return }
+        let permitted = permits(app, window: window)
+        // Follow focus even when the first window is private, so a normal window can resume capture.
+        let readsText = permitted && preferences.nativeAppCaptureEnabled && gate.lastAccessibilityTextAllowed
+        if follower?.pid != pid || follower?.readsText != readsText {
+            follower = ActivityWindowFollower(pid: pid, readsText: readsText) {
                 [weak self] change in
                 switch change {
-                case .window(let title): self?.windowDidChange(to: title)
+                case .window(let title, let changedFocus):
+                    self?.windowDidChange(to: title, changedFocus: changedFocus, in: app)
                 case .paused(let field): self?.keepDraft(in: field, of: app, pid: pid)
                 case .selected(let field): self?.keepSelection(in: field, of: app, pid: pid)
                 }
             }
         }
+        guard permitted, preferences.nativeAppCaptureEnabled else { return }
+        let trigger: ContextCaptureTrigger = lastSight?.pid == pid ? .windowChange : .appSwitch
+        lastSight = Sight(pid: pid, title: window.title)
         var content = ActivityText.empty
         var withheld: ActivityWatcherEvent.TextWithheld?
         if preferences.screenTextCaptureEnabled {
@@ -683,7 +698,7 @@ final class OhmMenuBarWatcher: NSObject {
         guard !Task.isCancelled else { return }
         guard isUnchanged else { return scheduleCapture() }
         refresh()
-        guard permits(app, addresses: [window.url]) else { return }
+        guard permits(app, window: window) else { return }
         await record(app, window: window, content: content, trigger: trigger, withheld: withheld)
     }
 
@@ -695,7 +710,7 @@ final class OhmMenuBarWatcher: NSObject {
 
     private func isUnchanged(_ window: ActivityWindow, pid: pid_t) async -> Bool {
         let after = await ActivitySnapshotReader.window(of: pid)
-        return after.url == window.url && after.id == window.id
+        return after == window
     }
 
     /// The window's text from Accessibility, or recognized from the screen when the app shares next to none.
@@ -705,12 +720,12 @@ final class OhmMenuBarWatcher: NSObject {
         // Another reading may ask the gate while this one waits.
         let (readsApp, readsScreen) = (gate.lastAccessibilityTextAllowed, gate.lastScreenTextAllowed)
         var content = ActivityText.empty
-        if readsApp { content = await ActivitySnapshotReader.accessibilityText(of: pid) }
+        if readsApp { content = await ActivitySnapshotReader.accessibilityText(of: pid, in: window) }
         guard !Task.isCancelled, ActivitySnapshotReader.isBlind(content.text) else { return (content, nil) }
-        guard readsScreen, let id = window.id else {
+        guard readsScreen, window.id != nil, await isUnchanged(window, pid: pid) else {
             return (content, hasScreenRecording ? nil : .screenRecordingOff)
         }
-        let recognized = await ActivitySnapshotReader.recognizeWindowText(windowID: id, pid: pid)
+        let recognized = await ActivitySnapshotReader.recognizeWindowText(in: window, pid: pid)
         return (
             recognized.count > content.text.count ? ActivityText(text: recognized, coverage: .visible) : content, nil
         )
@@ -733,7 +748,7 @@ final class OhmMenuBarWatcher: NSObject {
 
     private func keepDraft(in field: ActivityElement, of app: ActivityApp, pid: pid_t) {
         keep(of: app, pid: pid) { window in
-            guard let draft = await ActivitySnapshotReader.field(field),
+            guard let draft = await ActivitySnapshotReader.field(field, in: window),
                 draft.content.text.count >= Self.minimumDraftLength
             else { return nil }
             let kept = KeptDraft(key: "\(pid) \(window.title) \(draft.key)", length: draft.content.text.count)
@@ -751,7 +766,7 @@ final class OhmMenuBarWatcher: NSObject {
 
     private func keepSelection(in field: ActivityElement, of app: ActivityApp, pid: pid_t) {
         keep(of: app, pid: pid) { window in
-            guard let selection = await ActivitySnapshotReader.selection(in: field) else { return nil }
+            guard let selection = await ActivitySnapshotReader.selection(in: field, window: window) else { return nil }
             return ContextCapture(
                 kind: .selection, bundleID: app.bundleID, appName: app.name, canonicalURL: window.webAddress,
                 documentPath: window.filePath, title: window.title,
@@ -765,9 +780,9 @@ final class OhmMenuBarWatcher: NSObject {
     ) {
         Task(priority: .utility) {
             let window = await ActivitySnapshotReader.window(of: pid)
-            guard mayReadText(of: window, in: app), permits(app, addresses: [window.url]),
+            guard mayReadText(of: window, in: app), permits(app, window: window),
                 gate.lastAccessibilityTextAllowed, let capture = await read(window),
-                await isUnchanged(window, pid: pid), permits(app, addresses: [window.url])
+                await isUnchanged(window, pid: pid), permits(app, window: window)
             else { return }
             await save(capture, from: app)
         }
@@ -790,27 +805,25 @@ final class OhmMenuBarWatcher: NSObject {
         let ohmPage = isOhm && copy.sourceURL == nil ? OhmPage.inFront : nil
         let sourcePID = copy.pid
         let isOtherBrowser = !isOhm && ActivitySnapshotReader.isWebBrowser(copy.app.bundleID)
+        let focusAtCopy = browserFocusChange
         Task(priority: .utility) {
-            var addresses: [String?] = [
+            let addresses: [String?] = [
                 copy.sourceURL, ohmPage?.address?.absoluteString, ohmPage?.source?.recordedAddress,
             ]
             var canonicalURL =
                 copy.recordedURL ?? ohmPage?.source?.recordedAddress
                 ?? (copy.sourceURL ?? ohmPage?.address?.absoluteString).map(ActivityPrivateText.redact(address:))
             if isOtherBrowser {
-                // Always inspect the leaving browser's own PID, never the newly focused app.
-                if let knownURL = copy.sourceURL, !knownURL.isEmpty {
-                    canonicalURL = ActivityPrivateText.redact(address: knownURL)
-                } else {
-                    guard let sourcePID else { return }
-                    let window = await ActivitySnapshotReader.window(of: sourcePID)
-                    guard let url = window.url, !url.isEmpty else { return }
-                    addresses.append(url)
-                    canonicalURL = ActivityPrivateText.redact(address: url)
-                }
+                // A known URL alone cannot tell whether the leaving browser window was private.
+                guard let sourcePID else { return }
+                let window = await ActivitySnapshotReader.window(of: sourcePID)
+                guard focusAtCopy == browserFocusChange, let url = window.url, !url.isEmpty,
+                    allows(copy.app, addresses: addresses, window: window)
+                else { return }
+                canonicalURL = ActivityPrivateText.redact(address: copy.sourceURL ?? url)
+            } else if !allows(copy.app, addresses: addresses) {
+                return
             }
-            let permitted = await MainActor.run { self.allows(copy.app, addresses: addresses) }
-            guard permitted else { return }
             let text = await ActivityPrivateText.redact(copy.text, withoutCodes: true)
             // A copied card number leaves nothing else to keep.
             guard text.trimmingCharacters(in: .whitespacesAndNewlines) != ActivityPrivateText.placeholder else {
@@ -875,8 +888,8 @@ final class OhmMenuBarWatcher: NSObject {
     }
 
     /// Asks the gate whether `app` may be read now, and keeps the reason when it may not.
-    private func permits(_ app: ActivityApp, addresses: [String?]) -> Bool {
-        let (isAllowed, match) = decide(app, addresses: addresses)
+    private func permits(_ app: ActivityApp, addresses: [String?] = [], window: ActivityWindow? = nil) -> Bool {
+        let (isAllowed, match) = decide(app, addresses: addresses, window: window)
         if let reason = gate.skipReason(excludedBy: match) {
             lastSight = nil
             note(app, .skipped(reason))
@@ -891,18 +904,27 @@ final class OhmMenuBarWatcher: NSObject {
     }
 
     /// Asks the gate about something other than what is in front, so the answer isn't what the person sees.
-    private func allows(_ app: ActivityApp, addresses: [String?] = []) -> Bool {
-        decide(app, addresses: addresses).isAllowed
+    private func allows(_ app: ActivityApp, addresses: [String?] = [], window: ActivityWindow? = nil) -> Bool {
+        decide(app, addresses: addresses, window: window).isAllowed
     }
 
     private func decide(
-        _ app: ActivityApp, addresses: [String?]
+        _ app: ActivityApp, addresses: [String?] = [], window: ActivityWindow? = nil
     ) -> (isAllowed: Bool, match: ActivityExclusionMatch?) {
-        let match = ([nil] + addresses).lazy.compactMap { [preferences] address in
+        var match = ([window?.url] + addresses).lazy.compactMap { [preferences] address in
             ActivityWatcherExclusion.match(
-                bundleID: app.bundleID, appName: app.name, url: address,
+                bundleID: app.bundleID, appName: app.name, url: address, windowTitle: window?.title,
                 userExcludedBundleIDs: preferences.excludedApps, userExcludedDomains: preferences.excludedDomains)
         }.first
+        if match == nil, let window, ActivityWatcherExclusion.isKnownBrowser(app.bundleID) {
+            // Safari and Chrome can expose the privacy marker only in AXTitle, never in CGWindowName.
+            if window.accessibilityTitle.isEmpty {
+                match = .unknownWindowPrivacy
+            } else if !window.listedTitle.isEmpty, window.listedTitle != window.title {
+                match = ActivityWatcherExclusion.match(
+                    bundleID: app.bundleID, appName: app.name, windowTitle: window.listedTitle)
+            }
+        }
         let isAllowed = gate.evaluateCapture(
             secureInputActive: isSecureInputActive(), excluded: match != nil,
             screenRecordingGranted: hasScreenRecording, accessibilityGranted: hasAccessibility)
@@ -1059,15 +1081,17 @@ final class OhmMenuBarWatcher: NSObject {
         }
         guard decide(app, addresses: []).match == nil else { return closed }
         let window = await ActivitySnapshotReader.window(of: pid)
-        guard decide(app, addresses: [window.url]).match == nil else { return closed }
+        guard decide(app, window: window).match == nil else { return closed }
         var context = OhmVoiceContext(
             app: app, pid: pid, title: await ActivityPrivateText.redact(window.title), address: window.webAddress)
         if readsSelection, mayReadText(of: window, in: app), ActivitySnapshotReader.hasAccessibilityPermission(),
             let field = ActivitySnapshotReader.focusedElement(of: ActivitySnapshotReader.application(pid))
         {
-            context.selection = await ActivitySnapshotReader.selection(in: ActivityElement(element: field))
+            context.selection = await ActivitySnapshotReader.selection(
+                in: ActivityElement(element: field), window: window)
             if let selection = context.selection { context.selection = await ActivityPrivateText.redact(selection) }
         }
+        guard await isUnchanged(window, pid: pid) else { return closed }
         return context
     }
 
@@ -1076,7 +1100,7 @@ final class OhmMenuBarWatcher: NSObject {
     func keepDictation(_ text: String, in context: OhmVoiceContext) async -> ContextRevision? {
         refresh()
         guard !context.isClosed, preferences.meetingAudioCaptureEnabled, !context.app.id.isEmpty,
-            allows(context.app, addresses: [context.address])
+            allows(context.app, window: ActivityWindow(accessibilityTitle: context.title, url: context.address))
         else { return nil }
         return await save(
             ContextCapture(
@@ -1461,6 +1485,8 @@ extension ActivityWatcherEvent {
         case .lockedSpace: String(localized: "Locked Space")
         case .secureInput: String(localized: "Password entry")
         case .excluded(.passwordManager): String(localized: "\(app.name) (password manager)")
+        case .excluded(.privateWindow): String(localized: "Private window")
+        case .excluded(.unknownWindowPrivacy): String(localized: "Window privacy unknown")
         case .excluded(.signInPrompt): String(localized: "Password prompt")
         case .excluded(.app): String(localized: "\(app.name) (excluded)")
         case .excluded(.domain(let host)): String(localized: "\(host) (excluded)")

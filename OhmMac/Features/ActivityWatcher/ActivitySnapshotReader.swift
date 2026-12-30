@@ -14,8 +14,12 @@ import Vision
 /// The window an app has in front, as text: no picture of it is kept.
 struct ActivityWindow: Sendable, Equatable {
     var id: CGWindowID?
-    var title = ""
+    var accessibilityTitle = ""
+    var listedTitle = ""
     var url: String?
+    var focused: ActivityElement?
+
+    var title: String { accessibilityTitle.isEmpty ? listedTitle : accessibilityTitle }
 
     /// The address of a page, without that of a file or what a form put in it.
     var webAddress: String? {
@@ -42,7 +46,7 @@ struct ActivityField: Sendable {
 }
 
 /// An element of another app's window, which only the reader's queue asks anything of.
-struct ActivityElement: @unchecked Sendable {
+struct ActivityElement: @unchecked Sendable, Equatable {
     let element: AXUIElement
 }
 
@@ -218,7 +222,7 @@ enum ActivitySnapshotReader {
     }
 
     @MainActor static func isWebBrowser(_ bundleID: String) -> Bool {
-        webBrowserBundleIDs.contains(bundleID)
+        ActivityWatcherExclusion.isKnownBrowser(bundleID) || webBrowserBundleIDs.contains(bundleID)
     }
 
     // MARK: - Actions - Window
@@ -232,8 +236,8 @@ enum ActivitySnapshotReader {
             let address = focused.flatMap { string($0, kAXDocumentAttribute) }?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             return ActivityWindow(
-                id: listed.id, title: stableTitle(title.isEmpty ? listed.title : title),
-                url: address?.isEmpty == false ? address : nil)
+                id: listed.id, accessibilityTitle: stableTitle(title), listedTitle: stableTitle(listed.title),
+                url: address?.isEmpty == false ? address : nil, focused: focused.map(ActivityElement.init))
         }
     }
 
@@ -264,19 +268,18 @@ enum ActivitySnapshotReader {
 
     // MARK: - Actions - Accessibility Text
 
-    /// The text in the window `pid` has in front, as the app itself describes it: a document whole, as far as there is
-    /// room for it, and everything else as far as the window shows it.
-    static func accessibilityText(of pid: pid_t) async -> ActivityText {
+    /// Read only the window the gate approved, even if focus changes before the queue runs or between walks.
+    static func accessibilityText(of pid: pid_t, in window: ActivityWindow) async -> ActivityText {
         await reading {
-            guard hasAccessibilityPermission() else { return .empty }
+            guard hasAccessibilityPermission(), let focused = window.focused else { return .empty }
             let app = application(pid)
             let deadline = ContinuousClock.now + walkBudget
             var visited = 0
-            let found = walk(app, until: deadline, visited: &visited)
+            let found = walk(focused.element, until: deadline, visited: &visited)
             // Electron may expose only the window until a client explicitly requests its accessibility tree.
             guard isBlind(found.text), visited < maxElements, prepare(app, until: deadline) else { return found }
             AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-            let retry = walk(app, until: deadline, visited: &visited)
+            let retry = walk(focused.element, until: deadline, visited: &visited)
             return retry.text.count > found.text.count ? retry : found
         }
     }
@@ -291,11 +294,9 @@ enum ActivitySnapshotReader {
     }
 
     private static func walk(
-        _ app: AXUIElement, until deadline: ContinuousClock.Instant, visited: inout Int
+        _ window: AXUIElement, until deadline: ContinuousClock.Instant, visited: inout Int
     ) -> ActivityText {
-        guard visited < maxElements, prepare(app, until: deadline), let window = focusedWindow(of: app),
-            prepare(window, until: deadline)
-        else { return .empty }
+        guard visited < maxElements, prepare(window, until: deadline) else { return .empty }
         let bounds = frame(attribute(window, "AXFrame"))
         var lines: [String] = []
         var room = maxTextLength
@@ -414,14 +415,20 @@ enum ActivitySnapshotReader {
 
     // MARK: - Actions - Fields
 
+    /// A delayed field notification can belong to a different window than the one just checked.
+    private static func belongs(_ element: AXUIElement, to window: ActivityWindow) -> Bool {
+        guard let focused = window.focused, let owner = attribute(element, kAXWindowAttribute) else { return false }
+        return CFEqual(focused.element, owner)
+    }
+
     /// The field a person paused writing in, or nil when it holds a secret or is no place for a draft.
-    static func field(_ field: ActivityElement) async -> ActivityField? {
+    static func field(_ field: ActivityElement, in window: ActivityWindow) async -> ActivityField? {
         await reading {
             let element = field.element
             let deadline = ContinuousClock.now + walkBudget
-            guard hasAccessibilityPermission(), prepare(element, until: deadline), !holdsSecret(element) else {
-                return nil
-            }
+            guard hasAccessibilityPermission(), prepare(element, until: deadline), belongs(element, to: window),
+                !holdsSecret(element)
+            else { return nil }
             // A single line is a search, a name or an address, and never a draft.
             guard string(element, kAXRoleAttribute) == kAXTextAreaRole else { return nil }
             let content = documentText(of: element, room: maxTextLength, until: deadline)
@@ -434,11 +441,12 @@ enum ActivitySnapshotReader {
     }
 
     /// The text selected in `field` and what surrounds it, or nil when nothing is selected or it is a secret.
-    static func selection(in field: ActivityElement) async -> String? {
+    static func selection(in field: ActivityElement, window: ActivityWindow) async -> String? {
         await reading {
             let element = field.element
             let deadline = ContinuousClock.now + walkBudget
             guard hasAccessibilityPermission(), prepare(element, until: deadline),
+                belongs(element, to: window),
                 let selected = string(element, kAXSelectedTextAttribute)?.trimmingCharacters(
                     in: .whitespacesAndNewlines),
                 selected.count > 2, !holdsSecret(element)
@@ -554,26 +562,30 @@ enum ActivitySnapshotReader {
 
     // MARK: - Actions - Screen Text
 
-    /// Captures a single downscaled frame of `windowID` and runs `.accurate` on-device Vision text recognition inside
+    /// Captures a single downscaled frame of `snapshot` and runs `.accurate` on-device Vision text recognition inside
     /// an `autoreleasepool` so the temporary `CGImage` is freed immediately. Returns `""` if permission is missing
     /// or the window is unavailable. Never prompts for Screen Recording permission.
-    static func recognizeWindowText(windowID: CGWindowID, pid: pid_t) async -> String {
+    static func recognizeWindowText(in snapshot: ActivityWindow, pid: pid_t) async -> String {
         guard hasScreenRecordingPermission() else { return "" }
-        guard let image = await captureDownscaledWindowImage(windowID: windowID, pid: pid) else {
+        guard let image = await captureDownscaledWindowImage(snapshot, pid: pid) else {
             return ""
         }
         return await recognizeText(in: image)
     }
 
-    private static func captureDownscaledWindowImage(windowID: CGWindowID, pid: pid_t) async -> CGImage? {
+    private static func captureDownscaledWindowImage(_ snapshot: ActivityWindow, pid: pid_t) async -> CGImage? {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-            guard
-                let window = content.windows.first(where: {
-                    $0.windowID == windowID && $0.owningApplication?.processID == pid
-                })
-            else {
-                return nil
+            let windows = content.windows.filter { $0.owningApplication?.processID == pid && $0.windowLayer == 0 }
+            guard let window = windows.first(where: { $0.windowID == snapshot.id }) else { return nil }
+            if let bundle = window.owningApplication?.bundleIdentifier, ActivityWatcherExclusion.isKnownBrowser(bundle)
+            {
+                // CG titles can be identical for a regular and a private window. Never guess which one to OCR.
+                guard let focused = snapshot.focused,
+                    let bounds = await reading({ frame(attribute(focused.element, "AXFrame")) }),
+                    window.frame == bounds, windows.count(where: { $0.frame == bounds }) == 1,
+                    !ActivityWatcherExclusion.isExcluded(bundleID: bundle, appName: nil, windowTitle: window.title)
+                else { return nil }
             }
             let filter = SCContentFilter(desktopIndependentWindow: window)
             let size = filter.contentRect.size
@@ -633,7 +645,7 @@ final class ActivityWindowFollower {
     // MARK: - Types
 
     enum Change {
-        case window(title: String)
+        case window(title: String, changedFocus: Bool)
         case paused(writingIn: ActivityElement)
         case selected(in: ActivityElement)
     }
@@ -683,6 +695,7 @@ final class ActivityWindowFollower {
     // MARK: - Variables
 
     let pid: pid_t
+    let readsText: Bool
     private let application: AXUIElement
     private var window: AXUIElement?
     private var focused: AXUIElement?
@@ -698,6 +711,7 @@ final class ActivityWindowFollower {
     init?(pid: pid_t, readsText: Bool, changed: @escaping @MainActor (Change) -> Void) {
         guard ActivitySnapshotReader.hasAccessibilityPermission() else { return nil }
         self.pid = pid
+        self.readsText = readsText
         self.changed = changed
         application = ActivitySnapshotReader.application(pid)
         let heard: AXObserverCallback = { _, element, name, context in
@@ -735,8 +749,10 @@ final class ActivityWindowFollower {
         case kAXSelectedTextChangedNotification:
             selecting.restart(for: element) { [changed] in changed(.selected(in: $0)) }
         default:
-            if name == kAXFocusedWindowChangedNotification { followWindow() }
-            changed(.window(title: window.flatMap { ActivitySnapshotReader.string($0, kAXTitleAttribute) } ?? ""))
+            let changedFocus = name == kAXFocusedWindowChangedNotification
+            if changedFocus { followWindow() }
+            let title = window.flatMap { ActivitySnapshotReader.string($0, kAXTitleAttribute) } ?? ""
+            changed(.window(title: title, changedFocus: changedFocus))
         }
     }
 
