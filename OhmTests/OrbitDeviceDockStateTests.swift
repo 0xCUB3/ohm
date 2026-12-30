@@ -56,6 +56,34 @@ final class OrbitDeviceDockStateTests: XCTestCase {
         XCTAssertEqual(dock.activeDevice?.id, "phone")
     }
 
+    func testAWindowThatClosesItsDockLeavesTheDeviceToTheOther() async throws {
+        let (_, source, model) = makeDock()
+        let leases = OrbitDeviceLeases(source: source)
+        let (first, second) = (OrbitDeviceDockState(leases: leases), OrbitDeviceDockState(leases: leases))
+        first.open(deviceID: "phone")
+        try await waitUntil("the phone to open") { source.opening == ["phone"] }
+        source.finish("phone")
+        try await waitUntil("the first window to show the phone") { first.activeDevice != nil }
+
+        // Closing while the other window is still opening the same device doesn't take it from there either.
+        second.open(deviceID: "phone")
+        try await waitUntil("the phone to open again") { source.opening == ["phone"] }
+        first.close(in: model, ask: nil)
+        source.finish("phone")
+        try await waitUntil("the second window to show the phone") { second.activeDevice != nil }
+        first.open(deviceID: "phone")
+        try await waitUntil("the phone to open once more") { source.opening == ["phone"] }
+        source.finish("phone")
+        try await waitUntil("both windows to show the phone") { first.activeDevice != nil }
+        first.close(in: model, ask: nil)
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(source.held, ["phone"])
+        XCTAssertFalse(source.calls.contains("give up phone"))
+
+        second.close(in: model, ask: nil)
+        try await waitUntil("the last window to give the phone up") { source.held.isEmpty }
+    }
+
     func testDevicesFoundAfterTheDockClosedOpenNone() async throws {
         let (dock, leases, model) = makeDock()
         dock.open(deviceID: nil)
@@ -86,7 +114,7 @@ final class OrbitDeviceDockStateTests: XCTestCase {
             browser: browser, pages: BrowserPagePool(browser: browser), chrome: BrowserChromeState(),
             spaceAccess: BrowserSpaceAccessController(core: browser.core, authenticator: DeviceOwner()),
             windowState: nil, startupBehavior: .lastActiveTab)
-        return (OrbitDeviceDockState(leases: leases), leases, model)
+        return (OrbitDeviceDockState(leases: OrbitDeviceLeases(source: leases)), leases, model)
     }
 }
 

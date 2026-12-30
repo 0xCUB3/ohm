@@ -1,21 +1,6 @@
 import OhmAgentRuntime
 import SwiftUI
 
-/// The devices of this Mac as a dock takes and gives them up.
-protocol OrbitDeviceLeasing: Sendable {
-    func devices(rescanning: Bool) async -> OhmDeviceDiscoveryReport
-    func takeDevice(_ id: String) async throws -> OhmDeviceInfo
-    func giveUpDevice(_ id: String) async
-}
-
-extension OhmDeviceController: OrbitDeviceLeasing {
-    func devices(rescanning: Bool) async -> OhmDeviceDiscoveryReport { await listDevices(forceRefresh: rescanning) }
-    func takeDevice(_ id: String) async throws -> OhmDeviceInfo {
-        try await openOrAttach(id: id, owner: OrbitDeviceDockView.leaseOwner, asViewer: true).device
-    }
-    func giveUpDevice(_ id: String) { releaseLease(deviceID: id, owner: OrbitDeviceDockView.leaseOwner) }
-}
-
 /// Where a window shows its device: this Mac's own, or one another Mac streams, which goes before it. The card over the
 /// page and the dock beside it both go by `presentation(in:ask:)`, so only one of them ever shows a device, and
 /// `OrbitMacShellView.body` never invalidates as it moves between them.
@@ -59,13 +44,12 @@ final class OrbitDeviceDockState {
     private var remoteSize = Size.expanded
     /// Counts what replaces or ends an opening or a search for devices, so that a late one changes nothing.
     @ObservationIgnored private var generation: UInt64 = 0
-    /// The last device given up. The next is taken after it, or giving one up late could take it from who opened it again.
-    @ObservationIgnored private var givingUp: Task<Void, Never>?
-    @ObservationIgnored private let leases: any OrbitDeviceLeasing
+    @ObservationIgnored private let id = UUID()
+    @ObservationIgnored private let leases: OrbitDeviceLeases
 
     // MARK: - Initializers
 
-    init(leases: any OrbitDeviceLeasing = OhmDeviceController.shared) { self.leases = leases }
+    init(leases: OrbitDeviceLeases = .shared) { self.leases = leases }
 
     // MARK: - Actions - Presentation
 
@@ -122,20 +106,16 @@ final class OrbitDeviceDockState {
         if openedByAgent { hasAgentLease = true }
         localSize = localSize ?? .compact
         guard let deviceID = requestedDeviceID else { return }
-        Task { [leases, givingUp] in
-            await givingUp?.value
-            guard generation == opening else { return }
+        Task {
             do {
-                let device = try await leases.takeDevice(deviceID)
-                guard generation == opening else { return giveUpUnlessWanted(device.id, requestedAs: deviceID) }
-                let last = activeDevice?.id
-                (activeDevice, requestedDeviceID) = (device, nil)
-                if let last { giveUpUnlessWanted(last) }
+                let device = try await leases.take(deviceID, for: id)
+                if generation == opening { (activeDevice, requestedDeviceID) = (device, nil) }
             } catch {
-                guard generation == opening else { return }
-                (requestedDeviceID, openError) = (nil, (deviceID, error.localizedDescription))
-                giveUpUnlessWanted(deviceID)
+                if generation == opening {
+                    (requestedDeviceID, openError) = (nil, (deviceID, error.localizedDescription))
+                }
             }
+            leases.settle(id, on: activeDevice?.id)
         }
     }
 
@@ -158,16 +138,7 @@ final class OrbitDeviceDockState {
     func forget(_ deviceID: String) {
         guard activeDevice?.id == deviceID else { return }
         (activeDevice, hasAgentLease) = (nil, false)
-    }
-
-    /// Gives a device up unless the dock shows it or is opening it again, which has it for the same owner.
-    private func giveUpUnlessWanted(_ deviceID: String, requestedAs requestID: String? = nil) {
-        let wanted = [activeDevice?.id, requestedDeviceID].compactMap { $0 }
-        guard !wanted.contains(deviceID), !wanted.contains(where: { $0 == requestID }) else { return }
-        givingUp = Task { [leases, givingUp] in
-            await givingUp?.value
-            await leases.giveUpDevice(deviceID)
-        }
+        leases.settle(id, on: nil)
     }
 
     func retry(_ deviceID: String) { open(deviceID: deviceID, openedByAgent: hasAgentLease) }
@@ -183,16 +154,16 @@ final class OrbitDeviceDockState {
         if source == nil || source?.remote != nil { remoteSize = .expanded }
         guard source?.remote == nil else { return }
         generation &+= 1
-        let last = activeDevice?.id
         (localSize, activeDevice, requestedDeviceID, openError, hasAgentLease) = (nil, nil, nil, nil, false)
-        if let last { giveUpUnlessWanted(last) }
+        leases.settle(id, on: nil)
     }
 
     func refreshAgentLease() async {
-        guard localSize != nil, let id = activeDevice?.id else { return }
+        guard localSize != nil, let deviceID = activeDevice?.id else { return }
         let report = await leases.devices(rescanning: true)
-        guard !Task.isCancelled, localSize != nil, activeDevice?.id == id else { return }
-        hasAgentLease = report.activeLeases[id]?.contains(where: { $0 != OrbitDeviceDockView.leaseOwner }) == true
+        guard !Task.isCancelled, localSize != nil, activeDevice?.id == deviceID else { return }
+        hasAgentLease =
+            report.activeLeases[deviceID]?.contains(where: { $0 != OrbitDeviceDockView.leaseOwner }) == true
     }
 
     /// Starts the session of another Mac's device as it comes to this window, in the dock.

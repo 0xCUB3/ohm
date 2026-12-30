@@ -199,7 +199,12 @@ struct OrbitMobileTabMenu: View {
                 if tab.surface == .webPage, let url = page?.live.displayURL ?? savedURL {
                     let copied = browser.core.linkToCopy(url, title: page?.live.title ?? tab.displayTitle)
                     if let cleanURL = copied.url {
-                        ShareLink(item: cleanURL) { Label("Share", systemImage: "square.and.arrow.up") }
+                        Button("Share", systemImage: "square.and.arrow.up") {
+                            actions.run {
+                                MobileBrowserDialogPresenter.present(
+                                    UIActivityViewController(activityItems: [cleanURL], applicationActivities: nil))
+                            }
+                        }
                         Button("Copy Link", systemImage: "doc.on.doc") {
                             actions.run { BrowserPageLinkClipboard.copy(copied) }
                         }

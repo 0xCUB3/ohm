@@ -674,7 +674,7 @@ private struct OrbitCompactAddressPill: View {
                     // At this height it is centered just where the site's icon is, which hides for it.
                     if showsClose {
                         BrowserTabCloseButton(tab: tab, space: space, model: model, height: Self.height)
-                            .frame(maxWidth: .infinity, alignment: .leading).transition(.orbitAtOnce)
+                            .frame(maxWidth: .infinity, alignment: .leading).transition(.identity)
                     }
                 },
                 fieldItems: {

@@ -309,7 +309,7 @@ private struct OrbitTabCellView: View {
                         audio.padding(.trailing, !centered && showsClose ? 31 : 5)
                             .frame(maxWidth: .infinity, alignment: .trailing)
                     }
-                    if showsClose { closeButton(layout).transition(centered ? .orbitAtOnce : .opacity) }
+                    if showsClose { closeButton(layout).transition(centered ? .identity : .opacity) }
                 }
             })
     }
@@ -447,7 +447,9 @@ struct OrbitTabRowView: View {
         )
         .background {
             if isActive || isPartOfActiveSplit {
-                OrbitTabGround(layoutMode: layoutMode).transition(.orbitAtOnce)
+                // It shows and goes at once. Fading, it would stay behind as its row moves on.
+                OrbitTabGround(layoutMode: layoutMode)
+                    .transition(.asymmetric(insertion: .identity, removal: .opacity.animation(.linear(duration: 0.01))))
             } else if isHovered {
                 OrbitTabGround(layoutMode: layoutMode, state: .hovered)
             }
