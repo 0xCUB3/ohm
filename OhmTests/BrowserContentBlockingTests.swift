@@ -1173,6 +1173,43 @@ final class BrowserContentBlockingTests: XCTestCase {
         }
     }
 
+    func testAReloadWaitingForACommitFollowsOnlyThePausedSite() async throws {
+        let site = try await PausableSite()
+        defer { site.close() }
+        let page = try site.openPage()
+        site.delay("/redirect", by: 0.3)
+        /// Pauses the other site while a page of it is on its way to `target`,
+        /// and answers how often `target` then loaded.
+        func loads(redirectingTo target: URL, resuming: Bool = false) async throws -> Int {
+            try site.setBlocks(true, at: site.otherURL)
+            try await site.load(site.url, in: page)
+            let (loaded, count) = (site.loads(of: target), page.completedNavigationCount)
+            let redirect = site.redirect(to: target)
+            page.corePage.load(redirect)
+            for _ in 0..<100 where page.live.documentURL != redirect { try await Task.sleep(for: .milliseconds(2)) }
+            let paused = try XCTUnwrap(
+                SiteContentBlockingSwitch(core: site.core, spaceID: page.spaceID, url: page.live.documentURL))
+            XCTAssertEqual(paused.origin, SiteOrigin(url: site.otherURL))
+            _ = try site.core.send(paused.intent)
+            await site.pool.reconcileContentBlocking()
+            page.reload(after: paused, at: redirect, in: site.core)
+            if resuming { try site.setBlocks(true, at: site.otherURL) }
+            try await waitForNavigation(after: count, on: page)
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(page.webView.url, target)
+            return site.loads(of: target) - loaded
+        }
+
+        let elsewhere = try await loads(redirectingTo: site.url)
+        XCTAssertEqual(elsewhere, 1)
+        let resumed = try await loads(redirectingTo: site.otherURL, resuming: true)
+        XCTAssertEqual(resumed, 1)
+        let within = try await loads(redirectingTo: site.otherURL)
+        XCTAssertEqual(within, 2)
+        let hidden = try await site.hidesAd(in: page)
+        XCTAssertFalse(hidden)
+    }
+
     func testPausingWhileAFormIsSentNeverSendsItTwice() async throws {
         let site = try await PausableSite()
         defer { site.close() }
@@ -1387,8 +1424,9 @@ private struct PausableSite {
 
     init() async throws {
         server = try BrowserPrivacyHTTPServer()
-        server.overrideResponse = { _ in
-            ("200 OK", "Content-Type: text/html\r\nCache-Control: no-cache\r\n", Data(Self.document.utf8))
+        server.overrideResponse = { request in
+            if request.path == "/redirect" { return ("302 Found", "Location: \(request.query ?? "")\r\n", Data()) }
+            return ("200 OK", "Content-Type: text/html\r\nCache-Control: no-cache\r\n", Data(Self.document.utf8))
         }
         try await server.start()
         url = server.url(host: "127.0.0.1", path: "/")
@@ -1417,6 +1455,11 @@ private struct PausableSite {
 
     func delay(_ path: String, by delay: TimeInterval) {
         server.delay = { $0.path == path ? delay : 0 }
+    }
+
+    /// An address of the other site that sends the page on to `url`.
+    func redirect(to url: URL) -> URL {
+        server.url(host: "localhost", path: "/redirect?\(url)")
     }
 
     /// How often a page asked for the document at `url`.

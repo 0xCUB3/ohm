@@ -14,8 +14,10 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
         /// refreshes, unless its response turns out fresh.
         case restored
         /// What blocks on its site changed after WebKit asked for it, when
-        /// WebKit had already settled what its rules hide in it.
-        case blockingChanged
+        /// WebKit had already settled what its rules hide in it. A redirect or
+        /// another change may leave it nothing to follow by the time it
+        /// commits, which `stillApplies` says.
+        case blockingChanged(stillApplies: @MainActor () -> Bool)
     }
 
     // MARK: - Variables
@@ -152,7 +154,7 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
     /// Skips the post-restore reload when WebKit already fetched fresh content
     /// or the restored entry is not an HTTP response.
     func noteRestoredResponse(_ response: URLResponse) {
-        guard commitReload == .restored else { return }
+        guard case .restored = commitReload else { return }
         guard let http = response as? HTTPURLResponse else {
             commitReload = nil
             return
@@ -169,17 +171,19 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
     }
 
     /// Has the document the page is heading to load again once it commits,
-    /// since what blocks on its site changed. One that answers a form stays.
-    func reloadOnCommit() {
+    /// since what blocks on its site changed, if `stillApplies` then. One that
+    /// answers a form stays.
+    func reloadOnCommit(if stillApplies: @escaping @MainActor () -> Bool) {
         guard !sendsForm else { return }
-        commitReload = .blockingChanged
+        commitReload = .blockingChanged(stillApplies: stillApplies)
     }
 
     /// Starts the reload the committed document waits for, keeping a restored
     /// back/forward list intact.
     func reloadOnCommitIfNeeded() -> WKNavigation? {
-        guard commitReload != nil else { return nil }
+        guard let reload = commitReload else { return nil }
         commitReload = nil
+        if case .blockingChanged(let stillApplies) = reload, !stillApplies() { return nil }
         return webView.reload()
     }
 
