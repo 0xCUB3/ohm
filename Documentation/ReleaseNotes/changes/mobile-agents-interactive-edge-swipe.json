@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "mobile-agents-interactive-edge-swipe",
+      "category": "improved",
+      "platforms": ["ios"],
+      "message": "Swiping from the left edge to leave Agents on iPhone now slides the previous webpage in under your finger with the same interactive spring animation as switching tabs."
+    }
+  ]
+}

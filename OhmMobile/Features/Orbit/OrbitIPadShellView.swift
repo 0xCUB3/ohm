@@ -446,7 +446,7 @@ private struct OrbitIPadAgentsSidePanel: View {
                     onChanged: { delta in
                         dismissDragOffset = delta > 0 ? delta : OrbitMobilePageDrag.band(delta, limit: 16)
                     },
-                    onEnded: { projected in
+                    onEnded: { projected, _ in
                         if projected > 90 {
                             model.send(.setAgentsBeside(false))
                         } else {
