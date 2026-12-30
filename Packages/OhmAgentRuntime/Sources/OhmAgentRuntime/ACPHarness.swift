@@ -17,6 +17,7 @@ public actor ACPHarness: WarmSessionHarness {
         let isHandsFree: Bool
         let persistSession: Bool
         let hasOrchestrationTools: Bool
+        let mcpServers: String
 
         init(request: HarnessRequest) {
             hasOrchestrationTools = request.hasOrchestrationTools
@@ -26,6 +27,7 @@ public actor ACPHarness: WarmSessionHarness {
                 request.effectivePermissionMode, request.policyContext.trustDialMode == .handsFree,
                 request.persistSession
             )
+            mcpServers = OhmUserMCPServer.fingerprint(of: request.activeMCPServers)
         }
     }
 
@@ -204,7 +206,9 @@ public actor ACPHarness: WarmSessionHarness {
     // MARK: - Actions - Lifecycle
 
     public func prewarm(request: HarnessRequest) async {
-        guard request.persistSession, warm.streamTask == nil, canRun(request) else { return }
+        // The person's MCP servers don't start before they have asked for something.
+        guard request.persistSession, warm.streamTask == nil, canRun(request), request.activeMCPServers.isEmpty
+        else { return }
         let (key, resumeID) = (WarmKey(request: request), resumeID(for: request))
         await prewarm(key: key) { harness in
             guard case .success(let child) = harness.spawnAgent(for: request) else { return nil }
@@ -347,7 +351,9 @@ public actor ACPHarness: WarmSessionHarness {
             outcome = Self.outcome(
                 finalText: updates.finalText, fallbackText: updates.lastAnswerText,
                 stopReason: result["stopReason"] as? String, agentName: displayName,
-                deniedPermission: turn.deniedPermission, hasWorkingDirectory: turn.request.workingDirectory != nil)
+                deniedPermission: turn.deniedPermission,
+                // A folder wouldn't have helped when it was a tool of the person's own server they declined.
+                hasWorkingDirectory: turn.request.workingDirectory != nil || !turn.request.activeMCPServers.isEmpty)
             if request.persistSession, !Task.isCancelled || wasInterrupted, session.isRunning {
                 (session.hasInstructions, session.didFallbackFromResume, parkedSession) = (true, false, session)
             }
@@ -415,7 +421,9 @@ public actor ACPHarness: WarmSessionHarness {
                 + arguments.filter { allowSkipPermissions || !$0.contains("dangerously-skip-permissions") },
             environment: Self.childEnvironment(
                 nonce: request.mcpNonce,
-                extraEnvironment: extraEnvironment.merging(guardSetup?.environment(acpMode) ?? [:]) { $1 },
+                extraEnvironment: extraEnvironment.merging(
+                    guardSetup?.environment(acpMode, request.asksForMCPTools ? request.activeMCPServers : []) ?? [:]
+                ) { $1 },
                 strippedEnvironmentKeys: strippedEnvironmentKeys),
             workingDirectory: request.spawnDirectory)
     }
@@ -452,7 +460,8 @@ public actor ACPHarness: WarmSessionHarness {
         }
         let mcpServers = Self.buildMCPServersPayload(
             ohmExecutablePath: ohmExecutablePath, ohmMCPBaseArgs: ohmMCPBaseArgs,
-            socketPath: request.mcpSocketPath, nonce: request.mcpNonce)
+            socketPath: request.mcpSocketPath, nonce: request.mcpNonce, userServers: request.activeMCPServers,
+            remoteKinds: Self.remoteMCPKinds(in: initResult))
         let cwd = request.spawnDirectory.path
         let acpMode = Self.effectiveACPMode(for: request)
         let sessionPermissionMode: HarnessPermissionMode =
@@ -756,10 +765,20 @@ public actor ACPHarness: WarmSessionHarness {
     static func combinedPrompt(for request: HarnessRequest) -> String { combinedPromptText(for: request) }
 
     static func buildMCPServersPayload(
-        ohmExecutablePath: String, ohmMCPBaseArgs: [String], socketPath: String?, nonce: String?
+        ohmExecutablePath: String, ohmMCPBaseArgs: [String], socketPath: String?, nonce: String?,
+        userServers: [OhmUserMCPServer] = [], remoteKinds: Set<OhmUserMCPServer.RemoteKind> = []
     ) -> [[String: Any]] {
-        MCPSpec(command: ohmExecutablePath, baseArgs: ohmMCPBaseArgs, socketPath: socketPath, nonce: nonce)
-            .map { [["name": "ohm", "command": $0.command, "args": $0.args, "env": $0.envEntries]] } ?? []
+        let ohm = MCPSpec(command: ohmExecutablePath, baseArgs: ohmMCPBaseArgs, socketPath: socketPath, nonce: nonce)
+            .map { ["name": "ohm", "command": $0.command, "args": $0.args, "env": $0.envEntries] as [String: Any] }
+        return [ohm].compactMap(\.self)
+            + userServers.filter { $0.isUsable(byACPAgentWith: remoteKinds) }.map { $0.resolved().acpEntry }
+    }
+
+    /// The servers at an address the agent says it can reach.
+    static func remoteMCPKinds(in initializeResult: [String: Any]) -> Set<OhmUserMCPServer.RemoteKind> {
+        let capabilities = initializeResult["agentCapabilities"] as? [String: Any]
+        let mcp = capabilities?["mcpCapabilities"] as? [String: Any]
+        return Set(OhmUserMCPServer.RemoteKind.allCases.filter { mcp?[$0.rawValue] as? Bool == true })
     }
 
     /// What a turn's `session/update` notifications have said so far.
@@ -1075,7 +1094,7 @@ public actor ACPHarness: WarmSessionHarness {
                 if let requestID = obj["id"] {
                     let reply = await Self.reply(
                         toAgentRequest: requestMethod, id: requestID, params: obj["params"],
-                        for: turn.request, clock: turn.clock)
+                        for: turn.request, wrapsMCPCalls: guardSetup?.wrapsMCPCalls == true, clock: turn.clock)
                     if reply.deniedPermission { turn.deniedPermission = true }
                     _ = SubprocessLifecycle.writeJSONLine(reply.payload, to: child.inWriteFD)
                 } else if !hears(obj, from: child, in: Self.effectiveACPMode(for: turn.request)), !hearsJob(in: obj) {
@@ -1115,23 +1134,42 @@ public actor ACPHarness: WarmSessionHarness {
         return first
     }
 
-    /// True when the ACP permission request carries verified Ohm MCP server provenance metadata.
-    /// Display titles, unverified tool-name prefixes, and arbitrary `rawInput`/`args` keys on non-MCP
-    /// tool calls never bypass Guard Mode approval.
-    static func isOhmMCPToolCall(_ toolCall: [String: Any]?, hasOhmMCP: Bool = true) -> Bool {
+    /// Whether anything in a permission request says that the tool is an MCP server's, whichever server that is.
+    private static func isMCPToolCall(_ toolCall: [String: Any]?) -> Bool {
+        let parts =
+            [toolCall]
+            + ["_meta", "rawInput", "args"].map { toolCall?[$0] as? [String: Any] }
+        let names = [toolCall?["name"], toolCall?["toolName"], toolCall?["title"]].map(normalizedLower)
+        return normalizedLower(toolCall?["kind"]) == "mcp"
+            || names.contains { $0 == "call_mcp_tool" || $0.hasPrefix("mcp__") }
+            || parts.contains { !mcpServerNames(in: $0).isEmpty }
+    }
+
+    /// Whether the agent itself says that a permission request is for a tool of Ohm's server: in its own fields or
+    /// `_meta`, or, when it `wrapsMCPCalls`, by the server its wrapper is to call.
+    ///
+    /// Titles, tool names and what a tool is given come from a server or the model, so they never speak for Ohm. They
+    /// do speak against it: one that names another server, or one of `otherServers`, makes the call that server's.
+    static func isOhmMCPToolCall(
+        _ toolCall: [String: Any]?, hasOhmMCP: Bool = true, wrapsMCPCalls: Bool = false, otherServers: [String] = []
+    ) -> Bool {
         guard hasOhmMCP, let toolCall else { return false }
-        let top = mcpServerNames(in: toolCall)
-        let meta = mcpServerNames(in: toolCall["_meta"] as? [String: Any])
-        let input =
-            mcpServerNames(in: toolCall["rawInput"] as? [String: Any])
-            + mcpServerNames(in: toolCall["args"] as? [String: Any])
-        let names = [toolCall["name"], toolCall["toolName"]]
-            .compactMap { SubprocessLifecycle.sanitizedNonEmpty($0 as? String)?.lowercased() }
-        let isWrapper =
-            (!names.isEmpty && names.allSatisfy { $0 == "call_mcp_tool" })
-            || normalizedLower(toolCall["kind"]) == "mcp"
-        let provenance = top + meta + (isWrapper ? input : [])
-        return !provenance.isEmpty && (top + meta + input).allSatisfy { $0 == "ohm" }
+        let own = mcpServerNames(in: toolCall) + mcpServerNames(in: toolCall["_meta"] as? [String: Any])
+        let inputs = ["rawInput", "args"].compactMap { toolCall[$0] as? [String: Any] }
+        let names = ["name", "toolName", "title"].map { normalizedLower(toolCall[$0]) }.filter { !$0.isEmpty }
+        let isWrappedCall =
+            wrapsMCPCalls && normalizedLower(toolCall["name"]) == "call_mcp_tool" && !inputs.isEmpty
+            && inputs.allSatisfy { $0["ServerName"] as? String == ExternalAgentSetup.serverName }
+        // The wrapper's own name says nothing of a server, though one may be called `call`.
+        let isOthers = names.contains { name in
+            if isWrappedCall, name == "call_mcp_tool" { return false }
+            return name.hasPrefix("mcp__") && !name.hasPrefix("mcp__ohm__")
+                || otherServers.contains { server in
+                    ["_", "/", ":", "."].contains { name.hasPrefix(server.lowercased() + $0) }
+                }
+        }
+        return !isOthers && (!own.isEmpty || isWrappedCall)
+            && (own + inputs.flatMap(mcpServerNames(in:))).allSatisfy { $0 == ExternalAgentSetup.serverName }
     }
 
     private static func canonicalizeWithAncestors(_ url: URL) -> URL? {
@@ -1209,7 +1247,7 @@ public actor ACPHarness: WarmSessionHarness {
     /// Auto with an attached folder auto-allows read-only kinds, verified Ohm MCP calls, and edits inside that folder.
     static func reply(
         toAgentRequest method: String, id: Any, params: Any?,
-        for request: HarnessRequest, clock: ActivityClock = ActivityClock()
+        for request: HarnessRequest, wrapsMCPCalls: Bool = false, clock: ActivityClock = ActivityClock()
     ) async -> (payload: [String: Any], deniedPermission: Bool) {
         guard method == "session/request_permission" else {
             return (OhmMCPProtocol.error(id: id, code: -32601, message: "Method not found: \(method)"), false)
@@ -1220,13 +1258,19 @@ public actor ACPHarness: WarmSessionHarness {
         let kind = (toolCall?["kind"] as? String)?.lowercased() ?? ""
         let isUnrestricted =
             request.effectivePermissionMode == .fullAccess && request.policyContext.trustDialMode == .handsFree
+        // The agent names the kind and the files of a call, which say nothing of what another server's tool does. Not
+        // every agent names the server, so beside the person's own servers only Ohm's calls are known for what they are.
+        let isAgentsOwn = request.activeMCPServers.isEmpty && !isMCPToolCall(toolCall)
         let isAutoFolderEdit =
-            request.effectivePermissionMode == .fullAccess && !isUnrestricted
+            isAgentsOwn && request.effectivePermissionMode == .fullAccess && !isUnrestricted
             && autoEditPermissionKinds.contains(kind)
             && isToolCallInsideFolder(toolCall, folder: request.workingDirectory)
         var allow =
-            isUnrestricted || guardAllowedPermissionKinds.contains(kind)
-            || isOhmMCPToolCall(toolCall, hasOhmMCP: request.hasOhmMCP) || isAutoFolderEdit
+            isUnrestricted || isAgentsOwn && guardAllowedPermissionKinds.contains(kind)
+            || isAutoFolderEdit
+            || isOhmMCPToolCall(
+                toolCall, hasOhmMCP: request.hasOhmMCP, wrapsMCPCalls: wrapsMCPCalls,
+                otherServers: request.activeMCPServers.map(\.name))
         let wasPrompted = !allow
         if wasPrompted {
             allow = await request.allows(makeApprovalRequest(toolCall: toolCall, kind: kind), clock: clock)

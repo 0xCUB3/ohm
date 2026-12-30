@@ -293,7 +293,7 @@ struct OrbitTopbarView: View {
     private static let swap = AnyTransition.asymmetric(
         insertion: .opacity, removal: .opacity.animation(.linear(duration: 0.01)))
     private static var openPill: some View {
-        OrbitSelectedTabPill().frame(height: 32).transition(.opacity)
+        OrbitSelectedTabPill().frame(height: OrbitSidebarMetrics.rowHeight).transition(.opacity)
     }
 
     // MARK: - Variables
@@ -699,7 +699,8 @@ private struct OrbitCompactAddressPill: View {
         .draggable(OrbitTabDragTracker.shared.beginDrag(dragItem))
         .overlay(alignment: .leading) {
             if showsClose {
-                BrowserTabCloseButton(tab: tab, space: space, model: model, isShown: true).transition(.opacity)
+                BrowserTabCloseButton(tab: tab, space: space, model: model, height: OrbitSidebarMetrics.rowHeight)
+                    .transition(.opacity)
             }
         }
         .onHover { hovering in
@@ -788,12 +789,14 @@ struct OrbitSelectedTabPill: View {
 struct OrbitDownloadsButton: View {
     let model: BrowserRootModel
     var arrowEdge: Edge = .bottom
+    var alwaysShown = false
 
     private var unlockedSpace: SpaceModel? {
         model.browser.shownSpace.flatMap { model.spaceAccess.isLocked($0) ? nil : $0 }
     }
     var isShown: Bool {
-        unlockedSpace != nil && (!model.selectedUtilityDownloads.isEmpty || model.chrome.isDownloadsPresented)
+        unlockedSpace != nil
+            && (alwaysShown || !model.selectedUtilityDownloads.isEmpty || model.chrome.isDownloadsPresented)
     }
 
     private func canAccessDownloads(spaceID: UUID, profileID: UUID) -> Bool {
@@ -814,7 +817,7 @@ struct OrbitDownloadsButton: View {
     var body: some View {
         if unlockedSpace != nil {
             let items = model.selectedUtilityDownloads
-            if !items.isEmpty || model.chrome.isDownloadsPresented {
+            if alwaysShown || !items.isEmpty || model.chrome.isDownloadsPresented {
                 let isPresented = Binding(
                     get: { model.chrome.isDownloadsPresented && unlockedSpace != nil },
                     set: { model.chrome.isDownloadsPresented = $0 && unlockedSpace != nil })

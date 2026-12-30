@@ -2964,6 +2964,44 @@ final class BrowserAskArchiveTests: XCTestCase {
         guard CGImageDestinationFinalize(destination) else { throw CocoaError(.fileWriteUnknown) }
     }
 
+    func testRepositoryLinksFollowTheChatHostAndLeaveMarkdownDestinationsAlone() throws {
+        let store = makeStore()
+        store.sites = OrbitAskSites(core: OhmKernel.hostingPages()) { _ in false }
+        let host = UUID()
+        let path = "/work/app"
+        let thread = BrowserAskThread(id: UUID(), title: "App", hostDeviceID: host, workspacePath: path)
+        let turn = BrowserAskTurn(id: UUID(), prompt: "Where?")
+        let source = ##"👋 #1303 `#1303` [#1303](https://other.test) \#1303 **#42**"##
+        func rendered() throws -> NSAttributedString {
+            let prose = OrbitAskProse(
+                metrics: OrbitAskTextMetrics(size: 14), colorScheme: .light, links: store.links(of: turn, in: thread))
+            guard case .text(let parts)? = prose.sections(of: [.paragraph(source)]).first else {
+                throw CocoaError(.formatting)
+            }
+            return try XCTUnwrap(parts.first)
+        }
+        let repo = try XCTUnwrap(ChatRepository(remoteURL: "git@github.com:Team/App.git"))
+        store.folders[path] = ChatFolder(path: path, webRepository: repo)
+        let before = try rendered()
+        let first = (before.string as NSString).range(of: "#1303").location
+        XCTAssertNil(before.attribute(.link, at: first, effectiveRange: nil))
+
+        store.macModels[host, default: .init()].entries = [ChatFolder(path: path, webRepository: repo)]
+        let after = try rendered()
+        XCTAssertEqual(after.string, "👋 #1303 #1303 #1303 #1303 #42")
+        var links: [String] = []
+        after.enumerateAttribute(.link, in: NSRange(location: 0, length: after.length)) { value, range, _ in
+            guard let url = value as? URL else { return }
+            links.append("\(range.location) \(url.absoluteString)")
+        }
+        XCTAssertEqual(
+            links,
+            [
+                "3 https://github.com/Team/App/issues/1303", "15 https://other.test",
+                "27 https://github.com/Team/App/issues/42",
+            ])
+    }
+
     func testALinkWithAnIconIsCopiedAndFoundAsTheReplyWroteIt() {
         let store = makeStore()
         let sites = OrbitAskSites(core: OhmKernel.hostingPages()) { _ in false }

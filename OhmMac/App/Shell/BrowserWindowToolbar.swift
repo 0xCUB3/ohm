@@ -209,10 +209,12 @@ final class BrowserWindowToolbar: NSObject {
         guard let panes = (askSplit?.delegate as? NSSplitViewController)?.splitViewItems,
             let page = panes.first, let ask = panes.last
         else { return }
-        let width =
-            state.style == .items
-            ? BrowserToolbarState.minimumPageWidth
-            : NSSplitViewItem.unspecifiedDimension
+        let width: CGFloat =
+            switch state.style {
+            case .items: BrowserToolbarState.minimumPageWidth
+            case .titleBar: state.verticalPageMinimum
+            case .none: NSSplitViewItem.unspecifiedDimension
+            }
         if page.minimumThickness != width { page.minimumThickness = width }
         if ask.collapseBehavior != .useConstraints { ask.collapseBehavior = .useConstraints }
     }

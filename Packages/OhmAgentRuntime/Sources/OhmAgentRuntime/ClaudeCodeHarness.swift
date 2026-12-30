@@ -21,6 +21,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         let fastMode: Bool
         let compactLimit: AskCompactionLimit?
         let systemPrompt: String
+        let mcpServers: String
 
         init(request: HarnessRequest) {
             sessionID = request.persistSession ? request.sessionID : nil
@@ -34,6 +35,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             fastMode = request.fastMode
             compactLimit = request.compactLimit
             systemPrompt = request.staticResolvedSystemInstructions ?? ""
+            mcpServers = OhmUserMCPServer.fingerprint(of: request.activeMCPServers)
         }
     }
 
@@ -307,7 +309,8 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
     // MARK: - Actions - Lifecycle
 
     public func prewarm(request: HarnessRequest) async {
-        guard request.persistSession, warm.streamTask == nil else { return }
+        // The person's MCP servers don't start before they have asked for something.
+        guard request.persistSession, warm.streamTask == nil, request.activeMCPServers.isEmpty else { return }
         let key = WarmKey(request: request)
         let resumeID = resumeID(for: request)
         await prewarm(key: key) { harness in
@@ -596,8 +599,10 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
     }
 
     private nonisolated func runOneShotTurn(
-        _ request: HarnessRequest, generation: Int, continuation: AsyncStream<HarnessEvent>.Continuation
+        _ original: HarnessRequest, generation: Int, continuation: AsyncStream<HarnessEvent>.Continuation
     ) async throws {
+        // It can't ask before a tool runs.
+        let request = original.isFullAccess ? original : original.withoutMCPServers()
         let (configDirectory, mcpConfigPath) = try Self.makeMCPConfig(
             ohmPath: ohmBinaryPath, baseMCPArgs: ohmMCPBaseArgs, request: request)
         await setTurnConfigDirectory(configDirectory)
@@ -648,7 +653,11 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             return true
         }
         let approval = (question["tool_name"] as? String).map { tool in
-            AgentApprovalRequest.ofOwnTool(
+            if tool.hasPrefix("mcp__") {
+                let name = tool.dropFirst("mcp__".count).replacing("__", with: " ", maxReplacements: 1)
+                return AgentApprovalRequest.ofMCPTool(tool, summary: "Use \(name)", arguments: input)
+            }
+            return AgentApprovalRequest.ofOwnTool(
                 tool, command: input["command"] as? String,
                 path: (input["file_path"] ?? input["notebook_path"] ?? input["path"]) as? String,
                 isReading: ["Read", "Glob", "Grep"].contains(tool),
@@ -698,14 +707,15 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
 
     static func makeMCPConfig(
         ohmPath: String, baseMCPArgs: [String], request: HarnessRequest,
-        writer: (String, [String], String, String?) throws -> (URL, URL) = writeMCPConfig
+        writer: (String, [String], String, String?, [OhmUserMCPServer]) throws -> (URL, URL) = writeMCPConfig
     ) throws -> (URL?, String?) {
         guard let socketPath = request.mcpSocketPath else { return (nil, nil) }
         guard !socketPath.isEmpty else {
             throw CocoaError(
                 .fileWriteInvalidFileName, userInfo: [NSLocalizedDescriptionKey: "Ohm MCP socket path is empty"])
         }
-        let (dir, configFile) = try writer(ohmPath, baseMCPArgs, socketPath, request.mcpNonce)
+        let (dir, configFile) = try writer(
+            ohmPath, baseMCPArgs, socketPath, request.mcpNonce, request.activeMCPServers)
         return (dir, configFile.path)
     }
 
@@ -961,8 +971,10 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             if hasMCP { args += ["--allowedTools", "mcp__ohm__*"] }
             args += ["--tools", tools.joined(separator: ","), "--disable-slash-commands"]
             if !hasMCP { args.append("--strict-mcp-config") }
-            if mode != .guardMode { args += ["--permission-mode", "default"] }
-            if asks { args += ["--permission-prompt-tool", "stdio"] }
+            let asksForMCPTools = request.asksForMCPTools && inputFormatStreamJSON
+            // The person's own default may let Claude use any tool.
+            if mode != .guardMode || !request.activeMCPServers.isEmpty { args += ["--permission-mode", "default"] }
+            if asks || asksForMCPTools { args += ["--permission-prompt-tool", "stdio"] }
         }
         if !request.persistSession && request.resumeSessionID == nil { args.append("--no-session-persistence") }
         if !inputFormatStreamJSON { args += ["--", request.prompt] }
@@ -972,10 +984,16 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
     private static func settings(for request: HarnessRequest) -> String {
         var settings: [String: Any] = ["fastMode": request.fastMode, "showThinkingSummaries": true]
         if let files = request.folderInstructions?.ruleFiles, !files.isEmpty { settings["claudeMdExcludes"] = files }
+        var askedTools: [String] = []
         if [.readFolder, .askInFolder].contains(request.effectivePermissionMode) {
             settings["disableAllHooks"] = true
-            settings["permissions"] = ["ask": changingTools]
+            askedTools = changingTools
         }
+        // Asking outranks a rule in the person's own settings that would let a tool run in every mode.
+        if request.effectivePermissionMode != .fullAccess || request.policyContext.trustDialMode != .handsFree {
+            askedTools += request.activeMCPServers.map { "mcp__\($0.name)__*" }
+        }
+        if !askedTools.isEmpty { settings["permissions"] = ["ask": askedTools] }
         return OhmJSON.string(settings)
     }
 
@@ -1037,18 +1055,19 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
     }
 
     static func writeMCPConfig(
-        ohmBinaryPath: String, ohmMCPBaseArgs: [String] = ["mcp"], socketPath: String, nonce: String?
+        ohmBinaryPath: String, ohmMCPBaseArgs: [String] = ["mcp"], socketPath: String, nonce: String?,
+        userServers: [OhmUserMCPServer] = []
     ) throws -> (URL, URL) {
         guard
             let spec = MCPSpec(
                 command: ohmBinaryPath, baseArgs: ohmMCPBaseArgs, socketPath: socketPath, nonce: nonce)
         else { throw CocoaError(.fileWriteInvalidFileName) }
         let dir = try SubprocessLifecycle.makePrivateTempDir(prefix: "ohm-claude-mcp")
-        let payload: [String: Any] = [
-            "mcpServers": ["ohm": ["command": spec.command, "args": spec.args, "env": spec.env]]
-        ]
+        var servers: [String: Any] = Dictionary(
+            userServers.map { ($0.name, $0.resolved().claudeEntry) }, uniquingKeysWith: { first, _ in first })
+        servers["ohm"] = ["command": spec.command, "args": spec.args, "env": spec.env]
         let data = try JSONSerialization.data(
-            withJSONObject: payload, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+            withJSONObject: ["mcpServers": servers], options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         return (dir, try SubprocessLifecycle.writePrivateFile(data, named: "mcp-config.json", in: dir))
     }
 }

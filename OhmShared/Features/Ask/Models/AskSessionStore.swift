@@ -1898,6 +1898,33 @@ final class AskSessionStore {
         }.map(makeShellSummary(of:))
     }
 
+    /// Search the Space across all hosts using only the metadata kept for cold chats.
+    func sidebarChats(in spaceID: UUID, matching query: String) -> TriageBuckets {
+        _ = shellStatusVersion
+        var result = TriageBuckets()
+        for chat in _threads {
+            guard chat.isListedChat, !chat.isArchived, !chat.isEphemeralOffload,
+                self.spaceID(of: chat) == spaceID, isVisible(chat),
+                query.isEmpty || chat.title.localizedStandardContains(query)
+                    || chat.contextLabel?.localizedStandardContains(query) == true
+                    || chat.shortLiveSummary.localizedStandardContains(query)
+                    || chat.turns.last?.promptPreview.localizedStandardContains(query) == true
+            else { continue }
+            let state = effectiveLifecycleStateSnapshot(of: chat)
+            if state == .settled {
+                result.settled.append(chat)
+            } else if chat.isPinned {
+                result.pinned.append(chat)
+            } else if state.showsSpinner || state == .needsInput || state == .waiting {
+                result.working.append(chat)
+            } else {
+                result.active.append(chat)
+            }
+        }
+        result.settled.sort { ($0.settledAt ?? $0.updatedAt) > ($1.settledAt ?? $1.updatedAt) }
+        return result
+    }
+
     func shellStatusSummaries(in spaceID: UUID? = nil) -> [AskShellThreadSummary] {
         _ = shellStatusVersion
         return filteredShellStatusThreads(in: spaceID).map(makeShellSummary(of:))
@@ -4618,6 +4645,7 @@ final class AskSessionStore {
             for (path, exists) in available where self.folderAvailability[path] != exists {
                 self.folderAvailability[path] = exists
             }
+            await self.readFolderFacts(at: Set(resolved.values))
         }
     }
 

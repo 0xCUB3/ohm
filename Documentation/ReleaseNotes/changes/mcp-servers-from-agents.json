@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "mcp-servers-from-agents",
+      "category": "new",
+      "platforms": ["mac"],
+      "message": "Manage custom MCP servers in Agents settings and copy servers already configured in Claude Code, Codex, Cursor, Antigravity, Gemini CLI, OpenCode, Pi, Windsurf, or Zed without changing their files."
+    }
+  ]
+}

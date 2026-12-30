@@ -626,6 +626,16 @@ final class AskSessionStoreLazyArchiveTests: XCTestCase {
         XCTAssertNil(store.hydratedThreadSnapshot(cold.id))
         XCTAssertEqual(store.visibleThreadMetadata(cold.id)?.isCold, true)
 
+        let matches = store.sidebarChats(in: spaceID, matching: cold.title.lowercased())
+        XCTAssertEqual(matches.active.map(\.id), [cold.id])
+        XCTAssertEqual(store.sidebarChats(in: spaceID, matching: "reply 9").active.map(\.id), [cold.id])
+        XCTAssertEqual(store.sidebarChats(in: spaceID, matching: "prompt 9").active.map(\.id), [cold.id])
+        XCTAssertTrue(store.sidebarChats(in: UUID(), matching: cold.title).active.isEmpty)
+        store.isSpaceLocked = { $0 == spaceID }
+        XCTAssertTrue(store.sidebarChats(in: spaceID, matching: cold.title).active.isEmpty)
+        store.isSpaceLocked = { _ in false }
+        XCTAssertFalse(store.isThreadHydrated(cold.id))
+
         store.show(cold.id)
         XCTAssertEqual(store.shown[spaceID], .chat(cold.id))
         XCTAssertFalse(store.isThreadHydrated(cold.id))
@@ -637,6 +647,42 @@ final class AskSessionStoreLazyArchiveTests: XCTestCase {
         XCTAssertTrue(store.isThreadHydrated(cold.id))
         XCTAssertFalse(store.isThreadHydrating(cold.id))
         XCTAssertEqual(store.hydratedThreadSnapshot(cold.id)?.turns.first?.prompt, "Prompt 9")
+    }
+
+    func testSidebarSearchKeepsTheSameVisiblePromptPreviewAfterHydration() throws {
+        let spaceID = UUID()
+        var threads = makeThreads(count: 10)
+        threads[9].spaceID = spaceID
+        threads[9].turns[0].prompt = "Visible" + String(repeating: "a", count: 153) + "BeyondLimit"
+        threads[8].spaceID = spaceID
+        threads[8].turns[0].prompt = "Visible" + BrowserAskTurn.contextMarker + "HiddenContext"
+        archive.write(threads)
+        let store = makeStore()
+        func checkPreview() {
+            XCTAssertEqual(store.sidebarChats(in: spaceID, matching: "Visible").active.count, 2)
+            XCTAssertTrue(store.sidebarChats(in: spaceID, matching: "BeyondLimit").isEmpty)
+            XCTAssertTrue(store.sidebarChats(in: spaceID, matching: "HiddenContext").isEmpty)
+        }
+        checkPreview()
+        for chat in threads.suffix(2) {
+            XCTAssertFalse(store.isThreadHydrated(chat.id))
+            store.hydrateInPlace(chat.id)
+            XCTAssertTrue(store.isThreadHydrated(chat.id))
+        }
+        checkPreview()
+    }
+
+    func testMovingAChatRechecksSpaceAccessAfterTheMenuOpens() throws {
+        let spaceID = UUID()
+        var chat = try XCTUnwrap(makeThreads(count: 1).first)
+        chat.spaceID = spaceID
+        let store = makeStore()
+        store.threads = [chat]
+        let mac = BrowserAskHost(id: UUID(), name: "Mac", symbol: "desktopcomputer", isReachable: true)
+        XCTAssertNotNil(store.visibleThreadMetadata(chat.id))
+        store.isSpaceLocked = { $0 == spaceID }
+        store.move(chat.id, to: mac)
+        XCTAssertNil(store.moves[chat.id])
     }
 
     func testSendingWhileColdOrFailedHydrationDoesNotClearDraftOrReportAccepted() throws {

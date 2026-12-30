@@ -32,6 +32,7 @@ struct OrbitSpacePickerButton: View {
     let privateBrowsing: MobilePrivateBrowsingSwitch
     var isInToolbar = false
     var isInMenu = false
+    var showsSpaceName = false
     private var currentSpace: SpaceModel? { model.browser.shownSpace }
 
     var body: some View {
@@ -55,10 +56,17 @@ struct OrbitSpacePickerButton: View {
                 if isInToolbar { OrbitIPadCustomizeToolbarButton(model: model) }
             }.labelStyle(.titleAndIcon)
         } label: {
-            Label(
-                isInMenu ? String(localized: "Spaces") : currentSpace?.settings.name ?? String(localized: "Space"),
-                systemImage: model.browser.isPrivateBrowsing ? "hand.raised" : "square.grid.2x2"
-            ).lineLimit(1)
+            let name = currentSpace?.settings.name ?? String(localized: "Space")
+            let symbol = model.browser.isPrivateBrowsing ? "hand.raised" : "square.grid.2x2"
+            if showsSpaceName {
+                HStack(spacing: 6) {
+                    Image(systemName: symbol)
+                    Text(verbatim: name).lineLimit(1)
+                    Image(systemName: "chevron.down").font(.caption2.bold())
+                }
+            } else {
+                Label(isInMenu ? String(localized: "Spaces") : name, systemImage: symbol).lineLimit(1)
+            }
         }.accessibilityLabel(Text("Switch Space"))
             .accessibilityValue(
                 model.browser.isPrivateBrowsing
@@ -384,91 +392,32 @@ private struct OrbitMobileFolderIcon: View {
     }
 }
 
-/// A Space's tabs or its agents' chats in the iPad sidebar. The tab it shows decides which, so any way to a tab or a chat
-/// moves the switch along.
+/// The regular-width sidebar keeps the tab list and chats independently scrollable.
 struct OrbitIPadSpaceList: View {
-    // MARK: - Types
-
-    private enum Side { case tabs, agents }
-
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
     let space: SpaceModel
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var colorScheme
-    @Namespace private var sideSelection
-
-    private var side: Binding<Side> {
-        Binding(
-            get: { model.showsAgents ? .agents : .tabs },
-            set: { if $0 == .agents { model.showAsk() } else { model.showTabs() } })
-    }
+    @Binding var filteringChats: Bool
 
     // MARK: - Body
 
     var body: some View {
-        let showsAgents = model.showsAgents
-        VStack(spacing: 0) {
-            if model.switchesToAgents { sideSwitch }
-            ZStack {
-                if showsAgents {
-                    OrbitMobileAskChatList(model: model).transition(.opacity)
-                } else {
-                    OrbitUnboxedTabListView(model: model, space: space).transition(.opacity)
-                }
+        OrbitSidebarStream(space: space, offersAgents: model.offersSidebarAgents, newTab: model.openNewTabAndSearch) {
+            OrbitMobileRecentlyClosedMenu(model: model)
+        } tabs: {
+            OrbitUnboxedTabListView(model: model, space: space)
+        } agents: {
+            if let ask = model.askStore {
+                OrbitSidebarAgents(
+                    ask: ask, browser: model.browser, spaceID: space.id, filtering: $filteringChats,
+                    selectedID: model.showsAgents ? model.shownChatID : nil,
+                    open: { model.showAsk(.chat($0), focus: false) },
+                    start: { model.showAsk(.new, focus: true) }, perform: model.perform)
             }
-            .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: showsAgents)
         }
-    }
-
-    // MARK: - Actions - Subviews
-
-    private var sideSwitch: some View {
-        let selected = side.wrappedValue
-        let inactiveStyle = Color.primary.opacity(colorScheme == .dark ? 0.78 : 0.70)
-        let selectedFill = colorScheme == .dark ? Color.white.opacity(0.16) : Color(uiColor: .systemBackground)
-        return HStack(spacing: 0) {
-            sideButton(
-                title: "Tabs", tag: .tabs, isSelected: selected == .tabs, inactive: inactiveStyle, fill: selectedFill)
-            sideButton(
-                title: "Agents", tag: .agents, isSelected: selected == .agents, inactive: inactiveStyle,
-                fill: selectedFill, showsDot: true)
-        }
-        .padding(3)
-        .frame(height: 44)
-        .background(OrbitMobileTokens.fieldFill(for: colorScheme), in: .capsule)
-        .overlay {
-            Capsule().strokeBorder(OrbitMobileTokens.fieldLine(for: colorScheme), lineWidth: 0.5)
-        }
-        .animation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion), value: selected)
-        .padding(.horizontal, 12).padding(.vertical, 6)
-    }
-
-    private func sideButton(
-        title: LocalizedStringKey, tag: Side, isSelected: Bool, inactive: Color, fill: Color, showsDot: Bool = false
-    ) -> some View {
-        Button {
-            side.wrappedValue = tag
-        } label: {
-            HStack(spacing: 5) {
-                Text(title)
-                if showsDot { OrbitMobileAgentsDot(model: model) }
-            }
-            .font(.subheadline.weight(isSelected ? .semibold : .medium))
-            .foregroundStyle(isSelected ? Color.primary : inactive)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background {
-                if isSelected {
-                    Capsule().fill(fill)
-                        .shadow(color: .black.opacity(colorScheme == .dark ? 0 : 0.08), radius: 2, y: 1)
-                        .matchedGeometryEffect(id: "sidebarSideSelection", in: sideSelection)
-                }
-            }
-            .contentShape(.capsule)
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .id(space.id)
+        .task(id: model.offersSidebarAgents) { if model.offersSidebarAgents { _ = model.ohm?.activate() } }
     }
 }
 
@@ -484,7 +433,7 @@ struct OrbitMobileAgentsDot: View {
 
     /// The most pressing state there is to tell of. A failure the person saw is no news.
     private var state: BrowserAskLifecycleState? {
-        guard model.switchesToAgents, let space = model.browser.shownSpace else { return nil }
+        guard model.offersSidebarAgents, let space = model.browser.shownSpace else { return nil }
         return model.askStore?.shellStatusSummaries(in: space.id).first {
             guard isForOtherChats else { return $0.lifecycleState != .failed || $0.hasUnread }
             return $0.id != model.presentation.threadID && ($0.lifecycleState == .needsInput || $0.hasUnread)
@@ -497,24 +446,6 @@ struct OrbitMobileAgentsDot: View {
         if let state {
             Circle().fill(ohmAccent).frame(width: 6, height: 6).accessibilityLabel(Text(verbatim: state.title))
         }
-    }
-}
-
-/// The row that starts a new tab or a new chat, over a list of them.
-struct OrbitIPadNewItemRow: View {
-    let title: LocalizedStringKey
-    let symbol: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: OrbitMobileTabListRow.iconTitleSpacing) {
-                Image(systemName: symbol).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
-                    .frame(width: OrbitMobileTabListRow.iconColumnWidth)
-                Text(title).font(.subheadline.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
-                Spacer(minLength: 0)
-            }.orbitListRowFrame(leading: OrbitMobileTabListRow.horizontalPadding)
-        }.buttonStyle(.plain).tint(.primary)
     }
 }
 
@@ -537,15 +468,11 @@ struct OrbitUnboxedTabListView: View {
                 }
                 ForEach(savedEntries) { row($0, selectedTabID: selectedTabID) }
                 if !savedEntries.isEmpty { sectionSeparatorRow }
-                OrbitIPadNewItemRow(title: "New Tab", symbol: "plus", action: model.openNewTabAndSearch)
-                    .modifier(OrbitMobileBareRow())
                 ForEach(currentEntries) { row($0, selectedTabID: selectedTabID) }
             }.listStyle(.plain).listSectionSpacing(0).scrollContentBackground(.hidden)
                 .environment(\.defaultMinListRowHeight, 0)
-                .onAppear {
-                    // Back from the chats, the list starts over at its top.
-                    guard model.switchesToAgents,
-                        let shown = (savedEntries + currentEntries).first(where: { $0.holds(selectedTabID) })
+                .onChange(of: selectedTabID, initial: true) { _, selectedTabID in
+                    guard let shown = (savedEntries + currentEntries).first(where: { $0.holds(selectedTabID) })
                     else { return }
                     scroll.scrollTo(shown.id)
                 }
@@ -596,9 +523,9 @@ struct OrbitUnboxedTabListView: View {
         }
     }
 
-    /// `entries` without the Agents tab where the switch over the list opens it. One split with a page stays with it.
+    /// `entries` without the Agents tab where the chat list opens it. One split with a page stays with it.
     private func listed(_ entries: [OrbitMobileTabListRow.Entry]) -> [OrbitMobileTabListRow.Entry] {
-        guard model.switchesToAgents else { return entries }
+        guard model.offersSidebarAgents else { return entries }
         return entries.filter { entry in
             guard !entry.row.kind.opensList else { return true }
             let tabs = Self.visibleTabs(from: [entry.row], in: space)
@@ -638,7 +565,7 @@ struct OrbitMobileTabListRow: View, Equatable {
     fileprivate static let horizontalPadding: CGFloat = 10
     fileprivate static let iconColumnWidth: CGFloat = 18
     fileprivate static let iconTitleSpacing: CGFloat = 10
-    fileprivate static let height: CGFloat = 44
+    fileprivate static let height = OrbitMobileTokens.ipadSidebarRowHeight
     private static let trailingColumnWidth: CGFloat = 18
     private static let nestingIndent: CGFloat = 14
     private static let selectedCornerRadius: CGFloat = 10
@@ -795,7 +722,8 @@ struct OrbitMobileTabListRow: View, Equatable {
         }
     }
     private func ground(_ state: OrbitRowGround.State, radiusOffset: CGFloat = 0) -> some View {
-        OrbitRowGround(state: state, radius: Self.selectedCornerRadius + radiusOffset)
+        OrbitRowGround(
+            state: state, radius: (usesExternalSelection ? Self.height / 2 : Self.selectedCornerRadius) + radiusOffset)
     }
     private func leadingPadding(_ depth: Int) -> CGFloat {
         Self.horizontalPadding + CGFloat(depth) * Self.nestingIndent
@@ -810,14 +738,14 @@ struct OrbitMobileTabListRow: View, Equatable {
 extension MobileBrowserRootModel {
     // MARK: - Variables
 
-    /// Whether a regular-width sidebar can show this Space's agents in place of its tabs.
-    var switchesToAgents: Bool {
+    /// Whether a regular-width sidebar can show this Space's agents.
+    var offersSidebarAgents: Bool {
         isWide && OhmAIFeatures.shared.isEnabled && !browser.isPrivateBrowsing
             && !selectedSpaceIsLocked
     }
 
     /// Whether the window is at the Space's Agents tab, alone or beside a page.
-    var showsAgents: Bool { switchesToAgents && browser.shownTab?.nativeView == .ask }
+    var showsAgents: Bool { offersSidebarAgents && browser.shownTab?.nativeView == .ask }
 
     // MARK: - Actions - Moving Tabs
 

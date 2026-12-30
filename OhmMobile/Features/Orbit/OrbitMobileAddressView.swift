@@ -64,11 +64,7 @@ struct OrbitMobileAddressView: View {
 
     private static let rowIconSize: CGFloat = 30
     private static let cardRadius: CGFloat = 28
-    private static let cardWidthShare: CGFloat = 0.75
-    private static let cardMaximumWidth: CGFloat = 750
     private static let fieldMaximumWidth: CGFloat = 640
-    /// How tall the card's suggestions get before the card moves up for them, and how short before it covers the toolbar.
-    private static let cardSuggestionsHeight: CGFloat = 280
     private static let cardMinimumSuggestionsHeight: CGFloat = 80
 
     // MARK: - Variables
@@ -76,7 +72,6 @@ struct OrbitMobileAddressView: View {
     let model: MobileBrowserRootModel
     let isOpen: Bool
     let isCompact: Bool
-    let floatsOverPage: Bool
     let windowWidth: CGFloat
     let keyboardOverlap: CGFloat
     let toggleLayout: (() -> Void)?
@@ -262,10 +257,8 @@ struct OrbitMobileAddressView: View {
     // MARK: - Actions - iPad
 
     private func regularBody(_ offer: Offer) -> some View {
-        Group {
-            if floatsOverPage { floatingBody(offer) } else { barBody(offer) }
-        }
-        .ignoresSafeArea(.keyboard)
+        barBody(offer)
+            .ignoresSafeArea(.keyboard)
     }
 
     private func visibleBottom(in proxy: GeometryProxy) -> CGFloat {
@@ -278,14 +271,28 @@ struct OrbitMobileAddressView: View {
         return max(0, windowMaxY - keyboardOverlap - globalFrame.minY)
     }
 
+    /// Overview can start editing before the toolbar has returned to the window.
+    private func addressFrame(in proxy: GeometryProxy) -> CGRect {
+        let origin = proxy.frame(in: .global).origin
+        if let field = model.barField, field.window != nil, !field.bounds.isEmpty {
+            return field.convert(field.bounds, to: nil).offsetBy(dx: -origin.x, dy: -origin.y)
+        }
+        let width = min(OrbitMobileTokens.ipadFieldWidth, max(1, proxy.size.width - 16))
+        return CGRect(
+            x: (proxy.size.width - width) / 2, y: proxy.safeAreaInsets.top + 8,
+            width: width, height: OrbitMobileTokens.ipadFieldHeight)
+    }
+
     private func barBody(_ offer: Offer) -> some View {
         GeometryReader { proxy in
             let sections = offer.sections
-            let origin = proxy.frame(in: .global).origin
-            let bar = (model.barField.map { $0.convert($0.bounds, to: nil) } ?? .zero)
-                .offsetBy(dx: -origin.x, dy: -origin.y)
-            let room = proxy.size.width - 2 * OrbitMobileTokens.ipadBarButtonsWidth
+            let bar = addressFrame(in: proxy)
+            let room = min(
+                proxy.size.width - 2 * OrbitMobileTokens.ipadBarButtonsWidth,
+                2 * min(bar.midX, proxy.size.width - bar.midX) - 16)
             let openWidth = max(min(bar.width, room), min(Self.fieldMaximumWidth, room), 240)
+            // In a split window only the suggestions can grow beyond the toolbar's address slot.
+            let editorWidth = model.showsSidebar && bar.width > 0 ? bar.width : openWidth
             let maxSuggestionHeight = max(Self.cardMinimumSuggestionsHeight, visibleBottom(in: proxy) - bar.maxY - 20)
             ZStack(alignment: .top) {
                 // Keep the bar reachable so a tab or button there takes one tap.
@@ -294,7 +301,7 @@ struct OrbitMobileAddressView: View {
                     .onTapGesture { model.send(.close) }.accessibilityHidden(true)
                 VStack(spacing: 8) {
                     handoverField(
-                        offer, openWidth: openWidth, frameWidth: isExpanded ? openWidth : bar.width,
+                        offer, openWidth: editorWidth, frameWidth: isExpanded ? editorWidth : bar.width,
                         minHeight: bar.height, titlePadding: bar.height)
                     Group {
                         if !sections.isEmpty {
@@ -310,42 +317,7 @@ struct OrbitMobileAddressView: View {
                 }
                 .environment(\.colorScheme, model.barScheme ?? colorScheme)
                 .modifier(OrbitMobileFieldHandover(progress: isOpen ? 1 : 0, isArrival: true))
-                .offset(x: isExpanded ? 0 : bar.midX - proxy.size.width / 2, y: bar.minY)
-            }
-        }
-    }
-
-    private func floatingBody(_ offer: Offer) -> some View {
-        GeometryReader { proxy in
-            let sections = offer.sections
-            let visibleHeight = max(120, visibleBottom(in: proxy))
-            let fieldChrome = OrbitMobileTokens.ipadFieldHeight + 18
-            // Low on the page where the keyboard leaves room, and else clear of the toolbar unless that is too tight.
-            let room = visibleHeight - fieldChrome - 16
-            let topPadding = max(
-                min(proxy.size.height * 0.22, 220, room - Self.cardSuggestionsHeight),
-                min(OrbitMobileTokens.ipadTopbarHeight + 16, room - 2 * Self.cardMinimumSuggestionsHeight),
-                12)
-            let maxSuggestionHeight = max(
-                Self.cardMinimumSuggestionsHeight, min(proxy.size.height * 0.7, room - topPadding))
-            ZStack(alignment: .top) {
-                Color.black.opacity(isOpen ? 0.24 : 0).contentShape(.rect).ignoresSafeArea()
-                    .onTapGesture { model.send(.close) }.accessibilityHidden(true)
-                VStack(spacing: 0) {
-                    field(offer).frame(minHeight: OrbitMobileTokens.ipadFieldHeight)
-                        .padding(.horizontal, 12).padding(.vertical, 9)
-                    if !sections.isEmpty {
-                        suggestionList(sections).frame(height: min(height(of: sections), maxSuggestionHeight))
-                    }
-                }
-                .frame(width: min(Self.cardMaximumWidth, max(320, proxy.size.width * Self.cardWidthShare)))
-                .clipShape(.rect(cornerRadius: Self.cardRadius))
-                .background(
-                    Color(uiColor: .systemBackground).opacity(0.85), in: .rect(cornerRadius: Self.cardRadius)
-                )
-                .glassEffect(.regular, in: .rect(cornerRadius: Self.cardRadius))
-                .scaleEffect(isExpanded ? 1 : OrbitMobileTokens.entranceScale, anchor: .top)
-                .opacity(isOpen ? 1 : 0).padding(.top, topPadding)
+                .offset(x: bar.midX - proxy.size.width / 2, y: bar.minY)
             }
         }
     }
@@ -375,7 +347,7 @@ struct OrbitMobileAddressView: View {
 
     private func field(_ offer: Offer) -> some View {
         HStack(spacing: 8) {
-            if !isCompact {
+            if !isCompact, !model.showsSidebar || (model.barField?.bounds.width ?? 0) >= 260 {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary).frame(width: 24)
             }
             OrbitMobileSearchField(

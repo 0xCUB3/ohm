@@ -133,9 +133,9 @@ private struct OrbitMobileShellStack: View {
                     .equatable()
                 }
             }
-            .accessibilityHidden(isComposing && (isCompact || model.showsSidebar))
+            .accessibilityHidden(isComposing && isCompact)
             // On iPad the toolbar and its tabs keep working around the field.
-            .allowsHitTesting(!isComposing || !isCompact && !model.showsSidebar)
+            .allowsHitTesting(!isComposing || !isCompact)
 
             if !model.selectedSpaceIsLocked, !isComposing,
                 let picker = pages.activePage?.elementPicker, picker.isActive
@@ -158,7 +158,6 @@ private struct OrbitMobileShellStack: View {
                     model: model,
                     isOpen: isOpen,
                     isCompact: isCompact,
-                    floatsOverPage: !isCompact && model.showsSidebar,
                     windowWidth: windowWidth,
                     keyboardOverlap: keyboardOverlap,
                     toggleLayout: isCompact ? nil : { model.toggleSidebar() },
@@ -173,7 +172,7 @@ private struct OrbitMobileShellStack: View {
                         .padding(.horizontal, 16)
                         .padding(
                             .top,
-                            isCompact ? 10 : (model.showsSidebar ? 12 : OrbitMobileTokens.ipadTopbarHeight + 8)
+                            isCompact ? 10 : OrbitMobileTokens.ipadTopbarHeight + 8
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                         .allowsHitTesting(notice.action != nil)

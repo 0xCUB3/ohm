@@ -1199,6 +1199,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
             questionHandler: { [weak self] in await self?.askQuestion($0, threadID: threadID) ?? .cancelled })
         request.hasOrchestrationTools =
             !isOnDevice && !policy.isPrivateSpace && !session.host.excludedTools.contains("delegate_task")
+        // A locked Space counts as private here.
+        if !isOnDevice, !policy.isPrivateSpace { request.userMCPServers = OhmMCPServerStore.ohm.enabledServers() }
         guard let now = request.folderInstructions else { return request }
         guard let folder = transports[threadID]?.folder, folder.told.folder == now.folder else {
             transports[threadID]?.folder = (now, now, now)

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Vertical tabs keep the page at full height even when the sidebar is hidden.
+/// Vertical tabs keep the address in the page toolbar even when the sidebar is hidden.
 struct BrowserTabLayout: RawRepresentable, Hashable, Identifiable {
     // MARK: - Static Variables
 
