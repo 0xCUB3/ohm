@@ -27,7 +27,7 @@ an explicit `--allow-major` update and manual review.
 
 See [Fork maintenance](ForkMaintenance.md) for the workspace commands, each Ohm
 patch and its reason, the review of browser requests each milestone needs, build
-Mac setup, CI switches, and the experimental release procedure.
+Mac setup, and CI switches.
 
 `source.lock.json` pins the Chromium archive and its checksum, the toolchain
 dependencies preparation fetches, the CIPD tool digests, Ohm's build
@@ -686,15 +686,8 @@ carries the engine. `Scripts/install-local-macos-release.sh` leaves it apart
 and puts it in place.
 The workflows then notarize the app and its disk image. The dual-engine
 Chromium build is the only desktop download; the WebKit export is not
-published. Each composition follows its own feed regardless of the engine
-chosen for pages, and every `-webkit` feed offers the dual-engine installer so
-an installed WebKit-only build updates into it.
-
-The final experimental publication remains on `appcast-experimental.xml` and
-`appcast-experimental-webkit.xml`, but bundles Development as the default update
-channel. On first launch after that install, Ohm adopts Development once;
-subsequent user channel choices remain respected. Keep those final experimental
-feeds available so installations that update later can still make the transition.
+published. Both compositions use `appcast-development.xml` for Development.
+Keep `appcast-experimental.xml` in sync for older Experimental builds.
 Development build numbers exceed every published channel and feed.
 Merging a PR into main publishes the development release from the merge commit. Chromium maintenance
 also targets main and opens upstream updates as draft PRs, whose engines a maintainer publishes

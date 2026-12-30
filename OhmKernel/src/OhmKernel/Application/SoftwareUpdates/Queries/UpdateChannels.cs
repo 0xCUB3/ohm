@@ -13,7 +13,8 @@ namespace OhmKernel.Contracts;
 /// fallback where offered, else none, and then has no updates to follow.
 /// Where `Platform` resets the choice when a build packaged for another
 /// channel replaces the last (`DevicePlatform.Updates.ResetsChannelWhenRepackaged`),
-/// that build forgets the person's choice.
+/// that build forgets the person's choice. It also forgets choices restricted
+/// to a different package.
 public sealed record UpdateChannels(DevicePlatform Platform, IReadOnlyList<UpdateChannel> Published,
     UpdateChannel? Packaged, UpdateChannel? PreviouslyPackaged, UpdateChannel? Saved, UpdateChannel? Fallback)
     : StandaloneQuery<UpdateChannelSelection> {
@@ -26,7 +27,7 @@ public sealed record UpdateChannels(DevicePlatform Platform, IReadOnlyList<Updat
             PreviouslyPackaged != Packaged;
         var saved = repackaged ? null : Saved;
         var followed = new[] { saved, Packaged, Fallback }.FirstOrDefault(channel => channel is not null && offered.Contains(channel));
-        return new(offered, followed, repackaged);
+        return new(offered, followed, repackaged || Saved?.IsOfferedBy(Packaged) == false);
     }
 
     #endregion

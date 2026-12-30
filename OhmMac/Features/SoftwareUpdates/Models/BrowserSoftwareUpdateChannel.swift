@@ -8,20 +8,12 @@ import Foundation
 struct BrowserSoftwareUpdateChannel: Hashable, Identifiable, Sendable {
     // MARK: - Static Variables
 
-    static let stable = BrowserSoftwareUpdateChannel(
-        channel: .stable, releaseChannel: .stable)
-    static let nightly = BrowserSoftwareUpdateChannel(
-        channel: .nightly,
-        releaseChannel: .nightly)
-    static let development = BrowserSoftwareUpdateChannel(
-        channel: .development,
-        releaseChannel: .development, appcastName: "appcast-development")
-    static let experimental = BrowserSoftwareUpdateChannel(
-        channel: .experimental,
-        releaseChannel: .development, appcastName: "appcast-experimental")
+    static let stable = BrowserSoftwareUpdateChannel(channel: .stable)
+    static let nightly = BrowserSoftwareUpdateChannel(channel: .nightly)
+    static let development = BrowserSoftwareUpdateChannel(channel: .development, appcastName: "appcast-development")
 
     /// Every channel, in the order the picker lists them.
-    static let all: [BrowserSoftwareUpdateChannel] = [stable, nightly, development, experimental]
+    static let all: [BrowserSoftwareUpdateChannel] = [stable, nightly, development]
 
     /// The channel this build was packaged for, or nil when it names none.
     static var bundled: BrowserSoftwareUpdateChannel? {
@@ -40,18 +32,14 @@ struct BrowserSoftwareUpdateChannel: Hashable, Identifiable, Sendable {
     /// default channel every item without one belongs to.
     var allowedSparkleChannels: Set<String> { channel.acceptsOwnTag ? [channel.name] : [] }
 
-    /// The feed this channel has of its own, before the engine's suffix, or
-    /// `nil` where the product's main feed carries it.
-    let appcastName: String?
-
-    /// The release line whose pages on the site list this channel's
-    /// releases. Experimental builds are Development's, until they reach it.
-    let releaseChannel: BrowserReleasePage.Channel
+    private let appcastName: String?
 
     var id: String { name }
 
     var customFeedURL: URL? {
-        feedURL(for: BrowserEngineRegistration.current.implementationId.family)
+        let engine = BrowserEngineRegistration.current.implementationId.family
+        guard let filename = appcastName ?? engine.mainAppcastName else { return nil }
+        return ProductIdentity.updateFeedBase.map { $0.appending(path: "\(filename).xml") }
     }
 
     // MARK: - Initializers
@@ -61,11 +49,8 @@ struct BrowserSoftwareUpdateChannel: Hashable, Identifiable, Sendable {
         self = knownChannel
     }
 
-    private init(
-        channel: UpdateChannel, releaseChannel: BrowserReleasePage.Channel, appcastName: String? = nil
-    ) {
+    private init(channel: UpdateChannel, appcastName: String? = nil) {
         self.channel = channel
-        self.releaseChannel = releaseChannel
         self.appcastName = appcastName
     }
 
@@ -73,15 +58,6 @@ struct BrowserSoftwareUpdateChannel: Hashable, Identifiable, Sendable {
 
     static func named(_ name: String) -> BrowserSoftwareUpdateChannel? {
         all.first { $0.name == name }
-    }
-
-    /// Feeds follow the installed product composition. A WebKit preference
-    /// inside the Chromium product keeps updating that same dual-engine app.
-    func feedURL(for engine: BrowserEngineImplementation.Family) -> URL? {
-        guard let filename = appcastName.map({ $0 + engine.appcastSuffix }) ?? engine.mainAppcastName else {
-            return nil
-        }
-        return ProductIdentity.updateFeedBase.map { $0.appending(path: "\(filename).xml") }
     }
 
     // MARK: - Actions - Identity

@@ -416,24 +416,6 @@ for its commit builds one on the Mac, so publish before merging. App release job
 consume only the artifact whose engine key matches their own source. No signing
 job reads a mutable local build directory.
 
-## Publishing experimental builds
-
-Enable `CHROMIUM_CI_ENABLED=true` after registering the Mac, then publish the
-experimental branch with its own workflow definition:
-
-```sh
-gh workflow run experimental-release.yml --ref chromium-control-plane \
-  -f source_ref=chromium-control-plane
-```
-
-The release resolves the branch to one commit. The reusable `Ensure Chromium
-engine` workflow checks for its published engine, including the full input key,
-archive, and checksum. If missing, it builds and publishes that engine on the
-Mac. An existing artifact skips the Mac entirely. The signing job then downloads
-that engine, verifies its checksum, builds Ohm's native core and UI from the
-same commit, and signs and notarizes the installer. It publishes the
-experimental feed and its `-webkit` twin, which offers the same installer.
-
 ## Scheduled upstream updates
 
 Keep `CHROMIUM_UPSTREAM_ENABLED=false` during initial setup; manual updates can

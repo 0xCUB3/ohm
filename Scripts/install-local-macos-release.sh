@@ -15,7 +15,7 @@ team_id="$(sed -n 's/^    DEVELOPMENT_TEAM: //p' "$repository_root/project.yml")
 [[ -n "$team_id" ]] || { print -u2 "project.yml names no DEVELOPMENT_TEAM."; exit 1; }
 signing_identity="Developer ID Application"
 provisioning_profile="Ohm Developer ID"
-development_appcast_url="https://updates.ohm.invalid/appcast-development.xml"
+development_appcast_url="https://raw.githubusercontent.com/${repository}/updates/appcast-development.xml"
 derived_data_path="${OHM_LOCAL_RELEASE_DERIVED_DATA:-$HOME/Library/Developer/Xcode/DerivedData/Ohm-LocalRelease}"
 engine_cache_root="${OHM_ENGINE_CACHE:-$HOME/Library/Caches/Ohm-local-release}"
 lsregister="/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/Versions/A/Support/lsregister"

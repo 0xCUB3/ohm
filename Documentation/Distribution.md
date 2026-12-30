@@ -43,7 +43,6 @@ release before signing.
 | Stable | Push an exact `v<marketing-version>` tag | `v<version>`, Latest, non-prerelease | Default |
 | Nightly | Daily schedule or manual dispatch, only when the source commit changes | New `nightly-<version>-<date>-<build>-r<run>.<attempt>` prerelease | `nightly` |
 | Development | The push to `main` that merges a PR, or manual workflow dispatch | New `development-<version>-<date>-<build>-r<run>.<attempt>` prerelease | `development` |
-| Experimental | Manual dispatch of **Publish experimental macOS release** for a branch | New `experimental-<version>-<branch>-<date>-<build>-r<run>.<attempt>` prerelease | `experimental` |
 
 Browse [Stable](https://github.com/0xCUB3/ohm/releases?q=prerelease%3Afalse),
 [Nightly](https://github.com/0xCUB3/ohm/releases?q=prerelease%3Atrue+%22Nightly+builds%22), or
@@ -56,7 +55,7 @@ accepts `prerelease:false`, `prerelease:true "Nightly builds"`, and
 descriptions.
 Only stable releases receive GitHub's Latest designation. Manual dispatch of
 **Publish macOS release** offers development and nightly; stable publication
-requires a tag push. Experimental builds test a branch before it reaches `main`.
+requires a tag push.
 
 **Publish macOS release** also runs on pushes to `main`, and publishes
 Development when the pushed commit is the merge commit of a PR merged into
@@ -82,13 +81,10 @@ history since the anchor. Pull requests never change it, so every commit on
 `main` has its own version, rising in merge order. The preflight computes it
 once, as its `marketing_version` output, and passes it to both `xcodebuild`
 runs and the release notes, so the Development, Nightly, and Stable builds of
-one commit share it. An experimental build takes the version of its branch's
-merge base with `main`, so the Development build it hands over to is always
-newer. Ohm refuses an update that isn't newer than the copy it runs, so the
-preflight stops a publication whose version isn't above everything the
+one commit share it. Ohm refuses an update that is not newer than the copy it
+runs, so the preflight stops a publication whose version isn't above everything the
 channel's appcast offers, unless the commit is the one the channel already
-publishes; an experimental build is compared only with its own branch's builds,
-which it may tie. A Stable tag must be `v` plus its commit's version, on a
+publishes. A Stable tag must be `v` plus its commit's version, on a
 commit on main's first-parent history. Xcode Cloud computes the same version
 for the commit it archives and stamps it into its ephemeral checkout. Local and
 Xcode builds show the anchor version with build `1`.
@@ -100,23 +96,12 @@ subsequent published update newer than the prior build. Preflight also reads
 every signed appcast and raises the build number above every published build,
 so retries and delayed runs cannot publish an update that Sparkle considers older.
 
-The release process writes the appcasts to the `updates` branch. Ohm reads the appcast at:
+The Mac app defaults to the [signed Development feed](https://raw.githubusercontent.com/0xCUB3/ohm/updates/appcast-development.xml)
+on the `updates` branch.
 
-`https://updates.ohm.invalid/appcast.xml`
-
-Development builds use a separate signed feed so frequent commits cannot prune
-stable or nightly entries:
-
-`https://updates.ohm.invalid/appcast-development.xml`
-
-Builds older than 0.10.141 read the same files straight from the branch, at
-`https://raw.githubusercontent.com/0xCUB3/ohm/updates/`, so the
-`updates` branch keeps every feed current for them.
-
-Experimental builds use `appcast-experimental.xml`. Each feed also has a
-`-webkit` twin, such as `appcast-webkit.xml`, which WebKit-only builds of Ohm
-read. Those twins now offer the same Ohm installer, so a WebKit-only copy
-updates into the dual-engine app on its next check.
+Keep `appcast-experimental.xml` on that branch as a mirror of Development
+so older Experimental builds can update. Ohm clears a saved Experimental
+choice on launch and follows the packaged channel. Other choices stay in place.
 
 The `updates` branch is workflow-owned. It contains the appcasts, a short
 README, and `release-note-publication.json`, whose independent stable, nightly,
@@ -211,9 +196,9 @@ these steps:
 8. create, sign, notarize, staple, and Gatekeeper-check the disk image;
 9. publish the build-provenance attestation, then verify the digest of
    the disk image, checksum, and dSYM;
-10. sign the Sparkle appcast and its `-webkit` twin, advance only that channel's
-    release-note cursor, and publish them in one `updates` branch commit after
-    the release assets exist.
+10. sign the Sparkle appcast and advance the channel's release-note cursor in
+    one `updates` branch commit after the release assets exist. For Development,
+    include the signed Experimental mirror in the same commit.
 
 If any signing, notarization, appcast, or branch-push step fails, neither the
 appcast nor its release-note cursor advances. An update therefore never points
@@ -310,13 +295,12 @@ Connect. When an App
 Store version goes live, push an annotated `ios-vX.Y.Z` tag at the commit it was
 built from; the product site then lists it under App Store.
 
-Nightly, development, and experimental builds use the same signing,
+Nightly and Development builds use the same signing,
 notarization, and verification gates as a stable build. Each prerelease retains
 its own asset set after the signed appcast has advanced. Development
 publication keeps only the latest queued public commit when merges arrive
-faster than Apple notarization. Stable, nightly, and development builds default
-to their own channel, and experimental builds default to Development. An
-existing user choice remains authoritative.
+faster than Apple notarization. Stable, Nightly, and Development builds default
+to their own channel.
 
 ## Local macOS iteration
 

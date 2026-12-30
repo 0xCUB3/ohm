@@ -14,10 +14,10 @@ enum BrowserEngineImplementation: String, Codable, Sendable {
         // MARK: - Static Variables
 
         static let webKit = Family(
-            name: "webkit", appcastSuffix: "-webkit", mainAppcastName: "appcast-webkit",
+            name: "webkit", mainAppcastName: "appcast-webkit",
             restoresHistoryFromOtherVersions: false)
         static let chromium = Family(
-            name: "chromium", appcastSuffix: "", mainAppcastName: nil, restoresHistoryFromOtherVersions: true)
+            name: "chromium", mainAppcastName: nil, restoresHistoryFromOtherVersions: true)
 
         /// Every engine family.
         static let all: [Family] = [webKit, chromium]
@@ -26,10 +26,6 @@ enum BrowserEngineImplementation: String, Codable, Sendable {
 
         /// The engine tag persisted interaction state carries.
         let name: String
-
-        /// What the product built on this engine adds to the name of a
-        /// channel's own update feed.
-        let appcastSuffix: String
 
         /// The product's own feed for the channels without one, or `nil` where
         /// the feed bundled in the app serves them.
@@ -45,10 +41,9 @@ enum BrowserEngineImplementation: String, Codable, Sendable {
         // MARK: - Initializers
 
         private init(
-            name: String, appcastSuffix: String, mainAppcastName: String?, restoresHistoryFromOtherVersions: Bool
+            name: String, mainAppcastName: String?, restoresHistoryFromOtherVersions: Bool
         ) {
             self.name = name
-            self.appcastSuffix = appcastSuffix
             self.mainAppcastName = mainAppcastName
             self.restoresHistoryFromOtherVersions = restoresHistoryFromOtherVersions
         }

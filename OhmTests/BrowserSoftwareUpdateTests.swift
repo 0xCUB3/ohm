@@ -4,11 +4,13 @@ import XCTest
 
 @MainActor
 final class BrowserSoftwareUpdateTests: XCTestCase {
+    // MARK: - Actions - Software Updates
+
     func testUpdatesComeSignedFromOhmsOwnFeed() throws {
         let info = try XCTUnwrap(Bundle.main.infoDictionary)
         XCTAssertEqual(
             info["SUFeedURL"] as? String,
-            "https://raw.githubusercontent.com/0xCUB3/ohm/updates/appcast-experimental.xml")
+            "https://raw.githubusercontent.com/0xCUB3/ohm/updates/appcast-development.xml")
         XCTAssertNotNil(info["SUPublicEDKey"])
         XCTAssertEqual(info["SURequireSignedFeed"] as? Bool, true)
         XCTAssertEqual(info["SUVerifyUpdateBeforeExtraction"] as? Bool, true)
@@ -40,20 +42,19 @@ final class BrowserSoftwareUpdateTests: XCTestCase {
         }
     }
 
-    func testExperimentalChoiceFallsBackWhenTheReplacementNoLongerOffersIt() {
+    func testSavedExperimentalChoiceMigratesToDevelopment() {
         let suiteName = "BrowserSoftwareUpdateTests.\(UUID().uuidString)"
         let preferences = UserDefaults(suiteName: suiteName)!
         defer { preferences.removePersistentDomain(forName: suiteName) }
-        let experimental = BrowserSoftwareUpdateService(
-            isEnabled: false, preferences: preferences, defaultChannel: .experimental)
-        XCTAssertEqual(experimental.channel, .experimental)
-        XCTAssertNil(preferences.string(forKey: BrowserSoftwareUpdateService.channelPreferenceKey))
-        experimental.channel = .experimental
+        let key = BrowserSoftwareUpdateService.channelPreferenceKey
+        preferences.set("experimental", forKey: key)
 
-        let replacement = BrowserSoftwareUpdateService(
-            isEnabled: false, preferences: preferences, defaultChannel: .development)
+        let replacement = BrowserSoftwareUpdateService(isEnabled: false, preferences: preferences)
         XCTAssertEqual(replacement.channel, .development)
-        XCTAssertFalse(replacement.offeredChannels.contains(.experimental))
+        XCTAssertEqual(replacement.offeredChannels, [.stable, .nightly, .development])
+        XCTAssertNil(preferences.string(forKey: key))
+        XCTAssertEqual(
+            replacement.channel.customFeedURL?.absoluteString, Bundle.main.infoDictionary?["SUFeedURL"] as? String)
     }
 
     func testOnlyANewerReleaseReplacesTheRunningOne() {

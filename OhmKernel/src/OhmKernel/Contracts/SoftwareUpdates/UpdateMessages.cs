@@ -6,8 +6,7 @@ namespace OhmKernel.Contracts;
 /// as `UpdateChannels` chooses them at launch.
 /// `Offered`: the channels the picker offers, in its order.
 /// `Followed`: the channel the updater follows, or null when the build offers none, so it has no updates to follow.
-/// `ForgetsSaved`: whether the updater forgets the channel the person chose, because this build was packaged for
-/// another channel than the build before it.
+/// `ForgetsSaved`: whether the updater should remove the saved choice from preferences.
 public sealed record UpdateChannelSelection(IReadOnlyList<UpdateChannel> Offered, UpdateChannel? Followed, bool ForgetsSaved);
 
 #endregion
