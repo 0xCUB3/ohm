@@ -447,6 +447,10 @@ public actor OhmUnixMCPServer {
     /// Cancels every currently in-flight MCP request on this server without closing the persistent socket.
     public func cancelAllInFlightRequests() { registry.cancelAllInFlight() }
 
+    /// Cancels every in-flight MCP request and answers it with a live-steer reply so a blocked tool call cannot stall
+    /// a redirected turn, while keeping the persistent socket open.
+    public func interruptInFlightRequestsForSteer() { registry.interruptInFlightForSteer() }
+
     public func stop() {
         acceptSource?.cancel()
         acceptSource = nil
@@ -1029,6 +1033,16 @@ final class ClientSession: Sendable {
     /// Cancels every currently running request task without tearing down the persistent socket.
     func cancelAllInFlight() { for (_, entry) in drainInFlight() { entry.task.cancel() } }
 
+    /// Answers every in-flight request with a live-steer interruption and cancels its task, keeping the socket open.
+    func interruptInFlightForSteer() {
+        for (requestID, entry) in drainInFlight() {
+            entry.task.cancel()
+            send(
+                OhmMCPProtocol.steeredReply(id: requestID.foundationValue, method: entry.method),
+                useContentLength: entry.useContentLength)
+        }
+    }
+
     /// Answers every in-flight request with the stop payload, cancels their work, and hangs up.
     func stop() {
         for (requestID, entry) in drainInFlight() {
@@ -1102,6 +1116,8 @@ private final class ClientRegistry: Sendable {
     }
 
     func cancelAllInFlight() { for session in allSessions { session.cancelAllInFlight() } }
+
+    func interruptInFlightForSteer() { for session in allSessions { session.interruptInFlightForSteer() } }
 
     func stopEveryone() {
         let sessions = state.withLock { s -> [ClientSession] in

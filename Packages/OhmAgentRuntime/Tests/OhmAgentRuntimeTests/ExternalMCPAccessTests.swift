@@ -550,6 +550,48 @@ struct ExternalClientAccessTests {
         }
     }
 
+    @Test(
+        "interruptInFlightRequestsForSteer cancels and replies to blocked tool calls while keeping the socket open"
+    )
+    func interruptInFlightForSteer() async throws {
+        try await withTempDir("steer-interrupt") { dir in
+            let socketURL = dir.appendingPathComponent("mcp.sock")
+            let browser = DevToolsBridge()
+            await browser.setScreenshot(makePNG(width: 8, height: 8), slow: true)
+            let server = OhmUnixMCPServer(socketURL: socketURL, dispatcher: AgentToolDispatcher(bridge: browser))
+            try await server.start()
+            defer { Task { await server.stop() } }
+
+            let fd = try connectRaw(socketURL.path)
+            defer { close(fd) }
+            let nonce = await server.sessionNonce
+            _ = try await rawRPC(fd, ["jsonrpc": "2.0", "id": 1, "method": "ohm_auth", "params": ["nonce": nonce]])
+            var request = try JSONSerialization.data(withJSONObject: [
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": ["name": "browser_screenshot", "arguments": [String: Any]()],
+            ])
+            request.append(0x0A)
+            _ = OhmMCPStdioBridge.writeAll(fd: fd, data: request)
+            await waitUntil { await browser.screenshotStarted }
+
+            await server.interruptInFlightRequestsForSteer()
+            let reply = try #require(await readLineOffPool(fd).flatMap(OhmJSON.parseObject))
+            let payload = try #require(OhmJSON.parseObject(toolText(reply)))
+            #expect(reply["id"] as? Int == 2 && isToolError(reply))
+            #expect(payload["kind"] as? String == "steered_by_user")
+            await waitUntil { await browser.screenshotCancelled }
+            #expect(await browser.screenshotCancelled, "the wedged tool task is cancelled")
+
+            let next = try await rawRPC(
+                fd,
+                [
+                    "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                    "params": ["name": "browser_tabs", "arguments": [String: Any]()],
+                ])
+            #expect(next["id"] as? Int == 3 && !isToolError(next), "the persistent socket stays usable after steer")
+        }
+    }
+
     @Test("notifications/cancelled through ohm mcp cancels the in-flight tool call, which gets no reply")
     func cancellationReachesTheTool() async throws {
         try await withTempDir("cancel") { dir in

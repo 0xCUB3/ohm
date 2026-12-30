@@ -292,6 +292,10 @@ final class WebKitDownloads: NSObject {
             return end(transfer, .failed, interruption: .fileAccess, detail: detail)
         }
         let size = try? staging.resourceValues(forKeys: [.fileSizeKey]).fileSize.map(Int64.init)
+        if !transfer.isUserInitiated, !transfer.isApprovedRetry, size == 0 {
+            try? FileManager.default.removeItem(at: staging)
+            return end(transfer, .canceled)
+        }
         let sourceLink = transfer.isPrivate ? nil : transfer.sourceURL.flatMap { binding.core?.linkToCopy($0) }
         let quarantine = BrowserDownloadQuarantine(sourceLink: sourceLink)
         transfer.isMovingIn = true

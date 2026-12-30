@@ -85,6 +85,11 @@ struct OrbitPageFailureCardView: View {
         code = failure.error.code
     }
 
+    private var hasMoreActions: Bool {
+        (onSwitchEngine != nil && onGoBack != nil) || onFixSite != nil || onCopyLink != nil || onReportProblem != nil
+            || onVisit != nil
+    }
+
     // MARK: - Body
 
     var body: some View {
@@ -97,20 +102,62 @@ struct OrbitPageFailureCardView: View {
             if let suggestion { Text(suggestion) }
             if let code { Text(verbatim: code).font(.caption.monospaced()).foregroundStyle(.secondary) }
         } actions: {
-            button("Try Again", action: onRetry).keyboardShortcut(.defaultAction)
-            if let onSwitchEngine { button("Compatibility Engine", action: onSwitchEngine) }
-            if let onFixSite { button("Fix This Site", action: onFixSite) }
-            if let onGoBack { button("Go Back", action: onGoBack) }
-            if let onCopyLink { button("Copy Link", action: onCopyLink) }
-            if let onVisit {
-                Button("Visit Website", role: .destructive, action: onVisit).buttonStyle(.bordered)
+            primaryButton("Try Again", action: onRetry).keyboardShortcut(.defaultAction)
+            if let onSwitchEngine {
+                button("Compatibility Engine", action: onSwitchEngine)
+            } else if let onGoBack {
+                button("Go Back", action: onGoBack)
             }
-            if let onReportProblem {
-                Button("Report a Problem", action: onReportProblem).buttonStyle(.borderless).controlSize(.small)
+            if hasMoreActions {
+                moreMenu
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(backgroundColor)
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            Group {
+                if onSwitchEngine != nil, let onGoBack {
+                    Button("Go Back", systemImage: "chevron.backward", action: onGoBack)
+                }
+                if let onFixSite {
+                    Button("Fix This Site", systemImage: "wrench.and.screwdriver", action: onFixSite)
+                }
+                if let onCopyLink {
+                    Button("Copy Link", systemImage: "link", action: onCopyLink)
+                }
+                if let onReportProblem {
+                    Button("Report a Problem", systemImage: "exclamationmark.bubble", action: onReportProblem)
+                }
+                if let onVisit {
+                    Divider()
+                    Button(
+                        "Visit Website", systemImage: "exclamationmark.shield", role: .destructive, action: onVisit)
+                }
+            }
+            .labelStyle(.titleAndIcon)
+        } label: {
+            Image(systemName: "ellipsis")
+        }
+        .menuIndicator(.hidden)
+        .buttonStyle(.bordered)
+        #if !os(macOS)
+            .buttonBorderShape(.capsule)
+            .controlSize(.small)
+        #endif
+        .help(String(localized: "More Actions"))
+        .accessibilityLabel(String(localized: "More Actions"))
+    }
+
+    private func primaryButton(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .buttonStyle(.borderedProminent)
+            #if !os(macOS)
+                .buttonBorderShape(.capsule)
+                .controlSize(.small)
+            #endif
     }
 
     private func button(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {

@@ -422,6 +422,10 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     host?.hand.goOn()
                     if let steeredStream = await cached.transport.steer(prompt: request.prompt) {
                         handledByLiveSteer = true
+                        // Unblock any pending approval or wedged MCP tool call from the redirected turn so the agent
+                        // loop can immediately handle the follow-up message.
+                        self.approvals.deny(turnID: prior.turnID)
+                        await host?.server.interruptInFlightRequestsForSteer()
                         continuation.yield(.steeredLive)
                         await self.runSteered(
                             request, stream: steeredStream, active: cached, origin: origin,

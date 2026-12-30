@@ -144,6 +144,35 @@ final class BrowserNavigationPolicyTests: XCTestCase {
         XCTAssertEqual(try intent([:], path: "/firmware", isForMainFrame: true), .download)
     }
 
+    func testHTTPErrorsAndZeroByteResponsesDoNotAutoDownload() throws {
+        for isForMainFrame in [true, false] {
+            for status in [403, 405, 429, 500, 999] {
+                XCTAssertEqual(
+                    try intent(
+                        ["Content-Length": "0"], path: "/in/person", status: status, isForMainFrame: isForMainFrame),
+                    .display, "status \(status) empty")
+                XCTAssertEqual(
+                    try intent(
+                        ["Content-Type": "application/octet-stream"], path: "/in/person", status: status,
+                        isForMainFrame: isForMainFrame),
+                    .display, "status \(status) binary")
+            }
+            XCTAssertEqual(
+                try intent(["Content-Length": "0"], path: "/in/person", status: 200, isForMainFrame: isForMainFrame),
+                .display, "200 empty without attachment")
+            XCTAssertEqual(
+                try intent(
+                    ["Content-Length": "0", "Content-Disposition": "attachment; filename=\"empty.txt\""],
+                    path: "/empty.txt", status: 200, isForMainFrame: isForMainFrame),
+                .download, "explicit 200 attachment still downloads")
+            XCTAssertEqual(
+                try intent(
+                    ["Content-Length": "0", "Content-Disposition": "attachment; filename=\"err\""],
+                    path: "/in/person", status: 999, isForMainFrame: isForMainFrame),
+                .display, "empty HTTP error does not download even with attachment header")
+        }
+    }
+
     /// A link taken for a file by its address, such as a wiki's page about a
     /// picture, opens the page that answers and leaves no download behind.
     @MainActor

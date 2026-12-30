@@ -379,6 +379,8 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     @ObservationIgnored let spaceName: String
     @ObservationIgnored let navigationDecider: BrowserNavigationDecider
     @ObservationIgnored let externalSchemeCoordinator: BrowserExternalSchemeCoordinator
+    /// Hidden agent copies suppress automatic downloads so background exploration never writes to Downloads.
+    @ObservationIgnored var allowsDownloads = true
     /// App-initiated URL; only app-initiated loads may reach `file:` URLs.
     @ObservationIgnored var appInitiatedURL: URL?
     @ObservationIgnored let openModifiedLink: (URLRequest, UUID, Bool) -> Void

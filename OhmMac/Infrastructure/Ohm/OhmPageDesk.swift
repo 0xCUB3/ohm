@@ -67,7 +67,7 @@ final class OhmPageDesk {
         }
         try await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                if task.isCancelled {
+                if task.isCancelled || !activeActions.contains(id) {
                     continuation.resume()
                 } else {
                     waits[id] = continuation
@@ -135,6 +135,9 @@ final class OhmPageDesk {
         _ = answer(false, text: nil)
         waiting = .nothing
         resumeFileWaits()
+        let pendingWaits = waits
+        waits = [:]
+        for wait in pendingWaits.values { wait.resume() }
     }
 
     // MARK: - Actions - The page

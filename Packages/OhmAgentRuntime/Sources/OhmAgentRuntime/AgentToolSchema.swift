@@ -2835,15 +2835,12 @@ public actor AgentToolDispatcher {
                 (response.error != nil || response.hits.isEmpty) ? (index, response) : nil
             }
             if !refused.isEmpty {
-                let recovered = await refused.concurrentMap { index, response in
-                    (
-                        index,
-                        await Self.searchInHiddenCopy(
-                            response, bridge: bridge, limit: limit, fetchTop: fetchTop, grep: grep,
-                            maxChars: maxChars, maxLinks: maxLinks, allowedOrigins: allowedOrigins)
-                    )
+                let recovered = await refused.concurrentMap { _, response in
+                    await Self.searchInHiddenCopy(
+                        response, bridge: bridge, limit: limit, fetchTop: fetchTop, grep: grep,
+                        maxChars: maxChars, maxLinks: maxLinks, allowedOrigins: allowedOrigins)
                 }
-                for (index, updated) in recovered {
+                for ((index, _), updated) in zip(refused, recovered) {
                     if let updated { responses[index] = updated }
                 }
             }
@@ -3037,7 +3034,11 @@ public actor AgentToolDispatcher {
         guard !blocked.isEmpty else { return }
         let grepTerms = BrowserFetchService.parseGrepTerms(grep)
         let linkCap = offset > 0 ? 0 : max(0, maxLinks)
-        let recovered = await blocked.concurrentMap { i, addr, url -> (Int, BrowserFetchService.FetchedPage, Bool)? in
+        struct RecoveredBlockedPage: Sendable {
+            let page: BrowserFetchService.FetchedPage
+            let isCredentialed: Bool
+        }
+        let recovered = await blocked.concurrentMap { _, addr, url -> RecoveredBlockedPage? in
             guard let tab = try? await Self.openUnseen(url, bridge: bridge) else { return nil }
             defer { Task { _ = await bridge.closeTab(id: tab.id) } }
             var readOptions = AgentPageReadOptions()
@@ -3073,21 +3074,23 @@ public actor AgentToolDispatcher {
                 truncatedOut = paged.truncated
                 nextOut = paged.next
             }
-            return (
-                i,
-                BrowserFetchService.FetchedPage(
+            return RecoveredBlockedPage(
+                page: BrowserFetchService.FetchedPage(
                     url: addr, finalURL: read.url.isEmpty ? addr : read.url, status: 200,
                     contentType: "text/html (browser-fallback)", title: read.title,
                     text: textOut,
                     links: Array(read.links.prefix(linkCap)), truncated: truncatedOut, error: nil,
                     nextOffset: nextOut),
-                SignedInSigns.areShown(in: rawText, addresses: read.links.map(\.url))
+                isCredentialed: SignedInSigns.areShown(in: rawText, addresses: read.links.map(\.url))
             )
         }
         var didRecover = false
-        for (i, page, cred) in recovered.compactMap({ $0 }) {
-            if cred { markCredentialed(origin: Self.strictCanonicalOrigin(forURLString: page.finalURL)) }
-            pages[i] = page
+        for ((i, _, _), item) in zip(blocked, recovered) {
+            guard let item else { continue }
+            if item.isCredentialed {
+                markCredentialed(origin: Self.strictCanonicalOrigin(forURLString: item.page.finalURL))
+            }
+            pages[i] = item.page
             didRecover = true
         }
         if didRecover, pages.count > 1 {
@@ -3123,17 +3126,14 @@ public actor AgentToolDispatcher {
         for start in stride(from: 0, to: valid.count, by: Self.tabsOpenedAtOnce) {
             try Task.checkCancellation()
             let wave = Array(valid[start..<min(start + Self.tabsOpenedAtOnce, valid.count)])
-            let opened = await wave.concurrentMap { idx -> (Int, String) in
+            let opened = await wave.concurrentMap { idx -> String in
                 do {
-                    return (
-                        idx,
-                        try await self.openTab(
-                            rawURL: rawURLs[idx], background: true, returnSnapshot: returnSnapshot,
-                            returnRead: returnRead, previewBudget: perTabBudget, bridge: bridge, context: context)
-                    )
-                } catch { return (idx, Self.json(["url": rawURLs[idx], "error": "\(error)"])) }
+                    return try await self.openTab(
+                        rawURL: rawURLs[idx], background: true, returnSnapshot: returnSnapshot,
+                        returnRead: returnRead, previewBudget: perTabBudget, bridge: bridge, context: context)
+                } catch { return Self.json(["url": rawURLs[idx], "error": "\(error)"]) }
             }
-            for (idx, json) in opened { results[idx] = json }
+            for (idx, json) in zip(wave, opened) { results[idx] = json }
         }
         return "[" + results.joined(separator: ",") + "]"
     }

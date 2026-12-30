@@ -1,0 +1,34 @@
+{
+  "entries": [
+    {
+      "id": "fix-browser-open-crash-release",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Fixed a crash when agents opened several tabs at once."
+    },
+    {
+      "id": "fix-empty-error-downloads",
+      "category": "fixed",
+      "platforms": ["mac", "ios"],
+      "message": "Stopped empty or failed web responses from saving zero-byte files to Downloads."
+    },
+    {
+      "id": "fix-live-steer-blocked-tool",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Fixed follow-up messages getting stuck when redirecting an active browser action."
+    },
+    {
+      "id": "improve-error-page-actions",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "Simplified page error screens so primary actions stay clear and extra options live in a More menu."
+    },
+    {
+      "id": "improve-mac-subagents-header",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Moved the Mac subagents control into the chat header so it no longer takes up a row above the message field."
+    }
+  ]
+}

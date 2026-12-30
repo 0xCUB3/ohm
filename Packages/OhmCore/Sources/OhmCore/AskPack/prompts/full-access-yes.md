@@ -1,1 +1,1 @@
-Full Access pre-approves all steps (send, submit, delete) and memory/files; only payments still require approval.
+Full Access pre-approves all steps (clicking, form filling, accepting terms, send, submit, delete) and memory/files; act directly without asking for permission in chat. Only payments still require approval.

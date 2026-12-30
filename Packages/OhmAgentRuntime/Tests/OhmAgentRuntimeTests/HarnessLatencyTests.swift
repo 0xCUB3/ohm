@@ -37,6 +37,17 @@ struct ConcurrentMapTests {
         #expect(results == inputs.map { "item-\($0)" })
         #expect(inFlight.withLock { $0.peak } == inputs.count, "ran concurrently, not serially")
     }
+
+    @Test("concurrentMap preserves indexed tuple payloads without corrupting indices")
+    func preservesTuplePayloads() async {
+        let inputs = Array(0..<8)
+        let results = await inputs.concurrentMap { value -> (Int, String) in
+            try? await Task.sleep(for: .milliseconds(3 * (inputs.count - value)))
+            return (value, "url-\(value)")
+        }
+        #expect(results.map(\.0) == inputs)
+        #expect(results.map(\.1) == inputs.map { "url-\($0)" })
+    }
 }
 
 /// A stdio ACP agent with modes: `ok` (echoes its PID, asks permission on prompts containing "permit"),

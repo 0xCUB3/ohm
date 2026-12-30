@@ -356,6 +356,15 @@ public enum OhmMCPProtocol {
             : error(id: id, code: -32004, message: stoppedByUserMessage, data: payload)
     }
 
+    /// What an in-flight call gets when the person sends a live follow-up message redirecting the agent.
+    static func steeredReply(id: Any, method: String) -> [String: Any] {
+        let message = "Interrupted because the user sent a follow-up message. Address their new message first."
+        let payload = ["kind": "steered_by_user", "message": message]
+        return method == "tools/call"
+            ? result(id: id, toolTextResult(OhmJSON.string(payload), isError: true))
+            : error(id: id, code: -32004, message: message, data: payload)
+    }
+
     private static let pictureToolNames: Set<String> = ["browser_screenshot", "device", "browser_media"]
 
     /// `tools/call` result for a dispatched tool. Pictures become a native MCP image block plus a metadata text
