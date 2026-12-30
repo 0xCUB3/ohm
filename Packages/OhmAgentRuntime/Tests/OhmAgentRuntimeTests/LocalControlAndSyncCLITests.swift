@@ -51,7 +51,7 @@ struct LocalControlAndSyncCLITests {
                 == .missingValue("--device"))
     }
 
-    @Test("The control socket admits 64 simultaneous clients and closes the next connection")
+    @Test("The control socket admits 16 simultaneous clients and closes the next connection")
     func controlServerBoundsConcurrentClients() async throws {
         let directory = URL(fileURLWithPath: "/tmp/ohm-ctl-\(UUID().uuidString.prefix(8))", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -69,7 +69,7 @@ struct LocalControlAndSyncCLITests {
             release.finish()
             for fd in clients { close(fd) }
         }
-        for _ in 1...64 {
+        for _ in 1...16 {
             let fd = try #require(OhmMCPStdioBridge.connectUnixSocket(path: socket.path))
             clients.append(fd)
             try #require(OhmMCPStdioBridge.writeAll(fd: fd, data: Data("{\"action\":\"hold\"}\n".utf8)))

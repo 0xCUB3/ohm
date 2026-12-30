@@ -63,7 +63,7 @@ final class IdleReader: Sendable {
             guard !source.isCancelled else { return }
             var chunk = [UInt8](repeating: 0, count: 64 * 1024)
             let count = Darwin.read(fd, &chunk, chunk.count)
-            if count < 0, errno == EINTR { return }
+            if count < 0, errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK { return }
             guard count > 0, state.incoming.append(chunk[..<count]) else { return source.cancel() }
             sort(&state)
             if state.keptBytes > Self.maxKeptBytes { source.cancel() }

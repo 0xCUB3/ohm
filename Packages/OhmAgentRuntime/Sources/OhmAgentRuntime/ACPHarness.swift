@@ -16,8 +16,10 @@ public actor ACPHarness: WarmSessionHarness {
         let permissionMode: HarnessPermissionMode
         let isHandsFree: Bool
         let persistSession: Bool
+        let hasOrchestrationTools: Bool
 
         init(request: HarnessRequest) {
+            hasOrchestrationTools = request.hasOrchestrationTools
             workingDirectoryPath = request.spawnDirectory.path
             (mcpSocketPath, mcpNonce) = (request.mcpSocketPath, request.mcpNonce)
             (permissionMode, isHandsFree, persistSession) = (
@@ -1062,7 +1064,7 @@ public actor ACPHarness: WarmSessionHarness {
                 ? writePrompt(message, to: child) : SubprocessLifecycle.writeJSONLine(message, to: child.inWriteFD)
         else { throw CallError(message: "\(displayName) failed writing \(method) request") }
         while !Task.isCancelled {
-            guard let line = connection.readBuffer.next(from: child.outReadFD, clock: turn.clock) else {
+            guard let line = await connection.readBuffer.next(from: child.outReadFD, clock: turn.clock) else {
                 if connection.readBuffer.didExceedLimit {
                     throw CallError(message: Self.lineOverflowMessage(agent: displayName))
                 }

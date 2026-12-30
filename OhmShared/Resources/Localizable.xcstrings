@@ -1175,6 +1175,8 @@
         }
       }
     },
+    "%lld of %lld active": {},
+    "%lld of %lld active, needs input": {},
     "%lld of %lld extensions": {
       "comment": "Extension count shown while reviewing a browser import. The first count is how many are on.",
       "localizations": {

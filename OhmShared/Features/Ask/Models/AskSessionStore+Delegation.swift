@@ -157,7 +157,7 @@ extension AskSessionStore {
         var pendingWorkProviders: [PendingWorkProvider] = []
         var onCancelBackgroundTask: (@MainActor (_ threadID: UUID, _ taskID: String) -> Void)?
         var onCancelAllBackgroundTasks: (@MainActor (_ threadID: UUID) -> Void)?
-        var reservedDelegationsByParent: [UUID: Int] = [:]
+        var reservedDelegationsByRoot: [UUID: Int] = [:]
         var reservedLocalDelegations: Int = 0
         #if os(macOS)
             var delegatedGitRecords: [UUID: DelegatedGitRecord] = [:]
@@ -485,18 +485,26 @@ extension AskSessionStore {
     // MARK: - Actions - Standing
 
     /// Snapshot of subagent activity, child approvals, and deterministic `waitingSince` for `threadID`.
-    func subagentSummary(for threadID: UUID) -> AskSubagentSummary {
+    func subagentSummary(for threadID: UUID, visibleOnly: Bool = false) -> AskSubagentSummary {
         _ = backgroundWorkRevision
         access(keyPath: \.threads)
-        return subagentSummarySnapshot(for: threadID)
+        return subagentSummarySnapshot(for: threadID, visibleOnly: visibleOnly)
     }
 
     /// Unobserved snapshot of subagent activity for shell summary computation.
-    func subagentSummarySnapshot(for threadID: UUID) -> AskSubagentSummary {
+    func subagentSummarySnapshot(for threadID: UUID, visibleOnly: Bool = false) -> AskSubagentSummary {
         guard let index = threadIndex(threadID) else { return .init() }
         let parent = threadSnapshot(at: index)
-        let children = childThreadIndices(of: threadID).map { threadSnapshot(at: $0) }
-        let given = Dictionary(parent.delegatedTasks.map { ($0.childThreadID, $0) }, uniquingKeysWith: { $1 })
+        var children = childThreadIndices(of: threadID).map { threadSnapshot(at: $0) }
+        var tasks = parent.delegatedTasks
+        if visibleOnly {
+            guard isVisible(parent) else { return .init() }
+            children.removeAll { !isVisible($0) }
+            // The task history outlives deleted chats and includes chats behind locked Spaces.
+            let visibleIDs = Set(children.map(\.id))
+            tasks.removeAll { !visibleIDs.contains($0.childThreadID) }
+        }
+        let given = Dictionary(tasks.map { ($0.childThreadID, $0) }, uniquingKeysWith: { $1 })
         var starts: [UUID: Date] = given.filter { $0.value.isOpen }.mapValues(\.startedAt)
         // A chat whose Mac is another one has its subagents here, but not the tasks it gave them.
         for child in children
@@ -518,7 +526,7 @@ extension AskSessionStore {
         return AskSubagentSummary(
             activeCount: starts.count, totalCount: Set(children.map(\.id)).union(given.keys).count,
             backgroundTaskCount: jobs.count,
-            hasChildPendingApproval: parent.remoteHasChildPendingApproval
+            hasChildPendingApproval: (!visibleOnly && parent.remoteHasChildPendingApproval)
                 || children.contains(where: \.needsPersonsInput),
             waitingSince: waitingSince)
     }

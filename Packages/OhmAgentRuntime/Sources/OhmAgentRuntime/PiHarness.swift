@@ -489,7 +489,7 @@ public actor PiHarness: WarmSessionHarness {
     private nonisolated func next(
         from session: inout WarmSession, for request: HarnessRequest, clock: ActivityClock
     ) async throws(CallError) -> [String: Any] {
-        while !Task.isCancelled, let line = session.readBuffer.next(from: session.child.outReadFD, clock: clock) {
+        while !Task.isCancelled, let line = await session.readBuffer.next(from: session.child.outReadFD, clock: clock) {
             guard let record = Self.parseJSONObject(line) else { continue }
             if hears(record, in: session) || hearsJob(in: record) { continue }
             guard record["type"] as? String == "extension_ui_request" else { return record }

@@ -417,10 +417,10 @@ public enum SubprocessLifecycle {
     static func pumpLines(
         from output: FileHandle, clock: ActivityClock, maxLineBytes: Int = LineBuffer.maxIncompleteLineBytes,
         onOverflow: ((Int) -> Void)? = nil, onLine: (Data) -> Bool
-    ) -> Bool {
+    ) async -> Bool {
         var lines = LineBuffer(maxLineBytes: maxLineBytes)
         while !Task.isCancelled {
-            switch lines.nextResult(from: output.fileDescriptor, clock: clock) {
+            switch await lines.nextResult(from: output.fileDescriptor, clock: clock) {
             case .line(let line):
                 if onLine(line) { return true }
             case .exceededLimit(let limit):
@@ -769,7 +769,33 @@ struct LineBuffer: Sendable {
         return lineStart < bytes.count ? Data(bytes[lineStart...]) : nil
     }
 
-    mutating func nextResult(from fd: Int32, clock: ActivityClock) -> ReadResult {
+    /// A silent agent must leave the cooperative pool free to answer its tools. The source is cancelled
+    /// on either readiness or task cancellation. Only its cancellation handler resumes the reader, so
+    /// the descriptor can be closed or handed back to the idle reader as soon as this returns.
+    private static func waitForInput(_ fd: Int32) async {
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .global(qos: .userInitiated))
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                source.setEventHandler { source.cancel() }
+                source.setCancelHandler { continuation.resume() }
+                source.activate()
+            }
+        } onCancel: {
+            source.cancel()
+        }
+    }
+
+    mutating func nextResult(from fd: Int32, clock: ActivityClock) async -> ReadResult {
+        guard SubprocessLifecycle.setNonBlocking(fd: fd) else { return .eof }
+        while !Task.isCancelled {
+            if let result = nextAvailable(from: fd, clock: clock) { return result }
+            await Self.waitForInput(fd)
+        }
+        return .eof
+    }
+
+    /// Drains a nonblocking descriptor. Nil means the next line needs more input.
+    mutating func nextAvailable(from fd: Int32, clock: ActivityClock) -> ReadResult? {
         if didExceedLimit { return .exceededLimit(maxLineBytes) }
         var chunk: [UInt8] = []
         while !Task.isCancelled {
@@ -777,6 +803,7 @@ struct LineBuffer: Sendable {
             if chunk.isEmpty { chunk = [UInt8](repeating: 0, count: 64 * 1024) }
             let n = chunk.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
             if n < 0, errno == EINTR { continue }
+            if n < 0, errno == EAGAIN || errno == EWOULDBLOCK { return nil }
             guard n > 0 else { return takeRemainder().map(ReadResult.line) ?? .eof }
             clock.touch()
             guard append(chunk[..<n]) else { return .exceededLimit(maxLineBytes) }
@@ -784,8 +811,8 @@ struct LineBuffer: Sendable {
         return .eof
     }
 
-    mutating func next(from fd: Int32, clock: ActivityClock) -> Data? {
-        if case .line(let line) = nextResult(from: fd, clock: clock) { return line }
+    mutating func next(from fd: Int32, clock: ActivityClock) async -> Data? {
+        if case .line(let line) = await nextResult(from: fd, clock: clock) { return line }
         return nil
     }
 }
@@ -1305,6 +1332,7 @@ public struct HarnessRequest: Sendable {
     public private(set) var command: (words: String, rest: String)?
     private let showsSuggestions: Bool
     public let forbidsTools: Bool
+    public var hasOrchestrationTools = false
     public let pack: AskPack
     public let isToolCallBusy: (@Sendable () -> Bool)?
     public let isWaitingForPerson: (@Sendable () -> Bool)?
@@ -1436,7 +1464,10 @@ public struct HarnessRequest: Sendable {
     var spawnDirectory: URL { Self.spawnDirectory(for: workingDirectory, in: effectivePermissionMode) }
     var combinedSystemPrompt: String? { SubprocessLifecycle.joinedNonEmpty([systemPrompt, dynamicContextPrompt]) }
 
-    private var browserGuide: String { "\(pack[.math]) \(pack[.visuals]) \(pack[.web])" }
+    private var browserGuide: String {
+        let guide = "\(pack[.math]) \(pack[.visuals]) \(pack[.web])"
+        return hasOrchestrationTools && !forbidsTools ? "\(guide)\n\(pack[.orchestration])" : guide
+    }
     private var folderPreamble: String {
         let agent = "\(pack[.fullAccessAgent]) \(browserGuide)"
         return isFullAccess ? "\(agent) \(pack[.fullAccessYes])" : agent

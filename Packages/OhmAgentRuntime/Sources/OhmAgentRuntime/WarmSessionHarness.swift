@@ -1051,7 +1051,7 @@ extension WarmSessionHarness {
         // A process it leaves behind may hold the other end open.
         if SubprocessLifecycle.setNonBlocking(fd: session.child.outReadFD) {
             let clock = ActivityClock()
-            while let line = unread.next(from: session.child.outReadFD, clock: clock) {
+            while case .line(let line)? = unread.nextAvailable(from: session.child.outReadFD, clock: clock) {
                 guard let message = Self.parseJSONObject(line) else { continue }
                 _ = hearsWhileParked(message, in: session)
             }

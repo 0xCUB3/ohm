@@ -11,7 +11,7 @@ struct OrbitAskSubagentsPill: View {
     // MARK: - Body
 
     var body: some View {
-        let summary = actions.ask.subagentSummary(for: threadID)
+        let summary = actions.ask.subagentSummary(for: threadID, visibleOnly: true)
         let active = summary.activeCount
         let total = summary.totalCount
         if total > 0 {

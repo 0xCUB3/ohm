@@ -21,8 +21,16 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let server: OhmUnixMCPServer
         let socketDirectory: URL
         var activeTurn: (turnID: UUID, policy: AgentPolicyContext)?
-        var excludedTools: Set<String> = []
+        private(set) var excludedTools = AgentToolCatalog.orchestrationToolNames
         private var repl: OhmJSREPL?
+
+        func configureTools(for host: (any AgentOrchestrationHost)?) {
+            guard let host else {
+                excludedTools = AgentToolCatalog.orchestrationToolNames
+                return
+            }
+            excludedTools = host.canDelegate ? [] : ["delegate_task"]
+        }
 
         init(hand: OhmOhmBrowserBridge, dispatcher: AgentToolDispatcher, server: OhmUnixMCPServer, socketDirectory: URL)
         {
@@ -507,6 +515,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             isPrivateSpace: initialOrigin.access.isPrivateSpace, trustDialMode: trustDialMode,
             computerUseEnabled: OhmMacComputer.isEnabled, memoryAccess: initialOrigin.access,
             approvalHandler: prewarmHandler)
+        session.host.configureTools(for: makeOrchestrationHost?(threadID, probeRequest.turnID))
         let harnessRequest = makeHarnessRequest(
             threadID: threadID, session: session, hasExplicitFolder: workspacePath != nil, prompt: "",
             dynamicContextPrompt: nil, modelID: modelID, effortID: effortID,
@@ -635,7 +644,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 }
                 host.hand.onLeftToPerson = { continuation.yield(.leftToPerson($0)) }
             }
-            await host.dispatcher.setOrchestrationHost(makeOrchestrationHost?(request.threadID, request.turnID))
+            let orchestration = makeOrchestrationHost?(request.threadID, request.turnID)
+            host.configureTools(for: orchestration)
+            await host.dispatcher.setOrchestrationHost(orchestration)
         }
         var pageSteps: [String: UUID?] = [:]
         var ignoredSawOutput = false
@@ -802,8 +813,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
             continuation.yield(.failed(Self.onDeviceAttachmentsUnsupportedMessage))
             return
         }
-        host.excludedTools = []
-        await host.dispatcher.setOrchestrationHost(makeOrchestrationHost?(request.threadID, request.turnID))
+        let orchestration = makeOrchestrationHost?(request.threadID, request.turnID)
+        host.configureTools(for: orchestration)
+        await host.dispatcher.setOrchestrationHost(orchestration)
         guard canContinue(threadID: request.threadID, turnID: request.turnID) else { return }
         let needsHandoff: Bool
         if active.needsHandoff {
@@ -1160,7 +1172,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let server = session.host.server
         let personWait = session.host.dispatcher.personWait
         let isOnDevice = session.active.transport.kind == .foundationModels
-        let request = HarnessRequest(
+        var request = HarnessRequest(
             sessionID: session.active.sessionID,
             prompt: prompt,
             resumeFallbackPrompt: resumeFallbackPrompt,
@@ -1185,6 +1197,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
             isWaitingForPerson: { [personWait] in personWait.isWaiting },
             runTool: isOnDevice ? toolRunner(of: threadID, on: session.host.dispatcher) : nil,
             questionHandler: { [weak self] in await self?.askQuestion($0, threadID: threadID) ?? .cancelled })
+        request.hasOrchestrationTools =
+            !isOnDevice && !policy.isPrivateSpace && !session.host.excludedTools.contains("delegate_task")
         guard let now = request.folderInstructions else { return request }
         guard let folder = transports[threadID]?.folder, folder.told.folder == now.folder else {
             transports[threadID]?.folder = (now, now, now)
@@ -1800,7 +1814,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let ownsTurn = host.activeTurn?.turnID == turnID
         if ownsTurn {
             host.activeTurn = nil
-            host.excludedTools = []
+            host.configureTools(for: nil)
         }
         if host.activeTurn == nil { host.hand.release() }
         if ownsTurn { host.hand.closeTabsLeftAlone() }

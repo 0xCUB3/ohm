@@ -594,6 +594,52 @@ struct NewMCPToolTests {
             : await dispatcher.dispatch(call, context: context)
     }
 
+    @Test("An MCP tool answers while 20 silent Claude harness processes are waiting for input")
+    func silentHarnessesLeaveRoomForTools() async throws {
+        try await withTempDir("fanout") { dir in
+            let executable = dir.appendingPathComponent("claude")
+            let ready = dir.appendingPathComponent("ready")
+            // Each child confirms it received a real turn. The sleep bounds a regression even if
+            // the cooperative pool is completely starved and cannot run the test's cleanup.
+            try """
+            #!/bin/sh
+            IFS= read -r prompt || exit 1
+            echo $$ >> "\(ready.path)"
+            exec /bin/sleep 8
+            """.write(to: executable, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+            try await withRawServer(tag: "fanout-mcp") { fd, browser in
+                // Establish the connection before measuring how the silent turns affect an active client.
+                _ = try await rawRPC(fd, ["jsonrpc": "2.0", "id": 0, "method": "ping"])
+                let agents = (0..<20).map { _ in ClaudeCodeHarness(executablePath: executable.path) }
+                let streams = await agents.concurrentMap {
+                    await $0.start(request: HarnessRequest(prompt: "Wait", persistSession: true))
+                }
+                defer { withExtendedLifetime(streams) {} }
+                @Sendable func pids() -> [pid_t] {
+                    let text = (try? String(contentsOf: ready, encoding: .utf8)) ?? ""
+                    return text.split(separator: "\n").compactMap { pid_t($0) }
+                }
+                await waitUntil { pids().count == agents.count }
+                let started = ContinuousClock.now
+                let (answer, elapsed) = await Task.detached(priority: .userInitiated) {
+                    let reply = try? await rawRPC(
+                        fd,
+                        [
+                            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                            "params": ["name": "browser_tabs", "arguments": [:]],
+                        ])
+                    return (reply.map(toolText), started.duration(to: .now))
+                }.value
+                let running = Set(pids().filter(SubprocessLifecycle.isRunning))
+                _ = await agents.concurrentMap { await $0.stop() }
+                #expect(running.count == 20)
+                #expect(answer?.contains(browser.localTab.title) == true)
+                #expect(elapsed < .milliseconds(500))
+            }
+        }
+    }
+
     @Test("browser_screenshot becomes a native MCP image block (JPEG by default, PNG on request)")
     func screenshotImageBlock() async throws {
         let browser = DevToolsBridge()

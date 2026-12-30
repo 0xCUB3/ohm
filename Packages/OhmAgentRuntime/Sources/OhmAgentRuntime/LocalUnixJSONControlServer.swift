@@ -9,7 +9,7 @@ import Synchronization
 /// - `0700` parent directory and `0600` socket file; `stop()` checks dev/inode before unlinking.
 /// - Serves only the person's own account.
 /// - Requires a constant-time match against the `0600` session nonce when `requiredNonce` is set.
-/// - Dispatches each client off the accept queue with a bounded concurrency cap and a
+/// - Dispatches each client off the accept queue with a bounded concurrency cap (16) and a
 ///   single `poll`-enforced total deadline across read + write so one slow client never stalls others.
 public final class LocalUnixJSONControlServer: @unchecked Sendable {
     public typealias Handler = @Sendable (String, String) async -> String
@@ -30,7 +30,7 @@ public final class LocalUnixJSONControlServer: @unchecked Sendable {
         }
     }
 
-    private static let maxConcurrentClients = 64
+    private static let maxConcurrentClients = 16
 
     private let socketURL: URL
     private let requiredNonce: String?
@@ -76,7 +76,7 @@ public final class LocalUnixJSONControlServer: @unchecked Sendable {
             throw ControlError.bindFailed(err)
         }
         chmod(socketURL.path, 0o600)
-        guard Darwin.listen(fd, Int32(Self.maxConcurrentClients)) == 0 else {
+        guard Darwin.listen(fd, 16) == 0 else {
             let err = errno
             Darwin.close(fd)
             unlink(socketURL.path)
