@@ -37,10 +37,10 @@ public struct OhmMCPServerStore: Sendable {
     // MARK: - Actions - Reading
 
     /// Every saved server, or none before the first is added. Throws when the file is there but can't be read, so a
-    /// change never replaces servers it didn't see.
+    /// change never replaces servers it didn't see, or when another account could have written the commands in it.
     public func load() throws -> [OhmUserMCPServer] {
-        guard FileManager.default.fileExists(atPath: fileURL.path) else { return [] }
-        return try JSONDecoder().decode([OhmUserMCPServer].self, from: Data(contentsOf: fileURL))
+        guard let data = try PrivateFile.read(fileURL) else { return [] }
+        return try JSONDecoder().decode([OhmUserMCPServer].self, from: data)
     }
 
     /// The servers agents get. One edited by hand into something Ohm wouldn't have saved is left out.
@@ -92,6 +92,25 @@ public struct OhmMCPServerStore: Sendable {
         try change { servers in
             guard let index = servers.firstIndex(where: { $0.id == id }) else { return }
             servers[index].isEnabled = isEnabled
+        }
+    }
+
+    /// Turns on the copy of `found`, which is the same in every part. Any other server of its name stays off.
+    @discardableResult
+    public func turnOn(_ found: DiscoveredExternalMCPServer) throws -> [OhmUserMCPServer] {
+        try change { servers in
+            guard let index = servers.firstIndex(where: { $0.transport == found.transport }) else { return }
+            servers[index].isEnabled = true
+        }
+    }
+
+    /// Makes the copy with `id` what `found` is now. It stays on or off.
+    @discardableResult
+    public func update(id: UUID, to found: DiscoveredExternalMCPServer) throws -> [OhmUserMCPServer] {
+        try change { servers in
+            guard let index = servers.firstIndex(where: { $0.id == id }) else { return }
+            servers[index].transport = found.transport
+            try Self.check(servers[index], against: servers)
         }
     }
 

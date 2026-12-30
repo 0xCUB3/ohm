@@ -34,6 +34,10 @@ private struct OrbitMCPServersSheet: View {
         let server: OhmUserMCPServer?
     }
 
+    // MARK: - Static Variables
+
+    private static let rowHeight: CGFloat = 45
+
     // MARK: - Variables
 
     @State private var servers: [OhmUserMCPServer] = []
@@ -66,7 +70,7 @@ private struct OrbitMCPServersSheet: View {
                         empty("No MCP servers", "Add one here, or from the servers your agents use below.")
                     }
                 }
-                .frame(height: 150)
+                .frame(height: servers.isEmpty ? 64 : min(CGFloat(servers.count) * Self.rowHeight + 4, 150))
             OrbitSettingsCaption(failure: failure)
             VStack(alignment: .leading, spacing: 2) {
                 header("Found in Your Agents") {
@@ -123,7 +127,7 @@ private struct OrbitMCPServersSheet: View {
 
     private func empty(_ title: LocalizedStringResource, _ detail: LocalizedStringResource?) -> some View {
         VStack(spacing: 3) {
-            Text(title).font(.title3)
+            Text(title)
             if let detail { Text(detail).font(.subheadline) }
         }
         .foregroundStyle(.secondary)
@@ -184,7 +188,10 @@ private struct OrbitMCPServersSheet: View {
             Group {
                 switch status {
                 case .notAdded: Button("Add") { change { try $0.add(server) } }
-                case .addedDisabled(let id): Button("Turn On") { change { try $0.setEnabled(true, id: id) } }
+                case .addedDisabled: Button("Turn On") { change { try $0.turnOn(server) } }
+                case .changed(let id):
+                    Button("Update") { change { try $0.update(id: id, to: server) } }
+                        .help("Your copy in Ohm is different. Update makes it match.")
                 case .addedEnabled: Text("Added").foregroundStyle(.secondary)
                 }
             }
@@ -195,7 +202,7 @@ private struct OrbitMCPServersSheet: View {
     // MARK: - Actions - Servers
 
     @concurrent private static func discover() async -> [DiscoveredExternalMCPServer] {
-        ExternalAgentMCPDiscovery().servers()
+        ExternalAgentMCPDiscovery.ohm.servers()
     }
 
     private func reload() {

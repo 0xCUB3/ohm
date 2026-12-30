@@ -1,33 +1,57 @@
 import Foundation
 
-/// Reads the tables of a TOML file, such as Codex's `config.toml`. It reads what it can: a line it doesn't understand is
-/// passed over, and dates and numbers come back as their text.
+/// Reads the tables of a TOML file, such as Codex's `config.toml`, and says which of them it couldn't read in full.
 struct TOMLReader {
     // MARK: - Types
 
     indirect enum Value: Equatable {
         case text(String)
+        /// A number or a date, as it is written.
+        case literal(String)
         case bool(Bool)
         case array([Value])
         case table([String: Value])
+        /// JSON's, since the agents' JSON configs are read into these values too.
+        case null
 
         var text: String? { if case .text(let text) = self { text } else { nil } }
         var bool: Bool? { if case .bool(let bool) = self { bool } else { nil } }
         var array: [Value]? { if case .array(let array) = self { array } else { nil } }
         var table: [String: Value]? { if case .table(let table) = self { table } else { nil } }
 
-        /// Puts `value` at `path`, making the tables on the way. What already stands there stays.
-        mutating func set(_ value: Value, at path: ArraySlice<String>) {
-            guard let key = path.first else { return }
-            guard var table else { return }
+        /// Any single value as text.
+        var scalar: String? {
+            switch self {
+            case .text(let text), .literal(let text): text
+            case .bool(let bool): String(bool)
+            case .array, .table, .null: nil
+            }
+        }
+
+        /// Puts `value` at `path`, making the tables on the way. Answers false when something else stands there.
+        mutating func set(_ value: Value, at path: ArraySlice<String>) -> Bool {
+            guard let key = path.first, var table else { return false }
             if path.count == 1 {
-                if table[key] == nil { table[key] = value }
+                if let old = table[key] { return old.table != nil && value == .table([:]) }
+                table[key] = value
             } else {
                 var child = table[key] ?? .table([:])
-                child.set(value, at: path.dropFirst())
+                guard child.set(value, at: path.dropFirst()) else { return false }
                 table[key] = child
             }
             self = .table(table)
+            return true
+        }
+    }
+
+    struct Document {
+        fileprivate(set) var root = Value.table([:])
+        /// Where a line couldn't be read. An empty path stands for the whole file.
+        fileprivate var malformed: [[String]] = []
+
+        /// Whether anything at, in or around `path` couldn't be read, so what was read of it may be only a part.
+        func isMalformed(at path: [String]) -> Bool {
+            malformed.contains { zip($0, path).allSatisfy(==) }
         }
     }
 
@@ -35,7 +59,8 @@ struct TOMLReader {
 
     // MARK: - Static Variables
 
-    private static let bareKey = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-".unicodeScalars)
+    static let bareKeyCharacters = CharacterSet(
+        charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
     private static let escapes: [Unicode.Scalar: Unicode.Scalar] = [
         "n": "\n", "t": "\t", "r": "\r", "b": "\u{8}", "f": "\u{C}", "e": "\u{1B}", "\"": "\"", "\\": "\\",
     ]
@@ -46,46 +71,61 @@ struct TOMLReader {
     private let scalars: [Unicode.Scalar]
     private var index = 0
     private var depth = 0
+    private var isInLongString = false
 
     private var next: Unicode.Scalar? { index < scalars.count ? scalars[index] : nil }
 
     // MARK: - Initializers
 
-    private init(_ text: String) { scalars = Array(text.replacingOccurrences(of: "\r\n", with: "\n").unicodeScalars) }
+    private init(_ text: String) {
+        let text = text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
+        scalars = Array(text.replacingOccurrences(of: "\r\n", with: "\n").unicodeScalars)
+    }
 
     // MARK: - Actions - Reading
 
-    static func read(_ text: String) -> [String: Value] {
+    static func read(_ text: String) -> Document {
         var reader = TOMLReader(text)
         return reader.document()
     }
 
-    private mutating func document() -> [String: Value] {
-        var root = Value.table([:])
-        /// The table the lines go to, or nil within one of an array of tables, which nothing here needs.
-        var table: [String]? = []
+    private mutating func document() -> Document {
+        var document = Document()
+        var headers: Set<[String]> = []
+        /// The table the lines go to, and whether it is one of an array of tables, which nothing here needs.
+        var (table, isSkipped): ([String], Bool) = ([], false)
         while true {
             skipBlank()
-            guard next != nil else { return root.table ?? [:] }
+            guard next != nil else { return document }
+            let start = index
+            var path = table
             do {
                 if take("[") {
+                    // What follows a header that can't be read could belong to any table.
+                    (path, table, isSkipped) = ([], [], true)
                     let isArray = take("[")
-                    table = nil
-                    let path = try key()
-                    guard take("]"), !isArray || take("]") else { throw Unreadable() }
-                    if !isArray {
-                        table = path
-                        root.set(.table([:]), at: path[...])
-                    }
+                    let header = try key()
+                    guard take("]"), !isArray || take("]"), isAtLineEnd() else { throw Unreadable() }
+                    (path, table, isSkipped) = (header, header, isArray)
+                    guard isArray || headers.insert(header).inserted && document.root.set(.table([:]), at: header[...])
+                    else { throw Unreadable() }
                 } else {
-                    let path = try key()
+                    path += try key()
                     guard take("=") else { throw Unreadable() }
                     let value = try value()
-                    if let table { root.set(value, at: (table + path)[...]) }
+                    guard isAtLineEnd(), isSkipped || document.root.set(value, at: path[...]) else {
+                        throw Unreadable()
+                    }
                 }
-                skipSpaces()
-                guard next == nil || next == "\n" || next == "#" else { throw Unreadable() }
-            } catch {}
+            } catch {
+                document.malformed.append(path)
+                // Where the string ends is anyone's guess, and its text may look like a table.
+                guard !isInLongString else {
+                    document.malformed.append([])
+                    return document
+                }
+                index = start
+            }
             skipLine()
         }
     }
@@ -98,7 +138,7 @@ struct TOMLReader {
                 path.append(try string())
             } else {
                 let start = index
-                while let next, Self.bareKey.contains(next) { index += 1 }
+                while let next, Self.bareKeyCharacters.contains(next) { index += 1 }
                 guard index > start else { throw Unreadable() }
                 path.append(text(from: start))
             }
@@ -129,8 +169,7 @@ struct TOMLReader {
                 skipBlank()
                 if take("}") { return table }
                 let path = try key()
-                guard take("=") else { throw Unreadable() }
-                table.set(try value(), at: path[...])
+                guard take("="), table.set(try value(), at: path[...]) else { throw Unreadable() }
                 skipBlank()
                 guard take(",") || next == "}" else { throw Unreadable() }
             }
@@ -138,13 +177,15 @@ struct TOMLReader {
         let start = index
         while let next, !",]}#\n".unicodeScalars.contains(next) { index += 1 }
         let word = text(from: start).trimmingCharacters(in: .whitespaces)
-        guard !word.isEmpty else { throw Unreadable() }
-        return Bool(word).map(Value.bool) ?? .text(word)
+        if let bool = Bool(word) { return .bool(bool) }
+        guard word.wholeMatch(of: /[+\-]?(\d[\w:.+\- ]*|inf|nan)/) != nil else { throw Unreadable() }
+        return .literal(word)
     }
 
     private mutating func string() throws -> String {
         guard let quote = next else { throw Unreadable() }
         let isLong = index + 2 < scalars.count && scalars[index + 1] == quote && scalars[index + 2] == quote
+        isInLongString = isLong
         index += isLong ? 3 : 1
         if isLong, next == "\n" { index += 1 }
         var out = String.UnicodeScalarView()
@@ -162,6 +203,7 @@ struct TOMLReader {
                     out.append(quote)
                     index += 1
                 }
+                isInLongString = false
                 return String(out)
             }
             if scalar == "\n", !isLong { throw Unreadable() }
@@ -195,6 +237,11 @@ struct TOMLReader {
         guard next == scalar else { return false }
         index += 1
         return true
+    }
+
+    private mutating func isAtLineEnd() -> Bool {
+        skipSpaces()
+        return next == nil || next == "\n" || next == "#"
     }
 
     private mutating func skipSpaces() { while next == " " || next == "\t" { index += 1 } }

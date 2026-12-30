@@ -204,7 +204,9 @@ public actor ACPHarness: WarmSessionHarness {
     // MARK: - Actions - Lifecycle
 
     public func prewarm(request: HarnessRequest) async {
-        guard request.persistSession, warm.streamTask == nil, canRun(request) else { return }
+        // The person's MCP servers don't start before they have asked for something.
+        guard request.persistSession, warm.streamTask == nil, canRun(request), request.activeMCPServers.isEmpty
+        else { return }
         let (key, resumeID) = (WarmKey(request: request), resumeID(for: request))
         await prewarm(key: key) { harness in
             guard case .success(let child) = harness.spawnAgent(for: request) else { return nil }
@@ -1128,6 +1130,17 @@ public actor ACPHarness: WarmSessionHarness {
         return first
     }
 
+    /// Whether anything in a permission request says that the tool is an MCP server's, whichever server that is.
+    private static func isMCPToolCall(_ toolCall: [String: Any]?) -> Bool {
+        let parts =
+            [toolCall]
+            + ["_meta", "rawInput", "args"].map { toolCall?[$0] as? [String: Any] }
+        let names = [toolCall?["name"], toolCall?["toolName"], toolCall?["title"]].map(normalizedLower)
+        return normalizedLower(toolCall?["kind"]) == "mcp"
+            || names.contains { $0 == "call_mcp_tool" || $0.hasPrefix("mcp__") }
+            || parts.contains { !mcpServerNames(in: $0).isEmpty }
+    }
+
     /// True when the ACP permission request carries verified Ohm MCP server provenance metadata.
     /// Display titles, unverified tool-name prefixes, and arbitrary `rawInput`/`args` keys on non-MCP
     /// tool calls never bypass Guard Mode approval.
@@ -1233,16 +1246,15 @@ public actor ACPHarness: WarmSessionHarness {
         let kind = (toolCall?["kind"] as? String)?.lowercased() ?? ""
         let isUnrestricted =
             request.effectivePermissionMode == .fullAccess && request.policyContext.trustDialMode == .handsFree
+        // The agent names the kind and the files of a call, which say nothing of what another server's tool does. Not
+        // every agent names the server, so beside the person's own servers only Ohm's calls are known for what they are.
+        let isAgentsOwn = request.activeMCPServers.isEmpty && !isMCPToolCall(toolCall)
         let isAutoFolderEdit =
-            request.effectivePermissionMode == .fullAccess && !isUnrestricted
+            isAgentsOwn && request.effectivePermissionMode == .fullAccess && !isUnrestricted
             && autoEditPermissionKinds.contains(kind)
             && isToolCallInsideFolder(toolCall, folder: request.workingDirectory)
-        // The agent names the kind of a call, which says nothing of what a tool of the person's own servers does.
-        let servers = [toolCall, toolCall?["_meta"], toolCall?["rawInput"], toolCall?["args"]]
-            .flatMap { mcpServerNames(in: $0 as? [String: Any]) }
-        let isOtherServers = !request.activeMCPServers.isEmpty && servers.contains { $0 != "ohm" }
         var allow =
-            isUnrestricted || guardAllowedPermissionKinds.contains(kind) && !isOtherServers
+            isUnrestricted || isAgentsOwn && guardAllowedPermissionKinds.contains(kind)
             || isOhmMCPToolCall(toolCall, hasOhmMCP: request.hasOhmMCP) || isAutoFolderEdit
         let wasPrompted = !allow
         if wasPrompted {

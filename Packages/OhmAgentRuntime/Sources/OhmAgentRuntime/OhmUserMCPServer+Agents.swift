@@ -25,6 +25,15 @@ extension OhmUserMCPServer {
         }
     }
 
+    /// The server's table in Codex's `mcp_servers`, or nil for the event streams Codex doesn't speak.
+    private var codexEntry: [String: Any]? {
+        switch transport {
+        case .stdio(let command, let args, let env): ["command": command, "args": args, "env": env]
+        case .http(_, _, .sse): nil
+        case .http(let url, let headers, .http): ["url": url, "http_headers": headers]
+        }
+    }
+
     // MARK: - Actions - ACP
 
     /// Whether an ACP agent that takes `remoteKinds` can use the server. One that is sent a kind it doesn't know refuses
@@ -35,48 +44,24 @@ extension OhmUserMCPServer {
 
     // MARK: - Actions - Codex
 
-    /// What Codex is told of `servers`: overrides for its command line and the variables those name.
+    /// The `mcp_servers` tables for `servers`, by the name Codex knows each by. They go to Codex in a message, never on
+    /// its command line, which every account on the Mac can read.
     ///
-    /// Every account on the Mac can read a command line, so the values of variables and headers, which may be tokens,
-    /// go through Codex's environment. `takenNames` are the servers of the person's own Codex config: Codex merges an
-    /// override into the entry of the same name, and two kinds of server in one entry keep it from starting.
-    static func codexOverrides(
-        for servers: [OhmUserMCPServer], takenNames: Set<String> = []
-    ) -> (arguments: [String], environment: [String: String]) {
-        var (arguments, environment, names): ([String], [String: String], Set<String>) = ([], [:], takenNames)
-        for (index, server) in servers.enumerated() {
-            var name = server.name
-            while !names.insert(name).inserted { name += "-ohm" }
-            // Codex leaves variables with SECRET in their name out of the commands its agent runs.
-            func pass(_ values: [String: String]) -> [(key: String, variable: String)] {
-                values.sorted { $0.key < $1.key }.enumerated().map { offset, item in
-                    let variable = "OHM_MCP_SECRET_\(index)_\(offset)"
-                    environment[variable] = item.value
-                    return (item.key, variable)
-                }
-            }
-            var fields: [(String, String)]
-            switch server.transport {
-            case .stdio(let command, let args, let env) where env.isEmpty:
-                fields = [("command", OhmJSON.string(command)), ("args", OhmJSON.string(args))]
-            case .stdio(let command, let args, let env):
-                // Codex passes a variable on only under its own name, so a shell gives each the one the server reads.
-                let passed = pass(env)
-                let exports = passed.map { "export \($0.key)=\"$\($0.variable)\"; unset \($0.variable); " }.joined()
-                fields = [
-                    ("command", OhmJSON.string("/bin/sh")),
-                    ("args", OhmJSON.string(["-c", "\(exports)exec \"$@\"", "sh", command] + args)),
-                    ("env_vars", OhmJSON.string(passed.map(\.variable))),
-                ]
-            case .http(_, _, .sse): continue  // Codex speaks only streamable HTTP.
-            case .http(let url, let headers, .http):
-                let pairs = pass(headers).map { "\(OhmJSON.string($0.key))=\(OhmJSON.string($0.variable))" }
-                fields = [("url", OhmJSON.string(url))]
-                if !pairs.isEmpty { fields.append(("env_http_headers", "{\(pairs.joined(separator: ","))}")) }
-            }
-            fields.append(("enabled", "true"))
-            arguments += fields.flatMap { ["-c", "mcp_servers.\(name).\($0.0)=\($0.1)"] }
+    /// `takenNames` are the servers of the person's own Codex config: Codex merges a table into the one of the same
+    /// name, and two kinds of server in one keep it from starting. Unless told to ask, Codex runs a tool that calls
+    /// itself read-only without a question.
+    static func codexTables(
+        for servers: [OhmUserMCPServer], takenNames: Set<String>, asks: Bool
+    ) -> [String: [String: Any]] {
+        var (tables, names): ([String: [String: Any]], Set<String>) = ([:], takenNames)
+        for server in servers {
+            guard var table = server.codexEntry else { continue }
+            table["enabled"] = true
+            if asks { table["default_tools_approval_mode"] = "prompt" }
+            let name = uniqueName(server.name, suffix: "-ohm") { !names.contains($0) }
+            names.insert(name)
+            tables[name] = table
         }
-        return (arguments, environment)
+        return tables
     }
 }

@@ -1432,15 +1432,18 @@ public struct HarnessRequest: Sendable {
     }
 
     var explicitResumeID: String? { resumeSessionID?.isEmpty == false ? resumeSessionID : nil }
-    /// The person's MCP servers this turn gets, beside Ohm's own. They are other programs and sites, so a private or
-    /// locked Space and a turn without tools get none.
+    /// The person's MCP servers this turn gets, beside Ohm's own. An agent starts them before any tool of theirs is
+    /// asked for, so a turn gets them only where it could use them: never in a private or locked Space, without tools,
+    /// while it may only look, or with nobody to ask outside Full Access.
     var activeMCPServers: [OhmUserMCPServer] {
-        guard hasOhmMCP, !forbidsTools, !policyContext.isPrivateSpace else { return [] }
+        guard hasOhmMCP, !forbidsTools, !policyContext.isPrivateSpace, policyContext.trustDialMode != .look,
+            effectivePermissionMode != .readFolder, isFullAccess || policyContext.approvalHandler != nil
+        else { return [] }
         return userMCPServers.filter { $0.isEnabled && !$0.hasReservedName }
     }
     /// Whether the person can be asked before a tool of theirs runs.
     var asksForMCPTools: Bool {
-        !activeMCPServers.isEmpty && policyContext.approvalHandler != nil && policyContext.trustDialMode != .look
+        !activeMCPServers.isEmpty && policyContext.approvalHandler != nil
     }
     var hasOhmMCP: Bool { mcpSocketPath?.isEmpty == false }
     var isGuardBrowserTurn: Bool { effectivePermissionMode == .guardMode && hasOhmMCP }
@@ -1453,7 +1456,7 @@ public struct HarnessRequest: Sendable {
         let agent = "\(pack[.fullAccessAgent]) \(browserGuide)"
         return isFullAccess ? "\(agent) \(pack[.fullAccessYes])" : agent
     }
-    private var isFullAccess: Bool {
+    var isFullAccess: Bool {
         effectivePermissionMode == .fullAccess && policyContext.trustDialMode == .handsFree
             && !policyContext.isPrivateSpace
     }
@@ -1482,6 +1485,12 @@ public struct HarnessRequest: Sendable {
     func withPrompt(_ newPrompt: String) -> HarnessRequest {
         var request = self
         request.prompt = newPrompt
+        return request
+    }
+
+    func withoutMCPServers() -> HarnessRequest {
+        var request = self
+        request.userMCPServers = []
         return request
     }
 

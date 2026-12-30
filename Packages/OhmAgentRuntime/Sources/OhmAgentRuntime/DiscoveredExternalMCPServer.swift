@@ -5,8 +5,11 @@ import Foundation
 /// Whether Ohm has a copy of a server found in an agent's config.
 public enum DiscoveredMCPServerStatus: Sendable, Equatable {
     case notAdded
-    case addedDisabled(UUID)
-    case addedEnabled(UUID)
+    /// The copy, which is the same to the letter, is off or on.
+    case addedDisabled
+    case addedEnabled
+    /// The copy with this ID came from the server but runs or reaches something else now.
+    case changed(UUID)
 }
 
 /// An MCP server in the config of another agent on this Mac.
@@ -24,14 +27,13 @@ public struct DiscoveredExternalMCPServer: Sendable, Equatable, Identifiable {
 
     // MARK: - Actions
 
-    /// A copy is the same server by its command or address, whoever it came from, or by its origin once edited.
+    /// Only a server that is the same in every part, whoever it came from, is a copy. One of the same origin and name
+    /// may run another program.
     public func status(among servers: [OhmUserMCPServer]) -> DiscoveredMCPServerStatus {
-        let name = OhmUserMCPServer.sanitizedName(name)
-        let copy =
-            servers.first { $0.transport == transport }
-            ?? servers.first {
-                $0.sourceClient == sourceClient && [name, "\(sourceClient.rawValue)-\(name)"].contains($0.name)
-            }
-        return copy.map { $0.isEnabled ? .addedEnabled($0.id) : .addedDisabled($0.id) } ?? .notAdded
+        let copies = servers.filter { $0.transport == transport }
+        if !copies.isEmpty { return copies.contains(where: \.isEnabled) ? .addedEnabled : .addedDisabled }
+        let names = [name, "\(sourceClient.rawValue)-\(name)"].map(OhmUserMCPServer.sanitizedName)
+        return servers.first { $0.sourceClient == sourceClient && names.contains($0.name) }.map { .changed($0.id) }
+            ?? .notAdded
     }
 }

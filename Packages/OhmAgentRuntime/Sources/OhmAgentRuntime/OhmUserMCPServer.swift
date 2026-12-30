@@ -1,6 +1,5 @@
 import CryptoKit
 import Foundation
-import OhmCore
 
 /// An MCP server the person gave Ohm, which the agents Ohm runs get beside Ohm's own.
 public struct OhmUserMCPServer: Codable, Sendable, Equatable, Identifiable {
@@ -23,9 +22,10 @@ public struct OhmUserMCPServer: Codable, Sendable, Equatable, Identifiable {
         case reservedName(String)
         case duplicateName(String)
         case missingCommand
-        case invalidURL(String)
-        case invalidVariable(String)
-        case invalidHeader(String)
+        // What was entered may hold a credential, so these don't repeat it.
+        case invalidURL
+        case invalidVariable
+        case invalidHeader
 
         public var errorDescription: String? {
             switch self {
@@ -33,9 +33,9 @@ public struct OhmUserMCPServer: Codable, Sendable, Equatable, Identifiable {
             case .reservedName(let name): "“\(name)” is kept for Ohm’s own server. Choose another name."
             case .duplicateName(let name): "There is already a server named “\(name)”."
             case .missingCommand: "Enter the command that starts the server."
-            case .invalidURL(let url): "“\(url)” isn’t an http or https address."
-            case .invalidVariable(let name): "“\(name)” can’t be the name of an environment variable."
-            case .invalidHeader(let name): "The header “\(name)” isn’t valid."
+            case .invalidURL: "Enter an address that starts with http:// or https://."
+            case .invalidVariable: "The name of a variable can hold only letters, digits and _."
+            case .invalidHeader: "One of the headers isn’t valid."
             }
         }
     }
@@ -64,7 +64,7 @@ public struct OhmUserMCPServer: Codable, Sendable, Equatable, Identifiable {
 
     public var isStdio: Bool { if case .stdio = transport { true } else { false } }
 
-    /// The command line or address to show, without the values of its variables and headers.
+    /// The command line or address to show, without anything that could be a credential.
     public var summary: String { transport.summary }
 
     /// Whether an agent could take a tool of this server for one of Ohm's. Ohm's tools need no approval, and the rules
@@ -103,8 +103,19 @@ public struct OhmUserMCPServer: Codable, Sendable, Equatable, Identifiable {
         let taken = Set(others.map { $0.name.lowercased() })
         func isFree(_ name: String) -> Bool { !Self.isReserved(name) && !taken.contains(name.lowercased()) }
         guard !isFree(name) else { return }
-        let base = Self.sanitizedName("\(sourceClient?.rawValue ?? "my")-\(name)")
-        name = isFree(base) ? base : (2...).lazy.map { "\(base)-\($0)" }.first(where: isFree) ?? base
+        name = Self.uniqueName(
+            Self.sanitizedName("\(sourceClient?.rawValue ?? "my")-\(name)"), suffix: "-", where: isFree)
+    }
+
+    /// `base` when it is free, or else with `suffix` and a number, cut short so that the whole is never too long.
+    static func uniqueName(_ base: String, suffix: String, where isFree: (String) -> Bool) -> String {
+        var (name, number) = (base, 1)
+        while !isFree(name) {
+            number += 1
+            let ending = suffix + (suffix.last == "-" || number > 2 ? "\(number)" : "")
+            name = base.prefix(maxNameLength - ending.count) + ending
+        }
+        return name
     }
 
     // MARK: - Actions - Arguments
@@ -128,18 +139,18 @@ public struct OhmUserMCPServer: Codable, Sendable, Equatable, Identifiable {
             guard !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw .missingCommand }
             for (name, value) in env where name.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]*/) == nil || value.contains("\0")
             {
-                throw .invalidVariable(name)
+                throw .invalidVariable
             }
         case .http(let url, let headers, _):
             guard let components = URLComponents(string: url),
                 ["http", "https"].contains(components.scheme?.lowercased()),
                 components.host?.isEmpty == false
-            else { throw .invalidURL(url) }
+            else { throw .invalidURL }
             for (name, value) in headers
             where name.isEmpty || !name.unicodeScalars.allSatisfy(Self.headerCharacters.contains)
                 || value.unicodeScalars.contains(where: { $0.value < 0x20 && $0 != "\t" })
             {
-                throw .invalidHeader(name)
+                throw .invalidHeader
             }
         }
     }
@@ -186,18 +197,5 @@ public struct OhmUserMCPServer: Codable, Sendable, Equatable, Identifiable {
             server.transport = .http(url: resolve(url).text, headers: resolve(headers), kind: kind)
         }
         return server
-    }
-}
-
-extension OhmUserMCPServer.Transport {
-    // MARK: - Variables
-
-    /// Any credential among the arguments or in the address is redacted.
-    var summary: String {
-        switch self {
-        case .stdio(let command, let args, _):
-            SecretRedactor.redact(OhmUserMCPServer.commandLine(of: [command] + args))
-        case .http(let url, _, _): SecretRedactor.redact(url)
-        }
     }
 }

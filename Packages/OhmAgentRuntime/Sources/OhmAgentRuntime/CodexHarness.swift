@@ -62,6 +62,8 @@ public actor CodexHarness: WarmSessionHarness {
         var readBuffer: LineBuffer
         let threadID: String
         let resolvedModel: String?
+        /// The person's MCP servers it was started with, as Codex names them.
+        let mcpServers: Set<String>
         var nextRPCID = 3
         var didFallbackFromResume = false
     }
@@ -178,7 +180,10 @@ public actor CodexHarness: WarmSessionHarness {
     // MARK: - Actions - Lifecycle
 
     public func prewarm(request: HarnessRequest) async {
-        guard usesAppServer(for: request), request.persistSession, warm.streamTask == nil else { return }
+        // The person's MCP servers don't start before they have asked for something.
+        guard usesAppServer(for: request), request.persistSession, warm.streamTask == nil,
+            request.activeMCPServers.isEmpty
+        else { return }
         let key = WarmKey(request: request)
         let resumeID = resumeID(for: request)
         let explicitResume = request.explicitResumeID
@@ -302,10 +307,7 @@ public actor CodexHarness: WarmSessionHarness {
                 request: request, leanProfile: profile, overrideResumeID: resumeID ?? "",
                 packageRoot: nativePackageRoot, extraEnvironment: extraEnvironment, codexHome: codexHome),
             environment: Self.childEnvironment(
-                nonce: request.mcpNonce, packageRoot: nativePackageRoot,
-                extraEnvironment: extraEnvironment.merging(
-                    Self.mcpOverrides(for: request, codexHome: codexHome).environment
-                ) { $1 }),
+                nonce: request.mcpNonce, packageRoot: nativePackageRoot, extraEnvironment: extraEnvironment),
             workingDirectory: request.spawnDirectory)
         guard case .success(let (pid, handle)) = spawned else {
             if case .failure(let error) = spawned {
@@ -476,10 +478,7 @@ public actor CodexHarness: WarmSessionHarness {
                 request: request, modelCatalogPath: catalog?.1, packageRoot: nativePackageRoot,
                 extraEnvironment: extraEnvironment, codexHome: codexHome),
             environment: Self.childEnvironment(
-                nonce: request.mcpNonce, packageRoot: nativePackageRoot,
-                extraEnvironment: extraEnvironment.merging(
-                    Self.mcpOverrides(for: request, codexHome: codexHome).environment
-                ) { $1 }),
+                nonce: request.mcpNonce, packageRoot: nativePackageRoot, extraEnvironment: extraEnvironment),
             workingDirectory: request.spawnDirectory)
         guard case .success(let child) = spawned else {
             if let directory = catalog?.0 { SubprocessLifecycle.removePrivateTempDir(directory) }
@@ -528,8 +527,10 @@ public actor CodexHarness: WarmSessionHarness {
             SubprocessLifecycle.writeJSONLine(
                 ["jsonrpc": "2.0", "method": "initialized", "params": [:]], to: child.inWriteFD)
         else { return abort("codex app-server exited after initialize") }
+        let mcpTables = Self.mcpTables(for: request, codexHome: codexHome)
         let (method, params) = Self.appServerThreadParams(
-            request: request, baseInstructions: key.baseInstructions, resumeThreadID: resumeThreadID)
+            request: request, baseInstructions: key.baseInstructions, resumeThreadID: resumeThreadID,
+            mcpTables: mcpTables)
         let opened = call(method, id: 2, params)
         if let error = opened.1, method == "thread/resume" {
             _ = abort(error)
@@ -545,7 +546,7 @@ public actor CodexHarness: WarmSessionHarness {
         return .started(
             WarmSession(
                 key: key, child: child, configDirectory: catalog?.0, readBuffer: buffer, threadID: threadID,
-                resolvedModel: model))
+                resolvedModel: model, mcpServers: Set(mcpTables.keys)))
     }
 
     private static func askForSkills(on child: SubprocessLifecycle.PersistentChild) {
@@ -668,13 +669,12 @@ public actor CodexHarness: WarmSessionHarness {
         return asks && request.policyContext.approvalHandler != nil ? "on-request" : "never"
     }
 
-    /// The call Codex asks about when a tool of one of the person's MCP servers needs their approval. A question a
-    /// server asks for itself isn't one.
-    static func mcpToolApproval(in params: [String: Any]?, for request: HarnessRequest) -> AgentApprovalRequest? {
+    /// The call Codex asks about when a tool of one of `servers`, which this session was given, needs the person's
+    /// approval. A question a server asks for itself isn't one.
+    static func mcpToolApproval(in params: [String: Any]?, servers: Set<String>) -> AgentApprovalRequest? {
         guard let params, let meta = params["_meta"] as? [String: Any],
             meta["codex_approval_kind"] as? String == "mcp_tool_call",
-            let server = params["serverName"] as? String, server.lowercased() != ExternalAgentSetup.serverName,
-            !request.activeMCPServers.isEmpty
+            let server = params["serverName"] as? String, servers.contains(server)
         else { return nil }
         let tool = (meta["tool_name"] as? String).map { "mcp__\(server)__\($0)" } ?? server
         let summary = sanitizedNonEmpty(params["message"] as? String) ?? "Use \(server)"
@@ -851,7 +851,8 @@ public actor CodexHarness: WarmSessionHarness {
                     }
                     reply = OhmMCPProtocol.result(id: reqID, ["decision": accept ? "accept" : "decline"])
                 } else if reqMethod == "mcpServer/elicitation/request",
-                    let approval = Self.mcpToolApproval(in: obj["params"] as? [String: Any], for: request)
+                    let approval = Self.mcpToolApproval(
+                        in: obj["params"] as? [String: Any], servers: warm.mcpServers)
                 {
                     var accept = request.codexSandboxMode == .fullAccess
                     if !accept { accept = await request.allows(approval, clock: clock) }
@@ -1141,9 +1142,13 @@ public actor CodexHarness: WarmSessionHarness {
     private static func appendExternalMCPServersOff(to args: inout [String], codexHome: URL) {
         guard let config = try? String(contentsOf: codexHome.appendingPathComponent("config.toml"), encoding: .utf8)
         else { return }
-        for server in configuredExternalMCPServerNames(in: config) {
-            args += ["-c", "mcp_servers.\(server).enabled=false"]
-        }
+        let servers = configuredExternalMCPServerNames(in: config)
+        let isPlain = { (name: String) in name.unicodeScalars.allSatisfy(TOMLReader.bareKeyCharacters.contains) }
+        // An override's path has no quotes, so a name that needs them goes in a table. That replaces the overrides
+        // before it.
+        let quoted = servers.filter { !isPlain($0) }.map { "\(OhmJSON.string($0))={enabled=false}" }
+        if !quoted.isEmpty { args += ["-c", "mcp_servers={\(quoted.joined(separator: ","))}"] }
+        for server in servers where isPlain(server) { args += ["-c", "mcp_servers.\(server).enabled=false"] }
         for plugin in rivalPlugins(codexHome: codexHome, config: config) {
             args += ["-c", "plugins.\(plugin).enabled=false"]
         }
@@ -1188,17 +1193,18 @@ public actor CodexHarness: WarmSessionHarness {
         for tool in AgentToolCatalog.allTools {
             args += ["-c", "mcp_servers.ohm.tools.\(tool.name).approval_mode=\"approve\""]
         }
-        args += mcpOverrides(for: request, codexHome: codexHome).arguments
     }
 
-    private static func mcpOverrides(for request: HarnessRequest, codexHome: URL)
-        -> (arguments: [String], environment: [String: String])
-    {
+    /// The tables of the person's MCP servers for this turn, by the name each has in Codex.
+    static func mcpTables(for request: HarnessRequest, codexHome: URL) -> [String: [String: Any]] {
         let servers = request.activeMCPServers
-        guard !servers.isEmpty else { return ([], [:]) }
-        let own = ExternalAgentClient.codex.mcpServerNames(
-            in: (try? Data(contentsOf: codexHome.appendingPathComponent("config.toml"))) ?? Data())
-        return OhmUserMCPServer.codexOverrides(for: servers.map { $0.resolved() }, takenNames: own)
+        guard !servers.isEmpty else { return [:] }
+        let config = try? String(contentsOf: codexHome.appendingPathComponent("config.toml"), encoding: .utf8)
+        return OhmUserMCPServer.codexTables(
+            for: servers.map { $0.resolved() },
+            takenNames: ExternalAgentClient.codexMCPServerNames(in: config ?? "").union([ExternalAgentSetup.serverName]
+            ),
+            asks: !request.isFullAccess)
     }
 
     public static func appServerArguments(
@@ -1275,13 +1281,18 @@ public actor CodexHarness: WarmSessionHarness {
     }
 
     static func appServerThreadParams(
-        request: HarnessRequest, baseInstructions: String?, resumeThreadID: String?
+        request: HarnessRequest, baseInstructions: String?, resumeThreadID: String?,
+        mcpTables: [String: [String: Any]] = [:]
     ) -> (method: String, params: [String: Any]) {
+        var config: [String: Any] = [
+            "features.concurrent_reasoning_summaries": true, "model_reasoning_summary": "auto",
+        ]
+        for (name, table) in mcpTables { config["mcp_servers.\(name)"] = table }
         var threadParams: [String: Any] = [
             "cwd": request.spawnDirectory.path,
             "sandbox": request.codexSandboxMode.rawValue,
             "approvalPolicy": desiredApprovalPolicy(for: request),
-            "config": ["features.concurrent_reasoning_summaries": true, "model_reasoning_summary": "auto"],
+            "config": config,
         ]
         setFastAndModel(in: &threadParams, for: request)
         if let resumeID = resumeThreadID, !resumeID.isEmpty {
@@ -1424,20 +1435,7 @@ public actor CodexHarness: WarmSessionHarness {
     }
 
     private static func configuredExternalMCPServerNames(in raw: String) -> [String] {
-        var seen: Set<String> = []
-        return raw.split(whereSeparator: \.isNewline).compactMap { line in
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            guard trimmed.hasPrefix("[mcp_servers."), trimmed.hasSuffix("]") else { return nil }
-            let inner = trimmed.dropFirst("[mcp_servers.".count).dropLast()
-            let name =
-                inner.split(separator: ".").first.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"' ")) }
-                ?? ""
-            guard !name.isEmpty, name != "ohm",
-                name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }),
-                seen.insert(name).inserted
-            else { return nil }
-            return name
-        }
+        ExternalAgentClient.codexMCPServerNames(in: raw).subtracting([ExternalAgentSetup.serverName]).sorted()
     }
 
     private static func tomlQuotedString(_ value: String) -> String {

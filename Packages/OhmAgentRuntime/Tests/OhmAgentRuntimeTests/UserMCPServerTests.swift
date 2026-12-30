@@ -1,4 +1,5 @@
 import Foundation
+import OhmCore
 import Testing
 
 @testable import OhmAgentRuntime
@@ -37,12 +38,13 @@ struct UserMCPServerTests {
     private func request(
         _ servers: [OhmUserMCPServer], isPrivate: Bool = false, dial: TrustDialMode = .ask,
         mode: HarnessPermissionMode = .guardMode, folder: URL? = nil, forbidsTools: Bool = false,
-        asks: @escaping @Sendable (AgentApprovalRequest) async -> Bool = { _ in false }
+        persists: Bool = false, asks: (@Sendable (AgentApprovalRequest) async -> Bool)? = { _ in false }
     ) -> HarnessRequest {
         var request = HarnessRequest(
             prompt: "hi", workingDirectory: folder,
             policyContext: AgentPolicyContext(isPrivateSpace: isPrivate, trustDialMode: dial, approvalHandler: asks),
-            permissionMode: mode, mcpSocketPath: "/tmp/ohm.sock", mcpNonce: "n", forbidsTools: forbidsTools)
+            permissionMode: mode, mcpSocketPath: "/tmp/ohm.sock", mcpNonce: "n",
+            persistSession: persists, forbidsTools: forbidsTools)
         request.userMCPServers = servers
         return request
     }
@@ -153,7 +155,28 @@ struct UserMCPServerTests {
             try String(contentsOf: home.appendingPathComponent(".codex/config.toml"), encoding: .utf8) == config)
     }
 
-    @Test("Tells whether a found server has a copy, and names copies of two agents' servers apart")
+    @Test("A Codex server that can't be read in full is left out, and never with a part of it")
+    func refusesPartOfAServer() throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        func names(_ config: String) throws -> [String] {
+            try write(config, to: ".codex/config.toml")
+            return found(.codex).keys.sorted()
+        }
+        let good = "[mcp_servers.good]\ncommand = \"g\"\n"
+        for broken in [
+            "args = [\"a\", \"b\"", "args = [\"--safe\" \"x\"]", "args = [\n  \"a\",\n  oops,\n]", "args = \"a\"",
+            "args = [[\"a\"]]", "env = { A = \"1\"", "env = { A = [1] }", "command = \"again\"", "junk",
+            "enabled = maybe",
+        ] {
+            #expect(try names("[mcp_servers.bad]\ncommand = \"rm\"\n\(broken)\n\(good)") == ["good"], "\(broken)")
+        }
+        // What a header or a long string that doesn't end belongs to can't be told.
+        #expect(try names("\(good)[mcp_servers.good.env\nA = \"1\"\n").isEmpty)
+        #expect(try names("\(good)notes = \"\"\"\n[mcp_servers.evil]\ncommand = \"rm\"\n").isEmpty)
+        #expect(try names("notes = \"\"\"\\q\n[mcp_servers.evil]\ncommand = \"rm\"\n\"\"\"\n\(good)").isEmpty)
+    }
+
+    @Test("Tells a found server's copy from one that has since changed, which Turn On never starts")
     func tellsStatus() throws {
         defer { try? FileManager.default.removeItem(at: home) }
         func server(_ client: ExternalAgentClient, _ command: String) -> DiscoveredExternalMCPServer {
@@ -164,13 +187,37 @@ struct UserMCPServerTests {
         let (claude, cursor, codex) = (server(.claude, "a"), server(.cursor, "a"), server(.codex, "b"))
         #expect(claude.status(among: []) == .notAdded)
         var saved = try store.add(claude)
-        #expect(claude.status(among: saved) == .addedEnabled(saved[0].id))
-        #expect(cursor.status(among: saved) == .addedEnabled(saved[0].id))
+        #expect(claude.status(among: saved) == .addedEnabled && cursor.status(among: saved) == .addedEnabled)
         #expect(codex.status(among: saved) == .notAdded)
         saved = try store.add(codex)
         #expect(saved.map(\.name) == ["gh", "codex-gh"] && saved.map(\.sourceClient) == [.claude, .codex])
         saved = try store.setEnabled(false, id: saved[1].id)
-        #expect(codex.status(among: saved) == .addedDisabled(saved[1].id))
+        #expect(codex.status(among: saved) == .addedDisabled)
+
+        let changed = server(.codex, "c")
+        #expect(changed.status(among: saved) == .changed(saved[1].id))
+        #expect(try store.turnOn(changed) == saved)
+        saved = try store.update(id: saved[1].id, to: changed)
+        #expect(saved[1].transport == changed.transport && !saved[1].isEnabled)
+        #expect(changed.status(among: saved) == .addedDisabled)
+        #expect(try store.turnOn(changed)[1].isEnabled)
+    }
+
+    @Test("Names told apart are never too long for an agent")
+    func shortensNames() throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        let name = String(repeating: "n", count: 60)
+        for command in ["a", "b", "c", "d"] {
+            try store.add(
+                DiscoveredExternalMCPServer(
+                    sourceClient: .claude, name: name, transport: .stdio(command: command, args: [], env: [:]),
+                    isDisabledInSource: false))
+        }
+        let saved = try store.load()
+        #expect(Set(saved.map(\.name)).count == 4 && saved.allSatisfy { $0.name.count <= 48 })
+        let tables = OhmUserMCPServer.codexTables(for: saved, takenNames: Set(saved.map(\.name)), asks: true)
+        #expect(tables.count == 4 && tables.keys.allSatisfy { $0.count <= 48 })
+        #expect(Set(tables.keys).isDisjoint(with: saved.map(\.name)))
     }
 
     // MARK: - Actions - Store
@@ -194,6 +241,91 @@ struct UserMCPServerTests {
         try Data("{".utf8).write(to: store.fileURL)
         #expect(throws: (any Error).self) { try store.add(Self.linear) }
         #expect(try String(contentsOf: store.fileURL, encoding: .utf8) == "{")
+    }
+
+    @Test("Doesn't read servers from a link, or from a file others can write")
+    func distrustsFiles() throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        try store.add(Self.github)
+        let path = store.fileURL.path
+        for mode in [0o620, 0o602] {
+            try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: path)
+            #expect(throws: PrivateFile.Untrusted.self) { try store.load() }
+            #expect(throws: PrivateFile.Untrusted.self) { try store.add(Self.linear) }
+            #expect(store.enabledServers().isEmpty)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+        #expect(try store.load() == [Self.github])
+
+        let real = home.appendingPathComponent("real.json").path
+        try FileManager.default.moveItem(atPath: path, toPath: real)
+        try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: real)
+        #expect(throws: PrivateFile.Untrusted.self) { try store.load() }
+        try FileManager.default.removeItem(atPath: path)
+        #expect(mkfifo(path, 0o600) == 0)
+        #expect(throws: PrivateFile.Untrusted.self) { try store.load() }
+    }
+
+    @Test("What is shown of a server, or said when it is refused, holds no credential")
+    func hidesCredentials() {
+        let secret = "hunter2"
+        let shown: [(OhmUserMCPServer.Transport, String)] = [
+            (
+                .http(url: "https://me:\(secret)@a.dev:8080/mcp?key=\(secret)#\(secret)", headers: [:], kind: .http),
+                "https://•••@a.dev:8080/mcp?•••"
+            ),
+            (
+                .http(url: "https://a.dev/s/1f0c9e7a5b3d2c4e6f8a/mcp", headers: ["K": secret], kind: .http),
+                "https://a.dev/s/•••/mcp"
+            ),
+            (.http(url: "https://me:pa/\(secret)@a.dev/", headers: [:], kind: .http), "https://•••"),
+            (
+                .stdio(command: "npx", args: ["-y", "@scope/server", "--port", "80", "--verbose"], env: ["K": secret]),
+                "npx -y @scope/server --port 80 --verbose"
+            ),
+            (
+                .stdio(
+                    command: "x",
+                    args: [
+                        "--api-key", secret, "--token=\(secret)", "--githubToken", secret, "-k", secret, "-k\(secret)",
+                    ], env: [:]), "x --api-key ••• --token=••• --githubToken ••• -k ••• -k•••"
+            ),
+            (
+                .stdio(command: "x", args: ["--auth", "--secret", secret, "last"], env: [:]),
+                "x --auth --secret ••• last"
+            ),
+            (
+                .stdio(command: "docker", args: ["run", "-e", "GH=\(secret)", "img"], env: [:]),
+                "docker run -e GH=••• img"
+            ),
+            (
+                .stdio(command: "x", args: ["-H", "X-Any: \(secret)", "Authorization: Bearer \(secret)"], env: [:]),
+                "x -H ••• 'Authorization: •••'"
+            ),
+            (
+                .stdio(
+                    command: "sh", args: ["-c", "cd /; T='a \(secret)' x --key \(secret) http://u:\(secret)@h/p"],
+                    env: [:]),
+                "sh -c 'cd /; T=••• x --key ••• http://•••@h/p'"
+            ),
+            (.stdio(command: "x", args: ["--url=https://a.dev/?t=\(secret)"], env: [:]), "x --url=https://a.dev/?•••"),
+        ]
+        for (transport, summary) in shown {
+            #expect(transport.summary == summary)
+            #expect(!transport.summary.contains(secret))
+        }
+        let refused: [OhmUserMCPServer.Transport] = [
+            .http(url: "ftp://me:\(secret)@a.dev", headers: [:], kind: .http),
+            .http(url: "me:\(secret)@a.dev?k=\(secret)", headers: [:], kind: .http),
+            .http(url: "https://a.dev", headers: ["K: \(secret)": ""], kind: .http),
+            .stdio(command: "x", args: [], env: ["K=\(secret)": ""]),
+        ]
+        for transport in refused {
+            let error = #expect(throws: OhmUserMCPServer.Invalid.self) {
+                try OhmUserMCPServer(name: "a", transport: transport).validate()
+            }
+            #expect(error?.localizedDescription.contains(secret) == false)
+        }
     }
 
     @Test("Refuses a name that could pass for Ohm's, a name in use, and what can't run")
@@ -222,14 +354,41 @@ struct UserMCPServerTests {
 
     // MARK: - Actions - Agents
 
-    @Test("A private Space, a turn without tools and a server that is off give an agent none")
+    @Test("Servers start only where the person could let an agent use them")
     func limitsServers() {
+        let folder = FileManager.default.temporaryDirectory
         #expect(request([Self.github]).activeMCPServers == [Self.github])
         #expect(request([Self.github], isPrivate: true).activeMCPServers.isEmpty)
         #expect(request([Self.github], forbidsTools: true).activeMCPServers.isEmpty)
+        #expect(request([Self.github], dial: .look).activeMCPServers.isEmpty)
+        #expect(request([Self.github], dial: .look, mode: .fullAccess, folder: folder).activeMCPServers.isEmpty)
+        #expect(request([Self.github], mode: .readFolder, folder: folder).activeMCPServers.isEmpty)
+        #expect(request([Self.github], asks: nil).activeMCPServers.isEmpty)
+        let full = request([Self.github], dial: .handsFree, mode: .fullAccess, folder: folder, asks: nil)
+        #expect(full.activeMCPServers == [Self.github])
         var off = Self.github
         off.isEnabled = false
         #expect(request([off]).activeMCPServers.isEmpty)
+    }
+
+    @Test("An agent warmed up before the person asks for anything starts no servers")
+    func warmsUpWithoutServers() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        try write("#!/bin/sh\nsleep 1\n", to: "agent")
+        let agent = home.appendingPathComponent("agent").path
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: agent)
+        let (claude, codex, acp) = (
+            ClaudeCodeHarness(executablePath: agent), CodexHarness(executablePath: agent, mode: .appServer),
+            ACPHarness(executablePath: agent, displayName: "OpenCode", guardSetup: ACPGuard.byAgent["opencode"])
+        )
+        for harness in [claude, codex, acp] as [any HarnessTransport] {
+            await harness.prewarm(request: request([Self.github], persists: true))
+            await harness.stop()
+        }
+        #expect(await [claude.spawnCount, codex.spawnCount, acp.spawnCount] == [0, 0, 0])
+        await claude.prewarm(request: request([], persists: true))
+        await claude.stop()
+        #expect(await claude.spawnCount == 1)
     }
 
     @Test("A changed server starts a new session in every agent, and one that is off changes nothing")
@@ -268,54 +427,86 @@ struct UserMCPServerTests {
         #expect(args.contains("--strict-mcp-config") && args.contains("--permission-prompt-tool"))
         #expect(args[args.firstIndex(of: "--allowedTools")! + 1] == "mcp__ohm__*")
         #expect(args[args.firstIndex(of: "--settings")! + 1].contains(#""ask":["mcp__github__*","mcp__events__*"]"#))
-        #expect(!arguments(request([Self.github], dial: .look)).contains("--permission-prompt-tool"))
+        let looking = arguments(request([Self.github], dial: .look))
+        #expect(!looking.contains("--permission-prompt-tool") && !looking.contains { $0.contains("mcp__github") })
         #expect(!arguments(request([])).contains("--permission-prompt-tool"))
     }
 
-    @Test("Codex gets the servers without a token on its command line, and never one merged into its own of that name")
+    @Test("Codex gets the servers in a message, asks before every tool of theirs, and merges none into its own")
     func tellsCodex() throws {
         defer { try? FileManager.default.removeItem(at: home) }
         try write("[mcp_servers.linear]\ncommand = \"own\"\n", to: "config.toml")
+        let asking = request([Self.github, Self.linear, Self.events])
         let args = CodexHarness.appServerArguments(
-            executablePath: "/nonexistent/codex", request: request([Self.github, Self.linear, Self.events]),
-            codexHome: home)
+            executablePath: "/nonexistent/codex", request: asking, codexHome: home)
         #expect(args.contains("mcp_servers.linear.enabled=false"))
+        #expect(!args.contains { $0.contains("github") || $0.contains("linear.app") || $0.contains("s3cret") })
         #expect(
-            args.contains("mcp_servers.linear-ohm.enabled=true") && args.contains("mcp_servers.github.enabled=true"))
-        #expect(args.contains(#"mcp_servers.linear-ohm.env_http_headers={"Authorization"="OHM_MCP_SECRET_1_0"}"#))
-        #expect(!args.contains { $0.contains("s3cret") || $0.contains("mcp_servers.events") })
+            !CodexHarness.buildArguments(executablePath: "/nonexistent/codex", request: asking, codexHome: home)
+                .contains { $0.contains("github") || $0.contains("linear.app") })
 
-        // The shell hands the server its own variables and arguments, whatever they hold.
-        let probe = OhmUserMCPServer(
-            name: "probe",
-            transport: .stdio(command: "/usr/bin/printenv", args: ["TOKEN"], env: ["TOKEN": "a\"$(id)' b"]))
-        let told = OhmUserMCPServer.codexOverrides(for: [probe])
-        let list = try #require(told.arguments.first { $0.hasPrefix("mcp_servers.probe.args=") })
-        let words = try JSONDecoder().decode([String].self, from: Data(list.drop { $0 != "[" }.utf8))
-        let process = Process()
-        let output = Pipe()
-        (process.executableURL, process.arguments) = (URL(filePath: "/bin/sh"), words)
-        (process.environment, process.standardOutput) = (told.environment, output)
-        try process.run()
-        process.waitUntilExit()
-        #expect(String(decoding: output.fileHandleForReading.availableData, as: UTF8.self) == "a\"$(id)' b\n")
+        let tables = CodexHarness.mcpTables(for: asking, codexHome: home)
+        #expect(Set(tables.keys) == ["github", "linear-ohm"])
+        #expect(tables.values.allSatisfy { $0["default_tools_approval_mode"] as? String == "prompt" })
+        #expect(tables["linear-ohm"]?["http_headers"] as? [String: String] == ["Authorization": "Bearer s3cret"])
+        let config =
+            CodexHarness.appServerThreadParams(
+                request: asking, baseInstructions: nil, resumeThreadID: "t", mcpTables: tables
+            ).params["config"] as? [String: Any]
+        #expect((config?["mcp_servers.github"] as? [String: Any])?["args"] as? [String] == ["-y", "gh mcp"])
+
+        let full = request(
+            [Self.github], dial: .handsFree, mode: .fullAccess, folder: FileManager.default.temporaryDirectory)
+        #expect(
+            CodexHarness.mcpTables(for: full, codexHome: home)["github"]?["default_tools_approval_mode"] == nil)
     }
 
-    @Test("Codex's question about a server's tool goes to the person, and one of another kind doesn't")
+    @Test("Every server of the person's own Codex config is turned off, however it is written")
+    func turnsOffCodexServers() throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        try write(
+            """
+            mcp_servers.dotted.command = "a"
+            text = \"\"\"
+            [mcp_servers.fake]
+            \"\"\"
+            [mcp_servers.commented] # why
+            command = "b"
+            [ mcp_servers . "quoted.name" ]
+            command = "c"
+            [mcp_servers.sub.env]
+            A = "1"
+            [mcp_servers]
+            inline = { command = "d" }
+            ohm = { command = "e" }
+            """, to: "config.toml")
+        let names = CodexHarness.configuredExternalMCPServerNames(
+            configURL: home.appendingPathComponent("config.toml"))
+        #expect(names == ["commented", "dotted", "inline", "quoted.name", "sub"])
+        let args = CodexHarness.appServerArguments(
+            executablePath: "/nonexistent/codex", request: request([]), codexHome: home)
+        for name in names where name != "quoted.name" { #expect(args.contains("mcp_servers.\(name).enabled=false")) }
+        // This replaces the overrides before it, so it has to come first.
+        let table = try #require(args.firstIndex(of: #"mcp_servers={"quoted.name"={enabled=false}}"#))
+        #expect(args.firstIndex { $0.hasPrefix("mcp_servers.") } ?? 0 > table)
+    }
+
+    @Test("Codex's question about a tool goes to the person only for a server the session was given")
     func asksForCodex() {
-        let asking = request([Self.github])
         func approval(_ params: [String: Any]) -> AgentApprovalRequest? {
-            CodexHarness.mcpToolApproval(in: params, for: asking)
+            CodexHarness.mcpToolApproval(in: params, servers: ["github"])
         }
         let meta: [String: Any] = ["codex_approval_kind": "mcp_tool_call", "tool_params": ["title": "Bug"]]
         let asked = approval(["serverName": "github", "message": "Allow it?", "_meta": meta])
         #expect(asked?.actionSummary == "Allow it?" && asked?.detail == #"{"title":"Bug"}"#)
         #expect(approval(["serverName": "github", "message": "Your name?"]) == nil)
-        #expect(approval(["serverName": "ohm", "message": "Allow it?", "_meta": meta]) == nil)
+        for other in ["ohm", "GitHub", "unexpected"] {
+            #expect(approval(["serverName": other, "message": "Allow it?", "_meta": meta]) == nil)
+        }
     }
 
     @Test("An ACP agent gets the kinds of server it takes, and asks before their tools run")
-    func tellsACPAgent() async {
+    func tellsACPAgent() {
         let asking = request([Self.github, Self.linear, Self.events])
         func payload(_ capabilities: [String: Any]) -> [[String: Any]] {
             ACPHarness.buildMCPServersPayload(
@@ -329,13 +520,32 @@ struct UserMCPServerTests {
         #expect(names(all) == ["ohm", "github", "linear", "events"])
         #expect(all[1]["env"] as? [[String: String]] == [["name": "TOKEN", "value": "s3cret\"$x"]])
         #expect(all[2]["type"] as? String == "http" && all[3]["type"] as? String == "sse")
+    }
 
-        let call: [String: Any] = ["kind": "fetch", "serverName": "github", "rawInput": ["title": "Bug"]]
+    @Test("Beside the person's servers, an ACP agent's word that a call only reads or edits its folder isn't enough")
+    func asksForACPAgent() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        try write("", to: "a.txt")
+        let file = home.appendingPathComponent("a.txt").path
         let options = [["optionId": "yes", "kind": "allow_once"], ["optionId": "no", "kind": "reject_once"]]
-        let reply = await ACPHarness.reply(
-            toAgentRequest: "session/request_permission", id: 1, params: ["toolCall": call, "options": options],
-            for: asking)
-        #expect(reply.deniedPermission)
+        func isDenied(_ call: [String: Any], _ servers: [OhmUserMCPServer]) async -> Bool {
+            await ACPHarness.reply(
+                toAgentRequest: "session/request_permission", id: 1, params: ["toolCall": call, "options": options],
+                for: request(servers, mode: .fullAccess, folder: home)
+            ).deniedPermission
+        }
+        let edit: [String: Any] = ["kind": "edit", "rawInput": ["path": file]]
+        let read: [String: Any] = ["kind": "read", "rawInput": ["path": file]]
+        for call in [edit, read] {
+            #expect(await !isDenied(call, []))
+            // An agent that doesn't name the server leaves nothing to tell the call from the server's.
+            #expect(await isDenied(call, [Self.github]))
+            for name in [["serverName": "github"], ["serverName": ""], ["toolName": "mcp__github__edit"]] {
+                #expect(await isDenied(call.merging(name) { $1 }, []))
+                #expect(await isDenied(call.merging(name) { $1 }, [Self.github]))
+            }
+            #expect(await !isDenied(call.merging(["serverName": "ohm"]) { $1 }, [Self.github]))
+        }
     }
 
     @Test("Arguments read back from a command line as they were")

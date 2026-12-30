@@ -114,7 +114,7 @@ struct OrbitMCPServerEditor: View {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(pairs) { $pair in
                     HStack(spacing: 6) {
-                        TextField("Name", text: $pair.name).frame(width: 128)
+                        TextField("Name", text: $pair.name).frame(width: 252)
                         Group {
                             if showsValues {
                                 TextField("Value", text: $pair.value)
@@ -122,7 +122,7 @@ struct OrbitMCPServerEditor: View {
                                 SecureField("Value", text: $pair.value)
                             }
                         }
-                        .frame(width: OrbitSettingsMetrics.fieldWidth - 134)
+                        .frame(width: 130)
                         Button("Remove", systemImage: "minus.circle") {
                             pairs.wrappedValue.removeAll { $0.id == pair.id }
                         }

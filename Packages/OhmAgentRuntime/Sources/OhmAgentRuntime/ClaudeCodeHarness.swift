@@ -309,7 +309,8 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
     // MARK: - Actions - Lifecycle
 
     public func prewarm(request: HarnessRequest) async {
-        guard request.persistSession, warm.streamTask == nil else { return }
+        // The person's MCP servers don't start before they have asked for something.
+        guard request.persistSession, warm.streamTask == nil, request.activeMCPServers.isEmpty else { return }
         let key = WarmKey(request: request)
         let resumeID = resumeID(for: request)
         await prewarm(key: key) { harness in
@@ -596,8 +597,10 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
     }
 
     private nonisolated func runOneShotTurn(
-        _ request: HarnessRequest, generation: Int, continuation: AsyncStream<HarnessEvent>.Continuation
+        _ original: HarnessRequest, generation: Int, continuation: AsyncStream<HarnessEvent>.Continuation
     ) async throws {
+        // It can't ask before a tool runs.
+        let request = original.isFullAccess ? original : original.withoutMCPServers()
         let (configDirectory, mcpConfigPath) = try Self.makeMCPConfig(
             ohmPath: ohmBinaryPath, baseMCPArgs: ohmMCPBaseArgs, request: request)
         await setTurnConfigDirectory(configDirectory)
