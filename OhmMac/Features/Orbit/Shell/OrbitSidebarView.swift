@@ -531,7 +531,6 @@ private struct OrbitFavoriteTile: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @State private var isHovered = false
-    @State private var dropEdge: OrbitTabDropEdge?
     @State private var tileWidth: CGFloat = 60
 
     private var isLoading: Bool {
@@ -567,19 +566,7 @@ private struct OrbitFavoriteTile: View {
         }
         .onHover { hovering in withAnimation(reduceMotion ? nil : OrbitTokens.microSpring) { isHovered = hovering } }
         .draggable(OrbitTabDragTracker.shared.beginDrag(dragItem))
-        .orbitTabReorderDrop(
-            axis: .horizontal, edge: $dropEdge, gap: 4, reduceMotion: reduceMotion,
-            resolveEdge: { $0.x < tileWidth / 2 ? .before : .after },
-            canAccept: { !model.spaceAccess.isLocked(space) && $0.tabID != tab.id },
-            onDropItem: { item, edge in
-                guard !model.spaceAccess.isLocked(space), item.tabID != tab.id else { return false }
-                let pins = space.shownPins.filter { $0.id != item.tabID }
-                guard let index = pins.firstIndex(where: { $0.id == tab.id }) else { return false }
-                let before = edge == .before ? tab.id : pins.dropFirst(index + 1).first?.id
-                return model.browser.moveTab(
-                    item, to: .pinned, before: before, matching: BrowserSpaceRuntimeAssignment(space: space))
-            }
-        )
+        .orbitPinDrop(tab, in: space, model: model, width: tileWidth, gap: 4)
         .contextMenu { OrbitTabContextMenuContent(tab: tab, space: space, model: model) }
         .help(title).accessibilityLabel(title).accessibilityAddTraits(isActive ? .isSelected : [])
     }
@@ -608,7 +595,7 @@ private struct OrbitSidebarFolderRow: View {
     @State private var isRenaming = false
     @State private var renameDraft = ""
     @State private var isHovered = false
-    @State private var dropZone: OrbitFolderDropZone?
+    @State private var dropZone: OrbitTabDropZone?
     @FocusState private var isRenameFocused: Bool
 
     private var isSpaceLocked: Bool { model.spaceAccess.isLocked(space) }
@@ -617,14 +604,6 @@ private struct OrbitSidebarFolderRow: View {
     private var childRows: [SidebarRow] { space.sidebar.inside(folder.id).rows }
     private var canAddNestedFolder: Bool {
         !isSpaceLocked && !folder.isGroup && model.browser.canAddFolder(inside: folder.id, matching: spaceAssignment)
-    }
-
-    private var insertionEdge: OrbitTabDropEdge? {
-        switch dropZone {
-        case .before: .before
-        case .after: .after
-        case .into, nil: nil
-        }
     }
 
     // MARK: - Body
@@ -661,27 +640,10 @@ private struct OrbitSidebarFolderRow: View {
                         isHovered = hovering
                     }
                 }
-                .background {
-                    if dropZone == .into {
-                        OrbitSidebarMetrics.rowShape.fill(Color.accentColor.opacity(0.14))
-                            .overlay {
-                                OrbitSidebarMetrics.rowShape
-                                    .strokeBorder(Color.accentColor.opacity(0.55), lineWidth: 1)
-                            }
-                            .allowsHitTesting(false)
-                    }
-                }
-                .modifier(OrbitTabInsertionLine(axis: .vertical, edge: insertionEdge))
-                .orbitTabDrop(
-                    zone: $dropZone, reduceMotion: reduceMotion,
-                    resolveZone: { location in
-                        let height = OrbitSidebarMetrics.rowHeight
-                        if location.y < height * 0.25 { return .before }
-                        if location.y > height * 0.75 { return .after }
-                        return .into
-                    },
-                    canAccept: { _ in !isSpaceLocked },
-                    onDropItem: { item, zone in commitDrop(of: item, zone: zone) }
+                .modifier(
+                    OrbitTabDropTarget(
+                        zone: $dropZone, axis: .vertical, extent: OrbitSidebarMetrics.rowHeight,
+                        canAccept: { _ in !isSpaceLocked }, middle: { _ in .into }, onDropItem: commitDrop)
                 )
                 .task(id: dropZone) {
                     guard dropZone == .into, folder.isCollapsed, !isSpaceLocked else { return }
@@ -704,8 +666,7 @@ private struct OrbitSidebarFolderRow: View {
 
     // MARK: - Actions - Drop Ordering
 
-    @MainActor
-    private func commitDrop(of item: BrowserTabDragItem, zone: OrbitFolderDropZone) -> Bool {
+    private func commitDrop(_ item: BrowserTabDragItem, in zone: OrbitTabDropZone) -> Bool {
         guard !isSpaceLocked else { return false }
         if zone == .into {
             if item.spaceAssignment == spaceAssignment {
@@ -721,22 +682,11 @@ private struct OrbitSidebarFolderRow: View {
                     item, to: folder.location, folderID: folder.parentID, before: nil, matching: spaceAssignment)
             else { return false }
         }
-        if zone == .before {
-            return model.browser.fileTabs(
-                [item.tabID], matching: spaceAssignment, into: folder.parentID,
-                location: folderLocation, before: nil, beforeFolderID: folder.id)
-        }
-        let rows = (folder.parentID.map(space.sidebar.inside) ?? space.sidebar.section(folder.location)).rows
-        let next = rows.firstIndex(where: { $0.id == folder.id }).flatMap { index in
-            rows[(index + 1)...].first {
-                $0.kind.opensList || ($0.id != item.tabID && !$0.members.contains(item.tabID))
-            }
-        }
-        let beforeTab = next.flatMap { $0.kind.opensList ? nil : ($0.members.first ?? $0.id) }
-        let beforeFolder = next.flatMap { $0.kind.opensList ? $0.id : nil }
+        let list = folder.parentID.map(space.sidebar.inside) ?? space.sidebar.section(folder.location)
+        let next = zone == .before ? (nil, folder.id) : list.placement(after: folder.id, moving: item.tabID)
         return model.browser.fileTabs(
             [item.tabID], matching: spaceAssignment, into: folder.parentID,
-            location: folderLocation, before: beforeTab, beforeFolderID: beforeFolder)
+            location: folderLocation, before: next.0, beforeFolderID: next.1)
     }
 
     // MARK: - Actions - Subviews & Menus

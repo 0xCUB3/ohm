@@ -158,6 +158,12 @@ extension BrowserStore {
                 in: item.spaceID) != nil
     }
 
+    /// Whether `addTabToSplit` would join the dragged tab, asked without changing anything.
+    func canJoinSplit(_ item: BrowserTabDragItem, joining targetTabID: UUID) -> Bool {
+        showsSpace(matching: item.spaceAssignment) && item.tabID != targetTabID
+            && family.canSend(joinCommand(item.tabID, joining: targetTabID, in: item.spaceID), from: self)
+    }
+
     @discardableResult
     func removeTabFromSplit(_ tabID: UUID, matching assignment: BrowserSpaceRuntimeAssignment) -> Bool {
         showsSpace(matching: assignment)
@@ -194,10 +200,8 @@ extension BrowserStore {
     var nextSplitJoinCandidate: UUID? { (try? core.query(SplitJoinCandidate(windowID: windowID)))?.tabID }
 
     func canSplitTabWithSelectedTab(_ tabID: UUID, matching assignment: BrowserSpaceRuntimeAssignment) -> Bool {
-        guard showsSpace(matching: assignment), let selectedTabID = selectedTabID(in: assignment.spaceID),
-            tabID != selectedTabID
-        else { return false }
-        return family.canSend(joinCommand(tabID, joining: selectedTabID, in: assignment.spaceID), from: self)
+        let item = BrowserTabDragItem(tabID: tabID, spaceID: assignment.spaceID, profileID: assignment.profileID)
+        return selectedTabID(in: assignment.spaceID).map { canJoinSplit(item, joining: $0) } ?? false
     }
 
     @discardableResult
