@@ -152,8 +152,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private var opening: Set<UUID> = []
     private var hasEnded = false
     var onWork: ((UUID) -> Void)?
-    /// Hears of a step the agent leaves to the person, on a page or in an app.
-    var onLeftToPerson: ((String) -> Void)?
+    /// Hears of a step the agent leaves to the person, on a page (with its tab ID) or in an app.
+    var onLeftToPerson: ((UUID?, String) -> Void)?
 
     // MARK: - Initializers
 
@@ -654,7 +654,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         if arguments["do"]?.stringValue == BrowserComputerActKind.show.rawValue,
             let step = arguments["text"]?.stringValue
         {
-            onLeftToPerson?(step)
+            onLeftToPerson?(nil, step)
         }
         return reply
     }

@@ -226,7 +226,7 @@ extension OhmOhmBrowserBridge {
         let host = (try? page(shownID).live.documentURL?.host()) ?? ""
         let prefix = host.isEmpty ? "" : "\(host): "
         BrowserNoticeCenter.shared.post(.info(prefix + reason))
-        onLeftToPerson?(prefix + reason)
+        onLeftToPerson?(shownID, prefix + reason)
         return shownID
     }
 

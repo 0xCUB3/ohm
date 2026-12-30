@@ -76,7 +76,7 @@ extension BrowserPage: WKNavigationDelegate {
             }
         }
         let decision = navigationDecider.decision(
-            for: navigationAction, isAppInitiated: isAppInitiated(navigationAction))
+            for: navigationAction, isAppInitiated: isAppInitiated(navigationAction, in: webView))
         decision.apply(to: self, for: navigationAction, in: webView, decisionHandler: decisionHandler)
     }
 

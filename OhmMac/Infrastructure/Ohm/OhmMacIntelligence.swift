@@ -106,6 +106,19 @@ extension OhmIntelligenceHost {
                     }))
             intelligence.ask.registerPendingWorkProvider(
                 AskSessionStore.PendingWorkProvider(
+                    id: "handoff-watches",
+                    tasks: { [weak localBackend] threadID in
+                        (localBackend?.handoffWatchSnapshots(in: threadID) ?? []).map {
+                            AskPendingBackgroundTask(
+                                id: $0.id.uuidString, source: .monitor, title: $0.title, startedAt: $0.startedAt)
+                        }
+                    },
+                    cancelTask: { [weak localBackend] threadID, taskID in
+                        localBackend?.cancelHandoffWatch(id: taskID, in: threadID) == true
+                    },
+                    cancelAll: { [weak localBackend] in localBackend?.cancelAllHandoffWatches(in: $0) }))
+            intelligence.ask.registerPendingWorkProvider(
+                AskSessionStore.PendingWorkProvider(
                     id: "pr-watches",
                     tasks: { [weak localBackend] threadID in
                         (localBackend?.livePullRequestWatcher?.watches(forThread: threadID) ?? []).map {

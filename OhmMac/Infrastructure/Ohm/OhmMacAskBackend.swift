@@ -200,6 +200,37 @@ final class OhmMacAskBackend: BrowserAskBackend {
     }
     private var pullRequestWatcherStorage: OhmPullRequestWatcher?
     private var commandWatcherStorage: OhmBackgroundCommandWatcher?
+    private lazy var handoffWatcher = OhmHandoffResumeWatcher(
+        resolvePage: { [weak self] tabID in
+            self?.browser.application.pages.residentPage(ofTab: tabID)
+        },
+        isPageAllowed: { [weak self] tabID in
+            guard let self, let page = self.browser.application.pages.residentPage(ofTab: tabID) else { return false }
+            return page.isOpenToAsk
+        },
+        isThreadIdle: { [weak self] threadID in
+            self?.hasActiveTurn(for: threadID) == false
+        },
+        onChanged: { [weak self] in
+            self?.onBackgroundWorkChanged?()
+        },
+        onReady: { [weak self] event in
+            guard let self else { return }
+            let summary =
+                event.host.isEmpty
+                ? String(localized: "Resumed after page step")
+                : String(localized: "Resumed after step on \(event.host)")
+            let prompt =
+                "The user completed the requested step on the page (\(event.changeDescription); tabID: "
+                + "\(event.tabID.uuidString)). Take a fresh snapshot of this same tab and continue the task "
+                + "from where you left off without reopening the URL."
+            Task { @MainActor [weak self] in
+                guard OhmAIFeatures.shared.isEnabled, let self else { return }
+                await self.deliverWake(
+                    to: event.threadID, from: .monitor, outcome: "resumed", summary: summary,
+                    prompt: prompt, taskID: event.id.uuidString, generation: event.generation)
+            }
+        })
     private var watchedDownloads: [UUID: WatchedDownload] = [:]
     private var isFollowingDownloads = false
     /// The cancellation generation each watched pull request or command began in, so one from before a Stop never
@@ -388,6 +419,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
     // MARK: - Actions - Turns
 
     func run(_ request: BrowserAskTurnRequest) -> AsyncStream<BrowserAskEvent> {
+        // Any new turn on this chat supersedes a pending page-handoff auto-resume watcher.
+        handoffWatcher.cancel(threadID: request.threadID)
         // Claim ownership synchronously before any await so a late turn cannot overwrite its replacement.
         turns.claim(threadID: request.threadID, turnID: request.turnID)
         onTurnStart?()
@@ -662,7 +695,15 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     working = tabID
                     continuation.yield(.previewTabs([tabID]))
                 }
-                host.hand.onLeftToPerson = { continuation.yield(.leftToPerson($0)) }
+                host.hand.onLeftToPerson = { [weak self] tabID, step in
+                    continuation.yield(.leftToPerson(step))
+                    if let self, let tabID {
+                        let generation = self.currentCancellationGeneration?(request.threadID)
+                        self.handoffWatcher.arm(
+                            threadID: request.threadID, turnID: request.turnID, tabID: tabID,
+                            reason: step, generation: generation)
+                    }
+                }
             }
             let orchestration = makeOrchestrationHost?(request.threadID, request.turnID)
             host.configureTools(for: orchestration)
@@ -689,6 +730,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     spawnDirectoryPath: active.spawnDirectoryPath, transport: active.transport,
                     sessionID: active.sessionID, isPrivateSpace: origin.access.isPrivateSpace)
                 if !isSaved { removeSavedSession(for: request.threadID) }
+                handoffWatcher.markTurnCompleted(threadID: request.threadID, turnID: request.turnID)
                 continuation.yield(.completed(text))
             case .failed(let message):
                 sawTerminal = true
@@ -805,7 +847,15 @@ final class OhmMacAskBackend: BrowserAskBackend {
                             working = tabID
                             continuation.yield(.previewTabs([tabID]))
                         }
-                        host.hand.onLeftToPerson = { continuation.yield(.leftToPerson($0)) }
+                        host.hand.onLeftToPerson = { [weak self] tabID, step in
+                            continuation.yield(.leftToPerson(step))
+                            if let self, let tabID {
+                                let generation = self.currentCancellationGeneration?(request.threadID)
+                                self.handoffWatcher.arm(
+                                    threadID: request.threadID, turnID: request.turnID, tabID: tabID,
+                                    reason: step, generation: generation)
+                            }
+                        }
                     }
                     await self.prepareDispatcher(
                         host.dispatcher, for: targetTabIDs, peerTabs: peerTabs, request: request)
@@ -1119,6 +1169,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     transport: active.transport, sessionID: active.sessionID,
                     isPrivateSpace: origin.access.isPrivateSpace)
                 if !isSaved { removeSavedSession(for: request.threadID) }
+                handoffWatcher.markTurnCompleted(threadID: request.threadID, turnID: request.turnID)
                 let isSilent = text.isEmpty && request.command != nil
                 continuation.yield(.completed(isSilent ? String(localized: "Done.") : text))
                 if !origin.access.isPrivateSpace, browser.trust(of: request.threadID).dial != .look,
@@ -1830,6 +1881,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     private func finish(threadID: UUID, turnID: UUID, cleanupSecrets: Bool = false) {
         turns.finish(threadID: threadID, turnID: turnID)
+        handoffWatcher.cancelIfNotTurnIdle(threadID: threadID, turnID: turnID)
         cancelPrompts(turnID: turnID)
         guard let host = threadHosts[threadID] else {
             approvals.deny(turnID: turnID)
@@ -2170,13 +2222,27 @@ final class OhmMacAskBackend: BrowserAskBackend {
         pullRequestWatcherStorage?.unwatchAll(forThread: threadID)
     }
 
-    /// Stops the agent's own job `taskID` of chat `threadID`, or watching that command/download/PR.
+    func handoffWatchSnapshots(in threadID: UUID) -> [OhmHandoffResumeWatcher.PendingWatch] {
+        handoffWatcher.pendingWatches(in: threadID)
+    }
+
+    @discardableResult
+    func cancelHandoffWatch(id taskID: String, in threadID: UUID) -> Bool {
+        handoffWatcher.cancel(id: taskID, in: threadID)
+    }
+
+    func cancelAllHandoffWatches(in threadID: UUID) {
+        handoffWatcher.cancel(threadID: threadID)
+    }
+
+    /// Stops the agent's own job `taskID` of chat `threadID`, or watching that command/download/PR/handoff.
     @discardableResult
     func cancelTrackedBackgroundTask(id taskID: String, in threadID: UUID) -> Bool {
         cancelHarnessBackgroundTask(id: taskID, in: threadID)
             || cancelCommandWatch(id: taskID, in: threadID)
             || cancelDownloadWatch(id: taskID, in: threadID)
             || cancelPRWatch(id: taskID, in: threadID)
+            || cancelHandoffWatch(id: taskID, in: threadID)
     }
 
     func cancelAllTrackedBackgroundTasks(in threadID: UUID) {
@@ -2184,6 +2250,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         cancelAllCommandWatches(in: threadID)
         cancelAllDownloadWatches(in: threadID)
         cancelAllPRWatches(in: threadID)
+        cancelAllHandoffWatches(in: threadID)
         watchGenerationByThread.removeValue(forKey: threadID)
     }
 

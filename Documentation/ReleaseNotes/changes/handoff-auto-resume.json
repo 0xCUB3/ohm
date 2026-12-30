@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "handoff-auto-resume",
+      "category": "new",
+      "platforms": ["mac"],
+      "message": "Ask chats now resume automatically after you complete a requested step on a handed-off webpage."
+    },
+    {
+      "id": "fix-local-pdf-back-navigation",
+      "category": "fixed",
+      "platforms": ["mac", "ios"],
+      "message": "Fixed clicking Back after opening a link from a local PDF or document."
+    }
+  ]
+}

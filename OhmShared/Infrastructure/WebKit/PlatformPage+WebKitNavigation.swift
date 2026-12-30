@@ -23,9 +23,22 @@ extension BrowserPlatformPage {
     /// WebKit reports an empty origin for a load the app started against a web
     /// view with no page yet, and a `file:` origin for a local document's own
     /// links. Only such a navigation may reach a `file:` URL.
-    func isAppInitiated(_ navigationAction: WKNavigationAction) -> Bool {
+    func isAppInitiated(_ navigationAction: WKNavigationAction, in webView: WKWebView? = nil) -> Bool {
         if let appInitiatedURL, navigationAction.request.url == appInitiatedURL {
             return true
+        }
+        // Returning through history to a local file Ohm already opened (for example, clicking Back after following a
+        // link inside a local PDF) comes from a web security origin, so honor the existing back/forward list entry.
+        if navigationAction.navigationType == .backForward,
+            navigationAction.targetFrame?.isMainFrame == true,
+            let url = navigationAction.request.url, url.isFileURL,
+            let list = webView?.backForwardList
+        {
+            let target = url.standardizedFileURL
+            let items = list.backList + list.forwardList + [list.currentItem].compactMap(\.self)
+            if items.contains(where: { $0.url.isFileURL && $0.url.standardizedFileURL == target }) {
+                return true
+            }
         }
         if let sourceOriginProvider = navigationAction as? any BrowserNavigationActionSourceOriginProviding {
             guard let origin = sourceOriginProvider.browserSourceOrigin else {
