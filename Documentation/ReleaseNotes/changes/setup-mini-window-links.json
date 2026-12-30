@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "setup-mini-window-links",
+      "category": "improved",
+      "message": "You can now choose in setup whether you want to open links from other apps in a Mini Window.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}
