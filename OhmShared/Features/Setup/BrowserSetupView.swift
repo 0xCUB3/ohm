@@ -146,6 +146,8 @@ struct BrowserSetupView: View {
     @State private var failedSyncDeviceID: UUID?
     @State private var isRetryingSync = false
     #if os(macOS)
+        @State private var opensExternalLinksInMiniWindow =
+            BrowserAppPreferenceStore.shared.opensExternalLinksInMiniWindow
         @State private var showsBrowserImport = false
         @State private var detectedImportSources: [ImportSource] = []
         @State private var isLoadingImportSources = false
@@ -883,8 +885,14 @@ struct BrowserSetupView: View {
                     .frame(maxWidth: .infinity)
             }
             VStack(spacing: 14) {
-                Toggle("iCloud Sync", isOn: $syncsWithICloud)
-                Toggle("Passwords", isOn: $syncsPasswords)
+                #if os(macOS)
+                    homeSwitch("iCloud Sync", isOn: $syncsWithICloud)
+                    homeSwitch("Passwords", isOn: $syncsPasswords)
+                    homeSwitch("Open links from other apps in a Mini Window", isOn: $opensExternalLinksInMiniWindow)
+                #else
+                    Toggle("iCloud Sync", isOn: $syncsWithICloud)
+                    Toggle("Passwords", isOn: $syncsPasswords)
+                #endif
             }
             .toggleStyle(.switch)
             .tint(OhmStatusTone.success.color)
@@ -899,6 +907,14 @@ struct BrowserSetupView: View {
             stepButtons(back: homeBackStep, primary: "Start Browsing", action: finishFresh)
         }
     }
+
+    #if os(macOS)
+        private func homeSwitch(_ title: LocalizedStringResource, isOn: Binding<Bool>) -> some View {
+            Toggle(isOn: isOn) {
+                Text(title).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    #endif
 
     @ViewBuilder
     private var markView: some View {
@@ -1093,6 +1109,9 @@ struct BrowserSetupView: View {
         }
         sync.setOn(syncsWithICloud)
         PasswordSync.shared.isOn = syncsPasswords
+        #if os(macOS)
+            BrowserAppPreferenceStore.shared.opensExternalLinksInMiniWindow = opensExternalLinksInMiniWindow
+        #endif
         onComplete()
     }
 
