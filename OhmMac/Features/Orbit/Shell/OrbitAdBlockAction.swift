@@ -41,7 +41,8 @@ struct OrbitAdBlockAction {
                 target.spaceID == siteSwitch.spaceID,
                 SiteContentBlockingSwitch(core: core, spaceID: target.spaceID, url: url)?.blocks == !isBlocking
             else { return }
-            target.performReload(.standard)
+            // Not the reload button's, which stops a page that is still loading.
+            target.reload()
         }
         return true
     }

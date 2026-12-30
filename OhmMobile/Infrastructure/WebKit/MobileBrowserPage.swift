@@ -105,8 +105,6 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     @ObservationIgnored var cosmeticFilters: BrowserCosmeticFilterSession?
     @ObservationIgnored let elementPicker = BrowserElementPicker()
     @ObservationIgnored private(set) lazy var blockedRequests = BrowserBlockedRequests(page: corePage)
-    @ObservationIgnored private(set) lazy var scriptlets = BrowserPageScriptletSession(
-        core: downloadCenter.core, spaceID: spaceID)
     @ObservationIgnored let linkPeekPressCoordinator = MobileLinkPeekPressCoordinator()
     @ObservationIgnored private lazy var peekFeedback = UIImpactFeedbackGenerator(style: .soft)
     @ObservationIgnored var downloadSourceStore = BrowserDownloadSourceStore()
@@ -326,6 +324,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     }
     private func tearDownWebView() {
         enginePage.close()
+        contentRuleSession.stop()
         faviconSession.stop()
         sitePermissionSession.resetMediaGrants()
         sitePermissionRequests.endPresentation()
@@ -356,6 +355,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         policy: ContentBlockingPolicy, balancedRuleLists: [WKContentRuleList],
         activation: BrowserContentRuleListActivation = .onNextNavigation
     ) {
+        refreshScriptlets()
         contentRuleSession.apply(
             policy: policy, balancedRuleLists: balancedRuleLists, to: webView,
             reloadsImmediately: activation == .immediately && webView.url != nil)
@@ -497,12 +497,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
 
     func prepareForNavigation(to url: URL?) {
         zoomSession.prepareForNavigation(to: url)
-        if let url {
-            contentRuleSession.navigating(to: url, in: webView)
-            if ownsUserContentController {
-                scriptlets.navigating(to: url, in: webView.configuration.userContentController)
-            }
-        }
+        if let url { prepareContentBlocking(for: url) }
         sitePermissionSession.resetMediaGrants()
         sitePermissionRequests.cancelAll()
         translation.reset()

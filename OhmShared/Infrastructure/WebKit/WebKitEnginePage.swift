@@ -26,7 +26,8 @@ final class WebKitEnginePage: EngineHostedPage {
     /// Installing the same script message handler twice on it throws, and
     /// removing one would strip it from the opener.
     let ownsUserContentController: Bool
-    private let controllerUse: WebKitContentControllerUse
+    /// What the page shares with every other page on its content controller.
+    let controllerUse: WebKitContentControllerUse
     /// Whether the page browses in private, keeping nothing once it closes.
     let isPrivate: Bool
     /// Geometry requested by `window.open` when this page was created as a popup window.
@@ -114,10 +115,8 @@ final class WebKitEnginePage: EngineHostedPage {
     func whenProtected(
         for url: URL?, in session: BrowserPageContentRuleSession, proceed: @escaping @MainActor () -> Void
     ) {
-        let origin = url.flatMap(SiteOrigin.init(url:))
-        guard let binding, let core = binding.core, url?.webScheme != nil,
-            core.state.contentBlockingPolicy.blocksContent,
-            origin.map({ origin in !core.state.blockingSites.contains { $0.origin == origin } }) ?? true
+        guard let binding, let core = binding.core, let url, url.webScheme != nil,
+            core.state.blocksContent(on: SiteOrigin(url: url))
         else { return proceed() }
         let rules = binding.contentRules
         let give: @MainActor () -> Void = {

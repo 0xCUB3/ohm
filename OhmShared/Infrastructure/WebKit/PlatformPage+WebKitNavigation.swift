@@ -117,22 +117,17 @@ extension BrowserPlatformPage {
             prepareStorefront(for: url)
             let isBackForward = navigationAction.navigationType == .backForward
             // `prepareToLoad` already prepared this exact app-initiated URL
-            // right before calling `webView.load`, so avoid repeating it.
+            // right before calling `webView.load`, so only what blocks is asked
+            // about again: the site may have been paused since.
             let alreadyPrepared = url != nil && url == appInitiatedURL
             let load: @MainActor () -> Void = { [self] in
-                if alreadyPrepared {
-                    if let url, let contentRules { contentRules.navigating(to: url, in: webView) }
-                } else if isBackForward, let url, scriptlets.reuseIfSameOrigin(for: url) {
-                    // Always keep content-rule invalidation active while letting
-                    // same-origin history traversals skip redundant scriptlet FFI.
-                    if let contentRules { contentRules.navigating(to: url, in: webView) }
-                    if webKitPage?.ownsUserContentController == true {
-                        scriptlets.navigating(
-                            to: url,
-                            in: webView.configuration.userContentController,
-                            reuseIfSameOrigin: true
-                        )
-                    }
+                // Same-origin history traversals skip redundant scriptlet FFI.
+                if let url,
+                    alreadyPrepared
+                        || isBackForward && webKitPage?.ownsUserContentController == true
+                            && scriptlets?.reuseIfSameOrigin(for: url) == true
+                {
+                    prepareContentBlocking(for: url, reuseIfSameOrigin: true)
                 } else {
                     prepareForNavigation(to: url)
                 }
@@ -144,7 +139,7 @@ extension BrowserPlatformPage {
         } else if navigationAction.targetFrame != nil, let url = navigationAction.request.url,
             webKitPage?.ownsUserContentController == true
         {
-            scriptlets.navigatingFrame(to: url, in: webView.configuration.userContentController)
+            scriptlets?.navigatingFrame(to: url, in: webView.configuration.userContentController)
         }
         decisionHandler(.allow)
     }

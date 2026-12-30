@@ -86,10 +86,8 @@ extension BrowserPageOwner {
     func prepareContentBlocking() async { await contentBlocking.prepare() }
 
     func reconcileContentBlocking() async {
-        guard
-            let update = await contentBlocking.reconcile(
-                in: browser.workspaceModel, policy: browser.core.state.contentBlockingPolicy)
-        else { return }
+        let update = await contentBlocking.reconcile(
+            in: browser.workspaceModel, policy: browser.core.state.contentBlockingPolicy)
         let presented = presentedTabIDsAcrossWindows
         let lists = contentBlocking.balancedRuleLists ?? []
         for (tabID, runtime) in host.runtimes {

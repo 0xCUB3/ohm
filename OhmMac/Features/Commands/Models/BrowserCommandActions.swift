@@ -227,11 +227,9 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
     }
 
     func toggleContentBlocking() {
-        guard let toggle = siteContentBlocking, (try? browser.core.send(toggle.intent)) != nil else { return }
-        Task {
-            await pages.reconcileContentBlocking()
-            pages.reload(.standard)
-        }
+        guard let page = shownPage else { return }
+        OrbitAdBlockAction(core: browser.core, spaceID: page.spaceID, url: page.live.documentURL)?
+            .perform(core: browser.core, pages: pages, targetPage: page)
     }
 
     func blockElement() {

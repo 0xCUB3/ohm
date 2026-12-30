@@ -96,6 +96,7 @@ extension BrowserPage {
             if reloadsImmediately { performReload(.standard) }
             return
         }
+        refreshScriptlets()
         webKitAdapter.applyContentBlocking(
             policy: policy,
             balancedRuleLists: balancedRuleLists,

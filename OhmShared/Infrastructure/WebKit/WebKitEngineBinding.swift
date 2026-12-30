@@ -269,16 +269,14 @@ final class WebKitEngineBinding: EngineBinding {
                 #endif
             }
         }
-        let spaceID = space?.id
+        let hasSpace = space != nil
         return WebKitEnginePage(
             id: creation.pageID, profileID: creation.profileID,
             webView: BrowserPlatformWebKit.makeWebView(configuration: configuration),
             contentRuleLists: contentRuleLists,
             blocksSite: { [weak self] url in
-                guard let spaceID, let core = self?.core else { return true }
-                return
-                    (try? core.query(
-                        ContentBlockingApplies(spaceID: spaceID, origin: url.flatMap(SiteOrigin.init(url:))))) ?? true
+                guard hasSpace, let core = self?.core else { return true }
+                return core.state.blocksContent(on: url.flatMap(SiteOrigin.init(url:)))
             },
             ownsUserContentController: popup == nil, isPrivate: creation.isPrivate, restoring: creation.restoreState,
             popupWindowGeometry: popup?.geometry)
