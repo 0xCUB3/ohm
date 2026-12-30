@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "native-mac-picture-in-picture",
+      "category": "improved",
+      "message": "You can now drag Picture in Picture to either edge of your screen to hide the video while it continues to play.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

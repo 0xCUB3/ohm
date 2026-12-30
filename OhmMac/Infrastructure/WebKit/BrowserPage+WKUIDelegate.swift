@@ -37,9 +37,6 @@ extension BrowserPage: WKUIDelegate {
     @objc(_webView:hasVideoInPictureInPictureDidChange:)
     func webView(_ webView: WKWebView, hasVideoInPictureInPictureDidChange isActive: Bool) {
         guard webView === webKitView else { return }
-        if isActive, webKitEngine?.hasVideoInPictureInPicture != true {
-            BrowserPictureInPicturePresenter.webKitEntered(from: self)
-        }
         pictureInPicture?.nativePresentationDidChange(isActive: isActive)
         webKitEngine?.hasVideoInPictureInPicture = isActive
         refreshMediaActivity()

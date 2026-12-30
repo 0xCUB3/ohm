@@ -32,8 +32,7 @@ public sealed partial class BrowserContractsTests {
             (SettingsSection.TranslationLanguages, [SettingsItem.TranslationLanguages]),
             (SettingsSection.Webpages, [SettingsItem.ChecksSpelling]),
             (SettingsSection.PictureInPicture, [
-                SettingsItem.PictureInPicturePreview, SettingsItem.ShowsPictureInPictureBorder,
-                SettingsItem.UsesSquarePictureInPictureCorners, SettingsItem.AutomaticallyEntersPictureInPicture,
+                SettingsItem.AutomaticallyEntersPictureInPicture,
                 SettingsItem.FloatsVideoOnAppSwitch, SettingsItem.FloatsVideoOnDesktopSwitch, SettingsItem.FloatsMutedVideo,
                 SettingsItem.RedocksVideoOnFocus
             ]),

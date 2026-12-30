@@ -22,16 +22,11 @@ enum OrbitCommandBarMode: String, CaseIterable, Identifiable, Hashable, Sendable
 }
 
 /// Minimal device appearance store for Orbit: system/light/dark color scheme,
-/// sidebar side preference, default command bar mode, Reader's look, app icon, and Picture-in-Picture frame metrics.
+/// sidebar side preference, default command bar mode, Reader's look, and app icon.
 @MainActor
 @Observable
 final class BrowserDeviceAppearanceStore {
-    struct PictureInPictureAppearance: Equatable, Sendable {
-        let borderWidth: CGFloat
-        let cornerRadius: CGFloat
-
-        var videoCornerRadius: CGFloat { max(0, cornerRadius - borderWidth) }
-    }
+    // MARK: - Static Variables
 
     static let shared = BrowserDeviceAppearanceStore()
     static let modeKey = "ohm.appearance.mode"
@@ -40,6 +35,8 @@ final class BrowserDeviceAppearanceStore {
     static let readerThemeKey = "ohm.reader.theme"
     static let readerFontKey = "ohm.reader.font"
     static let readerTextSizeKey = "ohm.reader.textSize"
+
+    // MARK: - Variables
 
     @ObservationIgnored private let defaults: UserDefaults
 
@@ -83,9 +80,8 @@ final class BrowserDeviceAppearanceStore {
     var shownColorScheme: ColorScheme = .light
 
     var colorScheme: ColorScheme? { mode.colorScheme }
-    var pictureInPictureAppearance: PictureInPictureAppearance {
-        PictureInPictureAppearance(borderWidth: 1, cornerRadius: 12)
-    }
+
+    // MARK: - Initializers
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults

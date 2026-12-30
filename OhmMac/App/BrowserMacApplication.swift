@@ -104,7 +104,6 @@ final class BrowserMacApplication {
         reviewPersistenceID: String = "core-native-ui-review",
         vault: OhmAgentVaultController? = nil
     ) throws {
-        _ = BrowserPictureInPicturePresenter.installed
         #if OHM_REVIEW_BUILD
             let reviewLaunch = BrowserLaunchEnvironment.current
             if !reviewLaunch.isXCTestRuntime && !reviewLaunch.presentsDesktopComparison {
@@ -312,12 +311,6 @@ final class BrowserMacApplication {
         memoryPressure =
             isolated
             ? nil : BrowserMemoryPressureMonitor(core: core) { [pagePoolRegistry] in pagePoolRegistry.livePools }
-        BrowserPictureInPicturePresenter.configure(findSourcePage: { [weak self] view in
-            guard let self else { return nil }
-            return ([privatePages] + pagePoolRegistry.livePools).lazy.flatMap(\.livePages).first {
-                view.isDescendant(of: $0.nativeView)
-            }
-        })
         BrowserPageAutofill.openPasswords = { [weak self] _ in self?.openPasswords() }
         OrbitSettingsPlatform.openPasswords = { [weak self] in self?.openPasswords() }
         BrowserPage.importPasskeys = { [weak self] page in

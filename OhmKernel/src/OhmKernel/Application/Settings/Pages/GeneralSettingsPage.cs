@@ -18,8 +18,8 @@ internal sealed class GeneralSettingsPage() : SettingsPageDescription(Sections) 
     private static readonly Func<SettingsPageContext, bool> TranslatesAutomatically = context =>
         Translates(context) && context.Offers(OperatingSystemFeature.AutomaticTranslation);
 
-    private static readonly Func<SettingsPageContext, bool> CustomPictureInPicture = context =>
-        context.Platform.Pages.UsesCustomPictureInPictureWindow;
+    private static readonly Func<SettingsPageContext, bool> PictureInPictureOnAppSwitch = context =>
+        context.Platform.Pages.SupportsPictureInPictureOnAppSwitch;
 
     private static readonly IReadOnlyList<SettingsSectionDescription> Sections = [
         new(SettingsSection.DefaultBrowser, [new SurfaceRowDescription(SettingsItem.DefaultBrowser, SettingsSurface.DefaultBrowser)]),
@@ -56,17 +56,11 @@ internal sealed class GeneralSettingsPage() : SettingsPageDescription(Sections) 
         new(SettingsSection.Webpages, [new SwitchRowDescription(SettingsItem.ChecksSpelling, AppPreferenceSwitch.ChecksSpelling)],
             footnotes: [SettingsFootnote.SpellingAppliesAfterRestart], offered: context => context.Platform.Pages.SupportsSpellChecking),
         new(SettingsSection.PictureInPicture, [
-            new SurfaceRowDescription(SettingsItem.PictureInPicturePreview, SettingsSurface.PictureInPicturePreview,
-                offered: CustomPictureInPicture),
-            new SwitchRowDescription(SettingsItem.ShowsPictureInPictureBorder, AppearanceSwitch.ShowsPictureInPictureBorder,
-                offered: CustomPictureInPicture),
-            new SwitchRowDescription(SettingsItem.UsesSquarePictureInPictureCorners, AppearanceSwitch.UsesSquarePictureInPictureCorners,
-                offered: CustomPictureInPicture),
             new SwitchRowDescription(SettingsItem.AutomaticallyEntersPictureInPicture, AppPreferenceSwitch.AutomaticallyEntersPictureInPicture),
             new SwitchRowDescription(SettingsItem.FloatsVideoOnAppSwitch, AppPreferenceSwitch.FloatsVideoOnAppSwitch,
-                offered: CustomPictureInPicture),
+                offered: PictureInPictureOnAppSwitch),
             new SwitchRowDescription(SettingsItem.FloatsVideoOnDesktopSwitch, AppPreferenceSwitch.FloatsVideoOnDesktopSwitch,
-                offered: CustomPictureInPicture),
+                offered: PictureInPictureOnAppSwitch),
             new SwitchRowDescription(SettingsItem.FloatsMutedVideo, AppPreferenceSwitch.FloatsMutedVideo),
             new SwitchRowDescription(SettingsItem.RedocksVideoOnFocus, AppPreferenceSwitch.RedocksVideoOnFocus)
         ], offered: context => context.Platform.Pages.SupportsAutomaticPictureInPicture),

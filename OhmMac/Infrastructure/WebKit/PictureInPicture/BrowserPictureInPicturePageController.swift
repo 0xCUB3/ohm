@@ -101,7 +101,6 @@ final class BrowserPictureInPicturePageController: BrowserPagePictureInPictureCo
     }
     private var acceptsEvents = true
     private var automaticRequest: AutomaticRequest?
-    private(set) var automaticPresentationRequestID: UUID?
     private var completion: (@MainActor (Bool) -> Void)? {
         didSet { residencyProtectionMayHaveChanged() }
     }
@@ -177,7 +176,6 @@ final class BrowserPictureInPicturePageController: BrowserPagePictureInPictureCo
     func nativePresentationDidChange(isActive: Bool) {
         nativeIsActive = isActive
         if !isActive {
-            automaticPresentationRequestID = nil
             activeDocuments.removeAll()
             if completion == nil { automaticRequest = nil }
             DispatchQueue.main.async { [weak self] in
@@ -194,7 +192,6 @@ final class BrowserPictureInPicturePageController: BrowserPagePictureInPictureCo
         candidates.removeAll()
         activeDocuments.removeAll()
         nativeIsActive = false
-        automaticPresentationRequestID = nil
     }
 
     func receive(_ message: WKScriptMessage) {
@@ -228,7 +225,6 @@ final class BrowserPictureInPicturePageController: BrowserPagePictureInPictureCo
             // A success already on its way back can arrive before the
             // cancellation acknowledgement. Keep waiting for that reply.
             guard !request.isCancelled else { return }
-            if coordinator.pendingClient === self { automaticPresentationRequestID = request.id }
             activeDocuments.insert(documentID)
         }
         finish(succeeded: succeeded)

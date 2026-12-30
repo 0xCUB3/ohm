@@ -16,9 +16,8 @@ internal sealed class PageRules {
     /// Whether leaving a tab can automatically float its video.
     internal bool SupportsAutomaticPictureInPicture { get; }
 
-    /// Whether the picture-in-picture window has Ohm's appearance and can
-    /// float when the person leaves the app or switches desktops.
-    internal bool UsesCustomPictureInPictureWindow { get; }
+    /// Whether a video can float when the person leaves the app or switches desktops.
+    internal bool SupportsPictureInPictureOnAppSwitch { get; }
 
     /// Whether Feature Flags offers the WebKit performance settings (background
     /// tab activity and Allow 120 FPS) above the engine's flag list, as the Mac
@@ -62,7 +61,7 @@ internal sealed class PageRules {
         bool supportsTranslation,
         bool supportsSpellChecking,
         bool supportsAutomaticPictureInPicture,
-        bool usesCustomPictureInPictureWindow,
+        bool supportsPictureInPictureOnAppSwitch,
         bool supportsPerformanceSettings,
         bool startsAtDefaultZoom,
         bool requiresReaderFacts,
@@ -74,7 +73,7 @@ internal sealed class PageRules {
         SupportsTranslation = supportsTranslation;
         SupportsSpellChecking = supportsSpellChecking;
         SupportsAutomaticPictureInPicture = supportsAutomaticPictureInPicture;
-        UsesCustomPictureInPictureWindow = usesCustomPictureInPictureWindow;
+        SupportsPictureInPictureOnAppSwitch = supportsPictureInPictureOnAppSwitch;
         SupportsPerformanceSettings = supportsPerformanceSettings;
         StartsAtDefaultZoom = startsAtDefaultZoom;
         RequiresReaderFacts = requiresReaderFacts;
