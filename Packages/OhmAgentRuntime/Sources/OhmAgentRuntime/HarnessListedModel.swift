@@ -6,6 +6,8 @@ public struct HarnessListedModel: Codable, Sendable, Equatable {
 
     public let id: String
     public let name: String
+    public let resolvedID: String?
+    public let isDefault: Bool?
     /// What the catalog says the model is for.
     public let summary: String
     /// US dollars for a million tokens read and a million written, when the catalog says.
@@ -22,8 +24,11 @@ public struct HarnessListedModel: Codable, Sendable, Equatable {
 
     /// The name with its release, which some lists leave out of it.
     var releaseName: String {
-        name.contains(where: \.isNumber) || version.isEmpty
-            ? name : "\(name) \(version.map(String.init).joined(separator: "."))"
+        guard let resolvedID, resolvedID != id, !version.isEmpty else { return name }
+        // A context size is separate from the release, which can be part of a word like K3.
+        let modelName = name.replacing(/(?i)\b\d+(?:\.\d+)?\s*[km]\s*context\b/, with: "")
+        guard !modelName.contains(where: \.isNumber) else { return name }
+        return "\(name) \(version.map(String.init).joined(separator: "."))"
     }
 
     /// What one small request, mostly read, costs next to another model's.
@@ -37,12 +42,15 @@ public struct HarnessListedModel: Codable, Sendable, Equatable {
     /// `fullName` is the exact release `id` stands for, which its version is read from.
     public init(
         id: String, name: String, summary: String, fullName: String? = nil, efforts: [String] = [],
-        defaultEffort: String? = nil, supportsFast: Bool? = nil, contextWindow: Int? = nil
+        defaultEffort: String? = nil, supportsFast: Bool? = nil, contextWindow: Int? = nil, isDefault: Bool? = nil
     ) {
         self.id = id
         self.name = name
+        resolvedID = fullName
+        self.isDefault = isDefault
         self.summary = summary
-        self.efforts = efforts.compactMap(HarnessReasoningEffort.init(rawValue:))
+        var seen = Set<HarnessReasoningEffort>()
+        self.efforts = efforts.compactMap(HarnessReasoningEffort.init(rawValue:)).filter { seen.insert($0).inserted }
         self.defaultEffort = defaultEffort.flatMap(HarnessReasoningEffort.init(rawValue:))
         self.supportsFast = supportsFast
         self.contextWindow = contextWindow

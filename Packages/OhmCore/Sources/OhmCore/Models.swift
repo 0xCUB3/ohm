@@ -287,59 +287,64 @@ public struct HarnessProviderDescriptor: Sendable, Hashable, Identifiable {
     }
 }
 
-/// Aside-aligned reasoning effort scale. Raw values remain wire-compatible with "low" / "medium" / "high".
-public enum HarnessReasoningEffort: String, Codable, Sendable, Hashable, CaseIterable, Comparable {
-    case off
-    case minimal
-    case low
-    case medium
-    case high
-    case xhigh
-    case max
+/// Providers define their own levels. RawRepresentable's single-string Codable keeps saved requests compatible.
+public struct HarnessReasoningEffort: RawRepresentable, Codable, Sendable, Hashable, Comparable {
+    // MARK: - Static Variables
 
-    public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rank < rhs.rank }
-
-    private var rank: Int { Self.allCases.firstIndex(of: self) ?? 0 }
-
-    public var title: String {
-        switch self {
-        case .off: return "Off"
-        case .minimal: return "Minimal"
-        case .low: return "Low"
-        case .medium: return "Medium"
-        case .high: return "High"
-        case .xhigh: return "Extra High"
-        case .max: return "Max"
-        }
-    }
-
-    public var shortTitle: String {
-        switch self {
-        case .medium: return "Med"
-        case .xhigh: return "XHigh"
-        default: return title
-        }
-    }
-
-    public var hint: String {
-        switch self {
-        case .off: return "No extra thinking"
-        case .minimal: return "Fastest"
-        case .low: return "Quick answers"
-        case .medium: return "Balanced"
-        case .high: return "Thinks longer"
-        case .xhigh: return "Thinks hardest"
-        case .max: return "Slowest, deepest"
-        }
-    }
-
-    /// Standard 5-step effort scale shown in Ask controls.
+    public static let off = Self("off", modelTier: .fast, hint: "No extra thinking")
+    public static let minimal = Self("minimal", modelTier: .fast, hint: "Fastest")
+    public static let low = Self("low", modelTier: .fast, hint: "Quick answers")
+    public static let medium = Self("medium", modelTier: .auto, shortTitle: "Med", hint: "Balanced")
+    public static let high = Self("high", modelTier: .smart, hint: "Thinks longer")
+    public static let xhigh = Self("xhigh", title: "Extra High", shortTitle: "XHigh", hint: "Thinks hardest")
+    public static let max = Self("max", hint: "Slowest, deepest")
+    public static let knownScale: [Self] = [.off, .minimal, .low, .medium, .high, .xhigh, .max]
     public static let standardScale: [Self] = [.off, .low, .medium, .high, .max]
 
-    /// Keep if supported, else walk down to the nearest lower supported level, else the lowest supported. Never rounds up.
+    // MARK: - Variables
+
+    public let rawValue: String
+    public let modelTier: ModelTier
+    public let title: String
+    public let shortTitle: String
+    public let hint: String
+
+    private var rank: Int { Self.knownScale.firstIndex(of: self) ?? Self.knownScale.count }
+
+    // MARK: - Initializers
+
+    private init(
+        _ id: String, modelTier: ModelTier = .best, title: String? = nil, shortTitle: String? = nil, hint: String? = nil
+    ) {
+        rawValue = id
+        self.modelTier = modelTier
+        self.title = title ?? id.split { $0 == "_" || $0 == "-" }.map { $0.capitalized }.joined(separator: " ")
+        self.shortTitle = shortTitle ?? self.title
+        self.hint = hint ?? self.title
+    }
+
+    public init?(rawValue: String) {
+        let id = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty else { return nil }
+        self = Self.knownScale.first { $0.rawValue == id } ?? Self(id)
+    }
+
+    // MARK: - Ordering
+
+    /// For unordered maps only. The spelling of two custom levels says nothing about their relative strength.
+    public static func < (lhs: Self, rhs: Self) -> Bool {
+        (lhs.rank, lhs.rawValue) < (rhs.rank, rhs.rawValue)
+    }
+
     public func clamped(to supported: [Self]) -> Self {
         if supported.contains(self) { return self }
-        return supported.filter { $0 < self }.max() ?? supported.min() ?? self
+        let known = Self.knownScale.filter(supported.contains)
+        if rank == Self.knownScale.count {
+            // Without a comparable level, prefer the highest known one over turning reasoning off.
+            return known.last(where: { $0 != .off }) ?? supported.first(where: { $0 != .off }) ?? supported.first
+                ?? self
+        }
+        return known.last(where: { $0 < self }) ?? known.first ?? supported.first ?? self
     }
 }
 

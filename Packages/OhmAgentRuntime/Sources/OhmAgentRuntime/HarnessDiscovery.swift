@@ -245,36 +245,50 @@ public enum AntigravityProfileSupport {
     }
 
     /// The CLI lists a row per effort. ACP selects a base model and a separate thought level.
-    /// Only strip a suffix when the display name confirms it, preserving names like Orchestrator (Neon).
+    /// A novel suffix needs a known level of the same model to distinguish it from a name like Orchestrator (Neon).
     static func listedModels(from output: String) -> [HarnessListedModel] {
-        var order: [String] = []
-        var names: [String: String] = [:]
-        var levels: [String: Set<HarnessReasoningEffort>] = [:]
+        struct Model: Hashable {
+            let id: String
+            let name: String
+        }
+        var candidates: [Model: (base: Model, level: HarnessReasoningEffort)] = [:]
+        var effortModels = Set<Model>()
+        var rows: [Model] = []
         for line in output.split(whereSeparator: \.isNewline) {
             let fields = line.split(separator: "\t", maxSplits: 1)
             guard fields.count == 2, !fields[0].contains(where: \.isWhitespace),
-                var name = trimmedNonEmpty(String(fields[1]))
+                let name = trimmedNonEmpty(String(fields[1]))
             else { continue }
-            var id = String(fields[0])
-            if let dash = id.lastIndex(of: "-"),
-                let effort = HarnessReasoningEffort(rawValue: String(id[id.index(after: dash)...])),
-                name.lowercased().hasSuffix(" (\(effort.rawValue))")
-            {
-                id = String(id[..<dash])
-                name.removeLast(effort.rawValue.count + 3)
-                levels[id, default: []].insert(effort)
+            let row = Model(id: String(fields[0]), name: name)
+            rows.append(row)
+            guard let label = name.firstMatch(of: /\s\(([^()]+)\)$/),
+                let level = HarnessReasoningEffort(rawValue: String(label.output.1).lowercased()),
+                row.id.hasSuffix("-" + level.rawValue)
+            else { continue }
+            let base = Model(
+                id: String(row.id.dropLast(level.rawValue.count + 1)), name: String(name[..<label.range.lowerBound]))
+            candidates[row] = (base, level)
+            if HarnessReasoningEffort.knownScale.contains(level) { effortModels.insert(base) }
+        }
+        var order: [String] = []
+        var names: [String: String] = [:]
+        var levels: [String: [HarnessReasoningEffort]] = [:]
+        for row in rows {
+            var (id, name) = (row.id, row.name)
+            if let (base, level) = candidates[row], effortModels.contains(base) {
+                (id, name) = (base.id, base.name)
+                levels[id, default: []].append(level)
             }
             guard !id.isEmpty, !name.isEmpty, names[id] == nil else { continue }
             names[id] = name
             order.append(id)
         }
-        let known = AskPack.current.models.acp["antigravity"] ?? []
         return order.map { id in
-            let name = known.first { $0.id == id }?.name ?? names[id] ?? id
-            let modelEfforts = levels[id]?.sorted().map(\.rawValue)
-            return HarnessListedModel(
-                id: id, name: name, summary: "",
-                efforts: modelEfforts?.isEmpty == false ? modelEfforts! : [HarnessReasoningEffort.off.rawValue])
+            // The CLI lists model variants in no particular order. Only known levels have a rank.
+            let offered = levels[id] ?? [.off]
+            let scale = HarnessReasoningEffort.knownScale
+            let ordered = scale.filter(offered.contains) + offered.filter { !scale.contains($0) }
+            return HarnessListedModel(id: id, name: names[id] ?? id, summary: "", efforts: ordered.map(\.rawValue))
         }
     }
 
@@ -599,6 +613,45 @@ public struct HarnessDiscoveryReport: Sendable, Codable, Equatable {
 public enum HarnessDiscovery {
     // MARK: - Types
 
+    private struct ClaudeAuth: Decodable {
+        // MARK: - Types
+
+        private enum CodingKeys: CodingKey { case planTier, subscriptionType, authMethod }
+
+        // MARK: - Variables
+
+        let planTier: String?
+        let subscriptionType: String?
+        let authMethod: String?
+
+        var detail: String? {
+            let subscription = planWords(subscriptionType)
+            let tier = planWords(planTier)
+            // A tier unrelated to the subscription may be an internal identifier.
+            let moreSpecific = tier.count > subscription.count && (subscription.isEmpty || tier.contains(subscription))
+            let words = moreSpecific ? tier : subscription
+            guard !words.isEmpty else { return trimmedNonEmpty(authMethod) }
+            let name = words.map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+            return "Claude \(name)"
+        }
+
+        // MARK: - Initializers
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            planTier = try? fields.decode(String.self, forKey: .planTier)
+            subscriptionType = try? fields.decode(String.self, forKey: .subscriptionType)
+            authMethod = try? fields.decode(String.self, forKey: .authMethod)
+        }
+
+        // MARK: - Actions
+
+        private func planWords(_ value: String?) -> ArraySlice<Substring> {
+            (value ?? "").lowercased().split { $0 == "_" || $0 == "-" || $0.isWhitespace }
+                .drop { $0 == "default" || $0 == "claude" || $0 == "ai" }
+        }
+    }
+
     private enum Launch: Sendable {
         case runs(version: String?)
         case broken(reason: String)
@@ -872,11 +925,7 @@ public enum HarnessDiscovery {
         guard let trimmed = trimmedNonEmpty(output) else { return nil }
         switch providerID {
         case "claude":
-            guard let json = OhmJSON.parseObject(trimmed) else { return nil }
-            if let sub = trimmedNonEmpty(json["subscriptionType"] as? String) {
-                return "Claude \(sub.prefix(1).uppercased() + sub.dropFirst())"
-            }
-            return trimmedNonEmpty(json["authMethod"] as? String)
+            return try? JSONDecoder().decode(ClaudeAuth.self, from: Data(trimmed.utf8)).detail
         case "codex":
             let line = trimmed.split(whereSeparator: \.isNewline).first.map(String.init) ?? trimmed
             guard let range = line.range(of: "Logged in using ", options: .caseInsensitive) else { return nil }
@@ -995,7 +1044,8 @@ public enum HarnessDiscovery {
         return "\(home.path)|\(checkAuth)|\(custom.joined(separator: ";"))"
     }
 
-    private static func knownKey(_ item: Located) -> String { "\(item.descriptor.id)|\(item.path)" }
+    // Earlier cached catalogs discarded unrecognized efforts and the agent's default before saving.
+    private static func knownKey(_ item: Located) -> String { "v2|\(item.descriptor.id)|\(item.path)" }
 
     private static func loadDiskCacheIfNeeded() {
         guard diskCacheState.withLock({ !$0.loaded }) else { return }

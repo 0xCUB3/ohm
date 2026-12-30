@@ -1000,7 +1000,7 @@ final class StderrTail: Sendable {
 }
 
 extension HarnessReasoningEffort {
-    public var claudeFlag: String { self < .low ? Self.low.rawValue : rawValue }
+    public var claudeFlag: String { self == .off || self == .minimal ? Self.low.rawValue : rawValue }
     public var codexValue: String { self == .off ? "none" : rawValue }
 }
 

@@ -26,7 +26,7 @@ struct ACPGuardTests {
                     def note(value):
                         with open(os.path.dirname(os.path.abspath(__file__)) + "/log", "a") as log: log.write(json.dumps(value) + "\\n")
                     note({"args": sys.argv[1:], "env": {k: v for k, v in os.environ.items() if k.startswith(("OPENCODE_", "FX_"))}})
-                    options = {"model": ["a", "b"], "effortLevel": ["low", "xhigh"]}
+                    options = {"model": ["a", "b"], "effortLevel": ["low", "xhigh", "Deep-Think"]}
                     current = {"model": "a", "effortLevel": "low"}
                     def listed(): return {"configOptions": [{"id": k, "currentValue": current[k], "options": [{"value": v} for v in options[k]]} for k in options]}
                     for raw in sys.stdin:
@@ -62,6 +62,19 @@ struct ACPGuardTests {
     }
 
     private let folder = FileManager.default.temporaryDirectory
+
+    @Test("ACP uses the spelling the agent offered for a custom level")
+    func customLevel() async throws {
+        let agent = try Agent()
+        defer { agent.remove() }
+        let effort = try #require(HarnessReasoningEffort(rawValue: "deep-think"))
+        let request = HarnessRequest(
+            prompt: "go", model: "b", reasoningEffort: effort, workingDirectory: folder,
+            policyContext: AgentPolicyContext(trustDialMode: .handsFree), permissionMode: .fullAccess)
+        #expect(
+            await run(agent.transport("custom"), request)
+                == .completed(finalText: #"{"effortLevel": "Deep-Think", "model": "b"}"#))
+    }
 
     @Test("An agent Ohm can't hold is refused before it starts, and runs in Full Access")
     func refusal() async throws {

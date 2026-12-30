@@ -86,6 +86,24 @@ struct AgentDiscoveryTests {
         #expect(found["opencode"]?.listedModels.map(\.id) == ["anthropic/claude-x", "openrouter/a/b:free"])
     }
 
+    @Test("Antigravity keeps live names and groups new levels only when the catalog confirms them")
+    func antigravityVariants() {
+        let listed = AntigravityProfileSupport.listedModels(
+            from: """
+                gemini-4-neon-deep-think\tNew Name (Deep-Think)
+                orchestrator-neon\tOrchestrator (Neon)
+                gemini-4-neon-high\tNew Name (High)
+                orchestrator-carbon\tOrchestrator (Carbon)
+                gemini-4-neon-low\tNew Name (Low)
+                gemini-4-neon-auto\tNew Name (Auto)
+                """)
+        #expect(listed.map(\.id) == ["gemini-4-neon", "orchestrator-neon", "orchestrator-carbon"])
+        let models = HarnessModelCatalog().models(for: .acp, agentName: "antigravity", listed: listed)
+        #expect(models.map(\.name) == ["New Name", "Orchestrator (Neon)", "Orchestrator (Carbon)"])
+        #expect(listed.first?.efforts.map(\.rawValue) == ["low", "high", "deep-think", "auto"])
+        #expect(models.first?.defaultEffort == .high)
+    }
+
     @Test("A signed-out agent says so, and an IDE's launcher is not taken for its agent")
     func signedOutAndWrongProgram() throws {
         let directory = try folder([

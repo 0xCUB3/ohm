@@ -1008,14 +1008,20 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         let models = output.split(whereSeparator: \.isNewline).lazy.compactMap {
             try? modelListDecoder.decode(ModelListAnswer.self, from: Data($0.utf8)).response?.response?.models
         }.first
-        return (models ?? []).filter { $0.value != "default" }.map { model in
+        guard let models else { return [] }
+        let resolvedDefault = models.first { $0.value == "default" }?.resolvedModel
+        return models.filter { $0.value != "default" }.map { model in
             let parts = (model.description ?? "").components(separatedBy: " · ")
+            // The title before the separator includes the release even for extended context variants.
             let name = parts.count > 1 ? parts[0] : model.displayName ?? model.value
+            var efforts = model.supportedEffortLevels ?? []
+            let off = HarnessReasoningEffort.off.rawValue
+            if model.supportsThinkingOff == true, !efforts.contains(off) { efforts.insert(off, at: 0) }
             return HarnessListedModel(
                 id: model.value, name: name, summary: parts.dropFirst(parts.count > 1 ? 1 : 0).joined(separator: " · "),
-                fullName: model.resolvedModel,
-                efforts: (model.supportsThinkingOff == true ? ["off"] : []) + (model.supportedEffortLevels ?? []),
-                supportsFast: model.supportsFastMode)
+                fullName: model.resolvedModel, efforts: efforts,
+                supportsFast: model.supportsFastMode,
+                isDefault: resolvedDefault.map { $0 == model.resolvedModel || $0 == model.value })
         }
     }
 

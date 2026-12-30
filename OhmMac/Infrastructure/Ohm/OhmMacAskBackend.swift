@@ -707,7 +707,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
         for await event in stream {
             guard canContinue(threadID: request.threadID, turnID: request.turnID) else { break }
             if forwardNonTerminalEvent(
-                event, continuation: continuation, isPrivateSpace: origin.access.isPrivateSpace,
+                event, providerID: active.providerID, continuation: continuation,
+                isPrivateSpace: origin.access.isPrivateSpace,
                 spaceID: origin.spaceID, workingTabID: working, pageSteps: &pageSteps, sawOutput: &ignoredSawOutput
             ) {
                 continue
@@ -755,7 +756,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     /// Forwards streaming deltas, tool steps, work, output, approvals, and usage. Returns true when handled.
     private func forwardNonTerminalEvent(
-        _ event: HarnessEvent,
+        _ event: HarnessEvent, providerID: String,
         continuation: AsyncStream<BrowserAskEvent>.Continuation,
         isPrivateSpace: Bool,
         spaceID: UUID?,
@@ -771,7 +772,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
             sawOutput = true
             continuation.yield(.reasoningDelta(text))
         case .modelResolved(let model):
-            continuation.yield(.modelResolved(catalog.displayName(for: model)))
+            let listed = harnesses[providerID]?.listedModels ?? []
+            continuation.yield(.modelResolved(catalog.displayName(for: model, listed: listed)))
         case .toolCallStarted(let name, let callID):
             sawOutput = true
             continuation.yield(.stepStarted(id: callID, toolName: name))
@@ -1147,7 +1149,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     isPrivateSpace: origin.access.isPrivateSpace)
             }
             if forwardNonTerminalEvent(
-                event, continuation: continuation, isPrivateSpace: origin.access.isPrivateSpace,
+                event, providerID: providerID, continuation: continuation, isPrivateSpace: origin.access.isPrivateSpace,
                 spaceID: origin.spaceID, workingTabID: working, pageSteps: &pageSteps, sawOutput: &sawOutput
             ) {
                 continue

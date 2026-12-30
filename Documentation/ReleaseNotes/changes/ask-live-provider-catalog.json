@@ -1,0 +1,7 @@
+{
+  "entries": [
+    {"id": "ask-provider-reasoning-levels", "category": "fixed", "message": "Ask now lists all of the reasoning levels that are available to you, including the 'Ultra' and 'Persistent' levels for Codex.", "platforms": ["mac", "ios"]},
+    {"id": "ask-provider-model-defaults", "category": "fixed", "message": "In Ask, we use the names of the models provided by each of these providers, as well as the default model used by each.", "platforms": ["mac", "ios"]},
+    {"id": "claude-provider-plan-tier", "category": "improved", "message": "Your specific Claude plan will now be shown in your provider settings, if this information is available.", "platforms": ["mac"]}
+  ]
+}

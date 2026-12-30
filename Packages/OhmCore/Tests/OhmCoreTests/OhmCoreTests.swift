@@ -171,3 +171,29 @@ struct StateMachinesAndOhmTokensTests {
         #expect(TrustDialMode.strictest(.handsFree, .handsFree) == .handsFree)
     }
 }
+
+@Suite("Provider reasoning efforts")
+struct HarnessReasoningEffortTests {
+    @Test("Known and provider-defined effort IDs stay single strings on the wire")
+    func wireFormat() throws {
+        let json = Data(#"["off","xhigh","ultra","persistent","deep_think-v2"]"#.utf8)
+        let levels = try JSONDecoder().decode([HarnessReasoningEffort].self, from: json)
+        #expect(try JSONEncoder().encode(levels) == json)
+        #expect(levels[1] == .xhigh)
+        #expect(HarnessReasoningEffort(rawValue: " ultra\n") == levels[2])
+        #expect(HarnessReasoningEffort(rawValue: " \t") == nil)
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(HarnessReasoningEffort.self, from: Data(#"" ""#.utf8))
+        }
+    }
+
+    @Test("Clamping honors exact matches and never ranks custom levels by their names")
+    func clamping() throws {
+        let ultra = try #require(HarnessReasoningEffort(rawValue: "ultra"))
+        let other = try #require(HarnessReasoningEffort(rawValue: "custom"))
+        #expect(ultra.clamped(to: [.high, ultra, .max]) == ultra)
+        #expect(ultra.clamped(to: [.off, other, .high, .low]) == .high)
+        #expect(ultra.clamped(to: [.off, other]) == other)
+        #expect(HarnessReasoningEffort.high.clamped(to: [.max, ultra, .low, .medium]) == .medium)
+    }
+}
