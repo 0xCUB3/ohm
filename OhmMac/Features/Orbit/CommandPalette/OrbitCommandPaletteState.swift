@@ -37,9 +37,6 @@ struct OrbitPaletteSectionKey: Equatable {
     let completion: AddressCompletion?
     /// Rows tell how long ago a chat was, to the minute.
     let minute: Int
-    /// Whether the ranked results are listed. Those of an earlier query stay on screen until the new ones come, but
-    /// Return never opens one.
-    let listsRanked: Bool
     let isFloating: Bool
     let hasWindows: Bool
     let isRightToLeft: Bool
@@ -63,7 +60,7 @@ final class OrbitCommandPaletteController {
 
     let searchEngine = OrbitPaletteSearchEngine()
     let library = OrbitLibraryCache()
-    /// The rows on screen, which Return and the arrow keys go by too.
+    /// The rows on screen. Return and the arrow keys go by them too, once they are for the text in the field.
     let sections = OrbitObservedCache<OrbitPaletteSectionKey, OrbitPaletteSections>()
     private let historyMetadata = OrbitObservedCache<UUID, [String: OrbitPaletteHistoryMetadata]>()
     var selectedID: String?

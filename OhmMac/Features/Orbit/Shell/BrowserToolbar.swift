@@ -464,7 +464,8 @@ struct BrowserLocationButton: View {
                         isPlaceholder: isPlaceholder
                     )
                     .frame(width: compact && !followsPin ? OrbitSidebarMetrics.iconSize : nil)
-                    .opacity(hidesIcon ? 0 : 1)
+                    // At once, so that it and the close button are never seen through each other.
+                    .opacity(hidesIcon ? 0 : 1).animation(nil, value: hidesIcon)
                     OrbitFadingTitle(
                         text: text,
                         font: .systemFont(ofSize: 13, weight: floating || isPlaceholder ? .medium : .regular))

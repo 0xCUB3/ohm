@@ -19,9 +19,11 @@ final class ArchiveModel {
     /// The closed pages a person can reopen, newest first, as every Recently Closed list shows them. A tab they deleted
     /// for good isn't one.
     var recentlyClosed: [ArchivedTabState] {
-        entries.filter { !$0.reason.isExplicitDeletion && $0.tab.surface.showsPage }
-            .sorted { $0.archivedAt > $1.archivedAt }
+        entries.filter(Self.canReopen).sorted { $0.archivedAt > $1.archivedAt }
     }
+
+    /// The tabs of `recentlyClosed`, in no order.
+    var recentlyClosedIDs: Set<UUID> { Set(entries.lazy.filter(Self.canReopen).map(\.tab.id)) }
 
     // MARK: - Initializers
 
@@ -30,6 +32,10 @@ final class ArchiveModel {
     }
 
     // MARK: - Actions - Reading
+
+    private static func canReopen(_ entry: ArchivedTabState) -> Bool {
+        !entry.reason.isExplicitDeletion && entry.tab.surface.showsPage
+    }
 
     func contains(tabID: UUID) -> Bool {
         entries.contains { $0.tab.id == tabID }

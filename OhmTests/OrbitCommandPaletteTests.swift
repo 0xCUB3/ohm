@@ -737,6 +737,36 @@ final class OrbitCommandPaletteTests: XCTestCase {
         }
     }
 
+    func testTypedResultsOfferClosedTabsButNotDeletedOnes() async throws {
+        let closed = TabState.Seed(
+            title: "Walrus closed", url: URL(string: "https://closed.example"), placement: .current)
+        let deleted = TabState.Seed(
+            title: "Walrus deleted", url: URL(string: "https://deleted.example"), placement: .current)
+        let open = TabState.Seed(title: "Open", url: URL(string: "https://open.example"), placement: .current)
+        let space = SpaceState.Seed(
+            name: "Main", symbol: "circle", accent: .indigo, folders: [], tabs: [open],
+            archivedTabs: [
+                ArchivedTabState.Seed(tab: deleted, archivedAt: .now, reason: .deleted),
+                ArchivedTabState.Seed(tab: closed, archivedAt: .now.addingTimeInterval(-60), reason: .closed),
+            ])
+        let model = makeModel([space])
+        let browser = model.browser
+        let origin = PaletteOrigin(
+            windowID: browser.windowID, spaceID: space.id, tabID: browser.shownTab?.id, pageID: nil, surface: .location)
+        let engine = OrbitPaletteSearchEngine()
+        engine.query(
+            text: "walrus", origin: origin, core: browser.core, allowsCompletion: true, allowsRemoteSuggestions: false)
+        try await waitUntil("the closed tabs to be ranked") {
+            engine.rows(for: "walrus").contains { $0.row.kind == .archivedTab }
+        }
+
+        let offered = OrbitCommandPaletteOverlay.allowedItems(
+            engine.rows(for: "walrus").compactMap {
+                OrbitPaletteNavigationItem.map($0, favicons: browser.core.state.favicons, includeFolders: true)
+            }, in: model)
+        XCTAssertEqual(offered.filter { $0.kind == .archivedTab }.map(\.title), ["Walrus closed"])
+    }
+
     func testSubSpaceAllowsGroupHistoryAndSharedPinsWhileBlockingLockedSpace() throws {
         let sharedPin = TabState.Seed(title: "Pin", url: URL(string: "https://pin.example"), placement: .pinned)
         let primaryTab = TabState.Seed(

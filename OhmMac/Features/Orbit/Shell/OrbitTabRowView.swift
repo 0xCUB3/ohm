@@ -292,6 +292,9 @@ private struct OrbitTabCellView: View {
                 fadesForCloseButton: !centered && isHovered && !hasAudio, layout: layout
             )
             .equatable()
+            // In the strip the close button takes the icon's place, or the icon makes room for it, at once, so the two
+            // are never seen through each other. The ground under them fades on its own.
+            .animation(nil, value: centered && showsClose)
             .frame(height: maxHeight == nil ? height : nil)
             .frame(
                 minWidth: minWidth, maxWidth: maxWidth, maxHeight: maxHeight, alignment: centered ? .center : .leading
@@ -306,7 +309,7 @@ private struct OrbitTabCellView: View {
                         audio.padding(.trailing, !centered && showsClose ? 31 : 5)
                             .frame(maxWidth: .infinity, alignment: .trailing)
                     }
-                    if showsClose { closeButton(layout).transition(.opacity) }
+                    if showsClose { closeButton(layout).transition(centered ? .orbitAtOnce : .opacity) }
                 }
             })
     }
@@ -444,9 +447,7 @@ struct OrbitTabRowView: View {
         )
         .background {
             if isActive || isPartOfActiveSplit {
-                // It shows and goes at once. Fading, it would stay behind as its row moves on.
-                OrbitTabGround(layoutMode: layoutMode)
-                    .transition(.asymmetric(insertion: .identity, removal: .opacity.animation(.linear(duration: 0.01))))
+                OrbitTabGround(layoutMode: layoutMode).transition(.orbitAtOnce)
             } else if isHovered {
                 OrbitTabGround(layoutMode: layoutMode, state: .hovered)
             }
@@ -785,23 +786,36 @@ private struct OrbitSplitMemberCell: View {
 // MARK: - Native Tab Context Menu & Shared Actions
 
 struct OrbitTabContextMenuContent: View {
+    // MARK: - Variables
+
     let tab: TabStateModel
     let space: SpaceModel
     let model: BrowserRootModel
     /// Whether the tabs lie beside each other rather than under each other.
-    var isInStrip = false
+    let isInStrip: Bool
+    private let shared: OrbitTabMenuActions<BrowserRootModel>
 
     @Environment(\.browserMacWindows) private var windows
 
-    private var isSpaceLocked: Bool { model.spaceAccess.isLocked(space) }
-    private var spaceAssignment: BrowserSpaceRuntimeAssignment { BrowserSpaceRuntimeAssignment(space: space) }
+    private var spaceAssignment: BrowserSpaceRuntimeAssignment { shared.assignment }
+
+    // MARK: - Initializers
+
+    init(tab: TabStateModel, space: SpaceModel, model: BrowserRootModel, isInStrip: Bool = false) {
+        self.tab = tab
+        self.space = space
+        self.model = model
+        self.isInStrip = isInStrip
+        shared = OrbitTabMenuActions(tab: tab, space: space, model: model)
+    }
+
+    // MARK: - Body
 
     var body: some View {
-        if !isSpaceLocked {
+        if !model.spaceAccess.isLocked(space) {
             let tabAssignment = BrowserTabRuntimeAssignment(
                 tabID: tab.id, spaceID: space.id, profileID: space.profileID)
             let residentPage = model.pages.residentPage(matching: tabAssignment)
-            let shared = OrbitTabMenuActions(tab: tab, space: space, model: model)
             let tabURL = residentPage?.live.documentURL ?? tab.address
             let copiedLink = tabURL.flatMap { url -> BrowserCopiedLink? in
                 let link = model.browser.core.linkToCopy(url, title: tab.displayTitle)
@@ -848,8 +862,10 @@ struct OrbitTabContextMenuContent: View {
                 if let adBlockAction {
                     Divider()
                     Button(adBlockAction.title, systemImage: adBlockAction.systemImage) {
-                        guard !isSpaceLocked else { return }
-                        adBlockAction.perform(core: model.browser.core, pages: model.pages, targetPage: residentPage)
+                        shared.run {
+                            adBlockAction.perform(
+                                core: model.browser.core, pages: model.pages, targetPage: residentPage)
+                        }
                     }
                 }
                 Divider()
@@ -874,11 +890,11 @@ struct OrbitTabContextMenuContent: View {
         }
     }
 
-    /// An item that does nothing once its Space locks, as the menu may still be open.
+    /// An item that does nothing once the tab or its Space is gone from the window, as the menu may still be open.
     private func item(
         _ title: LocalizedStringKey, symbol: String, role: ButtonRole? = nil, action: @escaping () -> Void
     ) -> some View {
-        Button(title, systemImage: symbol, role: role) { if !isSpaceLocked { action() } }
+        Button(title, systemImage: symbol, role: role) { shared.run { action() } }
     }
 
     private func closeButton(_ title: LocalizedStringKey, symbol: String, tabs: [TabStateModel]) -> some View {
@@ -902,7 +918,7 @@ struct OrbitTabContextMenuContent: View {
         Menu("Arrange Tabs By", systemImage: "arrow.up.arrow.down") {
             ForEach(TabArrangement.all, id: \.self) { arrangement in
                 Button(arrangement.title, systemImage: arrangement.symbol) {
-                    if !isSpaceLocked { model.browser.arrangeTabs(by: arrangement, matching: spaceAssignment) }
+                    shared.run { model.browser.arrangeTabs(by: arrangement, matching: spaceAssignment) }
                 }
             }
             .labelStyle(.titleAndIcon)
@@ -930,10 +946,10 @@ struct OrbitSplitMenuItems: View {
     let tab: TabStateModel
     let space: SpaceModel
     let model: BrowserRootModel
-    var memberCount: Int? = nil
+    let memberCount: Int?
+    private let shared: OrbitTabMenuActions<BrowserRootModel>
 
-    private var assignment: BrowserSpaceRuntimeAssignment { BrowserSpaceRuntimeAssignment(space: space) }
-    private var isSpaceLocked: Bool { model.spaceAccess.isLocked(space) }
+    private var assignment: BrowserSpaceRuntimeAssignment { shared.assignment }
 
     private var splitMemberCount: Int {
         if let memberCount { return memberCount }
@@ -941,6 +957,16 @@ struct OrbitSplitMenuItems: View {
         return space.tabs.models.reduce(into: 0) { count, candidate in
             if candidate.splitGroupID == groupID { count += 1 }
         }
+    }
+
+    // MARK: - Initializers
+
+    init(tab: TabStateModel, space: SpaceModel, model: BrowserRootModel, memberCount: Int? = nil) {
+        self.tab = tab
+        self.space = space
+        self.model = model
+        self.memberCount = memberCount
+        shared = OrbitTabMenuActions(tab: tab, space: space, model: model)
     }
 
     // MARK: - Body
@@ -966,11 +992,11 @@ struct OrbitSplitMenuItems: View {
                 }
             }
             Button("Remove from Split", systemImage: "minus.rectangle") {
-                guard !isSpaceLocked else { return }
+                guard shared.areCurrent else { return }
                 if model.browser.removeTabFromSplit(tab.id, matching: assignment) { model.pages.select() }
             }
             Button("Separate Split Tabs", systemImage: "rectangle.split.2x1.slash") {
-                guard !isSpaceLocked else { return }
+                guard shared.areCurrent else { return }
                 if model.browser.dissolveSplit(containing: tab.id, matching: assignment) { model.pages.select() }
             }
         }
@@ -980,7 +1006,7 @@ struct OrbitSplitMenuItems: View {
     // MARK: - Actions
 
     private func move(by offset: Int) {
-        guard !isSpaceLocked, model.browser.moveSplitMember(tab.id, by: offset, matching: assignment) else { return }
+        guard shared.areCurrent, model.browser.moveSplitMember(tab.id, by: offset, matching: assignment) else { return }
         OrbitHaptics.alignment()
     }
 }

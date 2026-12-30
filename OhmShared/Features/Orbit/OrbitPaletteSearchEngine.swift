@@ -94,7 +94,7 @@ struct OrbitPaletteNavigationItem: Identifiable {
     }
 }
 
-/// Which results the Spaces let through as they are locked now. Take one for each list of results, and another before
+/// Which results the Spaces let through as they are locked now, and as their closed tabs are. Take one for each list of results, and another before
 /// a result opens.
 @MainActor
 struct OrbitPaletteSpaceAccess {
@@ -147,18 +147,21 @@ struct OrbitPaletteSpaceAccess {
 
     // MARK: - Actions
 
-    /// The items that reach nothing only a locked Space holds, in order. Each history is read at most once for them all.
+    /// The items that reach nothing only a locked Space holds, nor a tab the person deleted, in order. Each history is
+    /// read at most once for them all.
     func allowed(_ items: [OrbitPaletteNavigationItem]) -> [OrbitPaletteNavigationItem] {
         guard let shownSpace else { return [] }
-        guard !lockedSpaces.isEmpty else { return items }
         let reaches = items.map(Reach.init)
+        let archivedIDs = Set(reaches.compactMap(\.archivedTabID))
+        let closedIDs =
+            archivedIDs.isEmpty
+            ? [] : unlockedSpaces.reduce(into: Set<UUID>()) { $0.formUnion($1.archive.recentlyClosedIDs) }
+        func isClosed(_ reach: Reach) -> Bool { reach.archivedTabID.map(closedIDs.contains) ?? true }
+        guard !lockedSpaces.isEmpty else { return zip(items, reaches).filter { isClosed($1) }.map(\.0) }
         let lockedIDs = Set(lockedSpaces.map(\.id))
         let addresses = Set(reaches.compactMap(\.visitedAddress))
         let hiddenAddresses = Self.visited(
             addresses.subtracting(Self.visited(addresses, in: unlockedSpaces)), in: lockedSpaces)
-        let hiddenArchivedIDs =
-            reaches.contains { $0.archivedTabID != nil }
-            ? Set(lockedSpaces.flatMap { $0.archive.entries.map(\.tab.id) }) : []
         func isHidden(_ tabID: UUID) -> Bool {
             shownSpace.shownTab(tabID) == nil
                 && lockedSpaces.contains { $0.tabs.model(tabID) != nil || $0.folders.model(tabID) != nil }
@@ -166,7 +169,7 @@ struct OrbitPaletteSpaceAccess {
         return zip(items, reaches).compactMap { item, reach in
             guard lockedIDs.isDisjoint(with: reach.spaceIDs),
                 reach.tabID.map(isHidden) != true,
-                reach.archivedTabID.map(hiddenArchivedIDs.contains) != true,
+                isClosed(reach),
                 reach.visitedAddress.map(hiddenAddresses.contains) != true
             else { return nil }
             return item

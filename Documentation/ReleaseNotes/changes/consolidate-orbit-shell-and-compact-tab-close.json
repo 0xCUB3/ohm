@@ -10,7 +10,7 @@
       "id": "address-field-closed-tabs-omit-deleted",
       "category": "fixed",
       "message": "Closed tabs in the address field no longer include tabs you deleted.",
-      "platforms": ["mac"]
+      "platforms": ["mac", "ios"]
     },
     {
       "id": "sidebar-pins-mute-button",

@@ -85,6 +85,11 @@ enum OrbitTokens {
 // MARK: - Transitions & Elevation
 
 extension AnyTransition {
+    /// Shows and goes at once, whatever animates around it. Fading, it would stay behind what takes its place.
+    static var orbitAtOnce: AnyTransition {
+        .asymmetric(insertion: .identity, removal: .opacity.animation(.linear(duration: 0.01)))
+    }
+
     static func orbitFluidPop(anchor: UnitPoint = .center) -> AnyTransition {
         .scale(scale: OhmMotion.entranceScale, anchor: anchor).combined(with: .opacity)
     }

@@ -805,25 +805,28 @@ struct OrbitCommandPaletteOverlay: View {
             symbol: "globe", faviconData: favByHost[host], action: .navigation(.openAddress(c.accepted)))
     }
 
-    /// The sections for what the field holds. They are made again once anything read for them changes.
+    /// The sections for what the field holds. The ones on screen are kept, and made again once anything read for them
+    /// changes. Results of an earlier text stay on screen until its own come, but nothing opens one, so whoever acts
+    /// meanwhile gets sections without them. Those are never kept, or the ones on screen would miss what comes.
     private func sectionSnapshot(
         forDisplay: Bool = false, completion providedCompletion: AddressCompletion? = nil
     ) -> OrbitPaletteSections? {
         guard !model.selectedSpaceIsLocked else { return nil }
         let mode = activeMode
         let now = Date()
-        let key = OrbitPaletteSectionKey(
-            query: controller.query, mode: mode,
-            completion: mode == .search ? providedCompletion ?? resolveInlineCompletion(in: unlockedSpace) : nil,
-            minute: Int(now.timeIntervalSince1970 / 60),
-            listsRanked: forDisplay || controller.searchEngine.isSettled(for: controller.query),
-            isFloating: floating, hasWindows: windows != nil, isRightToLeft: layoutDirection == .rightToLeft)
-        return controller.sections.value(for: key) {
+        let completion = mode == .search ? providedCompletion ?? resolveInlineCompletion(in: unlockedSpace) : nil
+        func sections(ranked: [PaletteRankedRow]) -> OrbitPaletteSections {
             OrbitPaletteSections(
-                buildSections(
-                    ranked: key.listsRanked ? rankedRows(in: mode) : [], space: unlockedSpace,
-                    completion: key.completion, mode: mode, now: now))
+                buildSections(ranked: ranked, space: unlockedSpace, completion: completion, mode: mode, now: now))
         }
+        guard forDisplay || mode == .ask || controller.searchEngine.isSettled(for: controller.query) else {
+            return sections(ranked: [])
+        }
+        let key = OrbitPaletteSectionKey(
+            query: controller.query, mode: mode, completion: completion,
+            minute: Int(now.timeIntervalSince1970 / 60), isFloating: floating, hasWindows: windows != nil,
+            isRightToLeft: layoutDirection == .rightToLeft)
+        return controller.sections.value(for: key) { sections(ranked: rankedRows(in: mode)) }
     }
 
     private func rankedRows(in mode: OrbitCommandBarMode) -> [PaletteRankedRow] {

@@ -194,15 +194,18 @@ struct OrbitMobileTabMenu: View {
                 }
                 .labelStyle(.titleAndIcon)
             }
+            let actions = OrbitTabMenuActions(tab: tab, space: space, model: model)
             Section {
                 if tab.surface == .webPage, let url = page?.live.displayURL ?? savedURL {
                     let copied = browser.core.linkToCopy(url, title: page?.live.title ?? tab.displayTitle)
                     if let cleanURL = copied.url {
                         ShareLink(item: cleanURL) { Label("Share", systemImage: "square.and.arrow.up") }
-                        Button("Copy Link", systemImage: "doc.on.doc") { BrowserPageLinkClipboard.copy(copied) }
+                        Button("Copy Link", systemImage: "doc.on.doc") {
+                            actions.run { BrowserPageLinkClipboard.copy(copied) }
+                        }
                     }
                 }
-                OrbitTabMenuItems([OrbitTabMenuActions(tab: tab, space: space, model: model).pin])
+                OrbitTabMenuItems([actions.pin])
             }
             .labelStyle(.titleAndIcon)
             if tab.surface == .webPage { Section { pageItems(in: space) }.labelStyle(.titleAndIcon) }
@@ -701,32 +704,27 @@ extension MobileBrowserRootModel {
         var items = [shared.mute, isPage ? shared.duplicate : nil].compactMap { $0 }
         if isPage, !isShown {
             items.append(
-                OrbitTabMenuItem(title: String(localized: "Reload"), symbol: "arrow.clockwise") { [self] in
-                    reloadTab(tab.id)
-                })
+                shared.item(String(localized: "Reload"), "arrow.clockwise") { [self] in reloadTab(tab.id) })
         }
         if offersSplit,
             browser.canSplitTabWithSelectedTab(tab.id, matching: BrowserSpaceRuntimeAssignment(space: space))
         {
             items.append(
-                OrbitTabMenuItem(title: String(localized: "Split with Current Tab"), symbol: "rectangle.split.2x1") {
-                    [self] in
+                shared.item(String(localized: "Split with Current Tab"), "rectangle.split.2x1") { [self] in
                     splitWithShownTab(tab.id)
                     if overview.phase.isOpenOrOpening { overview.close() }
                 })
         }
         if tab.splitGroupID != nil, !selectedSpaceIsLocked, !isShown || browser.allows(.separateSplitTabs) {
             items.append(
-                OrbitTabMenuItem(title: String(localized: "Separate Tabs"), symbol: "rectangle.split.2x1.slash") {
-                    [self] in
+                shared.item(String(localized: "Separate Tabs"), "rectangle.split.2x1.slash") { [self] in
                     separateSplit(containing: tab.id)
                 })
         }
         if let move = shared.moveToSpace { items.append(move) }
         if !tab.placement.isDurable {
             items.append(
-                OrbitTabMenuItem(title: String(localized: "Close Tab"), symbol: "xmark", isDestructive: true) {
-                    [self] in
+                shared.item(String(localized: "Close Tab"), "xmark", isDestructive: true) { [self] in
                     closeTab(tab.id)
                 })
         }

@@ -1931,6 +1931,9 @@ private struct OrbitDeviceDockHost: View {
                     pendingRequestedDeviceID: state.requestedDeviceID,
                     openError: state.openError,
                     onRetryOpen: state.retry,
+                    onPick: state.pick,
+                    onFindDevices: state.findDevices,
+                    onShutDown: state.forget,
                     onSendScreenshotToAsk: onSendScreenshotToAsk,
                     onAgentLeaseChange: { state.hasAgentLease = $0 },
                     onCollapse: {

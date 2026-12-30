@@ -7,6 +7,7 @@ struct OrbitTabMenuItem: Identifiable {
     let title: String
     let symbol: String
     var isDestructive = false
+    var isEnabled = true
     /// What it opens to, in place of doing something itself.
     var children: [OrbitTabMenuItem] = []
     var perform: @MainActor () -> Void = {}
@@ -28,6 +29,7 @@ struct OrbitTabMenuItems: View {
                 Button(item.title, systemImage: item.symbol, role: item.isDestructive ? .destructive : nil) {
                     item.perform()
                 }
+                .disabled(!item.isEnabled)
             } else {
                 Menu(item.title, systemImage: item.symbol) {
                     ForEach(item.children) { child in
