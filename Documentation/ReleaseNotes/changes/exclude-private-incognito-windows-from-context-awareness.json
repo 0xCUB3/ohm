@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "exclude-private-incognito-windows-from-context-awareness",
+      "category": "improved",
+      "message": "Context Awareness will now ignore any private or incognito windows that it detects in other browsers.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

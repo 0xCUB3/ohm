@@ -8144,7 +8144,9 @@
         }
       }
     },
+    "Private and incognito windows": {},
     "Private search engine": {},
+    "Private window": {},
     "Private window search engine": {},
     "Private windows": {},
     "Private windows can't be locked.": {},
@@ -12043,6 +12045,7 @@
     "Window or Screen…": {
       "comment": "Screen sharing picker button that opens the system picker."
     },
+    "Window privacy unknown": {},
     "Window, tab, address field, folder, and app icon choices return to their defaults.": {},
     "Window, tabs, zoom and motion": {},
     "Windows": {},

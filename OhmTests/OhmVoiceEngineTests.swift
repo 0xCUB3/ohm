@@ -192,6 +192,14 @@ final class OhmVoiceEngineTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: database.path))
 
         watcher.browserPrivacyProvider = { (false, false) }
+        // Recheck a supplied dictation context even when the caller did not mark it closed.
+        var browser = context("com.apple.Safari", address: "https://example.org")
+        for title in ["Start Page, Private Browsing", ""] {
+            browser.title = title
+            let privateDictation = await watcher.keepDictation("never kept", in: browser)
+            XCTAssertNil(privateDictation)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: database.path))
         var closed = notes
         closed.isClosed = true
         let excluded = await watcher.keepDictation("never kept", in: closed)
@@ -316,6 +324,40 @@ final class OhmVoiceEngineTests: XCTestCase {
     }
 
     // MARK: - Actions - Clipboard
+
+    func testBrowserCopiesRequireFocusTrackingAtCopyTime() {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let browser = ActivityApp(bundleID: "com.apple.Safari", name: "Safari")
+        var attempts = 0
+        let capture = ContextClipboardCapture(pasteboard: pasteboard) { _, _ in
+            attempts += 1
+            return false
+        } record: { _ in
+            XCTFail("An unattributed copy was recorded")
+        }
+        capture.setActive(true)
+        defer { capture.setActive(false) }
+
+        func copy(_ text: String) {
+            pasteboard.clearContents()
+            pasteboard.setString(text, forType: .string)
+        }
+
+        copy("Before the observer started")
+        capture.look(from: browser, pid: 10)
+        copy("Private window, then switch to a regular window before the first poll")
+        capture.followBrowser(10)
+        capture.look(from: browser, pid: 10)
+        copy("Different process")
+        capture.look(from: browser, pid: 11)
+        capture.look(from: browser, pid: 10)
+        XCTAssertEqual(attempts, 0)
+
+        copy("In the tracked window")
+        capture.look(from: browser, pid: 10)
+        XCTAssertEqual(attempts, 1)
+    }
 
     func testPastingPutsTheClipboardBackUnlessItChanged() async {
         let pasteboard = NSPasteboard.withUniqueName()
