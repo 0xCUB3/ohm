@@ -502,7 +502,7 @@ struct OrbitTopbarView: View {
         return ZStack(alignment: .leading) {
             if isOpen {
                 Self.openPill
-                selectedTab(pin, in: space).transition(Self.swap)
+                selectedTab(pin, in: space, width: address + 7).transition(Self.swap)
             }
             OrbitPinnedTab(
                 tab: pin, space: space, model: model, selected: pin.id == selectedID, isOpen: isOpen
@@ -518,7 +518,7 @@ struct OrbitTopbarView: View {
         ZStack(alignment: .trailing) {
             if address > 0, let tab = model.browser.shownTab {
                 Self.openPill.padding(.horizontal, 2)
-                selectedTab(tab, in: space).frame(width: address)
+                selectedTab(tab, in: space, width: address).frame(width: address)
                     .padding(.trailing, OrbitAgentTabsButton.width).transition(Self.swap)
             }
             OrbitAgentTabsButton(groups: groups, space: space, model: model)
@@ -638,7 +638,7 @@ struct OrbitTopbarView: View {
             ZStack {
                 if compact && tab.id == selectedID {
                     if !isAlone { Self.openPill }
-                    selectedTab(tab, in: space).transition(Self.swap)
+                    selectedTab(tab, in: space, width: width).transition(Self.swap)
                 } else {
                     OrbitTabRowView(
                         tab: tab, space: space, model: model, layoutMode: .topbar, isActive: tab.id == selectedID,
@@ -650,13 +650,14 @@ struct OrbitTopbarView: View {
         }
     }
 
-    private func selectedTab(_ tab: TabStateModel, in space: SpaceModel) -> some View {
+    private func selectedTab(_ tab: TabStateModel, in space: SpaceModel, width: CGFloat) -> some View {
         ZStack {
             if let editor {
                 editor
             } else {
                 // A pin keeps its icon, a button of its own, before the address.
                 OrbitCompactAddressPill(tab: tab, space: space, model: model)
+                    .orbitTabRowDrop([tab], in: space, model: model, layoutMode: .topbar, width: width)
                     .padding(.leading, tab.placement == .pinned ? 30 : 0)
             }
         }

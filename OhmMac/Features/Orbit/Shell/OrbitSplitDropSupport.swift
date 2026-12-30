@@ -2,71 +2,23 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-// MARK: - Split Drop Layout, Preview, Edge Strips & Delegate
-
-enum OrbitSplitDropLayout {
-    // MARK: - Static Variables
-
-    static let minimumEdgeThreshold: CGFloat = 56
-    static let maximumEdgeThreshold: CGFloat = 120
-    static let edgeThresholdRatio: CGFloat = 0.14
-    static let minimumPreviewWidth: CGFloat = 140
-
-    // MARK: - Actions
-
-    static func edgeThreshold(forSurfaceWidth surfaceWidth: CGFloat) -> CGFloat {
-        guard surfaceWidth > 0 else { return minimumEdgeThreshold }
-        return min(maximumEdgeThreshold, max(minimumEdgeThreshold, surfaceWidth * edgeThresholdRatio))
-    }
-
-    static func edge(forX x: CGFloat, surfaceWidth: CGFloat) -> HorizontalEdge? {
-        guard surfaceWidth > 0 else { return nil }
-        let threshold = edgeThreshold(forSurfaceWidth: surfaceWidth)
-        if x <= threshold { return .leading }
-        if x >= surfaceWidth - threshold { return .trailing }
-        return nil
-    }
-
-    static func previewPaneWidth(surfaceWidth: CGFloat, currentPaneCount: Int) -> CGFloat {
-        let nextPaneCount = max(2, currentPaneCount + 1)
-        let totalGap = OrbitTokens.bezel * CGFloat(nextPaneCount - 1)
-        let usableWidth = max(1, surfaceWidth - totalGap)
-        return max(minimumPreviewWidth, usableWidth / CGFloat(nextPaneCount))
-    }
-}
-
-struct OrbitSplitDropTargetContext: Equatable {
-    let spaceID: UUID
-    let profileID: UUID
-    let selectedTabID: UUID
-    let groupID: UUID?
-    let memberTabIDs: [UUID]
-}
+// MARK: - Split Drop Preview & Overlay
 
 struct OrbitSplitDropPreviewOverlay: View {
     let edge: HorizontalEdge
-    var currentPaneCount: Int = 1
+    let currentPaneCount: Int
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: OrbitTokens.webViewCornerRadius, style: .continuous)
         GeometryReader { proxy in
-            let previewWidth = min(
-                proxy.size.width,
-                OrbitSplitDropLayout.previewPaneWidth(
-                    surfaceWidth: proxy.size.width,
-                    currentPaneCount: currentPaneCount
-                )
-            )
+            let gaps = OrbitTokens.bezel * CGFloat(currentPaneCount)
+            let previewWidth = max(0, proxy.size.width - gaps) / CGFloat(currentPaneCount + 1)
             HStack(spacing: 0) {
                 if edge == .trailing { Spacer(minLength: 0) }
 
                 ZStack {
-                    shape
-                        .fill(Color.accentColor.opacity(0.14))
-                        .orbitGlassSurface(in: shape)
-                    shape
-                        .strokeBorder(Color.accentColor.opacity(0.42), lineWidth: 1.5)
+                    OrbitDropHighlight(shape: shape).orbitGlassSurface(in: shape)
                     VStack(spacing: 6) {
                         Image(systemName: currentPaneCount > 1 ? "rectangle.split.3x1" : "rectangle.split.2x1")
                             .font(.system(size: 18, weight: .medium))
@@ -95,29 +47,27 @@ struct OrbitSplitDropPreviewOverlay: View {
     }
 }
 
-/// Thin AppKit `NSView` edge drop strips using `OrbitSplitDropLayout.edgeThreshold(forSurfaceWidth:)`
-/// registered for `BrowserTabDragItem`'s JSON `UTType`. Returns `nil` from `hitTest` whenever no tab
-/// drag is active so normal clicks, hovers, and scrolls pass straight to `WKWebView`/Chromium.
-struct OrbitSplitEdgeDropOverlay: NSViewRepresentable {
-    @Binding var activeEdge: HorizontalEdge?
-    let captureContext: @MainActor () -> OrbitSplitDropTargetContext?
+/// Takes a tab dragged over the page: the half it is over is the side it opens on. An AppKit view, as the page's own
+/// would take the drag from SwiftUI. It is out of the way of clicks and scrolls unless a tab that can join is dragged.
+struct OrbitSplitDropOverlay: NSViewRepresentable {
+    @Binding var edge: HorizontalEdge?
+    /// The tab, split and panes on show, which a drop joins only if they are the ones it came in over.
+    let target: @MainActor () -> [UUID?]
     let canJoin: @MainActor (BrowserTabDragItem) -> Bool
-    let onDropTab: @MainActor (BrowserTabDragItem, OrbitSplitDropTargetContext?, HorizontalEdge) -> Void
+    let onDropTab: @MainActor (BrowserTabDragItem, HorizontalEdge) -> Bool
 
-    func makeNSView(context: Context) -> EdgeDropHostView {
-        EdgeDropHostView(overlay: self)
-    }
+    func makeNSView(context: Context) -> DropView { DropView(overlay: self) }
+    func updateNSView(_ view: DropView, context: Context) { view.overlay = self }
 
-    func updateNSView(_ view: EdgeDropHostView, context: Context) {
-        view.overlay = self
-    }
+    final class DropView: NSView {
+        // MARK: - Variables
 
-    final class EdgeDropHostView: NSView {
-        var overlay: OrbitSplitEdgeDropOverlay
-        /// The tab held over an edge, and the split as it was when the tab came in.
-        private var held: (item: BrowserTabDragItem, context: OrbitSplitDropTargetContext?, edge: HorizontalEdge)?
+        var overlay: OrbitSplitDropOverlay
+        private var enteredTarget: [UUID?] = []
 
-        init(overlay: OrbitSplitEdgeDropOverlay) {
+        // MARK: - Initializers
+
+        init(overlay: OrbitSplitDropOverlay) {
             self.overlay = overlay
             super.init(frame: .zero)
             registerForDraggedTypes([NSPasteboard.PasteboardType(UTType.json.identifier)])
@@ -126,64 +76,51 @@ struct OrbitSplitEdgeDropOverlay: NSViewRepresentable {
         @available(*, unavailable)
         required init?(coder: NSCoder) { fatalError() }
 
-        /// The edge `point` is over, in this view's own coordinates.
-        private func edge(at point: NSPoint) -> HorizontalEdge? {
-            guard bounds.contains(point) else { return nil }
-            return OrbitSplitDropLayout.edge(forX: point.x, surfaceWidth: bounds.width)
-        }
+        // MARK: - Actions - Dragging
 
         override func hitTest(_ point: NSPoint) -> NSView? {
-            guard let activeItem = OrbitTabDragTracker.shared.activeItem else { return nil }
+            let tracker = OrbitTabDragTracker.shared
             guard NSEvent.pressedMouseButtons & 1 != 0 else {
-                OrbitTabDragTracker.shared.endDrag()
+                if tracker.isDragging { tracker.endDrag() }
                 return nil
             }
-            return overlay.canJoin(activeItem) && edge(at: convert(point, from: superview)) != nil ? self : nil
+            // A press has yet to drag anything.
+            if !tracker.isDragging, NSApp.currentEvent?.type == .leftMouseDown { tracker.endDrag() }
+            guard let item = tracker.draggedItem, overlay.canJoin(item) else { return nil }
+            return super.hitTest(point)
+        }
+
+        private func drop(for sender: NSDraggingInfo) -> (item: BrowserTabDragItem, edge: HorizontalEdge)? {
+            guard let item = OrbitTabDragTracker.shared.item(on: sender.draggingPasteboard),
+                overlay.target() == enteredTarget, overlay.canJoin(item)
+            else { return nil }
+            return (item, convert(sender.draggingLocation, from: nil).x < bounds.midX ? .leading : .trailing)
         }
 
         override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-            draggingUpdated(sender)
+            enteredTarget = overlay.target()
+            return draggingUpdated(sender)
         }
 
         override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-            guard let item = held?.item ?? OrbitTabDragTracker.decodeItem(from: sender.draggingPasteboard),
-                overlay.canJoin(item), let edge = edge(at: convert(sender.draggingLocation, from: nil))
-            else {
-                resetHover()
-                return []
+            let edge = drop(for: sender)?.edge
+            if overlay.edge != edge {
+                overlay.edge = edge
+                if edge != nil { OrbitHaptics.tick() }
             }
-            let isNewEdge = held?.edge != edge
-            held = (item, held.map(\.context) ?? overlay.captureContext(), edge)
-            if isNewEdge {
-                overlay.activeEdge = edge
-                OrbitHaptics.tick()
-            }
-            return .move
+            return edge == nil ? [] : .move
         }
 
-        override func draggingExited(_ sender: NSDraggingInfo?) {
-            resetHover()
-        }
+        override func draggingExited(_ sender: NSDraggingInfo?) { overlay.edge = nil }
 
         override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
             defer { draggingEnded(sender) }
-            guard let item = OrbitTabDragTracker.decodeItem(from: sender.draggingPasteboard) ?? held?.item,
-                overlay.canJoin(item), let edge = edge(at: convert(sender.draggingLocation, from: nil))
-            else { return false }
-            overlay.activeEdge = nil
-            overlay.onDropTab(item, held?.context ?? overlay.captureContext(), edge)
-            return true
+            return drop(for: sender).map { overlay.onDropTab($0.item, $0.edge) } ?? false
         }
 
         override func draggingEnded(_ sender: NSDraggingInfo) {
-            resetHover()
+            overlay.edge = nil
             OrbitTabDragTracker.shared.endDrag()
-        }
-
-        private func resetHover() {
-            guard held != nil else { return }
-            held = nil
-            overlay.activeEdge = nil
         }
     }
 }

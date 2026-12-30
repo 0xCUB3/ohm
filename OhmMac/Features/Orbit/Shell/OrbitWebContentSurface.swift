@@ -27,19 +27,6 @@ struct OrbitWebContentSurface: View {
     }
     private var activePeekRequest: BrowserPeekRequest? { model.orbitActivePeekRequest(in: transientBrowsing) }
 
-    private var currentSplitDropContext: OrbitSplitDropTargetContext? {
-        guard let space = activeSpace, !isSpaceLocked, let selectedTabID = model.browser.selectedTabID(in: space.id)
-        else { return nil }
-        return .init(
-            spaceID: space.id, profileID: space.profileID, selectedTabID: selectedTabID,
-            groupID: model.browser.shownSplitGroupID(in: space), memberTabIDs: shownCards.map(\.id))
-    }
-
-    private func canAcceptSplitDrop(for cards: [TabStateModel]) -> Bool {
-        activeSpace != nil && !isSpaceLocked && cards.count >= 1 && cards.count < SplitGroupState.maximumMembers
-            && !(cards.count == 1 && cards[0].isStartPage)
-    }
-
     private func splitAnimationKey(for cards: [TabStateModel]) -> Int {
         guard cards.count > 1 else { return 0 }
         var hasher = Hasher()
@@ -52,17 +39,15 @@ struct OrbitWebContentSurface: View {
     var body: some View {
         let cards = shownCards
         let hasPeek = activePeekRequest != nil
-        let allowsSplitDrop = canAcceptSplitDrop(for: cards)
         ZStack {
             mainContent(cards: cards, hasPeek: hasPeek)
-            if allowsSplitDrop {
-                OrbitSplitEdgeDropOverlay(
-                    activeEdge: $activeSplitDropEdge, captureContext: { currentSplitDropContext },
-                    canJoin: canJoinDroppedTab, onDropTab: { joinDroppedTab($0, target: $1, at: $2) }
-                )
-                .zIndex(25)
-            }
-            if let edge = activeSplitDropEdge, allowsSplitDrop {
+            OrbitSplitDropOverlay(
+                edge: $activeSplitDropEdge,
+                target: { [model.browser.shownTab?.id, model.browser.shownTab?.splitGroupID] + shownCards.map(\.id) },
+                canJoin: canJoinDroppedTab, onDropTab: joinDroppedTab
+            )
+            .zIndex(25)
+            if let edge = activeSplitDropEdge {
                 OrbitSplitDropPreviewOverlay(edge: edge, currentPaneCount: max(1, cards.count)).zIndex(30)
             }
             if let peekRequest = activePeekRequest {
@@ -80,7 +65,6 @@ struct OrbitWebContentSurface: View {
         )
         // Animate split membership changes; a lone tab replaces the previous one at once.
         .animation(reduceMotion ? nil : OrbitTokens.sidebarOpenSpring, value: splitAnimationKey(for: cards))
-        .onChange(of: allowsSplitDrop) { _, allowed in if !allowed { activeSplitDropEdge = nil } }
     }
 
     // MARK: - Actions - Subviews
@@ -112,35 +96,16 @@ struct OrbitWebContentSurface: View {
     // MARK: - Actions - Split Drops
 
     private func canJoinDroppedTab(_ item: BrowserTabDragItem) -> Bool {
-        guard canAcceptSplitDrop(for: shownCards), let space = activeSpace, !model.spaceAccess.isLocked(space),
-            item.spaceID == space.id, item.profileID == space.profileID, space.shownTab(item.tabID) != nil
-        else { return false }
-        return model.browser.canSplitTabWithSelectedTab(
-            item.tabID, matching: BrowserSpaceRuntimeAssignment(space: space))
+        !isSpaceLocked && model.browser.shownTab.map { model.browser.canJoinSplit(item, joining: $0.id) } == true
     }
 
-    private func joinDroppedTab(
-        _ item: BrowserTabDragItem, target: OrbitSplitDropTargetContext?, at edge: HorizontalEdge
-    ) {
-        guard canJoinDroppedTab(item), let space = activeSpace else { return }
-        let selectedID = model.browser.selectedTabID(in: space.id)
-        if let target {
-            guard target.spaceID == space.id, target.profileID == space.profileID,
-                target.selectedTabID == selectedID, target.groupID == model.browser.shownSplitGroupID(in: space),
-                target.memberTabIDs == shownCards.map(\.id)
-            else { return }
-        }
-        let joined =
-            if edge == .leading, let selectedID {
-                model.browser.addTabToSplit(item, joining: selectedID, at: 0)
-            } else {
-                model.browser.splitTabWithSelectedTab(
-                    item.tabID, matching: BrowserSpaceRuntimeAssignment(space: space))
-            }
-        if joined {
-            OrbitHaptics.alignment()
-            model.pages.select()
-        }
+    private func joinDroppedTab(_ item: BrowserTabDragItem, at edge: HorizontalEdge) -> Bool {
+        guard let shown = model.browser.shownTab,
+            model.browser.addTabToSplit(item, joining: shown.id, at: edge == .leading ? 0 : nil)
+        else { return false }
+        OrbitHaptics.alignment()
+        model.pages.select()
+        return true
     }
 }
 

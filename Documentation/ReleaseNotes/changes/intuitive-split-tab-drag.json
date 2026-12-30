@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "intuitive-split-tab-drag",
+      "category": "improved",
+      "message": "Drag a tab onto the middle of another tab to open the two in a split, or near its edge to place it beside that tab. This works in the sidebar, the tab bar and the compact tab bar. Dragging a tab over the page opens it on whichever half you drop it.",
+      "platforms": ["mac"]
+    }
+  ]
+}
