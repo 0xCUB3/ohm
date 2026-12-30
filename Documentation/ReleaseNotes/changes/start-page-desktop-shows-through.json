@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "start-page-desktop-shows-through",
+      "category": "improved",
+      "message": "The Start Page and sidebars let your desktop softly show through in Dark Mode and Light Mode, as Safari’s do.",
+      "platforms": ["mac"]
+    }
+  ]
+}

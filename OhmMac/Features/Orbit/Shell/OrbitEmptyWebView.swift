@@ -88,14 +88,9 @@ struct OrbitEmptyWebView: View {
     }
 }
 
-/// The window's own ground through a light Start Page, as Safari's lets what is behind the window show. A dark one is
-/// the page's charcoal alone, since what shows through is lighter than the cards, which are to stand above the page.
+/// The window's own ground through the Start Page, as Safari's lets what is behind the window show.
 struct OrbitStartPageGround: View {
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        if colorScheme == .dark { BrowserStartPageCard.ground } else { OrbitWindowGround() }
-    }
+    var body: some View { OrbitWindowGround() }
 }
 
 struct OrbitStartFavoritesGrid: View {

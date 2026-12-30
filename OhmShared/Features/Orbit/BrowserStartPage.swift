@@ -442,9 +442,11 @@ struct BrowserStartPageCard: ViewModifier {
     static let gridColumns = (1...3).map { Array(repeating: GridItem(.flexible()), count: $0) }
     #if os(macOS)
         /// The page itself: the system's in the light, and a neutral charcoal in the dark.
-        static let ground = color(light: .underPageBackgroundColor, dark: (30, 30, 30))
-        /// What is raised on it, a lighter charcoal in the dark.
-        static let surface = color(light: .controlBackgroundColor, dark: (43, 43, 43))
+        static let ground = color(
+            light: .underPageBackgroundColor,
+            dark: NSColor(srgbRed: 30 / 255, green: 30 / 255, blue: 30 / 255, alpha: 1))
+        /// What is raised on it. A dark one lightens what it lies on, so it stands above any desktop showing through.
+        static let surface = color(light: .controlBackgroundColor, dark: .secondarySystemFill)
     #else
         static let ground = Color(uiColor: OrbitMobileTokens.canvas)
         static let surface = Color(uiColor: OrbitMobileTokens.cardSurface)
@@ -483,10 +485,8 @@ struct BrowserStartPageCard: ViewModifier {
     // MARK: - Actions - Colors
 
     #if os(macOS)
-        private static func color(light: NSColor, dark: (red: CGFloat, green: CGFloat, blue: CGFloat)) -> Color {
-            let raised = NSColor(srgbRed: dark.red / 255, green: dark.green / 255, blue: dark.blue / 255, alpha: 1)
-            return Color(
-                nsColor: NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? raised : light })
+        private static func color(light: NSColor, dark: NSColor) -> Color {
+            Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light })
         }
     #endif
 }
