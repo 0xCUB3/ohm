@@ -182,6 +182,23 @@ struct OrbitAskProse {
         }
     }
 
+    /// Prefix-sum of Find in Chat matches before each piece, including the frozen part of its text.
+    func pieceOffsets(for reply: OrbitAskMarkdown.Rendered, words: String, filesApart: Bool) -> [Int] {
+        var total = 0
+        return reply.pieces.map { piece in
+            let offset = total
+            for text in findable(in: piece, filesApart: filesApart) {
+                total += OrbitAskTextView.places(of: words, in: text).count
+            }
+            return offset
+        }
+    }
+
+    func findable(in piece: OrbitAskMarkdown.Piece, filesApart: Bool) -> [String] {
+        guard case .blocks(let blocks) = piece else { return [] }
+        return sections(of: blocks, filesApart: filesApart).flatMap(findable)
+    }
+
     func sections(
         of blocks: [BrowserAskMathParser.Block], filesApart: Bool = false,
         preceding: [BrowserAskMathParser.Block] = [], cache: Prefix? = nil
@@ -209,41 +226,21 @@ struct OrbitAskProse {
                 pending.removeAll(keepingCapacity: true)
             }
         }
-        let localWorkspace: String? = links.flatMap { $0.isRemote ? nil : $0.workspacePath }
-        func appendPictures(_ pictures: [BrowserAskMathParser.Picture]) {
-            guard !pictures.isEmpty else { return }
-            if case .block(.pictures(let existing))? = sections.last {
-                let seen = Set(existing.map(\.source))
-                sections[sections.count - 1] = .block(
-                    .pictures(existing + pictures.filter { !seen.contains($0.source) }))
-            } else {
-                sections.append(.block(.pictures(pictures)))
-            }
-        }
         for block in blocks {
-            if case .paragraph(let body) = block {
-                let linked = Self.linkedPictures(in: body, localWorkspace: localWorkspace)
-                if linked.isStandalone, !linked.pictures.isEmpty {
-                    flush()
-                    appendPictures(linked.pictures)
-                    continue
-                }
-                if filesApart, let file = OrbitAskMarkdown.standaloneFileLink(in: body) {
-                    flush()
-                    sections.append(.file(title: file.title, link: file.link))
-                    continue
-                }
-                pending.append(text(of: block, isFirst: pending.isEmpty))
-                if !linked.pictures.isEmpty {
-                    flush()
-                    appendPictures(linked.pictures)
-                }
+            if filesApart, case .paragraph(let body) = block, let file = OrbitAskMarkdown.standaloneFileLink(in: body) {
+                flush()
+                sections.append(.file(title: file.title, link: file.link))
                 continue
             }
             guard block.isText else {
                 flush()
                 if case .pictures(let pictures) = block {
-                    appendPictures(pictures)
+                    let resolved = pictures.map(resolvePicture)
+                    if case .block(.pictures(let existing))? = sections.last {
+                        sections[sections.count - 1] = .block(.pictures(existing + resolved))
+                    } else {
+                        sections.append(.block(.pictures(resolved)))
+                    }
                 } else {
                     sections.append(.block(block))
                 }
@@ -255,46 +252,80 @@ struct OrbitAskProse {
         return sections
     }
 
+    // MARK: - Actions - Reply pictures
+
+    /// Reserve visible embeds before promoting links, including links earlier in a streaming reply.
+    func reply(_ text: String, about page: BrowserAskReadPage? = nil, cachesPrefix: Bool = false)
+        -> OrbitAskMarkdown.Rendered
+    {
+        let reply = OrbitAskMarkdown.rendered(of: text, about: page, cachesPrefix: cachesPrefix)
+        guard text.utf8.contains(0x5B) else { return reply }
+        let workspace = links?.workspacePath
+        var shown = Set(reply.visibleEmbeddedSources.map { OrbitAskMarkdown.pictureIdentity(of: $0, in: workspace) })
+        return reply.replacingBlocks { blocks in
+            var result: [BrowserAskMathParser.Block] = []
+            var start = blocks.startIndex
+            for (index, block) in blocks.enumerated() {
+                guard case .paragraph(let body) = block, body.utf8.contains(0x5B),
+                    let linked = Self.linkedPictures(in: body)
+                else { continue }
+                let pictures = linked.pictures.filter {
+                    shown.insert(OrbitAskMarkdown.pictureIdentity(path: $0.source, in: workspace)).inserted
+                }
+                guard linked.isStandalone || !pictures.isEmpty else { continue }
+                result.append(contentsOf: blocks[start..<index])
+                if !linked.isStandalone { result.append(block) }
+                if !pictures.isEmpty { result.append(.pictures(pictures)) }
+                start = index + 1
+            }
+            guard start > 0 else { return nil }
+            result.append(contentsOf: blocks[start...])
+            return result
+        }
+    }
+
+    /// A relative embed can replace an absolute download link. It needs the same local file to load.
+    private func resolvePicture(_ picture: BrowserAskMathParser.Picture) -> BrowserAskMathParser.Picture {
+        guard let links, !links.isRemote, let workspace = links.workspacePath,
+            !picture.source.hasPrefix("/"), let file = ChatFileLink(target: picture.source),
+            !file.path.hasPrefix("/"), let path = ChatFileLink.resolve(file.path, in: workspace)
+        else { return picture }
+        return .init(name: picture.name, source: path, page: picture.page)
+    }
+
     /// Extracts local or relative raster image links (`[label](path.png)`) from a Markdown paragraph.
-    private static func linkedPictures(
-        in body: String, localWorkspace: String?
-    ) -> (isStandalone: Bool, pictures: [BrowserAskMathParser.Picture]) {
-        guard body.contains("](") else { return (false, []) }
-        var seen = Set<String>()
+    private static func linkedPictures(in body: String)
+        -> (isStandalone: Bool, pictures: [BrowserAskMathParser.Picture])?
+    {
+        guard body.contains("](") else { return nil }
         var pictures: [BrowserAskMathParser.Picture] = []
         var hasOtherText = false
+        func append(_ file: ChatFileLink, name: String) {
+            pictures.append(.init(name: name.isEmpty ? file.filename : name, source: file.path))
+        }
         for inlineRun in BrowserAskRichParagraph.inlineRuns(in: body) {
             switch inlineRun {
             case .attributed(let attributed):
                 for run in attributed.runs {
                     let chunk = String(attributed[run.range].characters)
-                    guard let url = run.link, let fileLink = ChatFileLink(url: url), fileLink.isImage else {
-                        if chunk.contains(where: { !$0.isWhitespace && !$0.isPunctuation }) {
-                            hasOtherText = true
-                        }
-                        continue
+                    if let url = run.link, let file = ChatFileLink(url: url), file.isImage {
+                        append(file, name: chunk)
+                    } else if chunk.contains(where: { !$0.isWhitespace && !$0.isPunctuation }) {
+                        hasOtherText = true
                     }
-                    let source =
-                        localWorkspace.flatMap { ChatFileLink.resolve(fileLink.path, in: $0) } ?? fileLink.path
-                    guard seen.insert(source).inserted else { continue }
-                    pictures.append(
-                        BrowserAskMathParser.Picture(
-                            name: chunk.isEmpty ? fileLink.filename : chunk, source: source))
                 }
             case .math(_, let raw, let link):
-                guard let url = link, let fileLink = ChatFileLink(url: url), fileLink.isImage else {
+                if let url = link, let file = ChatFileLink(url: url), file.isImage {
+                    append(file, name: raw)
+                } else {
                     hasOtherText = true
-                    continue
                 }
-                let source =
-                    localWorkspace.flatMap { ChatFileLink.resolve(fileLink.path, in: $0) } ?? fileLink.path
-                guard seen.insert(source).inserted else { continue }
-                pictures.append(
-                    BrowserAskMathParser.Picture(name: raw.isEmpty ? fileLink.filename : raw, source: source))
             }
         }
-        return (!hasOtherText && !pictures.isEmpty, pictures)
+        return pictures.isEmpty ? nil : (!hasOtherText, pictures)
     }
+
+    // MARK: - Actions - Text
 
     /// `words` as they were typed, without Markdown.
     func plain(_ words: String) -> NSAttributedString {

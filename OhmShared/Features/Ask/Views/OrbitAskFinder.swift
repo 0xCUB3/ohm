@@ -35,8 +35,14 @@ final class OrbitAskFinder {
             searchedWords.isEmpty
             ? []
             : turns.flatMap { turn in
-                let reply = OrbitAskMarkdown.pieces(of: turn.reply, about: turn.citedPage)
-                let texts = [turn.displayPrompt] + Self.texts(in: reply, links: links(turn))
+                let links = links(turn)
+                let prose = OrbitAskProse(metrics: OrbitAskTextMetrics(size: 14), colorScheme: .light, links: links)
+                let reply = prose.reply(turn.reply, about: turn.citedPage)
+                let texts =
+                    [turn.displayPrompt]
+                    + reply.pieces.flatMap {
+                        prose.findable(in: $0, filesApart: links?.isRemote == true)
+                    }
                 let count = texts.reduce(0) { $0 + OrbitAskTextView.places(of: searchedWords, in: $1).count }
                 return (0..<count).map { Place(turnID: turn.id, index: $0) }
             }
@@ -79,15 +85,6 @@ final class OrbitAskFinder {
     func found(in turn: BrowserAskTurn) -> OrbitAskFound {
         guard isShown, !searchedWords.isEmpty else { return OrbitAskFound() }
         return OrbitAskFound(words: searchedWords, current: place?.turnID == turn.id ? place?.index : nil)
-    }
-
-    /// The texts `pieces` of a reply are set as, in order.
-    static func texts(in pieces: [OrbitAskMarkdown.Piece], links: OrbitAskLinks?) -> [String] {
-        let prose = OrbitAskProse(metrics: OrbitAskTextMetrics(size: 14), colorScheme: .light, links: links)
-        return pieces.flatMap { piece -> [String] in
-            guard case .blocks(let blocks) = piece else { return [] }
-            return prose.sections(of: blocks).flatMap(prose.findable)
-        }
     }
 }
 

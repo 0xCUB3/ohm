@@ -58,11 +58,12 @@ struct OrbitAskMadeFilesView: View {
             guard turn.finishedAt != nil else { return }
             let (turn, workspacePath) = (turn, workspacePath)
             // What the reply already embeds or links as a picture is shown inline.
-            let rawShown = OrbitAskMarkdown.files(in: turn.reply) + OrbitAskMarkdown.linkedImageFiles(in: turn.reply)
-            let shown = Set(rawShown.compactMap { ChatFileLink.resolve($0, in: workspacePath) ?? $0 })
+            let shown = OrbitAskMarkdown.shownPaths(in: turn.reply, workspacePath: workspacePath)
             files = await Task.detached(priority: .utility) {
-                BrowserAskMadeFiles(of: turn, workspacePath: workspacePath).urls
-                    .filter { !shown.contains($0.path(percentEncoded: false)) }
+                // BrowserAskMadeFiles resolves symlinks, including the Mac's /tmp and /var aliases.
+                let inline = Set(
+                    shown.map { URL(filePath: $0, directoryHint: .notDirectory).resolvingSymlinksInPath() })
+                return BrowserAskMadeFiles(of: turn, workspacePath: workspacePath).urls.filter { !inline.contains($0) }
             }.value
         }
     }

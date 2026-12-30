@@ -15,9 +15,11 @@ enum OrbitAskMarkdown {
     /// Keep finished runs in their original storage while the tail streams.
     /// Adjacent prose shares one native selection, even across a frozen cut.
     struct Rendered {
-        private let prefix: ArraySlice<Piece>
-        private let tail: [Piece]
-        private let continuing: [BrowserAskMathParser.Block]
+        // MARK: - Variables
+
+        private var prefix: ArraySlice<Piece>
+        private var tail: [Piece]
+        private var continuing: [BrowserAskMathParser.Block]
         var indices: Range<Int> { 0..<(prefix.count + tail.count) }
 
         /// Flatten when freezing a new cut or inspecting the whole reply.
@@ -32,6 +34,22 @@ enum OrbitAskMarkdown {
             return all
         }
 
+        /// A disclosure renders its own reply when opened. Its pictures can't replace links outside it.
+        @MainActor
+        var visibleEmbeddedSources: [String] {
+            var sources: [String] = []
+            for index in indices {
+                guard case .blocks(let blocks) = self[index] else { continue }
+                for block in blocks {
+                    if case .details = block { continue }
+                    OrbitAskMarkdown.collectFiles(in: block, links: false, &sources)
+                }
+            }
+            return sources
+        }
+
+        // MARK: - Initializers
+
         init(_ finished: [Piece], _ active: [Piece]) {
             if case .blocks(let before) = finished.last, case .blocks(let after) = active.first,
                 before.last?.isText == true, after.first?.isText == true
@@ -43,6 +61,25 @@ enum OrbitAskMarkdown {
                 continuing = []
             }
             tail = active
+        }
+
+        // MARK: - Actions - Reply blocks
+
+        /// Transform in reading order without joining the frozen prose to the streaming tail.
+        func replacingBlocks(_ transform: ([BrowserAskMathParser.Block]) -> [BrowserAskMathParser.Block]?) -> Self {
+            var result = self
+            for index in prefix.indices {
+                if case .blocks(let blocks) = prefix[index], let changed = transform(blocks) {
+                    result.prefix[index] = .blocks(changed)
+                }
+            }
+            result.continuing = transform(continuing) ?? continuing
+            for index in tail.indices {
+                if case .blocks(let blocks) = tail[index], let changed = transform(blocks) {
+                    result.tail[index] = .blocks(changed)
+                }
+            }
+            return result
         }
 
         func precedingText(at index: Int) -> [BrowserAskMathParser.Block] {
@@ -219,6 +256,11 @@ enum OrbitAskMarkdown {
     /// The files of the device the chat runs on that `text` shows as pictures, videos and sounds.
     @MainActor
     static func files(in text: String) -> [String] {
+        embeddedSources(in: text).compactMap(path(of:))
+    }
+
+    @MainActor
+    private static func embeddedSources(in text: String) -> [String] {
         var result: [String] = []
         collectFiles(in: text, links: false, &result)
         return result
@@ -246,6 +288,32 @@ enum OrbitAskMarkdown {
             let link = ChatFileLink(target: String(match.2))
         else { return nil }
         return (String(match.1), link)
+    }
+
+    /// Compare files in the chat's workspace, even when the paired Mac needs the original relative path.
+    nonisolated static func pictureIdentity(of source: String, in workspacePath: String?) -> String {
+        guard let file = ChatFileLink(target: source) else {
+            return URL(string: source)?.standardized.absoluteString ?? source
+        }
+        return pictureIdentity(path: file.path, in: workspacePath)
+    }
+
+    /// A ChatFileLink has already decoded percent escapes.
+    nonisolated static func pictureIdentity(path: String, in workspacePath: String?) -> String {
+        if let resolved = ChatFileLink.resolve(path, in: workspacePath) {
+            return URL(filePath: resolved, directoryHint: .notDirectory).standardizedFileURL.path(percentEncoded: false)
+        }
+        var relative = URLComponents()
+        relative.path = path
+        return relative.url?.standardized.path(percentEncoded: false) ?? path
+    }
+
+    /// Local paths for Made Files. Keep relative embeds out of the paired device's file access list.
+    @MainActor
+    static func shownPaths(in text: String, workspacePath: String?) -> Set<String> {
+        let embedded = embeddedSources(in: text).map { pictureIdentity(of: $0, in: workspacePath) }
+        let linked = linkedImageFiles(in: text).map { pictureIdentity(path: $0, in: workspacePath) }
+        return Set((embedded + linked).filter { $0.hasPrefix("/") })
     }
 
     /// Where the file `source` names is (`/abs/path`, `~/path`, or `file://`), or nil when it is an address on the web.
@@ -372,7 +440,7 @@ enum OrbitAskMarkdown {
                     appendFileLinks(in: cell, &result)
                 } else {
                     for picture in BrowserAskMathParser.pictures(in: cell) ?? [] {
-                        if let path = path(of: picture.source) { result.append(path) }
+                        result.append(picture.source)
                     }
                 }
             }
@@ -381,7 +449,7 @@ enum OrbitAskMarkdown {
         case .pictures(let pictures):
             for picture in pictures {
                 let found =
-                    links ? picture.page.flatMap(ChatFileLink.init(target:))?.path : path(of: picture.source)
+                    links ? picture.page.flatMap(ChatFileLink.init(target:))?.path : picture.source
                 if let found { result.append(found) }
             }
         case .details(_, let body): collectFiles(in: body, links: links, &result)
