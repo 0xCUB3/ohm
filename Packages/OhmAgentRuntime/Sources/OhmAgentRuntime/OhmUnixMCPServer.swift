@@ -447,9 +447,14 @@ public actor OhmUnixMCPServer {
     /// Cancels every currently in-flight MCP request on this server without closing the persistent socket.
     public func cancelAllInFlightRequests() { registry.cancelAllInFlight() }
 
-    /// Cancels every in-flight MCP request and answers it with a live-steer reply so a blocked tool call cannot stall
-    /// a redirected turn, while keeping the persistent socket open.
-    public func interruptInFlightRequestsForSteer() { registry.interruptInFlightForSteer() }
+    /// Returns the tokens of currently in-flight `tools/call` and `resources/read` requests.
+    public func inFlightToolTokens() -> Set<UUID> { registry.inFlightToolTokens() }
+
+    /// Cancels and answers only the in-flight `tools/call` and `resources/read` requests matching `tokens`, keeping
+    /// the persistent socket open and leaving newer requests untouched.
+    public func interruptInFlightRequestsForSteer(tokens: Set<UUID>) {
+        registry.interruptInFlightForSteer(tokens: tokens)
+    }
 
     public func stop() {
         acceptSource?.cancel()
@@ -1033,9 +1038,25 @@ final class ClientSession: Sendable {
     /// Cancels every currently running request task without tearing down the persistent socket.
     func cancelAllInFlight() { for (_, entry) in drainInFlight() { entry.task.cancel() } }
 
-    /// Answers every in-flight request with a live-steer interruption and cancels its task, keeping the socket open.
-    func interruptInFlightForSteer() {
-        for (requestID, entry) in drainInFlight() {
+    private static let steerInterruptibleMethods: Set<String> = ["tools/call", "resources/read"]
+
+    func inFlightToolTokens() -> Set<UUID> {
+        state.withLock { s in
+            Set(s.inFlight.values.compactMap { Self.steerInterruptibleMethods.contains($0.method) ? $0.token : nil })
+        }
+    }
+
+    /// Answers only the matching in-flight tool/resource requests with a live-steer interruption and cancels their
+    /// tasks, keeping the socket open and leaving newer or metadata requests untouched.
+    func interruptInFlightForSteer(tokens: Set<UUID>) {
+        guard !tokens.isEmpty else { return }
+        let matched: [(MCPRequestID, InFlight)] = state.withLock { s in
+            let ids = s.inFlight.compactMap { id, entry -> MCPRequestID? in
+                tokens.contains(entry.token) && Self.steerInterruptibleMethods.contains(entry.method) ? id : nil
+            }
+            return ids.compactMap { id in s.inFlight.removeValue(forKey: id).map { (id, $0) } }
+        }
+        for (requestID, entry) in matched {
             entry.task.cancel()
             send(
                 OhmMCPProtocol.steeredReply(id: requestID.foundationValue, method: entry.method),
@@ -1117,7 +1138,13 @@ private final class ClientRegistry: Sendable {
 
     func cancelAllInFlight() { for session in allSessions { session.cancelAllInFlight() } }
 
-    func interruptInFlightForSteer() { for session in allSessions { session.interruptInFlightForSteer() } }
+    func inFlightToolTokens() -> Set<UUID> {
+        allSessions.reduce(into: Set<UUID>()) { $0.formUnion($1.inFlightToolTokens()) }
+    }
+
+    func interruptInFlightForSteer(tokens: Set<UUID>) {
+        for session in allSessions { session.interruptInFlightForSteer(tokens: tokens) }
+    }
 
     func stopEveryone() {
         let sessions = state.withLock { s -> [ClientSession] in

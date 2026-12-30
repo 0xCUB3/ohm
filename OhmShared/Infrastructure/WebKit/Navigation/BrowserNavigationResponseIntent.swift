@@ -68,7 +68,7 @@ enum BrowserNavigationResponseIntent: Equatable {
         return UTType(filenameExtension: name.pathExtension)?.conforms(to: .html) != true
     }
 
-    private static func requestsDownload(_ response: URLResponse?) -> Bool {
+    static func requestsDownload(_ response: URLResponse?) -> Bool {
         guard let response = response as? HTTPURLResponse,
             let disposition = response.value(
                 forHTTPHeaderField: "Content-Disposition"

@@ -358,7 +358,9 @@ public enum OhmMCPProtocol {
 
     /// What an in-flight call gets when the person sends a live follow-up message redirecting the agent.
     static func steeredReply(id: Any, method: String) -> [String: Any] {
-        let message = "Interrupted because the user sent a follow-up message. Address their new message first."
+        let message =
+            "Interrupted because the user sent a follow-up message. This action may already have taken effect; "
+            + "check current state before retrying, and address the user's new message first."
         let payload = ["kind": "steered_by_user", "message": message]
         return method == "tools/call"
             ? result(id: id, toolTextResult(OhmJSON.string(payload), isError: true))

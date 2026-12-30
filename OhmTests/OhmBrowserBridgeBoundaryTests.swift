@@ -91,6 +91,22 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
             _ = try await actingTask.value
             XCTFail("Cancelled whileActing should throw")
         } catch is CancellationError {}
+
+        let closingDesk = OhmPageDesk { true }
+        var workSawCancel = false
+        let closingTask = Task {
+            try await closingDesk.whileActing {
+                try? await Task.sleep(for: .seconds(10))
+                workSawCancel = Task.isCancelled
+                return 1
+            }
+        }
+        try await Task.sleep(for: .milliseconds(20))
+        closingDesk.close()
+        let closedOutcome = try await closingTask.value
+        XCTAssertNil(closedOutcome)
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertTrue(workSawCancel, "Closing the desk must cancel running page work")
     }
 
     func testAgentAndTabCaptureIndependentlyKeepAnOrdinaryPageResident() async throws {

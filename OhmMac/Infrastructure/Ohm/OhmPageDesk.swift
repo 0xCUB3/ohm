@@ -30,6 +30,8 @@ final class OhmPageDesk {
     /// What the page said or wanted since the agent last heard.
     private var notes: [String] = []
     private var activeActions: Set<UUID> = []
+    private var activeTasks: [UUID: () -> Void] = [:]
+    private var isClosed = false
     private var lastAction: ContinuousClock.Instant?
     /// The actions under way, each until it ends or a dialog holds it up.
     private var waits: [UUID: CheckedContinuation<Void, Never>] = [:]
@@ -53,18 +55,22 @@ final class OhmPageDesk {
 
     // MARK: - Actions - The agent
 
-    /// Runs `work`, whose dialogs are the agent's. Nil when the page opened one, which `work` goes on behind.
+    /// Runs `work`, whose dialogs are the agent's. Nil when the page opened one, which `work` goes on behind,
+    /// or when the desk closes while the action is running.
     func whileActing<Value: Sendable>(_ work: @escaping @MainActor () async throws -> Value) async throws -> Value? {
+        guard !isClosed else { return nil }
         let id = UUID()
         activeActions.insert(id)
         let task = Task { @MainActor in
             defer {
                 activeActions.remove(id)
+                activeTasks.removeValue(forKey: id)
                 lastAction = .now
                 waits.removeValue(forKey: id)?.resume()
             }
             return try await work()
         }
+        activeTasks[id] = { task.cancel() }
         try await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 if task.isCancelled || !activeActions.contains(id) {
@@ -77,11 +83,13 @@ final class OhmPageDesk {
             task.cancel()
             Task { @MainActor [weak self] in
                 self?.activeActions.remove(id)
+                self?.activeTasks.removeValue(forKey: id)
                 self?.waits.removeValue(forKey: id)?.resume()
             }
         }
         try Task.checkCancellation()
-        return question == nil ? try await task.value : nil
+        guard !isClosed, question == nil else { return nil }
+        return try await task.value
     }
 
     func note(_ text: String) { notes.append(text) }
@@ -130,11 +138,15 @@ final class OhmPageDesk {
     /// The agent did something here of its own, such as leaving the page.
     func touch() { lastAction = .now }
 
-    /// The agent leaves, so nothing of the page's waits for it.
+    /// The agent leaves, so nothing of the page's waits for it and any running action is cancelled.
     func close() {
+        isClosed = true
         _ = answer(false, text: nil)
         waiting = .nothing
         resumeFileWaits()
+        let tasks = activeTasks
+        activeTasks = [:]
+        for cancel in tasks.values { cancel() }
         let pendingWaits = waits
         waits = [:]
         for wait in pendingWaits.values { wait.resume() }

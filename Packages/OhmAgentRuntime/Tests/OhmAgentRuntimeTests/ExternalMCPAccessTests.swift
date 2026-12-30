@@ -574,11 +574,14 @@ struct ExternalClientAccessTests {
             _ = OhmMCPStdioBridge.writeAll(fd: fd, data: request)
             await waitUntil { await browser.screenshotStarted }
 
-            await server.interruptInFlightRequestsForSteer()
+            let priorTokens = await server.inFlightToolTokens()
+            #expect(priorTokens.count == 1)
+            await server.interruptInFlightRequestsForSteer(tokens: priorTokens)
             let reply = try #require(await readLineOffPool(fd).flatMap(OhmJSON.parseObject))
             let payload = try #require(OhmJSON.parseObject(toolText(reply)))
             #expect(reply["id"] as? Int == 2 && isToolError(reply))
             #expect(payload["kind"] as? String == "steered_by_user")
+            #expect((payload["message"] as? String)?.contains("check current state before retrying") == true)
             await waitUntil { await browser.screenshotCancelled }
             #expect(await browser.screenshotCancelled, "the wedged tool task is cancelled")
 

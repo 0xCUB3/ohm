@@ -173,6 +173,18 @@ final class OrbitAskComposerNSTextView: NSTextView {
 
     private static let returnKeyCodes: Set<UInt16> = [36, 76]
     private static let escapeKeyCode: UInt16 = 53
+    private static let attachmentPasteboardTypes: [NSPasteboard.PasteboardType] = {
+        var types: [NSPasteboard.PasteboardType] = [
+            .fileURL, .png, .tiff,
+            NSPasteboard.PasteboardType("public.image"),
+            NSPasteboard.PasteboardType("com.apple.is-remote-clipboard"),
+        ]
+        for raw in NSImage.imageTypes {
+            let type = NSPasteboard.PasteboardType(rawValue: raw)
+            if !types.contains(type) { types.append(type) }
+        }
+        return types
+    }()
     /// Gray, and still read easily on glass, where the system's own secondary label is too faint.
     private static let ghostColor = NSColor(name: nil) {
         $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
@@ -308,6 +320,21 @@ final class OrbitAskComposerNSTextView: NSTextView {
             with: NSRect(x: origin.x, y: origin.y, width: drawWidth, height: drawHeight),
             options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
     }
+    override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
+        var types = super.readablePasteboardTypes
+        for type in Self.attachmentPasteboardTypes where !types.contains(type) { types.append(type) }
+        return types
+    }
+
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(paste(_:)), isEditable,
+            NSPasteboard.general.availableType(from: readablePasteboardTypes) != nil
+        {
+            return true
+        }
+        return super.validateUserInterfaceItem(item)
+    }
+
     override func paste(_ sender: Any?) {
         if coordinator?.parent.onPaste?() == true { return }
         super.paste(sender)

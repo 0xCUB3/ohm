@@ -1050,6 +1050,16 @@ public final class OhmJSREPL: @unchecked Sendable {
                 setInputFiles: (file) => act(tabID, ref, 'upload', fileArgs(file)),
                 textContent: () => refText(tabID, ref), innerText: () => refText(tabID, ref)
               });
+              let __ohmTimerSeq = 0;
+              const __ohmClearedTimers = new Set();
+              globalThis.setTimeout = (fn, ms = 0, ...args) => {
+                const id = ++__ohmTimerSeq;
+                sleep(Math.max(0, Number(ms) || 0)).then(() => {
+                  if (!__ohmClearedTimers.delete(id) && typeof fn === 'function') fn(...args);
+                });
+                return id;
+              };
+              globalThis.clearTimeout = (id) => { __ohmClearedTimers.add(id); };
               const screenshotArgs = (opts) => {
                 if (typeof opts === 'boolean') return { annotated: opts };
                 const args = { annotated: Boolean(opts?.annotated) };

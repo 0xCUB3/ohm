@@ -1031,6 +1031,9 @@ private struct OrbitAskTabContent: View, Equatable {
                     }
                 } actions: {
                     newThreadButton
+                    if let thread {
+                        OrbitAskSubagentsPill(threadID: thread.id, actions: actions).id(thread.id)
+                    }
                     pageActions(in: room)
                     moveButton
                     if thread != nil { overflowMenu }
@@ -1041,8 +1044,15 @@ private struct OrbitAskTabContent: View, Equatable {
             }
             if isDrawer {
                 // The window's toolbar has no room beside the title.
-                OrbitAskGitPill(git: header.git, height: 26).padding(.horizontal, 8).padding(.bottom, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading).zIndex(1)
+                HStack(spacing: 6) {
+                    OrbitAskGitPill(git: header.git, height: 26)
+                    if usesWindowToolbar, let thread {
+                        OrbitAskSubagentsPill(threadID: thread.id, actions: actions, compactSurface: true)
+                            .id(thread.id)
+                    }
+                }
+                .padding(.horizontal, 8).padding(.bottom, 6)
+                .frame(maxWidth: .infinity, alignment: .leading).zIndex(1)
             }
             HStack(spacing: 0) {
                 VStack(spacing: 0) {

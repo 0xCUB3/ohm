@@ -420,12 +420,27 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     host?.activeTurn = (request.turnID, policy)
                     // The turn this message joins ended as it was sent, and let go of the pages the agent works with.
                     host?.hand.goOn()
+                    let priorTokens = await host?.server.inFlightToolTokens() ?? []
                     if let steeredStream = await cached.transport.steer(prompt: request.prompt) {
                         handledByLiveSteer = true
-                        // Unblock any pending approval or wedged MCP tool call from the redirected turn so the agent
-                        // loop can immediately handle the follow-up message.
-                        self.approvals.deny(turnID: prior.turnID)
-                        await host?.server.interruptInFlightRequestsForSteer()
+                        // Let healthy fast tool calls finish naturally, but unblock any orphaned approval immediately
+                        // and interrupt still-wedged prior tool calls after a short grace period.
+                        let unblockTask = Task { @MainActor [weak self, weak host] in
+                            guard let self else { return }
+                            let hadPendingApproval = self.approvals.hasPending(turnID: prior.turnID)
+                            if !hadPendingApproval, !priorTokens.isEmpty {
+                                let deadline = ContinuousClock.now + .milliseconds(2_500)
+                                while ContinuousClock.now < deadline, !Task.isCancelled {
+                                    let remaining = await host?.server.inFlightToolTokens() ?? []
+                                    if remaining.isDisjoint(with: priorTokens) { break }
+                                    try? await Task.sleep(for: .milliseconds(150))
+                                }
+                            }
+                            guard !Task.isCancelled else { return }
+                            await host?.server.interruptInFlightRequestsForSteer(tokens: priorTokens)
+                            self.approvals.deny(turnID: prior.turnID)
+                        }
+                        defer { unblockTask.cancel() }
                         continuation.yield(.steeredLive)
                         await self.runSteered(
                             request, stream: steeredStream, active: cached, origin: origin,
@@ -2467,6 +2482,10 @@ final class OhmAskApprovalRouter {
         guard let entry = pendingWorkspace.removeValue(forKey: approvalID) else { return }
         entry.answer.resume(
             returning: WorkspaceApprovalDecision(allowed: allowed, chosenWorkspacePath: chosenWorkspacePath))
+    }
+
+    func hasPending(turnID: UUID) -> Bool {
+        pending.values.contains { $0.turnID == turnID } || pendingWorkspace.values.contains { $0.turnID == turnID }
     }
 
     func deny(threadID: UUID? = nil, turnID: UUID? = nil) {

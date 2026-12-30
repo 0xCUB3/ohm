@@ -4409,7 +4409,9 @@ public actor AgentToolDispatcher {
             detail: call.map(BrowserComputerAction.stepSummary), scopeTaint: scopeTaintGate)
         request.computer = question
         guard let handler = context.approvalHandler else { throw AgentDispatchError.approvalRequired(request) }
-        guard await waitingForPerson({ await handler(request) }) else { throw computerUse.decline(question) }
+        let allowed = await waitingForPerson({ await handler(request) })
+        try Task.checkCancellation()
+        guard allowed else { throw computerUse.decline(question) }
         if let missing = target.missing, !(await bridge.grantComputerPermission(missing)) {
             throw AgentDispatchError.computerUseBlocked(
                 "The user approved using \(target.app.name), but \(missing.missingGuidance)")

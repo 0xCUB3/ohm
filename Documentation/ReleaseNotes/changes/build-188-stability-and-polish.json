@@ -29,6 +29,12 @@
       "category": "improved",
       "platforms": ["mac"],
       "message": "Moved the Mac subagents control into the chat header so it no longer takes up a row above the message field."
+    },
+    {
+      "id": "fix-universal-clipboard-image-paste",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Fixed pasting images copied on iPhone into the Ask chat bar with Universal Clipboard."
     }
   ]
 }

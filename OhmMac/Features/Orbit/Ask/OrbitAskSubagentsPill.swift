@@ -6,6 +6,7 @@ struct OrbitAskSubagentsPill: View {
 
     let threadID: UUID
     let actions: OrbitAskChatActions
+    var compactSurface = false
     @State private var isPresented = false
 
     // MARK: - Body
@@ -28,11 +29,19 @@ struct OrbitAskSubagentsPill: View {
                     }
                 }
                 .font(.system(size: 12, weight: .medium))
-                .padding(.horizontal, 10)
-                .frame(height: OrbitTokens.titlebarControlSize)
+                .padding(.horizontal, compactSurface ? 8 : 10)
+                .frame(height: compactSurface ? 26 : OrbitTokens.titlebarControlSize)
                 .contentShape(.capsule)
             }
-            .buttonStyle(OrbitPressButtonStyle(cornerRadius: OrbitTokens.titlebarControlSize / 2, showsHoverFill: true))
+            .buttonStyle(
+                OrbitPressButtonStyle(
+                    cornerRadius: (compactSurface ? 26 : OrbitTokens.titlebarControlSize) / 2, showsHoverFill: true)
+            )
+            .background {
+                if compactSurface {
+                    Capsule().fill(.quaternary)
+                }
+            }
             .help(String(localized: "Subagents"))
             .accessibilityLabel(String(localized: "Subagents"))
             .accessibilityValue(
