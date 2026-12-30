@@ -96,9 +96,43 @@ final class BrowserFaviconPrivacyTests: XCTestCase {
         }
     }
 
-    private func makeWebView() -> WKWebView {
+    /// What the shared loader brings back outlives a private session, so a private tab never asks it.
+    func testAPrivateTabNeverAsksTheSharedLoaderForItsIcon() async throws {
+        let server = try BrowserPrivacyHTTPServer()
+        try await server.start()
+        defer { server.stop() }
+        for (isPrivate, host) in [(true, "parent.localhost"), (false, "other.localhost")] {
+            let browser =
+                isPrivate
+                ? BrowserStore.privateBrowsing(core: .hostingPages())
+                : BrowserStore.hostingPages(
+                    SessionState.Seed(spaces: [
+                        SpaceState.Seed(name: "Work", symbol: "circle", accent: .indigo, folders: [], tabs: [])
+                    ]))
+            let space = try XCTUnwrap(browser.shownSpace)
+            let page = server.url(host: host, path: "/page")
+            let tabID = try XCTUnwrap(browser.openNewTab(url: page, in: space.id))
+            await browser.core.state.favicons.fetchIcon(of: tabID, at: page)
+            XCTAssertEqual(server.requests.contains { $0.host.hasPrefix(host) }, !isPrivate)
+        }
+    }
+
+    func testAPrivatePageNeverFallsBackToTheSharedLoader() async throws {
+        let server = try BrowserPrivacyHTTPServer()
+        try await server.start()
+        defer { server.stop() }
+        for (store, host) in [
+            (WKWebsiteDataStore.nonPersistent(), "parent.localhost"), (.default(), "other.localhost"),
+        ] {
+            let document = BrowserWebKitFaviconDocument(webView: makeWebView(store: store), profileID: UUID())
+            _ = await document.fallback(for: server.url(host: host, path: "/page"))
+            XCTAssertEqual(server.requests.contains { $0.host.hasPrefix(host) }, store.isPersistent)
+        }
+    }
+
+    private func makeWebView(store: WKWebsiteDataStore = .nonPersistent()) -> WKWebView {
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
+        configuration.websiteDataStore = store
         return WKWebView(frame: CGRect(x: 0, y: 0, width: 400, height: 300), configuration: configuration)
     }
 

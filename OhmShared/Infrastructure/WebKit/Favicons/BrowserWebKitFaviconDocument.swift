@@ -17,7 +17,9 @@ final class BrowserWebKitFaviconDocument: BrowserFaviconDocument {
         await BrowserFaviconCapture.capture(from: webView)
     }
 
+    /// A private page has only the icon it brings itself, as what the shared loader keeps could outlive its session.
     func fallback(for url: URL) async -> Data? {
-        await BrowserFaviconFallbackLoader.shared.data(for: url, profileID: profileID)
+        guard webView.configuration.websiteDataStore.isPersistent else { return nil }
+        return await BrowserFaviconFallbackLoader.shared.data(for: url, profileID: profileID)
     }
 }

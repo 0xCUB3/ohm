@@ -14,13 +14,16 @@ struct OrbitFadingTitle: View {
 
     /// Takes the title's own width, or the room there is.
     private struct Room: Layout {
+        let keepsEnd: Bool
+
         func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
             let ideal = subviews.first?.sizeThatFits(.unspecified) ?? .zero
             return CGSize(width: min(ideal.width, max(0, proposal.width ?? ideal.width)), height: ideal.height)
         }
 
         func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-            subviews.first?.place(at: bounds.origin, proposal: .unspecified)
+            let corner = keepsEnd ? CGPoint(x: bounds.maxX, y: bounds.minY) : bounds.origin
+            subviews.first?.place(at: corner, anchor: keepsEnd ? .topTrailing : .topLeading, proposal: .unspecified)
         }
     }
 
@@ -29,6 +32,7 @@ struct OrbitFadingTitle: View {
     private static let fade: CGFloat = 32
     /// Clear before the edge, so the letter cut off there is never seen.
     private static let fadeStops = [Gradient.Stop(color: .black, location: 0), .init(color: .clear, location: 0.8)]
+    private static let startFade: CGFloat = 24
     private static let closeFade: CGFloat = 16
     private static let closeClear: CGFloat = 14
     private static let maxCachedWidths = 512
@@ -43,6 +47,10 @@ struct OrbitFadingTitle: View {
     var fadesForCloseButton = false
     /// Known width from the parent (such as the horizontal tab strip), avoiding per-row geometry queries.
     var knownWidth: CGFloat? = nil
+
+    /// Whether a title too long for its room shows its end and fades out at its start, as Safari shows a domain. A domain
+    /// reads from left to right in every language, so its end is always on the right.
+    var keepsEnd = false
 
     @State private var measuredOverflow = false
 
@@ -81,9 +89,14 @@ struct OrbitFadingTitle: View {
     // MARK: - Body
 
     var body: some View {
+        if keepsEnd { title.environment(\.layoutDirection, .leftToRight) } else { title }
+    }
+
+    @ViewBuilder
+    private var title: some View {
         let textWidth = Self.measuredWidth(of: text, font: font)
         let isTruncated = knownWidth.map { textWidth > $0 + 0.5 } ?? measuredOverflow
-        let content = Room {
+        let content = Room(keepsEnd: keepsEnd && isTruncated) {
             Text(verbatim: text).font(Font(font)).lineLimit(1)
         }
         .modifier(OverflowObserver(enabled: knownWidth == nil, textWidth: textWidth, isOverflowing: $measuredOverflow))
@@ -102,9 +115,15 @@ struct OrbitFadingTitle: View {
         } else if isTruncated {
             content.mask {
                 HStack(spacing: 0) {
+                    if keepsEnd {
+                        LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: Self.startFade)
+                    }
                     Color.black
-                    LinearGradient(stops: Self.fadeStops, startPoint: .leading, endPoint: .trailing)
-                        .frame(width: Self.fade)
+                    if !keepsEnd {
+                        LinearGradient(stops: Self.fadeStops, startPoint: .leading, endPoint: .trailing)
+                            .frame(width: Self.fade)
+                    }
                 }
             }
         } else {

@@ -178,6 +178,8 @@ private struct OrbitTabCellLayout: Equatable {
     let showsTitle: Bool
     /// Whether the close button stands in for the icon, in a tab too narrow for both, as in Safari.
     let replacesIcon: Bool
+    /// The compact strip's own layout, which places each part by itself.
+    var compact: OrbitCompactTabLayout? = nil
 
     // MARK: - Initializers
 
@@ -188,6 +190,18 @@ private struct OrbitTabCellLayout: Equatable {
         return Self(
             leading: leading, trailing: trailing, titleWidth: width.map { max(0, $0 - leading - trailing - icon) },
             showsTitle: true, replacesIcon: false)
+    }
+
+    /// As the compact strip places a tab, where the close button comes without moving anything.
+    @MainActor
+    static func compact(width: CGFloat, title: String, hasAudio: Bool, showsClose: Bool) -> Self {
+        let layout = OrbitCompactTabLayout.listed(
+            width: width, title: ceil(OrbitFadingTitle.measuredWidth(of: title, font: .systemFont(ofSize: 13))),
+            hasAudio: hasAudio)
+        return Self(
+            leading: layout.iconLeading, trailing: 0, titleWidth: layout.titleWidth,
+            showsTitle: layout.titleWidth != nil, replacesIcon: layout.hidesIcon(showsClose: showsClose),
+            compact: layout)
     }
 
     /// Keeps the close button's whole gutter in a roomy tab. A narrower one gives its slack to the title, and the icon's
@@ -238,7 +252,7 @@ private struct OrbitTabCellContent: View, Equatable {
 
     var body: some View {
         let iconSize = OrbitSidebarMetrics.iconSize
-        HStack(spacing: centered ? 6 : OrbitSidebarMetrics.iconSpacing) {
+        HStack(spacing: layout.compact != nil ? 5 : centered ? 6 : OrbitSidebarMetrics.iconSpacing) {
             Group {
                 if tab.nativeView == .ask {
                     Image(systemName: "sparkles").frame(width: iconSize)
@@ -248,7 +262,11 @@ private struct OrbitTabCellContent: View, Equatable {
                 }
             }
             .opacity(layout.replacesIcon ? 0 : 1)
-            if layout.showsTitle {
+            if layout.compact != nil, let width = layout.titleWidth {
+                // Safari cuts a compact tab's title short rather than fading it out.
+                Text(verbatim: title).font(OrbitSidebarMetrics.titleFont).lineLimit(1).truncationMode(.tail)
+                    .foregroundStyle(.primary).frame(width: width, alignment: .leading)
+            } else if layout.showsTitle {
                 OrbitFadingTitle(text: title, fadesForCloseButton: fadesForCloseButton, knownWidth: layout.titleWidth)
                     .foregroundStyle(.primary)
             }
@@ -263,7 +281,7 @@ private struct OrbitTabCellView: View {
     let tab: TabStateModel
     let space: SpaceModel
     let model: BrowserRootModel
-    var centered = false
+    let layoutMode: OrbitTabRowView.LayoutMode
     let isActive: Bool
     let isHovered: Bool
     var isSplitMember = false
@@ -272,22 +290,29 @@ private struct OrbitTabCellView: View {
     var maxWidth: CGFloat? = .infinity
     var maxHeight: CGFloat? = nil
 
-    private var height: CGFloat { centered ? OrbitTokens.controlHeight : OrbitSidebarMetrics.rowHeight }
+    /// Whether it lies in a strip, with its icon and title in the middle.
+    private var centered: Bool { layoutMode.axis == .horizontal }
+    private var height: CGFloat { layoutMode.rowHeight }
 
     var body: some View {
         let assignment = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
         let state = model.browser.core.state
         let hasAudio = OrbitTabAudioButton(pages: model.pages, matching: assignment) != nil
         let showsClose = isHovered || (!centered && isActive && !isSplitMember)
+        let title = tab.listedTitle(in: state)
         let layout: OrbitTabCellLayout =
-            centered
-            ? .centered(width: rowWidth, hasAudio: hasAudio, showsClose: showsClose)
-            : .row(width: rowWidth, hasAudio: hasAudio, showsClose: showsClose)
+            if layoutMode == .compact, let rowWidth {
+                .compact(width: rowWidth, title: title, hasAudio: hasAudio, showsClose: showsClose)
+            } else if centered {
+                .centered(width: rowWidth, hasAudio: hasAudio, showsClose: showsClose)
+            } else {
+                .row(width: rowWidth, hasAudio: hasAudio, showsClose: showsClose)
+            }
         Button {
             OrbitTabActions.select(tab: tab, model: model)
         } label: {
             OrbitTabCellContent(
-                tab: tab, favicons: state.favicons, title: tab.listedTitle(in: state), centered: centered,
+                tab: tab, favicons: state.favicons, title: title, centered: centered,
                 isLoading: model.pages.residentPage(matching: assignment)?.showsLoading == true,
                 fadesForCloseButton: !centered && isHovered && !hasAudio, layout: layout
             )
@@ -297,7 +322,8 @@ private struct OrbitTabCellView: View {
             .animation(nil, value: centered && showsClose)
             .frame(height: maxHeight == nil ? height : nil)
             .frame(
-                minWidth: minWidth, maxWidth: maxWidth, maxHeight: maxHeight, alignment: centered ? .center : .leading
+                minWidth: minWidth, maxWidth: maxWidth, maxHeight: maxHeight,
+                alignment: centered && layout.compact == nil ? .center : .leading
             )
             .contentShape(Rectangle())
         }
@@ -305,7 +331,9 @@ private struct OrbitTabCellView: View {
         .modifier(
             OrbitTabBehavior(tab: tab, space: space, model: model, isSelected: isActive, isInStrip: centered) { audio in
                 ZStack {
-                    if let audio {
+                    if let audio, let place = layout.compact?.audio {
+                        audio.padding(.leading, place.lowerBound).frame(maxWidth: .infinity, alignment: .leading)
+                    } else if let audio {
                         audio.padding(.trailing, !centered && showsClose ? 31 : 5)
                             .frame(maxWidth: .infinity, alignment: .trailing)
                     }
@@ -315,7 +343,19 @@ private struct OrbitTabCellView: View {
     }
 
     /// The close button at the tab's end, or just where the icon is that it replaces.
+    @ViewBuilder
     private func closeButton(_ layout: OrbitTabCellLayout) -> some View {
+        if let compact = layout.compact {
+            if let place = compact.close {
+                BrowserTabCloseButton(tab: tab, space: space, model: model, height: height, isCompact: true)
+                    .padding(.leading, place.lowerBound).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } else {
+            rowCloseButton(layout)
+        }
+    }
+
+    private func rowCloseButton(_ layout: OrbitTabCellLayout) -> some View {
         var iconInset: CGFloat = 0
         if layout.replacesIcon, let room = layout.titleWidth {
             let title = OrbitFadingTitle.measuredWidth(
@@ -381,10 +421,6 @@ extension View {
 
 /// Fades in where it always was, so nothing beside it moves, and shows a disc under the pointer.
 struct BrowserTabCloseButton: View {
-    // MARK: - Static Variables
-
-    private static let size: CGFloat = 24
-
     // MARK: - Variables
 
     let tab: TabStateModel
@@ -392,6 +428,10 @@ struct BrowserTabCloseButton: View {
     let model: BrowserRootModel
     /// The tab's own, from whose end the button lies as far as from its top.
     let height: CGFloat
+    /// Whether it is Safari's filled circle, as in the compact strip, which places it itself.
+    var isCompact = false
+
+    private var size: CGFloat { isCompact ? OrbitCompactTabLayout.closeSize : 24 }
 
     // MARK: - Body
 
@@ -399,11 +439,15 @@ struct BrowserTabCloseButton: View {
         Button {
             OrbitTabActions.close(tab: tab, in: space, model: model)
         } label: {
-            Image(systemName: "xmark")
+            if isCompact {
+                Image(systemName: "xmark.circle.fill").foregroundStyle(Color.primary)
+            } else {
+                Image(systemName: "xmark")
+            }
         }
-        .buttonStyle(BrowserFieldButtonStyle(symbolSize: 10))
+        .buttonStyle(BrowserFieldButtonStyle(symbolSize: isCompact ? 12 : 10, size: CGSize(width: size, height: size)))
         .help("Close Tab").accessibilityLabel("Close Tab")
-        .padding(.horizontal, (height - Self.size) / 2)
+        .padding(.horizontal, isCompact ? 0 : (height - size) / 2)
     }
 }
 
@@ -417,11 +461,13 @@ struct OrbitTabRowView: View {
     /// Which way the tabs lie beside each other.
     enum LayoutMode {
         case topbar
+        /// The toolbar's strip, whose selected tab is the address field.
+        case compact
         case sidebar
 
-        var axis: Axis { self == .topbar ? .horizontal : .vertical }
+        var axis: Axis { self == .sidebar ? .vertical : .horizontal }
 
-        var rowHeight: CGFloat { self == .topbar ? OrbitTokens.controlHeight : OrbitSidebarMetrics.rowHeight }
+        var rowHeight: CGFloat { self == .sidebar ? OrbitSidebarMetrics.rowHeight : OrbitTokens.controlHeight }
     }
 
     // MARK: - Variables
@@ -442,7 +488,7 @@ struct OrbitTabRowView: View {
 
     var body: some View {
         OrbitTabCellView(
-            tab: tab, space: space, model: model, centered: layoutMode == .topbar,
+            tab: tab, space: space, model: model, layoutMode: layoutMode,
             isActive: isActive, isHovered: isHovered, rowWidth: rowWidth, maxWidth: .infinity
         )
         .background {
@@ -467,14 +513,16 @@ struct OrbitTabRowView: View {
 private struct OrbitTabGround: View {
     let layoutMode: OrbitTabRowView.LayoutMode
     var state = OrbitRowGround.State.selected
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         if layoutMode == .sidebar {
             OrbitRowGround(state: state, radius: OrbitSidebarMetrics.rowRadius)
         } else if state == .selected {
-            OrbitSelectedTabPill()
+            OrbitSelectedTabPill(isCompact: layoutMode == .compact)
         } else {
-            Capsule().fill(.primary.opacity(0.07))
+            Capsule().fill(
+                layoutMode == .compact ? OrbitTokens.compactHover(for: colorScheme) : Color.primary.opacity(0.07))
         }
     }
 }
@@ -637,8 +685,8 @@ extension View {
         modifier(
             OrbitTabRowDrop(
                 members: members, space: space, model: model, axis: layoutMode.axis,
-                extent: layoutMode == .topbar ? width ?? 120 : layoutMode.rowHeight,
-                gap: layoutMode == .topbar ? 0 : 2, splits: true))
+                extent: layoutMode.axis == .horizontal ? width ?? 120 : layoutMode.rowHeight,
+                gap: layoutMode.axis == .horizontal ? 0 : 2, splits: true))
     }
 
     /// Pins only change places, as a split would open copies of them.
@@ -680,16 +728,22 @@ struct OrbitTabTrailingDropZone: View {
 
 /// Pins stay outside the scrolling tab strip, including while a pin owns the address field.
 struct OrbitPinnedTab: View {
+    // MARK: - Variables
+
     let tab: TabStateModel
     let space: SpaceModel
     let model: BrowserRootModel
     let selected: Bool
-    /// Whether it stands before its own address, on the ground the two share.
-    var isOpen = false
+    var layoutMode = OrbitTabRowView.LayoutMode.topbar
     @State private var hovered = false
+
+    private var isCompact: Bool { layoutMode == .compact }
+
+    // MARK: - Body
 
     var body: some View {
         let assignment = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
+        let width = isCompact ? OrbitCompactTabLayout.height : 37
         Button {
             OrbitTabActions.select(tab: tab, model: model)
         } label: {
@@ -697,24 +751,21 @@ struct OrbitPinnedTab: View {
                 tab: tab, favicons: model.browser.core.state.favicons, size: 16, cornerRadius: 4,
                 isLoading: model.pages.residentPage(matching: assignment)?.showsLoading == true, isPinned: true
             )
-            .frame(width: 34, height: 30)
+            .frame(width: isCompact ? OrbitCompactTabLayout.pillHeight : 34, height: 30)
             .background {
-                if selected && !isOpen {
-                    OrbitSelectedTabPill()
-                } else {
-                    Capsule().fill(.primary.opacity(hovered && !isOpen ? 0.07 : 0))
+                if selected || hovered {
+                    OrbitTabGround(layoutMode: layoutMode, state: selected ? .selected : .hovered)
                 }
             }
             .contentShape(Rectangle())
         }
-        .frame(width: 37).buttonStyle(.plain).onHover { hovered = $0 }
+        .frame(width: width).buttonStyle(.plain).onHover { hovered = $0 }
         .modifier(
             OrbitTabBehavior(tab: tab, space: space, model: model, isSelected: selected, isInStrip: true) { audio in
-                // An open pin already has a speaker in its address pill.
-                if !isOpen, let audio { audio.badge().padding(.trailing, 3).padding(.bottom, 2).orbitPinCorner() }
+                if let audio { audio.badge().padding(.trailing, 3).padding(.bottom, 2).orbitPinCorner() }
             }
         )
-        .orbitPinDrop(tab, in: space, model: model, width: 37)
+        .orbitPinDrop(tab, in: space, model: model, width: width)
     }
 }
 
@@ -748,7 +799,7 @@ struct OrbitInlineSplitTabRowView: View {
         .background {
             if let selectedTabID, members.contains(where: { $0.id == selectedTabID }) {
                 OrbitTabGround(layoutMode: layoutMode)
-            } else if layoutMode == .topbar {
+            } else if layoutMode.axis == .horizontal {
                 shape.fill(Color.primary.opacity(0.04))
                     .overlay { shape.strokeBorder(Color(nsColor: .separatorColor).opacity(0.55), lineWidth: 0.5) }
             }
@@ -770,13 +821,13 @@ private struct OrbitSplitMemberCell: View {
 
     var body: some View {
         OrbitTabCellView(
-            tab: tab, space: space, model: model, centered: layoutMode == .topbar, isActive: isActive,
+            tab: tab, space: space, model: model, layoutMode: layoutMode, isActive: isActive,
             isHovered: isHovered, isSplitMember: true, rowWidth: rowWidth, maxWidth: .infinity, maxHeight: .infinity
         )
         .background {
             if isActive {
                 Rectangle().fill(
-                    OrbitSelectedTabPill.splitActiveFill(for: colorScheme, isTopbar: layoutMode == .topbar))
+                    OrbitSelectedTabPill.splitActiveFill(for: colorScheme, isTopbar: layoutMode.axis == .horizontal))
             } else if isHovered {
                 Rectangle().fill(OrbitTokens.hoverFill(for: colorScheme))
             }

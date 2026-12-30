@@ -1,0 +1,29 @@
+{
+  "entries": [
+    {
+      "id": "safari-pixel-perfect-compact-tabs",
+      "category": "improved",
+      "message": "Compact tabs now look and fit like Safari's: the site icon and domain are centered, Reload appears under the pointer beside a new Page Menu button, pinned tabs have their own place, and more tabs fit before the bar scrolls.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "compact-tab-close-button-never-overlaps",
+      "category": "fixed",
+      "message": "The close button of a compact tab no longer covers the site icon or the domain, however narrow the tab is, and a domain too long for its tab keeps its end in view.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "private-tabs-keep-icon-requests-in-session",
+      "category": "fixed",
+      "message": "Private tabs no longer ask a site for its icon outside the private session.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    }
+  ]
+}

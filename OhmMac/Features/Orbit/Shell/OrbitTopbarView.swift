@@ -28,7 +28,7 @@ private final class TopbarStructureCache {
         let minimumWidth: CGFloat
         let splitMemberMinimumWidth: CGFloat
         let heldCount: Int?
-        let extraWidth: CGFloat
+        let selectedMinimum: CGFloat
         let selectedIndex: Int?
         let widths: [CGFloat]
         let contentWidth: CGFloat
@@ -97,7 +97,7 @@ private final class TopbarStructureCache {
 
     func resolvedWidths(
         entryMemberCounts: [Int], visibleWidth: CGFloat, minimumWidth: CGFloat,
-        splitMemberMinimumWidth: CGFloat, heldCount: Int?, extraWidth: CGFloat, selectedIndex: Int?
+        splitMemberMinimumWidth: CGFloat, heldCount: Int?, selectedMinimum: CGFloat, selectedIndex: Int?
     ) -> (widths: [CGFloat], contentWidth: CGFloat) {
         if let cached = widthCache,
             cached.entryMemberCounts == entryMemberCounts,
@@ -105,20 +105,20 @@ private final class TopbarStructureCache {
             cached.minimumWidth == minimumWidth,
             cached.splitMemberMinimumWidth == splitMemberMinimumWidth,
             cached.heldCount == heldCount,
-            cached.extraWidth == extraWidth,
+            cached.selectedMinimum == selectedMinimum,
             cached.selectedIndex == selectedIndex
         {
             return (cached.widths, cached.contentWidth)
         }
         let widths = OrbitTabStripLayout.itemWidths(
             entryMemberCounts: entryMemberCounts, availableWidth: visibleWidth, minimumWidth: minimumWidth,
-            splitMemberMinimumWidth: splitMemberMinimumWidth, heldCount: heldCount, extraWidth: extraWidth,
+            splitMemberMinimumWidth: splitMemberMinimumWidth, heldCount: heldCount, selectedMinimum: selectedMinimum,
             selectedIndex: selectedIndex)
         let contentWidth =
             widths.reduce(0, +) + CGFloat(max(0, widths.count - 1)) * OrbitTabStripLayout.spacing
         widthCache = WidthCache(
             entryMemberCounts: entryMemberCounts, visibleWidth: visibleWidth, minimumWidth: minimumWidth,
-            splitMemberMinimumWidth: splitMemberMinimumWidth, heldCount: heldCount, extraWidth: extraWidth,
+            splitMemberMinimumWidth: splitMemberMinimumWidth, heldCount: heldCount, selectedMinimum: selectedMinimum,
             selectedIndex: selectedIndex, widths: widths, contentWidth: contentWidth)
         return (widths, contentWidth)
     }
@@ -198,70 +198,22 @@ private struct OrbitTabStripModel {
     }
 }
 
-/// Places horizontal strip subviews using pre-resolved widths computed once per input change.
-private struct OrbitTabStripLayout: Layout {
-    // MARK: - Static Variables
+/// The tab of the compact strip under the pointer, whose lines go, as Safari's do.
+@MainActor
+@Observable
+private final class OrbitStripHover {
+    var entryID: UUID?
+}
 
-    static let spacing: CGFloat = 1
-
-    // MARK: - Variables
-
-    let widths: [CGFloat]
-    let minimumWidth: CGFloat
+/// The line between two tabs of a strip, beside neither the selected one nor a hovered one.
+private struct OrbitTabSeparator: View {
+    let hover: OrbitStripHover
+    let neighbors: [UUID]
     let height: CGFloat
 
-    // MARK: - Actions - Sizing
-
-    static func itemWidths(
-        entryMemberCounts: [Int], availableWidth: CGFloat, minimumWidth: CGFloat, splitMemberMinimumWidth: CGFloat,
-        heldCount: Int?, extraWidth: CGFloat, selectedIndex: Int?
-    ) -> [CGFloat] {
-        let count = entryMemberCounts.count
-        guard count > 0 else { return [] }
-        let minimumWidths = entryMemberCounts.enumerated().map { index, members in
-            let entryMin =
-                members > 1
-                ? max(minimumWidth, CGFloat(members) * splitMemberMinimumWidth + CGFloat(members - 1))
-                : minimumWidth
-            return entryMin + (index == selectedIndex ? extraWidth : 0)
-        }
-        let denominator = CGFloat(max(1, count, heldCount ?? 0))
-        let totalSpacing = CGFloat(max(0, count - 1)) * spacing
-        let appliedExtra = selectedIndex != nil ? extraWidth : 0
-        let base = max(minimumWidth, (availableWidth - totalSpacing - appliedExtra) / denominator)
-        var widths = zip(0..<count, minimumWidths).map { index, minWidth in
-            max(minWidth, base + (index == selectedIndex ? appliedExtra : 0))
-        }
-        // When a split entry claims more than `base`, reclaim slack from flexible siblings so tabs fit without
-        // overlapping or scrolling prematurely.
-        let excess = widths.reduce(0, +) + totalSpacing - availableWidth
-        if excess > 0 {
-            let slack = zip(widths, minimumWidths).map { max(0, $0 - $1) }
-            let totalSlack = slack.reduce(0, +)
-            if totalSlack > 0 {
-                let ratio = min(1, excess / totalSlack)
-                for index in widths.indices {
-                    widths[index] -= slack[index] * ratio
-                }
-            }
-        }
-        return widths
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let totalWidth = widths.reduce(0, +) + CGFloat(max(0, subviews.count - 1)) * Self.spacing
-        return CGSize(width: totalWidth, height: height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var x = bounds.minX
-        for (index, subview) in subviews.enumerated() {
-            let width = index < widths.count ? widths[index] : minimumWidth
-            subview.place(
-                at: CGPoint(x: x, y: bounds.midY), anchor: .leading,
-                proposal: ProposedViewSize(width: width, height: bounds.height))
-            x += width + Self.spacing
-        }
+    var body: some View {
+        Rectangle().fill(.separator).frame(width: 1, height: height)
+            .opacity(hover.entryID.map(neighbors.contains) == true ? 0 : 1)
     }
 }
 
@@ -273,7 +225,7 @@ struct OrbitTopbarView: View {
     private static let swap = AnyTransition.asymmetric(
         insertion: .opacity, removal: .opacity.animation(.linear(duration: 0.01)))
     private static var openPill: some View {
-        OrbitSelectedTabPill().frame(height: OrbitSidebarMetrics.rowHeight).transition(.opacity)
+        OrbitSelectedTabPill(isCompact: true).frame(height: OrbitCompactTabLayout.pillHeight).transition(.opacity)
     }
 
     // MARK: - Variables
@@ -291,8 +243,10 @@ struct OrbitTopbarView: View {
     @State private var heldCount: Int?
     @State private var hasAppeared = false
     @State private var structureCache = TopbarStructureCache()
+    @State private var hover = OrbitStripHover()
 
     private var motion: Animation? { OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion) }
+    private var layoutMode: OrbitTabRowView.LayoutMode { compact ? .compact : .topbar }
 
     // MARK: - Actions - Strip Queries
 
@@ -327,114 +281,173 @@ struct OrbitTopbarView: View {
         if let stripModel = OrbitTabStripModel.make(
             in: model, ask: ohm?.intelligence?.ask, cache: structureCache)
         {
-            let entryIDs = stripModel.entryIDs
-            let stripHeight = compact ? 36 : OrbitTabTrack.height
-            let showsSelectedInline =
-                stripModel.selectedID != nil
-                && (stripModel.entryID(for: stripModel.selectedID) != nil
-                    || stripModel.pins.contains { $0.id == stripModel.selectedID }
-                    || (stripModel.isAgentTabSelected && !stripModel.agents.isEmpty))
-            let overlaysInlineEditor = compact && !showsSelectedInline && editor != nil
+            let height = compact ? OrbitCompactTabLayout.height : OrbitTabTrack.height
             GeometryReader { proxy in
-                let room = proxy.frame(in: .global)
-                let span =
-                    compact
-                    ? span(
-                        entryCount: stripModel.entries.count, extraSplitSlots: stripModel.extraSplitSlots,
-                        pins: stripModel.pins.count, hasAgents: !stripModel.agents.isEmpty, in: room.minX...room.maxX)
-                    : room.minX...room.maxX
-                let total = span.upperBound - span.lowerBound
-                let lead = layoutDirection == .rightToLeft ? room.maxX - span.upperBound : span.lowerBound - room.minX
-                ZStack {
-                    strip(stripModel, width: total, showsSelectedInline: showsSelectedInline)
-                        .opacity(overlaysInlineEditor ? 0 : 1)
-                        .allowsHitTesting(!overlaysInlineEditor)
-                    if overlaysInlineEditor, let editor {
-                        editor.frame(height: 32)
+                Group {
+                    if compact {
+                        compactStrip(stripModel, in: proxy.frame(in: .global))
+                    } else {
+                        followingPointer(separateStrip(stripModel, width: proxy.size.width), over: stripModel)
+                            .frame(width: proxy.size.width, height: height).modifier(OrbitTabTrack())
                     }
-                }
-                .animation(nil, value: overlaysInlineEditor)
-                .frame(width: total, height: stripHeight).clipShape(Capsule())
-                .modifier(OrbitTabStripSurface(isShown: compact)).modifier(OrbitTabTrack(isShown: !compact))
-                .padding(.leading, lead).frame(maxWidth: .infinity, alignment: .leading)
-                .onHover { inside in
-                    isPointerInside = inside
-                    if !inside { heldCount = nil }
-                }
-                .onChange(of: entryIDs) { old, new in
-                    let next = isPointerInside && new.count < old.count ? max(heldCount ?? 0, old.count) : nil
-                    if heldCount != next { heldCount = next }
                 }
                 .animation(motion, value: stripModel.structuralIdentity(compact: compact, heldCount: heldCount))
             }
-            .frame(height: stripHeight).padding(.horizontal, compact ? 0 : 8).padding(.bottom, compact ? 0 : 6)
+            .frame(height: height).padding(.horizontal, compact ? 0 : 8).padding(.bottom, compact ? 0 : 6)
         }
     }
 
     // MARK: - Actions - Strip
 
-    private func span(
-        entryCount: Int, extraSplitSlots: Int, pins: Int, hasAgents: Bool, in room: ClosedRange<CGFloat>
-    ) -> ClosedRange<CGFloat> {
-        let opensBeside = (pins > 0 || hasAgents) && entryCount > 0
-        let count = CGFloat(max(1, entryCount, heldCount ?? 0) + extraSplitSlots + (opensBeside ? 1 : 0))
-        let beside = CGFloat(pins) * 37 + (hasAgents ? OrbitAgentTabsButton.width : 0)
-        return BrowserToolbarState.stripSpan(
-            in: room, around: (page.lowerBound + page.upperBound) / 2,
-            comfortable: beside + 420 + (count - 1) * 160, most: beside + count * 624)
+    /// Keeps the tabs' widths while they close under the pointer.
+    private func followingPointer(_ strip: some View, over stripModel: OrbitTabStripModel) -> some View {
+        strip
+            .onHover { inside in
+                isPointerInside = inside
+                if !inside { heldCount = nil }
+            }
+            .onChange(of: stripModel.entryIDs) { old, new in
+                let next = isPointerInside && new.count < old.count ? max(heldCount ?? 0, old.count) : nil
+                if heldCount != next { heldCount = next }
+            }
     }
 
-    private func strip(_ stripModel: OrbitTabStripModel, width total: CGFloat, showsSelectedInline: Bool) -> some View {
+    /// The pins on show and those a menu has. In the compact strip the selected one always shows.
+    private func shownPins(
+        of stripModel: OrbitTabStripModel, in width: CGFloat
+    ) -> (shown: [TabStateModel], menu: ArraySlice<TabStateModel>) {
         let pins = stripModel.pins
-        let entries = stripModel.entries
+        let slots = max(1, Int((width * 0.4) / 37))
+        let menu = pins.dropFirst(pins.count > slots ? slots - 1 : pins.count)
+        let open = compact ? menu.first { $0.id == stripModel.selectedID } : nil
+        return (pins.prefix(pins.count - menu.count) + (open.map { [$0] } ?? []), menu)
+    }
+
+    private func separateStrip(_ stripModel: OrbitTabStripModel, width total: CGFloat) -> some View {
+        let (pins, menuPins) = shownPins(of: stripModel, in: total)
         let agents = stripModel.agents
-        let selectedID = stripModel.selectedID
-        let space = stripModel.space
-        let slots = max(1, Int((total * 0.4) / 37))
-        let visibleCount = pins.count > slots ? slots - 1 : pins.count
-        let open = compact ? pins.firstIndex { $0.id == selectedID } : nil
-        let visible = pins.prefix(visibleCount) + (open.map { $0 < visibleCount ? [] : [pins[$0]] } ?? [])
-        let hasMenu = pins.count > visibleCount
         let room =
-            total - CGFloat(visible.count + (hasMenu ? 1 : 0)) * 37
+            total - CGFloat(pins.count + (menuPins.isEmpty ? 0 : 1)) * 37
             - (agents.isEmpty ? 0 : OrbitAgentTabsButton.width)
-        let isAgentOpen = compact && stripModel.isAgentTabSelected && !agents.isEmpty
-        let opensInPlace = open != nil || isAgentOpen
-        let hidesEmptyTabs = entries.isEmpty && opensInPlace
-        let count = CGFloat(max(1, entries.count + (opensInPlace ? 1 : 0), heldCount ?? 0))
-        let extra: CGFloat = compact && room / count < 260 ? 80 : 0
-        let minimumWidth: CGFloat = compact ? 78 : 108
-        let width = max(minimumWidth, (room - (hidesEmptyTabs ? 0 : 3) - extra) / count)
-        let address = opensInPlace ? min(max(0, room - (hidesEmptyTabs ? 0 : 4)), width + extra) : 0
         return HStack(spacing: 0) {
-            ForEach(visible) { pinnedTab($0, in: space, selectedID: selectedID, address: address).transition(.opacity) }
-            if hasMenu { overflowMenu(of: pins.dropFirst(visibleCount), in: space, selectedID: selectedID) }
-            if !hidesEmptyTabs {
-                if compact, !showsSelectedInline, entries.isEmpty {
-                    BrowserLocationButton(model: model, compact: true)
-                        .frame(maxWidth: .infinity).frame(height: 32)
-                } else {
-                    tabs(
-                        stripModel, available: room - address, total: total,
-                        minimumWidth: minimumWidth - OrbitTabStripLayout.spacing,
-                        extra: opensInPlace ? 0 : extra)
-                }
-            }
-            if !agents.isEmpty {
-                agentTabs(
-                    agents, in: space, isAgentTabSelected: stripModel.isAgentTabSelected,
-                    address: isAgentOpen ? address : 0
+            ForEach(pins) { pin in
+                OrbitPinnedTab(
+                    tab: pin, space: stripModel.space, model: model, selected: pin.id == stripModel.selectedID
                 )
                 .transition(.opacity)
             }
+            if !menuPins.isEmpty { overflowMenu(of: menuPins, in: stripModel) }
+            tabs(stripModel, available: room, selectedMinimum: 0)
+            if !agents.isEmpty { agentTabs(stripModel, address: 0).transition(.opacity) }
         }
-        .overlay(alignment: .leading) { if pins.isEmpty { OrbitFirstPinDropZone(space: space, model: model) } }
+        .overlay(alignment: .leading) { firstPinDropZone(stripModel) }
+    }
+
+    private func compactStrip(_ stripModel: OrbitTabStripModel, in room: CGRect) -> some View {
+        let (pins, menuPins) = shownPins(of: stripModel, in: room.width)
+        let selectedID = stripModel.selectedID
+        let isPinOpen = pins.contains { $0.id == selectedID }
+        let isAgentOpen = stripModel.isAgentTabSelected && !stripModel.agents.isEmpty
+        let hasPlace =
+            selectedID != nil && (stripModel.entryID(for: selectedID) != nil || isPinOpen || isAgentOpen)
+        let entryCount = stripModel.entries.count
+        let hidesTabs = entryCount == 0 && (isPinOpen || isAgentOpen)
+        let center = (page.lowerBound + page.upperBound) / 2
+        let agentsWidth = stripModel.agents.isEmpty ? 0 : OrbitAgentTabsButton.width
+        let plan = OrbitCompactStripPlan(
+            room: room.width, center: layoutDirection == .rightToLeft ? room.maxX - center : center - room.minX,
+            tabWidth: BrowserToolbarState.compactTabWidth(besidePageOf: page.upperBound - page.lowerBound),
+            pinCount: pins.count + (menuPins.isEmpty ? 0 : 1), isPinOpen: isPinOpen,
+            tabCount: hidesTabs ? 0 : max(1, entryCount, heldCount ?? 0) + stripModel.extraSplitSlots,
+            agentsWidth: agentsWidth, isAgentOpen: isAgentOpen)
+        return ZStack(alignment: .leading) {
+            if let place = plan.pins {
+                compactPins(pins, menuPins: menuPins, of: stripModel, openWidth: plan.openWidth)
+                    .modifier(OrbitCompactTrack(span: place))
+                    .transition(.opacity)
+                if plan.tabs != nil {
+                    Capsule().fill(OrbitTokens.compactPinDivider)
+                        .frame(width: OrbitCompactStripPlan.dividerWidth, height: OrbitCompactStripPlan.dividerHeight)
+                        .padding(.leading, place.upperBound + 1).accessibilityHidden(true)
+                }
+            }
+            if let place = plan.tabs {
+                let width = place.upperBound - place.lowerBound
+                let address = isAgentOpen ? plan.openWidth : 0
+                followingPointer(
+                    HStack(spacing: 0) {
+                        if !hasPlace, let editor {
+                            editor.frame(width: width - agentsWidth)
+                        } else if !hasPlace, entryCount == 0 {
+                            ZStack {
+                                Self.openPill
+                                OrbitCompactAddressField(
+                                    model: model, width: max(0, width - agentsWidth - 2 * OrbitCompactTabLayout.inset)
+                                )
+                                .modifier(BrowserLocationMenu(model: model))
+                            }
+                            .padding(.horizontal, OrbitCompactTabLayout.inset)
+                        } else if !hidesTabs {
+                            tabs(
+                                stripModel, available: max(0, width - agentsWidth - address),
+                                selectedMinimum: isPinOpen || isAgentOpen ? 0 : plan.selectedMinimum)
+                        }
+                        if !stripModel.agents.isEmpty { agentTabs(stripModel, address: address).transition(.opacity) }
+                    }
+                    .overlay(alignment: .leading) { firstPinDropZone(stripModel) },
+                    over: stripModel
+                )
+                .modifier(OrbitCompactTrack(span: place))
+            }
+        }
+        .frame(width: room.width, alignment: .leading)
+    }
+
+    private func compactPins(
+        _ pins: [TabStateModel], menuPins: ArraySlice<TabStateModel>, of stripModel: OrbitTabStripModel,
+        openWidth: CGFloat
+    ) -> some View {
+        HStack(spacing: OrbitTabStripLayout.spacing) {
+            ForEach(pins) { pin in
+                let isOpen = pin.id == stripModel.selectedID
+                let leading = pin.id == pins.first?.id ? OrbitCompactTabLayout.inset : 0
+                let trailing = pin.id == pins.last?.id && menuPins.isEmpty ? OrbitCompactTabLayout.inset : 0
+                ZStack(alignment: .leading) {
+                    if isOpen {
+                        ZStack {
+                            Self.openPill
+                            selectedTab(
+                                pin, in: stripModel.space, width: max(0, openWidth - leading - trailing),
+                                isClosable: true
+                            )
+                            .transition(Self.swap)
+                        }
+                        .padding(.leading, leading).padding(.trailing, trailing)
+                    } else {
+                        OrbitPinnedTab(
+                            tab: pin, space: stripModel.space, model: model, selected: false, layoutMode: .compact
+                        )
+                        .transition(Self.swap)
+                    }
+                }
+                .frame(width: isOpen ? openWidth : OrbitCompactTabLayout.height, alignment: .leading)
+                .geometryGroup().transition(.opacity)
+            }
+            if !menuPins.isEmpty { overflowMenu(of: menuPins, in: stripModel) }
+        }
+    }
+
+    @ViewBuilder
+    private func firstPinDropZone(_ stripModel: OrbitTabStripModel) -> some View {
+        if stripModel.pins.isEmpty { OrbitFirstPinDropZone(space: stripModel.space, model: model) }
     }
 
     private func overflowMenu(
-        of pins: ArraySlice<TabStateModel>, in space: SpaceModel, selectedID: UUID?
+        of pins: ArraySlice<TabStateModel>, in stripModel: OrbitTabStripModel
     ) -> some View {
-        Menu {
+        let space = stripModel.space
+        let selectedID = stripModel.selectedID
+        return Menu {
             ForEach(pins) { pin in
                 Button {
                     guard model.browser.shownSpace?.id == space.id, !model.spaceAccess.isLocked(space),
@@ -454,61 +467,44 @@ struct OrbitTopbarView: View {
                 .background { if pins.contains(where: { $0.id == selectedID }) { OrbitSelectedTabPill() } }
         }
         .menuIndicator(.hidden).menuStyle(.button).buttonStyle(.plain)
-        .accessibilityLabel("More Pinned Tabs").help("More Pinned Tabs").frame(width: 37)
+        .accessibilityLabel("More Pinned Tabs").help("More Pinned Tabs").frame(
+            width: compact ? OrbitCompactTabLayout.height : 37)
     }
 
-    private func pinnedTab(_ pin: TabStateModel, in space: SpaceModel, selectedID: UUID?, address: CGFloat) -> some View
-    {
-        let isOpen = compact && pin.id == selectedID
-        let isEditing = isOpen && editor != nil
-        return ZStack(alignment: .leading) {
-            if isOpen {
-                Self.openPill
-                selectedTab(pin, in: space, width: address + 7).transition(Self.swap)
-            }
-            OrbitPinnedTab(
-                tab: pin, space: space, model: model, selected: pin.id == selectedID, isOpen: isOpen
-            )
-            .allowsHitTesting(!isEditing).opacity(isEditing ? 0 : 1).accessibilityHidden(isEditing)
-        }
-        .frame(width: 37 + (isOpen ? address : 0), alignment: .leading).clipShape(Capsule()).geometryGroup()
-    }
-
-    private func agentTabs(
-        _ groups: [OrbitAgentTabGroup], in space: SpaceModel, isAgentTabSelected: Bool, address: CGFloat
-    ) -> some View {
+    private func agentTabs(_ stripModel: OrbitTabStripModel, address: CGFloat) -> some View {
         ZStack(alignment: .trailing) {
             if address > 0, let tab = model.browser.shownTab {
-                Self.openPill.padding(.horizontal, 2)
-                selectedTab(tab, in: space, width: address).frame(width: address)
-                    .padding(.trailing, OrbitAgentTabsButton.width).transition(Self.swap)
+                Self.openPill.padding(.horizontal, OrbitCompactTabLayout.inset)
+                selectedTab(
+                    tab, in: stripModel.space, width: max(0, address - OrbitCompactTabLayout.inset), isClosable: true
+                )
+                .padding(.trailing, OrbitAgentTabsButton.width).transition(Self.swap)
             }
-            OrbitAgentTabsButton(groups: groups, space: space, model: model)
-                .background { if !compact && isAgentTabSelected { OrbitSelectedTabPill() } }
+            OrbitAgentTabsButton(groups: stripModel.agents, space: stripModel.space, model: model)
+                .background { if !compact && stripModel.isAgentTabSelected { OrbitSelectedTabPill() } }
         }
         .frame(width: OrbitAgentTabsButton.width + address, alignment: .trailing).clipShape(Capsule()).geometryGroup()
     }
 
-    private func tabs(
-        _ stripModel: OrbitTabStripModel, available: CGFloat, total: CGFloat, minimumWidth: CGFloat, extra: CGFloat
-    ) -> some View {
+    /// - Parameter selectedMinimum: The least the selected tab takes, which the others make room for.
+    private func tabs(_ stripModel: OrbitTabStripModel, available: CGFloat, selectedMinimum: CGFloat) -> some View {
         let entries = stripModel.entries
         let selectedID = stripModel.selectedID
         let space = stripModel.space
         // A split's entry has an ID of its own, which none of its tabs has.
         let selectedEntryID = stripModel.entryID(for: selectedID)
         let selectedEntry = selectedEntryID.flatMap { stripModel.entryIndexByID[$0] }
-        let selectedIndex = extra > 0 ? selectedEntry : nil
         let beforeSelection = selectedEntry.flatMap { $0 > 0 ? entries[$0 - 1].id : nil }
         let lastID = entries.last?.id
-        let isAlone = entries.count == 1 && available == total
-        let horizontalInset = min(2, max(0, available) / 2)
+        let isAlone = entries.count == 1 && stripModel.pins.isEmpty
+        let horizontalInset = min(compact ? OrbitCompactTabLayout.inset : 2, max(0, available) / 2)
         let visibleWidth = max(0, available - horizontalInset * 2)
+        let minimumWidth: CGFloat = compact ? OrbitCompactTabLayout.minimumWidth : 107
         let splitMemberMinimumWidth: CGFloat = 76
         let (widths, contentWidth) = structureCache.resolvedWidths(
             entryMemberCounts: stripModel.entryMemberCounts, visibleWidth: visibleWidth, minimumWidth: minimumWidth,
-            splitMemberMinimumWidth: splitMemberMinimumWidth, heldCount: heldCount, extraWidth: extra,
-            selectedIndex: selectedIndex)
+            splitMemberMinimumWidth: splitMemberMinimumWidth, heldCount: heldCount,
+            selectedMinimum: selectedMinimum, selectedIndex: selectedMinimum > 0 ? selectedEntry : nil)
         let overflows = contentWidth > visibleWidth + 1
         return ScrollViewReader { scroll in
             ScrollView(.horizontal, showsIndicators: false) {
@@ -521,8 +517,14 @@ struct OrbitTopbarView: View {
                             .clipped()
                             .overlay(alignment: .trailing) {
                                 if entry.id != lastID && !isSelected && entry.id != beforeSelection {
-                                    Rectangle().fill(.separator).frame(width: 1, height: 16)
+                                    OrbitTabSeparator(
+                                        hover: hover, neighbors: [entry.id, entries[index + 1].id],
+                                        height: compact ? 20 : 16)
                                 }
+                            }
+                            .onHover { isInside in
+                                guard compact, isInside || hover.entryID == entry.id else { return }
+                                hover.entryID = isInside ? entry.id : nil
                             }
                             .geometryGroup().id(entry.id)
                             .transition(.opacity)
@@ -594,16 +596,16 @@ struct OrbitTopbarView: View {
     ) -> some View {
         if entry.tabs.count > 1 {
             OrbitInlineSplitTabRowView(
-                members: entry.tabs, space: space, model: model, layoutMode: .topbar, selectedTabID: selectedID,
+                members: entry.tabs, space: space, model: model, layoutMode: layoutMode, selectedTabID: selectedID,
                 rowWidth: width)
         } else if let tab = entry.tabs.first {
             ZStack {
                 if compact && tab.id == selectedID {
-                    if !isAlone { Self.openPill }
-                    selectedTab(tab, in: space, width: width).transition(Self.swap)
+                    Self.openPill
+                    selectedTab(tab, in: space, width: width, isClosable: !isAlone).transition(Self.swap)
                 } else {
                     OrbitTabRowView(
-                        tab: tab, space: space, model: model, layoutMode: .topbar, isActive: tab.id == selectedID,
+                        tab: tab, space: space, model: model, layoutMode: layoutMode, isActive: tab.id == selectedID,
                         rowWidth: width
                     )
                     .transition(Self.swap)
@@ -612,18 +614,22 @@ struct OrbitTopbarView: View {
         }
     }
 
-    private func selectedTab(_ tab: TabStateModel, in space: SpaceModel, width: CGFloat) -> some View {
+    private func selectedTab(_ tab: TabStateModel, in space: SpaceModel, width: CGFloat, isClosable: Bool) -> some View
+    {
         ZStack {
             if let editor {
                 editor
             } else {
-                // A pin keeps its icon, a button of its own, before the address.
-                OrbitCompactAddressPill(tab: tab, space: space, model: model)
-                    .orbitTabRowDrop([tab], in: space, model: model, layoutMode: .topbar, width: width)
-                    .padding(.leading, tab.placement == .pinned ? 30 : 0)
+                let pill = OrbitCompactAddressPill(
+                    tab: tab, space: space, model: model, width: width, isClosable: isClosable)
+                if tab.placement == .pinned {
+                    pill.orbitPinDrop(tab, in: space, model: model, width: width)
+                } else {
+                    pill.orbitTabRowDrop([tab], in: space, model: model, layoutMode: layoutMode, width: width)
+                }
             }
         }
-        .frame(height: OrbitCompactAddressPill.height).animation(nil, value: editor != nil)
+        .frame(width: width, height: OrbitCompactTabLayout.pillHeight).animation(nil, value: editor != nil)
     }
 }
 
@@ -636,56 +642,6 @@ private struct OrbitFirstPinDropZone: View {
     var body: some View {
         if OrbitTabDragTracker.shared.isDragging {
             OrbitTabTrailingDropZone(axis: .horizontal, placement: .pinned, space: space, model: model, length: 12)
-        }
-    }
-}
-
-/// Owns hover state for the active compact tab pill so pointer movement never re-evaluates `OrbitTopbarView`.
-private struct OrbitCompactAddressPill: View {
-    // MARK: - Static Variables
-
-    static let height: CGFloat = 32
-
-    // MARK: - Variables
-
-    let tab: TabStateModel
-    let space: SpaceModel
-    let model: BrowserRootModel
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isHovered = false
-
-    // MARK: - Body
-
-    var body: some View {
-        let isPinned = tab.placement == .pinned
-        let showsClose = !isPinned && isHovered
-        let assignment = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
-        HStack(spacing: 0) {
-            BrowserLocationButton(
-                model: model, compact: true, hidesIcon: showsClose, followsPin: isPinned, hasMenu: false)
-            if let audio = OrbitTabAudioButton(pages: model.pages, matching: assignment) {
-                audio.padding(.trailing, 8)
-            }
-        }
-        .modifier(
-            OrbitTabBehavior(
-                tab: tab, space: space, model: model, isSelected: true, isInStrip: true, isNamed: false,
-                accessories: { _ in
-                    // At this height it is centered just where the site's icon is, which hides for it.
-                    if showsClose {
-                        BrowserTabCloseButton(tab: tab, space: space, model: model, height: Self.height)
-                            .frame(maxWidth: .infinity, alignment: .leading).transition(.identity)
-                    }
-                },
-                fieldItems: {
-                    Divider()
-                    BrowserLocationMenuItems(model: model, isInTabMenu: true)
-                })
-        )
-        .onHover { hovering in
-            withAnimation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion)) {
-                isHovered = hovering
-            }
         }
     }
 }
@@ -706,15 +662,21 @@ struct OrbitTabStripSurface: ViewModifier {
 
 private struct OrbitTabTrack: ViewModifier {
     static let height: CGFloat = 32
-    let isShown: Bool
     @Environment(\.colorScheme) private var colorScheme
     func body(content: Content) -> some View {
-        if isShown {
-            content.background { colorScheme == .dark ? Color.white.opacity(0.136) : Color.black.opacity(0.125) }
-                .clipShape(Capsule())
-        } else {
-            content
-        }
+        content.background { colorScheme == .dark ? Color.white.opacity(0.136) : Color.black.opacity(0.125) }
+            .clipShape(Capsule())
+    }
+}
+
+/// The capsule under the compact strip's pins or tabs, at its place in the toolbar.
+private struct OrbitCompactTrack: ViewModifier {
+    let span: ClosedRange<CGFloat>
+    @Environment(\.colorScheme) private var colorScheme
+    func body(content: Content) -> some View {
+        content.frame(width: span.upperBound - span.lowerBound, height: OrbitCompactTabLayout.height)
+            .background { OrbitTokens.compactTrack(for: colorScheme) }
+            .clipShape(Capsule()).padding(.leading, span.lowerBound)
     }
 }
 
@@ -728,14 +690,44 @@ struct OrbitSelectedTabPill: View {
     static let lightBorder = Color.black.opacity(0.14)
     static let lightSplitHighlight = Color.white.opacity(0.5)
     static let lightSidebarSplitShade = Color.black.opacity(0.08)
+    private static let compactLightFill = AnyShapeStyle(Color.white.opacity(0.92))
+    /// Lit from inside its upper and lower edge, as Safari's is.
+    private static let compactDarkFill = AnyShapeStyle(
+        LinearGradient(
+            stops: [
+                (0, 0.16), (0.035, 0.08), (0.1, 0.055), (0.2, 0.035), (0.8, 0.035), (0.9, 0.055), (0.965, 0.08),
+                (1, 0.16),
+            ].map { .init(color: .white.opacity($0.1), location: $0.0) }, startPoint: .top, endPoint: .bottom))
+    private static let compactDarkRim = LinearGradient(
+        colors: [.white.opacity(0.2), .white.opacity(0.06), .white.opacity(0.2)], startPoint: .top, endPoint: .bottom)
 
     // MARK: - Variables
 
+    /// Whether it lies in the compact strip, as an address field of its own does there.
+    var isCompact = false
     @Environment(\.colorScheme) private var colorScheme
 
+    // MARK: - Body
+
     var body: some View {
+        if isCompact { compactPill } else { pill }
+    }
+
+    private var compactPill: some View {
         let isDark = colorScheme == .dark
-        Capsule()
+        return Capsule()
+            .fill(isDark ? Self.compactDarkFill : Self.compactLightFill)
+            .overlay {
+                Capsule().strokeBorder(
+                    isDark ? AnyShapeStyle(Self.compactDarkRim) : AnyShapeStyle(Self.lightBorder), lineWidth: 0.5
+                )
+                .allowsHitTesting(false)
+            }
+    }
+
+    private var pill: some View {
+        let isDark = colorScheme == .dark
+        return Capsule()
             .fill(isDark ? Self.darkHighlight : Self.lightHighlight)
             .overlay {
                 Capsule()

@@ -118,8 +118,11 @@ final class BrowserDeviceAppearanceStore {
 
 /// The page menu's Reader Appearance submenu, which a page shows while Reader is on.
 struct BrowserReaderAppearanceMenu: View {
+    /// Runs a choice, which a menu that can outlive its page checks first.
+    var run: @MainActor (() -> Void) -> Void = { $0() }
+
     var body: some View {
-        Menu("Reader Appearance", systemImage: "textformat.size") { BrowserReaderAppearanceItems() }
+        Menu("Reader Appearance", systemImage: "textformat.size") { BrowserReaderAppearanceItems(run: run) }
     }
 }
 
@@ -127,18 +130,19 @@ struct BrowserReaderAppearanceMenu: View {
 struct BrowserReaderAppearanceItems: View {
     // MARK: - Variables
 
-    @Bindable private var store = BrowserDeviceAppearanceStore.shared
+    var run: @MainActor (() -> Void) -> Void = { $0() }
+    private let store = BrowserDeviceAppearanceStore.shared
 
     // MARK: - Body
 
     var body: some View {
         Group {
-            Picker("Theme", selection: $store.readerAppearance.theme) {
+            Picker("Theme", selection: choice(\.theme)) {
                 ForEach(BrowserReaderTheme.all, id: \.self) { theme in
                     Label(String(localized: theme.title), systemImage: theme.symbol).tag(theme)
                 }
             }
-            Picker("Font", selection: $store.readerAppearance.font) {
+            Picker("Font", selection: choice(\.font)) {
                 ForEach(BrowserReaderFont.all, id: \.self) { font in
                     Label(String(localized: font.title), systemImage: font.symbol).tag(font)
                 }
@@ -156,8 +160,16 @@ struct BrowserReaderAppearanceItems: View {
 
     // MARK: - Actions - Items
 
+    private func choice<Value>(_ path: WritableKeyPath<BrowserReaderAppearance, Value>) -> Binding<Value> {
+        Binding {
+            store.readerAppearance[keyPath: path]
+        } set: { value in
+            run { store.readerAppearance[keyPath: path] = value }
+        }
+    }
+
     private func sizeButton(_ title: LocalizedStringKey, symbol: String, size: BrowserReaderTextSize) -> some View {
-        Button(title, systemImage: symbol) { store.readerAppearance.textSize = size }
+        Button(title, systemImage: symbol) { run { store.readerAppearance.textSize = size } }
             .disabled(size == store.readerAppearance.textSize)
     }
 }

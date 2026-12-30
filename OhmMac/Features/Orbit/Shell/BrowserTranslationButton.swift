@@ -9,7 +9,7 @@ struct BrowserTranslationButton: View {
 
     private var translation: BrowserPageTranslation { page.translation }
 
-    private var isShown: Bool {
+    var isShown: Bool {
         guard !page.readerModeState.isActive else { return false }
         return translation.phase == .offered || translation.isWorking || translation.phase == .translated
     }

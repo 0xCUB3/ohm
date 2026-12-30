@@ -60,6 +60,42 @@ final class OrbitTabMenuActionsTests: XCTestCase {
         try assertNothingHappens([move], source, destination)
     }
 
+    func testAPageMenuActsOnlyOnTheTabItWasMadeFor() async throws {
+        let (model, source, destination) = try await makeModel()
+        let menu = BrowserPageMenuTarget(model: model)
+        XCTAssertTrue(menu.isCurrent)
+
+        let added = try XCTUnwrap(
+            model.browser.openNewTab(url: XCTUnwrap(URL(string: "https://new.example")), in: source.id))
+        model.browser.selectTab(added)
+        XCTAssertFalse(menu.isCurrent)
+        model.browser.selectTab(tab.id)
+        XCTAssertTrue(menu.isCurrent)
+
+        model.browser.selectSpace(destination.id)
+        menu.run { XCTFail("The window shows another Space") }
+        model.browser.selectSpace(source.id)
+        model.spaceAccess.lock(source.id)
+        menu.run { XCTFail("The Space is locked") }
+    }
+
+    func testAPageMenuWithoutATabStaysWithItsSpace() async throws {
+        let (model, source, destination) = try await makeModel()
+        for (space, shown) in [(destination, other), (source, tab)] {
+            model.browser.selectSpace(space.id)
+            XCTAssertTrue(model.browser.closeTab(shown.id, in: space.id))
+        }
+        let menu = BrowserPageMenuTarget(model: model)
+        XCTAssertNil(model.browser.shownTabAssignment)
+        XCTAssertTrue(menu.isCurrent)
+
+        model.browser.selectSpace(destination.id)
+        XCTAssertNil(model.browser.shownTabAssignment)
+        menu.run { XCTFail("The window shows another Space") }
+        model.browser.selectSpace(source.id)
+        XCTAssertTrue(menu.isCurrent)
+    }
+
     // MARK: - Actions - Fixtures
 
     /// A window at the first of two Spaces, both unlocked by their owner.

@@ -36,6 +36,26 @@ enum OrbitTokens {
     /// A control in that band, as large as the window toolbar's own.
     static let titlebarControlSize: CGFloat = if #available(macOS 26, *) { 36 } else { controlHeight }
 
+    // MARK: - Compact Strip
+
+    /// The strip under the compact tabs, as flat as Safari's.
+    static func compactTrack(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.09)
+    }
+
+    /// A compact tab under the pointer.
+    static func compactHover(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark ? Color.white.opacity(0.05) : Color.black.opacity(0.05)
+    }
+
+    /// The selected compact tab under the pointer.
+    static func compactSelectedHover(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark ? Color.white.opacity(0.025) : Color.black.opacity(0.025)
+    }
+
+    /// The line between the pinned tabs and the others.
+    static let compactPinDivider = Color.black.opacity(0.3)
+
     // MARK: - Motion
 
     static let morphSpring = OhmMotion.morph
