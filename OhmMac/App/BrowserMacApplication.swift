@@ -95,15 +95,8 @@ final class BrowserMacApplication {
         }
     }
 
-    /// Browser window IDs ordered frontmost first, followed by any omitted from `NSApp.orderedWindows`.
-    var stackedWindowIDs: [UUID] {
-        let windows = ([privatePages] + windowCoordinator.openWindowPages).compactMap { pool in
-            pool.presentationWindow.map { (window: $0, id: pool.windowID) }
-        }
-        let stacked = NSApp.orderedWindows.compactMap { window in windows.first { $0.window === window }?.id }
-        let stackedSet = Set(stacked)
-        return stacked + windows.map(\.id).filter { !stackedSet.contains($0) }
-    }
+    /// Browser window IDs ordered frontmost first without synchronous WindowServer queries.
+    var stackedWindowIDs: [UUID] { windowCoordinator.stackedPresentedWindowIDs }
 
     init(
         secondEngine: (any NativeEngineBinding)? = nil,
@@ -255,8 +248,8 @@ final class BrowserMacApplication {
             sidebarIsPresented: initialLayout?.sidebarIsPresented ?? BrowserTabLayout.preferred.showsSidebar)
         self.transientBrowsing = transientBrowsing
         let windowCoordinator = BrowserMacWindowCoordinator(
-            browser: browser, pages: pages, spaceAccess: spaceAccess, windowLayouts: windowLayouts,
-            utilityDefaults: utilityDefaults)
+            browser: browser, pages: pages, privatePages: privatePages, spaceAccess: spaceAccess,
+            windowLayouts: windowLayouts, utilityDefaults: utilityDefaults)
         self.windowCoordinator = windowCoordinator
         let openWindows: @MainActor () -> [BrowserPagePool] = { [weak windowCoordinator] in
             windowCoordinator?.orderedWindowPages ?? []
@@ -478,12 +471,14 @@ final class BrowserMacApplication {
             BrowserMacWindowAttachment(
                 attach: { window in
                     self.privatePages.bindNativeWindow(window)
+                    self.windowCoordinator.notePrivateWindowAttached(window)
                     self.privatePages.setWindowFocused(window.isKeyWindow)
                 },
                 focusChanged: { self.privatePages.setWindowFocused($0) },
                 close: {
                     self.privatePages.setWindowFocused(false)
                     self.privatePages.bindNativeWindow(nil)
+                    self.windowCoordinator.notePrivateWindowClosed()
                 }))
     }
 

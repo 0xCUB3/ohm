@@ -259,4 +259,63 @@ final class OhmHiddenCopyTests: XCTestCase {
         XCTAssertTrue(captured, "Expected initial load error to be recorded before the first browser_console read.")
         _ = await bridge.closeTab(id: tab.id)
     }
+
+    func testLoadGateBoundsConcurrencyAndGlobalHiddenCopiesCapAcrossBridges() async throws {
+        let gate = OhmHiddenCopies.LoadGate(limit: 2)
+        var current = 0
+        var peak = 0
+        var completed = 0
+        let tasks = (0..<8).map { _ in
+            Task { @MainActor in
+                try await gate.withSlot {
+                    current += 1
+                    peak = max(peak, current)
+                    try await Task.sleep(for: .milliseconds(25))
+                    current -= 1
+                    completed += 1
+                }
+            }
+        }
+        for task in tasks { try await task.value }
+        XCTAssertEqual(completed, 8)
+        XCTAssertEqual(current, 0)
+        XCTAssertLessThanOrEqual(peak, 2)
+
+        // Cancelling a queued waiter must never starve later callers.
+        let holder = Task { @MainActor in
+            try await gate.withSlot { try await Task.sleep(for: .milliseconds(120)) }
+        }
+        let holder2 = Task { @MainActor in
+            try await gate.withSlot { try await Task.sleep(for: .milliseconds(120)) }
+        }
+        try await Task.sleep(for: .milliseconds(15))
+        let cancelled = Task { @MainActor in
+            try await gate.withSlot { 1 }
+        }
+        try await Task.sleep(for: .milliseconds(15))
+        cancelled.cancel()
+        do {
+            _ = try await cancelled.value
+            XCTFail("Expected cancelled waiter to throw CancellationError")
+        } catch is CancellationError {}
+        try await holder.value
+        try await holder2.value
+        let after = try await gate.withSlot { 42 }
+        XCTAssertEqual(after, 42)
+
+        // Multiple bridges share the global hidden-copy cap of 12 rather than multiplying per subagent.
+        let fixture = try Fixture()
+        let server = try await Server(html: "<main><p>Bounded</p></main>")
+        defer { server.listener.cancel() }
+        let bridges = (0..<6).map { _ in OhmOhmBrowserBridge(application: fixture.application) }
+        defer { for bridge in bridges { bridge.release() } }
+        for bridge in bridges {
+            _ = try await bridge.openHiddenCopy(of: server.url, like: nil)
+            _ = try await bridge.openHiddenCopy(of: server.url, like: nil)
+            _ = try await bridge.openHiddenCopy(of: server.url, like: nil)
+        }
+        let totalLive = bridges.reduce(0) { $0 + $1.hiddenCopies.ids.count }
+        XCTAssertLessThanOrEqual(totalLive, 12)
+        XCTAssertGreaterThan(totalLive, 0)
+    }
 }

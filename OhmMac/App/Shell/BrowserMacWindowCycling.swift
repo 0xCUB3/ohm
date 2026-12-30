@@ -65,6 +65,8 @@ struct BrowserMacWindowCycling {
         if reversed {
             windows[1].makeKeyAndOrderFront(nil)
             windows[0].order(.below, relativeTo: back.windowNumber)
+            NotificationCenter.default.post(
+                name: BrowserMacWindowCoordinator.windowSentToBackNotification, object: windows[0])
         } else {
             back.makeKeyAndOrderFront(nil)
         }

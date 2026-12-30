@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "subagent-webkit-performance",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Eliminated main-thread stalls and capped simultaneous background WebKit pages when running many parallel Ask subagents."
+    }
+  ]
+}

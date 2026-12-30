@@ -3038,9 +3038,9 @@ public actor AgentToolDispatcher {
             let page: BrowserFetchService.FetchedPage
             let isCredentialed: Bool
         }
-        let recovered = await blocked.concurrentMap { _, addr, url -> RecoveredBlockedPage? in
+        let recovered = await blocked.concurrentMap(maxConcurrency: 3) { _, addr, url -> RecoveredBlockedPage? in
+            guard !Task.isCancelled else { return nil }
             guard let tab = try? await Self.openUnseen(url, bridge: bridge) else { return nil }
-            defer { Task { _ = await bridge.closeTab(id: tab.id) } }
             var readOptions = AgentPageReadOptions()
             if grepTerms.isEmpty {
                 readOptions.offset = max(0, offset)
@@ -3049,9 +3049,9 @@ public actor AgentToolDispatcher {
                 readOptions.offset = 0
                 readOptions.maxChars = max(maxChars, 18_000)
             }
-            guard let read = try? await bridge.readPage(tabID: tab.id, options: readOptions),
-                allowed == nil || URL(string: read.url).map(isAllowed) == true
-            else { return nil }
+            let read = try? await bridge.readPage(tabID: tab.id, options: readOptions)
+            _ = await bridge.closeTab(id: tab.id)
+            guard let read, allowed == nil || URL(string: read.url).map(isAllowed) == true else { return nil }
             let rawText = read.paragraphs.joined(separator: "\n")
             guard !rawText.allSatisfy(\.isWhitespace) else { return nil }
             let textOut: String

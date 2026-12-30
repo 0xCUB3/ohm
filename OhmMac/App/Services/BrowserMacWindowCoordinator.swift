@@ -6,13 +6,20 @@ import Observation
 @Observable
 @MainActor
 final class BrowserMacWindowCoordinator {
+    static let windowSentToBackNotification = Notification.Name("OhmBrowserMacWindowSentToBack")
+
     let browser: BrowserStore
     private let pages: BrowserPagePool
+    private let privatePages: BrowserPagePool?
     let spaceAccess: BrowserSpaceAccessController
-    private let windowLayouts: BrowserWindowLayouts
+    let windowLayouts: BrowserWindowLayouts
     /// Where every window's utility lists keep the person's choices.
     private let utilityDefaults: UserDefaults?
     @ObservationIgnored private var windows: [UUID: BrowserMacWindowModel] = [:]
+    /// Front-to-back order of browser windows (including the private window) maintained in-process from AppKit focus
+    /// notifications so hot callers never trigger synchronous `NSApp.orderedWindows` WindowServer IPC.
+    @ObservationIgnored private var windowOrder: [UUID] = []
+    @ObservationIgnored private nonisolated(unsafe) var focusObservers: [NSObjectProtocol] = []
     /// Temporary windows that closed or whose transfer was canceled. They are
     /// never restored, so a scene that asks for one again once it went, as
     /// SwiftUI does while it tears a window down, gets nothing instead of a
@@ -20,14 +27,43 @@ final class BrowserMacWindowCoordinator {
     @ObservationIgnored private var retiredTemporaryWindows: Set<UUID> = []
 
     init(
-        browser: BrowserStore, pages: BrowserPagePool, spaceAccess: BrowserSpaceAccessController,
-        windowLayouts: BrowserWindowLayouts, utilityDefaults: UserDefaults?
+        browser: BrowserStore, pages: BrowserPagePool, privatePages: BrowserPagePool? = nil,
+        spaceAccess: BrowserSpaceAccessController, windowLayouts: BrowserWindowLayouts, utilityDefaults: UserDefaults?
     ) {
         self.browser = browser
         self.pages = pages
+        self.privatePages = privatePages
         self.spaceAccess = spaceAccess
         self.windowLayouts = windowLayouts
         self.utilityDefaults = utilityDefaults
+        let center = NotificationCenter.default
+        let focusNames: [Notification.Name] = [NSWindow.didBecomeKeyNotification, NSWindow.didBecomeMainNotification]
+        focusObservers =
+            focusNames.map { name in
+                center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
+                    guard let window = notification.object as? NSWindow else { return }
+                    MainActor.assumeIsolated {
+                        self?.noteWindowFocused(window)
+                    }
+                }
+            } + [
+                center.addObserver(forName: Self.windowSentToBackNotification, object: nil, queue: .main) {
+                    [weak self] notification in
+                    guard let window = notification.object as? NSWindow else { return }
+                    MainActor.assumeIsolated {
+                        self?.noteWindowSentToBack(window)
+                    }
+                }
+            ]
+    }
+
+    deinit {
+        let observers = focusObservers
+        if !observers.isEmpty {
+            DispatchQueue.main.async {
+                for observer in observers { NotificationCenter.default.removeObserver(observer) }
+            }
+        }
     }
 
     func existingModel(for id: UUID) -> BrowserMacWindowModel? { windows[id] }
@@ -35,15 +71,92 @@ final class BrowserMacWindowCoordinator {
     /// The page pool of each open window.
     var openWindowPages: [BrowserPagePool] { windows.values.map(\.pages) }
 
+    /// Managed window IDs ordered frontmost first without querying WindowServer.
+    var orderedWindowIDs: [UUID] {
+        guard windows.count > 1 else { return Array(windows.keys) }
+        var seen = Set<UUID>()
+        var ordered: [UUID] = []
+        ordered.reserveCapacity(windows.count)
+        for id in windowOrder where windows[id] != nil && seen.insert(id).inserted {
+            ordered.append(id)
+        }
+        for id in windows.keys where seen.insert(id).inserted {
+            ordered.append(id)
+        }
+        return ordered
+    }
+
+    /// All presented browser window IDs (including the private window when presented), ordered frontmost first.
+    var stackedPresentedWindowIDs: [UUID] {
+        var presented: [UUID] = []
+        var presentedSet = Set<UUID>()
+        if let privatePages, privatePages.presentationWindow != nil {
+            presented.append(privatePages.windowID)
+            presentedSet.insert(privatePages.windowID)
+        }
+        for model in windows.values where model.pages.presentationWindow != nil {
+            presented.append(model.id)
+            presentedSet.insert(model.id)
+        }
+        var seen = Set<UUID>()
+        var ordered: [UUID] = []
+        ordered.reserveCapacity(presented.count)
+        if let keyWindow = NSApp.keyWindow, let keyID = trackedWindowID(for: keyWindow),
+            presentedSet.contains(keyID), seen.insert(keyID).inserted
+        {
+            ordered.append(keyID)
+        }
+        for id in windowOrder where presentedSet.contains(id) && seen.insert(id).inserted {
+            ordered.append(id)
+        }
+        for id in presented where seen.insert(id).inserted {
+            ordered.append(id)
+        }
+        return ordered
+    }
+
     /// The same, with the window in front first.
     var orderedWindowPages: [BrowserPagePool] {
-        // The window server knows the order, and answers in milliseconds.
-        guard windows.count > 1 else { return openWindowPages }
-        let order = NSApp.orderedWindows
-        let place = { (pool: BrowserPagePool) in
-            pool.presentationWindow.flatMap { order.firstIndex(of: $0) } ?? order.endIndex
+        orderedWindowIDs.compactMap { windows[$0]?.pages }
+    }
+
+    private func trackedWindowID(for window: NSWindow) -> UUID? {
+        if let privatePages, privatePages.presentationWindow === window { return privatePages.windowID }
+        return windows.first(where: { $0.value.window === window })?.key
+    }
+
+    private func bringToFront(_ id: UUID) {
+        windowOrder.removeAll { $0 == id }
+        windowOrder.insert(id, at: 0)
+    }
+
+    private func appendIfAbsent(_ id: UUID) {
+        if !windowOrder.contains(id) { windowOrder.append(id) }
+    }
+
+    private func noteWindowFocused(_ window: NSWindow) {
+        guard let id = trackedWindowID(for: window) else { return }
+        bringToFront(id)
+    }
+
+    private func noteWindowSentToBack(_ window: NSWindow) {
+        guard let id = trackedWindowID(for: window) else { return }
+        windowOrder.removeAll { $0 == id }
+        windowOrder.append(id)
+    }
+
+    func notePrivateWindowAttached(_ window: NSWindow) {
+        guard let privatePages else { return }
+        if window.isKeyWindow || window.isMainWindow {
+            bringToFront(privatePages.windowID)
+        } else {
+            appendIfAbsent(privatePages.windowID)
         }
-        return openWindowPages.sorted { place($0) < place($1) }
+    }
+
+    func notePrivateWindowClosed() {
+        guard let privatePages else { return }
+        windowOrder.removeAll { $0 == privatePages.windowID }
     }
 
     func preparePresentation(_ window: NSWindow, for id: UUID) {
@@ -91,10 +204,16 @@ final class BrowserMacWindowCoordinator {
         model.window = window
         model.pages.bindNativeWindow(window)
         model.browser.closesWithLastTab = { [weak window] in window?.performClose(nil) }
+        if window.isKeyWindow || window.isMainWindow {
+            bringToFront(id)
+        } else {
+            appendIfAbsent(id)
+        }
         return windows[id] === model
     }
 
     func closeWindow(_ id: UUID) {
+        windowOrder.removeAll { $0 == id }
         guard let model = windows.removeValue(forKey: id) else { return }
         if model.isTemporary {
             model.pages.closeWindowWorkspace()
@@ -195,6 +314,7 @@ final class BrowserMacWindowCoordinator {
         destination.pages.select()
         destination.pages.setWindowFocused(true)
         destination.window?.makeKeyAndOrderFront(nil)
+        bringToFront(destination.id)
         return true
     }
 }
