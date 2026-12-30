@@ -253,21 +253,26 @@ final class WebKitEngineBinding: EngineBinding {
                 forProfile: creation.profileID, websiteDataStore: store, contentRuleLists: contentRuleLists,
                 preferredContentMode: BrowserPlatformWebKit.preferredContentMode,
                 decorate: BrowserPlatformWebKit.decorate)
-        if popup == nil {
-            // Popups reuse the opener's controller and its installed media bridge.
-            _ = WebKitMediaActivityBridge.install(in: configuration.userContentController) { [weak self] message in
-                self?.mediaActivityMayHaveChanged(in: message.webView)
+        if popup != nil {
+            // WebKit hands a popup its opener's controller. One of its own keeps `window.opener`, and neither page's
+            // rules, scripts or bridges reach the other.
+            configuration.userContentController = WKUserContentController()
+            contentRuleLists.forEach(configuration.userContentController.add)
+            BrowserPlatformWebKit.decorate(configuration)
+        }
+        _ = WebKitMediaActivityBridge.install(in: configuration.userContentController) { [weak self] message in
+            self?.mediaActivityMayHaveChanged(in: message.webView)
+        }
+        let isHiddenCopy = isHiddenTransientRequest(creation.pageID)
+        if isHiddenCopy { hiddenPageIDs.insert(creation.pageID) }
+        if !creation.isPrivate {
+            // A popup runs extensions only where its opener, whose configuration it has, does.
+            if popup == nil ? !isHiddenCopy : configuration.runsWebExtensions {
+                extensions?.prepare(configuration, for: creation.profileID, store: store)
             }
-            let isHiddenCopy = isHiddenTransientRequest(creation.pageID)
-            if isHiddenCopy { hiddenPageIDs.insert(creation.pageID) }
-            if !creation.isPrivate {
-                if !isHiddenCopy {
-                    extensions?.prepare(configuration, for: creation.profileID, store: store)
-                }
-                #if os(macOS)
-                    if let space { BrowserVisitedLinkStyler.share(in: space.id, configuration) }
-                #endif
-            }
+            #if os(macOS)
+                if popup == nil, let space { BrowserVisitedLinkStyler.share(in: space.id, configuration) }
+            #endif
         }
         let hasSpace = space != nil
         return WebKitEnginePage(
@@ -278,7 +283,7 @@ final class WebKitEngineBinding: EngineBinding {
                 guard hasSpace, let core = self?.core else { return true }
                 return core.state.blocksContent(on: url.flatMap(SiteOrigin.init(url:)))
             },
-            ownsUserContentController: popup == nil, isPrivate: creation.isPrivate, restoring: creation.restoreState,
+            isPopup: popup != nil, isPrivate: creation.isPrivate, restoring: creation.restoreState,
             popupWindowGeometry: popup?.geometry)
     }
 
@@ -430,6 +435,13 @@ extension WebKitEngineBinding: CorePromptHost {
     func ask(_ asked: DownloadApprovalAsked) {}
     func ask(_ asked: QuitWithDownloadsAsked) {}
     func dismiss(_ settled: PromptSettled) { dismissals.removeValue(forKey: settled.promptID)?.dismiss() }
+}
+
+extension WKWebViewConfiguration {
+    fileprivate var runsWebExtensions: Bool {
+        guard #available(macOS 15.4, *) else { return false }
+        return webExtensionController != nil
+    }
 }
 
 extension Engines {

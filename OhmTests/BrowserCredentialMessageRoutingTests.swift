@@ -3,9 +3,9 @@ import XCTest
 
 @testable import Ohm
 
-/// A popup shares its opener's `WKUserContentController`, so the opener's user
-/// scripts run inside the popup's document and post to the opener's handlers.
-/// These cover the sender-identity guard that keeps a page from acting on — and
+/// A web view that shares a page's `WKUserContentController`, as WebKit has a
+/// popup do until Ohm gives it one of its own, runs the page's user scripts in
+/// its document and posts to the page's handlers. These cover the sender-identity guard that keeps a page from acting on — and
 /// attributing — another web view's messages.
 @MainActor
 final class BrowserCredentialMessageRoutingTests: XCTestCase {

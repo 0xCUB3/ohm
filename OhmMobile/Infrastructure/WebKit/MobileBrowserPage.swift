@@ -105,6 +105,8 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     @ObservationIgnored var cosmeticFilters: BrowserCosmeticFilterSession?
     @ObservationIgnored let elementPicker = BrowserElementPicker()
     @ObservationIgnored private(set) lazy var blockedRequests = BrowserBlockedRequests(page: corePage)
+    @ObservationIgnored private(set) lazy var scriptlets = BrowserPageScriptletSession(
+        core: downloadCenter.core, spaceID: spaceID)
     @ObservationIgnored let linkPeekPressCoordinator = MobileLinkPeekPressCoordinator()
     @ObservationIgnored private lazy var peekFeedback = UIImpactFeedbackGenerator(style: .soft)
     @ObservationIgnored var downloadSourceStore = BrowserDownloadSourceStore()
@@ -122,8 +124,6 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     @ObservationIgnored private var userActivityHandler: (() -> Void)?
     @ObservationIgnored let httpAuthenticationSession: BrowserHTTPAuthenticationSession
     @ObservationIgnored private let contentRuleSession: BrowserPageContentRuleSession
-    /// False for popups, which share the opener's `WKUserContentController`.
-    @ObservationIgnored private let ownsUserContentController: Bool
 
     // MARK: - Initializers
 
@@ -171,7 +171,6 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         credentialSession = BrowserCredentialSession(
             spaceID: space.id, core: downloadCenter.core, supportsAccess: allowsCredentialAccess,
             isEnabled: isCredentialAccessEnabled, httpAuthentication: httpAuthenticationSession)
-        ownsUserContentController = webKitPage.ownsUserContentController
         self.webKitPage = webKitPage
         enginePage = webKitPage.makeEnginePage()
         webView = webKitPage.webView
@@ -224,7 +223,6 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     // MARK: - Actions - Bridges
 
     private func installBridges(allowsCredentialAccess: Bool) {
-        guard ownsUserContentController else { return }
         let controller = webView.configuration.userContentController
         _ = MobileLinkActivationContentBridge.install(in: controller) { [weak self] in
             self?.receiveLinkActivationMessage($0)
@@ -282,7 +280,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
 
     func monitorUserActivity(_ handler: @escaping () -> Void) {
         userActivityHandler = handler
-        guard ownsUserContentController, !monitorsUserActivity else { return }
+        guard !monitorsUserActivity else { return }
         monitorsUserActivity = true
         _ = BrowserUserActivityBridge.install(in: webView.configuration.userContentController) { [weak self] in
             self?.userActivityHandler?()
@@ -324,7 +322,6 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     }
     private func tearDownWebView() {
         enginePage.close()
-        contentRuleSession.stop()
         faviconSession.stop()
         sitePermissionSession.resetMediaGrants()
         sitePermissionRequests.endPresentation()
@@ -355,7 +352,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         policy: ContentBlockingPolicy, balancedRuleLists: [WKContentRuleList],
         activation: BrowserContentRuleListActivation = .onNextNavigation
     ) {
-        refreshScriptlets()
+        scriptlets.blockingMayHaveChanged(in: webView.configuration.userContentController)
         contentRuleSession.apply(
             policy: policy, balancedRuleLists: balancedRuleLists, to: webView,
             reloadsImmediately: activation == .immediately && webView.url != nil)
@@ -520,7 +517,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
 
     // MARK: - Actions - Script messages
 
-    /// Popups share the opener's user content controller, so filter to own view.
+    /// Whether this page's own web view sent `scriptMessage`.
     private func isOwnScriptMessage(_ scriptMessage: WKScriptMessage) -> Bool { scriptMessage.webView === webView }
     private func receiveLinkActivationMessage(_ message: WKScriptMessage) {
         guard isOwnScriptMessage(message),

@@ -1,14 +1,6 @@
 import WebKit
 
 extension BrowserPlatformPage {
-    // MARK: - Variables
-
-    /// The scriptlets of the page's content controller, or nil when WebKit
-    /// does not host the page.
-    var scriptlets: BrowserPageScriptletSession? {
-        webKitEnginePage?.controllerUse.scriptlets(core: downloadCenter.core, spaceID: spaceID)
-    }
-
     // MARK: - Actions - Content blocking
 
     /// Gives a main-frame navigation to `url` what blocks on its site, and
@@ -16,20 +8,21 @@ extension BrowserPlatformPage {
     /// loads it. `reuseIfSameOrigin` keeps the scriptlets of the page's frames
     /// when the site and its filter stay the same.
     func prepareContentBlocking(for url: URL, reuseIfSameOrigin: Bool = false) {
-        guard let webKitView, let webKitEnginePage else { return }
+        guard let webKitView else { return }
         contentRules?.navigating(to: url, in: webKitView)
-        let controller = webKitView.configuration.userContentController
-        if webKitEnginePage.ownsUserContentController {
-            scriptlets?.navigating(to: url, in: controller, reuseIfSameOrigin: reuseIfSameOrigin)
-        } else {
-            scriptlets?.popupNavigating(to: url, in: controller)
-        }
+        scriptlets.navigating(
+            to: url, in: webKitView.configuration.userContentController, reuseIfSameOrigin: reuseIfSameOrigin)
     }
 
-    /// Has the page's scriptlets follow whether its site blocks now.
-    func refreshScriptlets() {
-        guard let webKitView, webKitEnginePage?.ownsUserContentController == true else { return }
-        scriptlets?.blockingMayHaveChanged(in: webKitView.configuration.userContentController)
+    /// Reloads the page once the person used `blockingSwitch` at `url` and
+    /// what blocks was prepared, unless it moved elsewhere or its site was
+    /// switched back meanwhile.
+    func reload(after blockingSwitch: SiteContentBlockingSwitch, at url: URL, in core: OhmKernel) {
+        guard spaceID == blockingSwitch.spaceID, live.documentURL == url,
+            SiteContentBlockingSwitch(core: core, spaceID: spaceID, url: url)?.blocks == !blockingSwitch.blocks
+        else { return }
+        // Not the reload button's, which stops a page that is still loading.
+        reload()
     }
 
     func applyContentBlocking(

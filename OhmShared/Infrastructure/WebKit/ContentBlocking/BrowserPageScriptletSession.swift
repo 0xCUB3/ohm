@@ -6,9 +6,7 @@ import WebKit
 /// navigation installs what the core answers for the site it goes to, in place
 /// of the previous site's; a frame's adds what it answers for the frame's
 /// host, which runs only in frames of that host. The page's site decides
-/// whether Ohm blocks in any of them. Only a page that owns its user content
-/// controller installs them; a popup shares its opener's, and only takes them
-/// out for a site where Ohm blocks nothing.
+/// whether Ohm blocks in any of them.
 @MainActor
 final class BrowserPageScriptletSession {
     // MARK: - Types
@@ -133,19 +131,6 @@ final class BrowserPageScriptletSession {
             filterVersion(SiteOrigin(url: site)).blocks != appliedFilterVersion.blocks
         else { return }
         navigating(to: site, in: controller)
-    }
-
-    /// Takes every scriptlet out before a popup that shares `controller` loads
-    /// `url`, where Ohm blocks nothing: its opener's would run there, even
-    /// once the opener closed. The opener's next navigation installs its own.
-    func popupNavigating(to url: URL, in controller: WKUserContentController) {
-        guard let filterVersion, !filterVersion(SiteOrigin(url: url)).blocks, !installed.isEmpty || !frames.isEmpty
-        else { return }
-        remove(installed + frames.values.flatMap { $0 }, from: controller)
-        installed = []
-        frames = [:]
-        appliedOrigin = nil
-        appliedFilterVersion = nil
     }
 
     // MARK: - Actions - Scripts

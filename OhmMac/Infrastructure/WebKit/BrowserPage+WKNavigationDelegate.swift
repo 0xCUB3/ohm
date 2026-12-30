@@ -48,9 +48,7 @@ extension BrowserPage: WKNavigationDelegate {
     ) {
         if navigationAction.targetFrame?.isMainFrame == true {
             webKitAdapter?.webKitPage.engine.noteRestoredRequest(navigationAction.request)
-            if let url = navigationAction.request.url, url.isFileURL,
-                webKitAdapter?.ownsUserContentController == true
-            {
+            if let url = navigationAction.request.url, url.isFileURL {
                 Self.installNoteBridge(in: webView.configuration.userContentController)
             }
         }

@@ -10,8 +10,6 @@ import WebKit
 @MainActor
 final class BrowserPageContentRuleSession {
     private(set) var isActive: Bool
-    /// The rules the page wants for its site. A page that shares its controller
-    /// may find it holds none, where another of its pages shows a paused site.
     @ObservationIgnored private(set) var ruleLists: [WKContentRuleList]
     /// Whether the page's Space blocks at a URL's site.
     @ObservationIgnored private let blocksSite: @MainActor (URL?) -> Bool
@@ -19,8 +17,6 @@ final class BrowserPageContentRuleSession {
     /// the site it goes to.
     @ObservationIgnored private var policy: ContentBlockingPolicy?
     @ObservationIgnored private var balancedRuleLists: [WKContentRuleList]
-    /// The page's content controller, once the page first chose its rules.
-    @ObservationIgnored private var controllerUse: WebKitContentControllerUse?
 
     init(
         ruleLists: [WKContentRuleList],
@@ -75,24 +71,23 @@ final class BrowserPageContentRuleSession {
         install(for: url, in: webView, reloadsImmediately: false)
     }
 
-    /// Lets the pages that share the controller have the rules they want, once
-    /// this page is gone.
-    func stop() {
-        controllerUse?.leave(self)
-    }
-
     private func install(for url: URL?, in webView: WKWebView, reloadsImmediately: Bool) {
         let blocks = policy?.blocksContent == true && blocksSite(url)
-        let previous = ruleLists
         let desired = blocks ? balancedRuleLists : []
-        let changes = !previous.elementsEqual(desired, by: ===)
-        if changes {
-            ruleLists = desired
-            isActive = !desired.isEmpty
+        guard
+            ruleLists.count != desired.count
+                || !zip(ruleLists, desired).allSatisfy({ $0 === $1 })
+        else { return }
+
+        let controller = webView.configuration.userContentController
+        for ruleList in ruleLists {
+            controller.remove(ruleList)
         }
-        let use = controllerUse ?? .of(webView.configuration.userContentController)
-        controllerUse = use
-        use.apply(self, builtWith: previous)
-        if changes, reloadsImmediately { webView.reload() }
+        for ruleList in desired {
+            controller.add(ruleList)
+        }
+        ruleLists = desired
+        isActive = !desired.isEmpty
+        if reloadsImmediately { webView.reload() }
     }
 }

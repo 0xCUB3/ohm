@@ -101,9 +101,8 @@ extension BrowserPlatformPage {
 
     static var passkeyMessageHandlerName: String { "ohmWebAuthn" }
 
-    /// Answers the passkey bridge of this page's web view, or hands a
-    /// popup's message, which arrives through its opener's controller, to the
-    /// popup's own page.
+    /// Answers the passkey bridge of this page's web view, or hands another
+    /// web view's message to its own page.
     func receiveWebAuthnScriptMessage(_ scriptMessage: WKScriptMessage) {
         guard let webView = webKitView, let source = scriptMessage.webView else { return }
         if source !== webView {

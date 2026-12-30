@@ -19,11 +19,6 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
     var engine: any BrowserPageEngine { webKit }
     let enginePage: EnginePage
 
-    /// False when this page shares the opener's `WKUserContentController`, which
-    /// every popup does: WebKit copies the opener's configuration and the copy
-    /// keeps the same controller. Installing the same script message handler
-    /// twice on it throws, and removing one would strip it from the opener.
-    let ownsUserContentController: Bool
     var activeNavigation: WKNavigation?
     /// Tells the core what the page shows and what its navigations and icon
     /// do, once the page is attached.
@@ -102,7 +97,6 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
             additionalRuleList: contentRuleList,
             blocksSite: webKitPage.blocksSite
         )
-        ownsUserContentController = webKitPage.ownsUserContentController
         self.geolocationService = geolocationService
         self.recoverGeolocationSystemAuthorization = recoverGeolocationSystemAuthorization
     }
@@ -113,12 +107,10 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
         for page: BrowserPage,
         store: BrowserMediaSessionStore
     ) -> BrowserMediaSessionPageCoordinator? {
-        if ownsUserContentController {
-            _ = BrowserMediaSessionContentBridge.install(
-                in: webView.configuration.userContentController
-            ) { [weak page] message in
-                page?.receiveMediaSessionMessage(message)
-            }
+        _ = BrowserMediaSessionContentBridge.install(
+            in: webView.configuration.userContentController
+        ) { [weak page] message in
+            page?.receiveMediaSessionMessage(message)
         }
         return BrowserMediaSessionPageCoordinator(
             webView: webView, endpoint: page, store: store,
@@ -147,28 +139,23 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
         webView.allowsLinkPreview = true
         observeWebViewState()
         let controller = webView.configuration.userContentController
-        if ownsUserContentController {
-            controller.addUserScript(
-                WKUserScript(
-                    source: ProbeScript.compatibilityMainWorldScript(),
-                    injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
-        }
+        controller.addUserScript(
+            WKUserScript(
+                source: ProbeScript.compatibilityMainWorldScript(),
+                injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
         // Private and isolated launches split exactly like a standard one, and
-        // the bridge reports a destination rather than storing anything, so the
-        // only gate is the shared-controller one every bridge has: a popup runs
-        // its opener's scripts against its opener's handlers.
-        if ownsUserContentController {
-            page.installSharedContentBridges(
-                in: controller, allowsCredentialAccess: allowsCredentialAccess, installsPasskeyBridge: true)
-            _ = BrowserChallengeContentBridge.install(in: controller) { [weak page] message in
-                page?.receiveChallengeMessage(message)
-            }
-            BrowserLinkHoverContentBridge.install(in: controller)
-            BrowserLinkDragContentBridge.install(in: controller)
-            BrowserFirstPaintContentBridge.install(in: controller)
-            _ = BrowserLinkContextContentBridge.install(in: controller) { [weak page] message in
-                page?.receiveLinkContextMessage(message)
-            }
+        // the bridge reports a destination rather than storing anything, so
+        // nothing gates it.
+        page.installSharedContentBridges(
+            in: controller, allowsCredentialAccess: allowsCredentialAccess, installsPasskeyBridge: true)
+        _ = BrowserChallengeContentBridge.install(in: controller) { [weak page] message in
+            page?.receiveChallengeMessage(message)
+        }
+        BrowserLinkHoverContentBridge.install(in: controller)
+        BrowserLinkDragContentBridge.install(in: controller)
+        BrowserFirstPaintContentBridge.install(in: controller)
+        _ = BrowserLinkContextContentBridge.install(in: controller) { [weak page] message in
+            page?.receiveLinkContextMessage(message)
         }
         let dialogPresenter = page.dialogPresenter
         geolocationCoordinator = BrowserGeolocationCoordinator(
@@ -184,7 +171,7 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
                 recoverGeolocationSystemAuthorization
                 ?? { await dialogPresenter.recoverGeolocationSystemAuthorization() }
         )
-        if page.hostedNotificationCenter != nil, ownsUserContentController {
+        if page.hostedNotificationCenter != nil {
             _ = BrowserHostedWebNotificationContentBridge.install(
                 in: controller
             ) { [weak page] message in
@@ -217,7 +204,6 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
     func detach(from page: BrowserPage) {
         webKitPage.binding?.enginePages.agents.leave(webKitPage)
         enginePage.close()
-        contentRuleSession.stop()
         webView.linkHover = nil
         webView.linkDrag = nil
         webView.stopLoading()
@@ -245,7 +231,7 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
     }
 
     func monitorUserActivity(for page: BrowserPage) {
-        guard ownsUserContentController, !monitorsUserActivity else { return }
+        guard !monitorsUserActivity else { return }
         monitorsUserActivity = true
         _ = BrowserUserActivityBridge.install(
             in: webView.configuration.userContentController

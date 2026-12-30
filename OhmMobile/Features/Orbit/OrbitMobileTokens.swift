@@ -400,7 +400,7 @@ struct OrbitMobilePeekOverlay: View {
                     guard (try? browser.core.send(blocking.intent)) != nil else { return }
                     Task {
                         await pages.reconcileContentBlocking()
-                        page?.reload()
+                        if let url { page?.reload(after: blocking, at: url, in: browser.core) }
                     }
                 }
                 .labelStyle(.titleAndIcon)

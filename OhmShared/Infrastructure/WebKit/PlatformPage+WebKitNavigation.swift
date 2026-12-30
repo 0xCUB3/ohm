@@ -123,9 +123,7 @@ extension BrowserPlatformPage {
             let load: @MainActor () -> Void = { [self] in
                 // Same-origin history traversals skip redundant scriptlet FFI.
                 if let url,
-                    alreadyPrepared
-                        || isBackForward && webKitPage?.ownsUserContentController == true
-                            && scriptlets?.reuseIfSameOrigin(for: url) == true
+                    alreadyPrepared || isBackForward && scriptlets.reuseIfSameOrigin(for: url)
                 {
                     prepareContentBlocking(for: url, reuseIfSameOrigin: true)
                 } else {
@@ -136,10 +134,8 @@ extension BrowserPlatformPage {
             guard let webKitPage, let contentRules else { return load() }
             webKitPage.whenProtected(for: url, in: contentRules, proceed: load)
             return
-        } else if navigationAction.targetFrame != nil, let url = navigationAction.request.url,
-            webKitPage?.ownsUserContentController == true
-        {
-            scriptlets?.navigatingFrame(to: url, in: webView.configuration.userContentController)
+        } else if navigationAction.targetFrame != nil, let url = navigationAction.request.url {
+            scriptlets.navigatingFrame(to: url, in: webView.configuration.userContentController)
         }
         decisionHandler(.allow)
     }
@@ -365,7 +361,7 @@ extension BrowserPlatformPage {
 
     // MARK: - Actions - Shared Script Message Routing
 
-    /// Forwards a script message from a popup sharing this page's controller to its owning page.
+    /// Forwards a script message a web view other than this page's posted to the page that owns it.
     func forwardForeignScriptMessage(
         _ scriptMessage: WKScriptMessage, in webView: WKWebView, using handler: (any WebKitPageHosting) -> Void
     ) -> Bool {

@@ -373,6 +373,8 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// Where the activity of the local dev page's document starts, after all that earlier ones left.
     @ObservationIgnored private(set) var devDocumentStart = DevActivityPlace()
     @ObservationIgnored private var followsAskAccess = false
+    @ObservationIgnored private(set) lazy var scriptlets = BrowserPageScriptletSession(
+        core: downloadCenter.core, spaceID: spaceID)
     @ObservationIgnored let profileID: UUID
     @ObservationIgnored let spaceName: String
     @ObservationIgnored let externalSchemeCoordinator: BrowserExternalSchemeCoordinator

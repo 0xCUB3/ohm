@@ -7,9 +7,8 @@ extension BrowserFirstPaintContentBridge {
     private static let userScript = WKUserScript(
         source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: contentWorld)
 
-    /// Installs the bridge in every main document `controller` serves. A
-    /// popup shares its opener's controller, so the report goes to the page
-    /// that owns the web view it came from.
+    /// Installs the bridge in every main document `controller` serves. The
+    /// report goes to the page that owns the web view it came from.
     static func install(in controller: WKUserContentController) {
         controller.installContentBridge(name: messageHandlerName, userScript: userScript, contentWorld: contentWorld) {
             message in
