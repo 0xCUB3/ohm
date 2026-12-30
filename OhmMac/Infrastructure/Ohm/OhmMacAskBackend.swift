@@ -1160,7 +1160,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let server = session.host.server
         let personWait = session.host.dispatcher.personWait
         let isOnDevice = session.active.transport.kind == .foundationModels
-        let request = HarnessRequest(
+        var request = HarnessRequest(
             sessionID: session.active.sessionID,
             prompt: prompt,
             resumeFallbackPrompt: resumeFallbackPrompt,
@@ -1185,6 +1185,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
             isWaitingForPerson: { [personWait] in personWait.isWaiting },
             runTool: isOnDevice ? toolRunner(of: threadID, on: session.host.dispatcher) : nil,
             questionHandler: { [weak self] in await self?.askQuestion($0, threadID: threadID) ?? .cancelled })
+        // A locked Space counts as private here.
+        if !isOnDevice, !policy.isPrivateSpace { request.userMCPServers = OhmMCPServerStore.ohm.enabledServers() }
         guard let now = request.folderInstructions else { return request }
         guard let folder = transports[threadID]?.folder, folder.told.folder == now.folder else {
             transports[threadID]?.folder = (now, now, now)

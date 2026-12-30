@@ -88,7 +88,7 @@ struct AgentRuntimeHardeningTests {
                 ohmPath: "ohm",
                 baseMCPArgs: ["mcp"],
                 request: socketRequest,
-                writer: { _, _, _, _ in throw ConfigFailure() }
+                writer: { _, _, _, _, _ in throw ConfigFailure() }
             )
         }
 
@@ -188,7 +188,7 @@ struct AgentRuntimeHardeningTests {
             ],
         ]
         for toolCall in spoofedCases {
-            #expect(!ACPHarness.isOhmMCPToolCall(toolCall), "Should reject \(toolCall)")
+            #expect(!ACPHarness.isOhmMCPToolCall(toolCall, wrapsMCPCalls: true), "Should reject \(toolCall)")
             let params: [String: Any] = [
                 "toolCall": toolCall,
                 "options": [
@@ -212,8 +212,10 @@ struct AgentRuntimeHardeningTests {
             "kind": "execute",
             "rawInput": ["ServerName": "ohm", "ToolName": "browser_search"],
         ]
-        #expect(ACPHarness.isOhmMCPToolCall(verified))
-        #expect(!ACPHarness.isOhmMCPToolCall(verified, hasOhmMCP: false))
+        // Only Antigravity's own wrapper picks the server by its input.
+        #expect(ACPHarness.isOhmMCPToolCall(verified, wrapsMCPCalls: true))
+        #expect(!ACPHarness.isOhmMCPToolCall(verified))
+        #expect(!ACPHarness.isOhmMCPToolCall(verified, hasOhmMCP: false, wrapsMCPCalls: true))
         let allowReply = await ACPHarness.reply(
             toAgentRequest: "session/request_permission", id: 2,
             params: [
@@ -224,7 +226,8 @@ struct AgentRuntimeHardeningTests {
                 ],
             ],
             for: HarnessRequest(
-                prompt: "", workingDirectory: URL(filePath: "/tmp"), permissionMode: .guardMode, mcpSocketPath: "/x")
+                prompt: "", workingDirectory: URL(filePath: "/tmp"), permissionMode: .guardMode, mcpSocketPath: "/x"),
+            wrapsMCPCalls: true
         ).payload
         #expect(
             ((allowReply["result"] as? [String: Any])?["outcome"] as? [String: Any])?["optionId"] as? String == "allow")
