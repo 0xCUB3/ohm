@@ -555,7 +555,9 @@ extension AskSessionStore {
         of thread: BrowserAskThread, subagents summary: AskSubagentSummary
     ) -> BrowserAskLifecycleState {
         if thread.hostDeviceID != nil, thread.runningTurn?.isReconnecting == true { return .unreachable }
-        if thread.pendingApproval != nil || thread.hasPendingPrompt || summary.hasChildPendingApproval {
+        if thread.pendingApproval != nil || thread.hasPendingPrompt || summary.hasChildPendingApproval
+            || thread.leftToPerson != nil
+        {
             return .needsInput
         }
         if thread.isRunning { return .working }
