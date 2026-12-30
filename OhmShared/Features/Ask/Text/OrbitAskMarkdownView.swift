@@ -17,6 +17,8 @@ struct OrbitAskMarkdownView: View, Equatable {
 
     @Environment(\.orbitAskFound) private var found
     @Environment(\.orbitAskLinks) private var links
+    @Environment(\.orbitAskFileOpener) private var fileOpener
+    @Environment(\.orbitAskHostFiles) private var hostFiles
 
     private var metrics: OrbitAskTextMetrics { OrbitAskTextMetrics(size: fontSize) }
 
@@ -28,43 +30,29 @@ struct OrbitAskMarkdownView: View, Equatable {
     // MARK: - Body
 
     var body: some View {
-        let pieces = OrbitAskMarkdown.rendered(of: text, about: page, cachesPrefix: cachesPrefix)
-        let offsets = found.current == nil ? [] : pieceOffsets(for: pieces.pieces)
+        let prose = OrbitAskProse(metrics: metrics, colorScheme: .light, isMuted: isMuted, links: isMuted ? nil : links)
+        let pieces = prose.reply(text, about: page, cachesPrefix: cachesPrefix)
+        let filesApart = fileOpener != nil && hostFiles != nil
+        let offsets =
+            found.current == nil ? [] : prose.pieceOffsets(for: pieces, words: found.words, filesApart: filesApart)
         VStack(alignment: .leading, spacing: metrics.blockSpacing) {
             ForEach(pieces.indices, id: \.self) { index in
                 switch pieces[index] {
                 case .blocks(let blocks):
-                    OrbitAskBlocksView(
-                        preceding: pieces.precedingText(at: index), blocks: blocks, metrics: metrics, isMuted: isMuted
-                    )
-                    .equatable()
-                    .environment(\.orbitAskFound, found.current == nil ? found : found.after(offsets[index]))
+                    let preceding = pieces.precedingText(at: index)
+                    if !blocks.isEmpty || !preceding.isEmpty {
+                        OrbitAskBlocksView(
+                            preceding: preceding, blocks: blocks, metrics: metrics, isMuted: isMuted,
+                            filesApart: filesApart
+                        )
+                        .equatable()
+                        .environment(\.orbitAskFound, found.current == nil ? found : found.after(offsets[index]))
+                    }
                 case .visual(let block):
                     OrbitAskVisualView(block: block, fontSize: fontSize).modifier(OrbitAskEaseIn())
                 }
             }
         }
-    }
-
-    // MARK: - Actions - Finding
-
-    /// Prefix-sum of Find in Chat match counts before each piece.
-    private func pieceOffsets(for pieces: [OrbitAskMarkdown.Piece]) -> [Int] {
-        let prose = OrbitAskProse(
-            metrics: OrbitAskTextMetrics(size: 14), colorScheme: .light, links: isMuted ? nil : links)
-        var offsets: [Int] = []
-        offsets.reserveCapacity(pieces.count)
-        var total = 0
-        for piece in pieces {
-            offsets.append(total)
-            guard case .blocks(let blocks) = piece else { continue }
-            for section in prose.sections(of: blocks) {
-                for text in prose.findable(in: section) {
-                    total += OrbitAskTextView.places(of: found.words, in: text).count
-                }
-            }
-        }
-        return offsets
     }
 
     // MARK: - Actions - Copying
@@ -110,17 +98,16 @@ private struct OrbitAskBlocksView: View, Equatable {
     let blocks: [BrowserAskMathParser.Block]
     let metrics: OrbitAskTextMetrics
     let isMuted: Bool
+    let filesApart: Bool
 
     @State private var prefix = OrbitAskProse.Prefix()
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.orbitAskFound) private var found
     @Environment(\.orbitAskLinks) private var links
-    @Environment(\.orbitAskFileOpener) private var fileOpener
-    @Environment(\.orbitAskHostFiles) private var hostFiles
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.preceding == rhs.preceding && lhs.blocks == rhs.blocks && lhs.metrics == rhs.metrics
-            && lhs.isMuted == rhs.isMuted
+            && lhs.isMuted == rhs.isMuted && lhs.filesApart == rhs.filesApart
     }
 
     private var prose: OrbitAskProse {
@@ -132,7 +119,7 @@ private struct OrbitAskBlocksView: View, Equatable {
 
     var body: some View {
         let sections = prose.sections(
-            of: blocks, filesApart: fileOpener != nil && hostFiles != nil, preceding: preceding, cache: prefix)
+            of: blocks, filesApart: filesApart, preceding: preceding, cache: prefix)
         let offsets = found.current == nil ? [] : sectionOffsets(for: sections)
         VStack(alignment: .leading, spacing: metrics.blockSpacing) {
             ForEach(sections.indices, id: \.self) { index in

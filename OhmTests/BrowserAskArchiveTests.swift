@@ -3090,6 +3090,79 @@ final class BrowserAskArchiveTests: XCTestCase {
             ])
     }
 
+    func testReplyPicturesPreferEmbedsAndKeepDistinctLinksAcrossPieces() {
+        let store = makeStore()
+        let sites = OrbitAskSites(core: OhmKernel.hostingPages()) { _ in false }
+        for remote in [false, true] {
+            let links = OrbitAskLinks(
+                sites: sites, ask: store, turn: makeTurn(), threadID: UUID(), spaceID: nil,
+                workspacePath: "/work", isRemote: remote)
+            let prose = OrbitAskProse(metrics: .init(size: 14), colorScheme: .light, links: links)
+            func pictures(_ text: String) -> [BrowserAskMathParser.Picture] {
+                let reply = prose.reply(text)
+                return reply.pieces.flatMap { piece -> [BrowserAskMathParser.Picture] in
+                    guard case .blocks(let blocks) = piece else { return [] }
+                    let sections = prose.sections(of: blocks, filesApart: remote)
+                    return sections.flatMap { section -> [BrowserAskMathParser.Picture] in
+                        if case .block(.pictures(let pictures)) = section { return pictures }
+                        if case .file = section { XCTFail("A duplicate picture became a file row") }
+                        if case .text = section { XCTFail("A standalone image link became prose") }
+                        return []
+                    }
+                }
+            }
+            let embed = "![Chart](file:///work/chart%201.png)"
+            let link = "[Download](plots/../chart%201.png)"
+            let other = "[Other](b.png)"
+            let chart = BrowserAskMathParser.Picture(name: "Chart", source: "file:///work/chart%201.png")
+            let second = BrowserAskMathParser.Picture(name: "Other", source: remote ? "b.png" : "/work/b.png")
+            XCTAssertEqual(pictures("\(embed)\n\n\(link)"), [chart])
+            XCTAssertEqual(pictures("\(link)\n\n\(embed)"), [chart])
+            XCTAssertEqual(pictures("![Other](b.png)\n\n[Download](/work/b.png)"), [second])
+            XCTAssertEqual(pictures(other), [second])
+            XCTAssertEqual(pictures("\(embed)\n\n\(link) \(other)\n\n---\n\n[Again](/work/b.png)"), [chart, second])
+            XCTAssertEqual(pictures("![A](/tmp/a.png)\n[Download](file:///tmp/a.png)").map(\.name), ["A"])
+            XCTAssertEqual(pictures("\(other)\n\n[Again](./b.png)"), [second])
+            XCTAssertEqual(pictures("![A](~/a.png)\n\n[Download](\(NSHomeDirectory())/a.png)").map(\.name), ["A"])
+        }
+    }
+
+    func testStreamingReplyKeepsInlineDownloadSearchableWhenAnEmbedArrives() throws {
+        let prose = OrbitAskProse(metrics: .init(size: 14), colorScheme: .light)
+        let first = "Here is the meme ([download](/tmp/a.png)).\n\nMore text"
+        let prefix = OrbitAskProse.Prefix()
+        func sections(_ reply: OrbitAskMarkdown.Rendered) throws -> [OrbitAskProse.Section] {
+            guard case .blocks(let blocks) = reply[0] else { throw CocoaError(.formatting) }
+            return prose.sections(of: blocks, preceding: reply.precedingText(at: 0), cache: prefix)
+        }
+        let before = prose.reply(first, cachesPrefix: true)
+        XCTAssertEqual(try sections(before).count, 3)
+        let text = first + "\n\n![Meme](/tmp/a.png)\n\n[download](/tmp/a.png)\n\ndownload again"
+        let reply = prose.reply(text, cachesPrefix: true)
+        let rendered = try sections(reply)
+        XCTAssertEqual(rendered.count, 1)
+        guard case .text(let parts) = rendered.first else { return XCTFail("The sentence was lost") }
+        let sentence = try XCTUnwrap(parts.first)
+        let range = (sentence.string as NSString).range(of: "download")
+        let index = try XCTUnwrap(Range(range)?.lowerBound)
+        let url = try XCTUnwrap(sentence.attribute(.link, at: index, effectiveRange: nil) as? URL)
+        XCTAssertEqual(url.path, "/tmp/a.png")
+        XCTAssertEqual(prose.pieceOffsets(for: reply, words: "download", filesApart: true), [0, 1, 1])
+        let finder = OrbitAskFinder()
+        finder.isShown = true
+        finder.words = "download"
+        finder.look(in: [makeTurn(reply: text)]) { _ in nil }
+        XCTAssertEqual(finder.places.count, 2)
+    }
+
+    func testMadeFilesRecognizesEmbeddedAndLinkedWorkspacePictures() {
+        let source = "![Plot](./plots/../chart%201.png)\n\n[Download](file:///work/a%20b.png)\n\n![B](~/b.png)"
+        XCTAssertEqual(
+            OrbitAskMarkdown.shownPaths(in: source, workspacePath: "/work"),
+            ["/work/chart 1.png", "/work/a b.png", NSHomeDirectory() + "/b.png"])
+        XCTAssertEqual(OrbitAskMarkdown.files(in: source), [NSHomeDirectory() + "/b.png"])
+    }
+
     func testALinkWithAnIconIsCopiedAndFoundAsTheReplyWroteIt() {
         let store = makeStore()
         let sites = OrbitAskSites(core: OhmKernel.hostingPages()) { _ in false }

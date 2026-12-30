@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "ask-duplicate-reply-images",
+      "category": "fixed",
+      "message": "Images will no longer appear twice in replies to your questions in Ask.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}
