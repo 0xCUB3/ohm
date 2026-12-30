@@ -433,6 +433,15 @@ final class WebKitExtensionTests: XCTestCase {
             extStore.hasRegisteredTab(for: tabPage.corePage.id, in: space.profileID),
             "Normal tabs opened through the core must register with WebKitExtensionProfile.")
 
+        // A window a page opens has its own content controller and keeps its opener's extensions.
+        let popup = try XCTUnwrap(
+            tabPage.webKitEnginePage?.offer(
+                WebKitPopup(configuration: tabPage.webView.configuration),
+                for: URLRequest(url: URL(string: "about:blank")!), foreground: false))
+        let (kept, given) = (popup.webView.configuration, tabPage.webView.configuration)
+        XCTAssertTrue(kept.webExtensionController === given.webExtensionController)
+        XCTAssertFalse(kept.userContentController === given.userContentController)
+
         // Opening a `.hidden` transient copy skips both WKWebExtensionController and tab registration.
         let hiddenLease = try XCTUnwrap(
             pool.makeTransientPageLease(
@@ -454,8 +463,7 @@ final class WebKitExtensionTests: XCTestCase {
         configuration.websiteDataStore = .nonPersistent()
         let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: configuration)
         let page = WebKitEnginePage(
-            id: id, profileID: UUID(), webView: webView, contentRuleLists: [],
-            ownsUserContentController: true, isPrivate: isPrivate)
+            id: id, profileID: UUID(), webView: webView, contentRuleLists: [], isPrivate: isPrivate)
         page.binding = binding
         return page
     }

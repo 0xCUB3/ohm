@@ -117,22 +117,15 @@ extension BrowserPlatformPage {
             prepareStorefront(for: url)
             let isBackForward = navigationAction.navigationType == .backForward
             // `prepareToLoad` already prepared this exact app-initiated URL
-            // right before calling `webView.load`, so avoid repeating it.
+            // right before calling `webView.load`, so only what blocks is asked
+            // about again: the site may have been paused since.
             let alreadyPrepared = url != nil && url == appInitiatedURL
             let load: @MainActor () -> Void = { [self] in
-                if alreadyPrepared {
-                    if let url, let contentRules { contentRules.navigating(to: url, in: webView) }
-                } else if isBackForward, let url, scriptlets.reuseIfSameOrigin(for: url) {
-                    // Always keep content-rule invalidation active while letting
-                    // same-origin history traversals skip redundant scriptlet FFI.
-                    if let contentRules { contentRules.navigating(to: url, in: webView) }
-                    if webKitPage?.ownsUserContentController == true {
-                        scriptlets.navigating(
-                            to: url,
-                            in: webView.configuration.userContentController,
-                            reuseIfSameOrigin: true
-                        )
-                    }
+                // Same-origin history traversals skip redundant scriptlet FFI.
+                if let url,
+                    alreadyPrepared || isBackForward && scriptlets.reuseIfSameOrigin(for: url)
+                {
+                    prepareContentBlocking(for: url, reuseIfSameOrigin: true)
                 } else {
                     prepareForNavigation(to: url)
                 }
@@ -141,9 +134,7 @@ extension BrowserPlatformPage {
             guard let webKitPage, let contentRules else { return load() }
             webKitPage.whenProtected(for: url, in: contentRules, proceed: load)
             return
-        } else if navigationAction.targetFrame != nil, let url = navigationAction.request.url,
-            webKitPage?.ownsUserContentController == true
-        {
+        } else if navigationAction.targetFrame != nil, let url = navigationAction.request.url {
             scriptlets.navigatingFrame(to: url, in: webView.configuration.userContentController)
         }
         decisionHandler(.allow)
@@ -268,13 +259,13 @@ extension BrowserPlatformPage {
         credentialState.didStartNavigation()
     }
 
-    /// Applies shared commit bookkeeping and returns `false` if a restore reload replaced this commit.
+    /// Applies shared commit bookkeeping and returns `false` if a reload replaced this commit.
     func commitWebKitNavigation(
         _ navigation: WKNavigation?, in webView: WKWebView, reporter: EnginePageReporter?,
         beforeHistoryCommit: () -> Void = {}
     ) -> Bool {
         guard isCurrentNavigation(navigation) else { return false }
-        if let reload = webKitEngine?.reloadAfterRestoreIfNeeded() {
+        if let reload = webKitEngine?.reloadOnCommitIfNeeded() {
             activeNavigation = reload
             return false
         }
@@ -329,7 +320,7 @@ extension BrowserPlatformPage {
 
     /// Resets per-document state shared by macOS and iOS after the web content process terminates.
     func resetForWebContentProcessTermination() {
-        webKitEngine?.cancelPendingRestoreReload()
+        webKitEngine?.cancelReloadOnCommit()
         sitePermissionSession.resetMediaGrants()
         sitePermissionRequests.cancelAll()
         translation.reset()
@@ -347,7 +338,7 @@ extension BrowserPlatformPage {
     ) {
         // A late WebKit callback must not reach the reporter of a replacement engine.
         guard webView === webKitView else { return }
-        webKitEngine?.cancelPendingRestoreReload()
+        webKitEngine?.cancelReloadOnCommit()
         if isCurrentNavigation(navigation) {
             navigationHistory.clearPendingLink()
             #if os(macOS)
@@ -370,7 +361,7 @@ extension BrowserPlatformPage {
 
     // MARK: - Actions - Shared Script Message Routing
 
-    /// Forwards a script message from a popup sharing this page's controller to its owning page.
+    /// Forwards a script message a web view other than this page's posted to the page that owns it.
     func forwardForeignScriptMessage(
         _ scriptMessage: WKScriptMessage, in webView: WKWebView, using handler: (any WebKitPageHosting) -> Void
     ) -> Bool {

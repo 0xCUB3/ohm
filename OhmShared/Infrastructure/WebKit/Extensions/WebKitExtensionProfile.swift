@@ -100,7 +100,7 @@ final class WebKitExtensionProfile {
         try controller.load(context)
         contexts[record.id] = context
         for tab in tabs.values {
-            guard let page = tab.page, page.ownsUserContentController else { continue }
+            guard let page = tab.page else { continue }
             WebKitExtensionPageScripts.install(in: page.webView.configuration.userContentController)
         }
         if current.isNew == true { update(record.id) { $0.isNew = nil } }

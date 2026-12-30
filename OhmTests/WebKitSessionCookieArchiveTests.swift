@@ -83,8 +83,7 @@ final class WebKitSessionCookieArchiveTests: XCTestCase {
 
         let page = binding.keep(
             WebKitEnginePage(
-                id: UUID(), profileID: profileID, webView: webView, contentRuleLists: [],
-                ownsUserContentController: true, isPrivate: false))
+                id: UUID(), profileID: profileID, webView: webView, contentRuleLists: [], isPrivate: false))
         let navigationStarted = expectation(description: "navigation starts after session cookie restore")
         delegate.onNavigation = { navigationStarted.fulfill() }
 

@@ -183,7 +183,7 @@ final class BrowserNavigationPolicyTests: XCTestCase {
         configuration.websiteDataStore = .nonPersistent()
         let page = WebKitEnginePage(
             id: UUID(), profileID: UUID(), webView: WKWebView(frame: .zero, configuration: configuration),
-            contentRuleLists: [], ownsUserContentController: true, isPrivate: true)
+            contentRuleLists: [], isPrivate: true)
         let binding = WebKitEngineBinding(keepsProfilesInMemory: true)
         let downloads = binding.downloads
 

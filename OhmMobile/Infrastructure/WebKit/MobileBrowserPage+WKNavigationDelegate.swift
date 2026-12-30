@@ -39,7 +39,7 @@ extension MobileBrowserPage: WKNavigationDelegate {
         let followsLinkTap = navigationAction.navigationType == .linkActivated
         if navigationAction.targetFrame?.isMainFrame == true {
             mainFrameFollowsLinkTap = followsLinkTap
-            webKitPage.engine.noteRestoredRequest(navigationAction.request)
+            webKitPage.engine.noteRequest(navigationAction.request)
         }
         // A new-tab link to a file downloads from this page, so no tab slides
         // in only to close again once the file arrives. If a web page answers

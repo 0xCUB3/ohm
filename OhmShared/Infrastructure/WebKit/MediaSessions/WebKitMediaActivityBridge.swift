@@ -4,9 +4,7 @@ import WebKit
 /// Tells WebKit's binding each time media in one of its pages, in any frame,
 /// starts, stops or ends, so the page reports the media it runs to the core as
 /// it changes. The message carries nothing: WebKit itself answers what the
-/// page runs. It runs in Ohm's world, which the page's scripts cannot
-/// reach, and a popup that shares its opener's controller posts through the
-/// opener's handler, which knows the popup by its web view.
+/// page runs. It runs in Ohm's world, which the page's scripts cannot reach.
 @MainActor
 enum WebKitMediaActivityBridge {
     // MARK: - Static Variables

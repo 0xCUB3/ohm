@@ -2,9 +2,8 @@ import Foundation
 import WebKit
 
 extension BrowserPage {
-    /// Routes a message from the challenge bridge to this page's session. A
-    /// popup shares its opener's user content controller, so a message another
-    /// page's web view sent goes to that page.
+    /// Routes a message from the challenge bridge to this page's session, or
+    /// one another page's web view sent to that page.
     func receiveChallengeMessage(_ scriptMessage: WKScriptMessage) {
         guard let webView = webKitView else { return }
         if forwardForeignScriptMessage(

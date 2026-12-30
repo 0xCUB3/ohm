@@ -4,9 +4,7 @@ import WebKit
 // MARK: - Actions - Script messages
 
 extension BrowserPageOwner {
-    // A popup shares its opener's `WKUserContentController`, so its bridges
-    // post to the opener's handlers; each message goes to the page whose web
-    // view sent it.
+    // Each message goes to the page whose web view sent it.
 
     func routeGeolocationMessage(_ message: WKScriptMessage) {
         residentPage(sending: message)?.receiveGeolocationMessage(message)

@@ -307,7 +307,8 @@ extension MobileBrowserRootModel {
             (try? browser.core.send(blockingSwitch.intent)) != nil
         else { return }
         await pages.reconcileContentBlocking()
-        (pages.activePage?.tabID == targetID ? pages.activePage : page)?.reload()
+        guard !spaceAccess.isLocked(space) else { return }
+        livePage(for: targetID, in: space)?.reload(after: blockingSwitch, at: currentURL, in: browser.core)
     }
 
     func unlockSelectedSpace() async {

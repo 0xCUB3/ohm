@@ -661,7 +661,7 @@ final class WebKitAgentStageTests: XCTestCase {
         let binding = WebKitEngineBinding()
         let webView = BrowserDesktopWebView(frame: .zero, configuration: WKWebViewConfiguration())
         let page = WebKitEnginePage(
-            id: UUID(), profileID: UUID(), webView: webView, contentRuleLists: [], ownsUserContentController: true)
+            id: UUID(), profileID: UUID(), webView: webView, contentRuleLists: [])
         binding.pages[page.id] = .init(value: page)
         let agents = binding.enginePages.agents
         agents.adHocStageIdleTimeout = .milliseconds(80)
@@ -688,7 +688,7 @@ final class WebKitAgentStageTests: XCTestCase {
         let binding = WebKitEngineBinding()
         let webView = BrowserDesktopWebView(frame: .zero, configuration: WKWebViewConfiguration())
         let page = WebKitEnginePage(
-            id: UUID(), profileID: UUID(), webView: webView, contentRuleLists: [], ownsUserContentController: true)
+            id: UUID(), profileID: UUID(), webView: webView, contentRuleLists: [])
         binding.pages[page.id] = .init(value: page)
         let agents = binding.enginePages.agents
         agents.adHocStageIdleTimeout = .milliseconds(80)
@@ -746,7 +746,7 @@ final class WebKitAgentStageTests: XCTestCase {
         let binding = WebKitEngineBinding()
         let webView = BrowserDesktopWebView(frame: .zero, configuration: WKWebViewConfiguration())
         let page = WebKitEnginePage(
-            id: UUID(), profileID: UUID(), webView: webView, contentRuleLists: [], ownsUserContentController: true)
+            id: UUID(), profileID: UUID(), webView: webView, contentRuleLists: [])
         binding.pages[page.id] = .init(value: page)
         let agents = binding.enginePages.agents
         defer { agents.leave(page) }
@@ -870,7 +870,7 @@ final class WebKitAgentStageTests: XCTestCase {
         webView.loadHTMLString("<!doctype html><p>ok</p>", baseURL: URL(string: "https://example.com"))
         await loaded.value()
         let page = WebKitEnginePage(
-            id: UUID(), profileID: UUID(), webView: webView, contentRuleLists: [], ownsUserContentController: true)
+            id: UUID(), profileID: UUID(), webView: webView, contentRuleLists: [])
         binding.pages[page.id] = .init(value: page)
         var results: [UUID: PageScriptEvaluated] = [:]
         let agents = WebKitPageAgents(pages: binding.enginePages) { presentation in

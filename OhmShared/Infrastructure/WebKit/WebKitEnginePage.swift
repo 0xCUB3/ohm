@@ -20,12 +20,8 @@ final class WebKitEnginePage: EngineHostedPage {
     let contentRuleLists: [WKContentRuleList]
     /// Whether the page's Space blocks at a URL's site, which the core answers.
     let blocksSite: @MainActor (URL?) -> Bool
-    /// False when the page shares the user content controller of the page its
-    /// configuration came from, which every popup does: WebKit copies the
-    /// opener's configuration and the copy keeps the same controller.
-    /// Installing the same script message handler twice on it throws, and
-    /// removing one would strip it from the opener.
-    let ownsUserContentController: Bool
+    /// Whether another page's document opened the page.
+    let isPopup: Bool
     private let controllerUse: WebKitContentControllerUse
     /// Whether the page browses in private, keeping nothing once it closes.
     let isPrivate: Bool
@@ -58,7 +54,7 @@ final class WebKitEnginePage: EngineHostedPage {
     init(
         id: UUID, profileID: UUID, webView: WKWebView, contentRuleLists: [WKContentRuleList],
         blocksSite: @escaping @MainActor (URL?) -> Bool = { _ in true },
-        ownsUserContentController: Bool, isPrivate: Bool = false, restoring: PageRestoreState? = nil,
+        isPopup: Bool = false, isPrivate: Bool = false, restoring: PageRestoreState? = nil,
         popupWindowGeometry: BrowserQuickWindowGeometry? = nil
     ) {
         self.id = id
@@ -67,8 +63,8 @@ final class WebKitEnginePage: EngineHostedPage {
         engine = BrowserWebKitPageEngine(webView: webView)
         self.contentRuleLists = contentRuleLists
         self.blocksSite = blocksSite
-        self.ownsUserContentController = ownsUserContentController
-        controllerUse = .of(webView.configuration.userContentController)
+        self.isPopup = isPopup
+        controllerUse = WebKitContentControllerUse(webView.configuration.userContentController)
         self.isPrivate = isPrivate
         self.restoring = restoring
         self.popupWindowGeometry = popupWindowGeometry
@@ -114,10 +110,8 @@ final class WebKitEnginePage: EngineHostedPage {
     func whenProtected(
         for url: URL?, in session: BrowserPageContentRuleSession, proceed: @escaping @MainActor () -> Void
     ) {
-        let origin = url.flatMap(SiteOrigin.init(url:))
-        guard let binding, let core = binding.core, url?.webScheme != nil,
-            core.state.contentBlockingPolicy.blocksContent,
-            origin.map({ origin in !core.state.blockingSites.contains { $0.origin == origin } }) ?? true
+        guard let binding, let core = binding.core, let url, url.webScheme != nil,
+            core.state.blocksContent(on: SiteOrigin(url: url))
         else { return proceed() }
         let rules = binding.contentRules
         let give: @MainActor () -> Void = {
@@ -179,7 +173,7 @@ final class WebKitEnginePage: EngineHostedPage {
     /// the page shows. A popup and a private page keep nothing, and neither
     /// does a page that never committed a document.
     var restoreState: PageRestoreState? {
-        guard ownsUserContentController, !isPrivate, let url = webView.url, let state = engine.savedHistory()
+        guard !isPopup, !isPrivate, let url = webView.url, let state = engine.savedHistory()
         else { return nil }
         return PageRestoreState(url: url.absoluteString, state: state)
     }

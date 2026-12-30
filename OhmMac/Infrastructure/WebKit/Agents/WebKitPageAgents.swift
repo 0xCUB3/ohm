@@ -662,7 +662,6 @@ final class WebKitPageAgents {
             stopObserving(page)
             return true
         }
-        guard page.ownsUserContentController else { return false }
         let controller = page.webView.configuration.userContentController
         if activities[request.pageID] == nil {
             activities[request.pageID] = Activity()
@@ -799,7 +798,6 @@ final class WebKitPageAgents {
         let handler = handlers.removeValue(forKey: page.id)
         handler?.stop()
         let script = observerScripts.removeValue(forKey: page.id)
-        guard page.ownsUserContentController else { return }
         let controller = page.webView.configuration.userContentController
         if handler != nil {
             controller.removeScriptMessageHandler(forName: Self.handlerName, contentWorld: Self.agentWorld)
@@ -809,7 +807,6 @@ final class WebKitPageAgents {
 
     /// Installs `.page`-world dev telemetry strictly on loopback dev origins (never on normal websites or Private tabs).
     private func syncLoopbackTelemetry(for page: WebKitEnginePage) {
-        guard page.ownsUserContentController else { return }
         let shouldInstall = !page.isPrivate && PageDevToolsScript.isLoopbackDevOrigin(page.webView.url)
         guard shouldInstall else {
             tearDownLoopbackTelemetry(for: page)
@@ -844,7 +841,6 @@ final class WebKitPageAgents {
                 PageDevToolsScript.devTelemetryTeardownScript(), in: nil, in: .page
             ) { _ in }
         }
-        guard page.ownsUserContentController else { return }
         let controller = page.webView.configuration.userContentController
         if handler != nil {
             controller.removeScriptMessageHandler(forName: Self.loopbackHandlerName, contentWorld: .page)

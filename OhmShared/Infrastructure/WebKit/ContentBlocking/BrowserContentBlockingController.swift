@@ -11,7 +11,6 @@ final class BrowserContentBlockingController {
 
     @ObservationIgnored private let rules: WebKitContentRules
     @ObservationIgnored private var reconciledState: BrowserContentBlockingSessionState?
-    @ObservationIgnored private var reconcileGeneration: UInt64 = 0
 
     /// The compiled rules a Space that blocks content applies, once compiled.
     var balancedRuleLists: [WKContentRuleList]? { rules.balancedRuleLists }
@@ -35,17 +34,16 @@ final class BrowserContentBlockingController {
 
     /// Prepares the rule lists the Spaces of `workspace` need under the
     /// device's `policy`, and answers what changed since the last
-    /// reconciliation, or nil when a newer reconciliation superseded this one.
+    /// reconciliation. What it answers is read once the rules are ready, so
+    /// overlapping reconciliations all answer the latest, and a caller that
+    /// waited for one can reload its page.
     func reconcile(
         in workspace: @autoclosure () -> WorkspaceModel?,
         policy: @autoclosure () -> ContentBlockingPolicy
-    ) async -> BrowserContentBlockingUpdate? {
-        reconcileGeneration &+= 1
-        let turn = reconcileGeneration
+    ) async -> BrowserContentBlockingUpdate {
         var state = BrowserContentBlockingSessionState(workspace: workspace(), policy: policy())
         if state.policiesBySpaceID.values.contains(where: \.blocksContent) {
             await prepare()
-            guard reconcileGeneration == turn else { return nil }
             state = BrowserContentBlockingSessionState(workspace: workspace(), policy: policy())
         }
         let update = BrowserContentBlockingUpdate(state: state, previousState: reconciledState)

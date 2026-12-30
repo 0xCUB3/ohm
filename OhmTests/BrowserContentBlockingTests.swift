@@ -44,17 +44,13 @@ final class BrowserContentBlockingTests: XCTestCase {
 
             let space = try XCTUnwrap(SessionState.Seed.preview.spaces.first)
             let browser = BrowserStore.hostingPages(.preview)
-            // A popup shares its opener's user content controller, so it holds
-            // rule lists Ohm did not install.
             let opener = try XCTUnwrap(
                 browser.openWebKitPage(in: space.id, for: try XCTUnwrap(space.tabs.first).id))
             defer { opener.core.release(keepingState: false) }
             let configuration = BrowserPageConfiguration.make(
                 forProfile: space.profileID,
-                websiteDataStore: .nonPersistent(),
-                contentRuleList: ohmRuleList
+                websiteDataStore: .nonPersistent()
             )
-            configuration.userContentController.add(extensionRuleList)
             let page = try XCTUnwrap(
                 browser.openWebKitPopup(
                     from: opener.webKit, configuration: configuration,
@@ -74,6 +70,11 @@ final class BrowserContentBlockingTests: XCTestCase {
                     )
                 })
             defer { page.release(keepingState: false) }
+
+            // The controller also holds a rule list Ohm did not install.
+            for ruleList in [ohmRuleList, extensionRuleList] {
+                page.webView.configuration.userContentController.add(ruleList)
+            }
 
             page.applyContentBlocking(policy: .off, balancedRuleList: ohmRuleList)
             let startingNavigationCount = page.completedNavigationCount
@@ -967,22 +968,274 @@ final class BrowserContentBlockingTests: XCTestCase {
         let space = contentBlockingSpace(name: "Protected", tab: TabState.Seed.startPage())
         let browser = BrowserStore.hostingPages(SessionState.Seed(spaces: [space]))
 
-        let staleReconcile = Task {
-            await controller.reconcile(in: browser.workspaceModel, policy: .balanced)
+        var policy = ContentBlockingPolicy.balanced
+        let olderReconcile = Task {
+            await controller.reconcile(in: browser.workspaceModel, policy: policy)
         }
         for _ in 0..<200 where gate == nil {
             try await Task.sleep(for: .milliseconds(5))
         }
         let resumeGate = try XCTUnwrap(gate)
 
-        // Turning blocking off completes immediately and supersedes the
-        // in-flight Balanced reconciliation.
-        let offUpdate = await controller.reconcile(in: browser.workspaceModel, policy: .off)
-        XCTAssertEqual(offUpdate?.policy(for: space.id), .off)
+        // Turning blocking off completes immediately, and the reconciliation
+        // still under way then answers it too rather than Balanced.
+        policy = .off
+        let offUpdate = await controller.reconcile(in: browser.workspaceModel, policy: policy)
+        XCTAssertEqual(offUpdate.policy(for: space.id), .off)
 
         resumeGate.resume()
-        let staleUpdate = await staleReconcile.value
-        XCTAssertNil(staleUpdate)
+        let olderUpdate = await olderReconcile.value
+        XCTAssertEqual(olderUpdate.policy(for: space.id), .off)
+    }
+
+    func testAPageBuiltWithRulesLoadsAPausedSiteWithoutThem() async throws {
+        let site = try await PausableSite()
+        defer { site.close() }
+        try site.setBlocks(false)
+        let page = try site.openPage()
+        XCTAssertEqual(page.contentRules?.ruleLists.count, 1)
+
+        try await site.load(site.url, in: page)
+        var hidden = try await site.hidesAd(in: page)
+        XCTAssertFalse(hidden)
+        XCTAssertEqual(page.contentRules?.ruleLists.count, 0)
+
+        // Another site in the same page blocks again.
+        try await site.load(site.otherURL, in: page)
+        hidden = try await site.hidesAd(in: page)
+        XCTAssertTrue(hidden)
+    }
+
+    func testReloadingFollowsAPauseNoReconciliationApplied() async throws {
+        let site = try await PausableSite()
+        defer { site.close() }
+        let page = try site.openPage()
+        try await site.load(site.url, in: page)
+        for blocks in [true, false, true] {
+            try site.setBlocks(blocks)
+            let count = page.completedNavigationCount
+            page.reload()
+            try await waitForNavigation(after: count, on: page)
+            let hidden = try await site.hidesAd(in: page)
+            XCTAssertEqual(hidden, blocks)
+        }
+    }
+
+    func testPausingWhileRulesCompileReloadsWithoutRulesOrScriptlets() async throws {
+        let site = try await PausableSite()
+        defer { site.close() }
+        try await site.compileScriptlets()
+        let page = try site.openPage()
+        try await site.load(site.url, in: page)
+        var hidden = try await site.hidesAd(in: page)
+        XCTAssertTrue(hidden)
+        XCTAssertTrue(site.hasScriptlets(in: page))
+
+        for blocks in [false, true] {
+            // The action's reconciliation waits for the compile, and the
+            // window's own, which follows the same change, overlaps it.
+            site.provider.holds = true
+            site.pool.contentBlocking.invalidateRuleLists()
+            let count = page.completedNavigationCount
+            let action = try XCTUnwrap(
+                OrbitAdBlockAction(core: site.core, spaceID: page.spaceID, url: page.live.documentURL))
+            XCTAssertTrue(action.perform(core: site.core, pages: site.pool, targetPage: page))
+            try await site.provider.waitUntilHeld()
+            let follower = Task { await site.pool.reconcileContentBlocking() }
+            await Task.yield()
+            site.provider.release()
+
+            try await waitForNavigation(after: count, on: page)
+            await follower.value
+            hidden = try await site.hidesAd(in: page)
+            XCTAssertEqual(hidden, blocks)
+            XCTAssertEqual(page.contentRules?.ruleLists.isEmpty, !blocks)
+            XCTAssertEqual(site.hasScriptlets(in: page), blocks)
+        }
+
+        // Reconciling alone takes both out, before anything reloads.
+        try site.setBlocks(false)
+        await site.pool.reconcileContentBlocking()
+        XCTAssertEqual(page.contentRules?.ruleLists.count, 0)
+        XCTAssertFalse(site.hasScriptlets(in: page))
+    }
+
+    /// WebKit hands a popup its opener's content controller, which would have
+    /// a site paused in one page decide what blocks in the other.
+    func testAPopupAndItsOpenerBlockEachForItsOwnSite() async throws {
+        let site = try await PausableSite()
+        defer { site.close() }
+        try await site.compileScriptlets()
+        let opener = try site.openPage()
+        try await site.load(site.url, in: opener)
+        let popup = try await site.openPopup(at: site.otherURL, from: opener)
+        func assertBlocks(opener openerBlocks: Bool, popup popupBlocks: Bool, line: UInt = #line) async throws {
+            for (page, blocks) in [(opener, openerBlocks), (popup, popupBlocks)] {
+                let hidden = try await site.hidesAd(in: page)
+                XCTAssertEqual(hidden, blocks, line: line)
+                XCTAssertEqual(page.isContentBlockingActive, blocks, line: line)
+                XCTAssertEqual(site.hasScriptlets(in: page), blocks, line: line)
+            }
+        }
+        try await assertBlocks(opener: true, popup: true)
+
+        // With the popup's site paused, the opener loads again and goes on
+        // blocking, and neither that nor a frame of its own reaches the popup.
+        try site.setBlocks(false, at: site.otherURL)
+        await site.pool.reconcileContentBlocking()
+        try await site.reload(popup)
+        try await site.reload(opener)
+        try await site.addFrame(at: site.url, to: opener)
+        try await site.reload(popup)
+        try await assertBlocks(opener: true, popup: false)
+
+        // The other way around, and both pages are still connected.
+        try site.setBlocks(true, at: site.otherURL)
+        try site.setBlocks(false)
+        await site.pool.reconcileContentBlocking()
+        try await site.reload(opener)
+        try await site.reload(popup)
+        try await assertBlocks(opener: false, popup: true)
+        let heard = try await opener.webView.callAsyncJavaScript(
+            """
+            const heard = new Promise(resolve => addEventListener("message", event => resolve(event.data)));
+            window.open("", "opened").postMessage("hello", "*");
+            return await heard;
+            """, contentWorld: .page)
+        XCTAssertEqual(heard as? String, "hello back")
+
+        // Closing the popup leaves the opener's blocking as it was.
+        try site.setBlocks(true)
+        await site.pool.reconcileContentBlocking()
+        popup.release(keepingState: false)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(site.hasScriptlets(in: opener))
+        XCTAssertEqual(opener.contentRules?.ruleLists.count, 1)
+        try await site.reload(opener)
+        let hidden = try await site.hidesAd(in: opener)
+        XCTAssertTrue(hidden)
+    }
+
+    func testPausingLeavesADocumentThePageMovedToMeanwhileAlone() async throws {
+        let site = try await PausableSite()
+        defer { site.close() }
+        let page = try site.openPage()
+        try await site.load(site.url, in: page)
+        let paused = try XCTUnwrap(SiteContentBlockingSwitch(core: site.core, spaceID: page.spaceID, url: site.url))
+        _ = try site.core.send(paused.intent)
+
+        try await site.load(site.otherURL, in: page)
+        let count = page.completedNavigationCount
+        page.reload(after: paused, at: site.url, in: site.core)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(page.completedNavigationCount, count)
+
+        // Nor does it reload the site once blocking is back on there.
+        try await site.load(site.url, in: page)
+        try site.setBlocks(true)
+        let returned = page.completedNavigationCount
+        page.reload(after: paused, at: site.url, in: site.core)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(page.completedNavigationCount, returned)
+    }
+
+    /// WebKit names the site a page is heading to before it leaves the last
+    /// one, and reloading then would load the last one again.
+    func testPausingASiteThePageIsHeadingToReloadsThatSiteOnceItCommits() async throws {
+        for isCommitted in [false, true] {
+            let site = try await PausableSite()
+            defer { site.close() }
+            try await site.compileScriptlets()
+            let page = try site.openPage()
+            try await site.load(site.url, in: page)
+
+            // The document waits for its response, or once there, its image does.
+            site.delay(isCommitted ? "/image" : "/", by: 0.5)
+            let count = page.completedNavigationCount
+            page.corePage.load(site.otherURL)
+            func isReached() -> Bool {
+                site.loads(of: site.otherURL) == 1 && page.live.documentURL == site.otherURL && page.live.isLoading
+                    && (page.navigationReporter?.pendingURL == nil) == isCommitted
+            }
+            for _ in 0..<200 where !isReached() { try await Task.sleep(for: .milliseconds(2)) }
+            XCTAssertTrue(isReached())
+            let action = try XCTUnwrap(
+                OrbitAdBlockAction(core: site.core, spaceID: page.spaceID, url: page.live.documentURL))
+            XCTAssertTrue(action.perform(core: site.core, pages: site.pool, targetPage: page))
+            try await waitForNavigation(after: count, on: page)
+
+            XCTAssertEqual(page.webView.url, site.otherURL)
+            XCTAssertEqual(site.loads(of: site.url), 1)
+            XCTAssertEqual(site.loads(of: site.otherURL), 2)
+            let hidden = try await site.hidesAd(in: page)
+            XCTAssertFalse(hidden)
+            XCTAssertFalse(site.hasScriptlets(in: page))
+        }
+    }
+
+    func testAReloadWaitingForACommitFollowsOnlyThePausedSite() async throws {
+        let site = try await PausableSite()
+        defer { site.close() }
+        let page = try site.openPage()
+        site.delay("/redirect", by: 0.3)
+        /// Pauses the other site while a page of it is on its way to `target`,
+        /// and answers how often `target` then loaded.
+        func loads(redirectingTo target: URL, resuming: Bool = false) async throws -> Int {
+            try site.setBlocks(true, at: site.otherURL)
+            try await site.load(site.url, in: page)
+            let (loaded, count) = (site.loads(of: target), page.completedNavigationCount)
+            let redirect = site.redirect(to: target)
+            page.corePage.load(redirect)
+            for _ in 0..<100 where page.live.documentURL != redirect { try await Task.sleep(for: .milliseconds(2)) }
+            let paused = try XCTUnwrap(
+                SiteContentBlockingSwitch(core: site.core, spaceID: page.spaceID, url: page.live.documentURL))
+            XCTAssertEqual(paused.origin, SiteOrigin(url: site.otherURL))
+            _ = try site.core.send(paused.intent)
+            await site.pool.reconcileContentBlocking()
+            page.reload(after: paused, at: redirect, in: site.core)
+            if resuming { try site.setBlocks(true, at: site.otherURL) }
+            try await waitForNavigation(after: count, on: page)
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(page.webView.url, target)
+            return site.loads(of: target) - loaded
+        }
+
+        let elsewhere = try await loads(redirectingTo: site.url)
+        XCTAssertEqual(elsewhere, 1)
+        let resumed = try await loads(redirectingTo: site.otherURL, resuming: true)
+        XCTAssertEqual(resumed, 1)
+        let within = try await loads(redirectingTo: site.otherURL)
+        XCTAssertEqual(within, 2)
+        let hidden = try await site.hidesAd(in: page)
+        XCTAssertFalse(hidden)
+    }
+
+    func testPausingWhileAFormIsSentNeverSendsItTwice() async throws {
+        let site = try await PausableSite()
+        defer { site.close() }
+        let page = try site.openPage()
+        try await site.load(site.url, in: page)
+
+        site.delay("/", by: 0.5)
+        let count = page.completedNavigationCount
+        _ = try await page.webView.callAsyncJavaScript(
+            """
+            const form = Object.assign(document.createElement("form"), { method: "post", action: url });
+            document.body.append(form);
+            form.submit();
+            """, arguments: ["url": site.otherURL.absoluteString], contentWorld: .page)
+        for _ in 0..<200 where site.loads(of: site.otherURL) == 0 || page.live.documentURL != site.otherURL {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        let action = try XCTUnwrap(
+            OrbitAdBlockAction(core: site.core, spaceID: page.spaceID, url: page.live.documentURL))
+        XCTAssertEqual(page.live.documentURL, site.otherURL)
+        XCTAssertTrue(action.perform(core: site.core, pages: site.pool, targetPage: page))
+        try await waitForNavigation(after: count, on: page)
+        try await Task.sleep(for: .milliseconds(200))
+
+        XCTAssertEqual(page.webView.url, site.otherURL)
+        XCTAssertEqual(site.loads(of: site.otherURL), 1)
     }
 
     private func isolatedRuleListStore() throws -> IsolatedRuleListStore {
@@ -1141,6 +1394,174 @@ private struct TrackerDocuments {
 
     private func boolean(_ script: String, in page: BrowserPage) async throws -> Bool {
         try await page.webView.evaluateJavaScript(script) as? Bool ?? false
+    }
+}
+
+/// A window whose pages load a local site the person can pause, under a rule
+/// that hides the document's ad, which tells whether it was in force as the
+/// document loaded.
+@MainActor
+private struct PausableSite {
+    private static let document = """
+        <!doctype html><p class='ad'>Ad</p><img src='/image'>
+        <script>
+        if (window.opener) addEventListener("message", event => opener.postMessage(event.data + " back", "*"));
+        </script>
+        """
+    private static let hidesAd = "getComputedStyle(document.querySelector('.ad')).display === 'none'"
+    private static let hidingRule =
+        #"[{"trigger":{"url-filter":".*"},"action":{"type":"css-display-none","selector":".ad"}}]"#
+    private static let scriptletMarker = "scriptlet-only-ad"
+
+    let core: OhmKernel
+    let pool: BrowserPagePool
+    let provider: HeldContentRuleListProvider
+    let url: URL
+    let otherURL: URL
+    private let server: BrowserPrivacyHTTPServer
+    private let store: IsolatedRuleListStore
+    private let spaceID: UUID
+
+    init() async throws {
+        server = try BrowserPrivacyHTTPServer()
+        server.overrideResponse = { request in
+            if request.path == "/redirect" { return ("302 Found", "Location: \(request.query ?? "")\r\n", Data()) }
+            return ("200 OK", "Content-Type: text/html\r\nCache-Control: no-cache\r\n", Data(Self.document.utf8))
+        }
+        try await server.start()
+        url = server.url(host: "127.0.0.1", path: "/")
+        otherURL = server.url(host: "localhost", path: "/")
+        store = try IsolatedRuleListStore()
+        provider = HeldContentRuleListProvider(
+            rules: try await BrowserContentRuleListCompiler.compile(
+                identifier: "pausable-\(UUID().uuidString)", source: Self.hidingRule, store: store.store))
+        let tab = TabState.Seed.startPage()
+        let space = SpaceState.Seed(
+            name: "Protected", symbol: "shield", accent: .indigo, folders: [], tabs: [tab])
+        spaceID = space.id
+        core = .hostingPages(contentRuleLists: provider)
+        pool = BrowserPagePool(
+            browser: .hostingPages(
+                SessionState.Seed(spaces: [space]), showing: space.id, tabs: [space.id: tab.id], core: core),
+            workspaceKind: .private)
+        await pool.prepareContentBlocking()
+    }
+
+    func close() {
+        for tabID in pool.retainedTabIDs { pool.unloadPage(for: tabID) }
+        server.stop()
+        store.remove()
+    }
+
+    func delay(_ path: String, by delay: TimeInterval) {
+        server.delay = { $0.path == path ? delay : 0 }
+    }
+
+    /// An address of the other site that sends the page on to `url`.
+    func redirect(to url: URL) -> URL {
+        server.url(host: "localhost", path: "/redirect?\(url)")
+    }
+
+    /// How often a page asked for the document at `url`.
+    func loads(of url: URL) -> Int {
+        server.requests.count { $0.path == "/" && $0.host.hasPrefix(url.host()! + ":") }
+    }
+
+    func openPage() throws -> BrowserPage {
+        pool.select()
+        return try XCTUnwrap(pool.activePage)
+    }
+
+    /// The page of the window the document in `opener` opens at `url`.
+    func openPopup(at url: URL, from opener: BrowserPage) async throws -> BrowserPage {
+        opener.webView.configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
+        _ = try await opener.webView.evaluateJavaScript("window.open('\(url)', 'opened'); true")
+        let popup = try XCTUnwrap(pool.host.livePages.first { $0 !== opener })
+        try await finish(popup, after: 0)
+        return popup
+    }
+
+    func reload(_ page: BrowserPage) async throws {
+        let count = page.completedNavigationCount
+        page.reload()
+        try await finish(page, after: count)
+    }
+
+    func addFrame(at url: URL, to page: BrowserPage) async throws {
+        _ = try await page.webView.callAsyncJavaScript(
+            """
+            const frame = document.createElement("iframe");
+            const loaded = new Promise(resolve => frame.onload = resolve);
+            frame.src = url;
+            document.body.append(frame);
+            await loaded;
+            return true;
+            """, arguments: ["url": url.absoluteString], contentWorld: .page)
+    }
+
+    func setBlocks(_ blocks: Bool, at url: URL? = nil) throws {
+        let origin = try XCTUnwrap(SiteOrigin(url: url ?? self.url))
+        _ = try core.send(SetSiteContentBlocking(spaceID: spaceID, origin: origin, blocks: blocks))
+    }
+
+    func load(_ url: URL, in page: BrowserPage) async throws {
+        let count = page.completedNavigationCount
+        page.corePage.load(url)
+        try await finish(page, after: count)
+    }
+
+    private func finish(_ page: BrowserPage, after count: Int) async throws {
+        for _ in 0..<200 where page.completedNavigationCount == count {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        guard page.completedNavigationCount > count else { throw ContentBlockingTestError.navigationTimedOut }
+    }
+
+    func hidesAd(in page: BrowserPage) async throws -> Bool {
+        try await page.webView.evaluateJavaScript(Self.hidesAd) as? Bool ?? false
+    }
+
+    /// Gives the site a scriptlet of the core's, once its filter compiles.
+    func compileScriptlets() async throws {
+        _ = try core.send(SetCustomFilters(text: "127.0.0.1,localhost##.\(Self.scriptletMarker)"))
+        let query = PageScriptlets(spaceID: spaceID, siteURL: url.absoluteString, documentURL: url.absoluteString)
+        for _ in 0..<600 {
+            if try core.query(query).isolated.contains(Self.scriptletMarker) { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTFail("The core never compiled the site's filter")
+    }
+
+    func hasScriptlets(in page: BrowserPage) -> Bool {
+        page.webView.configuration.userContentController.userScripts.contains {
+            $0.source.contains(Self.scriptletMarker)
+        }
+    }
+}
+
+/// Hands out `rules`, once released where it `holds` the request.
+@MainActor
+private final class HeldContentRuleListProvider: BrowserContentRuleListProviding {
+    var holds = false
+    private let rules: WKContentRuleList
+    private var held: CheckedContinuation<Void, Never>?
+
+    init(rules: WKContentRuleList) { self.rules = rules }
+
+    func balancedRuleLists() async throws -> [WKContentRuleList] {
+        if holds { await withCheckedContinuation { held = $0 } }
+        return [rules]
+    }
+
+    func waitUntilHeld() async throws {
+        for _ in 0..<200 where held == nil { try await Task.sleep(for: .milliseconds(5)) }
+        _ = try XCTUnwrap(held)
+    }
+
+    func release() {
+        holds = false
+        held?.resume()
+        held = nil
     }
 }
 

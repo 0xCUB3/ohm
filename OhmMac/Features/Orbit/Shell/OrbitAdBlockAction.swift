@@ -37,11 +37,8 @@ struct OrbitAdBlockAction {
         let url = targetPage?.live.documentURL
         Task { @MainActor in
             await pages.reconcileContentBlocking()
-            guard stillCurrent(), let target = targetPage, let url, target.live.documentURL == url,
-                target.spaceID == siteSwitch.spaceID,
-                SiteContentBlockingSwitch(core: core, spaceID: target.spaceID, url: url)?.blocks == !isBlocking
-            else { return }
-            target.performReload(.standard)
+            guard stillCurrent(), let url else { return }
+            targetPage?.reload(after: siteSwitch, at: url, in: core)
         }
         return true
     }

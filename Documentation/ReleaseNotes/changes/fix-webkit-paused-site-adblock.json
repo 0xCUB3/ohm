@@ -1,0 +1,13 @@
+{
+  "entries": [
+    {
+      "id": "webkit-paused-site-adblock",
+      "category": "fixed",
+      "message": "Pausing Ad Blocker on a site now fully stops blocking there in WebKit tabs, so sites like YouTube no longer say you're offline. It takes effect on the first reload and in new, restored and pop-up tabs.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    }
+  ]
+}

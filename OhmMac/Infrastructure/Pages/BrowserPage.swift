@@ -1340,12 +1340,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         isRegionCapturePresented = false
         elementPicker.finish()
         cancelElementPicking()
-        if let url, let webKit = webKitAdapter {
-            webKit.contentRuleSession.navigating(to: url, in: webKit.webView)
-            if webKit.ownsUserContentController {
-                scriptlets.navigating(to: url, in: webKit.webView.configuration.userContentController)
-            }
-        }
+        if let url { prepareContentBlocking(for: url) }
         sitePermissionSession.resetMediaGrants()
         sitePermissionRequests.cancelAll()
         translation.reset()

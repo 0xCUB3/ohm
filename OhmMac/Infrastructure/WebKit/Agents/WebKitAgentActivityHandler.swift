@@ -61,9 +61,7 @@ struct WebKitAgentActivityMessage: Decodable {
 }
 
 /// Hears the activity observer of one watched page, and stops hearing it
-/// once the agent stops watching. A popup shares its opener's controller,
-/// so its observer reaches this handler too; only the watched page's own
-/// view is heard.
+/// once the agent stops watching. Only the watched page's own view is heard.
 final class WebKitAgentActivityHandler: NSObject, WKScriptMessageHandler {
     // MARK: - Variables
 

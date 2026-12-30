@@ -6,8 +6,7 @@ import WebKit
 /// navigation installs what the core answers for the site it goes to, in place
 /// of the previous site's; a frame's adds what it answers for the frame's
 /// host, which runs only in frames of that host. The page's site decides
-/// whether Ohm blocks in any of them. Only a page that owns its user content
-/// controller runs them; a popup shares its opener's.
+/// whether Ohm blocks in any of them.
 @MainActor
 final class BrowserPageScriptletSession {
     // MARK: - Types
@@ -62,10 +61,8 @@ final class BrowserPageScriptletSession {
     convenience init(core: OhmKernel, spaceID: UUID) {
         self.init(
             filterVersion: { origin in
-                let blocks =
-                    core.state.contentBlockingPolicy.blocksContent
-                    && (origin.map { origin in !core.state.blockingSites.contains { $0.origin == origin } } ?? true)
-                return FilterVersion(revision: core.state.cosmeticFilterRevision, blocks: blocks)
+                FilterVersion(
+                    revision: core.state.cosmeticFilterRevision, blocks: core.state.blocksContent(on: origin))
             },
             scriptlets: { site, document in
                 guard site.webScheme != nil, document.webScheme != nil else { return .none }
@@ -124,6 +121,16 @@ final class BrowserPageScriptletSession {
         let added = scripts(scriptlets(site, url), onlyInFramesOf: host)
         frames[host] = added
         added.forEach(controller.addUserScript)
+    }
+
+    /// Installs or takes out the site's scriptlets once blocking turned on or
+    /// off there, so the reload that follows starts with what it should. A new
+    /// filter alone waits for the page's next navigation.
+    func blockingMayHaveChanged(in controller: WKUserContentController) {
+        guard let site, let appliedFilterVersion, let filterVersion,
+            filterVersion(SiteOrigin(url: site)).blocks != appliedFilterVersion.blocks
+        else { return }
+        navigating(to: site, in: controller)
     }
 
     // MARK: - Actions - Scripts

@@ -43,7 +43,7 @@ final class BrowserDownloadTransferTests: XCTestCase {
             configuration.websiteDataStore = .nonPersistent()
             page = WebKitEnginePage(
                 id: UUID(), profileID: profileID, webView: WKWebView(frame: .zero, configuration: configuration),
-                contentRuleLists: [], ownsUserContentController: true, isPrivate: isPrivate)
+                contentRuleLists: [], isPrivate: isPrivate)
             self.server = server
             super.init()
             server.overrideResponse = { _ in ("200 OK", "Content-Type: text/plain\r\n", Data("report".utf8)) }

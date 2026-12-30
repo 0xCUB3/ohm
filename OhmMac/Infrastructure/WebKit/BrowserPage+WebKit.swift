@@ -58,7 +58,7 @@ extension BrowserPage {
     /// Runs `script` in the agents' world of every document the page starts from now on. An engine that takes no such
     /// script leaves its caller to run it once a document is there.
     func runAtDocumentStart(_ script: String) {
-        guard let webKitView, webKitAdapter?.ownsUserContentController == true else { return }
+        guard let webKitView else { return }
         webKitView.configuration.userContentController.addUserScript(
             WKUserScript(
                 source: script, injectionTime: .atDocumentStart, forMainFrameOnly: false,
@@ -96,6 +96,7 @@ extension BrowserPage {
             if reloadsImmediately { performReload(.standard) }
             return
         }
+        scriptlets.blockingMayHaveChanged(in: webKitAdapter.webView.configuration.userContentController)
         webKitAdapter.applyContentBlocking(
             policy: policy,
             balancedRuleLists: balancedRuleLists,
@@ -105,11 +106,10 @@ extension BrowserPage {
 
     /// Whether this page's own web view sent `scriptMessage`.
     ///
-    /// A popup shares its opener's `WKUserContentController`, so the opener's
-    /// user scripts run inside the popup's document and post to the opener's
-    /// handlers. Without this check a popup's form would be read against the
-    /// opener's top-level origin, and an accepted fill would be evaluated in the
-    /// opener's web view against a frame belonging to the popup's.
+    /// A web view sharing the page's `WKUserContentController` would post to its
+    /// handlers too. Without this check that view's form would be read against
+    /// this page's top-level origin, and an accepted fill would be evaluated in
+    /// this page's web view against a frame belonging to the other's.
     private func isOwnScriptMessage(_ scriptMessage: WKScriptMessage) -> Bool {
         scriptMessage.webView === webKitView
     }
@@ -119,8 +119,8 @@ extension BrowserPage {
     private static let noteUserScript = WKUserScript(
         source: noteScript.source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: noteWorld)
 
-    /// Installs the note bridge in every main document `controller` serves. A popup shares its opener's controller, so
-    /// each message goes to the page that owns the web view it came from.
+    /// Installs the note bridge in every main document `controller` serves. Each message goes to the page that owns the
+    /// web view it came from.
     static func installNoteBridge(in controller: WKUserContentController) {
         guard !noteInstalled.contains(controller) else { return }
         noteInstalled.add(controller)
@@ -167,7 +167,7 @@ extension BrowserPage: WebKitPageHosting {
     /// The page shows itself heading to `url`, which only an app-initiated
     /// load may reach when it is a local file.
     func prepareToLoad(_ url: URL) {
-        if url.isFileURL, let webKitView, webKitAdapter?.ownsUserContentController == true {
+        if url.isFileURL, let webKitView {
             Self.installNoteBridge(in: webKitView.configuration.userContentController)
         }
         appInitiatedURL = url

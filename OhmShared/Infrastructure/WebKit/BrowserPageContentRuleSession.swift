@@ -3,8 +3,9 @@ import WebKit
 
 /// Owns only Ohm's rules on a controller that may also carry extension rules.
 /// The page's Space decides whether it blocks, and the site it shows may have
-/// blocking turned off: `blocksSite` asks the core about a site, and a main-frame
-/// navigation to another site swaps the rules before the page loads it.
+/// blocking turned off: `blocksSite` says whether a site blocks, and every
+/// main-frame navigation asks it again and swaps the rules before the page
+/// loads, since the person may have paused the site the page already shows.
 @Observable
 @MainActor
 final class BrowserPageContentRuleSession {
@@ -15,9 +16,7 @@ final class BrowserPageContentRuleSession {
     /// What the page's Space last applied, which a navigation re-applies for
     /// the site it goes to.
     @ObservationIgnored private var policy: ContentBlockingPolicy?
-    @ObservationIgnored private var balancedRuleLists: [WKContentRuleList] = []
-    /// The origin whose blocking decision is currently applied.
-    @ObservationIgnored private var appliedOrigin: SiteOrigin?
+    @ObservationIgnored private var balancedRuleLists: [WKContentRuleList]
 
     init(
         ruleLists: [WKContentRuleList],
@@ -30,6 +29,10 @@ final class BrowserPageContentRuleSession {
         }
         self.ruleLists = installed
         self.blocksSite = blocksSite
+        // A page is built with rules only where the device blocks, so its first
+        // navigation can already take them out for a paused site.
+        balancedRuleLists = installed
+        policy = installed.isEmpty ? nil : .balanced
         isActive = !installed.isEmpty
     }
 
@@ -59,19 +62,16 @@ final class BrowserPageContentRuleSession {
         guard self.balancedRuleLists.isEmpty, !balancedRuleLists.isEmpty else { return }
         self.policy = policy
         self.balancedRuleLists = balancedRuleLists
-        appliedOrigin = nil
     }
 
     /// Gives a main-frame navigation to `url` the rules of its site before the
-    /// page loads it. Skips the core query when staying on the applied origin.
+    /// page loads it.
     func navigating(to url: URL, in webView: WKWebView) {
         guard policy != nil else { return }
-        if let origin = SiteOrigin(url: url), origin == appliedOrigin { return }
         install(for: url, in: webView, reloadsImmediately: false)
     }
 
     private func install(for url: URL?, in webView: WKWebView, reloadsImmediately: Bool) {
-        appliedOrigin = url.flatMap(SiteOrigin.init(url:))
         let blocks = policy?.blocksContent == true && blocksSite(url)
         let desired = blocks ? balancedRuleLists : []
         guard

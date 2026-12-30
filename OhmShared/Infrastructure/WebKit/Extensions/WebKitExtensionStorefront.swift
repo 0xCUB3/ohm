@@ -58,8 +58,8 @@ final class WebKitExtensionStorefront {
         guard url?.scheme == "https", url?.host() == Self.host else { return }
         let controller = page.webView.configuration.userContentController
         let wasInstalled = installed.contains(controller)
-        if page.ownsUserContentController { install(in: controller) }
-        guard !wasInstalled, installed.contains(controller) else { return }
+        install(in: controller)
+        guard !wasInstalled else { return }
         page.webView.evaluateJavaScript(Self.script, in: nil, in: Self.world) { _ in }
     }
 

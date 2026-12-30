@@ -1,23 +1,17 @@
 import WebKit
 
-/// That a page uses its content controller. A controller and what hears its
-/// scripts keep each other, scripts and all, until someone takes those out,
-/// so once no page uses it they go together. A popup shares its opener's, and
-/// may outlive it.
+/// That a page uses its content controller, which is its alone. A controller
+/// and what hears its scripts keep each other, scripts and all, until someone
+/// takes those out, so once the page is gone they go together.
 @MainActor
 final class WebKitContentControllerUse {
-    private static let uses = NSMapTable<WKUserContentController, WebKitContentControllerUse>.weakToWeakObjects()
+    // MARK: - Variables
 
     private let controller: WKUserContentController
 
-    static func of(_ controller: WKUserContentController) -> WebKitContentControllerUse {
-        if let use = uses.object(forKey: controller) { return use }
-        let use = WebKitContentControllerUse(controller)
-        uses.setObject(use, forKey: controller)
-        return use
-    }
+    // MARK: - Initializers
 
-    private init(_ controller: WKUserContentController) { self.controller = controller }
+    init(_ controller: WKUserContentController) { self.controller = controller }
 
     deinit {
         Task { @MainActor [controller] in
