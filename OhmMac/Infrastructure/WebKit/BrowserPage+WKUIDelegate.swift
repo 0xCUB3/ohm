@@ -86,7 +86,7 @@ extension BrowserPage: WKUIDelegate {
         let input = (webView as? BrowserDesktopWebView)?.personInput
         let reported = navigationAction.linkGesture
         let foreground = corePage.selectsOpenedWindow(gesture: input?.gesture(for: reported) ?? reported)
-        let popup = WebKitPopup(configuration: configuration, features: windowFeatures.popupWindowFeatures)
+        let popup = WebKitPopup(configuration: configuration, geometry: windowFeatures.popupWindowGeometry)
         return popups.resolveOpen(for: navigationAction, currentURL: webView.url) { _ in
             webKitAdapter?.webKitPage.offer(
                 popup, for: navigationAction.request, foreground: foreground, isPersons: input != nil)?.webView
@@ -99,39 +99,7 @@ extension BrowserPage: WKUIDelegate {
         corePage.report(PageCloseRequested(pageID: corePage.id))
     }
 
-    // MARK: - Actions - Dialogs and Panels
-
-    func webView(
-        _ webView: WKWebView,
-        runJavaScriptAlertPanelWithMessage message: String,
-        initiatedByFrame frame: WKFrameInfo,
-        completionHandler: @escaping @MainActor @Sendable () -> Void
-    ) {
-        askScriptDialog(.alert, message: message, defaultText: nil, frame: frame) { _, _ in completionHandler() }
-    }
-
-    func webView(
-        _ webView: WKWebView,
-        runJavaScriptConfirmPanelWithMessage message: String,
-        initiatedByFrame frame: WKFrameInfo,
-        completionHandler: @escaping @MainActor @Sendable (Bool) -> Void
-    ) {
-        askScriptDialog(.confirm, message: message, defaultText: nil, frame: frame) { accepted, _ in
-            completionHandler(accepted)
-        }
-    }
-
-    func webView(
-        _ webView: WKWebView,
-        runJavaScriptTextInputPanelWithPrompt prompt: String,
-        defaultText: String?,
-        initiatedByFrame frame: WKFrameInfo,
-        completionHandler: @escaping @MainActor @Sendable (String?) -> Void
-    ) {
-        askScriptDialog(.prompt, message: prompt, defaultText: defaultText, frame: frame) { accepted, text in
-            completionHandler(accepted ? text ?? "" : nil)
-        }
-    }
+    // MARK: - Actions - File Input
 
     func webView(
         _ webView: WKWebView,
@@ -157,27 +125,5 @@ extension BrowserPage: WKUIDelegate {
                 self.dialogPresenter.presentFileAccessFailure(error, request: frame.request) { completionHandler(nil) }
             }
         }
-    }
-
-    // MARK: - Actions - Permissions
-
-    func webView(
-        _ webView: WKWebView,
-        requestMediaCapturePermissionFor origin: WKSecurityOrigin,
-        initiatedByFrame frame: WKFrameInfo,
-        type: WKMediaCaptureType,
-        decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void
-    ) {
-        answerMediaCapture(type, origin: origin, in: webView, decisionHandler: decisionHandler)
-    }
-
-    @available(macOS 27.0, *)
-    func webView(
-        _ webView: WKWebView,
-        requestGeolocationPermissionFor origin: WKSecurityOrigin,
-        initiatedByFrame frame: WKFrameInfo,
-        decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void
-    ) {
-        answerLocation(origin: origin, frame: frame, in: webView, decisionHandler: decisionHandler)
     }
 }

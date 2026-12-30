@@ -6,8 +6,12 @@ import WebKit
 extension BrowserPlatformPage {
     /// Answers WebKit's request that `origin` capture `type` in `webView`,
     /// which only this page's own web view may ask.
-    func answerMediaCapture(
-        _ type: WKMediaCaptureType, origin: WKSecurityOrigin, in webView: WKWebView,
+    @objc(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:)
+    func webView(
+        _ webView: WKWebView,
+        requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+        initiatedByFrame frame: WKFrameInfo,
+        type: WKMediaCaptureType,
         decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void
     ) {
         guard webView === webKitEnginePage?.webView,
@@ -23,8 +27,12 @@ extension BrowserPlatformPage {
 
     /// Answers WebKit's request that `origin`, in `frame` of `webView`, know
     /// the device's location.
-    func answerLocation(
-        origin: WKSecurityOrigin, frame: WKFrameInfo, in webView: WKWebView,
+    @available(macOS 27.0, iOS 27.0, *)
+    @objc(webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:)
+    func webView(
+        _ webView: WKWebView,
+        requestGeolocationPermissionFor origin: WKSecurityOrigin,
+        initiatedByFrame frame: WKFrameInfo,
         decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void
     ) {
         guard frame.webView === webView,

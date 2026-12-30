@@ -34,7 +34,7 @@ struct BrowserNavigationDecision: Equatable, Sendable {
     // MARK: - Variables
 
     let name: String
-    /// The destination a new tab or a hand-off names.
+    /// The destination another application owns.
     let destination: URL?
     private let apply: Apply
 
@@ -47,16 +47,6 @@ struct BrowserNavigationDecision: Equatable, Sendable {
     }
 
     // MARK: - Actions - Decisions
-
-    /// A navigation with no target frame wants a new tab.
-    static func openInNewTab(_ url: URL) -> BrowserNavigationDecision {
-        BrowserNavigationDecision(name: "openInNewTab", destination: url) {
-            page, navigationAction, webView, decisionHandler in
-            // Allow WebKit to continue to WKUIDelegate.createWebViewWith,
-            // where Ohm can apply the owning Space's pop-up policy exactly once.
-            page.decideLinkPolicy(for: navigationAction, in: webView, decisionHandler: decisionHandler)
-        }
-    }
 
     /// Another application owns this URL. The page cancels and hands it over.
     static func handOffToSystem(_ url: URL) -> BrowserNavigationDecision {
@@ -74,9 +64,14 @@ struct BrowserNavigationDecision: Equatable, Sendable {
         }
     }
 
+    @MainActor static func classify(_ action: WKNavigationAction, isAppInitiated: Bool) -> Self {
+        classify(
+            url: action.request.url, shouldPerformDownload: action.shouldPerformDownload,
+            isAppInitiated: isAppInitiated, navigationType: action.navigationType)
+    }
+
     static func classify(
         url: URL?,
-        hasTargetFrame: Bool,
         shouldPerformDownload: Bool,
         isAppInitiated: Bool = false,
         navigationType: WKNavigationType = .other
@@ -104,9 +99,8 @@ struct BrowserNavigationDecision: Equatable, Sendable {
         if shouldPerformDownload && navigationType == .linkActivated {
             return .download
         }
-        if !hasTargetFrame, let url {
-            return .openInNewTab(url)
-        }
+        // Targetless links go through the same link policy. WebKit then asks
+        // its UI delegate to create the popup if the navigation was allowed.
         return .allow
     }
 

@@ -3,6 +3,8 @@ import WebKit
 
 @MainActor
 final class BrowserPopupCoordinator {
+    // MARK: - Types
+
     /// Routes a popup destination another application owns into the
     /// external-scheme consent path.
     typealias ExternalSchemeHandOff =
@@ -12,39 +14,43 @@ final class BrowserPopupCoordinator {
             SiteOrigin?
         ) -> Void
 
+    // MARK: - Variables
+
     private let handOffExternalScheme: ExternalSchemeHandOff
+
+    // MARK: - Initializers
 
     init(handOffExternalScheme: @escaping ExternalSchemeHandOff = { _, _, _ in }) {
         self.handOffExternalScheme = handOffExternalScheme
     }
 
-    /// Resolves one new-window request while WebKit waits. The scheme settles
-    /// first. Any other request goes to `offer`, which receives the requested
-    /// URL — nil for `window.open()` without a destination — offers the popup
-    /// WebKit made to the core and answers its web view once the core adopted
-    /// it. The core decides where the popup shows, and the popup runs on its
-    /// opener's engine. A refused popup gets no window: nothing here opens a
-    /// tab of its own, so one request never becomes two pages.
+    // MARK: - Actions - Popups
+
+    /// WebKit waits for the core to adopt a popup on its opener's engine.
+    /// A destination can be nil for `window.open()`. A refusal returns no view.
     func resolveOpen(
         for navigationAction: WKNavigationAction,
         currentURL: URL?,
         offer: (URL?) -> WKWebView?
     ) -> WKWebView? {
         guard navigationAction.targetFrame == nil else { return nil }
-        // The scheme settles first, before any page exists. A destination another
-        // app owns goes straight to the hand-off consent path, and one nothing may
-        // open is dropped — neither leaves a page behind.
-        return BrowserPopupSchemeRouting.classify(destinationURL: navigationAction.request.url)
-            .resolve(navigationAction, currentURL: currentURL, on: self, offer: offer)
-    }
-
-    /// Hands `url`, a popup destination another application owns, to the
-    /// external-scheme consent path.
-    func handOff(_ url: URL, for navigationAction: WKNavigationAction, currentURL: URL?) {
-        handOffExternalScheme(
-            url,
-            BrowserPopupTrigger.classify(navigationAction.navigationType),
-            navigationAction.requestingOrigin(fallingBackTo: currentURL)
-        )
+        // A popup is never app-initiated. Settle the scheme before creating a page
+        // so an external hand-off leaves no empty tab behind.
+        let url = navigationAction.request.url
+        switch SchemeHandling.disposition(for: url).kind {
+        case .engine:
+            // WebKit keeps the opener only if it gets the adopted view synchronously.
+            return offer(url)
+        case .blocked:
+            return nil
+        case .handOff:
+            guard let url else { return nil }
+            handOffExternalScheme(
+                url,
+                BrowserPopupTrigger.classify(navigationAction.navigationType),
+                navigationAction.requestingOrigin(fallingBackTo: currentURL)
+            )
+            return nil
+        }
     }
 }

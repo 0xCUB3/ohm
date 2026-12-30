@@ -103,11 +103,6 @@ extension BrowserPage {
         )
     }
 
-    func recordNavigationFailure(_ error: any Error, replacedDocument: Bool, navigation: WKNavigation?) {
-        recordWebKitNavigationFailure(
-            error, replacedDocument: replacedDocument, navigation: navigation, reporter: webKitAdapter?.reporter)
-    }
-
     /// Whether this page's own web view sent `scriptMessage`.
     ///
     /// A popup shares its opener's `WKUserContentController`, so the opener's
@@ -117,14 +112,6 @@ extension BrowserPage {
     /// opener's web view against a frame belonging to the popup's.
     private func isOwnScriptMessage(_ scriptMessage: WKScriptMessage) -> Bool {
         scriptMessage.webView === webKitView
-    }
-
-    func receiveCredentialMessage(_ scriptMessage: WKScriptMessage) {
-        receiveSharedCredentialMessage(scriptMessage)
-    }
-
-    func receiveCosmeticFilterMessage(_ scriptMessage: WKScriptMessage) {
-        receiveSharedCosmeticFilterMessage(scriptMessage)
     }
 
     private static let noteWorld = WKContentWorld.ohm

@@ -8,7 +8,7 @@ import Observation
 final class BrowserPageHost {
     // MARK: - Types
 
-    private typealias PeekLease = (request: BrowserPeekRequest, lease: BrowserPlatformTransientPageLease)
+    private typealias PeekLease = (request: BrowserPeekRequest, lease: BrowserTransientPageLease)
 
     // MARK: - Variables
 
@@ -326,8 +326,8 @@ final class BrowserPageHost {
     // MARK: - Actions - Leases
 
     func peekPageLease(
-        for request: BrowserPeekRequest, makeLease: () -> BrowserPlatformTransientPageLease?
-    ) -> BrowserPlatformTransientPageLease? {
+        for request: BrowserPeekRequest, makeLease: () -> BrowserTransientPageLease?
+    ) -> BrowserTransientPageLease? {
         if let entry = peekLeases[request.id], entry.request == request,
             entry.lease.assignment == request.assignment,
             entry.lease.page != nil || entry.lease.wasReleasedForMemoryPressure
@@ -355,7 +355,7 @@ final class BrowserPageHost {
     }
 
     func adoptTransientPage(
-        _ lease: BrowserPlatformTransientPageLease, as tabID: UUID, in space: SpaceModel,
+        _ lease: BrowserTransientPageLease, as tabID: UUID, in space: SpaceModel,
         through browser: BrowserStore, prepare: (BrowserPlatformPage) -> Bool
     ) -> BrowserPlatformPage? {
         guard let page = lease.page else { return nil }
@@ -372,7 +372,7 @@ final class BrowserPageHost {
         return page
     }
 
-    func keep(_ lease: BrowserPlatformTransientPageLease) {
+    func keep(_ lease: BrowserTransientPageLease) {
         transientLeases[lease.id] = WeakBrowserTransientPageLease(lease)
     }
 
@@ -386,7 +386,7 @@ final class BrowserPageHost {
 
     func leases(_ page: BrowserPlatformPage) -> Bool { transientLeases.values.contains { $0.value?.page === page } }
 
-    var liveTransientLeases: [BrowserPlatformTransientPageLease] {
+    var liveTransientLeases: [BrowserTransientPageLease] {
         pruneTransientLeases()
         return transientLeases.values.compactMap(\.value)
     }

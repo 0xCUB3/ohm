@@ -13,7 +13,7 @@ extension WKWindowFeatures {
     /// resizing, the scroll bars or the status bar off, which any size or
     /// position alone does. WebKit answers it itself; one that does not is
     /// read from the features it exposes.
-    var requestsPopupWindow: Bool {
+    private var requestsPopupWindow: Bool {
         if responds(to: NSSelectorFromString(Self.wantsPopupKey)),
             let wantsPopup = value(forKey: Self.wantsPopupKey) as? Bool
         {
@@ -24,10 +24,10 @@ extension WKWindowFeatures {
         return bars.contains { $0?.boolValue != true }
     }
 
-    /// Snapshot of the popup flag and finite geometry WebKit reported.
-    var popupWindowFeatures: WebKitPopup.WindowFeatures {
-        WebKitPopup.WindowFeatures(
-            requestsPopup: requestsPopupWindow,
+    /// A window request carries geometry even when WebKit gives no size or position.
+    var popupWindowGeometry: BrowserQuickWindowGeometry? {
+        guard requestsPopupWindow else { return nil }
+        return BrowserQuickWindowGeometry(
             width: Self.positiveDimension(width),
             height: Self.positiveDimension(height),
             x: Self.finiteCoordinate(x),

@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "webkit-adapter-cleanup",
+      "category": "internal",
+      "message": "Shared WebKit navigation, popup and credential handling across Mac, iPhone and iPad.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}
