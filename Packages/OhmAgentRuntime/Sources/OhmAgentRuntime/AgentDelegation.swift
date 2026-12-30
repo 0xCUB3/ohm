@@ -5,7 +5,7 @@ import OhmCore
 
 public enum AgentDelegationLimits {
     public static let maxDepth = 2
-    public static let maxActiveSubagents = 8
+    public static let maxActiveSubagents = 20
     public static let maxWaitMilliseconds = 45_000
     public static let defaultWaitMilliseconds = 45_000
 }

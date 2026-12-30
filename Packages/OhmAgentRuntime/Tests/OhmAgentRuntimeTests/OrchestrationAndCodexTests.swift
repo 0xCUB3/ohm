@@ -124,9 +124,10 @@ struct OrchestrationAndCodexTests {
     @Test("MCP tools/list serves eager tools and tool_search exposes orchestration only for Ask sockets")
     func mcpToolsFiltering() async {
         let eagerAsk =
-            ((OhmMCPProtocol.toolsListResult(includeWorkspaceTools: true, excludedTools: ["browser_search"])["tools"]
+            ((OhmMCPProtocol.toolsListResult(
+                includeWorkspaceTools: true, excludedTools: ["browser_search", "task_status"])["tools"]
             as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String }
-        #expect(Set(eagerAsk) == AgentToolCatalog.eagerToolNames.subtracting(["browser_search"]))
+        #expect(Set(eagerAsk) == AgentToolCatalog.eagerToolNames.subtracting(["browser_search", "task_status"]))
         #expect(eagerAsk.contains("tool_search") && eagerAsk.contains("tool_call"))
 
         let askDispatcher = AgentToolDispatcher(allowedToolNames: AgentToolCatalog.askMCPToolNames)
@@ -246,21 +247,29 @@ struct OrchestrationAndCodexTests {
 
         let batchArgs = OhmJSON.string([
             "context": "Shared repo rules",
-            "tasks": [
-                ["task": "Check A", "title": "A", "target": ["model": "haiku"]],
-                ["task": "Check B", "title": "B"],
-            ],
+            "tasks": (1...20).map { index -> [String: Any] in
+                var item: [String: Any] = ["task": "Check \(index)", "title": "Item \(index)"]
+                if index == 1 { item["target"] = ["model": "haiku"] }
+                return item
+            },
         ])
         let result = await dispatcher.dispatch(
             AgentToolCall(name: "delegate_task", argumentsJSON: batchArgs),
             context: AgentPolicyContext(trustDialMode: .handsFree))
         #expect(!result.isError)
         let recorded = await host.requests
-        #expect(recorded.count == 2)
-        #expect(recorded.allSatisfy { $0.mode == .wait }, "A group's results come back together.")
+        #expect(recorded.count == 20)
+        #expect((OhmJSON.parseObject(result.contentJSON)?["tasks"] as? [[String: Any]])?.count == 20)
+        #expect(recorded.allSatisfy { $0.mode == .async })
         #expect(recorded.allSatisfy { $0.task.hasPrefix("Shared repo rules\n\nTask:\n") })
         let byTitle = Dictionary(uniqueKeysWithValues: recorded.map { ($0.title ?? "", $0) })
-        #expect(byTitle["A"]?.target?.model == "haiku")
+        #expect(byTitle["Item 1"]?.target?.model == "haiku")
+
+        let waited = await dispatcher.dispatch(
+            AgentToolCall(name: "delegate_task", argumentsJSON: #"{"mode":"wait","tasks":[{"task":"Review"}]}"#),
+            context: AgentPolicyContext(trustDialMode: .handsFree))
+        #expect(!waited.isError)
+        #expect(await host.requests.last?.mode == .wait)
 
         // Look mode blocks a batch containing worktree isolation.
         let blocked = await dispatcher.dispatch(
@@ -273,7 +282,7 @@ struct OrchestrationAndCodexTests {
         #expect(blocked.isError)
 
         // Exceeding maxActiveSubagents in a batch is refused.
-        let tooMany = (0..<(AgentDelegationLimits.maxActiveSubagents + 1)).map { ["task": "Item \($0)"] }
+        let tooMany = (1...21).map { ["task": "Item \($0)"] }
         let capped = await dispatcher.dispatch(
             AgentToolCall(name: "delegate_task", argumentsJSON: OhmJSON.string(["tasks": tooMany])),
             context: AgentPolicyContext(trustDialMode: .handsFree))

@@ -290,10 +290,9 @@ public enum OhmMCPProtocol {
         }
     }
 
-    /// Serves the compact eager tool catalog (`browser_*` core + `tool_search`/`tool_call`).
-    /// Deferred tools are discovered via `tool_search` and invoked via `tool_call`.
+    /// Only Ask sockets have a chat to delegate from. Filter the shared cache for each caller.
     public static func toolsListResult(
-        includeWorkspaceTools _: Bool = false,
+        includeWorkspaceTools: Bool = false,
         excludedTools: Set<String> = [],
         pack: AskPack = .current
     ) -> [String: Any] {
@@ -314,11 +313,12 @@ public enum OhmMCPProtocol {
             cache = built
             return built
         }
-        if excludedTools.isEmpty { return ["tools": cached.full] }
+        if includeWorkspaceTools && excludedTools.isEmpty { return ["tools": cached.full] }
+        let allowed = includeWorkspaceTools ? AgentToolCatalog.askMCPToolNames : AgentToolCatalog.mcpToolNames
         return [
             "tools": cached.full.filter {
                 guard let name = $0["name"] as? String else { return false }
-                return !excludedTools.contains(name)
+                return allowed.contains(name) && !excludedTools.contains(name)
             }
         ]
     }

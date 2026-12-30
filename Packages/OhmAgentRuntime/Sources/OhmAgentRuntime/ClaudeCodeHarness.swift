@@ -937,7 +937,10 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             args += [request.usesLeanProfile ? "--system-prompt" : "--append-system-prompt", instructions]
         }
         if let mcpConfigPath, !mcpConfigPath.isEmpty {
-            args += ["--mcp-config", mcpConfigPath, "--strict-mcp-config", "--disallowedTools", "WebSearch,WebFetch"]
+            args += [
+                "--mcp-config", mcpConfigPath, "--strict-mcp-config", "--disallowedTools",
+                "WebSearch,WebFetch,Agent,Task",
+            ]
         }
         let mode = request.effectivePermissionMode
         if mode == .fullAccess {

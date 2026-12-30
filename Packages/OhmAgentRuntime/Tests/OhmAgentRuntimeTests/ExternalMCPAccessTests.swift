@@ -282,7 +282,7 @@ struct SmartStdioBridgeTests {
         let tools = try #require(
             (try await bridge.request(4, "tools/list")["result"] as? [String: Any])?["tools"] as? [[String: Any]])
         let names = Set(tools.compactMap { $0["name"] as? String })
-        #expect(names == AgentToolCatalog.eagerToolNames)
+        #expect(names == AgentToolCatalog.eagerToolNames.intersection(AgentToolCatalog.mcpToolNames))
         #expect(names.contains("browser_repl") && names.contains("tool_search") && names.contains("tool_call"))
         #expect(!names.contains("browser_evaluate") && !names.contains("browser_console"))
 
@@ -310,7 +310,7 @@ struct SmartStdioBridgeTests {
         let tools = try #require(
             (try await bridge.request(1, "tools/list")["result"] as? [String: Any])?["tools"] as? [[String: Any]])
         let names = Set(tools.compactMap { $0["name"] as? String })
-        #expect(names == AgentToolCatalog.eagerToolNames)
+        #expect(names == AgentToolCatalog.eagerToolNames.intersection(AgentToolCatalog.mcpToolNames))
         #expect(!names.contains("delegate_task") && !names.contains("browser_console"))
         #expect(await bridge.finish() == 0)
     }
@@ -913,7 +913,7 @@ struct NewMCPToolTests {
             let listReply = try await rawRPC(fd, ["jsonrpc": "2.0", "id": 1, "method": "tools/list"])
             let tools = try #require((listReply["result"] as? [String: Any])?["tools"] as? [[String: Any]])
             let names = Set(tools.compactMap { $0["name"] as? String })
-            #expect(names == AgentToolCatalog.eagerToolNames)
+            #expect(names == AgentToolCatalog.eagerToolNames.intersection(AgentToolCatalog.mcpToolNames))
             #expect(!names.contains("delegate_task") && !names.contains("browser_console"))
             #expect(names.contains("tool_search") && names.contains("tool_call"))
             #expect(!names.contains("device") && !names.contains("memory") && !names.contains("activity"))
@@ -1209,7 +1209,7 @@ struct AgentShellAdmissionTests {
         #expect(bytes < 5_500, "eager tools/list is \(bytes) bytes (budget: < 5500)")
 
         let names = Set(((payload["tools"] as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String })
-        #expect(names == AgentToolCatalog.eagerToolNames)
+        #expect(names == AgentToolCatalog.eagerToolNames.intersection(AgentToolCatalog.mcpToolNames))
         #expect(names.count == 10)
 
         let dispatcher = AgentToolDispatcher(allowedToolNames: AgentToolCatalog.mcpToolNames)

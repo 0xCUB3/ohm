@@ -112,7 +112,7 @@ struct Wave2ToolStackTests {
         let data = try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
         #expect(data.count <= 4_500, "Eager tools/list is \(data.count) bytes (max 4500)")
         let names = Set(((payload["tools"] as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String })
-        #expect(names == AgentToolCatalog.eagerToolNames)
+        #expect(names == AgentToolCatalog.eagerToolNames.intersection(AgentToolCatalog.mcpToolNames))
         #expect(names.count == 10)
     }
 

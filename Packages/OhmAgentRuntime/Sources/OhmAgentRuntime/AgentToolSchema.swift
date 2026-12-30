@@ -981,6 +981,7 @@ public enum AgentToolCatalog {
     public static let eagerToolOrder: [String] = [
         "browser_tabs", "browser_open", "browser_snapshot", "browser_act", "browser_read",
         "browser_fetch", "browser_search", "browser_repl", toolSearchToolName, toolCallToolName,
+        "delegate_task", "orchestrator_capabilities", "task_status",
     ]
     public static let eagerToolNames: Set<String> = Set(eagerToolOrder)
     public static let eagerTools: [AgentToolDefinition] = {
@@ -4901,10 +4902,7 @@ public actor AgentToolDispatcher {
         let defaultTarget = (args["target"] as? [String: Any]).map(Self.orchestrationTarget)
         let defaultIsolation =
             (Self.str("isolation", args)).flatMap(AgentDelegationIsolation.init(rawValue:)) ?? .shared
-        // Subagents started together give their results together, as the agent would otherwise go on without them.
-        let defaultMode =
-            (Self.str("mode", args)).flatMap(AgentDelegationMode.init(rawValue:))
-            ?? (args["tasks"] is [[String: Any]] ? .wait : .async)
+        let defaultMode = Self.str("mode", args).flatMap(AgentDelegationMode.init(rawValue:)) ?? .async
         let timeoutMs = Self.int("timeoutMs", args)
         func combined(_ task: String) -> String {
             sharedContext.isEmpty ? task : "\(sharedContext)\n\nTask:\n\(task)"

@@ -1069,6 +1069,9 @@ private struct OrbitAskTabContent: View, Equatable {
                         .animation(
                             OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: working?.id)
                     }
+                    if let thread {
+                        OrbitAskSubagentsPill(threadID: thread.id, actions: actions).id(thread.id)
+                    }
                     // Keep one mounted composer across empty, populated, and first-send states.
                     composerBar(presentsCommandListBelow: isEmptyFullTab)
                         .frame(maxWidth: isDrawer ? .infinity : width)

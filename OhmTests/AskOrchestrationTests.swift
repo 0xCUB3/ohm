@@ -231,7 +231,7 @@ final class AskOrchestrationTests: XCTestCase {
         // A child may do what the calling chat may.
         XCTAssertEqual(child.delegatedTrustCeiling, .strictest(store.dial(of: parent.id), .ask))
 
-        // Enforces maxActiveSubagents = 8 open tasks per parent.
+        // Enforces the open task limit per parent.
         let remaining =
             AgentDelegationLimits.maxActiveSubagents
             - (store.thread(parent.id)?.delegatedTasks.filter(\.isOpen).count ?? 0)
@@ -240,6 +240,13 @@ final class AskOrchestrationTests: XCTestCase {
                 AgentDelegateTaskRequest(task: "Task \(index)", callerTrustDial: .ask),
                 from: parent.id, turn: turnID)
         }
+        // All children reach the backend while the parent and the earlier children are still running.
+        let children = store.visibleSubagents(of: parent.id)
+        XCTAssertEqual(children.count, AgentDelegationLimits.maxActiveSubagents)
+        try await waitUntil("all subagents to start") {
+            children.allSatisfy { backend.lastRequest(for: $0.childThreadID) != nil }
+        }
+        XCTAssertEqual(store.subagentSummary(for: parent.id).activeCount, children.count)
         do {
             _ = try await store.delegateTask(
                 AgentDelegateTaskRequest(task: "One too many", callerTrustDial: .ask),

@@ -225,7 +225,10 @@ struct ACPLatencyTests {
         #expect(claudeFullArgs.contains("--append-system-prompt"))
         #expect(claudeFullArgs.contains { $0.contains("ohm-chart") })
         let disallowedIndex = claudeFullArgs.firstIndex(of: "--disallowedTools")
-        #expect(disallowedIndex.map { claudeFullArgs[$0 + 1] } == "WebSearch,WebFetch")
+        #expect(disallowedIndex.map { claudeFullArgs[$0 + 1] } == "WebSearch,WebFetch,Agent,Task")
+        let standalone = ClaudeCodeHarness.buildArguments(
+            executablePath: "claude", request: HarnessRequest(prompt: "Review"), mcpConfigPath: nil)
+        #expect(!standalone.contains("--disallowedTools"))
 
         let codexFullPrompt = CodexHarness.combinedPrompt(for: fullAccessReq)
         #expect(codexFullPrompt.contains("ohm-chart"))
