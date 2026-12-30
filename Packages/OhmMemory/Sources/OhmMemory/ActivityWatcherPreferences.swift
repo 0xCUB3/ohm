@@ -232,19 +232,27 @@ public struct ActivityWatcherExclusion: Sendable, Equatable {
     ]
 
     /// Browser UI language can differ from Ohm's, so check all supported markers on every Mac.
+    /// Safari's “Private Browsing (window title)” and “%@, Private Browsing” differ in Arabic and Hebrew.
     private static let privateBrowsingModes = [
-        "private browsing", "privates surfen", "privater modus", "navigation privée", "navegación privada",
-        "navigazione privata", "navegação privada", "privénavigatie", "prywatne przeglądanie",
-        "przeglądanie prywatne", "tryb prywatny", "プライベートブラウズ", "プライベートブラウジング", "隐私浏览", "私密瀏覽",
-        "개인정보 보호", "사생활 보호 모드",
+        "تصفح خاص", "التصفح الخاص", "navegació privada", "anonymní procházení", "privat browser", "privates surfen",
+        "ιδιωτική περιήγηση", "private browsing", "navegación privada", "yksityinen selaus", "navigation privée",
+        "גלישה פרטית", "בגלישה פרטית", "गोपनीय ब्राउज़िंग", "privatno pretraživanje", "privát böngészés",
+        "penelusuran pribadi", "navigazione privata", "プライベートブラウズ", "개인정보 보호 브라우징", "pelayaran peribadi",
+        "privémodus", "privat nettlesing", "przeglądanie prywatne", "navegação privada", "navigare privată",
+        "частный доступ", "anonymné prezeranie", "zasebno brskanje", "privat surfning", "ท่องเว็บแบบส่วนตัว",
+        "özel dolaşma", "приватний перегляд", "duyệt riêng tư", "无痕浏览", "私密瀏覽",
+        "privater modus", "privénavigatie", "prywatne przeglądanie", "tryb prywatny", "プライベートブラウジング",
+        "隐私浏览", "개인정보 보호", "사생활 보호 모드",
     ]
+    private static let markerDelimiters = CharacterSet.whitespacesAndNewlines.union(
+        CharacterSet(charactersIn: "„“”「」『』«»\"'"))
     private static let privateWindowMarkers = Set(privateBrowsingModes).union([
         "private", "private window", "private window with tor", "private with tor", "private browsing with tor",
         "incognito", "incognito window", "incognito browsing", "inprivate", "inprivate window", "inprivate browsing",
         "fire window", "inkognito", "privates fenster", "inkognitofenster", "fenêtre privée", "incógnito",
         "ventana privada", "in incognito", "navigazione in incognito", "finestra anonima", "anônima", "janela anônima",
         "navegação anônima", "privévenster", "シークレット", "シークレット モード", "无痕", "無痕", "隐私", "私密",
-        "无痕浏览", "無痕瀏覽", "시크릿", "시크릿 모드",
+        "無痕瀏覽", "시크릿", "시크릿 모드",
     ])
 
     /// The system's own password and sign-in prompts, among the bundle identifiers above.
@@ -264,21 +272,31 @@ public struct ActivityWatcherExclusion: Sendable, Equatable {
 
     /// Only the trailing decoration belongs to the browser. Safari can also lead with its private mode.
     private static func hasPrivateMarker(_ windowTitle: String, bundle: String) -> Bool {
-        let title = windowTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var title = windowTitle
+        // Some browsers add invisible separators or direction marks around their window decorations.
+        title.unicodeScalars.removeAll { (0x200B...0x200F).contains($0.value) || $0.value == 0xFEFF }
+        title = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if bundle == "com.apple.safari" || bundle == "com.apple.safaritechnologypreview" {
+            // Thai Safari puts the page title directly after the private browsing prefix.
+            if title.hasPrefix("ท่องเว็บแบบส่วนตัวเรื่อง") { return true }
             if let prefix = title.firstRange(of: " — "),
-                privateBrowsingModes.contains(String(title[..<prefix.lowerBound]))
+                privateBrowsingModes.contains(title[..<prefix.lowerBound].trimmingCharacters(in: markerDelimiters))
             {
                 return true
             }
         }
-        // Edge can put [InPrivate] immediately before its own name.
-        if title.contains(/\[inprivate\]\s+[-–—]\s+microsoft edge(?: (?:beta|dev|canary))?$/) { return true }
-        if let suffix = title.firstMatch(of: /[（(\[]([^）)\]]+)[）)\]]$/) {
-            return privateWindowMarkers.contains(String(suffix.1))
+        // Edge can put InPrivate immediately before its own name, with or without brackets.
+        if title.contains(
+            /(?:\[inprivate\]|(?:^|\s+[-–—]\s+)inprivate)\s+[-–—]\s+microsoft edge(?: (?:beta|dev|canary))?$/)
+        {
+            return true
         }
-        guard let suffix = title.split(separator: /\s+[-–—]\s+|[,、，]\s*/).last else { return false }
-        if privateWindowMarkers.contains(String(suffix)) { return true }
+        if let suffix = title.firstMatch(of: /[（(\[]([^（(\[）)\]]+)[）)\]]$/) {
+            return privateWindowMarkers.contains(suffix.1.trimmingCharacters(in: markerDelimiters))
+        }
+        guard let last = title.split(separator: /\s+[-–—]\s+|[,、，،]\s*/).last else { return false }
+        let suffix = last.trimmingCharacters(in: markerDelimiters)
+        if privateWindowMarkers.contains(suffix) { return true }
         // Firefox derivatives append their own name before the mode.
         return privateBrowsingModes.contains { suffix.hasSuffix(" " + $0) }
     }
