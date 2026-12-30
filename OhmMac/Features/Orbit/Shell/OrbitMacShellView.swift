@@ -37,6 +37,8 @@ struct OrbitMacShellView: View {
     @State private var detail = OrbitShellDetail()
     @State private var windowWidth: CGFloat = .infinity
     @State private var showsAskDrawer = false
+    /// Reopening the sidebar before AppKit has hidden the inspector grows a narrow window by a sidebar.
+    @State private var waitsForDrawerToHide = false
     /// Whether Ask's sidebar has been open. A window makes it then, and keeps it for the next time.
     @State private var hasAskDrawer = false
     @AppStorage("ohm.ask.drawerWidth") private var askDrawerWidth = 380.0
@@ -80,7 +82,7 @@ struct OrbitMacShellView: View {
 
     /// On a narrow split-screen window, opening Ask temporarily borrows the sidebar's space.
     private var drawerNeedsSidebarSpace: Bool {
-        layout.showsSidebar && isAskDrawerVisible
+        layout.showsSidebar && (isAskDrawerVisible || waitsForDrawerToHide)
             && windowWidth < Self.sidebarWidth + OrbitPageNavigation.minimumWidth(showsSidebar: true)
                 + Self.minimumAskWidth + 2 * Self.dividerWidth
     }
@@ -864,6 +866,9 @@ struct OrbitMacShellView: View {
             $0.frame(in: .named(shellSpace))
         } action: {
             if detail.frame != $0 { detail.frame = $0 }
+            if waitsForDrawerToHide, $0.width >= windowWidth - 1 {
+                withAnimation(paneAnimation) { waitsForDrawerToHide = false }
+            }
         }
         // The hosted window's titlebar is transparent and takes no toolbar background of its own. The page's color stays
         // with the page, or a sidebar's glass would show it too.
@@ -1340,6 +1345,7 @@ struct OrbitMacShellView: View {
         } else {
             shouldRestorePageFocus = false
         }
+        waitsForDrawerToHide = drawerNeedsSidebarSpace && detail.frame.width < windowWidth - 1
         if restorePageFocus {
             moveAskDrawer(toShown: false)
         } else {
