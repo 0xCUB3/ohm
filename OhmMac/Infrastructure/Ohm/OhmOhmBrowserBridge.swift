@@ -413,7 +413,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     private static func forgetGoneAgentTabs(in application: BrowserMacApplication) {
-        let live = Set(spaces(in: application).flatMap(\.tabs.models).filter { $0.placement == .agent }.map(\.id))
+        // Tabs of a locked Space stay open, so they stay known too.
+        let live = Set(
+            persistentSpaces(in: application).flatMap(\.tabs.models).filter { $0.placement == .agent }.map(\.id))
         keptWarm.formIntersection(live)
         lastTouchedByTab = lastTouchedByTab.filter { live.contains($0.key) }
     }
@@ -2044,9 +2046,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     func spaces() -> [SpaceModel] { Self.spaces(in: application) }
 
     private static func spaces(in application: BrowserMacApplication) -> [SpaceModel] {
-        application.browser.core.state.workspaces.values.filter(\.kind.keepsAppPreferences)
-            .flatMap(\.spaces.models)
-            .filter { !application.spaceAccess.isLocked($0) }
+        persistentSpaces(in: application).filter { !application.spaceAccess.isLocked($0) }
+    }
+
+    /// Every Space that outlives its window, the locked ones among them.
+    private static func persistentSpaces(in application: BrowserMacApplication) -> [SpaceModel] {
+        application.browser.core.state.workspaces.values.filter(\.kind.keepsAppPreferences).flatMap(\.spaces.models)
     }
 
     var workingSpace: SpaceModel? {

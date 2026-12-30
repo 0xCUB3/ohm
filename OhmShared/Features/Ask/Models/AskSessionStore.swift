@@ -556,6 +556,12 @@ final class AskSessionStore {
     @ObservationIgnored private var indexDirty = false
     @ObservationIgnored private var indexEditVersion: UInt64 = 0
     @ObservationIgnored private var savePhase = SavePhase.idle
+    /// How long after each failed save it is tried again by itself, before the person hears of it.
+    @ObservationIgnored var saveRetryDelays: [Duration] = [.seconds(1), .seconds(5), .seconds(30)]
+    @ObservationIgnored private var saveRetry: Task<Void, Never>?
+    @ObservationIgnored private var saveRetryCount = 0
+    /// What to tell the person while chats still can't be saved after every retry. Nil once a save works again.
+    private(set) var saveFailure: String?
     @ObservationIgnored private(set) var lastArchiveError: String?
     @ObservationIgnored private var hydratedOrder: [UUID] = []
     @ObservationIgnored private var cancellationGeneration: [UUID: UInt64] = [:]
@@ -1185,6 +1191,9 @@ final class AskSessionStore {
         {
             return String(
                 localized: "On-device Apple Intelligence isn’t available right now. Choose another agent to continue.")
+        }
+        if let thread, isWithoutItsDevice(thread) {
+            return String(localized: "The device chosen for this chat isn’t available. Choose another.")
         }
         if let blocker = blocker(in: thread) { return blocker.guidance ?? blocker.title }
         if hasLockedAttachedPage(for: thread?.id) || thread.map(isVisible) == false {
@@ -4027,6 +4036,7 @@ final class AskSessionStore {
         withMutation(keyPath: \.threads) {
             _threads[index].turns = turns
             _threads[index].coldSummary = nil
+            if _threads[index].acknowledgeGivenWakes() { markIndexDirty() }
         }
         signalContentChanged(for: id)
         threadArchiveCoordinator.removeCachedTurns(for: id)
@@ -4321,8 +4331,9 @@ final class AskSessionStore {
         for chat in batch.chats {
             let isCurrent = threadEditVersion[chat.id, default: 0] == chat.version
             if let error = chat.error {
+                // A later save may have written it since.
                 let isUnsaved = chat.thread == nil ? deletedThreadIDs.contains(chat.id) : isDirty(chat.id)
-                if isCurrent, isUnsaved { firstError = firstError ?? error }
+                if isUnsaved { firstError = firstError ?? error }
             } else if chat.thread == nil {
                 if isCurrent { deletedThreadIDs.remove(chat.id) }
             } else {
@@ -4330,14 +4341,43 @@ final class AskSessionStore {
                 if isCurrent { dirtyThreadIDs.remove(chat.id) }
             }
         }
-        if let index = batch.index, indexDirty, indexEditVersion == index.version {
-            if let error = batch.indexError { firstError = firstError ?? error } else { indexDirty = false }
+        if let index = batch.index, indexDirty {
+            if let error = batch.indexError {
+                firstError = firstError ?? error
+            } else if indexEditVersion == index.version {
+                indexDirty = false
+            }
         }
         lastArchiveError = firstError
+        if firstError == nil { settleSaveRetry() } else { retrySaveSoon() }
+    }
+
+    private func settleSaveRetry() {
+        saveRetry?.cancel()
+        (saveRetry, saveRetryCount) = (nil, 0)
+        if saveFailure != nil { saveFailure = nil }
+    }
+
+    /// Tries a failed save again by itself a few times, since nothing else may change that would ask for another.
+    private func retrySaveSoon() {
+        guard saveRetry == nil else { return }
+        guard saveRetryCount < saveRetryDelays.count else {
+            guard saveFailure == nil else { return }
+            saveFailure = String(localized: "Chats can’t be saved right now. Check that this device has free space.")
+            return
+        }
+        let delay = saveRetryDelays[saveRetryCount]
+        saveRetryCount += 1
+        saveRetry = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            saveRetry = nil
+            save()
+        }
     }
 
     /// Writes the chats that changed and the lightweight `index.json` off the main thread, one save at a time.
-    /// What fails stays dirty, so the next save tries it again.
+    /// What fails stays dirty and is tried again.
     func save() {
         guard savePhase == .idle else {
             savePhase = .savingAgain

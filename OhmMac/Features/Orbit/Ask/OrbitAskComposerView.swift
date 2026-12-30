@@ -415,7 +415,7 @@ struct OrbitAskComposerView: View {
         let localFolderPath = askFolder.hostID == nil ? askFolder.path : nil
         let hostNotice =
             targetHostID.flatMap { ask.silence(of: $0) }
-            ?? (resolvedBlocker == nil ? resolvedSendBlocker : nil)
+            ?? (resolvedBlocker == nil ? resolvedSendBlocker : nil) ?? ask.saveFailure
 
         VStack(spacing: 6) {
             if let blocker = resolvedBlocker {
@@ -1489,7 +1489,9 @@ struct OrbitAskComposerView: View {
         guard canSubmitAsk else { return }
         // The command alone shows what to write after it.
         if sideQuestion?.words.isEmpty == true { return replaceDraft("/\(AskSideQuestion.command.name) ") }
-        if let refusal = refusal(of: ask.filesToSend(from: chatID)) {
+        if let refusal = ask.refusal(of: trimmedPrompt, from: chatID)
+            ?? refusal(of: ask.filesToSend(from: chatID))
+        {
             BrowserNoticeCenter.shared.post(.failure(refusal))
             return
         }

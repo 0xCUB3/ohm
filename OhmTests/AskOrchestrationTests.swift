@@ -1806,6 +1806,66 @@ final class AskOrchestrationTests: XCTestCase {
         _ = try? await waited.value
     }
 
+    func testAWakeWaitsForItsLockedSpaceButNeverForAPrivateOne() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let (space, other) = (UUID(), UUID())
+        let (chat, _) = try start(store, in: space)
+        try await complete(chat, "Waiting", on: backend, in: store)
+        let build = AskWakeNotification(source: .backgroundTask, outcome: "done", summary: "Built", taskIDs: ["job"])
+
+        store.isSpaceLocked = { $0 == space }
+        let id = try XCTUnwrap(store.enqueueWake(build, prompt: "The build passed", in: chat))
+        store.spaceUnlocked(space)
+        store.spaceUnlocked(other)
+        XCTAssertEqual(store.wakeDeliveryState(for: id), .pending)
+        XCTAssertTrue(wakes(of: chat, in: store).isEmpty, "Nothing runs in a locked Space.")
+
+        store.isSpaceLocked = { _ in false }
+        store.spaceUnlocked(space)
+        XCTAssertEqual(store.wakeDeliveryState(for: id), .delivered)
+        store.spaceUnlocked(space)
+        XCTAssertEqual(wakes(of: chat, in: store).map(\.prompt), ["The build passed"])
+        store.stop(chat)
+
+        store.isSpaceLocked = { $0 == space }
+        store.isPrivateSpace = { $0 == space }
+        XCTAssertNil(store.enqueueWake(build, prompt: "Private", in: chat), "What is private is never kept.")
+    }
+
+    /// A chat's own file is saved before the index, which has its wakes.
+    func testAWakeGivenRightBeforeACrashIsNotGivenAgain() async throws {
+        let backend = makeBackend()
+        let first = makeStore(local: backend)
+        await first.refreshProviders()
+        let (chat, _) = try start(first, in: UUID())
+        try await complete(chat, "Waiting", on: backend, in: first)
+        first.isSpaceLocked = { _ in true }
+        let id = try XCTUnwrap(
+            first.enqueueWake(
+                .init(source: .backgroundTask, outcome: "done", summary: "Built", taskIDs: []), prompt: "It passed",
+                in: chat))
+        first.saveNow()
+        let index = dir.appending(path: "index.json")
+        let indexBefore = try Data(contentsOf: index)
+        first.isSpaceLocked = { _ in false }
+        first.flushPendingWakes(in: chat)
+        try await complete(chat, "Good", on: backend, in: first)
+        first.saveNow()
+        try indexBefore.write(to: index)
+
+        let next = makeBackend()
+        let store = makeStore(local: next)
+        XCTAssertEqual(store.wakeDeliveryState(for: id), .pending, "The index still has it waiting.")
+        store.isPrivateSpace = { _ in false }
+        (store.restartSettleDelay, store.allowsRestartResume) = (.zero, { true })
+        store.resumeInterruptedTurns()
+        try await waitUntil { store.restartSettling == nil && store.wakeDeliveryState(for: id) == .delivered }
+        XCTAssertEqual(wakes(of: chat, in: store).map(\.prompt), ["It passed"])
+        XCTAssertNil(next.lastRequest(for: chat))
+    }
+
     func testAPairedMacSaysWhenItsSubagentIsReallyDone() async throws {
         let folder = try makeCheckout("trip", of: "https://example.com/me/trip.git")
         let there = ChatFolder(path: "/there/trip", repository: await WorkspaceFolderFacts.facts(of: folder).repository)

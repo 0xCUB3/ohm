@@ -172,7 +172,7 @@ struct OrbitMobilePromptOptions: View {
     private var isRunning: Bool { model.shownChatSummary?.isRunning == true }
     /// The Mac whose models show, while the app is in front.
     private var shownMacID: UUID? { scenePhase == .active ? model.askMac?.id : nil }
-    private var isTargetReachable: Bool { model.askMac?.isReachable ?? model.canAskLocally }
+    private var isTargetReachable: Bool { model.askTargetIsReachable }
     private var providers: [BrowserAskProvider] {
         if let mac = model.askMac { return ask?.providers(for: mac.id) ?? [] }
         return model.canAskLocally ? (ask?.providers(for: nil) ?? []) : []
@@ -681,7 +681,7 @@ struct OrbitMobileAskDraftAttachments: View {
     }
 }
 
-/// Says a Mac is out of reach, and that nothing typed is lost.
+/// Says a Mac is out of reach, and that nothing typed is lost, or what else keeps the next prompt from going.
 struct OrbitMobileAskOfflineNotice: View {
     // MARK: - Variables
 
@@ -698,6 +698,9 @@ struct OrbitMobileAskOfflineNotice: View {
                 Button("Retry") { retry(mac.id) }.disabled(isRetrying)
             }
             .font(.footnote).padding(.horizontal, 4)
+        } else if let problem = model.askProblem {
+            Text(verbatim: problem).font(.footnote).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4)
         }
     }
 

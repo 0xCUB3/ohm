@@ -365,8 +365,8 @@ struct OrbitMobileAskConversation: View {
                             OrbitAskMarkdown.strippingScratchpad(from: turn.reply, isStreaming: false).showsScratchpad
                         {
                             let key = OrbitAskScratchpadStore.Key(chatID: chat.id, turnID: turn.id)
-                            OrbitAskScratchpadView(key: key, canSend: model.askIsReadyForScratchpad) { url in
-                                model.sendScratchpad(url, key: key)
+                            OrbitAskScratchpadView(key: key, origin: model.scratchpadOrigin) { url, origin in
+                                model.sendScratchpad(url, key: key, from: origin)
                             }
                         }
                     }

@@ -204,6 +204,40 @@ final class AskSessionStoreLazyArchiveTests: XCTestCase {
         XCTAssertEqual(Set(reloaded.threads.map(\.id)), [threadA.id, threadB.id])
     }
 
+    func testAFailedSaveIsTriedAgainByItselfAndThenSaysSo() async throws {
+        let store = makeStore()
+        store.saveRetryDelays = [.milliseconds(60), .milliseconds(60)]
+        let id = store.startThread(in: UUID()).id
+        store.saveNow()
+        let file = store.threadArchive(for: id).url
+        func block() throws {
+            try? FileManager.default.removeItem(at: file)
+            try FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)
+            try Data("keep".utf8).write(to: file.appending(path: "sentinel"))
+        }
+
+        // It clears up before the retries run out, and nothing else asks for a save.
+        try block()
+        store.update(id, content: true) { $0.title = "Kept" }
+        store.save()
+        try await waitUntil { store.lastArchiveError != nil }
+        try FileManager.default.removeItem(at: file)
+        try await waitUntil { !store.isDirty(id) }
+        XCTAssertNil(store.saveFailure)
+        XCTAssertEqual(store.threadArchive(for: id).read()?.title, "Kept")
+
+        // It doesn't, so the person hears of it until a save works.
+        try block()
+        store.update(id, content: true) { $0.title = "Kept too" }
+        store.save()
+        try await waitUntil { store.saveFailure != nil }
+        XCTAssertTrue(store.isDirty(id))
+        try FileManager.default.removeItem(at: file)
+        store.save()
+        try await waitUntil { store.saveFailure == nil && !store.isDirty(id) }
+        XCTAssertEqual(store.threadArchive(for: id).read()?.title, "Kept too")
+    }
+
     func testMetadataOnlySaveDoesNotCommitIndexReferencingUnwrittenDirtyThread() async throws {
         let store = makeStore()
         let spaceID = UUID()

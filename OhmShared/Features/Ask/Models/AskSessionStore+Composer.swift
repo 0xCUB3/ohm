@@ -19,11 +19,19 @@ extension AskSessionStore {
             spaceID ?? UUID(), in: spaceID, on: newChatHostID(hostDeviceID, from: composer), from: composer)
     }
 
-    /// The Mac a new chat runs on: `hostDeviceID`, else where the person said, else for a device that runs none itself
-    /// the first one paired.
+    /// The Mac a new chat runs on, nil being this device: `hostDeviceID`, else where the person said, even if that isn't
+    /// there now, else this device or for one that runs none itself the first Mac paired.
     func newChatHostID(_ hostDeviceID: UUID?, from composer: AskComposer?) -> UUID? {
-        let chosen = hostDeviceID ?? composer?.destination.folder?.hostID
-        return runsLocally ? chosen : chosen ?? deviceLink.pairedMacs.first?.id
+        if let hostDeviceID { return hostDeviceID }
+        if let folder = composer?.destination.folder { return folder.hostID }
+        return runsLocally ? nil : deviceLink.pairedMacs.first?.id
+    }
+
+    /// Whether `chat` isn't saved yet and was to start on a device that no longer can. It never starts on another one
+    /// instead, which the person didn't choose.
+    func isWithoutItsDevice(_ chat: BrowserAskThread) -> Bool {
+        let hosts = hosts
+        return !hosts.isEmpty && !hosts.contains { $0.id == chat.hostDeviceID } && threadMetadata(chat.id) == nil
     }
 
     /// A chat with nothing said in it, as `composer` has it. What was chosen for another Mac than `hostID` doesn't count.
@@ -66,6 +74,12 @@ extension AskSessionStore {
         attachments(for: id) + elements(for: id).compactMap(\.picture)
     }
 
+    /// Why `prompt` can't go from composer `id`, for a caller to ask before it saves a chat only to send it.
+    func refusal(of prompt: String, from id: UUID?) -> String? {
+        guard AskForkCommand(prompt) != nil, id.flatMap(threadMetadata)?.hasTurns != true else { return nil }
+        return AskForkCommand.refusal
+    }
+
     /// Sends all that chat `id`'s field holds with `prompt` as its words, and empties the field: beside the chat after
     /// `/btw`, in a fork of it after `/fork`, or else in the chat. `page` is the one that goes along unless the field has
     /// its own, `tabs` are the attached ones, and `files` take the place of the field's.
@@ -75,6 +89,7 @@ extension AskSessionStore {
         supportsHandwriting: Bool = false
     ) -> AskSubmission {
         guard let chat = threadMetadata(id), !hasLockedAttachedPage(for: id) else { return .refused(nil) }
+        if let refusal = refusal(of: prompt, from: id) { return .refused(refusal) }
         let composer = composers[id] ?? .init()
         let files = files ?? filesToSend(from: id)
         let blank = BrowserAskPageContext(link: nil, title: "")
@@ -98,9 +113,9 @@ extension AskSessionStore {
                 let side = startSideChat(question.words, beside: id, page: sentPage, attachments: files)
             else { return .refused(nil) }
             submittedID = side.id
-        } else if chat.hasTurns, let fork = AskForkCommand(prompt) {
+        } else if let fork = AskForkCommand(prompt) {
             guard let forked = forkChat(id, saying: fork.words, page: sentPage, attachments: files) else {
-                return .refused(String(localized: "There’s no finished reply to fork from yet."))
+                return .refused(AskForkCommand.refusal)
             }
             submittedID = forked.id
         } else {

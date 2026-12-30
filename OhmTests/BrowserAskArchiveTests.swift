@@ -14,13 +14,12 @@ import XCTest
 final class BrowserAskArchiveTests: XCTestCase {
     private let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     private lazy var archive = OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
-    private weak var lastStore: AskSessionStore?
 
     override func tearDown() async throws {
         try? FileManager.default.removeItem(at: dir)
     }
 
-    /// A store that keeps its chats in this test's own folder, as it finds them there once the last one quit.
+    /// A store that keeps its chats in this test's own folder, as it finds them there.
     private func makeStore(
         local: (any BrowserAskBackend)? = nil,
         remote: any BrowserAskBackend = TestBrowserAskBackend(takesAnswers: true, receipts: [:]),
@@ -28,16 +27,13 @@ final class BrowserAskArchiveTests: XCTestCase {
         archive: OhmLocalArchive<[BrowserAskThread]>? = nil, lastFolders: AskLastFolders = .shared,
         reconnectDelays: [Duration] = AskSessionStore.reconnectDelays
     ) -> AskSessionStore {
-        lastStore?.saveNow()
-        let store = AskSessionStore(
+        AskSessionStore(
             local: local, remote: remote, deviceLink: deviceLink, archive: archive ?? self.archive,
             lastFolders: lastFolders, reconnectDelays: reconnectDelays)
-        lastStore = store
-        return store
     }
 
+    /// What is on the disk now, as a crash would leave it. It never has a store save first.
     private func persistedThreads() -> [BrowserAskThread]? {
-        lastStore?.saveNow()
         let indexArchive = OhmLocalArchive<AskThreadIndex>(url: dir.appending(path: "index.json"))
         guard let index = indexArchive.read() else { return archive.read() }
         return index.threads.map { summary in
@@ -419,6 +415,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertNil(backend.requests.last?.boundTabID)
         store.stop(thread.id)
 
+        store.saveNow()
         let reopened = makeStore(local: backend)
         XCTAssertTrue(reopened.omitsPage(for: thread.id))
         reopened.setOmitsPage(false, for: thread.id)
@@ -475,6 +472,45 @@ final class BrowserAskArchiveTests: XCTestCase {
         store.stop(id)
     }
 
+    /// `/fork` is Ohm's own word, so it never goes to an agent as one, not even as the first message.
+    func testAForkOfNothingIsRefusedBeforeAChatIsSaved() async throws {
+        let backend = Self.makeReadyEventStreamBackend()
+        let store = makeStore(local: backend)
+        store.isSpaceLocked = { _ in false }
+        await store.refreshProviders()
+        let space = UUID()
+        store.setDraft("/fork Try again", for: space)
+        XCTAssertNotNil(store.refusal(of: "/fork Try again", from: space))
+        XCTAssertNil(store.refusal(of: "Try again", from: space))
+        XCTAssertTrue(store.threads.isEmpty)
+
+        let id = store.startThread(in: space).id
+        guard case .refused(_?) = store.submitComposer(of: id, saying: "/fork Try again") else {
+            return XCTFail("The person hears why.")
+        }
+        XCTAssertEqual(store.draft(for: id), "/fork Try again")
+        XCTAssertEqual(store.thread(id)?.turns.count, 0)
+        XCTAssertTrue(backend.requests.isEmpty)
+    }
+
+    func testANewChatNeverStartsOnADeviceNobodyChose() throws {
+        let (mac, gone, space) = (UUID(), UUID(), UUID())
+        let store = pairedStore(TestBrowserAskBackend(takesAnswers: true), macs: [mac])
+        store.isSpaceLocked = { _ in false }
+        XCTAssertEqual(store.unsavedChat(in: space).hostDeviceID, mac, "Nobody chose, so the one Mac there is runs it.")
+        XCTAssertNil(store.sendBlocker(in: store.unsavedChat(in: space)))
+
+        // This device runs no agents any more, and the other Mac was unlinked.
+        for chosen in [nil, gone] {
+            store.setFolder(AskFolder(hostID: chosen), for: space)
+            let chat = store.unsavedChat(in: space)
+            XCTAssertEqual(chat.hostDeviceID, chosen)
+            XCTAssertNotNil(store.sendBlocker(in: chat))
+        }
+        store.setFolder(AskFolder(hostID: mac, path: "/work"), for: space)
+        XCTAssertNil(store.sendBlocker(in: store.unsavedChat(in: space)))
+    }
+
     func testATabTakenOutStaysOutUntilThePersonPutsThatTabBack() async throws {
         let backend = Self.makeReadyEventStreamBackend()
         let store = makeStore(local: backend)
@@ -495,6 +531,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         store.stop(id)
 
         // Another page going in leaves the first one out, and so does a message about it that waited in the queue.
+        store.saveNow()
         let reopened = makeStore(local: backend)
         reopened.setOmitsPage(false, tabID: second, address: "https://example.com/second", for: id)
         XCTAssertEqual(reopened.takenOut(of: id).tabIDs, [first])
@@ -712,6 +749,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(persistedThreads()?.first?.turns.last?.steps.first?.isFinished, true)
         await store.shutdown()
 
+        store.saveNow()
         let reopened = makeStore(local: backend)
         await reopened.refreshProviders()
         let turn = try XCTUnwrap(reopened.thread(thread.id)?.turns.last)
@@ -796,6 +834,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         store.setDraft("   ", for: nil)
         store.saveNow()
 
+        store.saveNow()
         let reopened = makeStore()
         XCTAssertEqual(reopened.draft(for: thread.id), "half-written follow up")
         XCTAssertEqual(reopened.draft(for: spaceID), "new chat draft")
@@ -860,7 +899,7 @@ final class BrowserAskArchiveTests: XCTestCase {
             excerpt: nil)
     }
 
-    func testConcealMemoryRedactsTitlePathAndExcerpt() throws {
+    func testConcealMemoryRedactsTitlePathAndExcerpt() async throws {
         let receipts = [
             makeReceipt(
                 "secret-note", title: "My API key is sk-live", filePath: "spaces/a/secret-note.md",
@@ -881,6 +920,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         var reconcealed = concealed
         reconcealed.concealContent(remotePlaceholder: false)
         XCTAssertEqual(reconcealed.id, concealed.id)
+        await waitUntil { self.persistedThreads()?.first?.turns.first?.memoryReceipts.first?.id == concealed.id }
         let persisted = try XCTUnwrap(persistedThreads()?.first?.turns.first?.memoryReceipts.first)
         assertReceipt(persisted, id: concealed.id, title: forgotten, filePath: "", scopeLabel: "", excerpt: "")
         assertReceipt(
@@ -1557,6 +1597,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         store.moveQueuedFollowUp(ids[0], to: ids[1], in: thread.id)
 
         // As after a crash: nothing told the first store to stop.
+        store.saveNow()
         let reopened = makeStore(local: backend)
         await reopened.refreshProviders()
         XCTAssertEqual(reopened.queuedFollowUps(in: thread.id).map(\.prompt), ["C", "B", "A"])
@@ -1863,6 +1904,7 @@ final class BrowserAskArchiveTests: XCTestCase {
             XCTAssertFalse(String(decoding: try Data(contentsOf: file), as: UTF8.self).contains("last line"))
         }
 
+        store.saveNow()
         let reopened = makeStore(local: backend)
         let step = try XCTUnwrap(reopened.thread(thread.id)?.turns.last?.steps.first)
         XCTAssertNil(step.work)
@@ -2230,6 +2272,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertTrue(store.threads.isEmpty)
         XCTAssertNil(store.macModels[mac])
         XCTAssertFalse(store.heardMacs.contains(mac))
+        store.saveNow()
         let reopened = makeStore(deviceLink: store.deviceLink)
         XCTAssertTrue(reopened.threads.isEmpty)
         XCTAssertNil(reopened.macModels[mac])
@@ -3376,7 +3419,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         await finishTurn("And a fern?", in: named.id)
         XCTAssertEqual(backend.titleRequests.map(\.prompt), ["How do I repot a fig?"])
         XCTAssertEqual(backend.titleRequests.map(\.reply), ["In spring."], "A drawing's code names nothing.")
-        XCTAssertEqual(persistedThreads()?.first?.title, "Repotting a Fig")
+        await waitUntil { self.persistedThreads()?.first?.title == "Repotting a Fig" }
 
         let typed = store.startThread(in: nil)
         await finishTurn("Plan a trip", in: typed.id)

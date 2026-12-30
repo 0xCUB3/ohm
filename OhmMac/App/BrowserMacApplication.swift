@@ -42,6 +42,7 @@ final class BrowserMacApplication {
                     ?? (self.browser.core.state.space(spaceID) != nil)
             }
             if let self {
+                spaceAccess.onUnlocked = { [weak ask = made.ask] in ask?.spaceUnlocked($0) }
                 made.ask.sites = OrbitAskSites(core: self.browser.core, isLocked: self.spaceAccess.isLocked)
             }
             made.ask.onThreadOver = { [weak self] threadID in

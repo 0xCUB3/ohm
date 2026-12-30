@@ -87,6 +87,16 @@ extension BrowserAskThread {
         wakes.contains { $0.state == .pending }
             || delegatedTasks.contains { !$0.isOpen && $0.delivery.state == .pending }
     }
+    /// Notes the wakes that its turns name as given, and answers whether any wasn't noted yet. Its turns are saved before
+    /// the wakes are, so a crash in between leaves one that looks as if it still waits.
+    mutating func acknowledgeGivenWakes() -> Bool {
+        let given = Set(turns.flatMap { $0.wakeNotification?.wakeIDs ?? [] })
+        let late = wakes.indices.filter {
+            given.contains(wakes[$0].id) && (wakes[$0].state == .pending || wakes[$0].state == .claimed)
+        }
+        for index in late { wakes[index].state = .delivered }
+        return !late.isEmpty
+    }
     /// Whether it asks the person for something other than a yes or a no.
     var asksQuestion: Bool {
         pendingApproval.map { $0.kind == .workspaceMissing } ?? hasPendingPrompt
@@ -703,14 +713,15 @@ extension AskSessionStore {
 
     // MARK: - Actions - Wakes
 
-    /// Wakes chat `threadID` once it is idle. What else came for it meanwhile goes along in the same turn.
+    /// Wakes chat `threadID` once it is idle. What else came for it meanwhile goes along in the same turn. One that comes
+    /// while a Space of the chat is locked waits with it until that opens, unless the chat touches a private Space.
     @discardableResult
     func enqueueWake(
         _ notification: AskWakeNotification, prompt: String, in threadID: UUID,
         mode: AskWakeDeliveryMode = .immediate, generation: UInt64? = nil
     ) -> UUID? {
         guard generation == nil || generation == currentCancellationGeneration(for: threadID),
-            let target = threadMetadata(threadID), isVisible(target)
+            let target = threadMetadata(threadID), isVisible(target) || !touchesPrivateSpace(target)
         else { return nil }
         let wake = AskWake(notification: notification, prompt: prompt)
         update(threadID, touch: false, content: false) {
@@ -718,6 +729,15 @@ extension AskSessionStore {
         }
         if mode == .coalesce { scheduleWakeFlush(in: threadID) } else { flushPendingWakes(in: threadID) }
         return wake.id
+    }
+
+    /// Gives every chat that Space `spaceID` kept shut what came for it meanwhile, as far as its other Spaces let it.
+    func spaceUnlocked(_ spaceID: UUID) {
+        let spaceOfTab = spaceIDForTab ?? { _ in nil }
+        for chat in threads where chat.owesWake {
+            let touched = chat.touchedSpaceIDs(spaceIDForTab: spaceOfTab)
+            if touched.contains(spaceID) || self.spaceID(of: chat) == spaceID { flushPendingWakes(in: chat.id) }
+        }
     }
 
     private func scheduleWakeFlush(in threadID: UUID) {
@@ -769,7 +789,8 @@ extension AskSessionStore {
         let items = results.map(wake(for:)) + others
         guard !items.isEmpty else { return }
         let (turnID, claimed) = (UUID(), Set(results.map(\.id)))
-        let (notification, prompt) = Self.coalesced(items)
+        var (notification, prompt) = Self.coalesced(items)
+        notification.wakeIDs = others.map(\.id)
         send(
             claimed.isEmpty ? prompt : prompt + stillRunningNote(for: parent), in: threadID, turnID: turnID,
             clearsPendingAttachments: false, wakeNotification: notification)

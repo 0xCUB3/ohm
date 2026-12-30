@@ -261,15 +261,15 @@ struct OrbitMobileAskPane: View {
             if showsPad {
                 OrbitAskScratchpadView(
                     key: composerScratchpadKey,
-                    canSend: model.askIsReadyForScratchpad,
+                    origin: model.scratchpadOrigin,
                     onClose: {
                         if let turnID = activeInlineScratchpadTurnID() {
                             scratchpadStore.dismissTurn(turnID)
                         }
                         scratchpadStore.setComposerOpen(false, for: model.shownChatID)
                     }
-                ) { url in
-                    model.sendScratchpad(url, key: composerScratchpadKey)
+                ) { url, origin in
+                    model.sendScratchpad(url, key: .init(chatID: origin.chatID, turnID: nil), from: origin)
                 }
             } else if isRegular {
                 card

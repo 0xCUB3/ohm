@@ -1,3 +1,5 @@
+import OhmCore
+import OhmDeviceLink
 import SwiftUI
 import WebKit
 import XCTest
@@ -681,6 +683,99 @@ final class MobileBrowserRootModelTests: XCTestCase {
         fixture.model.isWide = true
         XCTAssertTrue(sidebar.isAvailable(window))
         XCTAssertTrue(sidebar.isEnabled(window))
+    }
+
+    /// Where a new chat runs is the Space's, so what one window chose holds in another that never heard of it.
+    func testANewChatStaysOnTheDeviceChosenInAnyWindow() async throws {
+        let space = makeSpace(index: 91)
+        let (fixture, host, mac) = try makeLinked(in: space, local: CapturingAskBackend())
+        let (model, ask) = (fixture.model, host.activate().ask)
+        model.goTo(.new)
+        XCTAssertEqual(model.presentation.conversation?.host, .usual)
+        XCTAssertEqual(model.askMac?.id, mac, "Nobody chose, so the linked Mac has it.")
+
+        ask.setFolder(AskFolder(), for: space.id)
+        XCTAssertNil(model.askMac)
+        XCTAssertEqual(model.askOrigin?.hostID, nil)
+        let started = ask.startThread(
+            in: space.id, on: model.askMac?.id, select: false, adoptsUnsavedComposer: true)
+        XCTAssertNil(started.hostDeviceID)
+
+        // A Mac that is gone is refused rather than swapped for the one that is left.
+        ask.setFolder(AskFolder(hostID: UUID(), path: "/work"), for: space.id)
+        XCTAssertNil(model.askMac)
+        XCTAssertFalse(model.askTargetIsReachable)
+        XCTAssertNotNil(model.askProblem)
+        host.activate().deviceLink.bridge.detach(mac)
+        await host.shutdown()
+    }
+
+    func testAScratchPadGoesOnlyWhereItWasDrawn() async throws {
+        let (home, away) = (makeSpace(index: 92), makeSpace(index: 93))
+        let (fixture, host, mac) = try makeLinked(in: home, others: [away])
+        let (model, ask) = (fixture.model, host.activate().ask)
+        let image = URL.temporaryDirectory.appending(path: "Handwriting.png")
+        model.goTo(.new)
+        let origin = try XCTUnwrap(model.scratchpadOrigin)
+        let key = OrbitAskScratchpadStore.Key(chatID: nil, turnID: nil)
+
+        // The drawing is still rendering as the person moves on.
+        model.selectSpace(away.id)
+        model.followSelection()
+        model.goTo(.new)
+        XCTAssertNotNil(model.scratchpadOrigin, "This Space could take one of its own.")
+        XCTAssertFalse(model.sendScratchpad(image, key: key, from: origin))
+        model.selectSpace(home.id)
+        model.followSelection()
+        model.goTo(.new)
+        ask.setFolder(AskFolder(hostID: UUID()), for: home.id)
+        XCTAssertFalse(model.sendScratchpad(image, key: key, from: origin))
+        XCTAssertTrue(ask.threads.isEmpty)
+
+        ask.setFolder(AskFolder(hostID: mac), for: home.id)
+        XCTAssertTrue(model.sendScratchpad(image, key: key, from: origin))
+        XCTAssertEqual(ask.threads.map(\.spaceID), [home.id])
+        XCTAssertEqual(ask.threads.map(\.hostDeviceID), [mac])
+        host.activate().deviceLink.bridge.detach(mac)
+        await host.shutdown()
+    }
+
+    func testAFirstMessageThatForksIsRefusedAndKept() async throws {
+        let space = makeSpace(index: 94)
+        let (fixture, host, mac) = try makeLinked(in: space)
+        let (model, ask) = (fixture.model, host.activate().ask)
+        model.goTo(.new)
+        model.send(.typedPrompt("/fork Try again"))
+        XCTAssertTrue(model.canSendPrompt)
+        model.sendPrompt()
+        XCTAssertTrue(ask.threads.isEmpty)
+        XCTAssertEqual(model.askDraft, "/fork Try again")
+        XCTAssertNotNil(model.pages.notices.shown)
+        host.activate().deviceLink.bridge.detach(mac)
+        await host.shutdown()
+    }
+
+    /// A window on Space `space` of a device linked to one Mac, with no chats yet.
+    private func makeLinked(
+        in space: SpaceState.Seed, others: [SpaceState.Seed] = [], local: (any BrowserAskBackend)? = nil
+    ) throws -> (MobileBrowserRootFixture, OhmIntelligenceHost, UUID) {
+        let fixture = makeFixture(spaces: [space] + others, selectedSpaceID: space.id, startupBehavior: .lastActiveTab)
+        let host = OhmIntelligenceHost { OhmIntelligence(local: { _, _ in local }, hosting: { _, _ in nil }) }
+        let made = host.activate()
+        made.ask.isSpaceLocked = { _ in false }
+        made.ask.threads = []
+        for id in made.ask.composers.keys { made.ask.composers[id] = nil }
+        let mac = DeviceIdentity(name: "Mac", kind: .macDesktop)
+        for old in made.deviceLink.pairedMacs { made.deviceLink.bridge.detach(old.id) }
+        XCTAssertTrue(
+            made.deviceLink.bridge.remember(
+                LinkedDevice(
+                    id: mac.deviceID, name: mac.name, kind: mac.kind, publicKeyFingerprint: mac.fingerprint,
+                    publicKeyData: mac.publicKeyData, grantedScope: .approve)))
+        fixture.model.ohm = host
+        fixture.model.prepareBrowser()
+        fixture.model.sceneDidChange(to: .active)
+        return (fixture, host, mac.deviceID)
     }
 
     /// A window on Space `space`'s first tab, with chats of its own that ended.

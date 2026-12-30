@@ -314,9 +314,11 @@ struct OrbitAskScratchpadView: View {
     // MARK: - Variables
 
     let key: OrbitAskScratchpadStore.Key
-    var canSend = true
+    /// Where the drawing would go now, or nil while it can't be sent.
+    let origin: MobileBrowserRootModel.AskOrigin?
     var onClose: (() -> Void)?
-    let onSend: (URL) -> Void
+    /// Sends the rendered drawing where it was made, and answers false when the window no longer shows that.
+    let onSend: (URL, MobileBrowserRootModel.AskOrigin) -> Bool
     @State private var store = OrbitAskScratchpadStore.shared
     @State private var canvasReference = CanvasBox()
     @State private var isExporting = false
@@ -352,24 +354,24 @@ struct OrbitAskScratchpadView: View {
                     .frame(width: 34, height: 34).contentShape(Circle())
                 }
                 Button("Send", systemImage: "arrow.up") {
-                    guard !isExporting else { return }
+                    guard !isExporting, let origin else { return }
                     let expectedKey = key
                     let expectedRevision = store.revision(for: expectedKey)
                     isExporting = true
                     Task { @MainActor in
                         defer { isExporting = false }
                         guard let url = await store.exportImage(for: expectedKey) else { return }
-                        guard key == expectedKey, store.revision(for: expectedKey) == expectedRevision, canSend else {
-                            try? FileManager.default.removeItem(at: url)
+                        // This view is as it was when the button was pressed, so only the model knows what shows now.
+                        guard store.revision(for: expectedKey) == expectedRevision, onSend(url, origin) else {
+                            try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
                             return
                         }
                         canvasReference.putToolsAway()
-                        onSend(url)
                     }
                 }
                 .font(.footnote.weight(.bold)).frame(width: 30, height: 30).foregroundStyle(.white)
-                .background(Color.black.opacity(hasDrawing && canSend ? 1 : 0.25), in: .circle)
-                .contentShape(.circle.inset(by: -7)).disabled(!hasDrawing || !canSend || isExporting)
+                .background(Color.black.opacity(hasDrawing && origin != nil ? 1 : 0.25), in: .circle)
+                .contentShape(.circle.inset(by: -7)).disabled(!hasDrawing || origin == nil || isExporting)
             }
             .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(Color.black.opacity(0.75))
             .padding(.horizontal, 10).padding(.vertical, 6).background(Color(white: 0.97))

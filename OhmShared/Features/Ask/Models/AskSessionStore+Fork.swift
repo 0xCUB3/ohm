@@ -7,6 +7,7 @@ struct AskForkCommand {
 
     static let command = HarnessCommand(
         name: "fork", summary: String(localized: "Go on in a new chat"), hint: String(localized: "message"))
+    static var refusal: String { String(localized: "There’s no finished reply to fork from yet.") }
 
     // MARK: - Variables
 
