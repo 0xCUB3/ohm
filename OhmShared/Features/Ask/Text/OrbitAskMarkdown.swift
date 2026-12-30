@@ -34,13 +34,16 @@ enum OrbitAskMarkdown {
             return all
         }
 
-        /// The continuing run contains only text. Embeds, including those in table cells, have their own pieces.
+        /// A disclosure renders its own reply when opened. Its pictures can't replace links outside it.
         @MainActor
-        var embeddedSources: [String] {
+        var visibleEmbeddedSources: [String] {
             var sources: [String] = []
             for index in indices {
                 guard case .blocks(let blocks) = self[index] else { continue }
-                for block in blocks { OrbitAskMarkdown.collectFiles(in: block, links: false, &sources) }
+                for block in blocks {
+                    if case .details = block { continue }
+                    OrbitAskMarkdown.collectFiles(in: block, links: false, &sources)
+                }
             }
             return sources
         }
@@ -258,8 +261,9 @@ enum OrbitAskMarkdown {
 
     @MainActor
     private static func embeddedSources(in text: String) -> [String] {
-        guard text.contains("![") else { return [] }
-        return rendered(of: text, about: nil, cachesPrefix: false).embeddedSources
+        var result: [String] = []
+        collectFiles(in: text, links: false, &result)
+        return result
     }
 
     /// The files of the device the chat runs on that `text` links to, such as `[textbook](pdfs/book.pdf#page=3)`.

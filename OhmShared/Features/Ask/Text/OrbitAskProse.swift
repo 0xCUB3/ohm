@@ -254,14 +254,14 @@ struct OrbitAskProse {
 
     // MARK: - Actions - Reply pictures
 
-    /// Reserve every explicit embed before promoting links, including links earlier in a streaming reply.
+    /// Reserve visible embeds before promoting links, including links earlier in a streaming reply.
     func reply(_ text: String, about page: BrowserAskReadPage? = nil, cachesPrefix: Bool = false)
         -> OrbitAskMarkdown.Rendered
     {
         let reply = OrbitAskMarkdown.rendered(of: text, about: page, cachesPrefix: cachesPrefix)
         guard text.utf8.contains(0x5B) else { return reply }
         let workspace = links?.workspacePath
-        var shown = Set(reply.embeddedSources.map { OrbitAskMarkdown.pictureIdentity(of: $0, in: workspace) })
+        var shown = Set(reply.visibleEmbeddedSources.map { OrbitAskMarkdown.pictureIdentity(of: $0, in: workspace) })
         return reply.replacingBlocks { blocks in
             var result: [BrowserAskMathParser.Block] = []
             var start = blocks.startIndex

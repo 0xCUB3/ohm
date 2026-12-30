@@ -3124,6 +3124,10 @@ final class BrowserAskArchiveTests: XCTestCase {
             XCTAssertEqual(pictures("![A](/tmp/a.png)\n[Download](file:///tmp/a.png)").map(\.name), ["A"])
             XCTAssertEqual(pictures("\(other)\n\n[Again](./b.png)"), [second])
             XCTAssertEqual(pictures("![A](~/a.png)\n\n[Download](\(NSHomeDirectory())/a.png)").map(\.name), ["A"])
+            let folded = "<details><summary>More</summary>\n![A](/work/b.png)\n</details>"
+            XCTAssertEqual(pictures("\(folded)\n\n\(other)"), [second])
+            XCTAssertEqual(OrbitAskMarkdown.files(in: folded), ["/work/b.png"])
+            XCTAssertEqual(OrbitAskMarkdown.shownPaths(in: folded, workspacePath: "/work"), ["/work/b.png"])
         }
     }
 

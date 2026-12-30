@@ -303,7 +303,7 @@ struct OrbitAskWorkTimelineView: View, Equatable {
         let shownInReply =
             showBody
             ? Set<String>()
-            : Set(OrbitAskMarkdown.files(in: turn.reply) + OrbitAskMarkdown.linkedImageFiles(in: turn.reply))
+            : OrbitAskMarkdown.shownPaths(in: turn.reply, workspacePath: actions.folder)
         let collapsedImages =
             showBody
             ? []
