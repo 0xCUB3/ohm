@@ -32,8 +32,7 @@ public struct DiscoveredExternalMCPServer: Sendable, Equatable, Identifiable {
     public func status(among servers: [OhmUserMCPServer]) -> DiscoveredMCPServerStatus {
         let copies = servers.filter { $0.transport == transport }
         if !copies.isEmpty { return copies.contains(where: \.isEnabled) ? .addedEnabled : .addedDisabled }
-        let names = [name, "\(sourceClient.rawValue)-\(name)"].map(OhmUserMCPServer.sanitizedName)
-        return servers.first { $0.sourceClient == sourceClient && names.contains($0.name) }.map { .changed($0.id) }
-            ?? .notAdded
+        return servers.first { $0.sourceClient == sourceClient && $0.sourceServerName == name }
+            .map { .changed($0.id) } ?? .notAdded
     }
 }

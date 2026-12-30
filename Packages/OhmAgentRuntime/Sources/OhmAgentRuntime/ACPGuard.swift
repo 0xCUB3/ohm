@@ -9,7 +9,7 @@ struct ACPGuard: Sendable {
     static let byAgent: [String: ACPGuard] = [
         // Asks before each edit and command. The rules in `AntigravityProfileSupport.settingsJSONData` outrank any
         // that would let one through.
-        "antigravity": ACPGuard(mode: "default"),
+        "antigravity": ACPGuard(mode: "default", wrapsMCPCalls: true),
         "opencode": openCode(),
     ]
 
@@ -17,6 +17,9 @@ struct ACPGuard: Sendable {
 
     /// The session mode that holds the agent, or nil when it needs none.
     var mode: String?
+    /// Whether the agent calls every MCP tool through one of its own, `call_mcp_tool`, whose `ServerName` picks the
+    /// server. What the server's tool is given is kept apart in `Arguments`.
+    var wrapsMCPCalls = false
     /// What the agent starts with in each permission mode, given the person's MCP servers it may ask to use.
     var environment: @Sendable (HarnessPermissionMode, [OhmUserMCPServer]) -> [String: String] = { _, _ in [:] }
 

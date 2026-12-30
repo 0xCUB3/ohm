@@ -183,7 +183,7 @@ struct FolderAccessTests {
                 permissionMode: .fullAccess, mcpSocketPath: "/tmp/ohm.sock")
             let reply = await ACPHarness.reply(
                 toAgentRequest: "session/request_permission", id: 1,
-                params: ["toolCall": toolCall, "options": options], for: req
+                params: ["toolCall": toolCall, "options": options], for: req, wrapsMCPCalls: true
             ).payload
             return ((reply["result"] as? [String: Any])?["outcome"] as? [String: Any])?["optionId"] as? String
         }

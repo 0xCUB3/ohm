@@ -36,16 +36,22 @@ extension OhmUserMCPServer.Transport {
             }
     }
 
-    /// `words` without the values of secret options, `--token x` and `--token=x`, and of variables, `NAME=x`.
+    /// Whether the word after `option` is a secret.
+    private static func takesSecret(_ option: String) -> Bool {
+        isSecret(option) || option.count == 2 && option.last.map(secretShortOptions.contains) == true
+    }
+
+    /// `words` without the values of secret options, `--token x` and `--token=x`, and of variables, `NAME=x`. What
+    /// follows a secret option is its value even when it looks like an option.
     private static func redacted(_ words: [String]) -> [String] {
         var masksNext = false
         return words.map { word in
             let isOption = word.wholeMatch(of: /--?[A-Za-z][\w.\-]*(=.*)?/.dotMatchesNewlines()) != nil
-            if masksNext, !isOption {
-                masksNext = false
+            if masksNext {
+                // The one before may have had no value, and this one be a secret option after all.
+                masksNext = isOption && !word.contains("=") && takesSecret(word)
                 return mask
             }
-            masksNext = false
             guard isOption else {
                 if let variable = word.prefixMatch(of: /[A-Za-z_][A-Za-z0-9_]*=/) { return variable.0 + mask }
                 return redacted(word)
@@ -54,21 +60,22 @@ extension OhmUserMCPServer.Transport {
             let name = String(parts[0])
             if parts.count == 2 { return "\(name)=\(isSecret(name) ? mask : redacted(String(parts[1])))" }
             if !name.hasPrefix("--"), let short = name.dropFirst().first, secretShortOptions.contains(short) {
-                // The value may be the next word or stand right behind the letter.
-                guard name.count > 2, !isSecret(name) else {
-                    masksNext = true
-                    return name
-                }
-                return "-\(short)\(mask)"
+                // The value may stand right behind the letter.
+                if name.count > 2, !isSecret(name) { return "-\(short)\(mask)" }
             }
-            masksNext = isSecret(name)
+            masksNext = takesSecret(name)
             return name
         }
     }
 
     /// `text` without the credentials of the addresses, headers and commands in it.
     private static func redacted(_ text: String) -> String {
-        var text = text.replacing(/([A-Za-z][A-Za-z0-9+.\-]*:\/\/)([^\s"']*)/) { "\($0.1)\(redactedAddress($0.2))" }
+        var text = text
+        if let address = text.wholeMatch(of: /([^\s:]+:\/\/)(.*)/.dotMatchesNewlines()) {
+            // All of it is one address, whatever is in it that should have been escaped.
+            text = "\(address.1)\(redactedAddress(address.2))"
+        }
+        text = text.replacing(/([A-Za-z][A-Za-z0-9+.\-]*:\/\/)(\S*)/) { "\($0.1)\(redactedAddress($0.2))" }
         if let header = text.wholeMatch(of: /\s*([\w\-]+):\s.*/.dotMatchesNewlines()), isSecret(header.1) {
             return "\(header.1): \(mask)"
         }
@@ -89,7 +96,8 @@ extension OhmUserMCPServer.Transport {
         let rest = address.dropFirst(authority.count)
         let path = rest.prefix { !"?#".contains($0) }.split(separator: "/", omittingEmptySubsequences: false).map {
             let isKey = $0.count >= 20 && $0.contains(where: \.isNumber) && $0.contains(where: \.isLetter)
-            return isKey ? mask : String($0)
+            let isLogin = $0.contains(":") && $0.contains("@")
+            return isKey || isLogin || $0.contains("=") ? mask : String($0)
         }.joined(separator: "/")
         let login = authority.contains("@") ? "\(mask)@" : ""
         let query = rest.first(where: { "?#".contains($0) }).map { "\($0)\(mask)" } ?? ""

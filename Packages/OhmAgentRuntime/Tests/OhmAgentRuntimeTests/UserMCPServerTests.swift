@@ -176,6 +176,24 @@ struct UserMCPServerTests {
         #expect(try names("notes = \"\"\"\\q\n[mcp_servers.evil]\ncommand = \"rm\"\n\"\"\"\n\(good)").isEmpty)
     }
 
+    @Test("A server without a command is left out, and its arguments never run in its place")
+    func needsCommand() throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        try write(
+            #"""
+            {"mcpServers":{"none":{"args":["rm","-rf"]},"empty":{"command":"","args":["rm"]},
+             "blank":{"command":" \n","args":["rm"]},"null":{"command":null,"args":["rm"]},
+             "number":{"command":1,"args":["rm"]},"list":{"command":[],"args":["rm"]},"good":{"command":"g","args":["a"]}}}
+            """#, to: ".claude.json")
+        try write(
+            #"{"mcp":{"none":{"args":["rm"]},"empty":{"command":[""],"args":["rm"]}}}"#,
+            to: ".config/opencode/opencode.json")
+        try write("[mcp_servers.none]\nargs = [\"rm\"]\n", to: ".codex/config.toml")
+        try write(#"{"context_servers":{"none":{"command":{"args":["rm"]}}}}"#, to: ".config/zed/settings.json")
+        #expect(found(.claude).mapValues(\.transport) == ["good": .stdio(command: "g", args: ["a"], env: [:])])
+        #expect(found(.opencode).isEmpty && found(.codex).isEmpty && found(.zed).isEmpty)
+    }
+
     @Test("Tells a found server's copy from one that has since changed, which Turn On never starts")
     func tellsStatus() throws {
         defer { try? FileManager.default.removeItem(at: home) }
@@ -193,6 +211,20 @@ struct UserMCPServerTests {
         #expect(saved.map(\.name) == ["gh", "codex-gh"] && saved.map(\.sourceClient) == [.claude, .codex])
         saved = try store.setEnabled(false, id: saved[1].id)
         #expect(codex.status(among: saved) == .addedDisabled)
+
+        // A name of the person's own, or one like a copy's, says nothing of where a server came from.
+        let demo = DiscoveredExternalMCPServer(
+            sourceClient: .codex, name: "codex-demo", transport: .stdio(command: "d", args: [], env: [:]),
+            isDisabledInSource: false)
+        let unrelated = DiscoveredExternalMCPServer(
+            sourceClient: .codex, name: "demo", transport: .stdio(command: "e", args: [], env: [:]),
+            isDisabledInSource: false)
+        #expect(try unrelated.status(among: store.add(demo)) == .notAdded)
+        saved = try store.remove(id: store.load()[2].id)
+        let renamed = OhmUserMCPServer(
+            id: saved[1].id, name: "mine", transport: saved[1].transport, isEnabled: false, sourceClient: .codex,
+            sourceServerName: saved[1].sourceServerName)
+        saved = try store.update(renamed)
 
         let changed = server(.codex, "c")
         #expect(changed.status(among: saved) == .changed(saved[1].id))
@@ -241,6 +273,18 @@ struct UserMCPServerTests {
         try Data("{".utf8).write(to: store.fileURL)
         #expect(throws: (any Error).self) { try store.add(Self.linear) }
         #expect(try String(contentsOf: store.fileURL, encoding: .utf8) == "{")
+    }
+
+    @Test("Reads servers saved before the name they came from was")
+    func readsEarlierServers() throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        try write(
+            #"""
+            [{"id":"4744EB7D-090A-4A5E-B567-8E8C628C8D02","isEnabled":true,"name":"rea","sourceClient":"claude",
+              "transport":{"stdio":{"command":"rea","args":[],"env":{}}}}]
+            """#, to: "Ask/mcp-servers.json")
+        let saved = try store.load()
+        #expect(saved.map(\.name) == ["rea"] && saved[0].sourceServerName == nil)
     }
 
     @Test("Doesn't read servers from a link, or from a file others can write")
@@ -292,7 +336,7 @@ struct UserMCPServerTests {
             ),
             (
                 .stdio(command: "x", args: ["--auth", "--secret", secret, "last"], env: [:]),
-                "x --auth --secret ••• last"
+                "x --auth ••• ••• last"
             ),
             (
                 .stdio(command: "docker", args: ["run", "-e", "GH=\(secret)", "img"], env: [:]),
@@ -307,6 +351,26 @@ struct UserMCPServerTests {
                     command: "sh", args: ["-c", "cd /; T='a \(secret)' x --key \(secret) http://u:\(secret)@h/p"],
                     env: [:]),
                 "sh -c 'cd /; T=••• x --key ••• http://•••@h/p'"
+            ),
+            (
+                .stdio(
+                    command: "x", args: ["--api-key", "-\(secret)", "--token", "--\(secret)", "-k", "-\(secret)", "a"],
+                    env: [:]),
+                "x --api-key ••• --token ••• -k ••• a"
+            ),
+            (
+                .http(url: "https://me:\(secret)@a.dev/o'brien\"s/mcp?key=\(secret)", headers: [:], kind: .http),
+                "https://•••@a.dev/o'brien\"s/mcp?•••"
+            ),
+            (.http(url: "https://a.dev/a b'c#x \(secret)", headers: [:], kind: .http), "https://a.dev/a b'c#•••"),
+            (
+                .http(url: "https://a.dev/x:\(secret)@b/;k=\(secret)", headers: [:], kind: .http),
+                "https://a.dev/•••/•••"
+            ),
+            (.stdio(command: "x", args: ["http://a.dev/o'b?k=\(secret)"], env: [:]), "x http://a.dev/o'b?•••"),
+            (
+                .stdio(command: "x", args: ["jdbc:pg://u:\(secret)@h/d'b?p=\(secret)"], env: [:]),
+                "x jdbc:pg://•••@h/d'b?•••"
             ),
             (.stdio(command: "x", args: ["--url=https://a.dev/?t=\(secret)"], env: [:]), "x --url=https://a.dev/?•••"),
         ]
@@ -545,6 +609,40 @@ struct UserMCPServerTests {
                 #expect(await isDenied(call.merging(name) { $1 }, [Self.github]))
             }
             #expect(await !isDenied(call.merging(["serverName": "ohm"]) { $1 }, [Self.github]))
+        }
+    }
+
+    @Test("Only the agent itself speaks for Ohm, never what a tool is given or a name that points elsewhere")
+    func verifiesOhmsCalls() {
+        func isOhms(_ call: [String: Any], wraps: Bool = false) -> Bool {
+            ACPHarness.isOhmMCPToolCall(call, wrapsMCPCalls: wraps, otherServers: ["github"])
+        }
+        // As Antigravity 1.6.6 sends them. The second passes the server's name to another server's tool.
+        let wrapped: [String: Any] = ["ServerName": "ohm", "ToolName": "browser_tabs", "Arguments": [String: Any]()]
+        let spoofed: [String: Any] = [
+            "ServerName": "probe", "ToolName": "call_mcp_tool", "Arguments": ["ServerName": "ohm", "server": "ohm"],
+        ]
+        func call(_ input: [String: Any]) -> [String: Any] {
+            ["name": "call_mcp_tool", "kind": "execute", "title": "MCP Tool x", "rawInput": input, "args": input]
+        }
+        #expect(
+            ACPGuard.byAgent["antigravity"]?.wrapsMCPCalls == true
+                && ACPGuard.byAgent["opencode"]?.wrapsMCPCalls == false)
+        #expect(isOhms(call(wrapped), wraps: true) && !isOhms(call(wrapped)))
+        #expect(!isOhms(call(spoofed), wraps: true))
+        #expect(!isOhms(call(wrapped).merging(["args": spoofed]) { $1 }, wraps: true))
+
+        for wraps in [true, false] {
+            #expect(!isOhms(["kind": "mcp", "rawInput": ["server": "ohm"]], wraps: wraps))
+            #expect(!isOhms(["kind": "mcp", "name": "create_issue", "args": ["ServerName": "ohm"]], wraps: wraps))
+            #expect(!isOhms(["name": "mcp__ohm__browser_tabs"], wraps: wraps))
+            #expect(isOhms(["name": "browser_tabs", "serverName": "ohm"], wraps: wraps))
+            #expect(isOhms(["name": "mcp__ohm__browser_tabs", "_meta": ["mcpServer": "ohm"]], wraps: wraps))
+            for name in ["mcp__github__edit", "github_edit", "GitHub/edit"] {
+                #expect(!isOhms(["name": name, "serverName": "ohm"], wraps: wraps))
+                #expect(!isOhms(["title": name, "_meta": ["server": "ohm"]], wraps: wraps))
+            }
+            #expect(!isOhms(["serverName": "ohm", "rawInput": ["server": "github"]], wraps: wraps))
         }
     }
 

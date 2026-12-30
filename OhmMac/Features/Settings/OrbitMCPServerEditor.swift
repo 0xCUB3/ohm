@@ -147,7 +147,7 @@ struct OrbitMCPServerEditor: View {
     private func save() {
         let edited = OhmUserMCPServer(
             id: server?.id ?? UUID(), name: name, transport: transport, isEnabled: server?.isEnabled ?? true,
-            sourceClient: server?.sourceClient)
+            sourceClient: server?.sourceClient, sourceServerName: server?.sourceServerName)
         do {
             onSave(try server == nil ? OhmMCPServerStore.ohm.add(edited) : OhmMCPServerStore.ohm.update(edited))
             dismiss()

@@ -71,7 +71,8 @@ public struct OhmMCPServerStore: Sendable {
     public func add(_ found: DiscoveredExternalMCPServer) throws -> [OhmUserMCPServer] {
         try change { servers in
             var server = OhmUserMCPServer(
-                name: found.name, transport: found.transport, sourceClient: found.sourceClient)
+                name: found.name, transport: found.transport, sourceClient: found.sourceClient,
+                sourceServerName: found.name)
             server.rename(apartFrom: servers)
             try Self.check(server, against: servers)
             servers.append(server)

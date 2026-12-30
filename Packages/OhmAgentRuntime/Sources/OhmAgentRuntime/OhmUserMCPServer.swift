@@ -61,6 +61,8 @@ public struct OhmUserMCPServer: Codable, Sendable, Equatable, Identifiable {
     public var isEnabled: Bool
     /// The agent whose config the server was copied from.
     public var sourceClient: ExternalAgentClient?
+    /// What the server is called there, which `name` may differ from.
+    public var sourceServerName: String?
 
     public var isStdio: Bool { if case .stdio = transport { true } else { false } }
 
@@ -75,13 +77,14 @@ public struct OhmUserMCPServer: Codable, Sendable, Equatable, Identifiable {
 
     public init(
         id: UUID = UUID(), name: String, transport: Transport, isEnabled: Bool = true,
-        sourceClient: ExternalAgentClient? = nil
+        sourceClient: ExternalAgentClient? = nil, sourceServerName: String? = nil
     ) {
         self.id = id
         self.name = Self.sanitizedName(name)
         self.transport = transport
         self.isEnabled = isEnabled
         self.sourceClient = sourceClient
+        self.sourceServerName = sourceServerName
     }
 
     // MARK: - Actions - Naming

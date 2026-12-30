@@ -63,21 +63,17 @@ private struct ExternalMCPEntry {
             flat["command"] = nested["path"]
             return try ExternalMCPEntry(fields: flat).local()
         }
-        var words = try list("args")
-        if let command = fields["command"]?.text {
-            words.insert(command, at: 0)
-        } else {
-            words = try list("command") + words
-        }
-        guard let command = words.first, !command.trimmingCharacters(in: .whitespaces).isEmpty else {
+        let words = try fields["command"]?.text.map { [$0] } ?? list("command")
+        guard let command = words.first, !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw Unreadable()
         }
+        let args = try words.dropFirst() + list("args")
         var env = try values("env").merging(values("environment")) { $1 }
         for variable in fields["env_vars"]?.array ?? [] {
             guard let name = variable.text ?? variable.table?["name"]?.text else { throw Unreadable() }
             if env[name] == nil { env[name] = "${\(name)}" }
         }
-        return .stdio(command: Self.normalized(command), args: words.dropFirst().map(Self.normalized), env: env)
+        return .stdio(command: Self.normalized(command), args: args.map(Self.normalized), env: env)
     }
 
     private func remote(for client: ExternalAgentClient) throws -> OhmUserMCPServer.Transport? {
