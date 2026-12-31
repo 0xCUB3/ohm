@@ -601,29 +601,78 @@ final class MobileBrowserNavigationTests: XCTestCase {
         }
     }
 
-    func testKeyboardInsetsFollowFrameChangesAndClearBeforeDismissal() throws {
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
-        let window = UIWindow(windowScene: scene)
-        let host = MobileBrowserWebHostView(frame: window.bounds)
-        window.addSubview(host)
-        let webView = WKWebView(frame: host.bounds)
-        host.attach(webView)
+    /// The keyboard never covers the field someone types in, whichever way the
+    /// site lays its page out, and the page rests where it was once it leaves.
+    func testKeyboardNeverCoversTheFocusedField() async throws {
+        let (window, model) = try await mountWebPage()
+        // The keyboard covers the screen's bottom, so the browser fills the screen.
+        window.rootViewController?.additionalSafeAreaInsets = .zero
+        window.frame = try XCTUnwrap(window.windowScene).coordinateSpace.bounds
+        window.makeKeyAndVisible()
+        flushLayout(in: window)
+        let webView = try XCTUnwrap(model.selectedPage?.webView)
 
-        func send(_ name: Notification.Name, height: CGFloat) {
-            let frame = CGRect(x: 0, y: host.bounds.maxY - height, width: host.bounds.width, height: height)
-            NotificationCenter.default.post(
-                name: name, object: scene.screen,
-                userInfo: [
-                    UIResponder.keyboardFrameEndUserInfoKey: host.convert(frame, to: scene.screen.coordinateSpace)
-                ])
+        let rows = String(repeating: "<p>Row</p>", count: 60)
+        // WebKit zooms in on a field with smaller text, which would move the page too.
+        let field = "<textarea id='field' style='flex:none;height:50px;font-size:16px'></textarea>"
+        func chat(_ height: String) -> String {
+            """
+            <style>html, body { height: \(height); overflow: hidden }
+            main { height: \(height); display: flex; flex-direction: column }
+            section { flex: 1; overflow: auto; min-height: 0 }</style>
+            <main><section>\(rows)</section>\(field)</main>
+            """
         }
+        let head = "<meta name='viewport' content='width=device-width'><style>body { margin: 0 }</style>"
+        let layouts: KeyValuePairs = [
+            "100%": chat("100%"), "100dvh": chat("100dvh"), "100vh": chat("100vh"),
+            "fixed": "\(rows)<div style='position:fixed;bottom:0'>\(field)</div>",
+            "tall, top": field + rows, "tall, middle": rows + field + rows, "tall, bottom": rows + field,
+        ]
+        for (name, body) in layouts {
+            let content = "<head>\(head)</head><body>\(body)</body>"
+            _ = try await webView.callAsyncJavaScript(
+                """
+                document.documentElement.innerHTML = content;
+                scrollTo(0, 0);
+                await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+                """, arguments: ["content": content], contentWorld: .page)
+            let resting = webView.scrollView.adjustedContentInset
+            let layoutHeight = try await webView.evaluateJavaScript("document.documentElement.clientHeight") as? Int
 
-        send(UIResponder.keyboardDidShowNotification, height: 260)
-        XCTAssertEqual(webView.obscuredContentInsets.bottom, 260, accuracy: 1)
-        send(UIResponder.keyboardWillChangeFrameNotification, height: 185)
-        XCTAssertEqual(webView.obscuredContentInsets.bottom, 185, accuracy: 1)
-        send(UIResponder.keyboardWillHideNotification, height: 0)
-        XCTAssertEqual(webView.obscuredContentInsets.bottom, 0)
+            var keyboardTop: CGFloat?
+            let observer = NotificationCenter.default.addObserver(
+                forName: UIResponder.keyboardDidShowNotification, object: nil, queue: .main
+            ) { notification in
+                let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+                MainActor.assumeIsolated { keyboardTop = frame?.minY }
+            }
+            defer { NotificationCenter.default.removeObserver(observer) }
+            webView.becomeFirstResponder()
+            _ = try await webView.evaluateJavaScript("document.getElementById('field').focus()")
+            try await waitUntil("\(name) keyboard shown", timeout: .seconds(5)) { keyboardTop != nil }
+            let covered = try XCTUnwrap(keyboardTop)
+            func fieldFrame() async throws -> CGRect {
+                let script = """
+                    (() => { const r = document.getElementById('field').getBoundingClientRect();
+                    return [r.top + scrollY, r.height] })()
+                    """
+                let values = try await webView.evaluateJavaScript(script) as? [Double]
+                let (top, height) = (try XCTUnwrap(values?.first), try XCTUnwrap(values?.last))
+                return webView.scrollView.convert(CGRect(x: 0, y: top, width: 1, height: height), to: nil)
+            }
+            try await waitUntil("\(name) field clear of the keyboard", timeout: .seconds(3)) {
+                let frame = try await fieldFrame()
+                return frame.minY >= resting.top - 1 && frame.maxY <= covered + 1
+            }
+            let typingHeight = try await webView.evaluateJavaScript("document.documentElement.clientHeight") as? Int
+            XCTAssertEqual(typingHeight, layoutHeight, "The keyboard laid \(name) out again.")
+
+            _ = try await webView.evaluateJavaScript("document.activeElement.blur()")
+            try await waitUntil("\(name) insets restored", timeout: .seconds(5)) {
+                webView.scrollView.adjustedContentInset == resting
+            }
+        }
     }
 
     /// Marking an outgoing host covered must not disable user interaction on a
