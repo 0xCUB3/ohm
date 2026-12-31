@@ -154,8 +154,8 @@ extension BrowserPlatformPage {
     /// 326614@main, though redirects cached before then stay until they expire.
     ///
     /// Only a request Ohm opened starts again, once and as it was. A page's own
-    /// navigation goes on as it is. Otherwise a link on another site could get
-    /// the `SameSite` cookies its destination withholds from it.
+    /// navigation goes on as it is. Started again, a link on another site would
+    /// reach its destination as an address the person typed.
     private func requestToReopen(for navigationAction: WKNavigationAction) -> URLRequest? {
         if !navigationAction.request.httpShouldHandleCookies, navigationAction.navigationType == .other {
             var request = navigationHistory.takeOpening()
