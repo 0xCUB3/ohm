@@ -48,21 +48,13 @@ extension BrowserPlatformPage {
                 return true
             }
         }
-        if let sourceOriginProvider = navigationAction as? any BrowserNavigationActionSourceOriginProviding {
-            guard let origin = sourceOriginProvider.browserSourceOrigin else {
-                return false
-            }
-            if origin.scheme.isEmpty, origin.host.isEmpty {
-                return true
-            }
-            return UrlScheme.named(origin.scheme) == .file
-        }
-        let origin = navigationAction.sourceFrame.securityOrigin
-        let scheme = origin.protocol.lowercased()
-        if scheme.isEmpty, origin.host.isEmpty {
-            return true
-        }
-        return UrlScheme.named(scheme) == .file
+        let provider = navigationAction as? any BrowserNavigationActionSourceOriginProviding
+        // A synthetic action names its own origin, or none.
+        guard
+            let origin = provider.map(\.browserSourceOrigin)
+                ?? SiteOrigin(navigationAction.sourceFrame.securityOrigin)
+        else { return false }
+        return origin.scheme.isEmpty && origin.host.isEmpty || UrlScheme.named(origin.scheme) == .file
     }
 
     /// Attaches the Chrome Web Store bridge before a matching main-frame
@@ -153,18 +145,18 @@ extension BrowserPlatformPage {
     /// them too, and the site opens signed out. WebKit fixed this in
     /// 326614@main, though redirects cached before then stay until they expire.
     ///
-    /// Only a request Ohm opened starts again, once and as it was. A page's own
-    /// navigation goes on as it is. Started again, a link on another site would
-    /// reach its destination as an address the person typed.
+    /// Only a request Ohm opened starts again, as it was, and only once: what
+    /// starts is a navigation of its own. A page's own navigation goes on as it
+    /// is. Started again, a link on another site would reach its destination as
+    /// an address the person typed.
     private func requestToReopen(for navigationAction: WKNavigationAction) -> URLRequest? {
-        if !navigationAction.request.httpShouldHandleCookies, navigationAction.navigationType == .other {
-            var request = navigationHistory.takeOpening()
-            // The network's answer replaces the redirect WebKit kept.
-            request?.cachePolicy = .reloadIgnoringLocalCacheData
-            return request
-        }
-        navigationHistory.recordOpening(navigationAction.request, of: appInitiatedURL)
-        return nil
+        guard !navigationAction.request.httpShouldHandleCookies, let opening = webKitEngine?.opening,
+            opening.navigation === activeNavigation, opening.request.httpMethod == "GET"
+        else { return nil }
+        var request = opening.request
+        // The network's answer replaces the redirect WebKit kept.
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        return request
     }
 
     /// Opens a link's request in a new tab of the Space the page belongs to.
@@ -329,13 +321,12 @@ extension BrowserPlatformPage {
             finish(cachedTitle)
             return
         }
-        Task { @MainActor [weak self, weak webView] in
-            guard let self, let webView else { return }
+        Task { @MainActor [weak webView] in
+            guard let webView else { return }
             let documentTitle = try? await webView.evaluateJavaScript("document.title") as? String
             // A move within the document while its title was read, such as a
             // script router's first `replaceState`, belongs to this load,
             // which finishes where the document is now.
-            guard self.activeNavigation == nil, self.committedNavigationCount == committedNavigation else { return }
             finish(documentTitle?.isEmpty == false ? documentTitle : webView.title)
         }
     }

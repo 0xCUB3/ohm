@@ -35,9 +35,6 @@ struct BrowserPageNavigationHistory {
     private var currentIndex = 0
     private var pendingLinkURL: URL?
     private var pendingLinkSource: ObjectIdentifier?
-    /// The request that opens an address for Ohm, until its page commits or
-    /// fails.
-    private var openingRequest: URLRequest?
     private(set) var backItems: [WKBackForwardListItem] = []
     private(set) var forwardItems: [WKBackForwardListItem] = []
     /// The identity each entry kept takes in the core, made when the entry
@@ -119,25 +116,6 @@ struct BrowserPageNavigationHistory {
     mutating func clearPendingLink() {
         pendingLinkURL = nil
         pendingLinkSource = nil
-        openingRequest = nil
-    }
-
-    /// Keeps `request` when it opens `address`, the one Ohm asked for. WebKit
-    /// may spell it another way, such as with a slash at its end.
-    mutating func recordOpening(_ request: URLRequest, of address: URL?) {
-        guard request.httpMethod == "GET", let address, let url = request.url,
-            Self.matchesPendingLink(url, pending: address)
-        else {
-            openingRequest = nil
-            return
-        }
-        openingRequest = request
-    }
-
-    /// Gives up the request Ohm opened, so that it starts again only once.
-    mutating func takeOpening() -> URLRequest? {
-        defer { openingRequest = nil }
-        return openingRequest
     }
 
     private static func matchesPendingLink(_ committed: URL, pending: URL) -> Bool {
@@ -169,7 +147,6 @@ struct BrowserPageNavigationHistory {
     /// the page already showed keeps them, including forward entries.
     mutating func documentDidCommit(in list: WKBackForwardList) {
         synchronize(with: list)
-        openingRequest = nil
         defer { arrivals = [] }
         guard let current = list.currentItem, arrivals.contains(ObjectIdentifier(current)) else { return }
         let nativeBack = list.backList

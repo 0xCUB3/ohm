@@ -34,6 +34,8 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
     /// snapshot reports.
     @ObservationIgnored private(set) var knownMediaActivity: PageMediaActivity = []
     @ObservationIgnored private var stagedRequest: URLRequest?
+    /// The web address Ohm last opened here, and WebKit's navigation to it.
+    @ObservationIgnored private(set) var opening: (navigation: WKNavigation, request: URLRequest)?
     /// Whether the web view runs `WebKitRestoredTraversalBridge`, which it
     /// takes on the first restore of saved history and removes once it leaves.
     @ObservationIgnored private var runsRestoredTraversalBridge = false
@@ -216,10 +218,7 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
         commitReload = nil
         if let staged = stagedRequest {
             stagedRequest = nil
-            if staged.url == request.url {
-                webView.load(staged)
-                return
-            }
+            if staged.url == request.url { return open(staged) }
         }
         // A local document needs an explicit read-access root before WebKit will
         // give the document its own file origin; an ordinary request would load
@@ -230,7 +229,10 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
             webView.loadFileURL(url, allowingReadAccessTo: folder)
             return
         }
-        webView.load(request)
+        open(request)
+    }
+    private func open(_ request: URLRequest) {
+        opening = webView.load(request).map { ($0, request) }
     }
     /// Shows the history entry `entryID` names, as WebKit keeps it; false
     /// when the page no longer keeps it.

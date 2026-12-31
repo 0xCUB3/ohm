@@ -95,6 +95,14 @@ final class BrowserPageNavigationMarkerTests: XCTestCase {
         page.goBack()
         try await waitUntil(timeout: .seconds(5)) { page.webView.url?.path == "/sign-in" && !page.webView.isLoading }
         XCTAssertEqual(page.webView.backForwardList.forwardList.map(\.url), [home])
+
+        // A redirect WebKit cached with cookies leads to the one without them.
+        try await cacheRedirectWithoutCookies(after: "/first", in: page)
+        server.forgetRequests()
+        page.load(server.url(host: "127.0.0.1", path: "/first"))
+        try await waitUntil(timeout: .seconds(5)) { page.webView.url == home && !page.webView.isLoading }
+        XCTAssertEqual(server.requests.map(\.path).filter { $0 != "/favicon.ico" }, ["/first", "/", "/home"])
+        XCTAssertEqual(server.requests.first { $0.path == "/home" }?.headers["cookie"], "login=1")
     }
 
     /// A page's link follows the cached redirect, and isn't opened again as an
@@ -118,14 +126,15 @@ final class BrowserPageNavigationMarkerTests: XCTestCase {
     private func makePageWithARedirectCachedWithoutCookies() async throws -> (BrowserPrivacyHTTPServer, BrowserPage) {
         let server = try BrowserPrivacyHTTPServer()
         server.overrideResponse = { request in
-            guard request.path == "/" else {
+            let redirects = ["/first": "/", "/": "/home"]
+            guard let location = redirects[request.path] else {
                 let cookie = request.path == "/sign-in" ? "Set-Cookie: login=1; Max-Age=86400\r\n" : ""
                 return (
                     "200 OK", "Content-Type: text/html\r\nCache-Control: no-store\r\n\(cookie)",
                     Data("<title>Page</title><a href='/'>Home</a>".utf8)
                 )
             }
-            return ("301 Moved Permanently", "Location: /home\r\nCache-Control: max-age=31536000\r\n", Data())
+            return ("301 Moved Permanently", "Location: \(location)\r\nCache-Control: max-age=31536000\r\n", Data())
         }
         try await server.start()
         let core = OhmKernel()
@@ -143,10 +152,19 @@ final class BrowserPageNavigationMarkerTests: XCTestCase {
         let signIn = server.url(host: "127.0.0.1", path: "/sign-in")
         page.load(signIn)
         try await waitUntil(timeout: .seconds(5)) { page.webView.url == signIn && !page.webView.isLoading }
-        _ = try await page.webView.callAsyncJavaScript(
-            "await (await fetch('/', { credentials: 'omit' })).text()", contentWorld: .page)
+        try await cacheRedirectWithoutCookies(in: page)
         server.forgetRequests()
         return (server, page)
+    }
+
+    /// Has the page's script fetch `path` with cookies, then `/` without them,
+    /// so WebKit keeps the redirect each met.
+    private func cacheRedirectWithoutCookies(after path: String = "/home", in page: BrowserPage) async throws {
+        _ = try await page.webView.callAsyncJavaScript(
+            """
+            await (await fetch(path)).text();
+            await (await fetch('/', { credentials: 'omit', cache: 'reload' })).text();
+            """, arguments: ["path": path], contentWorld: .page)
     }
 
     private func waitUntil(timeout: Duration, condition: @escaping @MainActor () -> Bool) async throws {
