@@ -57,6 +57,7 @@ struct AgentNotice: Sendable {
     let identifier: String
     let deliveryID: String?
     private let destination: AgentNotificationDestination?
+    private let changedAt: Date?
     private let hidden: Bool
 
     // MARK: - Initializers
@@ -72,6 +73,7 @@ struct AgentNotice: Sendable {
         identifier = request.identifier
         deliveryID = run?.deliveryID
         destination = target
+        changedAt = run?.changedAt
         hidden = run.map(Self.isRedacted) ?? false
     }
 
@@ -178,18 +180,23 @@ struct AgentNotice: Sendable {
         await UNUserNotificationCenter.current().deliveredNotifications().compactMap { AgentNotice($0.request) }
     }
 
-    /// Only a Mac that reported can retire its calls. A push with no destination must wait for every known Mac.
+    /// Silence from a linked Mac preserves its notices unless a specific call was read here.
+    /// A push with no destination waits for every linked Mac to report or for the last one to be unlinked.
     static func update(
         _ shown: [AgentNotice], from reports: [AgentRunReport], macs: Set<UUID>? = nil,
-        settings: AgentActivitySettings = .standard
+        readHere: Set<String> = [], settings: AgentActivitySettings = .standard
     ) -> Update {
-        let reported = Set(reports.map(\.macID))
-        let active = reports.flatMap(\.runs).filter { $0.calls && !$0.isWatched }
-        let known = (macs ?? []).union(shown.compactMap { $0.destination?.hostDeviceID })
-        let allQuiet = !reported.isEmpty && known.isSubset(of: reported) && active.isEmpty
+        let linked = reports.filter { macs?.contains($0.macID) != false }
+        let reported = Set(linked.map(\.macID))
+        let active = linked.flatMap(\.runs).filter { $0.calls && !$0.isWatched && !readHere.contains($0.deliveryID) }
+        let known = macs ?? Set(shown.compactMap { $0.destination?.hostDeviceID })
+        let allQuiet = macs?.isEmpty == true || (!reported.isEmpty && known.isSubset(of: reported) && active.isEmpty)
         var badge = active.count
         let removed = shown.compactMap { notice -> String? in
             guard let mac = notice.destination?.hostDeviceID else { return allQuiet ? notice.identifier : nil }
+            if macs?.contains(mac) == false || notice.deliveryID.map(readHere.contains) == true {
+                return notice.identifier
+            }
             guard reported.contains(mac) else {
                 badge += 1
                 return nil
@@ -207,21 +214,24 @@ struct AgentNotice: Sendable {
     /// Take the snapshot before fetching reports so a new notification can't be mistaken for an old one.
     static func clear(
         _ shown: [AgentNotice], from reports: [AgentRunReport], macs: Set<UUID>? = nil,
-        settings: AgentActivitySettings = .standard
+        readHere: Set<String> = [], settings: AgentActivitySettings = .standard
     ) async {
-        guard !reports.isEmpty else { return }
-        await apply(update(shown, from: reports, macs: macs, settings: settings))
+        let result = update(shown, from: reports, macs: macs, readHere: readHere, settings: settings)
+        guard !reports.isEmpty || macs?.isEmpty == true || !readHere.isEmpty || !result.removed.isEmpty else { return }
+        await apply(result)
     }
 
-    /// Device Link dismisses a chat, even if the delivered turn, question or parent is different.
+    /// A dismissal can arrive after a new question in the same chat. Failure banners have only a turn to go by.
     static func update(_ shown: [AgentNotice], dismissing run: AgentRun, among runs: [AgentRun]) -> Update {
         var calls = Set(
             runs.filter {
-                $0.calls && !$0.isWatched && ($0.macID != run.macID || $0.id != run.id)
+                $0.calls && !$0.isWatched && ($0.macID != run.macID || $0.id != run.id || $0.changedAt > run.changedAt)
             }.map(\.deliveryID))
         let removed = shown.compactMap { notice -> String? in
             guard let target = notice.destination else { return nil }
-            if target.hostDeviceID == run.destination.hostDeviceID && target.sessionID == run.id {
+            if target.hostDeviceID == run.destination.hostDeviceID, target.sessionID == run.id,
+                notice.changedAt.map({ $0 <= run.changedAt }) ?? (target.turnID == run.turnID)
+            {
                 return notice.identifier
             }
             calls.insert(notice.deliveryID ?? notice.identifier)

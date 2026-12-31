@@ -185,6 +185,26 @@ final class AgentBellTests: XCTestCase {
         XCTAssertFalse(rings(.finished, turn))
     }
 
+    func testOnlyAReportingOrUnlinkedMacCanRetireItsRunningTurn() {
+        let first = UUID()
+        let other = UUID()
+        let running = AgentRun(
+            id: chat, turnID: UUID(), macID: first, state: .running, startedAt: .now, changedAt: .now)
+        var finished = running
+        finished.state = .finished
+        XCTAssertTrue(bell.rings(for: [running], reporting: [first]).isEmpty)
+        XCTAssertTrue(bell.rings(for: [], reporting: [other], linked: [first, other]).isEmpty)
+        XCTAssertEqual(bell.rings(for: [finished], reporting: [first]), [finished])
+
+        XCTAssertTrue(bell.rings(for: [running], reporting: [first]).isEmpty)
+        XCTAssertTrue(bell.rings(for: [], reporting: [first]).isEmpty)
+        XCTAssertTrue(bell.rings(for: [finished], reporting: [first]).isEmpty)
+
+        XCTAssertTrue(bell.rings(for: [running], reporting: [first]).isEmpty)
+        XCTAssertTrue(bell.rings(for: [], reporting: [other], linked: [other]).isEmpty)
+        XCTAssertTrue(bell.rings(for: [finished], reporting: [first]).isEmpty)
+    }
+
     func testPrivateInputCallsOnceWithoutAnApprovalID() {
         let turn = UUID()
         XCTAssertTrue(rings(.needsYou, turn))

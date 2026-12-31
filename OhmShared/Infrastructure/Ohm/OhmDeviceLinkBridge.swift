@@ -112,6 +112,13 @@ final class OhmDeviceLinkBridge {
     private static var archive: OhmLocalArchive<[LinkedDevice]> { .init("DeviceLink", "paired.json") }
     /// Whether this device is linked with any, read without making anything.
     static var hasDevices: Bool { !PairedDeviceStore(url: archive.url).devices.isEmpty }
+    /// A background wake can precede the session store. A read failure doesn't mean the person unlinked every Mac.
+    static var pairedMacIDs: Set<UUID>? {
+        let store = PairedDeviceStore(url: archive.url)
+        guard store.reload() else { return nil }
+        return Set(store.devices.filter { $0.kind.isMac }.map(\.id))
+    }
+
     private static let connectTimeout: Duration = .seconds(6)
     /// A device that took the connection answers at once, unless its Ohm is held up.
     private static let handshakeTimeout: Duration = .seconds(4)

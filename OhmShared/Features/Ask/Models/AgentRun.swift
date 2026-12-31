@@ -180,9 +180,15 @@ struct AgentBell {
 
     // MARK: - Actions
 
-    mutating func rings(for runs: [AgentRun]) -> [AgentRun] {
+    /// A host supplies a complete list. A linked device may hear from only some of its Macs at a time.
+    mutating func rings(
+        for runs: [AgentRun], reporting: Set<UUID>? = nil, linked: Set<UUID>? = nil
+    ) -> [AgentRun] {
         let chats = Set(runs.map { Chat(host: $0.macID, session: $0.id) })
-        open = open.filter { chats.contains($0.key) }
+        open = open.filter { chat, _ in
+            guard linked?.contains(chat.host) != false else { return false }
+            return reporting?.contains(chat.host) == false || chats.contains(chat)
+        }
         return runs.filter { run in
             let chat = Chat(host: run.macID, session: run.id)
             switch run.state {
