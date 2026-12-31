@@ -1610,6 +1610,55 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         await controller.stop(session.id)
     }
 
+    /// Control given once ends with its share, so a Mac hears that one ended before it is asked for the next.
+    func testReopeningAScreenWaitsUntilTheClosedOneEndedThere() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "ohm-screen-reopen-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let context = try XCTUnwrap(
+            CGContext(
+                data: nil, width: 640, height: 360, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let picture = await OhmTakeoverEncoder().encodeImage(try XCTUnwrap(context.makeImage()), forceKeyFrame: true)
+        let host = DeviceIdentity(name: "Studio Mac", kind: .macDesktop, isIsolated: true)
+        let mac = ScriptedScreenShareMac(
+            host: host, remoteHost: "127.0.0.1", emitImmediateDisconnect: false, picture: try XCTUnwrap(picture))
+        let bridge = OhmDeviceLinkBridge(archive: .init(url: dir.appending(path: "paired.json")), lanTransport: mac)
+        bridge.remember(
+            LinkedDevice(
+                id: host.deviceID, name: host.name, kind: host.kind, publicKeyFingerprint: host.fingerprint,
+                publicKeyData: host.publicKeyData, grantedScope: .approve))
+        let controller = AskTakeoverController(bridge: bridge)
+        func open() -> AskLiveSession {
+            let session = AskLiveSession.screen(
+                AskScreenRequest(hostDeviceID: host.deviceID, hostName: host.name, windowID: nil))
+            controller.start(session)
+            return session
+        }
+        let first = open()
+        let isWatching = await waitUntil(timeout: .seconds(5)) { controller.phase == .live && controller.hasPicture }
+        XCTAssertTrue(isWatching)
+
+        await mac.holdStops(true)
+        controller.dismissScreen(first.id)
+        XCTAssertEqual(controller.phase, .idle, "Closing never waits for the other Mac.")
+        // One closed before it was asked for doesn't let the next past the first.
+        controller.dismissScreen(open().id)
+        let last = open()
+        let isStopping = await waitUntil(timeout: .seconds(5)) { await mac.shareCalls.contains("stop") }
+        XCTAssertTrue(isStopping)
+        try await Task.sleep(for: .milliseconds(300))
+        let held = await mac.shareCalls
+        XCTAssertEqual(held, ["request", "stop"])
+
+        await mac.holdStops(false)
+        let isWatchingAgain = await waitUntil(timeout: .seconds(5)) { controller.phase == .live }
+        XCTAssertTrue(isWatchingAgain)
+        let calls = await mac.shareCalls
+        XCTAssertEqual(calls, ["request", "stop", "request"])
+        await controller.stop(last.id)
+    }
+
     /// A Mac that doesn't say it fills a form by role gets one secret, for the field with the focus, and no role.
     func testSecretsNameTheirRoleOnlyToAMacThatFillsByRole() async throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: "ohm-fill-\(UUID().uuidString)")
@@ -2664,6 +2713,7 @@ private final class StubScreenShareCapability: LinkCapability, @unchecked Sendab
                     availability: .available, canControl: true, controlAllowed: false,
                     hasAccessibility: true, hasScreenRecording: true))
         case "request":
+            await mac.note(call.method)
             let request = try DeviceLinkCodec.decode(ScreenShareRequest.self, from: call)
             return try DeviceLinkCodec.reply(
                 call,
@@ -2688,6 +2738,8 @@ private final class StubScreenShareCapability: LinkCapability, @unchecked Sendab
             if request.requestKeyFrame { await mac.sendPicture() }
             return try DeviceLinkCodec.reply(call, await mac.update(request))
         case "stop", "cancel":
+            await mac.note(call.method)
+            await mac.waitForStops()
             return LinkReply(callID: call.callID, ok: true)
         default:
             return .failure(callID: call.callID, message: "Unsupported method '\(call.method)'")
@@ -2703,6 +2755,9 @@ private actor ScriptedScreenShareMac: LinkTransport {
     private let picture: OhmTakeoverEncoder.EncodedFrame?
     private(set) var openCount = 0
     private(set) var modes: [ScreenShareMode] = []
+    /// The calls that begin and end a share, in the order they came.
+    private(set) var shareCalls: [String] = []
+    private var holdsStops = false
     private(set) var secrets: [TakeoverInputEvent] = []
     private var page = TakeoverUpdateResponse(accepted: true, geometryGeneration: 1)
     private var failsSources = false
@@ -2719,6 +2774,15 @@ private actor ScriptedScreenShareMac: LinkTransport {
         self.host = host
         self.remoteHost = remoteHost
         self.emitImmediateDisconnect = emitImmediateDisconnect
+    }
+
+    func note(_ call: String) { shareCalls.append(call) }
+
+    /// Leaves whoever ends a share without an answer until it lets go.
+    func holdStops(_ holds: Bool) { holdsStops = holds }
+
+    func waitForStops() async {
+        while holdsStops { try? await Task.sleep(for: .milliseconds(10)) }
     }
 
     /// Fails the next list of sources and sends no picture until it resumes, as on a connection that hiccups.
