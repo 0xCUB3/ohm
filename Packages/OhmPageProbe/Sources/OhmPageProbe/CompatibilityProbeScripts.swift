@@ -3,13 +3,29 @@ import Foundation
 extension ProbeScript {
     // MARK: - Actions - Compatibility Signals
 
-    /// A small main-world guard for WebKit pages. Real WebKit already reports
-    /// `navigator.webdriver` false, so this only corrects an automation or
-    /// headless environment and leaves the standard APIs untouched otherwise.
+    /// Corrects missing window dimensions and automation signals in WebKit's page world.
     public static func compatibilityMainWorldScript() -> String {
         """
         (() => {
           "use strict";
+          // A windowed WKWebView can report zero even after layout. Read the viewport
+          // on demand so the fallback tracks resizes and works before the first layout.
+          for (const [name, inner] of [["outerWidth", "innerWidth"], ["outerHeight", "innerHeight"]]) {
+            const descriptor = Object.getOwnPropertyDescriptor(window, name);
+            if (!descriptor?.configurable || !descriptor.get || window[name] !== 0) continue;
+            const fallback = {
+              get [name]() {
+                const nativeValue = descriptor.get.call(this);
+                let viewport;
+                try { viewport = window.top[inner]; } catch (_) {}
+                return Math.max(nativeValue, viewport || window[inner]);
+              }
+            };
+            Object.defineProperty(window, name, {
+              ...descriptor,
+              get: Object.getOwnPropertyDescriptor(fallback, name).get
+            });
+          }
           try {
             if (navigator.webdriver !== false) {
               const descriptor = Object.getOwnPropertyDescriptor(Navigator.prototype, "webdriver");

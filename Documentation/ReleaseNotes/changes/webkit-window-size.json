@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "webkit-window-size",
+      "category": "fixed",
+      "message": "Websites loaded in WebKit tabs now see the size of the visible area of the page (instead of 0).",
+      "platforms": ["mac"]
+    }
+  ]
+}

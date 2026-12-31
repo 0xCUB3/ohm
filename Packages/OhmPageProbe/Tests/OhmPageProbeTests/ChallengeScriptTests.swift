@@ -7,6 +7,8 @@ import WebKit
 @Suite("Challenge and compatibility scripts")
 @MainActor
 struct BotChecksScriptTests {
+    // MARK: - Types
+
     private final class LoadWaiter: NSObject, WKNavigationDelegate {
         private var continuation: CheckedContinuation<Void, Never>?
 
@@ -43,6 +45,25 @@ struct BotChecksScriptTests {
         }
     }
 
+    // MARK: - Actions - Compatibility
+
+    #if canImport(AppKit)
+        @Test("WebKit reports a window at least as large as its viewport without adding globals")
+        func compatibilityScriptReportsWindowSize() async throws {
+            let page = try await WatchedPage(html: "<!doctype html><body></body>")
+            let addedGlobals =
+                try await page.page(
+                    """
+                    const before = new Set(Object.getOwnPropertyNames(window));
+                    \(ProbeScript.compatibilityMainWorldScript())
+                    return Object.getOwnPropertyNames(window).filter(name => !before.has(name));
+                    """) as? [String]
+            #expect(addedGlobals == [])
+            #expect(try await page.page("return innerWidth > 0 && outerWidth >= innerWidth") as? Bool == true)
+            #expect(try await page.page("return innerHeight > 0 && outerHeight >= innerHeight") as? Bool == true)
+        }
+    #endif
+
     @Test("Compatibility script keeps navigator.webdriver false without adding globals or replacing toString")
     func compatibilityScriptKeepsSignalsClean() async throws {
         let config = WKWebViewConfiguration()
@@ -71,6 +92,8 @@ struct BotChecksScriptTests {
         #expect((report?["toStringSelf"] as? String ?? "").contains("[native code]"))
         #expect(report?["ohmGlobals"] as? [String] == [])
     }
+
+    // MARK: - Actions - Challenges
 
     @Test("Challenge script detects a Turnstile widget and asks for a trusted click")
     func challengeScriptDetectsTurnstile() async throws {
