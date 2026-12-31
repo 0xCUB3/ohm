@@ -430,6 +430,7 @@ struct BrowserTabCloseButton: View {
     let height: CGFloat
     /// Whether it is Safari's filled circle, as in the compact strip, which places it itself.
     var isCompact = false
+    @Environment(OrbitTabCloseHold.self) private var closeHold: OrbitTabCloseHold?
 
     private var size: CGFloat { isCompact ? OrbitCompactTabLayout.closeSize : 24 }
 
@@ -437,6 +438,7 @@ struct BrowserTabCloseButton: View {
 
     var body: some View {
         Button {
+            closeHold?.clicked(tab.id)
             OrbitTabActions.close(tab: tab, in: space, model: model)
         } label: {
             if isCompact {

@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "mac-closed-tab-gap",
+      "category": "fixed",
+      "message": "Closing a tab no longer leaves a gray gap when using the Compact or Separate tab bar.",
+      "platforms": ["mac"]
+    }
+  ]
+}

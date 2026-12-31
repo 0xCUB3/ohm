@@ -18,6 +18,8 @@ struct OrbitTabBehavior<Accessories: View, FieldItems: View>: ViewModifier {
     /// What the address field adds to the tab's menu.
     @ViewBuilder let fieldItems: () -> FieldItems
 
+    @Environment(OrbitTabCloseHold.self) private var closeHold: OrbitTabCloseHold?
+
     private var assignment: BrowserTabRuntimeAssignment {
         BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
     }
@@ -47,7 +49,10 @@ struct OrbitTabBehavior<Accessories: View, FieldItems: View>: ViewModifier {
                 }
                 .labelStyle(.titleAndIcon)
             }
-            .orbitMiddleClick(isEnabled: tab.placement != .pinned, perform: close)
+            .orbitMiddleClick(isEnabled: tab.placement != .pinned) {
+                closeHold?.clicked(tab.id)
+                close()
+            }
     }
 
     @ViewBuilder
