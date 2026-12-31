@@ -29,20 +29,21 @@ final class OrbitTabCloseHold: NSResponder {
         }
 
         func updateNSView(_ view: NSView, context: Context) {
-            hold.view = view
-            hold.browserWindow = windows?.window(for: windowID)
+            hold.attach(to: view) { [weak windows, windowID] in windows?.window(for: windowID) }
         }
     }
 
     // MARK: - Variables
 
     private(set) var heldCount: Int?
-    @ObservationIgnored weak var view: NSView?
-    // In Full Screen the toolbar can live in its own non-key window.
-    @ObservationIgnored weak var browserWindow: NSWindow?
+    @ObservationIgnored private weak var view: NSView?
+    @ObservationIgnored private var browserWindow: @MainActor () -> NSWindow? = { nil }
     @ObservationIgnored private var pending: (id: UUID, request: UUID)?
     @ObservationIgnored private var monitor: Any?
     @ObservationIgnored private var tracking: NSTrackingArea?
+
+    // The toolbar can attach before registration and live in a separate non-key window in Full Screen.
+    private var owner: NSWindow? { browserWindow() ?? view?.window }
 
     // MARK: - Initializers
 
@@ -50,20 +51,25 @@ final class OrbitTabCloseHold: NSResponder {
 
     // MARK: - Actions - Closing
 
+    func attach(to view: NSView, browserWindow: @escaping @MainActor () -> NSWindow?) {
+        self.view = view
+        self.browserWindow = browserWindow
+    }
+
     /// A page can answer after the pointer has moved. Track the click until the strip changes or dismissal fails.
     @discardableResult
     func clicked(_ id: UUID, event: NSEvent? = NSApp.currentEvent) -> @MainActor (Bool) -> Void {
         guard let event, event.type == .leftMouseUp || event.type == .otherMouseUp,
             let view, let window = view.window, event.window === window,
             view.bounds.contains(view.convert(event.locationInWindow, from: nil)),
-            (browserWindow ?? window).isKeyWindow
+            let owner, owner.isKeyWindow
         else {
             clear()
             return { _ in }
         }
         let request = UUID()
         pending = (id, request)
-        if monitor == nil { track(in: view, window: browserWindow ?? window) }
+        if monitor == nil { track(in: view, window: owner) }
         return { [weak self] closed in
             if !closed, self?.pending?.request == request { self?.clear() }
         }
@@ -73,7 +79,7 @@ final class OrbitTabCloseHold: NSResponder {
         guard let id = pending?.id, old.spaceID == new.spaceID,
             new.entries.count > 1, old.entries.count == new.entries.count + 1,
             old.entries.last != id, old.entries.filter({ $0 != id }) == new.entries,
-            let view, let window = view.window, (browserWindow ?? window).isKeyWindow,
+            let view, let window = view.window, owner?.isKeyWindow == true,
             view.bounds.contains(view.convert(window.mouseLocationOutsideOfEventStream, from: nil))
         else { return clear() }
         pending = nil

@@ -18,11 +18,12 @@ final class OrbitTabCloseHoldTests: XCTestCase {
     private let space = UUID()
     private let a = UUID(), b = UUID(), c = UUID(), d = UUID()
     private lazy var window = makeWindow()
+    private var registeredWindow: Window?
     private lazy var hold: OrbitTabCloseHold = {
         let view = NSView(frame: NSRect(x: 10, y: 20, width: 100, height: 30))
         window.contentView?.addSubview(view)
         let hold = OrbitTabCloseHold()
-        hold.view = view
+        hold.attach(to: view) { [weak self] in self?.registeredWindow }
         return hold
     }()
 
@@ -68,7 +69,11 @@ final class OrbitTabCloseHoldTests: XCTestCase {
     func testDeferredCloseSurvivesMovementInsideTheFullScreenToolbar() throws {
         let browser = makeWindow()
         window.focused = false
-        hold.browserWindow = browser
+        try click(b)
+        hold.changed(from: strip(a, b, c, d), to: strip(a, c, d))
+        XCTAssertNil(hold.heldCount)
+
+        registeredWindow = browser
         let completion = try click(b)
         hold.handle(try mouse(.mouseMoved, at: NSPoint(x: 16, y: 25)))
         completion(true)
