@@ -84,6 +84,9 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
                 viewScreenMenu = submenu(String(localized: "View Screen"), in: items, symbol: "display")
                 viewScreenMenu?.autoenablesItems = false
                 items.addItem(.separator())
+                standard(
+                    String(localized: "Customize Toolbar…"), #selector(NSWindow.runToolbarCustomizationPalette(_:)),
+                    in: items, symbol: "slider.horizontal.below.rectangle")
                 items.addItem(
                     makeItem(
                         String(localized: "Always Show Toolbar in Full Screen"), #selector(toggleFullScreenToolbar(_:)),

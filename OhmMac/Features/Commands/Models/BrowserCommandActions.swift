@@ -130,10 +130,10 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
             activation: .key)
     }
 
-    /// An inline location editor belongs to the tab; only a floating palette intercepts closing.
+    /// An inline location editor belongs to the tab; only the other palettes intercept closing.
     func closeTabOrWindow() {
         if chrome.isCommandPalettePresented {
-            let inline = chrome.isEditingLocation && !BrowserTabLayout.preferred.showsSidebar
+            let inline = chrome.isEditingLocation
             chrome.dismissCommandPalette()
             if !inline { return }
         }
@@ -166,7 +166,7 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
     func toggleSidebar() { chrome.toggleSidebar() }
     func openLocation() {
         guard quickWindowPage == nil else { return }
-        chrome.openLocation(browser.shownTab?.url ?? "")
+        chrome.openLocation(pages.shownAddress)
     }
     func copy(_ text: String) { chrome.copy(text) }
 

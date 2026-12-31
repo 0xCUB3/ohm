@@ -3,19 +3,16 @@ import Observation
 
 /// How the person arranged the toolbar, which every browser window shows. Each window's toolbar has an
 /// identifier of its own and follows this, since AppKit would add to every toolbar sharing one what is
-/// added to any of them, Ask's buttons included, and raises where a toolbar already has the item.
+/// added to any of them, Ask's buttons included, and raises where a toolbar already has the item. Vertical tabs
+/// have an arrangement of their own, so that arranging one layout leaves the others alone.
 @Observable
 @MainActor
 final class BrowserToolbarArrangement {
     // MARK: - Static Variables
 
     static let shared = BrowserToolbarArrangement()
+    static let sidebar = BrowserToolbarArrangement(key: "ohm.toolbar.sidebar", initial: sidebarInitial)
 
-    private static let hiddenKey = "ohm.toolbar.hiddenItems"
-    /// The items in the order the person left them, spaces included.
-    private static let orderKey = "ohm.toolbar.order"
-    /// Which of Ohm's own arrangements the person's change started from.
-    private static let versionKey = "ohm.toolbar.version"
     private static let version = 3
     static let location = "location"
     static let askToggle = "ask"
@@ -28,19 +25,24 @@ final class BrowserToolbarArrangement {
     /// Opens Ask's sidebar in a tab, as the pill does where it ends the toolbar.
     static let askExpand = "ask.expand"
     private static let askDivider = NSToolbarItem.Identifier.inspectorTrackingSeparator.rawValue
+    /// What lies above a sidebar of tabs, up to its edge, and is no part of the person's order either.
+    static let sidebarItems = ["sidebar.spaces", sidebarToggle, sidebarDivider]
+    static let sidebarToggle = "sidebar"
+    private static let sidebarDivider = NSToolbarItem.Identifier.sidebarTrackingSeparator.rawValue
     private static let space = NSToolbarItem.Identifier.space.rawValue
     private static let flexibleSpace = NSToolbarItem.Identifier.flexibleSpace.rawValue
     /// The items an extension's icon goes in front of.
     private static let closingItems = ["downloads", "share", "activity", "askTab", "newTab", askToggle]
-    /// The items Customize Toolbar offers that no toolbar starts out with.
-    static let optional = ["askTab"]
     private static let items = ["spaces", "history", "blocking", location] + closingItems
 
     /// Where everything starts out. Each group sits in its own glass, as Safari's do, and the pill that opens
     /// Ask is at the end, above the edge Ask comes in from.
     static let initial = spaced(
         ["spaces", space, "history", space, "blocking", flexibleSpace, location, flexibleSpace]
-            + closingItems.dropLast().filter { !optional.contains($0) } + [space, askToggle])
+            + closingItems.dropLast().filter { $0 != "askTab" } + [space, askToggle])
+    /// The sidebar has the Spaces, downloads and new tabs, so the page's part starts with less.
+    static let sidebarInitial = spaced(
+        ["history", flexibleSpace, location, flexibleSpace, "share", space, askToggle])
     /// Where everything started out in earlier versions, for those who never changed it.
     private static let former = [
         ["downloads", "share", "activity", "askTab", askToggle, "newTab"],
@@ -52,17 +54,30 @@ final class BrowserToolbarArrangement {
     // MARK: - Variables
 
     @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let key: String
+    /// Where this one starts out.
+    @ObservationIgnored let initial: [String]
+    /// The items Customize Toolbar offers that this one doesn't start out with.
+    var optional: [String] { Self.items.filter { !initial.contains($0) } }
+    /// The items in the order the person left them, spaces included.
+    private var orderKey: String { key + ".order" }
+    private var hiddenKey: String { key + ".hiddenItems" }
+    /// Which of Ohm's own arrangements the person's change started from.
+    private var versionKey: String { key + ".version" }
     /// The person's items, with every extension that ever had a place, showing or not.
     private(set) var order: [String]
 
     // MARK: - Initializers
 
-    init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-        order = Self.order(
-            from: defaults.stringArray(forKey: Self.orderKey) ?? Self.initial,
-            without: Set(defaults.stringArray(forKey: Self.hiddenKey) ?? []),
-            version: defaults.integer(forKey: Self.versionKey))
+    init(
+        defaults: UserDefaults = .standard, key: String = "ohm.toolbar",
+        initial: [String] = BrowserToolbarArrangement.initial
+    ) {
+        (self.defaults, self.key, self.initial, order) = (defaults, key, initial, [])
+        order = savedOrder(
+            from: defaults.stringArray(forKey: orderKey) ?? initial,
+            without: Set(defaults.stringArray(forKey: hiddenKey) ?? []),
+            version: defaults.integer(forKey: versionKey))
     }
 
     // MARK: - Actions - Order
@@ -83,28 +98,30 @@ final class BrowserToolbarArrangement {
             kept.insert(name, at: before.flatMap(kept.firstIndex).map { $0 + 1 } ?? 0)
         }
         if kept != order { order = kept }
-        defaults.set(kept, forKey: Self.orderKey)
-        defaults.set(Self.version, forKey: Self.versionKey)
-        defaults.set(Self.items.filter { !kept.contains($0) }.sorted(), forKey: Self.hiddenKey)
+        defaults.set(kept, forKey: orderKey)
+        defaults.set(Self.version, forKey: versionKey)
+        defaults.set(Self.items.filter { !kept.contains($0) }.sorted(), forKey: hiddenKey)
     }
 
     /// `kept` without what the person took out or Ohm no longer has, and with what Ohm has gained since. What
     /// was Ohm's own arrangement becomes the one it has now; the person's stays theirs.
-    private static func order(from kept: [String], without hidden: Set<String>, version: Int) -> [String] {
+    private func savedOrder(from kept: [String], without hidden: Set<String>, version: Int) -> [String] {
         var seen = Set<String>()
         var order = kept.filter {
-            isSpace($0) || ((items.contains($0) || isExtension($0)) && !hidden.contains($0) && seen.insert($0).inserted)
+            Self.isSpace($0)
+                || ((Self.items.contains($0) || Self.isExtension($0)) && !hidden.contains($0)
+                    && seen.insert($0).inserted)
         }
-        let own = order.filter { !isExtension($0) }
-        if version < Self.version, order.contains(askToggle),
-            former.contains(where: { $0.filter { !hidden.contains($0) } == own })
+        let own = order.filter { !Self.isExtension($0) }
+        if version < Self.version, order.contains(Self.askToggle),
+            Self.former.contains(where: { $0.filter { !hidden.contains($0) } == own })
         {
-            order.removeAll { $0 == askToggle || optional.contains($0) }
-            if order.last == space { order.removeLast() }
-            order += spaced([space]) + [askToggle]
+            order.removeAll { $0 == Self.askToggle || optional.contains($0) }
+            if order.last == Self.space { order.removeLast() }
+            order += Self.spaced([Self.space]) + [Self.askToggle]
         }
-        return adding(
-            items.filter { !order.contains($0) && !hidden.contains($0) && !optional.contains($0) }, to: order)
+        return Self.adding(
+            initial.filter { !Self.isSpace($0) && !order.contains($0) && !hidden.contains($0) }, to: order)
     }
 
     /// Before macOS 26 no glass sets groups apart, and a space is a gap between buttons.
@@ -138,6 +155,7 @@ final class BrowserToolbarArrangement {
     /// The person's items in a toolbar that shows `shown`, with the spaces `order` has where the toolbar divides.
     static func items(in shown: [String], keeping order: [String]) -> [String] {
         var items = shown
+        if let edge = items.firstIndex(of: sidebarDivider) { items.removeSubrange(...edge) }
         if let divide = items.firstIndex(of: askDivider) {
             let closes = items[divide...].contains(askToggle)
             let spaces = order.last == askToggle ? spacesBeforeToggle(in: order) : 0
