@@ -23,6 +23,14 @@
       "platforms": [
         "mac"
       ]
+    },
+    {
+      "id": "cleared-sign-ins-stay-cleared",
+      "category": "fixed",
+      "message": "Fix a problem with sign-in cookies sometimes coming back after clearing website data, which could happen if Chromium had not yet been started.",
+      "platforms": [
+        "mac"
+      ]
     }
   ]
 }

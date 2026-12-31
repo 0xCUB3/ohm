@@ -12,7 +12,9 @@ public sealed record NavigationStarted(Guid PageId, string Url, bool SameDocumen
     /// A navigation to another document of a site chosen for another engine
     /// may move the page there.
     internal override void Apply(Pages pages, Page page, PageTurn turn) {
-        if (!SameDocument) pages.Head(page, Url, turn);
+        if (SameDocument) return;
+        page.Start(Url);
+        pages.Head(page, Url, redirected: false, turn);
     }
 
     #endregion

@@ -163,6 +163,56 @@ public sealed partial class BrowserContractsTests {
         Assert.Equal(EngineKind.WebKit, app.Pages.Hosted(page)!.Engine.Kind);
     }
 
+    /// Two sites that redirect to each other from different engines move the
+    /// page once, and its next navigation may move it again.
+    [Fact]
+    public void SitesThatRedirectToEachOtherFromDifferentEnginesMoveThePageOnce() {
+        var (app, webKit, webKitBinding, page, _, _, space, _) = LivePage();
+        using var disposal = app;
+        var chromiumBinding = new RecordingEngine();
+        var chromium = app.RegisterEngine(new EngineRegistration(EngineKind.Chromium, EngineCapability.Required, IsDefault: false),
+            chromiumBinding.Run);
+        const string first = "https://first.example/", second = "https://second.example/";
+        app.Send(new ChooseSiteEngine(space, new WebAddress(first).Origin!, EngineKind.WebKit));
+        app.Send(new ChooseSiteEngine(space, new WebAddress(second).Origin!, EngineKind.Chromium));
+        EngineKind Hosting() => app.Pages.Hosted(page)!.Engine.Kind;
+        // Each engine starts the load it is given and is redirected to the other site.
+        int Redirect() {
+            int moves = 0;
+            while (moves < 10) {
+                var (kind, engine, from, to) = Hosting() == EngineKind.WebKit ? (EngineKind.WebKit, webKit, first, second)
+                    : (EngineKind.Chromium, chromium, second, first);
+                app.Report(engine, new NavigationStarted(page, from, SameDocument: false));
+                app.Report(engine, new PageStateChanged(page, PageSnapshot.Blank with { PendingUrl = from }));
+                app.Report(engine, new PageStateChanged(page, PageSnapshot.Blank with { PendingUrl = to }));
+                if (Hosting() == kind) break;
+                moves++;
+                CarryNothing(app, (webKit, webKitBinding), (chromium, chromiumBinding));
+                app.Report(kind == EngineKind.WebKit ? chromium : webKit, new PageCreated(page));
+            }
+            return moves;
+        }
+        app.Send(new Navigate(page, first));
+        Assert.Equal(1, Redirect());
+        Assert.Equal(EngineKind.Chromium, Hosting());
+
+        // The chain goes on within Chromium. Once a document ends it, a redirect may move the page again.
+        app.Report(chromium, new PageStateChanged(page, PageSnapshot.Blank with { PendingUrl = second }));
+        app.Report(chromium, new PageStateChanged(page, PageSnapshot.Blank with { PendingUrl = first }));
+        Assert.Equal(EngineKind.Chromium, Hosting());
+        app.Report(chromium, new NavigationCommitted(page, second, SameDocument: false));
+        app.Report(chromium, new PageStateChanged(page, PageSnapshot.Blank with { Url = second }));
+        app.Report(chromium, new NavigationStarted(page, "https://plain.example/", SameDocument: false));
+        app.Report(chromium, new PageStateChanged(page, PageSnapshot.Blank with { PendingUrl = first }));
+        Assert.Equal(EngineKind.WebKit, Hosting());
+
+        // So may one of an address the person asks for before any document came.
+        CarryNothing(app, (webKit, webKitBinding), (chromium, chromiumBinding));
+        app.Report(webKit, new PageCreated(page));
+        app.Send(new Navigate(page, first));
+        Assert.Equal(1, Redirect());
+    }
+
     [Fact]
     public void ATabsPageOpensOnTheEngineChosenForItsSiteAndOnlyThePersistentSessionsChoicesAreKept() {
         using var directory = new StorageDirectory();

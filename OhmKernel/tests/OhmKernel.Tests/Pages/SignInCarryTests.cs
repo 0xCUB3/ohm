@@ -194,6 +194,23 @@ public sealed partial class BrowserContractsTests {
             moving.Answer([Visitor("YSC"), Visitor("GPS")], [Visitor("YSC"), session]);
             Assert.Null(moving.Writing);
         }
+        // A session without SID is one too, and two sessions that hold different cookies are both signed in.
+        var secure = Cookie("__Secure-1PSID", domain: "youtube.com");
+        using (var moving = new MovingPage(document: "https://news.example/", to: "https://www.youtube.com/")) {
+            moving.Answer([secure], [Visitor("GPS")]);
+            Assert.Equal([secure], moving.Writing!.Cookies);
+        }
+        using (var moving = new MovingPage(document: "https://news.example/", to: "https://www.youtube.com/")) {
+            moving.Answer([session, secure], [secure with { Value = "live" }]);
+            Assert.Null(moving.Writing);
+        }
+        // A third party's cookie, an empty one and one of another subdomain are no session of the site.
+        foreach (var other in new[] { session with { Partition = "https://youtube.com" }, session with { Value = "" },
+            session with { Domain = "music.youtube.com" } }) {
+            using var moving = new MovingPage(document: "https://news.example/", to: "https://www.youtube.com/");
+            moving.Answer([secure], [other]);
+            Assert.Equal([secure], moving.Writing!.Cookies);
+        }
     }
 
     /// A tab opened on the engine its site is chosen for is signed in as one
@@ -235,6 +252,24 @@ public sealed partial class BrowserContractsTests {
             CarryNothing(app, (webKit, webKitBinding), (chromium, chromiumBinding));
             Assert.DoesNotContain(chromiumBinding.Commands, command => command is CreatePage create && create.PageId == closed);
         }
+    }
+
+    /// An engine that is gone answers no reading, so a link followed from a page
+    /// it still held opens without its sign-in.
+    [Fact]
+    public void ANewTabFromAPageOfARetiredEngineOpensWithoutWaitingForItsSignIn() {
+        var (app, webKit, webKitBinding, opener, workspace, window, space, _) = LivePage();
+        using var disposal = app;
+        var chromiumBinding = new RecordingEngine();
+        app.RegisterEngine(new EngineRegistration(EngineKind.Chromium, EngineCapability.Required, IsDefault: false), chromiumBinding.Run);
+        app.Send(new ChooseSiteEngine(space, new WebAddress(SignedInSite).Origin!, EngineKind.Chromium));
+        app.UnregisterEngine(webKit);
+        var (tab, page) = (Guid.NewGuid(), Guid.NewGuid());
+        app.Send(new OpenTab(workspace, window, space, tab, new TabContent(SignedInSite, View: null, Title: null), TabPlacement.Current,
+            AfterTabId: null, Shows: true));
+        app.Send(new OpenPage(page, workspace, space, tab, window, OpenerPageId: opener));
+        Assert.Equal(page, Assert.IsType<CreatePage>(Assert.Single(chromiumBinding.Commands)).PageId);
+        Assert.Empty(webKitBinding.Commands.OfType<ReadSiteCookies>());
     }
 
     /// WebKit builds its page as the platform asks for it, and nothing starts

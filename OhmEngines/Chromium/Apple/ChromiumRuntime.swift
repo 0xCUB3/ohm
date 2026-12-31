@@ -14,7 +14,7 @@
         let store = ChromiumEngineStore()
         private(set) lazy var engine = ChromiumEngine(runtime: self)
         private var binding: ohm_engine_binding_t?
-        private var commands: [[UInt8]] = []
+        private var commands = DeferredEngineCommands()
         private var app: UInt64 = 0
         private var engineID: UInt64 = 0
         private var report: ohm_engine_report_t?
@@ -46,8 +46,8 @@
             self.binding = binding
             engine.attach(host: host, pages: pages)
             binding.attach?(binding.context, app, engineID, report, ask)
-            let queued = commands
-            commands = []
+            let queued = commands.bytes
+            commands = DeferredEngineCommands()
             for command in queued { run(command) }
             engine.pages.replayStartingRequests()
         }
@@ -151,16 +151,19 @@
                 // Closing a private window or listing website data never starts
                 // Chromium for a profile it keeps nothing for.
                 var reader = WireReader(bytes)
-                if !startRequested, let command = try? EngineCommand(from: &reader),
+                let command = try? EngineCommand(from: &reader)
+                if !startRequested, let command,
                     let answer = answerWithoutStarting(command)
                         ?? (store.state == .ready ? nil : answerWithoutChromium(command))
                 {
-                    var writer = WireWriter()
-                    answer.encodeEngineEvent(into: &writer)
-                    _ = writer.bytes.withUnsafeBufferPointer { report?(app, engineID, $0.baseAddress, $0.count) }
+                    // Cookies the erasure covers must not come back once Chromium starts.
+                    for write in commands.removeWrites(erasedBy: command) {
+                        tell(SiteCookiesWritten(writingID: write.writingID))
+                    }
+                    tell(answer)
                     return
                 }
-                commands.append(bytes)
+                commands.append(bytes, saying: command)
                 requestStart()
                 return
             }
@@ -172,13 +175,18 @@
         private func answersFromDisk(_ bytes: [UInt8]) -> Bool {
             var reader = WireReader(bytes)
             guard case .listEngineExtensions(let command) = try? EngineCommand(from: &reader) else { return false }
-            var writer = WireWriter()
-            ExtensionsListed(
-                profileID: command.profileID,
-                extensions: ChromiumExtensionFiles(profileID: command.profileID).installed()
-            ).encodeEngineEvent(into: &writer)
-            _ = writer.bytes.withUnsafeBufferPointer { report?(app, engineID, $0.baseAddress, $0.count) }
+            tell(
+                ExtensionsListed(
+                    profileID: command.profileID,
+                    extensions: ChromiumExtensionFiles(profileID: command.profileID).installed()))
             return true
+        }
+
+        /// Reports `event` to the core in Chromium's place.
+        private func tell(_ event: any EngineEvent) {
+            var writer = WireWriter()
+            event.encodeEngineEvent(into: &writer)
+            _ = writer.bytes.withUnsafeBufferPointer { report?(app, engineID, $0.baseAddress, $0.count) }
         }
 
         // MARK: - Actions - Pages

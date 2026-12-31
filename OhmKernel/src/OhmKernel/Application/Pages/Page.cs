@@ -281,6 +281,20 @@ internal sealed class Page {
     /// choice still moves the page.
     private SiteOrigin? keptSite;
 
+    /// Whether a redirect of the page's navigation may still move it to the
+    /// engine chosen for the site it reaches, until the navigation ends.
+    private enum RedirectCourse {
+        /// It may.
+        Open,
+        /// The navigation goes back or forward, and a move would drop the
+        /// entries ahead.
+        Retracing,
+        /// A redirect moved the page already. Two sites that redirect to each
+        /// other from different engines would move it forever.
+        Crossed
+    }
+    private RedirectCourse course;
+
     /// Why the page moved to another engine, each reason once.
     private readonly HashSet<RehostReason> movedFor = [];
 
@@ -352,6 +366,22 @@ internal sealed class Page {
         Arrive(engine, address, load: address, entry: null);
     }
 
+    /// A navigation to another document started at `url`. One that starts on
+    /// the engine a redirect moved the page to goes on with that redirect.
+    public void Start(string url) {
+        if (History.Retraces(url)) course = RedirectCourse.Retracing;
+        else if (course == RedirectCourse.Retracing) course = RedirectCourse.Open;
+    }
+
+    /// Whether a redirect may move the page to another engine.
+    public bool FollowsRedirects => course == RedirectCourse.Open;
+
+    /// A redirect moved the page to the engine it is on now.
+    public void Cross() => course = RedirectCourse.Crossed;
+
+    /// Whether a redirect moved the page during the navigation under way.
+    public bool Crossed => course == RedirectCourse.Crossed;
+
     /// The page goes back or forward to a history entry another engine held,
     /// and `engine` opens it anew, heading to `address`: restoring the
     /// history it kept, or loading `entry` afresh once it created the page.
@@ -394,6 +424,7 @@ internal sealed class Page {
         Engine = engine;
         Phase = PagePhase.Opening;
         keptSite = null;
+        course = RedirectCourse.Open;
         rehostedAddress = load;
         rehostedEntry = entry;
         shown = PageSnapshot.Blank with { PendingUrl = address };
@@ -479,6 +510,7 @@ internal sealed class Page {
             failure = null;
             httpFallback = null;
             stoppedUnseen = null;
+            course = RedirectCourse.Open;
             Documents++;
             if (PublishesSiteControlDocument) {
                 siteControlRevision++;
@@ -538,6 +570,7 @@ internal sealed class Page {
         record = null;
         failure = reason;
         httpFallback = null;
+        course = RedirectCourse.Open;
         shown = shown with { PendingUrl = null };
     }
 
@@ -555,6 +588,7 @@ internal sealed class Page {
         httpFallback = null;
         crashes = 0;
         stoppedUnseen = null;
+        course = RedirectCourse.Open;
         loadedAt = Interlocked.Increment(ref loads);
         shown = shown with { PendingUrl = url };
     }

@@ -304,6 +304,43 @@ public sealed partial class BrowserContractsTests {
             Expect(browser, EngineKind.WebKit, "site-d", ["site-a", "start"], []);
         }
 
+        /// Going back or forward stays on its engine through a redirect to a
+        /// site chosen for another, whether the core asked for it or a swipe
+        /// or the page's own script did. A new navigation does not.
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void ARedirectWhileGoingBackKeepsTheEngineAndWhatLiesAhead(bool asked) {
+            using var browser = Open();
+            Follow(browser, "a");
+            Follow(browser, "b");
+            const string reached = "https://moved.example/";
+            browser.App.Send(new ChooseSiteEngine(browser.Space, new WebAddress(reached).Origin!, EngineKind.WebKit));
+            var chromium = browser.Chromium;
+            void Report(EngineEvent report) => browser.App.Report(chromium.Engine, report);
+            if (asked) {
+                browser.App.Send(new StepHistory(browser.Page, -1));
+                chromium.Handled = chromium.Commands.Count;
+            }
+            Report(new NavigationStarted(browser.Page, Address("a"), SameDocument: false));
+            Report(new PageStateChanged(browser.Page, PageSnapshot.Blank with { Url = Address("b"), PendingUrl = reached }));
+            Assert.Equal(EngineKind.Chromium, browser.Hosted.Engine.Kind);
+
+            // The engine shows what the entry redirected to, in the entry's place.
+            var (entries, _) = chromium.Pages[browser.Page];
+            entries[1] = entries[1] with { Url = reached, Title = reached };
+            chromium.Pages[browser.Page] = (entries, 1);
+            Report(new NavigationCommitted(browser.Page, reached, SameDocument: false));
+            Report(new PageStateChanged(browser.Page, PageSnapshot.Blank with { Url = reached, Title = reached }));
+            Report(new PageHistoryReported(browser.Page, [.. entries], 1));
+            Expect(browser, EngineKind.Chromium, "moved", ["start"], ["b"]);
+
+            // One that starts anew moves the page when it is redirected there.
+            Report(new NavigationStarted(browser.Page, Address("c"), SameDocument: false));
+            Report(new PageStateChanged(browser.Page, PageSnapshot.Blank with { Url = reached, PendingUrl = reached + "next" }));
+            Assert.Equal(EngineKind.WebKit, browser.Hosted.Engine.Kind);
+        }
+
         [Fact]
         public void AHistoryComesBackAfterARelaunchOnEveryEngine() {
             using var browser = Open();

@@ -13,8 +13,8 @@
 // writes when the page still waits, MayCarry still holds and there is something to take (`some`), or else creates the
 // page. `written` is SignInCarries.Written. `clear` is DataDeletionIntent.Route: Abandon, then the erasures, which
 // `cleared` ends. An answer to an abandoned carry finds nothing waiting. `close` is ReleasePage.
-// Model 2: SignInCarries.Replaces. `leftOnly` and `enteredOnly` say an engine keeps a cookie that shows a sign-in
-// (SignInSite.ShowsSignIn) the other lacks; `entered` that the engine the page enters keeps any cookie of the site.
+// Model 2: SignInCarries.Replaces. `leftOnly` and `enteredOnly` say an engine keeps a sign-in the other lacks, so
+// SignInSite.SignsInOnlyWith is one of them without the other; `entered` that the engine the page enters keeps any cookie of the site.
 //
 // Run: NODE_PATH=~/.bun/install/global/node_modules bun run OhmKernel/proofs/pages/sign-in-carry.proof.ts
 // Exits 0 only when every law is proven and kernel-checked, and every mutant is refused at its law and broken by a

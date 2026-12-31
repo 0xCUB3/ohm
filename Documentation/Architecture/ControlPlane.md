@@ -599,7 +599,10 @@ engine.
   chosen for another engine moves the page there the same way, and so does a
   navigation the document starts or a server redirects, as `youtube.com` does
   to `www.youtube.com`; a window with an opener stays on its opener's engine,
-  which keeps a sign-in window's redirects inside it. Every move publishes
+  which keeps a sign-in window's redirects inside it. A redirect moves the page
+  once in a navigation, so two sites that redirect to each other from different
+  engines end as they would on one, and never moves one that goes back or
+  forward. Every move publishes
   `PageRehosted(page, space, origin, from, to, reason)`.
   A page the person moved without `remembersSite` stays on its engine while it
   stays on the site, whatever engine the site is chosen for; another site's
@@ -659,15 +662,16 @@ engine.
     its history does not.
   - *When both keep some:* the engine with an HttpOnly cookie the other lacks,
     and lacking none of the other's, is the one signed in, and its cookies stand.
-    YouTube gives every visitor HttpOnly cookies, so its session cookie alone
-    decides there (`SignInSite`).
+    YouTube gives every visitor HttpOnly cookies, so only its and Google's
+    session cookies decide there (`SignInSite`).
     Between equals the engine the person was using the site in wins: the one the
     page leaves when it showed the site there, the one it enters otherwise. The
     site and its sign-in hosts are decided apart, so moving a YouTube page never
     replaces another Google account.
   - *Never:* for a private page, a profile a locked Space holds, a Space being
     deleted, or while website data is being cleared, which also ends a carry
-    under way. The rule is checked again before the write.
+    under way. The rule is checked again before the write. A write waiting for
+    Chromium to start goes when an erasure is answered without starting it.
   - *Who sees them:* the two engines and the core, in memory. No change, query,
     record or log holds a cookie, so no page, extension or agent is shown one.
     An engine always answers, with nothing when it cannot read, so the page

@@ -233,10 +233,15 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
     /// registered engine moves the page there, which loads it instead. A page
     /// that stays with its opener stays, and so does a navigation that replays
     /// the page's history: going back or forward is not a new navigation. So
-    /// does one within the site the person moved the page's engine on.
-    internal void Head(Page page, string url, PageTurn turn) {
-        if (!page.StaysWithOpener && !page.History.Replays(url) && Shown(page) is { } space && Destined(page, space, url) is { } chosen)
-            Rehost(page, chosen, url, RehostReason.SiteChoice, turn);
+    /// does one within the site the person moved the page's engine on. A
+    /// redirect moves the page once in a navigation, and never one that goes
+    /// back or forward.
+    internal void Head(Page page, string url, bool redirected, PageTurn turn) {
+        if (page.StaysWithOpener || page.History.Replays(url) || redirected && !page.FollowsRedirects
+            || Shown(page) is not { } space || Destined(page, space, url) is not { } chosen) return;
+        var crossed = redirected || page.Crossed;
+        Rehost(page, chosen, url, RehostReason.SiteChoice, turn);
+        if (crossed) page.Cross();
     }
 
     /// The engine a new page in `space` opens on: the registered engine chosen

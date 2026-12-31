@@ -23,7 +23,7 @@ public sealed record PageStateChanged(Guid PageId, PageSnapshot Snapshot) : Page
         if (page.Retitle(now) is var (url, title, visit) && (page.TabId is not null || visit) && !page.IsHidden)
             pages.Edit(page, new TitleRecord(page.Id, page.SpaceId, now, page.TabId, url, title, visit), turn.Changes);
         pages.EndPictureInPicture(page, shownAgain: false, turn.Issue);
-        if (Snapshot.PendingUrl is { } redirected && redirected != headed) pages.Head(page, redirected, turn);
+        if (Snapshot.PendingUrl is { } reached && reached != headed) pages.Head(page, reached, redirected: true, turn);
     }
 
     #endregion

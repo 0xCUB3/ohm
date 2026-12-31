@@ -43,7 +43,8 @@ internal sealed class SignInCarries(Device device, DataDeletions deletions, IIdS
     /// one whose link opened it, showed `document` there. True when the page
     /// must wait for it before its new engine creates it.
     public bool Begin(Page page, Engine left, Engine entered, string? url, string? document, Action<Engine, EngineCommand> issue) {
-        if (SignInSite.Of(url) is not { } site || !MayCarry(page)) return false;
+        // A retired engine drops the reading, and the page would wait for its answer forever.
+        if (left.IsRetired || SignInSite.Of(url) is not { } site || !MayCarry(page)) return false;
         var carry = new Carry(page, left, entered, site, leavesSite: SignInSite.Of(document)?.Host == site.Host);
         foreach (var engine in new[] { left, entered }) {
             var reading = ids.Next();
@@ -121,18 +122,12 @@ internal sealed class SignInCarries(Device device, DataDeletions deletions, IIdS
         })];
 
     /// Whether the cookies of the engine a page leaves replace those of the one
-    /// it enters. A sign-in shows as a cookie (`SignInSite.ShowsSignIn`), so
-    /// the engine with one the other lacks, and lacking none of the other's,
-    /// is the one signed in. Otherwise the engine the person was using the site
-    /// in has the newer session: the one the page leaves when it showed the
-    /// site there, and the one it enters, if it knows the site at all, when
-    /// not.
-    private static bool Replaces(SiteCookie[] left, SiteCookie[] entered, SignInSite site, bool leavesSite) {
-        var leftSecrets = left.Where(site.ShowsSignIn).Select(cookie => cookie.Identity).ToHashSet();
-        var enteredSecrets = entered.Where(site.ShowsSignIn).Select(cookie => cookie.Identity).ToHashSet();
-        return leavesSite ? !leftSecrets.IsProperSubsetOf(enteredSecrets)
-            : entered.Length == 0 || enteredSecrets.IsProperSubsetOf(leftSecrets);
-    }
+    /// it enters. The only engine signed in wins (`SignInSite.SignsInOnlyWith`).
+    /// Otherwise the engine the person was using the site in has the newer
+    /// session: the one the page leaves when it showed the site there, and the
+    /// one it enters, if it knows the site at all, when not.
+    private static bool Replaces(SiteCookie[] left, SiteCookie[] entered, SignInSite site, bool leavesSite) =>
+        leavesSite ? !site.SignsInOnlyWith(entered, left) : entered.Length == 0 || site.SignsInOnlyWith(left, entered);
 
     #endregion
 }
