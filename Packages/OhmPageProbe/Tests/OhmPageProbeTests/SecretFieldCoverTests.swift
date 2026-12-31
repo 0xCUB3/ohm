@@ -52,7 +52,8 @@
             }
             let covered: Set<Double> = [50, 100, 150, 200, 250, 300, 350, 400, 550, 600, 650, 700]
             #expect(try await tops(.anyone) == covered)
-            #expect(try await tops(.personSigningIn) == covered.subtracting([150, 550, 650, 700]))
+            // Only the masked password and one-time code can show. Plaintext passwords stay covered.
+            #expect(try await tops(.personSigningIn) == covered.subtracting([150, 550]))
         }
 
         @Test("A picture's covers follow its size, and reach under a toolbar the page sits behind")
