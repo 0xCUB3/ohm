@@ -304,17 +304,16 @@ private struct ZoomableImageView: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    static func dismantleUIView(_ scroll: UIScrollView, coordinator: Coordinator) {
+    static func dismantleUIView(_ scroll: PictureScrollView, coordinator: Coordinator) {
         coordinator.analysis?.cancel()
     }
 
-    func makeUIView(context: Context) -> UIScrollView {
+    func makeUIView(context: Context) -> PictureScrollView {
         let coordinator = context.coordinator
-        let scroll = UIScrollView()
+        let scroll = PictureScrollView()
+        scroll.pictureSize = image.size
         scroll.delegate = coordinator
         scroll.minimumZoomScale = 1
-        // A tall screenshot is a sliver at rest, so it zooms further.
-        scroll.maximumZoomScale = max(4, image.size.height / image.size.width)
         scroll.showsHorizontalScrollIndicator = false
         scroll.showsVerticalScrollIndicator = false
         scroll.contentInsetAdjustmentBehavior = .never
@@ -366,19 +365,40 @@ private struct ZoomableImageView: UIViewRepresentable {
         return scroll
     }
 
-    func updateUIView(_ scroll: UIScrollView, context: Context) {
+    func updateUIView(_ scroll: PictureScrollView, context: Context) {
         context.coordinator.onTap = onTap
         context.coordinator.liveText.setSupplementaryInterfaceHidden(!showsControls, animated: true)
     }
 
     // MARK: - Types
 
+    /// Zooms as far as its picture needs in the room it has, and shows it whole again when turning the device changes that.
+    final class PictureScrollView: UIScrollView {
+        var pictureSize = CGSize.zero
+        private var room = CGSize.zero
+
+        /// How far a picture taller than the view zooms to be as wide as it.
+        var widthFillingZoom: CGFloat {
+            guard pictureSize.width > 0, bounds.height > 0 else { return 1 }
+            return bounds.width / bounds.height * pictureSize.height / pictureSize.width
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard room != bounds.size else { return }
+            room = bounds.size
+            zoomScale = 1
+            contentOffset = .zero
+            maximumZoomScale = max(4, 2 * widthFillingZoom)
+        }
+    }
+
     @MainActor
     final class Coordinator: NSObject, UIScrollViewDelegate, UIGestureRecognizerDelegate {
         let imageView = UIImageView()
         let liveText = ImageAnalysisInteraction()
         var analysis: Task<Void, Never>?
-        weak var scrollView: UIScrollView?
+        weak var scrollView: PictureScrollView?
         var onTap: () -> Void = {}
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
@@ -398,19 +418,13 @@ private struct ZoomableImageView: UIViewRepresentable {
                 scrollView.setZoomScale(1, animated: true)
             } else {
                 let point = recognizer.location(in: imageView)
-                let zoom = min(max(2.2, widthFillingZoom(in: scrollView.bounds.size)), scrollView.maximumZoomScale)
+                let zoom = max(2.2, scrollView.widthFillingZoom)
                 let size = CGSize(width: scrollView.bounds.width / zoom, height: scrollView.bounds.height / zoom)
                 let rect = CGRect(
                     x: point.x - size.width / 2, y: point.y - size.height / 2,
                     width: size.width, height: size.height)
                 scrollView.zoom(to: rect, animated: true)
             }
-        }
-
-        /// How far a picture taller than `room` zooms to be as wide as it.
-        private func widthFillingZoom(in room: CGSize) -> CGFloat {
-            guard let size = imageView.image?.size, size.height > 0, room.height > 0 else { return 1 }
-            return room.width / room.height * size.height / size.width
         }
     }
 }
