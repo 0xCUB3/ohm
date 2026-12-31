@@ -233,6 +233,13 @@ public struct ComputerSnapshot: Codable, Sendable, Equatable {
                 y: imageBounds.minY + y * imageBounds.height / Double(h)))
     }
 
+    /// Whether a control says `text`. What the outline says of itself, such as that nothing matched, doesn't count.
+    public func shows(_ text: String) -> Bool {
+        nodes.contains { node in
+            [node.name, node.value].contains { $0?.localizedCaseInsensitiveContains(text) == true }
+        }
+    }
+
     /// Formats the full outline (optionally projected to `query` matches + ancestors + nearby children).
     public func formatOutline(query: String? = nil) -> String {
         guard !nodes.isEmpty || query?.isEmpty == false else {
@@ -335,10 +342,13 @@ public enum ComputerStateError: Error, Sendable, Equatable, LocalizedError {
                 ? "State \(req) is stale (\(reason))." : "State \(req) is stale (\(reason)); latest is \(latest)."
         case .noPicture(let id): "State \(id) has no picture; request `state` with `picture: true` before using x/y."
         case .pointOutOfBounds(let x, let y, let w, let h, let id):
-            "Point (\(Int(x)), \(Int(y))) is outside the \(w)x\(h) picture of state \(id)."
+            "Point (\(Self.plain(x)), \(Self.plain(y))) is outside the \(w)x\(h) picture of state \(id)."
         case .refGone(let ref, let reason): "Ref \(ref) could not be used: \(reason)."
         }
     }
+
+    /// A number as given, which can be far outside what an integer holds.
+    static func plain(_ number: Double) -> String { String(format: "%.6g", number) }
 }
 
 /// Result envelope for `computer` `state` and `act`.
@@ -444,27 +454,43 @@ public struct ComputerStateStore: Sendable {
         lastShownByWindow[WindowKey(chatID: chatID, pid: pid, windowID: windowID)]
     }
 
-    /// Assigns stable refs (reusing refs for matching identities in the same window) and records a new `state` id.
+    /// The refs of controls that looked like no other in their window, by what they looked like.
+    public func refs(chatID: UUID, pid: pid_t, windowID: CGWindowID) -> [String: String] {
+        stableRefs[WindowKey(chatID: chatID, pid: pid, windowID: windowID)] ?? [:]
+    }
+
+    /// Assigns refs and records a new `state` id. `rawNodes` are all the window's controls and `showing` the ones a
+    /// search found, so that a control is told apart from others like it whether or not they are shown.
+    ///
+    /// A control keeps its ref when `known` has it, by its place in `rawNodes`. Otherwise it takes the ref of one that
+    /// looked the same only when neither has a double, which an outline cut short can't tell, and that ref isn't in
+    /// `held`, those whose control is still there.
     public mutating func record(
         chatID: UUID, app: String, bundleID: String?, pid: pid_t, windowID: CGWindowID,
         title: String?, bounds: ComputerBounds, rawNodes: [ComputerNode], truncated: Bool,
-        imageWidth: Int? = nil, imageHeight: Int? = nil, imageBounds: CGRect? = nil, markShown: Bool = true
+        imageWidth: Int? = nil, imageHeight: Int? = nil, imageBounds: CGRect? = nil, markShown: Bool = true,
+        showing: [Int]? = nil, known: [String?] = [], held: Set<String> = []
     ) -> ComputerSnapshot {
         let key = WindowKey(chatID: chatID, pid: pid, windowID: windowID)
         var refs = stableRefs[key] ?? [:]
+        let identities = rawNodes.map(\.identity)
+        let doubles = Dictionary(identities.map { ($0, 1) }, uniquingKeysWith: +).filter { $0.value > 1 }
+        let taken = held.union(known.compactMap(\.self))
         var seen = Set<String>()
         var assigned: [ComputerNode] = []
-        assigned.reserveCapacity(rawNodes.count)
-        for node in rawNodes {
-            let idKey = node.identity
+        for index in showing ?? Array(rawNodes.indices) {
+            let (node, identity) = (rawNodes[index], identities[index])
+            let isAlone = !truncated && doubles[identity] == nil
             let ref: String
-            if let existing = refs[idKey], !seen.contains(existing) {
-                ref = existing
+            if index < known.count, let own = known[index], !seen.contains(own) {
+                ref = own
+            } else if isAlone, let same = refs[identity], !taken.contains(same), !seen.contains(same) {
+                ref = same
             } else {
                 ref = "c\(nextRefNumber)"
                 nextRefNumber += 1
-                if !seen.contains(ref), refs[idKey] == nil { refs[idKey] = ref }
             }
+            refs[identity] = isAlone ? ref : nil
             seen.insert(ref)
             assigned.append(
                 ComputerNode(
@@ -541,11 +567,6 @@ public struct ComputerStateStore: Sendable {
         for key in lastShownByWindow.keys where key.chatID == chatID {
             lastShownByWindow.removeValue(forKey: key)
         }
-    }
-
-    /// Whether `text` appears in `outline` (or `none` when empty).
-    public static func contains(_ needle: String, in outline: String) -> Bool {
-        outline.localizedCaseInsensitiveContains(needle)
     }
 }
 

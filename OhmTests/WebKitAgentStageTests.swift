@@ -748,19 +748,57 @@ final class WebKitAgentStageTests: XCTestCase {
         }
     }
 
+    /// Without the private call that places it in a window, a scroll still says where on screen it is, and says it may
+    /// miss. A click made for its window keeps the place it was made with.
+    func testAScrollThatCantBeAimedSaysSo() throws {
+        let window = OhmMacComputerWindow(
+            id: 42, pid: 1, layer: 0, bounds: CGRect(x: 100, y: 200, width: 500, height: 400), title: "Inbox",
+            isOnScreen: true)
+        let local = CGPoint(x: 30, y: 40)
+        let scroll = try XCTUnwrap(
+            CGEvent(
+                scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -20, wheel2: 0, wheel3: 0))
+        XCTAssertFalse(window.aim(scroll, at: local, bounds: window.bounds) { _, _ in false })
+        XCTAssertEqual(scroll.location, CGPoint(x: 130, y: 240))
+        XCTAssertEqual(NSEvent(cgEvent: scroll)?.windowNumber, 42)
+
+        let click = try XCTUnwrap(
+            CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: local, mouseButton: .left))
+        XCTAssertFalse(window.aim(click, at: local, bounds: window.bounds) { _, _ in false })
+        XCTAssertEqual(click.location, local)
+    }
+
     func testOnlyTheTrafficLightsOfAToolbarAreOffLimits() {
+        typealias Lights = OhmMacComputerWindow.TrafficLights
         let window = OhmMacComputerWindow(
             id: 1, pid: 1, layer: 0, bounds: CGRect(x: 97, y: 153, width: 1265, height: 762), title: "Inbox",
             isOnScreen: true)
-        for point in [CGPoint(x: 14, y: 14), CGPoint(x: 75, y: 27)] {
-            XCTAssertTrue(window.isTrafficLight(at: point))
+        func isOffLimits(_ x: CGFloat, _ y: CGFloat, _ lights: Lights) -> Bool {
+            window.isTrafficLight(at: CGPoint(x: 97 + x, y: 153 + y), lights)
         }
-        for point in [CGPoint(x: 76, y: 20), CGPoint(x: 640, y: 18), CGPoint(x: 20, y: 60)] {
-            XCTAssertFalse(window.isTrafficLight(at: point))
+        func button(_ x: CGFloat, _ y: CGFloat) -> Result<CGRect?, Lights.Unreadable> {
+            .success(CGRect(x: 97 + x, y: 153 + y, width: 14, height: 14))
         }
-        // A tall toolbar has them lower, where the window says they are.
-        let zoom = CGRect(x: 97 + 59, y: 153 + 32, width: 14, height: 14)
-        XCTAssertTrue(window.isTrafficLight(at: CGPoint(x: 66, y: 39), buttons: [zoom]))
+        let left = Lights([button(19, 19), button(42, 19), button(65, 19)])
+        XCTAssertTrue(isOffLimits(26, 26, left) && isOffLimits(72, 26, left))
+        for x: CGFloat in [90, 640, 1_250] { XCTAssertFalse(isOffLimits(x, 20, left)) }
+        // On the right, the left corner is the toolbar's.
+        let right = Lights([button(1_232, 7), button(1_209, 7), button(1_186, 7)])
+        XCTAssertTrue(isOffLimits(1_240, 14, right))
+        XCTAssertFalse(isOffLimits(20, 14, right))
+
+        // One that can't be read keeps its place next to the others, or either corner when none can.
+        let partial = Lights([button(19, 7), .failure(.init()), .failure(.init())])
+        XCTAssertTrue(isOffLimits(70, 14, partial))
+        XCTAssertFalse(isOffLimits(640, 14, partial))
+        let unknown = Lights([.success(nil), .failure(.init()), .success(nil)])
+        XCTAssertEqual(unknown, .unknown)
+        XCTAssertTrue(isOffLimits(20, 14, unknown) && isOffLimits(1_240, 14, unknown))
+        XCTAssertFalse(isOffLimits(76, 20, unknown))
+
+        let sheet = Lights([.success(nil), .success(nil), .success(nil)])
+        XCTAssertEqual(sheet, Lights.none)
+        XCTAssertFalse(isOffLimits(20, 14, sheet))
     }
 
     func testTheWindowAPersonWorksInComesBeforeAnAppsOwnSmallOnes() {

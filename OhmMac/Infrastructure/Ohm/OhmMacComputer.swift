@@ -34,24 +34,18 @@ final class OhmMacComputer: Sendable {
         }
     }
 
-    /// The app that had the front before an action took it, and where the pointer was.
-    private struct FrontHold {
-        let pid: pid_t
-        let previous: NSRunningApplication?
-        let pointer: CGPoint?
-        /// Where the last click left the pointer.
-        var clicked: CGPoint?
-    }
-
     private struct WindowRead: @unchecked Sendable {
         var window: OhmMacComputerWindow?
         var title: String?
         var nodes: [ComputerNode] = []
         var elements: [AXUIElement] = []
+        /// The ones a search found, or all of them.
+        var showing: [Int] = []
         var isTruncated = false
-        /// Whether it has controls, before a search leaves only what it found.
-        var hasControls = false
         var focused: AXUIElement?
+        /// The refs these controls already have, and those of others that are still there.
+        var known: [String?] = []
+        var held: Set<String> = []
     }
 
     private struct MsgError: Error { let message: String }
@@ -81,25 +75,32 @@ final class OhmMacComputer: Sendable {
         let hasSheet: Bool
     }
 
-    private struct ElementKey: Hashable, Sendable {
+    private struct WindowKey: Hashable, Sendable {
         let agentID: UUID
         let pid: pid_t
         let windowID: CGWindowID
-        let ref: String
     }
 
-    private final class KeptElement: @unchecked Sendable {
+    /// The control a ref is, and how it was last shown.
+    private struct KeptElement: @unchecked Sendable {
         let element: AXUIElement
-        init(_ element: AXUIElement) { self.element = element }
+        let node: ComputerNode
+    }
+
+    /// Two references to one control are equal.
+    private struct ElementIdentity: Hashable {
+        let element: AXUIElement
+        static func == (a: Self, b: Self) -> Bool { CFEqual(a.element, b.element) }
+        func hash(into hasher: inout Hasher) { hasher.combine(CFHash(element)) }
     }
 
     private struct State {
         var store = ComputerStateStore()
         var queues: [pid_t: DispatchQueue] = [:]
-        var elements: [ElementKey: KeptElement] = [:]
+        var elements: [WindowKey: [String: KeptElement]] = [:]
         var wokePIDs: Set<pid_t> = []
         var eventNumber = 1
-        var fronts: [UUID: FrontHold] = [:]
+        var fronts: [UUID: ComputerFrontHold] = [:]
         /// When Ohm last clicked or typed as the person's own hardware would.
         var postedInFront: ContinuousClock.Instant?
         var burst = ComputerWindowBurst()
@@ -112,6 +113,8 @@ final class OhmMacComputer: Sendable {
     private static let defaultChatID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
     private static let panelService = "com.apple.appkit.xpc.openAndSavePanelService"
     private static let imageSide: CGFloat = 1_280
+    /// How many controls of a window keep their refs, before those of older looks are let go.
+    private static let keptElements = 8_000
     private static let settlePause: Duration = .milliseconds(32)
     private static let logger = Logger(subsystem: "app.ohm.browser", category: "ComputerUse")
     private static let readAttributes = [
@@ -249,7 +252,8 @@ final class OhmMacComputer: Sendable {
                 capturePicture: wantPic, region: region, forceFull: wantFull || waitText != nil, query: query,
                 noteOverride: openNote, opened: wasOpened ? true : nil)
             if let waitText, let deadline, ContinuousClock.now < deadline {
-                if ComputerStateStore.contains(waitText, in: reply.outline ?? "") == waitGone {
+                let snap = reply.state.flatMap { id in state.withLock { $0.store.snapshot(id: id) } }
+                if (snap?.shows(waitText) ?? false) == waitGone {
                     try await Task.sleep(for: .milliseconds(120))
                     continue
                 }
@@ -280,18 +284,21 @@ final class OhmMacComputer: Sendable {
                 let list = OhmMacComputerWindow.usable(OhmMacComputerWindow.all(of: pid))
                 return requestedWindowID.flatMap { id in list.first { $0.id == id } } ?? list.first
             }() : nil
-        async let speculativeShot: (image: CGImage, bounds: CGRect)? = {
+        async let speculativeShot: (image: CGImage, bounds: CGRect, secrets: [CGRect])? = {
             guard let target = quickWindow else { return nil }
-            return try? await OhmWindowPictures.captureRaw(
+            return try? await OhmWindowPictures.captureScanned(
                 target, side: OhmWindowPictures.side(Self.imageSide, for: region, in: target.bounds.size))
         }()
-        let read = await runOnQueue(pid: pid) { self.readWindow(requestedWindowID, of: app, query: query) }
+        let read = await runOnQueue(pid: pid) {
+            self.readWindow(requestedWindowID, of: app, query: query, chatID: chatID)
+        }
         let prefetched = await speculativeShot
         guard let window = read.window else {
             return ComputerReply(
                 ok: false, effect: .refused, app: appName, bundleId: bundleID, note: "\(appName) has no open window.")
         }
-        let (title, hasOutline) = (read.title, read.hasControls)
+        let title = read.title
+        let hasOutline = ComputerSnapshot.hasControls(read.nodes, windowTitle: title)
         var pic: (w: Int?, h: Int?, region: CGRect?, b64: String?, note: String?) = (nil, nil, nil, nil, nil)
         var pictured = window.boundsNow
         if capturePicture || !hasOutline {
@@ -301,8 +308,6 @@ final class OhmMacComputer: Sendable {
                 pic.note = "Accessibility permission is required to redact secrets in a picture of \(appName)."
             } else {
                 do {
-                    // A search keeps only its matches, so it can't vouch for the rest of the window.
-                    let hasPreScan = query == nil && !read.isTruncated && !read.nodes.isEmpty
                     let preSecrets = Self.normalizedSecrets(from: read.nodes, windowBounds: window.boundsNow)
                     let captured: (image: CGImage, region: CGRect?)
                     if let prefetched,
@@ -310,24 +315,24 @@ final class OhmMacComputer: Sendable {
                         quickWindow.id == window.id,
                         prefetched.bounds == window.boundsNow
                     {
-                        let before =
-                            hasPreScan
-                            ? preSecrets : await OhmWindowPictures.scanSecrets(in: window, bounds: prefetched.bounds)
                         // Fields may have moved while the picture was taken, so they are covered where they are now too.
                         let after = await OhmWindowPictures.scanSecrets(in: window, bounds: prefetched.bounds)
-                        guard let before, let after else { throw OhmWindowPictures.Failure.secretFrameUnknown }
+                        guard let preSecrets, let after else { throw OhmWindowPictures.Failure.secretFrameUnknown }
                         guard prefetched.bounds == window.boundsNow else {
                             throw OhmWindowPictures.Failure.boundsChanged
                         }
                         pictured = prefetched.bounds
                         captured = try OhmWindowPictures.redactAndCrop(
-                            prefetched.image, bounds: prefetched.bounds, secrets: before + after, region: region)
+                            prefetched.image, bounds: prefetched.bounds,
+                            secrets: prefetched.secrets + preSecrets + after,
+                            region: region)
                     } else {
                         pictured = window.boundsNow
                         let pictures = try await OhmWindowPictures(
                             window, side: OhmWindowPictures.side(Self.imageSide, for: region, in: pictured.size))
                         captured = try await pictures.captureWithReason(
-                            of: region, preScannedSecrets: preSecrets, hasPreScan: hasPreScan)
+                            of: region, preScannedSecrets: preSecrets,
+                            hasPreScan: !read.isTruncated && !read.nodes.isEmpty)
                         guard pictured == window.boundsNow else { throw OhmWindowPictures.Failure.boundsChanged }
                     }
                     if let jpeg = Self.fastJPEG(captured.image) {
@@ -348,10 +353,12 @@ final class OhmMacComputer: Sendable {
                 chatID: chatID, app: appName, bundleID: bundleID, pid: pid, windowID: window.id,
                 title: title, bounds: ComputerBounds(pic.w == nil ? window.boundsNow : pictured), rawNodes: read.nodes,
                 truncated: read.isTruncated, imageWidth: pic.w, imageHeight: pic.h,
-                imageBounds: pic.w == nil ? nil : shown ?? pictured, markShown: markShown)
-            for (node, element) in zip(snap.nodes, read.elements) {
-                s.elements[ElementKey(agentID: chatID, pid: pid, windowID: window.id, ref: node.ref)] = KeptElement(
-                    element)
+                imageBounds: pic.w == nil ? nil : shown ?? pictured, markShown: markShown,
+                showing: read.showing, known: read.known, held: read.held)
+            let key = WindowKey(agentID: chatID, pid: pid, windowID: window.id)
+            if (s.elements[key]?.count ?? 0) > Self.keptElements { s.elements[key] = nil }
+            for (node, index) in zip(snap.nodes, read.showing) {
+                s.elements[key, default: [:]][node.ref] = KeptElement(element: read.elements[index], node: node)
             }
             return (snap, (!forceFull && query == nil) ? prev.flatMap { snap.formatDiff(from: $0) } : nil)
         }
@@ -370,14 +377,17 @@ final class OhmMacComputer: Sendable {
         ].compactMap { $0 }
         return ComputerReply(
             ok: ok, effect: effect, state: snap.stateID, app: appName, bundleId: bundleID, windowId: window.id,
-            title: snap.title, bounds: snap.bounds, focused: focus(read.focused, in: snap, elements: read.elements),
+            title: snap.title, bounds: snap.bounds,
+            focused: focus(read.focused, in: snap, elements: read.showing.map { read.elements[$0] }),
             outline: diff ?? snap.formatOutline(query: query),
             changesOnly: diff != nil, note: notes.isEmpty ? nil : notes.joined(separator: " "),
             imageWidth: pic.w, imageHeight: pic.h, region: pic.region.map(ComputerBounds.init),
             mimeType: pic.b64.map { _ in "image/jpeg" }, base64JPEG: pic.b64, opened: opened, windowBurst: windowBurst)
     }
 
-    private func readWindow(_ requestedID: CGWindowID?, of app: NSRunningApplication, query: String?) -> WindowRead {
+    private func readWindow(_ requestedID: CGWindowID?, of app: NSRunningApplication, query: String?, chatID: UUID)
+        -> WindowRead
+    {
         let picked = resolveWindow(of: app, requestedID: requestedID)
         var read = WindowRead(window: picked.window, title: picked.window?.title)
         guard let ax = picked.axElement, read.window != nil else { return read }
@@ -389,11 +399,21 @@ final class OhmMacComputer: Sendable {
             Thread.sleep(forTimeInterval: 0.12)
             walk = walkTree(of: ax, focused: read.focused, limits: limits)
         }
-        read.hasControls = ComputerSnapshot.hasControls(walk.nodes, windowTitle: read.title)
-        read.isTruncated = walk.isTruncated
-        for index in ComputerSnapshot.matches(in: walk.nodes, query: query) {
-            read.nodes.append(walk.nodes[index])
-            read.elements.append(walk.elements[index])
+        (read.nodes, read.elements, read.isTruncated) = (walk.nodes, walk.elements, walk.isTruncated)
+        read.showing = ComputerSnapshot.matches(in: walk.nodes, query: query)
+        let key = WindowKey(agentID: chatID, pid: app.processIdentifier, windowID: picked.window?.id ?? 0)
+        let (kept, lone) = state.withLock { s in
+            (s.elements[key] ?? [:], s.store.refs(chatID: chatID, pid: key.pid, windowID: key.windowID))
+        }
+        let refs = Dictionary(
+            kept.map { (ElementIdentity(element: $0.value.element), $0.key) }, uniquingKeysWith: { min($0, $1) })
+        read.known = walk.elements.map { refs[ElementIdentity(element: $0)] }
+        // A control that is out of the outline but still there keeps its ref from others that look the same.
+        for index in read.showing where read.known[index] == nil {
+            guard let ref = lone[walk.nodes[index].identity], let element = kept[ref]?.element,
+                Self.string(element, kAXRoleAttribute) != nil
+            else { continue }
+            read.held.insert(ref)
         }
         return read
     }
@@ -455,6 +475,7 @@ final class OhmMacComputer: Sendable {
                     ok: true, effect: .sent, app: appName, bundleId: bundleID,
                     note: "Handed to person: Please click \(what) in \(appName). Turn ends here.", handoff: true))
         }
+        if hasLostFront(chatID: chatID) { return try await refuse(.personActive, Self.personLeft) }
         if !allowFront, isPersonActive(in: app) {
             return try await refuse(
                 .personActive, "The person is interacting with \(appName). Wait a moment or look again.")
@@ -465,8 +486,7 @@ final class OhmMacComputer: Sendable {
 
         let (stateID, ref) = (arguments["state"]?.stringValue, arguments["ref"]?.stringValue)
         let (x, y) = (arguments["x"]?.doubleValue, arguments["y"]?.doubleValue)
-        // A state is of one window, whichever the app would answer with now.
-        var targetWID = wid ?? stateID.flatMap { id in state.withLock { $0.store.snapshot(id: id)?.windowID } }
+        var targetWID = windowID(of: arguments, pid: pid, chatID: chatID)
         var screenPt: CGPoint?
         var toPt: CGPoint?
 
@@ -501,7 +521,7 @@ final class OhmMacComputer: Sendable {
 
         let (execWID, execPt, execToPt) = (targetWID, screenPt, toPt)
         let covering = OhmMacComputerWindow.onScreen()
-        let windowsBefore = Self.windowCount(of: pid)
+        let windowsBefore = Self.windowIDs(of: pid).count
         let outcome = await runOnQueue(pid: pid) { () -> ActResult in
             guard !app.isTerminated else { return .refused(.quit, "\(appName) quit.", nil) }
             let picked = self.resolveWindow(of: app, requestedID: execWID)
@@ -521,7 +541,9 @@ final class OhmMacComputer: Sendable {
                     .secureField, "Password fields cannot be read or modified by computer use.", window.id)
             }
             // Brings the app forward only once something has to be sent that way.
-            let front = { allowFront && self.bringForward(window, of: app, chatID: chatID) }
+            let front = {
+                allowFront ? self.bringForward(window, of: app, chatID: chatID) : ComputerFrontHold.Place.behind
+            }
             return switch kind {
             case .click:
                 self.doClick(
@@ -530,7 +552,8 @@ final class OhmMacComputer: Sendable {
             case .type:
                 self.doType(
                     el: el, arguments: arguments, window: window, axWindow: picked.axElement, app: app, front: front)
-            case .key: self.doKey(arguments: arguments, window: window, app: app, front: front)
+            case .key:
+                self.doKey(arguments: arguments, window: window, axWindow: picked.axElement, app: app, front: front)
             case .set: self.doSet(el: el, arguments: arguments, window: window)
             case .select: self.doSelect(el: el, arguments: arguments, window: window)
             case .scroll: self.doScroll(el: el, arguments: arguments, window: window, axWindow: picked.axElement)
@@ -558,7 +581,7 @@ final class OhmMacComputer: Sendable {
         if !allowFront, outcome.effect == .sent { await uncover(covering, from: outcome.windowID) }
         try Task.checkCancellation()
         // Where one window opens, more may be on their way.
-        if outcome.effect == .sent, Self.windowCount(of: pid) > windowsBefore {
+        if outcome.effect == .sent, Self.windowIDs(of: pid).count > windowsBefore {
             try await Task.sleep(for: .milliseconds(150))
         }
         let opened = outcome.effect == .sent ? lookForBurst(in: pid, chatID: chatID) : nil
@@ -574,42 +597,63 @@ final class OhmMacComputer: Sendable {
 
     // MARK: - Actions - Front
 
+    private static let personLeft =
+        "The person switched to another app, so nothing more was sent. Ask before taking the front again."
+
     /// Brings `window` to the front and waits until macOS says it is there, since asking returns before it happens. The
-    /// first call notes what to give the front back to. Answers false when the app stays behind.
-    private func bringForward(_ window: OhmMacComputerWindow, of app: NSRunningApplication, chatID: UUID) -> Bool {
-        let isFront = { OhmMacComputerSPI.frontApp?.processIdentifier == window.pid }
-        state.withLock { s in
-            guard s.fronts[chatID] == nil else { return }
-            s.fronts[chatID] = FrontHold(
-                pid: window.pid, previous: OhmMacComputerSPI.frontApp, pointer: CGEvent(source: nil)?.location)
+    /// first call notes what to give the front back to. One the person has left since isn't brought back.
+    private func bringForward(_ window: OhmMacComputerWindow, of app: NSRunningApplication, chatID: UUID)
+        -> ComputerFrontHold.Place
+    {
+        let place = { () -> ComputerFrontHold.Place in
+            let front = OhmMacComputerSPI.frontApp?.processIdentifier
+            return self.state.withLock { s in
+                var hold =
+                    s.fronts[chatID]
+                    ?? ComputerFrontHold(pid: window.pid, previous: front, pointer: CGEvent(source: nil)?.location)
+                let place = hold.place(front: front)
+                s.fronts[chatID] = place == .lost ? nil : hold
+                return place
+            }
         }
-        guard !isFront() else { return true }
+        let now = place()
+        guard now == .behind else { return now }
         app.activate()
         _ = Self.set(AXUIElementCreateApplication(window.pid), kAXFrontmostAttribute, kCFBooleanTrue)
         raise(window, of: app)
-        guard Self.wait(for: .milliseconds(200), until: isFront) else { return false }
+        guard Self.wait(for: .milliseconds(200), until: { place() == .front }) else { return .behind }
         // The app learns that it is active a little after the window server does.
         Thread.sleep(forTimeInterval: 0.03)
-        return true
+        return .front
+    }
+
+    /// Whether the person left the app this chat had brought to the front, which ends the chat's hold on it.
+    private func hasLostFront(chatID: UUID) -> Bool {
+        let front = OhmMacComputerSPI.frontApp?.processIdentifier
+        return state.withLock { s in
+            guard s.fronts[chatID]?.place(front: front) == .lost else { return false }
+            s.fronts[chatID] = nil
+            return true
+        }
     }
 
     /// Gives the front back to the app that had it, unless the person has gone elsewhere since.
     func releaseFront(agentID: UUID? = nil) async {
         let chatID = agentID ?? Self.defaultChatID
-        guard let hold = state.withLock({ $0.fronts.removeValue(forKey: chatID) }) else { return }
+        guard state.withLock({ $0.fronts[chatID] }) != nil else { return }
         // What was posted last still has to reach the app.
         try? await Task.sleep(for: .milliseconds(60))
-        if let pointer = hold.pointer, let clicked = hold.clicked, let now = CGEvent(source: nil)?.location,
-            hypot(now.x - clicked.x, now.y - clicked.y) <= 8
-        {
-            CGWarpMouseCursorPosition(pointer)
-        }
-        guard let previous = hold.previous, previous.processIdentifier != hold.pid, !previous.isTerminated,
+        guard !hasLostFront(chatID: chatID), let hold = state.withLock({ $0.fronts.removeValue(forKey: chatID) }),
             OhmMacComputerSPI.frontApp?.processIdentifier == hold.pid
         else { return }
+        if let pointer = hold.pointerToRestore(from: CGEvent(source: nil)?.location) {
+            CGWarpMouseCursorPosition(pointer)
+        }
+        guard let pid = hold.previous, pid != hold.pid, let previous = NSRunningApplication(processIdentifier: pid),
+            !previous.isTerminated
+        else { return }
         previous.activate()
-        _ = Self.set(
-            AXUIElementCreateApplication(previous.processIdentifier), kAXFrontmostAttribute, kCFBooleanTrue)
+        _ = Self.set(AXUIElementCreateApplication(pid), kAXFrontmostAttribute, kCFBooleanTrue)
     }
 
     /// AppKit brings a clicked window up even from behind, so the window the person had over it goes back on top.
@@ -633,12 +677,12 @@ final class OhmMacComputer: Sendable {
     }
 
     private func lookForBurst(in pid: pid_t, chatID: UUID) -> Int? {
-        let count = Self.windowCount(of: pid)
-        return state.withLock { $0.burst.look(chatID: chatID, pid: pid, count: count) }
+        let windows = Self.windowIDs(of: pid)
+        return state.withLock { $0.burst.look(chatID: chatID, pid: pid, windows: windows) }
     }
 
-    private static func windowCount(of pid: pid_t) -> Int {
-        OhmMacComputerWindow.all(of: pid).count { !$0.isUtility }
+    private static func windowIDs(of pid: pid_t) -> Set<CGWindowID> {
+        Set(OhmMacComputerWindow.all(of: pid).filter { !$0.isUtility }.map(\.id))
     }
 
     private static func wait(for limit: Duration, until isDone: () -> Bool) -> Bool {
@@ -654,7 +698,7 @@ final class OhmMacComputer: Sendable {
 
     private func doClick(
         el: AXUIElement?, point: CGPoint?, arguments: Arguments, window: OhmMacComputerWindow, axWindow: AXUIElement?,
-        app: NSRunningApplication, front: () -> Bool
+        app: NSRunningApplication, front: () -> ComputerFrontHold.Place
     ) -> ActResult {
         let isRight = arguments["button"]?.stringValue == "right"
         let count = min(max(arguments["count"]?.intValue ?? 1, 1), 3)
@@ -669,7 +713,9 @@ final class OhmMacComputer: Sendable {
                 if Self.textRoles.contains(role) {
                     return focus(el, in: window, axWindow: axWindow, app: app, front: front)
                         ? .sent(window.id)
-                        : .sent(window.id, "The keyboard focus did not move to that field.", reason: .notFocused)
+                        : .sent(
+                            window.id, "Couldn't tell that the keyboard focus moved to that field.", reason: .notFocused
+                        )
                 }
                 if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success
                     || AXUIElementPerformAction(el, kAXPickAction as CFString) == .success
@@ -688,9 +734,11 @@ final class OhmMacComputer: Sendable {
 
     private func click(
         at point: CGPoint, in window: OhmMacComputerWindow, axWindow: AXUIElement?, isRight: Bool = false,
-        count: Int = 1, flags: CGEventFlags = [], front: () -> Bool
+        count: Int = 1, flags: CGEventFlags = [], front: () -> ComputerFrontHold.Place
     ) -> ActResult {
-        let isFront = front() && window.isInSight(at: point)
+        let place = front()
+        guard place != .lost else { return .refused(.personActive, Self.personLeft, window.id) }
+        let isFront = place == .front && window.isInSight(at: point)
         if !isFront {
             if isTrafficLight(at: point, in: window, axWindow: axWindow) {
                 return .refused(
@@ -714,34 +762,39 @@ final class OhmMacComputer: Sendable {
 
     private func doType(
         el: AXUIElement?, arguments: Arguments, window: OhmMacComputerWindow, axWindow: AXUIElement?,
-        app: NSRunningApplication, front: () -> Bool
+        app: NSRunningApplication, front: () -> ComputerFrontHold.Place
     ) -> ActResult {
         guard let text = arguments["text"]?.stringValue else {
             return .refused(.invalid, "`type` needs `text`.", window.id)
         }
         let replace = arguments["replace"]?.boolValue == true
-        if let el {
+        let field = el.flatMap(Self.field(for:))
+        guard el == nil || field != nil else {
+            return .refused(
+                .unsupported,
+                "Nothing was typed, because that control isn't a text field. Without `ref`, `type` goes to what has the keyboard.",
+                window.id)
+        }
+        if let field {
+            if Self.isSecure(field) { return .refused(.secureField, "Cannot type into a password field.", window.id) }
             if replace, !text.contains(where: { $0.isNewline || $0 == "\t" }),
-                Self.set(el, kAXValueAttribute, text as CFTypeRef), Self.string(el, kAXValueAttribute) == text
+                Self.set(field, kAXValueAttribute, text as CFTypeRef), Self.string(field, kAXValueAttribute) == text
             {
-                _ = Self.set(el, kAXFocusedAttribute, kCFBooleanTrue)
+                _ = Self.set(field, kAXFocusedAttribute, kCFBooleanTrue)
                 return .sent(window.id)
             }
-            guard focus(el, in: window, axWindow: axWindow, app: app, front: front) else {
-                return .refused(
-                    .notFocused, "Nothing was typed, because the keyboard focus did not move to that field.", window.id)
-            }
         }
-        let focused = Self.focusedElement(of: app)
-        if let focused, Self.isSecure(focused) {
-            return .refused(.secureField, "Focused field is a password field.", window.id)
+        let place = front()
+        guard place != .lost else { return .refused(.personActive, Self.personLeft, window.id) }
+        let isFront = place == .front
+        if !isFront { primeKeyboard(for: Self.focusedElement(of: app), in: window, axWindow: axWindow) }
+        if let field { _ = focus(field, in: window, axWindow: axWindow, app: app, front: front) }
+        // Last of all, since coming to the front and becoming key can both move the focus.
+        if let refusal = keyboardRefusal(
+            for: field, needsField: replace, in: window, axWindow: axWindow, app: app)
+        {
+            return refusal
         }
-        if replace, !(focused.map(Self.isEditable) ?? false) {
-            return .refused(
-                .notFocused, "Nothing was replaced, because no text field has the keyboard focus.", window.id)
-        }
-        let isFront = front()
-        if !isFront { primeKeyboard(for: focused, in: window) }
         let wentElsewhere = ActResult.sent(
             window.id, "Stopped typing because another app came to the front.", reason: .personActive)
         if replace {
@@ -750,7 +803,8 @@ final class OhmMacComputer: Sendable {
             else { return wentElsewhere }
         }
         var buf = ""
-        for ch in text {
+        let length = text.count
+        for (index, ch) in text.enumerated() {
             guard ch.isNewline || ch == "\t" else {
                 buf.append(ch)
                 continue
@@ -759,30 +813,41 @@ final class OhmMacComputer: Sendable {
                 postKeyCode(UInt16(ch == "\t" ? kVK_Tab : kVK_Return), flags: [], to: window.pid, front: isFront)
             else { return wentElsewhere }
             buf = ""
-            if let f = Self.focusedElement(of: app), Self.isSecure(f) {
+            guard index < length - 1 else { break }
+            // The key has to take effect before what it did to the focus can be seen.
+            Thread.sleep(forTimeInterval: 0.02)
+            let focused = Self.focusedElement(of: app)
+            if let focused, Self.isSecure(focused) {
                 return .sent(
                     window.id, "Stopped after navigation because focus moved to a password field.",
                     reason: .secureField)
+            }
+            guard hasKeyboard(window, axWindow: axWindow, focused: focused, app: app) != false else {
+                return .sent(
+                    window.id, "Stopped after navigation because the keyboard focus moved to another window.",
+                    reason: .notFocused)
             }
         }
         return postUnicode(buf, to: window.pid, front: isFront) ? .sent(window.id) : wentElsewhere
     }
 
     private func doKey(
-        arguments: Arguments, window: OhmMacComputerWindow, app: NSRunningApplication, front: () -> Bool
+        arguments: Arguments, window: OhmMacComputerWindow, axWindow: AXUIElement?, app: NSRunningApplication,
+        front: () -> ComputerFrontHold.Place
     ) -> ActResult {
         guard let raw = arguments["key"]?.stringValue else {
             return .refused(.invalid, "`key` needs `key`.", window.id)
         }
-        let focused = Self.focusedElement(of: app)
-        if let focused, Self.isSecure(focused) {
-            return .refused(.secureField, "Focused field is a password field.", window.id)
-        }
         guard let code = Self.keyCodes[raw.lowercased()] else {
             return .refused(.invalid, "Unknown key `\(raw)`.", window.id)
         }
-        let isFront = front()
-        if !isFront { primeKeyboard(for: focused, in: window) }
+        let place = front()
+        guard place != .lost else { return .refused(.personActive, Self.personLeft, window.id) }
+        let isFront = place == .front
+        if !isFront { primeKeyboard(for: Self.focusedElement(of: app), in: window, axWindow: axWindow) }
+        if let refusal = keyboardRefusal(for: nil, needsField: false, in: window, axWindow: axWindow, app: app) {
+            return refusal
+        }
         return postKeyCode(
             UInt16(code), flags: Self.eventFlags(from: arguments["modifiers"]), to: window.pid, front: isFront)
             ? .sent(window.id)
@@ -792,7 +857,7 @@ final class OhmMacComputer: Sendable {
     /// Gives `el` the keyboard, by asking for it and then by clicking it, and answers whether it has it.
     private func focus(
         _ el: AXUIElement, in window: OhmMacComputerWindow, axWindow: AXUIElement?, app: NSRunningApplication,
-        front: () -> Bool
+        front: () -> ComputerFrontHold.Place
     ) -> Bool {
         if Self.hasFocus(el, in: app) == true { return true }
         if Self.set(el, kAXFocusedAttribute, kCFBooleanTrue),
@@ -800,12 +865,85 @@ final class OhmMacComputer: Sendable {
         {
             return true
         }
-        guard let center = Self.center(of: el),
+        // What a click there would press instead isn't the field.
+        guard let center = Self.center(of: el), !Self.presses(at: center, in: app),
             click(at: center, in: window, axWindow: axWindow, front: front).effect == .sent
         else { return false }
-        // An app that never says what has the keyboard got the click all the same.
         return Self.wait(for: .milliseconds(200), until: { Self.hasFocus(el, in: app) == true })
-            || Self.hasFocus(el, in: app) == nil
+    }
+
+    /// Why keys must not be sent now, once the app had a moment to settle: they have to reach `field` when one is given,
+    /// `window` in any case, and never a password field.
+    private func keyboardRefusal(
+        for field: AXUIElement?, needsField: Bool, in window: OhmMacComputerWindow, axWindow: AXUIElement?,
+        app: NSRunningApplication
+    ) -> ActResult? {
+        func problem() -> ActResult? {
+            let focused = Self.focusedElement(of: app)
+            if let focused, Self.isSecure(focused) {
+                return .refused(.secureField, "Focused field is a password field.", window.id)
+            }
+            if let field, Self.hasFocus(field, in: app) != true {
+                return .refused(
+                    .notFocused, "Nothing was typed, because the keyboard focus isn't known to be in that field.",
+                    window.id)
+            }
+            if needsField, !(focused.map(Self.isEditable) ?? false) {
+                return .refused(
+                    .notFocused, "Nothing was replaced, because no text field has the keyboard focus.", window.id)
+            }
+            if hasKeyboard(window, axWindow: axWindow, focused: focused, app: app) == false {
+                return .refused(.notFocused, "Nothing was sent, because another window has the keyboard.", window.id)
+            }
+            return nil
+        }
+        if Self.wait(for: .milliseconds(120), until: { problem() == nil }) { return nil }
+        // The app came forward with another of its windows, or put the focus back where it was.
+        if let axWindow { _ = Self.set(axWindow, kAXMainAttribute, kCFBooleanTrue) }
+        if let field { _ = Self.set(field, kAXFocusedAttribute, kCFBooleanTrue) }
+        return Self.wait(for: .milliseconds(120), until: { problem() == nil }) ? nil : problem()
+    }
+
+    /// Whether keys sent to the app reach `window`, or a sheet or popover of it. Nil when the app doesn't say.
+    private func hasKeyboard(
+        _ window: OhmMacComputerWindow, axWindow: AXUIElement?, focused: AXUIElement?, app: NSRunningApplication
+    ) -> Bool? {
+        func isIn(_ element: AXUIElement) -> Bool? {
+            if OhmMacComputerSPI.windowID(of: element) == window.id { return true }
+            var above: AXUIElement? = element
+            for _ in 0..<64 {
+                guard let current = above else { return nil }
+                if let axWindow, CFEqual(current, axWindow) { return true }
+                if Self.string(current, kAXRoleAttribute) == kAXWindowRole {
+                    return OhmMacComputerSPI.windowID(of: current).map { $0 == window.id }
+                        ?? (axWindow == nil ? nil : false)
+                }
+                above = Self.element(current, kAXParentAttribute)
+            }
+            return nil
+        }
+        if let focused, let answer = isIn(focused) { return answer }
+        return Self.element(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedWindowAttribute)
+            .flatMap(isIn)
+    }
+
+    /// The text field typing at `el` is meant for. One for a password counts, for typing in it to be refused.
+    private static func field(for el: AXUIElement) -> AXUIElement? {
+        ComputerTypingField(
+            for: el, role: { string($0, kAXRoleAttribute) }, isEditable: { isEditable($0) || isSecure($0) },
+            parent: { element($0, kAXParentAttribute) }, children: { elements($0, kAXChildrenAttribute) }
+        ).element
+    }
+
+    /// Whether a click at `point` in the app would press something.
+    private static func presses(at point: CGPoint, in app: NSRunningApplication) -> Bool {
+        var hit: AXUIElement?
+        guard
+            AXUIElementCopyElementAtPosition(
+                AXUIElementCreateApplication(app.processIdentifier), Float(point.x), Float(point.y), &hit) == .success,
+            let hit
+        else { return false }
+        return ComputerPressRole.contains(string(hit, kAXRoleAttribute))
     }
 
     /// Whether `el`, something in it, or the text field it is part of has the keyboard. Nil when the app doesn't say.
@@ -813,7 +951,7 @@ final class OhmMacComputer: Sendable {
         guard let focused = focusedElement(of: app) else { return nil }
         func isWithin(_ inner: AXUIElement, _ outer: AXUIElement) -> Bool {
             var above: AXUIElement? = inner
-            for _ in 0..<12 {
+            for _ in 0..<24 {
                 guard let current = above else { return false }
                 if CFEqual(current, outer) { return true }
                 above = element(current, kAXParentAttribute)
@@ -955,21 +1093,29 @@ final class OhmMacComputer: Sendable {
         {
             let frame = window.boundsNow
             let place = bounds.intersection(frame).isNull ? frame : bounds.intersection(frame)
-            window.aim(ev, at: CGPoint(x: place.midX - frame.minX, y: place.midY - frame.minY), bounds: frame)
+            let isAimed = window.aim(
+                ev, at: CGPoint(x: place.midX - frame.minX, y: place.midY - frame.minY), bounds: frame)
             ev.postToPid(window.pid)
-            return .sent(window.id)
+            return isAimed
+                ? .sent(window.id)
+                : .refused(
+                    .eventFailed,
+                    "This version of macOS doesn't let a scroll be aimed at a window, so it may not have moved.",
+                    window.id)
         }
         return .refused(.eventFailed, "Could not post scroll event.", window.id)
     }
 
     private func doDrag(
         fromEl: AXUIElement?, fromPoint: CGPoint?, toPoint: CGPoint?, arguments: Arguments,
-        window: OhmMacComputerWindow, axWindow: AXUIElement?, front: () -> Bool
+        window: OhmMacComputerWindow, axWindow: AXUIElement?, front: () -> ComputerFrontHold.Place
     ) -> ActResult {
         guard let start = fromPoint ?? fromEl.flatMap(Self.center(of:)), let end = toPoint else {
             return .refused(.badPoint, "`drag` needs start and end points from a picture.", window.id)
         }
-        let isFront = front() && window.isInSight(at: start)
+        let place = front()
+        guard place != .lost else { return .refused(.personActive, Self.personLeft, window.id) }
+        let isFront = place == .front && window.isInSight(at: start)
         if !isFront {
             if [start, end].contains(where: { isTrafficLight(at: $0, in: window, axWindow: axWindow) }) {
                 return .refused(
@@ -1158,6 +1304,20 @@ final class OhmMacComputer: Sendable {
         )
     }
 
+    /// The window an action is meant for: the one it names, or the one its state or ref is of, whichever the app would
+    /// answer with now.
+    private func windowID(of arguments: Arguments, pid: pid_t, chatID: UUID) -> CGWindowID? {
+        if let id = arguments["windowId"]?.intValue { return CGWindowID(id) }
+        let (stateID, ref) = (arguments["state"]?.stringValue, arguments["ref"]?.stringValue)
+        return state.withLock { s in
+            stateID.flatMap { s.store.snapshot(id: $0)?.windowID }
+                ?? ref.flatMap { ref in
+                    s.elements.first { $0.key.agentID == chatID && $0.key.pid == pid && $0.value[ref] != nil }?
+                        .key.windowID
+                }
+        }
+    }
+
     private func resolveWindow(of app: NSRunningApplication, requestedID: CGWindowID?) -> (
         window: OhmMacComputerWindow?, axElement: AXUIElement?
     ) {
@@ -1266,19 +1426,21 @@ final class OhmMacComputer: Sendable {
         ref: String, stateID: String?, chatID: UUID, app: NSRunningApplication, window: OhmMacComputerWindow,
         axWindow: AXUIElement?
     ) -> AXUIElement? {
-        if let kept = state.withLock({
-            $0.elements[ElementKey(agentID: chatID, pid: app.processIdentifier, windowID: window.id, ref: ref)]
-        }), Self.string(kept.element, kAXRoleAttribute) != nil {
+        let key = WindowKey(agentID: chatID, pid: app.processIdentifier, windowID: window.id)
+        let (kept, shown) = state.withLock { s in
+            (
+                s.elements[key]?[ref],
+                stateID.flatMap { s.store.snapshot(id: $0) }?.nodes.first { $0.ref == ref }
+            )
+        }
+        guard let old = shown ?? kept?.node else { return nil }
+        // Apps use a row or button again for something else, so it has to be what the agent was shown.
+        if let kept, Self.string(kept.element, kAXRoleAttribute) == old.role,
+            old.name == nil || Self.name(of: kept.element).map({ ComputerSecrets.redactText($0) }) == old.name
+        {
             return kept.element
         }
-        guard let axWindow,
-            let old = state.withLock({ s in
-                (stateID.flatMap { s.store.snapshot(id: $0) }
-                    ?? s.store.latest(chatID: chatID, pid: app.processIdentifier, windowID: window.id))?.nodes.first {
-                        $0.ref == ref
-                    }
-            })
-        else { return nil }
+        guard let axWindow else { return nil }
         let fresh = walkTree(of: axWindow, limits: .search)
         let exact = fresh.nodes.enumerated().filter { $0.element.identity == old.identity }
         if exact.count == 1 { return fresh.elements[exact[0].offset] }
@@ -1293,25 +1455,29 @@ final class OhmMacComputer: Sendable {
 
     /// Whether a click at `point` could close, minimize or zoom the window. The rest of its toolbar is fair game.
     private func isTrafficLight(at point: CGPoint, in window: OhmMacComputerWindow, axWindow: AXUIElement?) -> Bool {
-        let buttons = [kAXCloseButtonAttribute, kAXMinimizeButtonAttribute, kAXZoomButtonAttribute].compactMap { name in
-            axWindow.flatMap { Self.element($0, name) }.flatMap(Self.frame(of:))
+        guard let axWindow else { return window.isTrafficLight(at: point, .unknown) }
+        let answers = [kAXCloseButtonAttribute, kAXMinimizeButtonAttribute, kAXZoomButtonAttribute].map {
+            name -> Result<CGRect?, OhmMacComputerWindow.TrafficLights.Unreadable> in
+            var value: CFTypeRef?
+            switch AXUIElementCopyAttributeValue(axWindow, name as CFString, &value) {
+            case .success:
+                guard let value, CFGetTypeID(value) == AXUIElementGetTypeID(),
+                    let frame = Self.frame(of: value as! AXUIElement)
+                else { return .failure(.init()) }
+                return .success(frame)
+            case .noValue, .attributeUnsupported: return .success(nil)
+            default: return .failure(.init())
+            }
         }
-        // A window that says it has none has nothing there to protect.
-        guard axWindow == nil || !buttons.isEmpty else { return false }
-        let bounds = window.boundsNow
-        return window.isTrafficLight(
-            at: CGPoint(x: point.x - bounds.minX, y: point.y - bounds.minY), buttons: buttons)
+        return window.isTrafficLight(at: point, .init(answers))
     }
 
     private func weighAct(_ arguments: Arguments, app: NSRunningApplication, chatID: UUID) -> ([String], Bool) {
         guard let kindRaw = arguments["do"]?.stringValue?.lowercased(),
             let kind = BrowserComputerActKind(rawValue: kindRaw)
         else { return ([], false) }
-        let requestedWID =
-            arguments["windowId"]?.intValue.map(CGWindowID.init)
-            ?? arguments["state"]?.stringValue.flatMap { sid in state.withLock { $0.store.snapshot(id: sid)?.windowID }
-            }
-        let picked = resolveWindow(of: app, requestedID: requestedWID)
+        let picked = resolveWindow(
+            of: app, requestedID: windowID(of: arguments, pid: app.processIdentifier, chatID: chatID))
         guard let window = picked.window else { return ([], false) }
         let axWindow = picked.axElement
         let defaultBtn = axWindow.flatMap { Self.element($0, kAXDefaultButtonAttribute) }
@@ -1396,6 +1562,16 @@ final class OhmMacComputer: Sendable {
             return ["return", "enter", "space", " "].contains(arguments["key"]?.stringValue?.lowercased() ?? "")
                 ? weighKey() : ([], false)
         case .type:
+            // Typing in a field can take a click on it first.
+            if let ref = arguments["ref"]?.stringValue,
+                let field = resolveElement(
+                    ref: ref, stateID: arguments["state"]?.stringValue, chatID: chatID, app: app, window: window,
+                    axWindow: axWindow
+                ).flatMap(Self.field(for:))
+            {
+                let click = weighClick(on: field)
+                if click.1 { return click }
+            }
             return arguments["text"]?.stringValue?.contains(where: \.isNewline) == true ? weighKey() : ([], false)
         case .menu:
             let path = arguments["path"]?.arrayValue?.compactMap(\.stringValue) ?? []
@@ -1544,24 +1720,15 @@ final class OhmMacComputer: Sendable {
     }
 
     /// Readies the app to take keys in `window`. One that already has the keyboard keeps its popovers open.
-    private func primeKeyboard(for focused: AXUIElement?, in window: OhmMacComputerWindow) {
-        if let id = focused.flatMap(OhmMacComputerSPI.windowID), id != window.id, !isPart(focused, of: window) {
+    private func primeKeyboard(
+        for focused: AXUIElement?, in window: OhmMacComputerWindow, axWindow: AXUIElement?
+    ) {
+        let app = NSRunningApplication(processIdentifier: window.pid)
+        if let app, hasKeyboard(window, axWindow: axWindow, focused: focused, app: app) == false {
             makeKey(window)
         } else {
             Self.primeBackgroundFocus(window: window)
         }
-    }
-
-    private func isPart(_ element: AXUIElement?, of window: OhmMacComputerWindow) -> Bool {
-        var above = element
-        for _ in 0..<32 {
-            guard let current = above else { return false }
-            if Self.string(current, kAXRoleAttribute) == kAXWindowRole {
-                return OhmMacComputerSPI.windowID(of: current) == window.id
-            }
-            above = Self.element(current, kAXParentAttribute)
-        }
-        return false
     }
 
     private func postUnicode(_ text: String, to pid: pid_t, front: Bool) -> Bool {
@@ -1686,11 +1853,14 @@ final class OhmMacComputer: Sendable {
     static func name(of el: AXUIElement) -> String? {
         [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute].lazy
             .compactMap { string(el, $0)?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
+            ?? (string(el, kAXSubroleAttribute) == kAXSearchFieldSubrole ? "Search" : nil)
     }
     static func isEditable(_ el: AXUIElement) -> Bool {
-        textRoles.contains(string(el, kAXRoleAttribute) ?? "")
-            ? isSettable(el, kAXValueAttribute) || isSettable(el, kAXFocusedAttribute)
-            : isSettable(el, kAXSelectedTextRangeAttribute)
+        let role = string(el, kAXRoleAttribute) ?? ""
+        if textRoles.contains(role) {
+            return isSettable(el, kAXValueAttribute) || isSettable(el, kAXFocusedAttribute)
+        }
+        return !ComputerPressRole.contains(role) && isSettable(el, kAXSelectedTextRangeAttribute)
     }
     static func center(of el: AXUIElement) -> CGPoint? {
         frame(of: el).flatMap { $0.isEmpty ? nil : CGPoint(x: $0.midX, y: $0.midY) }

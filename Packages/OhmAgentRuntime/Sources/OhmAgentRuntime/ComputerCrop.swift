@@ -25,4 +25,15 @@ public struct ComputerCrop: Sendable, Equatable {
         self.region = CGRect(
             x: pixels.minX / sx, y: pixels.minY / sy, width: pixels.width / sx, height: pixels.height / sy)
     }
+
+    // MARK: - Actions
+
+    /// Says why `region` shows nothing of a window of `size`, whatever numbers it was given.
+    public static func refusal(of region: CGRect, in size: CGSize) -> String {
+        let sides = [region.origin.x, region.origin.y, region.size.width, region.size.height]
+            .map { ComputerStateError.plain($0) }.joined(separator: ", ")
+        let window = "\(ComputerStateError.plain(size.width))x\(ComputerStateError.plain(size.height))"
+        return
+            "Region \(sides) is outside the \(window) window. `region` is in window points from the window's top-left corner."
+    }
 }

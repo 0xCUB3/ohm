@@ -4252,6 +4252,8 @@ public actor AgentToolDispatcher {
             detail: call.map(BrowserComputerAction.stepSummary), scopeTaint: scopeTaintGate)
         request.computer = question
         guard let handler = context.approvalHandler else { throw AgentDispatchError.approvalRequired(request) }
+        // An app held in front would cover the question, and macOS's own after it.
+        await bridge.releaseComputerFront()
         let allowed = await waitingForPerson({ await handler(request) })
         try Task.checkCancellation()
         guard allowed else { throw computerUse.decline(question) }

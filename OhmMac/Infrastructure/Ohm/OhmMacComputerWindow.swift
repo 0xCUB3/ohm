@@ -21,10 +21,39 @@ struct OhmMacComputerWindow: Equatable {
         }
     }
 
+    /// Where a window's close, minimize and zoom buttons are, on screen.
+    enum TrafficLights: Equatable {
+        /// It says it has none, as a sheet does.
+        case none
+        case at(CGRect)
+        /// It didn't say, so they may be in either corner. macOS puts them on the right for languages read that way.
+        case unknown
+
+        /// What each button answered: its frame, nil when the window has no such button, or a failure to tell.
+        init(_ answers: [Result<CGRect?, Unreadable>]) {
+            var (frames, isSure) = ([CGRect](), true)
+            for answer in answers {
+                switch answer {
+                case .success(nil): continue
+                case .success(let frame?) where !frame.isEmpty: frames.append(frame)
+                case .success, .failure: isSure = false
+                }
+            }
+            // One that is known says which corner the rest are in, next to it.
+            if let first = frames.first {
+                let all = frames.dropFirst().reduce(first) { $0.union($1) }
+                self = .at(isSure ? all : all.insetBy(dx: -Self.corner.width, dy: 0))
+            } else {
+                self = isSure ? .none : .unknown
+            }
+        }
+
+        struct Unreadable: Error {}
+        static let corner = CGSize(width: 76, height: 28)
+    }
+
     // MARK: - Static Variables
 
-    /// Where a window's close, minimize and zoom buttons are.
-    private static let trafficLights = CGRect(x: 0, y: 0, width: 76, height: 28)
     /// The field a scroll goes to its window by, which CoreGraphics has no name for.
     private static let windowNumberField = CGEventField(rawValue: 51)
 
@@ -83,27 +112,40 @@ struct OhmMacComputerWindow: Equatable {
         return usable.filter(\.isOnScreen) + usable.filter { !$0.isOnScreen }
     }
 
-    /// Whether a click at `local`, from the window's top-left corner, could close, minimize or zoom it. `buttons` are
-    /// where its own say they are, on screen.
-    func isTrafficLight(at local: CGPoint, buttons: [CGRect] = []) -> Bool {
-        Self.trafficLights.contains(local)
-            || buttons.contains {
-                $0.offsetBy(dx: -bounds.minX, dy: -bounds.minY).insetBy(dx: -4, dy: -4).contains(local)
+    /// Whether a click at `point` on screen could close, minimize or zoom it.
+    func isTrafficLight(at point: CGPoint, _ lights: TrafficLights) -> Bool {
+        switch lights {
+        case .none: return false
+        case .at(let frame): return frame.insetBy(dx: -4, dy: -4).contains(point)
+        case .unknown:
+            let size = TrafficLights.corner
+            return [bounds.minX, bounds.maxX - size.width].contains {
+                CGRect(origin: CGPoint(x: $0, y: bounds.minY), size: size).contains(point)
             }
+        }
     }
 
     /// Makes `event` one at `local`, from the window's top-left corner, for the window's process. It needs both its
-    /// place on screen and its place in the window: with the first alone, AppKit takes it to be at (-1, -1).
-    func aim(_ event: CGEvent, at local: CGPoint, bounds: CGRect) {
-        guard OhmMacComputerSPI.setWindowLocation(local, of: event) else { return }
+    /// place on screen and its place in the window: with the first alone, AppKit takes it to be at (-1, -1). Answers
+    /// false when macOS no longer lets its place in the window be set. A click made for the window has that already,
+    /// while a scroll then only says where on screen it is, which not every app goes by.
+    @discardableResult
+    func aim(
+        _ event: CGEvent, at local: CGPoint, bounds: CGRect,
+        place: (CGPoint, CGEvent) -> Bool = { OhmMacComputerSPI.setWindowLocation($0, of: $1) }
+    ) -> Bool {
+        let isPlaced = place(local, event)
+        guard isPlaced || event.type == .scrollWheel else { return false }
         event.location = CGPoint(x: bounds.minX + local.x, y: bounds.minY + local.y)
         // Placing it on screen moves it in the window too.
-        _ = OhmMacComputerSPI.setWindowLocation(local, of: event)
+        let isAimed = isPlaced && place(local, event)
+        // A scroll holds only the last of these.
         let fields: [CGEventField?] = [
             .mouseEventWindowUnderMousePointer, .mouseEventWindowUnderMousePointerThatCanHandleThisEvent,
             Self.windowNumberField,
         ]
         for case let field? in fields { event.setIntegerValueField(field, value: Int64(id)) }
+        return isAimed
     }
 
     /// The window a click at `point`, measured from the top left of the main display, would reach.
@@ -226,8 +268,7 @@ struct OhmWindowPictures {
             case .boundsChanged: "The window moved or resized while capturing it."
             case .secretFrameUnknown: "A secret field in that window reported no bounds, so no picture was taken."
             case .captureFailed(let reason): "Could not capture the window: \(reason)."
-            case .outside(let region, let window):
-                "Region \(Int(region.minX)), \(Int(region.minY)), \(Int(region.width)), \(Int(region.height)) is outside the \(Int(window.width))x\(Int(window.height)) window. `region` is in window points from the window's top-left corner."
+            case .outside(let region, let window): ComputerCrop.refusal(of: region, in: window)
             }
         }
     }
@@ -367,17 +408,19 @@ struct OhmWindowPictures {
         return try Self.redactAndCrop(whole, bounds: bounds, secrets: before + after, region: region)
     }
 
-    /// Captures the window image (no secret masking yet) so callers can run it in parallel with `walkTree`.
-    static func captureRaw(_ window: OhmMacComputerWindow, side: CGFloat = cardSide) async throws -> (
-        image: CGImage, bounds: CGRect
+    /// Captures the window image, with where its secrets were just before but none masked yet, so callers can run it in
+    /// parallel with `walkTree`. A field that goes away while the tree is walked is in the image all the same.
+    static func captureScanned(_ window: OhmMacComputerWindow, side: CGFloat = cardSide) async throws -> (
+        image: CGImage, bounds: CGRect, secrets: [CGRect]
     ) {
         let bounds = window.boundsNow
         let filter = try await Self.filter(of: window)
+        guard let secrets = await scanSecrets(in: window, bounds: bounds) else { throw Failure.secretFrameUnknown }
         let configuration = Self.makeConfiguration(filter: filter, side: side)
         guard bounds == window.boundsNow else { throw Failure.boundsChanged }
         let whole = try await Self.captureImage(windowID: window.id, filter: filter, configuration: configuration)
         guard bounds == window.boundsNow else { throw Failure.boundsChanged }
-        return (whole, bounds)
+        return (whole, bounds, secrets)
     }
 
     /// Applies fail-closed secret redaction, and cuts out `region`, in window points from the window's top-left corner,
