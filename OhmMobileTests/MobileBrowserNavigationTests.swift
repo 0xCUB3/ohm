@@ -456,10 +456,81 @@ final class MobileBrowserNavigationTests: XCTestCase {
         XCTAssertTrue(firstPage.isCredentialAccessEnabled, "Selecting after deactivation must reconcile credentials.")
     }
 
-    /// Loaded webpages in the iPhone shell must receive mid-page taps in both
-    /// Light and Dark appearances without being intercepted by bottom-bar
-    /// scrims or overview transition hosting views.
-    func testMountedIPhoneWebPageReceivesMidPageTapsInLightAndDarkMode() async throws {
+    func testRotatingDuringElementFullscreenKeepsWebKitInControlUntilExit() async throws {
+        let (window, model) = try await mountWebPage()
+        let controller = try XCTUnwrap(window.rootViewController)
+        let webView = try XCTUnwrap(model.selectedPage?.webView)
+        let host = try XCTUnwrap(webView.superview as? MobileBrowserWebHostView)
+        window.makeKeyAndVisible()
+        try await webView.evaluateJavaScript("void document.body.requestFullscreen()")
+        try await waitUntil("WebKit entered fullscreen") { webView.fullscreenState == .inFullscreen }
+        let fullscreenWindow = try XCTUnwrap(webView.window)
+        XCTAssertFalse(fullscreenWindow === window)
+
+        controller.traitOverrides.horizontalSizeClass = .regular
+        controller.traitOverrides.verticalSizeClass = .compact
+        flushLayout(in: window)
+        try await waitUntil("landscape traits applied") {
+            controller.view.traitCollection.horizontalSizeClass == .regular
+        }
+        flushLayout(in: window)
+        XCTAssertTrue(webView.window === fullscreenWindow)
+        XCTAssertTrue(host.window === window)
+
+        try await webView.evaluateJavaScript("void document.exitFullscreen()")
+        try await waitUntil("page returned to the browser") {
+            self.flushLayout(in: window)
+            return webView.fullscreenState == .notInFullscreen && webView.window === window && model.isWide
+        }
+        XCTAssertTrue(webView.superview === firstWebHostView(in: window))
+        XCTAssertTrue(webView.isUserInteractionEnabled)
+
+        try await webView.evaluateJavaScript("void document.body.requestFullscreen()")
+        try await waitUntil("WebKit reentered fullscreen from the new host") {
+            webView.fullscreenState == .inFullscreen && webView.window !== window
+        }
+        try await webView.evaluateJavaScript("void document.exitFullscreen()")
+        try await waitUntil("page returned to the new host") {
+            webView.fullscreenState == .notInFullscreen && webView.window === window
+        }
+        XCTAssertTrue(webView.superview === firstWebHostView(in: window))
+    }
+
+    func testPageNavigationRecoversWhenKeyboardHideIsMissing() async throws {
+        let (window, model) = try await mountWebPage()
+        window.makeKeyAndVisible()
+        let screen = try XCTUnwrap(window.windowScene?.screen)
+        let webView = try XCTUnwrap(model.selectedPage?.webView)
+        func send(_ name: Notification.Name, overlap: CGFloat) {
+            let frame = CGRect(x: 0, y: window.bounds.maxY - overlap, width: window.bounds.width, height: 300)
+            NotificationCenter.default.post(
+                name: name, object: screen,
+                userInfo: [UIResponder.keyboardFrameEndUserInfoKey: window.convert(frame, to: screen.coordinateSpace)])
+        }
+        defer { send(UIResponder.keyboardWillHideNotification, overlap: 0) }
+
+        send(UIResponder.keyboardWillShowNotification, overlap: 0)
+        XCTAssertFalse(model.presentation.isKeyboardShown)
+        XCTAssertEqual(model.presentation.bars, .full)
+        send(UIResponder.keyboardWillShowNotification, overlap: 300)
+        XCTAssertEqual(model.presentation.bars, .hidden)
+        send(UIResponder.keyboardWillChangeFrameNotification, overlap: 0)
+        XCTAssertFalse(model.presentation.isKeyboardShown)
+        XCTAssertEqual(model.presentation.bars, .full)
+
+        let insets = webView.obscuredContentInsets
+        try await webView.evaluateJavaScript("void document.body.requestFullscreen()")
+        try await waitUntil("WebKit took the key window") { webView.fullscreenState == .inFullscreen }
+        send(UIResponder.keyboardWillShowNotification, overlap: 300)
+        send(UIResponder.keyboardDidShowNotification, overlap: 300)
+        try await webView.evaluateJavaScript("void document.exitFullscreen()")
+        try await waitUntil("browser became key again") { window.isKeyWindow && webView.window === window }
+        flushLayout(in: window)
+        XCTAssertEqual(model.presentation.bars, .full)
+        XCTAssertEqual(webView.obscuredContentInsets, insets)
+    }
+
+    private func mountWebPage() async throws -> (UIWindow, MobileBrowserRootModel) {
         var space = makeSpace(index: 213)
         let webTab = TabState.Seed(
             id: UUID(fixed: 2131),
@@ -492,7 +563,7 @@ final class MobileBrowserNavigationTests: XCTestCase {
             safeAreaInsets: UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0),
             content: shell
         )
-        defer {
+        addTeardownBlock { @MainActor in
             window.isHidden = true
             window.rootViewController = nil
         }
@@ -504,6 +575,15 @@ final class MobileBrowserNavigationTests: XCTestCase {
             self.flushLayout(in: window)
             return self.firstWebHostView(in: window) != nil
         }
+
+        return (window, model)
+    }
+
+    /// Loaded webpages in the iPhone shell must receive mid-page taps in both
+    /// Light and Dark appearances without being intercepted by bottom-bar
+    /// scrims or overview transition hosting views.
+    func testMountedIPhoneWebPageReceivesMidPageTapsInLightAndDarkMode() async throws {
+        let (window, _) = try await mountWebPage()
 
         for style in [UIUserInterfaceStyle.light, UIUserInterfaceStyle.dark] {
             window.overrideUserInterfaceStyle = style

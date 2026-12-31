@@ -22,6 +22,7 @@ final class MobileBrowserWebHostView: UIView {
     // MARK: - Variables
 
     private weak var hostedWebView: WKWebView?
+    private var onWebViewAttached: (() -> Void)?
     private var viewport = MobileBrowserPageViewport.inline
     /// The viewport the hosted web view has had applied here.
     private var appliedViewport: MobileBrowserPageViewport?
@@ -61,12 +62,13 @@ final class MobileBrowserWebHostView: UIView {
     /// Claims `webView` and shows it here. Asking again for the web view this
     /// host already claimed changes nothing, even when a newer host took it
     /// meanwhile: that host shows it until it lets go.
-    func attach(_ webView: WKWebView) {
+    func attach(_ webView: WKWebView, onAttached: (() -> Void)? = nil) {
         guard hostedWebView !== webView else { return }
         detach(stopsLoading: false)
         Self.claimCount &+= 1
         claim = Self.claimCount
         hostedWebView = webView
+        onWebViewAttached = onAttached
         Self.claimants.add(self)
         show(webView)
     }
@@ -87,6 +89,7 @@ final class MobileBrowserWebHostView: UIView {
             hostedWebView.removeFromSuperview()
         }
         self.hostedWebView = nil
+        onWebViewAttached = nil
         guard showsHostedWebView else { return }
         Self.claimants.allObjects
             .filter { $0.hostedWebView === hostedWebView }
@@ -132,16 +135,23 @@ final class MobileBrowserWebHostView: UIView {
             awaitsSize = false
             clipsToBounds = false
         }
-        if keyboardFrame != nil { applyViewportInsets() } else { placeHostedWebView() }
+        if appliedViewport == nil || keyboardFrame != nil {
+            applyViewportInsets()
+        } else {
+            placeHostedWebView()
+        }
     }
 
     /// WebKit puts the web view back here when its page leaves full screen.
     override func didAddSubview(_ subview: UIView) {
         super.didAddSubview(subview)
         guard subview === hostedWebView else { return }
+        onWebViewAttached?()
+        // WebKit restores its saved insets after adding the view. Apply the
+        // current viewport on the next layout, once that restore is complete.
         appliedViewport = nil
         applyCoverage()
-        applyViewportInsets()
+        setNeedsLayout()
     }
 
     /// Fits the web view this host shows to the host, clear of the viewport's
@@ -234,26 +244,32 @@ final class MobileBrowserWebHostView: UIView {
     private func registerKeyboardObservers() {
         let center = NotificationCenter.default
         center.addObserver(
-            self, selector: #selector(keyboardWillShow), name: UIResponder.keyboardWillShowNotification, object: nil)
+            self, selector: #selector(keyboardWillShow(_:)), name: UIResponder.keyboardWillShowNotification, object: nil
+        )
         for name in [
             UIResponder.keyboardDidShowNotification, UIResponder.keyboardWillChangeFrameNotification,
             UIResponder.keyboardWillHideNotification, UIResponder.keyboardDidHideNotification,
+            UIWindow.didBecomeKeyNotification,
         ] {
             center.addObserver(self, selector: #selector(keyboardChanged), name: name, object: nil)
         }
     }
 
-    @objc private func keyboardWillShow() {
-        guard window != nil, !isHoldingBottomInset else { return }
+    @objc private func keyboardWillShow(_ notification: Notification) {
+        guard !isHoldingBottomInset, let window, window.keyboardOverlap(from: notification) > 0 else { return }
         isHoldingBottomInset = true
         heldViewport = appliedViewport ?? viewport
     }
 
     @objc private func keyboardChanged(_ notification: Notification) {
         switch notification.name {
+        case UIWindow.didBecomeKeyNotification:
+            guard notification.object as? UIWindow === window, window?.hasDockedKeyboard == false else { return }
+            keyboardFrame = nil
         case UIResponder.keyboardWillChangeFrameNotification:
             // WebKit accounts for the initial rise while it scrolls the field into view.
-            guard keyboardFrame != nil else { return }
+            guard keyboardFrame != nil || (isHoldingBottomInset && window?.keyboardOverlap(from: notification) == 0)
+            else { return }
             fallthrough
         case UIResponder.keyboardDidShowNotification:
             keyboardFrame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
@@ -263,5 +279,27 @@ final class MobileBrowserWebHostView: UIView {
         isHoldingBottomInset = false
         heldViewport = nil
         applyViewportInsets()
+    }
+}
+
+extension UIWindow {
+    /// With the keyboard down, the guide covers only the bottom safe area.
+    var hasDockedKeyboard: Bool {
+        guard let view = rootViewController?.viewIfLoaded else { return false }
+        return view.keyboardLayoutGuide.layoutFrame.height > view.safeAreaInsets.bottom
+    }
+
+    func keyboardOverlap(from notification: Notification) -> CGFloat {
+        guard notification.name != UIResponder.keyboardWillHideNotification,
+            let endFrame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+        else { return 0 }
+        let converted: CGRect
+        if let screen = windowScene?.screen {
+            converted = convert(endFrame, from: screen.coordinateSpace)
+        } else {
+            converted = convert(endFrame, from: nil)
+        }
+        // Ignore floating or undocked keyboards that don't cover the bottom edge.
+        return converted.maxY >= bounds.maxY - 2 ? bounds.intersection(converted).height : 0
     }
 }

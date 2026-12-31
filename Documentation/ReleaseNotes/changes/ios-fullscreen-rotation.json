@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "ios-navigation-keyboard-dismissal",
+      "category": "fixed",
+      "platforms": ["ios"],
+      "message": "Fixed the Back button and tab bar sometimes disappearing on iPhone after dismissing the keyboard or exiting a fullscreen video."
+    },
+    {
+      "id": "ios-fullscreen-rotation",
+      "category": "fixed",
+      "platforms": ["ios"],
+      "message": "Fixed pages sometimes getting stuck after rotating the iPhone while in a fullscreen video."
+    }
+  ]
+}

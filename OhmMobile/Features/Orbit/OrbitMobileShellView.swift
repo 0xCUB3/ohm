@@ -37,7 +37,13 @@ struct OrbitMobileShellView: View {
     @State private var keyboardOverlap: CGFloat = 0
 
     private var browser: BrowserStore { model.browser }
-    private var isCompact: Bool { horizontalSizeClass != .regular }
+
+    /// WebKit returns the web view to the host it left. Keep that shell mounted
+    /// across size class changes until the page leaves element fullscreen.
+    private var isCompact: Bool {
+        if model.selectedPage?.isInElementFullscreen == true { return !model.isWide }
+        return horizontalSizeClass != .regular
+    }
 
     // MARK: - Initializers
 
@@ -368,6 +374,7 @@ private struct OrbitMobileShellObservers: ViewModifier {
                 model.overview.cancelForSceneDeactivation()
             }
             .onChange(of: scenePhase) { _, phase in
+                if phase == .active { reconcileKeyboard() }
                 if phase == .inactive {
                     model.overview.cancelForSceneDeactivation()
                 }
@@ -382,29 +389,17 @@ private struct OrbitMobileShellObservers: ViewModifier {
                 model.tabPictures.dropDecoded()
                 if model.overview.phase == .closed { model.overview.grid?.clearSnapshot() }
             }
+            .onReceive(NotificationCenter.default.publisher(for: UIWindow.didBecomeKeyNotification)) { notification in
+                if notification.object as? UIWindow === window { reconcileKeyboard() }
+            }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) {
-                notification in
-                let animation = Self.keyboardAnimation(from: notification, reduceMotion: reduceMotion)
-                withAnimation(animation) {
-                    if let next = keyboardOverlap(from: notification), keyboardOverlap != next {
-                        keyboardOverlap = next
-                    }
-                    model.send(.keyboardChanged(isShown: true))
-                }
+                updateKeyboard(from: $0)
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) {
-                notification in
-                let animation = Self.keyboardAnimation(from: notification, reduceMotion: reduceMotion)
-                withAnimation(animation) {
-                    if keyboardOverlap != 0 { keyboardOverlap = 0 }
-                    model.send(.keyboardChanged(isShown: false))
-                }
+                updateKeyboard(from: $0)
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) {
-                notification in
-                guard let next = keyboardOverlap(from: notification), keyboardOverlap != next else { return }
-                let animation = Self.keyboardAnimation(from: notification, reduceMotion: reduceMotion)
-                withAnimation(animation) { keyboardOverlap = next }
+                updateKeyboard(from: $0)
             }
             .onChange(of: transientBrowsing.orphanedPeeks(in: browser), initial: true) {
                 transientBrowsing.reconcilePeeks(in: browser)
@@ -420,22 +415,27 @@ private struct OrbitMobileShellObservers: ViewModifier {
             }
     }
 
-    private func keyboardOverlap(from notification: Notification) -> CGFloat? {
-        guard
-            let endFrame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
-            let window = model.overview.hostView?.window
-                ?? model.barField?.window
-                ?? UIApplication.shared.ohmKeyWindow
-        else { return nil }
-        let converted: CGRect
-        if let screen = window.windowScene?.screen {
-            converted = window.convert(endFrame, from: screen.coordinateSpace)
-        } else {
-            converted = window.convert(endFrame, from: nil)
+    private var window: UIWindow? {
+        model.overview.hostView?.window ?? model.barField?.window ?? UIApplication.shared.ohmKeyWindow
+    }
+
+    /// A fullscreen player can take the key window without a matching keyboard hide.
+    private func reconcileKeyboard() {
+        if window?.hasDockedKeyboard == false { setKeyboardOverlap(0) }
+    }
+
+    private func updateKeyboard(from notification: Notification) {
+        let overlap = window?.keyboardOverlap(from: notification) ?? 0
+        withAnimation(Self.keyboardAnimation(from: notification, reduceMotion: reduceMotion)) {
+            setKeyboardOverlap(overlap)
         }
-        let overlap = max(0, window.bounds.maxY - converted.minY)
-        // Ignore floating or undocked keyboards that don't cover the bottom edge.
-        return converted.maxY >= window.bounds.maxY - 2 ? overlap : 0
+    }
+
+    private func setKeyboardOverlap(_ overlap: CGFloat) {
+        if keyboardOverlap != overlap { keyboardOverlap = overlap }
+        if model.presentation.isKeyboardShown != (overlap > 0) {
+            model.send(.keyboardChanged(isShown: overlap > 0))
+        }
     }
 
     private static func keyboardAnimation(from notification: Notification, reduceMotion: Bool) -> Animation? {
