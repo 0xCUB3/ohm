@@ -40,6 +40,20 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         get { pageEngine.history }
         set { pageEngine.history = newValue }
     }
+    var websiteMode: WKWebpagePreferences.ContentMode = .recommended {
+        didSet {
+            webView.customUserAgent = BrowserPlatformUserAgent.customUserAgent(
+                for: websiteMode, idiom: UIDevice.current.userInterfaceIdiom)
+        }
+    }
+    var effectiveContentMode: WKWebpagePreferences.ContentMode = .recommended
+    var showsDesktopWebsite: Bool {
+        let mode = websiteMode == .recommended ? effectiveContentMode : websiteMode
+        return mode == .recommended ? UIDevice.current.userInterfaceIdiom == .pad : mode == .desktop
+    }
+    @ObservationIgnored var pendingGET: URL?
+    @ObservationIgnored var provisionalGET: URL?
+    @ObservationIgnored var redirectedGET: URL?
     var pageZoom: CGFloat { zoomSession.factor }
     let zoomSession: BrowserPageZoomSession
     let translation = BrowserPageTranslation()
@@ -347,6 +361,18 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     // MARK: - Actions - Content & display
 
     func reloadOrStop() { performReload(.standard) }
+
+    func toggleWebsiteMode() {
+        websiteMode = showsDesktopWebsite ? .mobile : .desktop
+        // Let the original site choose its destination again for the new mode.
+        if let redirectedGET, let item = webView.backForwardList.currentItem,
+            item.initialURL == redirectedGET, item.url == webView.url, ExternalWebLink.accepts(redirectedGET)
+        {
+            load(URLRequest(url: redirectedGET, cachePolicy: .reloadIgnoringLocalCacheData))
+        } else {
+            enginePage.reload(bypassingCache: true)
+        }
+    }
 
     func applyContentBlocking(
         policy: ContentBlockingPolicy, balancedRuleLists: [WKContentRuleList],

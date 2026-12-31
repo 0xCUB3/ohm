@@ -35,6 +35,7 @@ final class MobileBrowserWebHostView: UIView {
     /// Holds the previous bottom inset while the keyboard rises so WebKit's
     /// scroll-into-view doesn't clamp against a sudden inset drop.
     private var isHoldingBottomInset = false
+    private var keyboardFrame: CGRect?
     private var heldViewport: MobileBrowserPageViewport?
     /// Whether an overlay covers this host; applied only while this host owns `hostedWebView`.
     private var isCovered = false
@@ -131,7 +132,7 @@ final class MobileBrowserWebHostView: UIView {
             awaitsSize = false
             clipsToBounds = false
         }
-        placeHostedWebView()
+        if keyboardFrame != nil { applyViewportInsets() } else { placeHostedWebView() }
     }
 
     /// WebKit puts the web view back here when its page leaves full screen.
@@ -195,7 +196,15 @@ final class MobileBrowserWebHostView: UIView {
     private func applyViewportInsets() {
         guard let hostedWebView, hostedWebView.superview === self else { return }
         let target = effectiveViewport
-        let overlayInsets = target.chromeOverlayInsets
+        var overlayInsets = target.chromeOverlayInsets
+        // WebKit shrinks the visual viewport for the keyboard, but fixed
+        // controls also need the covered part of this host in the layout viewport.
+        if let keyboardFrame, let screen = window?.windowScene?.screen {
+            let frame = convert(keyboardFrame, from: screen.coordinateSpace)
+            if frame.maxY >= bounds.maxY, frame.width >= bounds.width {
+                overlayInsets.bottom = max(overlayInsets.bottom, bounds.intersection(frame).height)
+            }
+        }
         let viewportRange = target.viewportRangeInsets
         let scrollView = hostedWebView.scrollView
 
@@ -226,12 +235,12 @@ final class MobileBrowserWebHostView: UIView {
         let center = NotificationCenter.default
         center.addObserver(
             self, selector: #selector(keyboardWillShow), name: UIResponder.keyboardWillShowNotification, object: nil)
-        center.addObserver(
-            self, selector: #selector(keyboardDidFinishTransition), name: UIResponder.keyboardDidShowNotification,
-            object: nil)
-        center.addObserver(
-            self, selector: #selector(keyboardDidFinishTransition), name: UIResponder.keyboardDidHideNotification,
-            object: nil)
+        for name in [
+            UIResponder.keyboardDidShowNotification, UIResponder.keyboardWillChangeFrameNotification,
+            UIResponder.keyboardWillHideNotification, UIResponder.keyboardDidHideNotification,
+        ] {
+            center.addObserver(self, selector: #selector(keyboardChanged), name: name, object: nil)
+        }
     }
 
     @objc private func keyboardWillShow() {
@@ -240,8 +249,17 @@ final class MobileBrowserWebHostView: UIView {
         heldViewport = appliedViewport ?? viewport
     }
 
-    @objc private func keyboardDidFinishTransition() {
-        guard isHoldingBottomInset else { return }
+    @objc private func keyboardChanged(_ notification: Notification) {
+        switch notification.name {
+        case UIResponder.keyboardWillChangeFrameNotification:
+            // WebKit accounts for the initial rise while it scrolls the field into view.
+            guard keyboardFrame != nil else { return }
+            fallthrough
+        case UIResponder.keyboardDidShowNotification:
+            keyboardFrame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+        default:
+            keyboardFrame = nil
+        }
         isHoldingBottomInset = false
         heldViewport = nil
         applyViewportInsets()

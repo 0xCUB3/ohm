@@ -11,6 +11,87 @@ import XCTest
 @MainActor
 final class MobileBrowserInteropTests: XCTestCase {
 
+    func testWebsiteModeReloadsAndAppliesToTheNextNavigation() async throws {
+        try await withWebsitePage { page, baseURL in
+            let webView = page.webView
+            let url = baseURL.appendingPathComponent("page")
+            let idiom = UIDevice.current.userInterfaceIdiom
+
+            @MainActor func checkDocument(desktop: Bool) async throws {
+                let agent = try await webView.evaluateJavaScript("navigator.userAgent") as? String
+                let platform = try await webView.evaluateJavaScript("navigator.platform") as? String
+                XCTAssertEqual(platform, desktop ? "MacIntel" : idiom == .pad ? "iPad" : "iPhone")
+                XCTAssertEqual(
+                    agent, BrowserPlatformUserAgent.customUserAgent(for: desktop ? .desktop : .mobile, idiom: idiom))
+            }
+
+            XCTAssertEqual(webView.configuration.defaultWebpagePreferences.preferredContentMode, .recommended)
+            let first = try XCTUnwrap(webView.load(URLRequest(url: url)))
+            try await waitUntil(timeout: 10) { page.completedNavigationCount > 0 }
+            // WebKit can report its unset override as an empty string.
+            XCTAssertTrue(webView.customUserAgent?.isEmpty ?? true)
+            XCTAssertEqual(page.websiteMode, .recommended)
+            let defaultDesktop = first.effectiveContentMode == .desktop
+            XCTAssertEqual(page.showsDesktopWebsite, defaultDesktop)
+            for desktop in [!defaultDesktop, defaultDesktop] {
+                let completed = page.completedNavigationCount
+                page.toggleWebsiteMode()
+                try await waitUntil(timeout: 10) { page.completedNavigationCount > completed }
+                try await checkDocument(desktop: desktop)
+                let navigation = try XCTUnwrap(webView.load(URLRequest(url: url)))
+                try await waitUntil(timeout: 10) { page.completedNavigationCount > completed + 1 }
+                XCTAssertEqual(navigation.effectiveContentMode, desktop ? .desktop : .mobile)
+                try await checkDocument(desktop: desktop)
+            }
+        }
+    }
+
+    func testWebsiteModeRetriesRedirectedGETButNeverReplaysFormDestination() async throws {
+        try await withWebsitePage { page, baseURL in
+            let webView = page.webView
+            let site = baseURL.appendingPathComponent("site")
+            page.websiteMode = .mobile
+            webView.load(URLRequest(url: site))
+            try await waitUntil(timeout: 10) { page.completedNavigationCount > 0 }
+            XCTAssertEqual(webView.url?.path, "/page")
+            page.toggleWebsiteMode()
+            try await waitUntil(timeout: 10) { page.completedNavigationCount > 1 }
+            XCTAssertEqual(webView.url, site)
+
+            var form = URLRequest(url: baseURL.appendingPathComponent("form"))
+            form.httpMethod = "POST"
+            form.httpBody = Data("name=test".utf8)
+            webView.load(form)
+            try await waitUntil(timeout: 10) { page.completedNavigationCount > 2 }
+            XCTAssertEqual(webView.url?.path, "/page")
+            page.toggleWebsiteMode()
+            try await waitUntil(timeout: 10) { page.completedNavigationCount > 3 }
+            XCTAssertEqual(webView.url?.path, "/page")
+        }
+    }
+
+    func testPopupInheritsExplicitWebsiteMode() async throws {
+        try await withWebsitePage { page, baseURL in
+            let pages = try XCTUnwrap(page.host)
+            let browser = pages.browser
+            let webView = page.webView
+            page.websiteMode = .desktop
+            webView.load(URLRequest(url: baseURL.appendingPathComponent("page")))
+            try await waitUntil(timeout: 10) { page.completedNavigationCount > 0 }
+            webView.configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
+            let opened = try await webView.evaluateJavaScript("window.open('/page') !== null") as? Bool
+            XCTAssertEqual(opened, true)
+            let popup = try XCTUnwrap(
+                browser.shownSpace?.tabs.models.first { $0.id != page.tabID }.flatMap {
+                    pages.residentPage(ofTab: $0.id)
+                })
+            try await waitUntil(timeout: 10) { popup.completedNavigationCount > 0 }
+            XCTAssertEqual(popup.websiteMode, .desktop)
+            XCTAssertEqual(popup.webView.customUserAgent, webView.customUserAgent)
+            XCTAssertEqual(popup.effectiveContentMode, .desktop)
+        }
+    }
+
     func testPrivateDisguisedExecutableDownloadWaitsForItsSpaceAndCancellationWritesNothing() async throws {
         let filename = "ohm-private-\(UUID().uuidString).jpg"
         let server = try MobileDownloadHTTPServer(
@@ -147,6 +228,19 @@ final class MobileBrowserInteropTests: XCTestCase {
         await Self.removeDataStore(profileID)
     }
 
+    private func withWebsitePage(_ body: @MainActor (MobileBrowserPage, URL) async throws -> Void) async throws {
+        let server = try MobileDownloadHTTPServer(payload: Data(), filename: "unused", pageHTML: "<title>Mode</title>")
+        let port = try await server.start()
+        defer { server.stop() }
+        let baseURL = try XCTUnwrap(URL(string: "http://localhost:\(port)"))
+        let browser = BrowserStore.privateBrowsing(core: .hostingPages())
+        let pages = MobileBrowserPageStore(browser: browser, workspaceKind: .private)
+        defer { pages.closePrivateBrowsingSession(browser.spaceModels.map(BrowserSpaceRuntimeAssignment.init(space:))) }
+        pages.select()
+        let page = try XCTUnwrap(pages.activePage)
+        try await body(page, baseURL)
+    }
+
     private func waitUntil(
         timeout: TimeInterval,
         condition: @escaping @MainActor () async throws -> Bool
@@ -154,7 +248,7 @@ final class MobileBrowserInteropTests: XCTestCase {
         let deadline = Date().addingTimeInterval(timeout)
         while try await !condition() {
             if Date() >= deadline {
-                throw MobileBrowserInteropTestError.timedOutWaitingForDownload
+                throw MobileBrowserInteropTestError.timedOut
             }
             try await Task.sleep(for: .milliseconds(25))
         }
@@ -342,7 +436,7 @@ private final class MobileRemoteTurnsBackend: BrowserAskBackend {
 }
 
 private enum MobileBrowserInteropTestError: Error {
-    case timedOutWaitingForDownload
+    case timedOut
     case listenerFailed
 }
 
@@ -425,8 +519,21 @@ private final class MobileDownloadHTTPServer: @unchecked Sendable {
                     return
                 }
                 let request = data.flatMap { String(data: $0, encoding: .utf8) }?.lowercased()
-                let response =
-                    request?.hasPrefix("get /page ") == true ? pageResponseData ?? responseData : responseData
+                let response: Data
+                if let request,
+                    request.hasPrefix("post /form ") || (request.hasPrefix("get /site ") && request.contains("mobile/"))
+                {
+                    response = Data(
+                        "HTTP/1.1 303 See Other\r\nLocation: /page\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .utf8)
+                } else if let request,
+                    request.hasPrefix("get /page ") || request.hasPrefix("get /site ")
+                        || request.hasPrefix("get /form ")
+                {
+                    response = pageResponseData ?? responseData
+                } else {
+                    response = responseData
+                }
                 connection.send(
                     content: response,
                     contentContext: .defaultMessage,

@@ -225,6 +225,7 @@ struct OrbitMobileTabMenu: View {
         if let page {
             if !page.readerModeState.isActive { BrowserTranslationMenuItem(translation: page.translation) }
             Button("Find on Page", systemImage: "text.page.badge.magnifyingglass") { model.findOnPage() }
+            if let item = model.websiteModeItem { OrbitTabMenuItems([item]) }
             Menu("Page Zoom", systemImage: "plus.magnifyingglass") {
                 Group {
                     Button("Zoom In", systemImage: "plus.magnifyingglass") { page.zoomIn() }
@@ -689,6 +690,20 @@ struct OrbitMobileTabListRow: View, Equatable {
 
 extension MobileBrowserRootModel {
     // MARK: - Variables
+
+    var websiteModeItem: OrbitTabMenuItem? {
+        guard browser.shownTab?.surface == .webPage, let page = selectedPage, page.live.documentURL != nil else {
+            return nil
+        }
+        let desktop = page.showsDesktopWebsite
+        return OrbitTabMenuItem(
+            title: desktop ? String(localized: "Request Mobile Website") : String(localized: "Request Desktop Website"),
+            symbol: desktop ? "iphone" : "desktopcomputer"
+        ) { [weak self, weak page] in
+            guard let self, let page, selectedPage === page, browser.shownTab?.surface == .webPage else { return }
+            page.toggleWebsiteMode()
+        }
+    }
 
     /// Whether a regular-width sidebar can show this Space's agents.
     var offersSidebarAgents: Bool {

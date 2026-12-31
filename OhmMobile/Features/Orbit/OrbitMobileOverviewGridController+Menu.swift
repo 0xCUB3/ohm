@@ -70,6 +70,7 @@ extension OrbitMobileOverviewGridController {
                     model.overview.close()
                     model.findOnPage()
                 })
+            if let item = model.websiteModeItem { items.append(item) }
             items.append(
                 OrbitTabMenuItem(
                     title: String(localized: "Page Zoom"), symbol: "plus.magnifyingglass",

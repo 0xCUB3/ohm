@@ -4,6 +4,8 @@ import WebKit
 
 extension MobileBrowserPage: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation?) {
+        // A redirect can turn a POST into a GET. Remember the request that started the chain.
+        provisionalGET = pendingGET
         beginProvisionalNavigation(navigation)
         readerModeSession.invalidate()
         faviconSession.invalidate()
@@ -12,6 +14,8 @@ extension MobileBrowserPage: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation?) {
         guard commitWebKitNavigation(navigation, in: webView, reporter: reporter) else { return }
+        effectiveContentMode = navigation?.effectiveContentMode ?? .recommended
+        redirectedGET = provisionalGET == webView.url ? nil : provisionalGET
         reporter.stateChanged()
         webKitPage.resetAutomaticDownloads()
     }
@@ -34,10 +38,13 @@ extension MobileBrowserPage: WKNavigationDelegate {
     func webView(
         _ webView: WKWebView,
         decidePolicyFor navigationAction: WKNavigationAction,
-        decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
+        preferences: WKWebpagePreferences,
+        decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy, WKWebpagePreferences) -> Void
     ) {
         let followsLinkTap = navigationAction.navigationType == .linkActivated
         if navigationAction.targetFrame?.isMainFrame == true {
+            if websiteMode != .recommended { preferences.preferredContentMode = websiteMode }
+            pendingGET = navigationAction.request.httpMethod == "GET" ? navigationAction.request.url : nil
             mainFrameFollowsLinkTap = followsLinkTap
             webKitPage.engine.noteRequest(navigationAction.request)
         }
@@ -45,12 +52,12 @@ extension MobileBrowserPage: WKNavigationDelegate {
         // in only to close again once the file arrives. If a web page answers
         // instead, `didBecome` opens the tab after all.
         if Self.guessesFile(navigationAction) {
-            decisionHandler(.download)
+            decisionHandler(.download, preferences)
             return
         }
         let decision = BrowserNavigationDecision.classify(
             navigationAction, isAppInitiated: isAppInitiated(navigationAction, in: webView))
-        decision.apply(to: self, for: navigationAction, in: webView, decisionHandler: decisionHandler)
+        decision.apply(to: self, for: navigationAction, in: webView) { decisionHandler($0, preferences) }
     }
 
     /// A Peek here comes up in the middle, not out of its link.

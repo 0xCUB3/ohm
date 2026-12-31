@@ -20,7 +20,12 @@ struct MobileBrowserCommands: Commands {
         CommandMenu(ShortcutMenu.navigate.title) { menu(.navigate) }
         CommandMenu(ShortcutMenu.tabs.title) { menu(.tabs, selects: .tab) }
         CommandMenu(ShortcutMenu.spaces.title) { menu(.spaces, selects: .space) }
-        CommandMenu(ShortcutMenu.page.title) { menu(.page) }
+        CommandMenu(ShortcutMenu.page.title) {
+            menu(.page)
+            if let context, !context.showsPeek, let item = context.model.websiteModeItem {
+                OrbitTabMenuItems([item])
+            }
+        }
         CommandGroup(replacing: .printItem) {
             MobileBrowserCommandButton(command: .printPage, shortcuts: shortcuts, context: context)
         }
