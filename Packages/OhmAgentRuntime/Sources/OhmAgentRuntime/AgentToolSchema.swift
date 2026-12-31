@@ -755,7 +755,8 @@ public enum AgentToolCatalog {
                     "text": s, "replace": b, "key": s,
                     "direction": en(["up", "down", "left", "right", "top", "bottom"]), "pages": i,
                     "path": arr(s), "picture": b, "full": b, "open": b, "query": s, "front": b,
-                    "region": arr(n), "gone": b, "seconds": n,
+                    "region": arr(n, "x, y, width, height in window points from the window's top left"), "gone": b,
+                    "seconds": n,
                     "steps": arr(obj(["action": s], required: ["action"])),
                 ], required: ["action"], destructive: true),
             schema(
@@ -4195,7 +4196,13 @@ public actor AgentToolDispatcher {
         defer { computerUse.leave() }
         var allowed: ComputerApp?
         if action == .steps {
-            return try await runComputerSteps(arguments, allowed: &allowed, bridge: bridge, context: context)
+            let outcome: Result<String, any Error>
+            do {
+                outcome = .success(
+                    try await runComputerSteps(arguments, allowed: &allowed, bridge: bridge, context: context))
+            } catch { outcome = .failure(error) }
+            await bridge.releaseComputerFront()
+            return try outcome.get()
         }
         return try await useComputer(action, arguments, allowed: &allowed, bridge: bridge, context: context)
     }
@@ -4245,6 +4252,8 @@ public actor AgentToolDispatcher {
             detail: call.map(BrowserComputerAction.stepSummary), scopeTaint: scopeTaintGate)
         request.computer = question
         guard let handler = context.approvalHandler else { throw AgentDispatchError.approvalRequired(request) }
+        // An app held in front would cover the question, and macOS's own after it.
+        await bridge.releaseComputerFront()
         let allowed = await waitingForPerson({ await handler(request) })
         try Task.checkCancellation()
         guard allowed else { throw computerUse.decline(question) }
@@ -4282,12 +4291,14 @@ public actor AgentToolDispatcher {
         var results: [Any] = []
         for (index, step) in steps.enumerated() {
             do {
+                // One app in front for all of the steps, not once for each.
+                let arguments = step.arguments.merging(["keepFront": .bool(true)]) { $1 }
                 let payload = try await useComputer(
-                    step.action, step.arguments, of: call, allowed: &allowed, bridge: bridge, context: context)
+                    step.action, arguments, of: call, allowed: &allowed, bridge: bridge, context: context)
                 let result = OhmJSON.parseObject(payload) ?? ["reply": payload]
                 results.append(result)
                 if result["ok"] as? Bool == false || result["effect"] as? String == ComputerEffect.refused.rawValue
-                    || result["handoff"] as? Bool == true
+                    || result["handoff"] as? Bool == true || result["windowBurst"] is NSNumber
                 {
                     var reply: [String: Any] = ["ok": result["handoff"] as? Bool == true, "results": results]
                     if result["handoff"] as? Bool != true {
@@ -5033,6 +5044,8 @@ public actor AgentToolDispatcher {
         let enriched = request.withScopeContext(
             taint: effectiveTaint, sourceOrigin: sourceOrigin, reason: request.reason ?? gateReason)
         guard let handler = context.approvalHandler else { throw AgentDispatchError.approvalRequired(enriched) }
+        // An app held in front would cover the question.
+        if request.toolName == "computer" { await bridge?.releaseComputerFront() }
         if !(await waitingForPerson { await handler(enriched) }) { throw AgentDispatchError.declinedByPerson(enriched) }
         return true
     }

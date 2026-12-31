@@ -1,0 +1,28 @@
+{
+  "entries": [
+    {
+      "id": "computer-use-clicks-land",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Ask clicks exactly where it means to in other Mac apps, including from a close-up picture, in toolbars and search fields, and in web pages, and it scrolls them too."
+    },
+    {
+      "id": "computer-use-keeps-your-window-on-top",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Ask works in other Mac apps without covering the window you are in, and when it needs an app in front, it brings it there once and gives your app back when it is done."
+    },
+    {
+      "id": "computer-use-finds-controls",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Ask finds controls anywhere in large Mac app windows, knows which one has the keyboard, and types only into the field it means to."
+    },
+    {
+      "id": "computer-use-window-burst",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Ask stops at once when something it did in a Mac app opens many windows."
+    }
+  ]
+}

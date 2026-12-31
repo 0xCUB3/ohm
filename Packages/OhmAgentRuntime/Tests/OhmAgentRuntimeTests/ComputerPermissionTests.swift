@@ -9,7 +9,10 @@ private actor FakeMac: StubOhmBrowserBridge {
     var target: ComputerTarget
     let givesPermission: Bool
     var stopsOnSight = false
+    private var lacking: (permission: ComputerPermission?, afterCall: Int)?
     private(set) var calls: [String] = []
+    /// How many calls had run each time the front was given back.
+    private(set) var releasedAfter: [Int] = []
     private(set) var permissionsAsked: [ComputerPermission] = []
     private var reply = #"{"ok":true,"effect":"sent","state":"s1","outline":"c1 window \"Groceries\""}"#
 
@@ -43,9 +46,14 @@ private actor FakeMac: StubOhmBrowserBridge {
     func computerAction(action: String, arguments: [String: JSONValue]) async throws -> String {
         let label = arguments["do"]?.stringValue.map { "\(action):\($0)" } ?? action
         calls.append(label)
+        if let lacking, calls.count == lacking.afterCall {
+            target = ComputerTarget(app: target.app, protection: target.protection, missing: lacking.permission)
+        }
         return reply
     }
     func answer(_ reply: String) { self.reply = reply }
+    func lack(_ permission: ComputerPermission?, afterCall count: Int) { lacking = (permission, count) }
+    func releaseComputerFront() async { releasedAfter.append(calls.count) }
 }
 
 @Suite("Computer permission")
@@ -104,6 +112,38 @@ struct ComputerPermissionTests {
         #expect(person.questions == ["use"])
         #expect(await !AgentToolDispatcher(bridge: mac).dispatch(call("state"), context: person.context).isError)
         #expect(person.questions == ["use", "use"])
+    }
+
+    @Test("A burst of windows ends the steps, and the front is given back once, after the last")
+    func stepsEndAtABurst() async {
+        let mac = FakeMac()
+        let person = Person(hasFullAccess: true)
+        let dispatcher = AgentToolDispatcher(bridge: mac)
+        let steps = call(
+            "steps",
+            ["steps": [["action": "key", "key": "a"], ["action": "key", "key": "Return"], ["action": "state"]]])
+        #expect(await !dispatcher.dispatch(steps, context: person.context).isError)
+        #expect(await mac.calls == ["act:key", "act:key", "state"])
+        #expect(await mac.releasedAfter == [0, 3])
+
+        await mac.answer(#"{"ok":true,"effect":"sent","windowBurst":101,"note":"The last action opened 101 windows"}"#)
+        let stopped = await dispatcher.dispatch(steps, context: person.context)
+        #expect(stopped.contentJSON.contains("Step 1 of 3") && stopped.contentJSON.contains("101 windows"))
+        #expect(await mac.releasedAfter.suffix(2) == [3, 4])
+    }
+
+    @Test("The front is given back before macOS's permission is asked for amid the steps")
+    func permissionAmidSteps() async {
+        let mac = FakeMac(givesPermission: true)
+        await mac.lack(.screenRecording, afterCall: 1)
+        let person = Person(hasFullAccess: true)
+        let result = await AgentToolDispatcher(bridge: mac).dispatch(
+            call("steps", ["steps": [["action": "key", "key": "a"], ["action": "state", "picture": true]]]),
+            context: person.context)
+        #expect(!result.isError)
+        #expect(await mac.permissionsAsked == [.screenRecording])
+        // Before asking for the app, before asking for the permission after the first step, and at the end.
+        #expect(await mac.releasedAfter == [0, 1, 2])
     }
 
     @Test("state returns plain outline lines")
