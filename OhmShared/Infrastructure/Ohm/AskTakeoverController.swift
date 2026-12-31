@@ -1517,6 +1517,10 @@ final class AskTakeoverController {
             return heard
         }
         closings[host] = closing
+        Task { [weak self] in
+            _ = await closing.value
+            if self?.closings[host] == closing { self?.closings[host] = nil }
+        }
         return closing
     }
 
