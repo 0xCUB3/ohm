@@ -185,8 +185,12 @@ struct AgentPaymentCheckTests {
     @Test("Short payment labels can put the instruction after a modifier or a price")
     func paymentSuffixes() {
         let preview = "今日のお知らせです。今すぐ購入できる商品についてのご案内をお送りします。"
-        for role in ["li", "option", "td", "cell", "group"] {
-            for name in ["立即支付", "去付款", "今すぐ購入", "바로 구매하기", "确认支付", "$49.99 Buy now", "49,99 € Place order"] {
+        for role in ["li", "option", "row", "td", "cell", "group"] {
+            for name in [
+                "立即支付", "去付款", "今すぐ購入", "바로 구매하기", "确认支付", "$49.99 Buy now", "49,99 € Place order",
+                "$49.99 USD Buy now", "$9.99/month Buy now", "$49.99 each Buy now", "Total $49.99 USD Place order",
+                "€9.99 EUR per month Buy now", "£8 GBP/yr Place order", "$8/mo Buy now", "$80/year Buy now",
+            ] {
                 #expect(pays(Self.article, name, role: role, submit: false), "\(role) \(name)")
             }
             #expect(!pays(Self.article, preview, role: role, submit: false), "\(role)")
