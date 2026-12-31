@@ -544,15 +544,7 @@ struct OrbitMobileDraftImageStrip: View {
     var edgeInset: CGFloat = 0
     let onRemove: (BrowserAskAttachment) -> Void
 
-    @State private var selectedPreview: PreviewSelection?
-
-    // MARK: - Types
-
-    private struct PreviewSelection: Identifiable {
-        let id = UUID()
-        let items: [BrowserAskAttachment]
-        let initialID: UUID
-    }
+    @Environment(\.orbitQuickLookPreview) private var picturePreview
 
     // MARK: - Body
 
@@ -570,9 +562,6 @@ struct OrbitMobileDraftImageStrip: View {
             }
             .contentMargins(.horizontal, edgeInset, for: .scrollContent)
             .scrollClipDisabled()
-            .fullScreenCover(item: $selectedPreview) { selection in
-                OrbitMobilePictureViewer(pictures: selection.items, initialID: selection.initialID)
-            }
         }
     }
 
@@ -584,7 +573,7 @@ struct OrbitMobileDraftImageStrip: View {
             Button {
                 let existing = pictures.filter { FileManager.default.fileExists(atPath: $0.path) }
                 guard existing.contains(where: { $0.id == picture.id }) else { return }
-                selectedPreview = PreviewSelection(items: existing, initialID: picture.id)
+                picturePreview?(URL(filePath: picture.path), in: existing.map { URL(filePath: $0.path) })
             } label: {
                 OrbitMobileDraftThumbnail(path: picture.path, size: Self.tileSize, cornerRadius: Self.cornerRadius)
                     .overlay { shape.strokeBorder(.separator, lineWidth: 0.5).allowsHitTesting(false) }
@@ -685,204 +674,5 @@ private struct OrbitMobileDraftThumbnail: View {
         let cost = thumbnail.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
         cache.setObject(thumbnail, forKey: key as NSString, cost: cost)
         return thumbnail
-    }
-}
-
-// MARK: - Full-Screen Picture Viewer
-
-/// Native zoomable full-screen viewer for draft pictures, modeled on Messages and T3.
-struct OrbitMobilePictureViewer: View {
-    // MARK: - Variables
-
-    let pictures: [BrowserAskAttachment]
-    let initialID: UUID
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var currentID: UUID
-
-    private var currentIndex: Int {
-        pictures.firstIndex(where: { $0.id == currentID }) ?? 0
-    }
-    private var currentPicture: BrowserAskAttachment? {
-        pictures.indices.contains(currentIndex) ? pictures[currentIndex] : nil
-    }
-
-    // MARK: - Initializers
-
-    init(pictures: [BrowserAskAttachment], initialID: UUID) {
-        self.pictures = pictures
-        self.initialID = initialID
-        _currentID = State(initialValue: initialID)
-    }
-
-    // MARK: - Body
-
-    var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            TabView(selection: $currentID) {
-                ForEach(pictures) { picture in
-                    OrbitMobileZoomablePicture(path: picture.path, name: picture.filename)
-                        .tag(picture.id)
-                }
-            }
-            .tabViewStyle(.page(indexDisplayMode: .never))
-            .ignoresSafeArea()
-
-            VStack {
-                HStack(spacing: 12) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 40, height: 40)
-                            .contentShape(.circle)
-                    }
-                    .buttonStyle(.plain)
-                    .glassEffect(.regular.interactive(), in: .circle)
-                    .accessibilityLabel(Text("Close"))
-
-                    Spacer()
-
-                    if pictures.count > 1 {
-                        Text("\(currentIndex + 1) of \(pictures.count)")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.white)
-                            .monospacedDigit()
-                            .padding(.horizontal, 12)
-                            .frame(height: 36)
-                            .glassEffect(.regular, in: .capsule)
-                            .accessibilityLabel(Text("Picture \(currentIndex + 1) of \(pictures.count)"))
-                    }
-
-                    Spacer()
-
-                    if let currentPicture {
-                        ShareLink(item: URL(filePath: currentPicture.path)) {
-                            Image(systemName: "square.and.arrow.up")
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 40, height: 40)
-                                .contentShape(.circle)
-                        }
-                        .buttonStyle(.plain)
-                        .glassEffect(.regular.interactive(), in: .circle)
-                        .accessibilityLabel(Text("Share"))
-                    } else {
-                        Color.clear.frame(width: 40, height: 40)
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                Spacer()
-            }
-        }
-        .preferredColorScheme(.dark)
-    }
-}
-
-/// Decodes an oriented full-resolution preview (bounded to 2,400 px) inside a zoomable scroll view.
-private struct OrbitMobileZoomablePicture: View {
-    // MARK: - Variables
-
-    let path: String
-    let name: String
-    @State private var image: UIImage?
-
-    // MARK: - Body
-
-    var body: some View {
-        Group {
-            if let image {
-                ZoomableImageView(image: image, accessibilityLabel: name)
-            } else {
-                ProgressView()
-                    .tint(.white)
-                    .accessibilityLabel(Text("Loading picture"))
-            }
-        }
-        .task(id: path) {
-            let loaded = await OrbitMobileAskAttachmentImporter.decodeImage(at: path, maxPixels: 2_400)
-            guard !Task.isCancelled else { return }
-            image = loaded
-        }
-    }
-}
-
-private struct ZoomableImageView: UIViewRepresentable {
-    // MARK: - Variables
-
-    let image: UIImage
-    let accessibilityLabel: String
-
-    // MARK: - Actions
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeUIView(context: Context) -> UIScrollView {
-        let scroll = UIScrollView()
-        scroll.delegate = context.coordinator
-        scroll.minimumZoomScale = 1
-        scroll.maximumZoomScale = 4
-        scroll.showsHorizontalScrollIndicator = false
-        scroll.showsVerticalScrollIndicator = false
-        scroll.backgroundColor = .clear
-
-        let imageView = UIImageView(image: image)
-        imageView.contentMode = .scaleAspectFit
-        imageView.isUserInteractionEnabled = true
-        imageView.isAccessibilityElement = true
-        imageView.accessibilityLabel = accessibilityLabel
-        imageView.accessibilityTraits = .image
-        imageView.translatesAutoresizingMaskIntoConstraints = false
-        scroll.addSubview(imageView)
-
-        NSLayoutConstraint.activate([
-            imageView.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
-            imageView.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
-            imageView.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
-            imageView.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
-            imageView.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
-            imageView.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
-        ])
-
-        let doubleTap = UITapGestureRecognizer(
-            target: context.coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
-        doubleTap.numberOfTapsRequired = 2
-        imageView.addGestureRecognizer(doubleTap)
-        context.coordinator.imageView = imageView
-        context.coordinator.scrollView = scroll
-        return scroll
-    }
-
-    func updateUIView(_ scroll: UIScrollView, context: Context) {
-        context.coordinator.imageView?.image = image
-        context.coordinator.imageView?.accessibilityLabel = accessibilityLabel
-    }
-
-    // MARK: - Types
-
-    @MainActor
-    final class Coordinator: NSObject, UIScrollViewDelegate {
-        weak var scrollView: UIScrollView?
-        weak var imageView: UIImageView?
-
-        func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
-
-        @objc func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
-            guard let scrollView else { return }
-            if scrollView.zoomScale > 1.05 {
-                scrollView.setZoomScale(1, animated: true)
-            } else {
-                let point = recognizer.location(in: imageView)
-                let size = CGSize(width: scrollView.bounds.width / 2.2, height: scrollView.bounds.height / 2.2)
-                let rect = CGRect(
-                    x: point.x - size.width / 2, y: point.y - size.height / 2,
-                    width: size.width, height: size.height)
-                scrollView.zoom(to: rect, animated: true)
-            }
-        }
     }
 }
