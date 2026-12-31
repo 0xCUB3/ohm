@@ -146,18 +146,39 @@ struct AgentPaymentCheckTests {
             + "Workday time tracking training:11AM CST....Global Payroll and HR Operations Manager"
         let inbox = AgentPaymentCheck(
             url: "https://outlook.cloud.microsoft/mail/inbox", title: "Inbox", text: preview, hasCardFields: false)
-        for role in ["option", "listitem", "row", "button", "div"] {
+        let receipt = AgentPaymentCheck(
+            url: "https://outlook.cloud.microsoft/mail/inbox", title: "Inbox",
+            text: preview + " Order total $49.99. Payment method Visa.", hasCardFields: false)
+        #expect(receipt.isCheckout)
+        for role in ["option", "listitem", "row", "button", "div", "span", "link"] {
             #expect(!pays(inbox, preview, role: role, submit: false), "\(role)")
+            #expect(!pays(receipt, preview, role: role, submit: false), "\(role)")
+            for phrase in ["Buy now", "send money", "Pay now", "Place order", "立即购买"] {
+                let message = "Unread message mentioning ‘\(phrase)’ in the subject. " + preview
+                #expect(!pays(inbox, message, role: role, submit: false), "\(role) \(phrase)")
+            }
         }
         let mail = AgentPaymentCheck(
             url: "https://mail.google.com/mail/u/0/", title: "Inbox", text: "Unread", hasCardFields: false)
         for role in [
-            "option", "listitem", "row", "treeitem", "gridcell", "cell", "tab", "article", "document", "heading",
-            "paragraph", "note", "region", "img", "statictext", "group", "tr", "td", "li",
+            "option", "listitem", "row", "treeitem", "gridcell", "cell", "tab", "article", "document",
+            "paragraph", "note", "region", "statictext", "group", "tr", "td", "li",
         ] {
             #expect(!pays(inbox, "Sale ends today! Buy now", role: role, submit: false), "\(role)")
             #expect(!pays(mail, "Invoice reminder: Pay now", role: role, submit: false), "\(role)")
-            #expect(!pays(mail, "Place order", role: role, submit: false), "\(role)")
+            #expect(!pays(mail, "A reminder to place order", role: role, submit: false), "\(role)")
+        }
+    }
+
+    @Test("A control's role cannot hide an explicit payment instruction")
+    func paymentInstructions() {
+        for role in [
+            "option", "listitem", "row", "treeitem", "gridcell", "cell", "tab", "article", "img", "p", "heading",
+            "statictext", "group", "li", "td", "button", "div", "span", "link",
+        ] {
+            for name in ["Buy now", "Pay $49.99", "Place order", "Send money to Sam", "立即购买"] {
+                #expect(pays(Self.article, name, role: role, submit: false), "\(role) \(name)")
+            }
         }
     }
 
@@ -166,7 +187,7 @@ struct AgentPaymentCheckTests {
         for name in [
             "Pay period", "Pay stub", "View pay stubs", "Pay rate", "Pay scale", "Pay grade", "Pay date", "Pay day",
             "Pay slip", "Pay check", "Pay raise", "Pay cut", "Pay gap", "Pay equity", "Pay wall", "Pay attention",
-            "Pay off", "The team will discuss how much we pay employees at the meeting next week",
+            "The team will discuss how much we pay employees at the meeting next week",
             "Here is the report for our annual survey on pay 2026 edition",
         ] {
             #expect(!pays(Self.article, name, submit: false), "\(name)")
@@ -178,6 +199,8 @@ struct AgentPaymentCheckTests {
         for name in [
             "Pay", "Pay $12", "Pay $49.99 now", "Apple Pay", "Google Pay", "Shop Pay", "Click to pay",
             "Confirm and Pay", "Pay with Card", "Place order", "Buy now", "Pay now", "Pay off $45",
+            "Pay off balance", "Pay off loan", "Pay off my card", "Pay rates",
+            "Visa ending in 1234 expires 12/27 total $49.99 Pay", "Visa ending in 1234 expires 12/27 Pay $49.99",
             "Use the saved card ending in 1234 to pay USD 50 for delivery",
         ] {
             #expect(pays(Self.article, name, submit: false), "\(name)")

@@ -1084,7 +1084,8 @@ final class OhmMacComputer: Sendable {
         func weighClick(on el: AXUIElement?) -> ([String], Bool) {
             var controls: [AgentPaymentCheck.Control] = []
             var cursor = el
-            for _ in 0..<4 {
+            // A button label can be several groups deep. Bound the walk for malformed AX trees.
+            for _ in 0..<12 {
                 guard let current = cursor, let role = Self.string(current, kAXRoleAttribute),
                     role != kAXWindowRole, role != "AXWebArea"
                 else { break }

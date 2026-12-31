@@ -18,8 +18,19 @@ private actor RefundRunBridge: StubOhmBrowserBridge {
     static let support = "https://support.google.com/googleplay/answer/2479637"
     static let orders = "https://play.google.com/store/account/orderhistory"
     static let checkout = "https://shop.example/checkout/review"
+    static let inbox = "https://outlook.cloud.microsoft/mail/inbox"
     static let repository = "https://code.example/person/project/settings"
     static let pages: [String: Page] = [
+        inbox: Page(
+            title: "Inbox", text: "Unread messages",
+            controls: [
+                ("option", "Collapsed Has attachments Pay Period 11/22-12/5 + Important Dates", false, nil),
+                ("button", "View pay stubs", false, nil),
+                ("row", "Special offer: Buy now", false, nil),
+                ("div", "Unread message: Can you send money to the team before the end of the month?", false, nil),
+                ("option", "Pay $49.99", false, nil), ("img", "Buy now", false, nil),
+                ("td", "立即购买", false, nil), ("button", "Pay off balance", false, nil),
+            ]),
         repository: Page(
             title: "Settings", text: "Danger zone. Write a message.",
             controls: [
@@ -170,6 +181,20 @@ struct PermissionModeRunTests {
         func go(_ url: String) async -> AgentToolResult { await call("browser_navigate", ["url": url]) }
         func click(_ ref: Int) async -> AgentToolResult {
             await call("browser_act", ["ref": "e\(ref)", "action": "click"])
+        }
+    }
+
+    @Test("Ask and Full Access open messages but stop before activating payments in the same inbox")
+    func inboxApprovals() async {
+        for mode in [TrustDialMode.ask, .handsFree] {
+            let run = await Run(mode)
+            await run.bridge.show(RefundRunBridge.inbox)
+            await run.read()
+            for ref in 1...4 { #expect(await !run.click(ref).isError, "\(mode) e\(ref)") }
+            #expect(await run.bridge.asked.isEmpty)
+            for ref in 5...8 { #expect(await run.click(ref).isError, "\(mode) e\(ref)") }
+            #expect(await run.bridge.asked.map(\.proposedAction.kind) == [.pay, .pay, .pay, .pay])
+            #expect(await run.bridge.acted.count == 4)
         }
     }
 

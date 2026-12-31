@@ -5402,7 +5402,7 @@ public actor AgentToolDispatcher {
             mutates
             && (Self.isSubmitSendOrDelete(
                 action: action, ref: resolvedRef, targetName: targetName, text: text,
-                isLink: matchedRef?.role.lowercased() == "link")
+                role: matchedRef?.role ?? "")
                 || matchedRef?.isSubmitLike == true || (activates && matchedRef == nil)
                 || keys?.activatesAnotherControl == true
                 || (keys?.sends == true && matchedRef.map(Self.sendsOnEnter) == true))
@@ -5871,17 +5871,31 @@ public actor AgentToolDispatcher {
         (ref.frameID == 0 ? "e" : "f\(ref.frameID)e") + "\(ref.elementIndex)"
     }
     static func isSubmitSendOrDelete(
-        action: String, ref: String, targetName: String? = nil, text: String?, isLink: Bool = false
+        action: String, ref: String, targetName: String? = nil, text: String?, role: String = ""
     ) -> Bool {
+        if action == "submit" { return true }
         let words = wordBoundaryText(targetName ?? "")
+        let isLink = role.lowercased() == "link"
+        let control = AgentPaymentCheck.Control(name: words, role: role, isSubmit: false)
+        if !isLink || words.hasPrefix(" pay "), control.namesPayAction(onCheckout: false) { return true }
+        // A quoted purchase or money transfer in a preview doesn't submit anything. Keep checking
+        // for independent actions such as deleting a message anywhere in the label.
+        let payments = ["buy", "purchase", "donate", "place order"]
+        let requirePrefix = isLink || control.mayQuoteActions
+        if payments.contains(where: { requirePrefix ? words.hasPrefix(" \($0) ") : words.contains(" \($0) ") }) {
+            return true
+        }
+        let actions =
+            requirePrefix && !words.hasPrefix(" send ")
+            ? words.replacingOccurrences(of: " send money ", with: " ") : words
         let verbs = [
-            "submit", "resubmit", "send", "resend", "post", "repost", "publish", "delete", "remove", "confirm", "pay",
-            "buy", "sign in", "log in", "sign up", "trash", "erase", "discard", "destroy", "wipe", "uninstall",
+            "submit", "resubmit", "send", "resend", "post", "repost", "publish", "delete", "remove", "confirm",
+            "sign in", "log in", "sign up", "trash", "erase", "discard", "destroy", "wipe", "uninstall",
             "deactivate", "revoke", "unsubscribe", "transfer", "leave", "reset", "approve", "merge", "invite",
-            "purchase", "subscribe", "donate", "register", "create account", "place order", "apply now",
+            "subscribe", "register", "create account", "apply now",
             "cancel subscription", "cancel membership", "cancel plan", "cancel order", "end subscription",
         ]
-        return action == "submit" || verbs.contains { isLink ? words.hasPrefix(" \($0) ") : words.contains(" \($0) ") }
+        return verbs.contains { isLink ? actions.hasPrefix(" \($0) ") : actions.contains(" \($0) ") }
     }
     private static func sendsOnEnter(_ field: PageRef) -> Bool {
         let role = field.role.lowercased()

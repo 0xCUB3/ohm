@@ -9,32 +9,62 @@ public struct AgentPaymentCheck: Sendable {
 
     /// The control an action works on, as the page names it.
     public struct Control: Sendable {
+        // MARK: - Static Variables
+
+        /// PageProbe uses the tag name when there's no explicit role.
+        private static let contentRoles: Set<String> = [
+            "option", "listitem", "row", "treeitem", "gridcell", "cell", "tab", "radio", "article", "document",
+            "paragraph", "note", "region", "statictext", "group", "list", "outline", "table", "li", "tr", "td", "th",
+        ]
+        private static let nonPaymentWordsAfterPay: Set<String> = [
+            "period", "periods", "stub", "stubs", "rate", "scale", "scales", "grade", "grades", "date", "dates",
+            "day", "days", "slip", "slips", "check", "checks", "raise", "raises", "cut", "cuts", "gap", "gaps",
+            "equity", "wall", "walls", "attention",
+        ]
+
+        // MARK: - Variables
+
         public let name: String
         public let role: String
         public let isSubmit: Bool
+        fileprivate let words: [String]
+
+        /// Message rows can quote a button. A long preview can also be exposed as a button or link.
+        /// Selector results truncate names at 80 characters. Submits include confirmation dialogs,
+        /// whose entire question matters.
+        public var mayQuoteActions: Bool {
+            !isSubmit && (Self.contentRoles.contains(role.lowercased()) || words.count > 12 || name.count >= 80)
+        }
+
+        // MARK: - Initializers
 
         public init(name: String, role: String, isSubmit: Bool) {
             self.name = name
             self.role = role
             self.isSubmit = isSubmit
+            words = AgentPaymentCheck.words(name)
+        }
+
+        // MARK: - Checking Actions
+
+        /// Pay can start an instruction, end a wallet name or follow card details. Payroll terms remain
+        /// descriptive even when the page also shows a receipt.
+        public func namesPayAction(onCheckout: Bool) -> Bool {
+            guard words.contains("pay") else { return false }
+            if AgentPaymentCheck.firstMatch(payAmountRx, in: name, group: 0) != nil { return true }
+            let acceptsMention = onCheckout || isSubmit || (!mayQuoteActions && words.count <= 8)
+            return words.indices.contains { index in
+                guard words[index] == "pay", index == 0 || index == words.count - 1 || acceptsMention else {
+                    return false
+                }
+                let next = words.dropFirst(index + 1).first ?? ""
+                return !Self.nonPaymentWordsAfterPay.contains(next)
+            }
         }
     }
 
     // MARK: - Static Variables
 
-    /// A row or its contents can quote an entire message, including the text of buttons inside it.
-    /// PageProbe uses the tag name when there's no explicit role.
-    private static let contentRoles: Set<String> = [
-        "option", "listitem", "row", "treeitem", "gridcell", "cell", "tab", "radio", "article", "document",
-        "heading", "paragraph", "note", "region", "img", "statictext", "group", "list", "outline", "table",
-        "li", "tr", "td", "th", "p",
-    ]
-    /// Words that change the meaning of the preceding "pay", as in "view pay stubs".
-    private static let nonPaymentWordsAfterPay: Set<String> = [
-        "period", "periods", "stub", "stubs", "rate", "rates", "scale", "scales", "grade", "grades", "date", "dates",
-        "day", "days", "slip", "slips", "check", "checks", "raise", "raises", "cut", "cuts", "gap", "gaps", "equity",
-        "wall", "walls", "attention", "off",
-    ]
     /// Commits money whatever the page around it says.
     private static let payingPhrases = [
         "pay now", "pay with", "pay and", "pay using", "pay for", "pay by", "proceed to pay", "buy now", "buy it now",
@@ -203,20 +233,24 @@ public struct AgentPaymentCheck: Sendable {
         if ["textbox", "searchbox", "combobox", "spinbutton"].contains(role) {
             return action != "click" && role != "searchbox" && isCheckout && !undoes
         }
-        if !control.isSubmit, Self.contentRoles.contains(role), !isCheckout { return false }
-        let words = Self.words(control.name)
+        let words = control.words
         let name = words.joined(separator: " ")
         let padded = " \(name) "
-        if Self.payingPhrases.contains(where: { padded.contains(" \($0) ") })
-            || Self.payingPhrasesWithoutSpaces.contains(where: { control.name.contains($0) })
+        // Any role can act as a payment button. In a preview, distinguish a leading instruction
+        // from one quoted in the message.
+        let requirePrefix = control.mayQuoteActions && !isCheckout
+        func matches(_ phrase: String, in label: String) -> Bool {
+            requirePrefix ? label.hasPrefix(phrase) : label.contains(phrase)
+        }
+        if Self.payingPhrases.contains(where: { matches(" \($0) ", in: padded) })
+            || Self.payingPhrasesWithoutSpaces.contains(where: { matches($0, in: name) })
         {
             return !Self.undoingWords.contains(words.first ?? "")
         }
         if !Self.undoingWords.isDisjoint(with: words) { return false }
         let isLink = role == "link"
         if Self.harmlessPhrases.contains(where: { padded.contains(" \($0) ") }) { return false }
-        if isLink, words.first == "pay" { return isCheckout }
-        if !isLink, words.contains("pay"), isCheckout || Self.namesPayAction(control, words: words) { return true }
+        if words.contains("pay"), control.namesPayAction(onCheckout: isCheckout) { return true }
         if Self.harmlessNames.contains(where: { name == $0 || name.hasPrefix($0 + " ") }) { return false }
         if Self.payingVerbs.contains(where: { name == $0 || name.hasPrefix($0 + " ") }) {
             return !isLink || isCheckout
@@ -261,17 +295,6 @@ public struct AgentPaymentCheck: Sendable {
     }
 
     // MARK: - Static Utilities
-
-    /// A short label may name a wallet ("Shop Pay"). In a longer description, look for the action itself
-    /// or its amount. A submit can include the full text of a confirmation dialog.
-    private static func namesPayAction(_ control: Control, words: [String]) -> Bool {
-        if firstMatch(payAmountRx, in: control.name, group: 0) != nil { return true }
-        return words.indices.contains { index in
-            guard words[index] == "pay", index == 0 || words.count <= 8 || control.isSubmit else { return false }
-            let next = words.dropFirst(index + 1).first ?? ""
-            return !nonPaymentWordsAfterPay.contains(next)
-        }
-    }
 
     private static func words(_ text: String) -> [String] {
         text.lowercased().replacingOccurrences(of: "&", with: " and ").split { !$0.isLetter && !$0.isNumber }
