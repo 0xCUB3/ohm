@@ -407,6 +407,33 @@ final class AskLiveSteerTests: XCTestCase {
         }
     }
 
+    /// The history the agent is told of is put together off the main actor, just before the turn begins.
+    func testAStopWhileATurnGetsReadyKeepsItFromTheAgent() async throws {
+        let agent = SteeredAgent()
+        try await withStuckTurn(of: agent) { store, chatID in
+            try await finish(agent, in: chatID, of: store)
+            let reply = String(repeating: "A flat with a balcony near the park. ", count: 500)
+            store.update(chatID) {
+                $0.turns += (0..<200).map {
+                    BrowserAskTurn(id: UUID(), prompt: "Flat \($0)", reply: reply, state: .done)
+                }
+            }
+            var isStopped = false
+            store.onTurnEvent = { [weak store] _, _, event in
+                guard case .memoryUsed = event, !isStopped else { return }
+                isStopped = true
+                store?.stop(chatID)
+            }
+            XCTAssertTrue(store.send("Compare them", in: chatID))
+            try await waitUntil("the stop") { isStopped }
+            XCTAssertTrue(store.send("Look for a house", in: chatID))
+            try await waitUntil("the next turn") { await agent.requests.last?.prompt.contains("a house") == true }
+            let runs = await agent.requests.count
+            XCTAssertEqual(runs, 2)
+            try await finish(agent, in: chatID, of: store)
+        }
+    }
+
     func testATurnThatEndsByItselfDoesNotSayThePersonStoppedIt() async throws {
         let agent = SteeredAgent()
         try await withStuckTurn(of: agent) { store, chatID in

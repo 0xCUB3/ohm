@@ -1096,6 +1096,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     from: request.priorTurns, to: targetName, activeURLs: [request.page?.address].compactMap { $0 },
                     isPrivateSpace: origin.access.isPrivateSpace, includeProviderNames: !isOnDevice
                 ).map { packet in { packet.wrapping($0) } }
+                guard canContinue(threadID: request.threadID, turnID: request.turnID) else { return }
             } else {
                 wrap = externalHandoff.map { text in { "\(text)\n\nUser message:\n\($0)" } }
             }
