@@ -221,17 +221,23 @@ struct AgentNotice: Sendable {
         await apply(result)
     }
 
-    /// A dismissal can arrive after a new question in the same chat. Failure banners have only a turn to go by.
+    /// Queued approvals share a waiting time and a later secret prompt can carry the turn's start time.
+    /// Only the delivery ID distinguishes calls within a turn. Failure banners have just the turn to go by.
     static func update(_ shown: [AgentNotice], dismissing run: AgentRun, among runs: [AgentRun]) -> Update {
+        func dismisses(_ target: AgentNotificationDestination, deliveryID: String?, changedAt: Date?) -> Bool {
+            guard target.hostDeviceID == run.destination.hostDeviceID, target.sessionID == run.id else { return false }
+            if target.turnID == run.turnID { return deliveryID == nil || deliveryID == run.deliveryID }
+            return changedAt.map { $0 <= run.changedAt } ?? false
+        }
+
         var calls = Set(
             runs.filter {
-                $0.calls && !$0.isWatched && ($0.macID != run.macID || $0.id != run.id || $0.changedAt > run.changedAt)
+                $0.calls && !$0.isWatched
+                    && !dismisses($0.destination, deliveryID: $0.deliveryID, changedAt: $0.changedAt)
             }.map(\.deliveryID))
         let removed = shown.compactMap { notice -> String? in
             guard let target = notice.destination else { return nil }
-            if target.hostDeviceID == run.destination.hostDeviceID, target.sessionID == run.id,
-                notice.changedAt.map({ $0 <= run.changedAt }) ?? (target.turnID == run.turnID)
-            {
+            if dismisses(target, deliveryID: notice.deliveryID, changedAt: notice.changedAt) {
                 return notice.identifier
             }
             calls.insert(notice.deliveryID ?? notice.identifier)

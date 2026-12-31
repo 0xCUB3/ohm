@@ -147,6 +147,25 @@ final class AgentNoticeTests: XCTestCase {
         XCTAssertEqual(AgentNotice.update([], dismissing: first, among: [first, second]).badge, 1)
     }
 
+    func testDismissingAnApprovalKeepsQueuedApprovalsAndSecretPromptsInTheSameTurn() throws {
+        var first = run("Approve", .needsYou, at: 2, takesYesOrNo: true)
+        first.macID = UUID()
+        first.startedAt = Date(timeIntervalSince1970: 1)
+        var queued = first
+        queued.question = .init(id: UUID(), summary: "Next approval", takesYesOrNo: true)
+        var secret = first
+        secret.question = nil
+        secret.changedAt = first.startedAt
+
+        for next in [queued, secret] {
+            let shown = try [delivered(first), delivered(next.redacted)]
+            let update = AgentNotice.update(shown, dismissing: first, among: [first, next])
+            XCTAssertEqual(update.removed, [first.deliveryID])
+            XCTAssertEqual(update.badge, 1)
+            XCTAssertEqual(AgentNotice.update([], dismissing: first, among: [first, next]).badge, 1)
+        }
+    }
+
     func testDismissalUsesHostAndChatAcrossTurnsQuestionsAndDestinationOnlyFailures() throws {
         var question = run("Approve", .needsYou, takesYesOrNo: true)
         question.macID = UUID()
