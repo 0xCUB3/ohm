@@ -131,7 +131,7 @@ struct OrbitMobileWebHostRepresentable: UIViewRepresentable {
                     obscuresSystemSafeAreas: true, systemSafeAreaInsets: insets,
                     bottomChromeHeight: bottomOverlayInset)
                 : .inline)
-        host.attach(page.webView)
+        host.attach(page.webView) { [weak page] in page?.updateElementFullscreen() }
         // Coverage is tracked per host and applied only while this host owns the web view.
         host.setCovered(isCovered)
         coordinator.onFocusTap = onFocusTap

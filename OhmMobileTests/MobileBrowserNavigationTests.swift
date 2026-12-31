@@ -484,6 +484,50 @@ final class MobileBrowserNavigationTests: XCTestCase {
         }
         XCTAssertTrue(webView.superview === firstWebHostView(in: window))
         XCTAssertTrue(webView.isUserInteractionEnabled)
+
+        try await webView.evaluateJavaScript("void document.body.requestFullscreen()")
+        try await waitUntil("WebKit reentered fullscreen from the new host") {
+            webView.fullscreenState == .inFullscreen && webView.window !== window
+        }
+        try await webView.evaluateJavaScript("void document.exitFullscreen()")
+        try await waitUntil("page returned to the new host") {
+            webView.fullscreenState == .notInFullscreen && webView.window === window
+        }
+        XCTAssertTrue(webView.superview === firstWebHostView(in: window))
+    }
+
+    func testPageNavigationRecoversWhenKeyboardHideIsMissing() async throws {
+        let (window, model) = try await mountWebPage()
+        window.makeKeyAndVisible()
+        let screen = try XCTUnwrap(window.windowScene?.screen)
+        let webView = try XCTUnwrap(model.selectedPage?.webView)
+        func send(_ name: Notification.Name, overlap: CGFloat) {
+            let frame = CGRect(x: 0, y: window.bounds.maxY - overlap, width: window.bounds.width, height: 300)
+            NotificationCenter.default.post(
+                name: name, object: screen,
+                userInfo: [UIResponder.keyboardFrameEndUserInfoKey: window.convert(frame, to: screen.coordinateSpace)])
+        }
+        defer { send(UIResponder.keyboardWillHideNotification, overlap: 0) }
+
+        send(UIResponder.keyboardWillShowNotification, overlap: 0)
+        XCTAssertFalse(model.presentation.isKeyboardShown)
+        XCTAssertEqual(model.presentation.bars, .full)
+        send(UIResponder.keyboardWillShowNotification, overlap: 300)
+        XCTAssertEqual(model.presentation.bars, .hidden)
+        send(UIResponder.keyboardWillChangeFrameNotification, overlap: 0)
+        XCTAssertFalse(model.presentation.isKeyboardShown)
+        XCTAssertEqual(model.presentation.bars, .full)
+
+        let insets = webView.obscuredContentInsets
+        try await webView.evaluateJavaScript("void document.body.requestFullscreen()")
+        try await waitUntil("WebKit took the key window") { webView.fullscreenState == .inFullscreen }
+        send(UIResponder.keyboardWillShowNotification, overlap: 300)
+        send(UIResponder.keyboardDidShowNotification, overlap: 300)
+        try await webView.evaluateJavaScript("void document.exitFullscreen()")
+        try await waitUntil("browser became key again") { window.isKeyWindow && webView.window === window }
+        flushLayout(in: window)
+        XCTAssertEqual(model.presentation.bars, .full)
+        XCTAssertEqual(webView.obscuredContentInsets, insets)
     }
 
     private func mountWebPage() async throws -> (UIWindow, MobileBrowserRootModel) {
