@@ -1,0 +1,5 @@
+{
+  "entries": [
+    { "id": "ask-chat-provider-icon", "category": "fixed", "message": "Provider icons will now stay next to the time in the chat list of Ask.", "platforms": ["mac", "ios"] }
+  ]
+}

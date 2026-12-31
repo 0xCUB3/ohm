@@ -165,9 +165,7 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
     }
 }
 
-/// A chat in a source list, in two lines, as Mail lists a message. Its title has the first to itself but for how long
-/// ago it did something, and the second says what it is doing and where. What the person has to see lies in a gutter
-/// before both, so every title starts at the same place.
+/// A chat's title, provider and time share the first line. A second line says what it's doing and where.
 struct OrbitAskSidebarRowContent: View {
     // MARK: - Static Variables
 
@@ -206,19 +204,6 @@ struct OrbitAskSidebarRowContent: View {
             summary == nil || showsUnread || snapshot.stateTitle != nil || showsPin
         #endif
     }
-    private var showsDetailsLine: Bool {
-        if summary != nil || snapshot.stateTitle != nil { return true }
-        var words = [snapshot.spaceName, snapshot.subagents ?? snapshot.contextLabel ?? snapshot.summary]
-        #if os(iOS)
-            if showHost, let name = snapshot.hostName { words.append(name) }
-        #endif
-        if words.compactMap({ $0 }).contains(where: { !$0.isEmpty }) { return true }
-        #if os(macOS)
-            return showHost && snapshot.hostName != nil && snapshot.hostSymbol != nil
-        #else
-            return false
-        #endif
-    }
 
     // MARK: - Body
 
@@ -232,16 +217,16 @@ struct OrbitAskSidebarRowContent: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if !showsDetailsLine {
+                if summary == nil {
                     OrbitProviderIcon(
                         providerID: snapshot.providerID, fallbackSymbol: snapshot.providerSymbol, size: 13,
                         muted: snapshot.isSettled)
                 }
                 OrbitAskRowTime(snapshot: snapshot).opacity(hidesRelativeTime ? 0 : 1)
             }
-            if showsDetailsLine {
-                OrbitAskRowDetails(snapshot: snapshot, showHost: showHost, summary: summary)
-                    .padding(.leading, hasGutter ? Self.gutter : 0)
+            let details = OrbitAskRowDetails(snapshot: snapshot, showHost: showHost, summary: summary)
+            if details.hasContent {
+                details.padding(.leading, hasGutter ? Self.gutter : 0)
             }
         }
         .font(Self.detailFont)
@@ -302,8 +287,7 @@ struct OrbitAskRowTime: View {
     }
 }
 
-/// What a chat is doing, if anything, and where: its subagents, or its Space and folder or website. The agent it asks
-/// and the Mac it runs on, when that isn't this one, end the line.
+/// What a chat is doing and where, with the remote Mac at the end of the line.
 struct OrbitAskRowDetails: View {
     // MARK: - Variables
 
@@ -312,8 +296,12 @@ struct OrbitAskRowDetails: View {
     var summary: String?
     @Environment(\.backgroundProminence) private var backgroundProminence
 
+    var hasContent: Bool { snapshot.stateTitle != nil || host != nil || !context.isEmpty }
+
     private var host: (name: String, symbol: String)? {
-        guard showHost, let name = snapshot.hostName, let symbol = snapshot.hostSymbol else { return nil }
+        guard summary == nil, showHost, let name = snapshot.hostName, let symbol = snapshot.hostSymbol else {
+            return nil
+        }
         return (name, symbol)
     }
 
@@ -330,6 +318,7 @@ struct OrbitAskRowDetails: View {
     // MARK: - Body
 
     var body: some View {
+        let context = self.context
         HStack(spacing: 4) {
             if let state = snapshot.stateTitle {
                 HStack(spacing: 0) {
@@ -347,14 +336,9 @@ struct OrbitAskRowDetails: View {
                 if summary == nil { contextIcon }
                 Text(verbatim: context)
             }
-            if summary == nil {
+            if let host {
                 Spacer(minLength: 6)
-                if let host {
-                    Image(systemName: host.symbol).imageScale(.small).help(host.name).accessibilityLabel(host.name)
-                }
-                OrbitProviderIcon(
-                    providerID: snapshot.providerID, fallbackSymbol: snapshot.providerSymbol, size: 13,
-                    muted: snapshot.isSettled)
+                Image(systemName: host.symbol).imageScale(.small).help(host.name).accessibilityLabel(host.name)
             }
         }
         .lineLimit(1)
