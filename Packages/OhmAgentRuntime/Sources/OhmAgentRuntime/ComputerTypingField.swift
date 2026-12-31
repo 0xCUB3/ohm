@@ -40,6 +40,24 @@ public struct ComputerTypingField<Element> {
         }
         element = found.count == 1 ? found[0] : nil
     }
+
+    // MARK: - Actions
+
+    /// Whether a click that lands on `hit` goes to `field`: on the field, on a part of it that does nothing of its own,
+    /// or on the editable control around it. Anything else lies over the field.
+    public static func takesClick(
+        on hit: Element, for field: Element, isSame: (Element, Element) -> Bool, role: (Element) -> String?,
+        isEditable: (Element) -> Bool, isPressable: (Element) -> Bool, parent: @escaping (Element) -> Element?
+    ) -> Bool {
+        func lineage(_ element: Element) -> some Sequence<Element> { sequence(first: element, next: parent).prefix(24) }
+        for current in lineage(hit) {
+            if isSame(current, field) { return true }
+            if ComputerPressRole.contains(role(current)) { return false }
+            if isEditable(current) { return lineage(field).contains { isSame($0, current) } }
+            if isPressable(current) { return false }
+        }
+        return false
+    }
 }
 
 /// Controls that a click sets off.

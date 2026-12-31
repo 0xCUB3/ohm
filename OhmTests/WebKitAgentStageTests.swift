@@ -796,7 +796,16 @@ final class WebKitAgentStageTests: XCTestCase {
         XCTAssertTrue(isOffLimits(20, 14, unknown) && isOffLimits(1_240, 14, unknown))
         XCTAssertFalse(isOffLimits(76, 20, unknown))
 
-        let sheet = Lights([.success(nil), .success(nil), .success(nil)])
+        // Not knowing the question isn't having none.
+        let unsupported = Lights(Array(repeating: Lights.answer(.attributeUnsupported, frame: nil), count: 3))
+        XCTAssertEqual(unsupported, .unknown)
+        XCTAssertEqual(Lights([Lights.answer(.success, frame: nil)]), .unknown)
+        XCTAssertEqual(Lights([Lights.answer(.cannotComplete, frame: nil)]), .unknown)
+
+        let sheet = Lights([
+            Lights.answer(.noValue, frame: nil), Lights.answer(.success, frame: .zero),
+            Lights.answer(.noValue, frame: nil),
+        ])
         XCTAssertEqual(sheet, Lights.none)
         XCTAssertFalse(isOffLimits(20, 14, sheet))
     }

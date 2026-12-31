@@ -246,6 +246,26 @@ struct ComputerStateTests {
         #expect(field("searchPart") == "search")
     }
 
+    @Test("A click meant to give a field the keyboard never lands on what lies over it")
+    func focusClicks() {
+        let parents = [
+            "placeholder": "field", "clear": "field", "clearLabel": "clear", "field": "combo", "combo": "form",
+            "buttonLabel": "button", "button": "form", "card": "form", "cardLabel": "card", "other": "form",
+            "form": "window",
+        ]
+        let roles = ["clear": "AXButton", "button": "AXButton", "window": "AXWindow"]
+        func takesClick(on hit: String) -> Bool {
+            ComputerTypingField.takesClick(
+                on: hit, for: "field", isSame: ==, role: { roles[$0] ?? "AXGroup" },
+                isEditable: { ["field", "combo", "other"].contains($0) }, isPressable: { $0 == "card" },
+                parent: { parents[$0] })
+        }
+        for hit in ["field", "placeholder", "combo"] { #expect(takesClick(on: hit)) }
+        for hit in ["clear", "clearLabel", "button", "buttonLabel", "card", "cardLabel", "other", "form", "window"] {
+            #expect(!takesClick(on: hit), "\(hit)")
+        }
+    }
+
     @Test("A search keeps the refs of what it leaves out")
     func searchKeepsRefs() {
         var store = ComputerStateStore()
@@ -367,9 +387,15 @@ struct ComputerStateTests {
         let ambiguous = store.record(
             chatID: chatID, app: "Notes", bundleID: "com.apple.Notes", pid: 7, windowID: 10,
             title: "Notes", bounds: bounds, rawNodes: [node("Item"), node("Item")], truncated: false)
-        #expect(unique.refind(old.nodes[0])?.name == "Save")
-        #expect(ambiguous.refind(old.nodes[0]) == nil)
-        #expect(ambiguous.refind(old.nodes[1]) == nil)
+        func refind(_ index: Int, in snap: ComputerSnapshot, truncated: Bool = false) -> String? {
+            ComputerSnapshot.refind(old.nodes[index], in: snap.nodes, truncated: truncated)
+                .flatMap { snap.nodes[$0].name }
+        }
+        #expect(refind(0, in: unique) == "Save")
+        #expect(refind(0, in: ambiguous) == nil)
+        #expect(refind(1, in: ambiguous) == nil)
+        // What was cut off may hold another.
+        #expect(refind(0, in: unique, truncated: true) == nil)
     }
 
     @Test("Two chats in one app get isolated state stores and refs")

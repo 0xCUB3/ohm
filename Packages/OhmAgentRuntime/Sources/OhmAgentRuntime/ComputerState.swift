@@ -283,12 +283,14 @@ public struct ComputerSnapshot: Codable, Sendable, Equatable {
         return lines.joined(separator: "\n")
     }
 
-    /// Finds a single matching node by `(role, name, parentPath)` when an old ref disappeared.
-    public func refind(_ old: ComputerNode) -> ComputerNode? {
-        let exact = nodes.filter { $0.identity == old.identity }
+    /// Finds the one of `nodes` that looks like `old`, whose own control is gone, by `(role, name, parentPath)` and then
+    /// without the path. Nodes of an outline cut short can't show that there is only one.
+    public static func refind(_ old: ComputerNode, in nodes: [ComputerNode], truncated: Bool) -> Int? {
+        guard !truncated else { return nil }
+        let exact = nodes.indices.filter { nodes[$0].identity == old.identity }
         if exact.count == 1 { return exact[0] }
         guard exact.isEmpty, let name = old.name, !name.isEmpty else { return nil }
-        let sameRoleName = nodes.filter { $0.role == old.role && $0.name == name }
+        let sameRoleName = nodes.indices.filter { nodes[$0].role == old.role && nodes[$0].name == name }
         return sameRoleName.count == 1 ? sameRoleName[0] : nil
     }
 

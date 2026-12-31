@@ -29,14 +29,24 @@ struct OhmMacComputerWindow: Equatable {
         /// It didn't say, so they may be in either corner. macOS puts them on the right for languages read that way.
         case unknown
 
+        /// What Accessibility said of one button. Only that there is none, or one without a size, means there is none:
+        /// a window that doesn't know the question can still have it.
+        static func answer(_ error: AXError, frame: CGRect?) -> Result<CGRect?, Unreadable> {
+            switch error {
+            case .success: frame.map { .success($0.isEmpty ? nil : $0) } ?? .failure(Unreadable())
+            case .noValue: .success(nil)
+            default: .failure(Unreadable())
+            }
+        }
+
         /// What each button answered: its frame, nil when the window has no such button, or a failure to tell.
         init(_ answers: [Result<CGRect?, Unreadable>]) {
             var (frames, isSure) = ([CGRect](), true)
             for answer in answers {
                 switch answer {
                 case .success(nil): continue
-                case .success(let frame?) where !frame.isEmpty: frames.append(frame)
-                case .success, .failure: isSure = false
+                case .success(let frame?): frames.append(frame)
+                case .failure: isSure = false
                 }
             }
             // One that is known says which corner the rest are in, next to it.
