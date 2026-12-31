@@ -34,8 +34,8 @@ Rules every engine keeps:
   window. An extension's popup opens as a tab in the current window, and a
   window a page asks for, such as a sign-in popup, opens as a Quick Window over
   its opener's window. DevTools and side panels dock inside the Ohm window.
-- A page another page opens stays on its opener's engine. A site's engine
-  choice and the default engine apply only to pages the person opens.
+- A window with an opener stays on its opener's engine. A site's engine choice
+  applies to the pages and links a person opens, and to what they redirect to.
 - Capability declarations in `BrowserEngineRegistration` describe what the
   binding really does. The core offers what the default engine supports and
   what each engine a page is open on supports, and the page's own engine

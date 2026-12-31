@@ -5,7 +5,8 @@ namespace OhmKernel.Contracts;
 
 /// The engine opened a page of its own in the profile `ProfileId` names: a
 /// script's `window.open`, a link to a new window or tab, or an extension's
-/// tab. The page stays on the engine that opened it, which is its opener's.
+/// tab. The page stays on the engine that opened it, which is its opener's,
+/// unless a link that gives it no opener did (`DetachPageFromOpener`).
 /// `SourcePageId` names the page that opened it, when one did. `SpaceId` names
 /// the Space of a window the engine made for the page, as it does for a
 /// window a page asked for with window features, a popup, and for one an

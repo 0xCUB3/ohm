@@ -1,0 +1,36 @@
+{
+  "entries": [
+    {
+      "id": "site-engine-rules-follow-redirects",
+      "category": "fixed",
+      "message": "The 'Always Use Chromium' and 'Always Use WebKit' options now also apply when a site is redirected to, for example when you type in youtube.com which redirects to www.youtube.com.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "links-follow-the-sites-engine",
+      "category": "fixed",
+      "message": "Links that you open in a new tab, in Peek, or in a split will now respect the site's Always Use Chromium setting (whereas previously they would have opened in WebKit if the page you were on was in WebKit). But sign-in popups will still stay with the page that opened them.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "youtube-sign-in-follows-new-tabs",
+      "category": "fixed",
+      "message": "Fixed an issue where you could be signed out of YouTube in Chromium while being signed in to it in WebKit. Now when you open a new tab on a site that you have set to always use Chromium, it will bring along your sign-in from WebKit.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "cleared-sign-ins-stay-cleared",
+      "category": "fixed",
+      "message": "Fix a problem with sign-in cookies sometimes coming back after clearing website data, which could happen if Chromium had not yet been started.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

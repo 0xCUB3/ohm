@@ -18,16 +18,18 @@ internal sealed record PageTurn(ChangeFeed Changes, Action<Engine, EngineCommand
 /// opens or goes; the core decides whether it may, and on which engine, and
 /// asks the engine to create, load and close it. A page that asks to close
 /// itself, and one its engine closes on its own authority, close what owns
-/// them as the core decides (see `CloseOwner`). A page another page opened
-/// runs on its opener's engine, whatever the site's choice: every window,
-/// popup, new tab, Peek or split a page opens stays in the engine that page
-/// runs in. Any other page opens on the engine chosen for the site its tab
-/// shows, when that engine is registered, and on the default engine
-/// otherwise. A page moves to another engine when the person asks, when the
-/// person asks for an address of a site chosen for another engine, when a
-/// page no other page opened heads to such a site, or when the person accepts
-/// an offer to try protected media on another engine. A requested move first
-/// lets the current document refuse leaving through beforeunload.
+/// them as the core decides (see `CloseOwner`). A page opens on the engine
+/// chosen for the site its tab shows, when that engine is registered. For any
+/// other site, one a link opened runs on the engine of the page the link was
+/// in, and the rest on the default engine. A window or tab an engine opened by
+/// itself, such as a script's popup, runs on its opener's engine, whatever the
+/// site's choice, and stays there unless a link without an opener opened it.
+/// A page moves to another engine when the person asks, when the person asks
+/// for an address of a site chosen for another engine, when a page that need
+/// not stay with its opener heads or is redirected to such a site, or when the
+/// person accepts an offer to try protected media on another engine. A
+/// requested move first lets the current document refuse leaving through
+/// beforeunload.
 ///
 /// A window hosts one page for a tab. The Mac's windows over one workspace
 /// share one runtime store, so a second window shows the page the first opened
@@ -227,12 +229,40 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
             engine.Kind, reason));
     }
 
-    /// The engine a new page in `space` opens on: its opener's, when another
-    /// page opened it, so a page never leaves the engine of the page that
-    /// opened it; otherwise the registered engine chosen for the site `tab`
-    /// shows, or the default engine. Null when no engine is the default.
+    /// The page heads to another document at `url`. A site chosen for another
+    /// registered engine moves the page there, which loads it instead. A page
+    /// that stays with its opener stays, and so does a navigation that replays
+    /// the page's history: going back or forward is not a new navigation. So
+    /// does one within the site the person moved the page's engine on. A
+    /// redirect moves the page once in a navigation, and never one that goes
+    /// back or forward.
+    internal void Head(Page page, string url, bool redirected, PageTurn turn) {
+        if (page.StaysWithOpener || page.History.Replays(url) || redirected && !page.FollowsRedirects
+            || Shown(page) is not { } space || Destined(page, space, url) is not { } chosen) return;
+        var crossed = redirected || page.Crossed;
+        Rehost(page, chosen, url, RehostReason.SiteChoice, turn);
+        if (crossed) page.Cross();
+    }
+
+    /// The engine a new page in `space` opens on: the registered engine chosen
+    /// for the site `tab` shows; otherwise that of the page whose link opened
+    /// it, or the default engine. Null when no engine is the default.
     internal Engine? Opening(SpaceState space, TabState? tab, Page? opener) =>
-        opener?.Engine ?? Chosen(space, tab) ?? engines.Default;
+        Chosen(space, tab) ?? opener?.Engine ?? engines.Default;
+
+    /// Starts taking the sign-in for `url` along to `page`, which just opened
+    /// on the engine its site is chosen for rather than `usual`, where a link
+    /// or the default engine would have opened it. A link's page showed
+    /// `document`. True when the page waits for it. Only an engine that makes
+    /// its pages in its own time can wait, and only one that runs in the app
+    /// is read, since reading another could start it.
+    internal bool OpensWithSignIn(Page page, Engine? usual, string? url, string? document, PageTurn turn) {
+        if (usual is null || ReferenceEquals(usual, page.Engine) || !usual.Kind.RunsInApp || page.Engine.Kind.RunsInApp
+            || !SignIns.Begin(page, usual, page.Engine, url, document, turn.Issue))
+            return false;
+        page.AwaitCreation(restore: null);
+        return true;
+    }
 
     /// The page `pageId` names as the opener of a new page in `space` of
     /// `workspaceId`: one the core hosts in that workspace and the Space's

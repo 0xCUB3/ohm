@@ -4787,6 +4787,10 @@ struct DesignRgb: Equatable, Sendable {
     let blue: Int
 }
 
+struct DetachPageFromOpener: Intent, PageIntent, Equatable, Sendable {
+    let pageID: UUID
+}
+
 struct DetachedSession: Query, Equatable, Sendable {
     typealias Answer = SessionState
 

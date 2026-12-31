@@ -6,15 +6,16 @@ namespace OhmKernel.Contracts;
 /// a Space of a workspace attached to this device, hosted by an open window.
 /// `Transient` says how a page with no tab presents. `OpenerPageId` names the
 /// page that opened this one, when one did: a link the person followed from
-/// it into a new tab, a Peek or a split. Such a page opens on its opener's
-/// engine, and a new tab's page remembers the tab its opener's page belongs
-/// to, which going back from its first entry returns to; any other page opens
-/// on the engine chosen for the site its tab shows (`ChooseSiteEngine`) when
-/// that engine is registered, and otherwise on the default engine. That
-/// engine is asked to create it. `OpenerTabId` names the tab instead when it
-/// has no page, as for a link the person followed from a chat in Ask: the new
-/// tab goes back to it the same way, while it is in the Space, and no page
-/// chooses its engine. Refused when the workspace, Space or window
+/// it into a new tab, a Peek or a split. A new tab's page remembers the tab
+/// its opener's page belongs to, which going back from its first entry returns
+/// to. A page opens on the engine chosen for the site its tab shows
+/// (`ChooseSiteEngine`) when that engine is registered, and otherwise on its
+/// opener's engine, or the default engine without one. That engine is asked to
+/// create it, once it took the site's sign-in along from the engine the page
+/// would open on without the choice (see `SignInCarries`). `OpenerTabId` names
+/// the tab instead when it has no page, as for a link the person followed from
+/// a chat in Ask: the new tab goes back to it the same way, while it is in the
+/// Space, and no page chooses its engine. Refused when the workspace, Space or window
 /// is not there, the Space is locked or being deleted, the window already
 /// hosts a page for the tab, or no engine is the default.
 public sealed record OpenPage(Guid PageId, Guid WorkspaceId, Guid SpaceId, Guid? TabId, Guid WindowId,
@@ -26,7 +27,9 @@ public sealed record OpenPage(Guid PageId, Guid WorkspaceId, Guid SpaceId, Guid?
     /// takes on that page's history too, and the tab that opened it, and opens
     /// on the engine of the entry that history shows, so going back and
     /// forward reach every engine the tab went through. A history the tab's archive brought back across a
-    /// relaunch expects the platform to restore that engine's history.
+    /// relaunch expects the platform to restore that engine's history. A page
+    /// that comes back so keeps its engine's own sign-in. An agent's hidden
+    /// copy stays on the engine of the page it copies.
     internal override void Apply(Pages pages, PageTurn turn) => Create(pages, turn, quickWindowFrameId: null);
 
     internal void Create(Pages pages, PageTurn turn, Guid? quickWindowFrameId, bool standalone = false) {
@@ -45,12 +48,15 @@ public sealed record OpenPage(Guid PageId, Guid WorkspaceId, Guid SpaceId, Guid?
             ?? throw new Rejected(new EngineNotRegistered());
         var page = new Page(PageId, engine, space.ProfileId, WorkspaceId, space.Id, TabId, WindowId, Transient,
             openedByPage: opener is not null, openerTabId: TabId is null ? null : openerTabId ?? history?.OpenerTabId);
+        if (!page.IsHidden) page.LeaveOpenersEngine();
         page.QuickWindowFrameId = quickWindowFrameId;
         pages.Add(page);
         var restore = TabId is { } tabId ? pages.Restorable(WorkspaceId, space, tabId, engine.Kind) : null;
         if (restore is not null) page.Restoring(restore.Url);
         if (history is { } resumed) page.Resume(resumed.History, restores: restore is not null || resumed.Archived);
         turn.Changes.Publish(new PageOpened(page.State));
+        if (restore is null && history is null
+            && pages.OpensWithSignIn(page, opener?.Engine ?? pages.Engines.Default, tab?.Url, opener?.DocumentAddress, turn)) return;
         turn.Issue(engine, new CreatePage(page.Id, page.ProfileId, workspace.IsPrivateBrowsing, quickWindowFrameId ?? page.WindowId, restore));
     }
 

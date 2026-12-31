@@ -6,14 +6,15 @@
 // SignInCarryTests and CrossEngineHistoryWalkTests check. Which cookies an engine reads for a site is each engine's
 // own code, which no law here covers.
 //
-// Model 1: one page's carry. `begin` is Pages.Enter for a live page: SignInCarries.Begin reads both engines unless
+// Model 1: one page's carry. `begin` is Pages.Enter for a live page, or Pages.OpensWithSignIn for one that just opened,
+// which takes the same steps: SignInCarries.Begin reads both engines unless
 // MayCarry refuses (a private page, a locked Space, data being cleared), and the page waits (AwaitsCreation) or its
 // engine creates it at once. `left` and `entered` are the engines' answers (SignInCarries.Read), and the later of them
 // writes when the page still waits, MayCarry still holds and there is something to take (`some`), or else creates the
 // page. `written` is SignInCarries.Written. `clear` is DataDeletionIntent.Route: Abandon, then the erasures, which
 // `cleared` ends. An answer to an abandoned carry finds nothing waiting. `close` is ReleasePage.
-// Model 2: SignInCarries.Replaces. `leftOnly` and `enteredOnly` say an engine keeps an HttpOnly cookie the other
-// lacks; `entered` that the engine the page enters keeps any cookie of the site.
+// Model 2: SignInCarries.Replaces. `leftOnly` and `enteredOnly` say an engine keeps a sign-in the other lacks, so
+// SignInSite.SignsInOnlyWith is one of them without the other; `entered` that the engine the page enters keeps any cookie of the site.
 //
 // Run: NODE_PATH=~/.bun/install/global/node_modules bun run OhmKernel/proofs/pages/sign-in-carry.proof.ts
 // Exits 0 only when every law is proven and kernel-checked, and every mutant is refused at its law and broken by a

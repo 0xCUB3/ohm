@@ -160,8 +160,8 @@ final class WebKitEnginePage: EngineHostedPage {
     /// Offers the core `popup`, the page WebKit made for this page's
     /// document to load `request`, and answers the page the core adopted it
     /// as, which its owner already hosts, or nil when the core refused it or
-    /// kept it in this page. The core decides where it shows; it runs on
-    /// WebKit, as its opener does. `isPersons` when the person's own click or
+    /// kept it in this page. The core decides where it shows; it opens on
+    /// WebKit, and stays there while it has an opener. `isPersons` when the person's own click or
     /// key press asked for it, whatever an agent does in the page.
     func offer(
         _ popup: WebKitPopup, for request: URLRequest, foreground: Bool, isPersons: Bool = false

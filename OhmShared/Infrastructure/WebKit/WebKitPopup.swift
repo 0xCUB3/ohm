@@ -11,11 +11,16 @@ struct WebKitPopup {
     let configuration: WKWebViewConfiguration
     /// Nil unless the page requested a window, even one with no explicit dimensions.
     let geometry: BrowserQuickWindowGeometry?
+    /// False for one a link opened that gives it no `window.opener`.
+    let hasOpener: Bool
 
     // MARK: - Initializers
 
-    init(configuration: WKWebViewConfiguration, geometry: BrowserQuickWindowGeometry? = nil) {
+    init(
+        configuration: WKWebViewConfiguration, geometry: BrowserQuickWindowGeometry? = nil, hasOpener: Bool = true
+    ) {
         self.configuration = configuration
         self.geometry = geometry
+        self.hasOpener = hasOpener
     }
 }

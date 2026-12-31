@@ -52,7 +52,7 @@ public sealed partial class BrowserContractsTests {
         : throw new InvalidOperationException("No engine created the page.");
 
     [Fact]
-    public void APageAnotherPageOpensRunsOnItsOpenersEngineWhateverItsSiteAndOnlyThePersonMovesIt() {
+    public void AWindowWithAnOpenerStaysOnItsEngineAndALinkFollowsItsSitesChoice() {
         var session = TwoSpaceSession();
         var (space, profile) = (SpaceId(session["spaces"]![0]!), ProfileId(session["spaces"]![0]!));
         using var app = new OhmApp();
@@ -70,30 +70,59 @@ public sealed partial class BrowserContractsTests {
         var (_, opener) = LiveTab(app, webKit, workspace, window, space, "https://video.example/login");
         Assert.Equal(EngineKind.WebKit, CreatedOn(opener, chromiumBinding, webKitBinding));
 
-        // A tab, Peek or window the page opens runs on WebKit, though the site it heads to chose Chromium.
-        var tab = Guid.NewGuid();
-        app.Send(new OpenTab(workspace, window, space, tab, new TabContent(signIn, View: null, Title: null), TabPlacement.Current,
-            AfterTabId: null, Shows: true));
-        var opened = Guid.NewGuid();
-        app.Send(new OpenPage(opened, workspace, space, tab, window, OpenerPageId: opener));
-        var peek = Guid.NewGuid();
-        app.Send(new OpenPage(peek, workspace, space, null, window, TransientPresentation.Peek, OpenerPageId: opener));
-        app.Report(webKit, new PageOffered(Guid.NewGuid(), profile, opener, WindowId: null, SpaceId: null, signIn, Foreground: true));
-        var offered = Assert.Single(app.Drain().OfType<OfferedPageAdopted>()).PageId;
-        Assert.All(new[] { opened, peek }, page => Assert.Equal(EngineKind.WebKit, CreatedOn(page, chromiumBinding, webKitBinding)));
-        Assert.Equal(offered, Assert.IsType<AdoptOfferedPage>(webKitBinding.Commands[^1]).PageId);
+        // A window the page opens runs on WebKit, though the site it heads to chose Chromium.
+        Guid Offer() {
+            app.Report(webKit, new PageOffered(Guid.NewGuid(), profile, opener, WindowId: null, SpaceId: null, signIn, Foreground: true));
+            var page = Assert.Single(app.Drain().OfType<OfferedPageAdopted>()).PageId;
+            Assert.Equal(page, Assert.IsType<AdoptOfferedPage>(webKitBinding.Commands[^1]).PageId);
+            app.Report(webKit, new PageCreated(page));
+            return page;
+        }
+        EngineKind Hosting(Guid page) => app.Pages.Hosted(page)!.Engine.Kind;
+        var popup = Offer();
         Assert.DoesNotContain(chromiumBinding.Commands, command => command is AdoptOfferedPage);
 
-        // Its own navigations keep it there; an address the person asks for follows the site's choice.
-        app.Report(webKit, new PageCreated(opened));
-        app.Report(webKit, new NavigationStarted(opened, signIn, SameDocument: false));
-        Assert.DoesNotContain(chromiumBinding.Commands, command => command is CreatePage creation && creation.PageId == opened);
-        app.Send(new Navigate(opened, signIn));
-        Assert.Equal(new CheckBeforeUnload(opened), webKitBinding.Commands[^1]);
-        app.Report(webKit, new BeforeUnloadAnswered(opened, Proceeds: true));
-        Assert.Equal(new ClosePage(opened, KeepsState: true), webKitBinding.Commands[^1]);
+        // Its own navigations and redirects keep it there; an address the person asks for follows the site's choice.
+        app.Report(webKit, new NavigationStarted(popup, signIn, SameDocument: false));
+        app.Report(webKit, new PageStateChanged(popup, PageSnapshot.Blank with { PendingUrl = signIn }));
+        Assert.Equal(EngineKind.WebKit, Hosting(popup));
+        app.Send(new Navigate(popup, signIn));
+        Assert.Equal(new CheckBeforeUnload(popup), webKitBinding.Commands[^1]);
+        app.Report(webKit, new BeforeUnloadAnswered(popup, Proceeds: true));
+        Assert.Equal(new ClosePage(popup, KeepsState: true), webKitBinding.Commands[^1]);
         CarryNothing(app, (webKit, webKitBinding), (chromium, chromiumBinding));
-        Assert.Equal(opened, Assert.IsType<CreatePage>(chromiumBinding.Commands[^1]).PageId);
+        Assert.Equal(popup, Assert.IsType<CreatePage>(chromiumBinding.Commands[^1]).PageId);
+
+        // One a link without an opener opened follows the site's choice by itself.
+        var blank = Offer();
+        app.Send(new DetachPageFromOpener(blank));
+        app.Report(webKit, new NavigationStarted(blank, signIn, SameDocument: false));
+        Assert.Equal(EngineKind.Chromium, Hosting(blank));
+
+        // So does a link followed into a new tab, which a site with no choice leaves on the engine it was followed in.
+        Guid Follow(string url) {
+            var (tab, page) = (Guid.NewGuid(), Guid.NewGuid());
+            app.Send(new OpenTab(workspace, window, space, tab, new TabContent(url, View: null, Title: null), TabPlacement.Current,
+                AfterTabId: null, Shows: true));
+            app.Send(new OpenPage(page, workspace, space, tab, window, OpenerPageId: opener));
+            return page;
+        }
+        Assert.Equal(EngineKind.Chromium, Hosting(Follow(signIn)));
+        var followed = Follow("https://plain.example/");
+        Assert.Equal(EngineKind.WebKit, Hosting(followed));
+        app.Report(webKit, new PageCreated(followed));
+        app.Report(webKit, new NavigationStarted(followed, signIn, SameDocument: false));
+        Assert.Equal(EngineKind.Chromium, Hosting(followed));
+
+        // A Peek has no address until its link loads, and an agent's hidden copy stays on the engine of the page it copies.
+        var (peek, copy) = (Guid.NewGuid(), Guid.NewGuid());
+        foreach (var (page, presentation) in new[] { (peek, TransientPresentation.Peek), (copy, TransientPresentation.Hidden) }) {
+            app.Send(new OpenPage(page, workspace, space, null, window, presentation, OpenerPageId: opener));
+            Assert.Equal(EngineKind.WebKit, CreatedOn(page, chromiumBinding, webKitBinding));
+            app.Report(webKit, new PageCreated(page));
+            app.Report(webKit, new NavigationStarted(page, signIn, SameDocument: false));
+        }
+        Assert.Equal((EngineKind.Chromium, EngineKind.WebKit), (Hosting(peek), Hosting(copy)));
 
         // A page the person opens follows the site's choice, as does one whose opener the core no longer hosts.
         var (typed, orphaned) = (Guid.NewGuid(), Guid.NewGuid());
@@ -101,6 +130,113 @@ public sealed partial class BrowserContractsTests {
         app.Send(new ReleasePage(peek, KeepsState: false));
         app.Send(new OpenPage(orphaned, workspace, space, null, window, TransientPresentation.Peek, OpenerPageId: peek));
         Assert.All(new[] { typed, orphaned }, page => Assert.Equal(EngineKind.Chromium, CreatedOn(page, chromiumBinding, webKitBinding)));
+    }
+
+    /// A server's redirect reaches a site as a link to it does: youtube.com
+    /// goes to www.youtube.com, where the choice was made.
+    [Fact]
+    public void ARedirectToASiteChosenForAnotherEngineMovesThePageThereOnce() {
+        var (app, webKit, webKitBinding, page, _, _, space, _) = LivePage();
+        using var disposal = app;
+        var chromiumBinding = new RecordingEngine();
+        var chromium = app.RegisterEngine(new EngineRegistration(EngineKind.Chromium, EngineCapability.Required, IsDefault: false),
+            chromiumBinding.Run);
+        const string typed = "https://youtube.com/", reached = "https://www.youtube.com/";
+        app.Send(new ChooseSiteEngine(space, new WebAddress(reached).Origin!, EngineKind.Chromium));
+        app.Send(new Navigate(page, typed));
+        app.Report(webKit, new NavigationStarted(page, typed, SameDocument: false));
+        app.Report(webKit, new PageStateChanged(page, PageSnapshot.Blank with { PendingUrl = typed }));
+        Assert.Equal(EngineKind.WebKit, app.Pages.Hosted(page)!.Engine.Kind);
+        app.Report(webKit, new PageStateChanged(page, PageSnapshot.Blank with { PendingUrl = reached }));
+        Assert.Equal(new ClosePage(page, KeepsState: true), webKitBinding.Commands[^1]);
+        app.Report(webKit, new PageStateChanged(page, PageSnapshot.Blank with { PendingUrl = reached }));
+        CarryNothing(app, (webKit, webKitBinding), (chromium, chromiumBinding));
+        app.Report(chromium, new PageCreated(page));
+        Assert.Equal([new LoadPage(page, reached)], chromiumBinding.Commands.OfType<LoadPage>());
+
+        // Reloaded in WebKit, it stays there on the site, redirects included.
+        app.Send(new RehostPage(page, EngineKind.WebKit));
+        app.Report(chromium, new BeforeUnloadAnswered(page, Proceeds: true));
+        CarryNothing(app, (webKit, webKitBinding), (chromium, chromiumBinding));
+        app.Report(webKit, new PageCreated(page));
+        app.Report(webKit, new PageStateChanged(page, PageSnapshot.Blank with { PendingUrl = reached + "feed" }));
+        Assert.Equal(EngineKind.WebKit, app.Pages.Hosted(page)!.Engine.Kind);
+    }
+
+    /// An address typed again is a new navigation, though the page's history
+    /// holds it, and its redirect moves the page. A swipe back to it does not.
+    [Fact]
+    public void ATypedAddressThePageVisitedBeforeStillFollowsItsRedirectToAnotherEngine() {
+        var (app, webKit, _, page, _, _, space, _) = LivePage();
+        using var disposal = app;
+        app.RegisterEngine(new EngineRegistration(EngineKind.Chromium, EngineCapability.Required, IsDefault: false), _ => { });
+        const string typed = "https://youtube.com/", reached = "https://www.youtube.com/", shown = "https://plain.example/";
+        app.Send(new ChooseSiteEngine(space, new WebAddress(reached).Origin!, EngineKind.Chromium));
+        EngineKind RedirectedFrom(string url) {
+            app.Report(webKit, new NavigationStarted(page, url, SameDocument: false));
+            app.Report(webKit, new PageStateChanged(page, PageSnapshot.Blank with { Url = shown, PendingUrl = url }));
+            app.Report(webKit, new PageStateChanged(page, PageSnapshot.Blank with { Url = shown, PendingUrl = reached }));
+            return app.Pages.Hosted(page)!.Engine.Kind;
+        }
+        app.Send(new Navigate(page, shown));
+        app.Report(webKit, new NavigationStarted(page, shown, SameDocument: false));
+        app.Report(webKit, new NavigationCommitted(page, shown, SameDocument: false));
+        app.Report(webKit, new PageHistoryReported(page,
+            [new PageHistoryEntry(Guid.NewGuid(), typed, ""), new PageHistoryEntry(Guid.NewGuid(), shown, "")], 1));
+
+        Assert.Equal(EngineKind.WebKit, RedirectedFrom(typed));
+        app.Send(new Navigate(page, typed));
+        Assert.Equal(EngineKind.Chromium, RedirectedFrom(typed));
+    }
+
+    /// Two sites that redirect to each other from different engines move the
+    /// page once, and its next navigation may move it again.
+    [Fact]
+    public void SitesThatRedirectToEachOtherFromDifferentEnginesMoveThePageOnce() {
+        var (app, webKit, webKitBinding, page, _, _, space, _) = LivePage();
+        using var disposal = app;
+        var chromiumBinding = new RecordingEngine();
+        var chromium = app.RegisterEngine(new EngineRegistration(EngineKind.Chromium, EngineCapability.Required, IsDefault: false),
+            chromiumBinding.Run);
+        const string first = "https://first.example/", second = "https://second.example/";
+        app.Send(new ChooseSiteEngine(space, new WebAddress(first).Origin!, EngineKind.WebKit));
+        app.Send(new ChooseSiteEngine(space, new WebAddress(second).Origin!, EngineKind.Chromium));
+        EngineKind Hosting() => app.Pages.Hosted(page)!.Engine.Kind;
+        // Each engine starts the load it is given and is redirected to the other site.
+        int Redirect() {
+            int moves = 0;
+            while (moves < 10) {
+                var (kind, engine, from, to) = Hosting() == EngineKind.WebKit ? (EngineKind.WebKit, webKit, first, second)
+                    : (EngineKind.Chromium, chromium, second, first);
+                app.Report(engine, new NavigationStarted(page, from, SameDocument: false));
+                app.Report(engine, new PageStateChanged(page, PageSnapshot.Blank with { PendingUrl = from }));
+                app.Report(engine, new PageStateChanged(page, PageSnapshot.Blank with { PendingUrl = to }));
+                if (Hosting() == kind) break;
+                moves++;
+                CarryNothing(app, (webKit, webKitBinding), (chromium, chromiumBinding));
+                app.Report(kind == EngineKind.WebKit ? chromium : webKit, new PageCreated(page));
+            }
+            return moves;
+        }
+        app.Send(new Navigate(page, first));
+        Assert.Equal(1, Redirect());
+        Assert.Equal(EngineKind.Chromium, Hosting());
+
+        // The chain goes on within Chromium. Once a document ends it, a redirect may move the page again.
+        app.Report(chromium, new PageStateChanged(page, PageSnapshot.Blank with { PendingUrl = second }));
+        app.Report(chromium, new PageStateChanged(page, PageSnapshot.Blank with { PendingUrl = first }));
+        Assert.Equal(EngineKind.Chromium, Hosting());
+        app.Report(chromium, new NavigationCommitted(page, second, SameDocument: false));
+        app.Report(chromium, new PageStateChanged(page, PageSnapshot.Blank with { Url = second }));
+        app.Report(chromium, new NavigationStarted(page, "https://plain.example/", SameDocument: false));
+        app.Report(chromium, new PageStateChanged(page, PageSnapshot.Blank with { PendingUrl = first }));
+        Assert.Equal(EngineKind.WebKit, Hosting());
+
+        // So may one of an address the person asks for before any document came.
+        CarryNothing(app, (webKit, webKitBinding), (chromium, chromiumBinding));
+        app.Report(webKit, new PageCreated(page));
+        app.Send(new Navigate(page, first));
+        Assert.Equal(1, Redirect());
     }
 
     [Fact]

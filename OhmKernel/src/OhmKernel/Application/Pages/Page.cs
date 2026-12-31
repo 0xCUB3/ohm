@@ -64,10 +64,15 @@ internal sealed class Page {
     /// Whether another page opened this one: a script's window, a link to a
     /// new tab or window, a link the person followed into a new tab, Peek or
     /// split, or an extension's tab or window, whose opener is the extension.
-    /// Such a page runs on its opener's engine, the site's engine choice moves
-    /// it only when the person asks for an address in it, and it may close
-    /// itself.
+    /// Such a page may close itself.
     public bool OpenedByPage { get; }
+
+    /// Whether the page stays on its opener's engine wherever it goes, since a
+    /// move would cut the tie between their documents, as it would a sign-in
+    /// window's `window.opener`. The site's engine choice moves it only when
+    /// the person asks for an address in it. A page that opened from a link
+    /// has no such tie and follows each site's choice.
+    public bool StaysWithOpener { get; private set; }
 
     /// The tab that opened this page's tab, while that tab is an open tab: a
     /// link followed into a new tab or split, from a page or from a chat in
@@ -276,6 +281,23 @@ internal sealed class Page {
     /// choice still moves the page.
     private SiteOrigin? keptSite;
 
+    /// Whether a redirect of the page's navigation may still move it to the
+    /// engine chosen for the site it reaches, until the navigation ends.
+    private enum RedirectCourse {
+        /// It may.
+        Open,
+        /// It may, and the page was asked to load an address, so the
+        /// navigation that starts next is new, even to an entry it holds.
+        Asked,
+        /// The navigation goes back or forward, and a move would drop the
+        /// entries ahead.
+        Retracing,
+        /// A redirect moved the page already. Two sites that redirect to each
+        /// other from different engines would move it forever.
+        Crossed
+    }
+    private RedirectCourse course;
+
     /// Why the page moved to another engine, each reason once.
     private readonly HashSet<RehostReason> movedFor = [];
 
@@ -304,7 +326,7 @@ internal sealed class Page {
         TabId = tabId;
         WindowId = windowId;
         Transient = transient;
-        OpenedByPage = openedByPage;
+        OpenedByPage = StaysWithOpener = openedByPage;
         OpenerTabId = openerTabId;
         SignIn = signIn is { Stage: not SignInStage.None } ? signIn : new(id);
     }
@@ -334,6 +356,9 @@ internal sealed class Page {
         WindowId = windowId;
     }
 
+    /// A link opened the page, so nothing ties it to its opener's engine.
+    public void LeaveOpenersEngine() => StaysWithOpener = false;
+
     /// The page moves to `engine` for `reason`, and `engine` opens it anew and
     /// loads `address` once it has created it. Nothing the old engine showed
     /// stays but the page's history, and the page shows itself heading to
@@ -343,6 +368,22 @@ internal sealed class Page {
         History.Leave(engine.Kind, address);
         Arrive(engine, address, load: address, entry: null);
     }
+
+    /// A navigation to another document started at `url`. One that starts on
+    /// the engine a redirect moved the page to goes on with that redirect.
+    public void Start(string url) {
+        if (course == RedirectCourse.Asked ? History.Replays(url) : History.Retraces(url)) course = RedirectCourse.Retracing;
+        else if (course != RedirectCourse.Crossed) course = RedirectCourse.Open;
+    }
+
+    /// Whether a redirect may move the page to another engine.
+    public bool FollowsRedirects => course is RedirectCourse.Open or RedirectCourse.Asked;
+
+    /// A redirect moved the page to the engine it is on now.
+    public void Cross() => course = RedirectCourse.Crossed;
+
+    /// Whether a redirect moved the page during the navigation under way.
+    public bool Crossed => course == RedirectCourse.Crossed;
 
     /// The page goes back or forward to a history entry another engine held,
     /// and `engine` opens it anew, heading to `address`: restoring the
@@ -386,6 +427,7 @@ internal sealed class Page {
         Engine = engine;
         Phase = PagePhase.Opening;
         keptSite = null;
+        course = RedirectCourse.Open;
         rehostedAddress = load;
         rehostedEntry = entry;
         shown = PageSnapshot.Blank with { PendingUrl = address };
@@ -471,6 +513,7 @@ internal sealed class Page {
             failure = null;
             httpFallback = null;
             stoppedUnseen = null;
+            course = RedirectCourse.Open;
             Documents++;
             if (PublishesSiteControlDocument) {
                 siteControlRevision++;
@@ -530,6 +573,7 @@ internal sealed class Page {
         record = null;
         failure = reason;
         httpFallback = null;
+        course = RedirectCourse.Open;
         shown = shown with { PendingUrl = null };
     }
 
@@ -547,6 +591,7 @@ internal sealed class Page {
         httpFallback = null;
         crashes = 0;
         stoppedUnseen = null;
+        course = RedirectCourse.Asked;
         loadedAt = Interlocked.Increment(ref loads);
         shown = shown with { PendingUrl = url };
     }

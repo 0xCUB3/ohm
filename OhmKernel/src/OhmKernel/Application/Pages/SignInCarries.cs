@@ -4,14 +4,14 @@ using OhmKernel.Domain;
 namespace OhmKernel.Application;
 
 /// Takes a site's sign-in along as a page moves between engines, which keep
-/// their cookies apart. Before the engine a page enters creates it, that engine
-/// takes the cookies the one it leaves keeps for the site the page heads to,
-/// and for the hosts that keep its sign-in (`SignInSite`), in the page's own
-/// profile. Nothing is carried for a private page, for a profile a locked Space
-/// holds or a Space being deleted, or for any other site, and nothing is ever
-/// removed. The cookies pass through memory only: no change, query or record
-/// holds one, so no page, extension or agent sees them. Whatever happens to a
-/// carry, its page opens.
+/// their cookies apart, or opens on the one its site is chosen for. Before the
+/// engine a page enters creates it, that engine takes the cookies the one it
+/// leaves keeps for the site the page heads to, and for the hosts that keep
+/// its sign-in (`SignInSite`), in the page's own profile. Nothing is carried
+/// for a private page, for a profile a locked Space holds or a Space being
+/// deleted, or for any other site, and nothing is ever removed. The cookies
+/// pass through memory only: no change, query or record holds one, so no page,
+/// extension or agent sees them. Whatever happens to a carry, its page opens.
 internal sealed class SignInCarries(Device device, DataDeletions deletions, IIdSource ids, IClock clock) {
     #region Types
 
@@ -38,11 +38,13 @@ internal sealed class SignInCarries(Device device, DataDeletions deletions, IIdS
 
     #region Actions - Carrying
 
-    /// Starts taking the sign-in for `url` from `left`, where `page` is live,
-    /// to `entered`, unless none may go. The page showed `document` there. True
-    /// when the page must wait for it before its new engine creates it.
+    /// Starts taking the sign-in for `url` from `left`, where `page` is live or
+    /// would have opened, to `entered`, unless none may go. The page, or the
+    /// one whose link opened it, showed `document` there. True when the page
+    /// must wait for it before its new engine creates it.
     public bool Begin(Page page, Engine left, Engine entered, string? url, string? document, Action<Engine, EngineCommand> issue) {
-        if (SignInSite.Of(url) is not { } site || !MayCarry(page)) return false;
+        // A retired engine drops the reading, and the page would wait for its answer forever.
+        if (left.IsRetired || SignInSite.Of(url) is not { } site || !MayCarry(page)) return false;
         var carry = new Carry(page, left, entered, site, leavesSite: SignInSite.Of(document)?.Host == site.Host);
         foreach (var engine in new[] { left, entered }) {
             var reading = ids.Next();
@@ -115,22 +117,17 @@ internal sealed class SignInCarries(Device device, DataDeletions deletions, IIdS
         bool leavesSite, DateTimeOffset now) =>
         [.. new[] { false, true }.SelectMany(elsewhere => {
             SiteCookie[] left = [.. kept.Where(cookie => site.SignsInElsewhere(cookie) == elsewhere && !(cookie.Expires <= now))];
-            SiteCookie[] entered = [.. held.Where(cookie => site.SignsInElsewhere(cookie) == elsewhere)];
-            return Replaces(left, entered, leavesSite && !elsewhere) ? left.Select(cookie => cookie.Over(entered)).Except(entered) : [];
+            SiteCookie[] entered = [.. held.Where(cookie => site.SignsInElsewhere(cookie) == elsewhere && !(cookie.Expires <= now))];
+            return Replaces(left, entered, site, leavesSite && !elsewhere) ? left.Select(cookie => cookie.Over(entered)).Except(entered) : [];
         })];
 
     /// Whether the cookies of the engine a page leaves replace those of the one
-    /// it enters. A sign-in shows as a cookie only the server reads, so the
-    /// engine with one the other lacks, and lacking none of the other's, is
-    /// the one signed in. Otherwise the engine the person was using the site in
-    /// has the newer session: the one the page leaves when it showed the site
-    /// there, and the one it enters, if it knows the site at all, when not.
-    private static bool Replaces(SiteCookie[] left, SiteCookie[] entered, bool leavesSite) {
-        var leftSecrets = left.Where(cookie => cookie.HttpOnly).Select(cookie => cookie.Identity).ToHashSet();
-        var enteredSecrets = entered.Where(cookie => cookie.HttpOnly).Select(cookie => cookie.Identity).ToHashSet();
-        return leavesSite ? !leftSecrets.IsProperSubsetOf(enteredSecrets)
-            : entered.Length == 0 || enteredSecrets.IsProperSubsetOf(leftSecrets);
-    }
+    /// it enters. The only engine signed in wins (`SignInSite.SignsInOnlyWith`).
+    /// Otherwise the engine the person was using the site in has the newer
+    /// session: the one the page leaves when it showed the site there, and the
+    /// one it enters, if it knows the site at all, when not.
+    private static bool Replaces(SiteCookie[] left, SiteCookie[] entered, SignInSite site, bool leavesSite) =>
+        leavesSite ? !site.SignsInOnlyWith(entered, left) : entered.Length == 0 || site.SignsInOnlyWith(left, entered);
 
     #endregion
 }

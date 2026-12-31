@@ -576,16 +576,19 @@ engine.
   site the tab shows, when that engine is registered, and otherwise on the
   default engine. A restore state kept by one engine is never handed to
   another.
-- **Opened pages keep their opener's engine.** A page another page opened runs
-  on its opener's engine, whatever the site's choice: a script's window, a
-  `target=_blank` link or form, a popup, a link the person follows into a new
-  tab with a modifier or the context menu, and the Peek or split a link opens.
-  `OpenPage` names such a page's opener (`OpenerPageId`), and a page an engine
-  opened by itself (`PageOffered`) stays on that engine. A link followed from
-  a chat names the Ask tab instead (`OpenerTabId`), which has no engine to
-  keep; going back past the new tab's first page returns to it. The site's choice and
-  the default engine apply to pages the person opens: typed addresses,
-  bookmarks and links from other apps.
+- **Windows keep their opener's engine; links follow the site.** A page an
+  engine opened by itself (`PageOffered`), such as a script's window, a form's
+  or a popup, runs on its opener's engine, whatever the site's choice, because
+  `window.opener` never crosses engines. A link the person follows into a new
+  tab, a Peek or a split has no such tie: `OpenPage` names its opener
+  (`OpenerPageId`), and the page opens on the engine chosen for its site, or
+  on its opener's when none is. A plain `target=_blank` link gives its page no
+  opener either, which WebKit's binding tells the core once the page is adopted
+  (`DetachPageFromOpener`); Chromium's cannot say so yet, and its page stays. A
+  link followed from a chat names the Ask tab instead (`OpenerTabId`), which
+  has no engine; going back past the new tab's first page returns to it. The
+  default engine applies to pages the person opens: typed addresses, bookmarks
+  and links from other apps.
 - **Moving a page.** `RehostPage(page, engine, remembersSite)` checks the page's
   `beforeunload` decision before closing it on its engine,
   takes the site's sign-in along, creates it on the other in the same profile and window, and loads the address it showed once
@@ -594,9 +597,12 @@ engine.
   behind, and the questions its old engine asked end. A load the person asks
   for toward a site
   chosen for another engine moves the page there the same way, and so does a
-  navigation the document starts in a page no other page opened; a page
-  another page opened stays with its opener's engine, which keeps a sign-in
-  window's redirects inside it. Every move publishes
+  navigation the document starts or a server redirects, as `youtube.com` does
+  to `www.youtube.com`; a window with an opener stays on its opener's engine,
+  which keeps a sign-in window's redirects inside it. A redirect moves the page
+  once in a navigation, so two sites that redirect to each other from different
+  engines end as they would on one, and never moves one that goes back or
+  forward. Every move publishes
   `PageRehosted(page, space, origin, from, to, reason)`.
   A page the person moved without `remembersSite` stays on its engine while it
   stays on the site, whatever engine the site is chosen for; another site's
@@ -649,15 +655,23 @@ engine.
   YouTube does at accounts.google.com, also takes the cookies a request to that
   host carries (`SignInSite`). Nothing else leaves an engine, and nothing is
   removed from either.
+  - *Opening on the chosen engine:* a new page that opens on its site's engine
+    rather than the one it would have used takes the sign-in along too, when
+    that other engine runs in the app and the chosen one creates its pages in
+    its own time, as Chromium does beside WebKit. A tab that comes back with
+    its history does not.
   - *When both keep some:* the engine with an HttpOnly cookie the other lacks,
     and lacking none of the other's, is the one signed in, and its cookies stand.
+    YouTube gives every visitor HttpOnly cookies, so only its and Google's
+    session cookies decide there (`SignInSite`).
     Between equals the engine the person was using the site in wins: the one the
     page leaves when it showed the site there, the one it enters otherwise. The
     site and its sign-in hosts are decided apart, so moving a YouTube page never
     replaces another Google account.
   - *Never:* for a private page, a profile a locked Space holds, a Space being
     deleted, or while website data is being cleared, which also ends a carry
-    under way. The rule is checked again before the write.
+    under way. The rule is checked again before the write. A write waiting for
+    Chromium to start goes when an erasure is answered without starting it.
   - *Who sees them:* the two engines and the core, in memory. No change, query,
     record or log holds a cookie, so no page, extension or agent is shown one.
     An engine always answers, with nothing when it cannot read, so the page
