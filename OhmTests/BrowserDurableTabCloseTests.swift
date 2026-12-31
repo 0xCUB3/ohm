@@ -9,12 +9,19 @@ final class BrowserDurableTabCloseTests: XCTestCase {
         let gate = DeferredDismissal()
         context.browser.family.pageDismissalAuthorizer = gate
         let original = context.browser.sessionSeed
-        XCTAssertFalse(context.browser.closeTab(context.tab.id))
+        var results: [Bool] = []
+        func requestClose() -> Bool {
+            context.browser.closeTab(context.tab.id, in: context.assignment.spaceID) { results.append($0) }
+        }
+        XCTAssertFalse(requestClose())
+        XCTAssertTrue(results.isEmpty)
         XCTAssertEqual(context.browser.sessionSeed, original)
         XCTAssertFalse(gate.resolve(false))
+        XCTAssertEqual(results, [false])
         XCTAssertEqual(context.browser.sessionSeed, original)
-        XCTAssertFalse(context.browser.closeTab(context.tab.id))
+        XCTAssertFalse(requestClose())
         XCTAssertTrue(gate.resolve(true))
+        XCTAssertEqual(results, [false, true])
         XCTAssertFalse(context.browser.shownSpace!.tabs.contains(context.tab.id))
         XCTAssertTrue(context.browser.shownSpace!.archive.contains(tabID: context.tab.id))
     }

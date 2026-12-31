@@ -238,13 +238,12 @@ struct OrbitTopbarView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
-    @State private var isPointerInside = false
-    /// Preserves tab widths while closing under the pointer so the next close button lands under it.
-    @State private var heldCount: Int?
+    @State private var closeHold = OrbitTabCloseHold()
     @State private var hasAppeared = false
     @State private var structureCache = TopbarStructureCache()
     @State private var hover = OrbitStripHover()
 
+    private var heldCount: Int? { closeHold.heldCount }
     private var motion: Animation? { OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion) }
     private var layoutMode: OrbitTabRowView.LayoutMode { compact ? .compact : .topbar }
 
@@ -301,15 +300,16 @@ struct OrbitTopbarView: View {
 
     /// Keeps the tabs' widths while they close under the pointer.
     private func followingPointer(_ strip: some View, over stripModel: OrbitTabStripModel) -> some View {
-        strip
-            .onHover { inside in
-                isPointerInside = inside
-                if !inside { heldCount = nil }
+        let identity = OrbitTabCloseHold.Strip(spaceID: stripModel.space.id, entries: stripModel.entryIDs)
+        return
+            strip
+            .environment(closeHold)
+            .background {
+                OrbitTabCloseHold.Anchor(hold: closeHold, windowID: model.windowID)
+                    .frame(height: compact ? OrbitCompactTabLayout.height : OrbitTabTrack.height)
             }
-            .onChange(of: stripModel.entryIDs) { old, new in
-                let next = isPointerInside && new.count < old.count ? max(heldCount ?? 0, old.count) : nil
-                if heldCount != next { heldCount = next }
-            }
+            .onChange(of: identity) { old, new in closeHold.changed(from: old, to: new) }
+            .onDisappear { closeHold.clear() }
     }
 
     /// The pins on show and those a menu has. In the compact strip the selected one always shows.

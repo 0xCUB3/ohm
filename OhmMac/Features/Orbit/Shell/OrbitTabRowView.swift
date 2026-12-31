@@ -430,6 +430,7 @@ struct BrowserTabCloseButton: View {
     let height: CGFloat
     /// Whether it is Safari's filled circle, as in the compact strip, which places it itself.
     var isCompact = false
+    @Environment(OrbitTabCloseHold.self) private var closeHold: OrbitTabCloseHold?
 
     private var size: CGFloat { isCompact ? OrbitCompactTabLayout.closeSize : 24 }
 
@@ -437,7 +438,7 @@ struct BrowserTabCloseButton: View {
 
     var body: some View {
         Button {
-            OrbitTabActions.close(tab: tab, in: space, model: model)
+            OrbitTabActions.close(tab: tab, in: space, model: model, closeHold: closeHold)
         } label: {
             if isCompact {
                 Image(systemName: "xmark.circle.fill").foregroundStyle(Color.primary)
@@ -1165,9 +1166,12 @@ enum OrbitTabActions {
         model.pages.select()
     }
 
-    static func close(tab: TabStateModel, in space: SpaceModel, model: BrowserRootModel) {
+    static func close(
+        tab: TabStateModel, in space: SpaceModel, model: BrowserRootModel, closeHold: OrbitTabCloseHold? = nil
+    ) {
         let assignment = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
         if tab.placement.isDurable {
+            closeHold?.clear()
             if tab.nativeContent != nil {
                 model.browser.dismissNativeTab(tab.id, matching: BrowserSpaceRuntimeAssignment(space: space))
                 model.pages.select()
@@ -1179,7 +1183,8 @@ enum OrbitTabActions {
             return
         }
         let hadResidentPage = model.pages.residentPage(matching: assignment) != nil
-        if model.browser.closeTab(tab.id, in: space.id) && !hadResidentPage {
+        let completion: @MainActor (Bool) -> Void = closeHold?.clicked(tab.id) ?? { @MainActor _ in }
+        if model.browser.closeTab(tab.id, in: space.id, completion: completion) && !hadResidentPage {
             model.pages.reconcile()
             model.pages.select()
         }
