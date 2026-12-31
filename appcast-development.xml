@@ -3,9 +3,18 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
 --><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/" version="2.0">
   <channel>
     <title>Ohm Development Updates</title>
-    <link>https://github.com/0xCUB3/ohm/releases/tag/v0.11.244-build195</link>
+    <link>https://github.com/0xCUB3/ohm/releases/tag/v0.11.245-build196</link>
     <description>Signed development builds of Ohm for macOS.</description>
     <language>en</language>
+    <item>
+      <title>Ohm 0.11.245 (Build 196)</title>
+      <pubDate>Thu, 31 Dec 2026 18:33:01 +0000</pubDate>
+      <sparkle:version>196</sparkle:version>
+      <sparkle:shortVersionString>0.11.245</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<ul><li>Opening youtube.com from the address bar or a bookmark no longer shows YouTube signed out while you're still signed in, including across chained cached redirects. Thanks to Zaahir (@zaahiral).</li><li>Fixed main-frame web responses without an HTTP status triggering spurious HTML file downloads. Thanks to Zaahir (@zaahiral).</li></ul>]]></description>
+      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/v0.11.245-build196/Ohm-0.11.245-b196-9d4c1fc5-arm64.dmg" sparkle:edSignature="fbaM3MrlaM1ov52Pe0NR7ZGxYPU18nZHTLCVdmp7Fp1VWNYSxZh5OI770S6/st45sMSB79rNiT9GWxXtr2rkCg==" length="241181796" type="application/octet-stream"></enclosure>
+    </item>
     <item>
       <title>Ohm 0.11.244 (Build 195)</title>
       <pubDate>Thu, 31 Dec 2026 16:51:59 +0000</pubDate>
@@ -123,6 +132,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: D8LDJVr+axSOwkidkzuPpnhPzJXICMICQizQexqKqT2AlC695iEh7pDownr2cyhqg1HsxFJhy3Napc1FqAmRAQ==
-length: 15496
+edSignature: MjjEkV4l9RhsSdml3nzpelhBfAOOJFhXciLROizGR4adEDPCSJLwBIrQ4N3eTYxZej+AqU0DhA+ataqkVKrbDg==
+length: 16502
 -->
