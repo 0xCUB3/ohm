@@ -1068,8 +1068,16 @@ final class OhmMacComputer: Sendable {
             let name =
                 Self.string(el, kAXTitleAttribute) ?? Self.string(el, kAXDescriptionAttribute)
                 ?? ((isSec || isField) ? nil : Self.string(el, kAXValueAttribute)) ?? ""
+            let paymentRole =
+                switch role {
+                case _ where isField: "textbox"
+                case kAXPopUpButtonRole: "button"
+                case kAXRadioButtonRole: "radio"
+                case kAXImageRole: "img"
+                default: role.hasPrefix("AX") ? String(role.dropFirst(2)).lowercased() : role.lowercased()
+                }
             return AgentPaymentCheck.Control(
-                name: name, role: isField ? "textbox" : role == "AXLink" ? "link" : "button",
+                name: name, role: paymentRole,
                 isSubmit: defaultBtn.map { CFEqual(el, $0) } ?? false)
         }
 

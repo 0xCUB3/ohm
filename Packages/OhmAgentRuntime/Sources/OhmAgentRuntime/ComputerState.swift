@@ -527,7 +527,17 @@ public enum ComputerPaymentWeigher {
     ) -> Bool {
         let check = AgentPaymentCheck(url: "", title: windowTitle, text: shownText, hasCardFields: hasCardFields)
         if controls.isEmpty { return check.pays(action: "click", text: nil, control: nil) }
-        return controls.contains { !$0.name.isEmpty && check.pays(action: "click", text: nil, control: $0) }
+        // AX can put the only label on a child of an otherwise unnamed button or menu item.
+        var insideButton = false
+        for control in controls.reversed() {
+            if control.role == "button" || control.role == "menuitem" { insideButton = true }
+            guard !control.name.isEmpty else { continue }
+            let target =
+                insideButton && ["statictext", "img", "group"].contains(control.role)
+                ? AgentPaymentCheck.Control(name: control.name, role: "button", isSubmit: control.isSubmit) : control
+            if check.pays(action: "click", text: nil, control: target) { return true }
+        }
+        return false
     }
 
     /// Checks whether pressing Return/Enter/Space (or typing a newline) pays given focused and default buttons.

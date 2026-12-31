@@ -138,6 +138,60 @@ struct AgentPaymentCheckTests {
         #expect(!pays(card, "Cancel"))
     }
 
+    @Test("Opening a message doesn't act on payment words in its subject or preview")
+    func inboxRows() {
+        let preview =
+            "Collapsed Has attachments Alexander Skula Pay Period 11/22-12/5 + Important Dates 11/30/2026 "
+            + "...True ups will be processed on the first payroll in January. Monday, December 21st - "
+            + "Workday time tracking training:11AM CST....Global Payroll and HR Operations Manager"
+        let inbox = AgentPaymentCheck(
+            url: "https://outlook.cloud.microsoft/mail/inbox", title: "Inbox", text: preview, hasCardFields: false)
+        for role in ["option", "listitem", "row", "button", "div"] {
+            #expect(!pays(inbox, preview, role: role, submit: false), "\(role)")
+        }
+        let mail = AgentPaymentCheck(
+            url: "https://mail.google.com/mail/u/0/", title: "Inbox", text: "Unread", hasCardFields: false)
+        for role in [
+            "option", "listitem", "row", "treeitem", "gridcell", "cell", "tab", "article", "document", "heading",
+            "paragraph", "note", "region", "img", "statictext", "group", "tr", "td", "li",
+        ] {
+            #expect(!pays(inbox, "Sale ends today! Buy now", role: role, submit: false), "\(role)")
+            #expect(!pays(mail, "Invoice reminder: Pay now", role: role, submit: false), "\(role)")
+            #expect(!pays(mail, "Place order", role: role, submit: false), "\(role)")
+        }
+    }
+
+    @Test("Payroll terms and prose aren't pay actions even on clickable containers")
+    func mentionsOfPay() {
+        for name in [
+            "Pay period", "Pay stub", "View pay stubs", "Pay rate", "Pay scale", "Pay grade", "Pay date", "Pay day",
+            "Pay slip", "Pay check", "Pay raise", "Pay cut", "Pay gap", "Pay equity", "Pay wall", "Pay attention",
+            "Pay off", "The team will discuss how much we pay employees at the meeting next week",
+            "Here is the report for our annual survey on pay 2026 edition",
+        ] {
+            #expect(!pays(Self.article, name, submit: false), "\(name)")
+        }
+    }
+
+    @Test("Payment buttons, custom controls, submits and checkouts still ask for approval")
+    func paymentControls() {
+        for name in [
+            "Pay", "Pay $12", "Pay $49.99 now", "Apple Pay", "Google Pay", "Shop Pay", "Click to pay",
+            "Confirm and Pay", "Pay with Card", "Place order", "Buy now", "Pay now", "Pay off $45",
+            "Use the saved card ending in 1234 to pay USD 50 for delivery",
+        ] {
+            #expect(pays(Self.article, name, submit: false), "\(name)")
+            #expect(pays(Self.article, name, submit: true), "\(name)")
+        }
+        #expect(pays(Self.article, "Pay $19", role: "div", submit: false))
+        #expect(pays(Self.article, "Pay now", role: "option", submit: true))
+        #expect(pays(Self.checkout, "Confirm", role: "row", submit: false))
+        #expect(pays(Self.checkout, "Place order", role: "group", submit: false))
+        let plan = AgentPaymentCheck(
+            url: "https://app.example/plans", title: "Plans", text: "Pro $10/month", hasCardFields: false)
+        #expect(pays(plan, "Subscribe", submit: false))
+    }
+
     @Test("Words that say they pay count anywhere, and links that only name payments don't")
     func words() {
         #expect(pays(Self.article, "Buy now"))

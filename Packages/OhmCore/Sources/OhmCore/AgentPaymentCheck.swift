@@ -22,6 +22,19 @@ public struct AgentPaymentCheck: Sendable {
 
     // MARK: - Static Variables
 
+    /// A row or its contents can quote an entire message, including the text of buttons inside it.
+    /// PageProbe uses the tag name when there's no explicit role.
+    private static let contentRoles: Set<String> = [
+        "option", "listitem", "row", "treeitem", "gridcell", "cell", "tab", "radio", "article", "document",
+        "heading", "paragraph", "note", "region", "img", "statictext", "group", "list", "outline", "table",
+        "li", "tr", "td", "th", "p",
+    ]
+    /// Words that change the meaning of the preceding "pay", as in "view pay stubs".
+    private static let nonPaymentWordsAfterPay: Set<String> = [
+        "period", "periods", "stub", "stubs", "rate", "rates", "scale", "scales", "grade", "grades", "date", "dates",
+        "day", "days", "slip", "slips", "check", "checks", "raise", "raises", "cut", "cuts", "gap", "gaps", "equity",
+        "wall", "walls", "attention", "off",
+    ]
     /// Commits money whatever the page around it says.
     private static let payingPhrases = [
         "pay now", "pay with", "pay and", "pay using", "pay for", "pay by", "proceed to pay", "buy now", "buy it now",
@@ -46,7 +59,7 @@ public struct AgentPaymentCheck: Sendable {
         "購入", "注文を確定", "支払", "お支払", "立即购买", "支付", "付款", "提交订单", "立即購買", "구매하기", "결제",
     ]
     /// Commits money when it starts a button's name, but is a plain word in a link such as "Buy online".
-    private static let payingVerbs = ["pay", "buy", "purchase", "donate", "tip", "checkout with", "kaufen", "bezahlen"]
+    private static let payingVerbs = ["buy", "purchase", "donate", "tip", "checkout with", "kaufen", "bezahlen"]
     /// Starts a paid plan on a page that sells one, and is harmless on a newsletter or a channel.
     private static let subscribingVerbs = [
         "subscribe", "renew", "upgrade", "start trial", "start free trial", "start my free trial", "try free",
@@ -103,6 +116,8 @@ public struct AgentPaymentCheck: Sendable {
     private static let amountPattern =
         #"(?:[$€£¥₹₩₽₺₫฿]|\b(?:USD|EUR|GBP|CAD|AUD|CHF|JPY|INR|SEK|NOK|DKK|PLN|BRL|MXN)\s?)\s?\d[\d.,]*|\b\d[\d.,]*\s?(?:[€£¥₽₺₫₩]|zł|kr|USD|EUR|GBP|CHF)"#
     private static let amountRx = try! NSRegularExpression(pattern: amountPattern, options: .caseInsensitive)
+    private static let payAmountRx = try! NSRegularExpression(
+        pattern: #"\bpay\s+(?:off\s+)?(?:"# + amountPattern + ")", options: .caseInsensitive)
     private static let totalRx = try! NSRegularExpression(
         pattern: #"(?:total|amount due|due today|to pay|you pay|charged)[^\d$€£¥]{0,40}("# + amountPattern + ")",
         options: .caseInsensitive)
@@ -183,22 +198,25 @@ public struct AgentPaymentCheck: Sendable {
         default: return false
         }
         guard let control else { return isCheckout }
-        let name = Self.words(control.name).joined(separator: " ")
-        let padded = " \(name) "
         let role = control.role.lowercased()
         // Enter in a field submits its form.
         if ["textbox", "searchbox", "combobox", "spinbutton"].contains(role) {
             return action != "click" && role != "searchbox" && isCheckout && !undoes
         }
+        if !control.isSubmit, Self.contentRoles.contains(role), !isCheckout { return false }
+        let words = Self.words(control.name)
+        let name = words.joined(separator: " ")
+        let padded = " \(name) "
         if Self.payingPhrases.contains(where: { padded.contains(" \($0) ") })
             || Self.payingPhrasesWithoutSpaces.contains(where: { control.name.contains($0) })
         {
-            return Self.undoingWords.isDisjoint(with: [name.split(separator: " ").first.map(String.init) ?? ""])
+            return !Self.undoingWords.contains(words.first ?? "")
         }
-        if !Self.undoingWords.isDisjoint(with: Self.words(control.name)) { return false }
+        if !Self.undoingWords.isDisjoint(with: words) { return false }
         let isLink = role == "link"
         if Self.harmlessPhrases.contains(where: { padded.contains(" \($0) ") }) { return false }
-        if !isLink, padded.contains(" pay ") { return true }
+        if isLink, words.first == "pay" { return isCheckout }
+        if !isLink, words.contains("pay"), isCheckout || Self.namesPayAction(control, words: words) { return true }
         if Self.harmlessNames.contains(where: { name == $0 || name.hasPrefix($0 + " ") }) { return false }
         if Self.payingVerbs.contains(where: { name == $0 || name.hasPrefix($0 + " ") }) {
             return !isLink || isCheckout
@@ -243,6 +261,17 @@ public struct AgentPaymentCheck: Sendable {
     }
 
     // MARK: - Static Utilities
+
+    /// A short label may name a wallet ("Shop Pay"). In a longer description, look for the action itself
+    /// or its amount. A submit can include the full text of a confirmation dialog.
+    private static func namesPayAction(_ control: Control, words: [String]) -> Bool {
+        if firstMatch(payAmountRx, in: control.name, group: 0) != nil { return true }
+        return words.indices.contains { index in
+            guard words[index] == "pay", index == 0 || words.count <= 8 || control.isSubmit else { return false }
+            let next = words.dropFirst(index + 1).first ?? ""
+            return !nonPaymentWordsAfterPay.contains(next)
+        }
+    }
 
     private static func words(_ text: String) -> [String] {
         text.lowercased().replacingOccurrences(of: "&", with: " and ").split { !$0.isLetter && !$0.isNumber }

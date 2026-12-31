@@ -195,6 +195,18 @@ struct ComputerStateTests {
         #expect(ComputerSecrets.secretFrames(in: 999, read: { elements[$0] }, readValue: { _ in nil }) == [])
     }
 
+    @Test("A native payment label belongs to its enclosing button, but a message row only quotes it")
+    func paymentLabelAncestors() {
+        let label = AgentPaymentCheck.Control(name: "Pay now", role: "statictext", isSubmit: false)
+        let cell = AgentPaymentCheck.Control(name: "Buy now", role: "cell", isSubmit: false)
+        let row = AgentPaymentCheck.Control(name: "Please send money", role: "row", isSubmit: false)
+        let button = AgentPaymentCheck.Control(name: "", role: "button", isSubmit: false)
+        #expect(!ComputerPaymentWeigher.pays(clicking: [label, cell, row]))
+        #expect(!ComputerPaymentWeigher.paysKey(focused: row, defaultButton: nil))
+        #expect(ComputerPaymentWeigher.pays(clicking: [label, button, cell, row]))
+        #expect(ComputerPaymentWeigher.pays(clicking: [.init(name: "Pay now", role: "menuitem", isSubmit: false)]))
+    }
+
     @Test("A press pays when its words say so, on a checkout, or via Return/default button")
     func paymentWeighing() {
         let save = AgentPaymentCheck.Control(name: "Save", role: "button", isSubmit: false)
