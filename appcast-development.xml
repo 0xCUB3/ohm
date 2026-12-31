@@ -3,9 +3,18 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
 --><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/" version="2.0">
   <channel>
     <title>Ohm Development Updates</title>
-    <link>https://github.com/0xCUB3/ohm/releases/tag/v0.11.245-build196</link>
+    <link>https://github.com/0xCUB3/ohm/releases/tag/v0.11.246-build197</link>
     <description>Signed development builds of Ohm for macOS.</description>
     <language>en</language>
+    <item>
+      <title>Ohm 0.11.246 (Build 197)</title>
+      <pubDate>Thu, 31 Dec 2026 20:18:48 +0000</pubDate>
+      <sparkle:version>197</sparkle:version>
+      <sparkle:shortVersionString>0.11.246</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<ul><li>Centered the chat title highlight inside the Agents sidebar toolbar pill on macOS so its left edge sits cleanly inset from the glass curve.</li></ul>]]></description>
+      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/v0.11.246-build197/Ohm-0.11.246-b197-db14f92b-arm64.dmg" sparkle:edSignature="I7LdvWA4fEvCWHAr3L+IBxoyZ1bJa0CozeGm26DiygyGyY/PyUTAnctjNbh95KK0Gc181pY/ONVKP4REr0GDAA==" length="241201061" type="application/octet-stream"></enclosure>
+    </item>
     <item>
       <title>Ohm 0.11.245 (Build 196)</title>
       <pubDate>Thu, 31 Dec 2026 18:33:01 +0000</pubDate>
@@ -132,6 +141,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: MjjEkV4l9RhsSdml3nzpelhBfAOOJFhXciLROizGR4adEDPCSJLwBIrQ4N3eTYxZej+AqU0DhA+ataqkVKrbDg==
-length: 16502
+edSignature: HeLnQkWV4LdU8NDK//sexAvdmJ6sFd2Q++bK5gUISwXvg+a01eM9LheBrC/F0drsdGbtTQx4NOueSJkM0dwgAg==
+length: 17322
 -->
