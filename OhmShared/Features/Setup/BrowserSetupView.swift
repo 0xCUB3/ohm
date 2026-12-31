@@ -125,6 +125,8 @@ struct BrowserSetupView: View {
     @Environment(\.ohmAccent) private var ohmAccent
     #if os(iOS)
         @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+        @State private var showsSafariImport = false
+        @State private var safariImportSummary: String?
     #endif
     @State private var step: Step = .welcome
     @State private var isCheckingCloud = false
@@ -412,6 +414,8 @@ struct BrowserSetupView: View {
             VStack(spacing: 12) {
                 #if os(macOS)
                     browserImportSection
+                #elseif os(iOS)
+                    safariImportSection
                 #endif
                 passwordImportSection
             }
@@ -488,6 +492,36 @@ struct BrowserSetupView: View {
                         }
                         Spacer(minLength: 0)
                     }
+                }
+            }
+        }
+    #endif
+
+    #if os(iOS)
+        private var safariImportSection: some View {
+            sectionBox {
+                HStack(alignment: .center, spacing: 10) {
+                    Image(systemName: didImportBrowser ? "checkmark.circle.fill" : "safari")
+                        .font(.title3)
+                        .foregroundStyle(didImportBrowser ? OhmStatusTone.success.color : .primary)
+                        .frame(width: 24)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Safari").font(.headline)
+                        Text(safariImportSummary ?? String(localized: "Bookmarks and history from a Safari export"))
+                            .font(.caption)
+                            .foregroundStyle(didImportBrowser ? OhmStatusTone.success.color : .secondary)
+                    }
+                    Spacer(minLength: 8)
+                    Button("Import…") { showsSafariImport = true }
+                        .buttonStyle(.bordered)
+                        .controlSize(.regular)
+                        .fixedSize()
+                }
+            }
+            .sheet(isPresented: $showsSafariImport) {
+                SafariImportSheet(browser: browser) { summary in
+                    safariImportSummary = summary
+                    didImportBrowser = true
                 }
             }
         }
@@ -1096,14 +1130,19 @@ struct BrowserSetupView: View {
         OhmAIFeatures.shared.setEnabled(enabled)
     }
 
-    private func finishFresh() {
+    private var shouldNameStarterSpace: Bool {
+        #if os(iOS)
+            // Safari selects its new Space. The person still named the original one.
+            if didImportBrowser { return true }
+        #endif
         let spacesChanged = Set(browser.spaceModels.map(\.id)) != starterSpaceIDs
         let seedReplaced = starterWasDisposableSeed && browser.workspaceModel?.isDisposableSeed == false
-        if !didImportBrowser,
-            !spacesChanged,
-            !seedReplaced,
+        return !didImportBrowser && !spacesChanged && !seedReplaced && browser.selectedSpaceID == starterSpaceID
+    }
+
+    private func finishFresh() {
+        if shouldNameStarterSpace,
             let starterSpaceID,
-            browser.selectedSpaceID == starterSpaceID,
             let space = browser.spaceModels.first(where: { $0.id == starterSpaceID })
         {
             let trimmed = spaceName.trimmingCharacters(in: .whitespacesAndNewlines)

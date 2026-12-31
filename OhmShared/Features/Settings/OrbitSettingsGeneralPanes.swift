@@ -19,7 +19,9 @@ struct OrbitGeneralSettingsPane: View {
     #if os(macOS)
         @Environment(BrowserSoftwareUpdateService.self) private var softwareUpdates: BrowserSoftwareUpdateService?
     #else
-        let core: OhmKernel
+        let browser: BrowserStore
+        @State private var showsSafariImport = false
+        @State private var safariImportSummary: String?
         @AppStorage(BrowserTabLayout.storageKey) private var tabLayout = BrowserTabLayout.standard
         @AppStorage(OhmMobileAccentColor.storageKey) private var accentColor = OhmMobileAccentColor.ohm
         @State private var isDefaultBrowser = Self.checkMobileDefaultBrowser()
@@ -97,6 +99,18 @@ struct OrbitGeneralSettingsPane: View {
                     } footer: {
                         Text("Opens Settings so you can choose Ohm as your default browser app.")
                     }
+                }
+                Section {
+                    Button {
+                        showsSafariImport = true
+                    } label: {
+                        Label("Import from Safari…", systemImage: "safari")
+                    }
+                    .sheet(isPresented: $showsSafariImport) {
+                        SafariImportSheet(browser: browser) { safariImportSummary = $0 }
+                    }
+                } footer: {
+                    if let safariImportSummary { Text(verbatim: safariImportSummary) }
                 }
                 Section("Appearance") {
                     Picker("Theme", selection: $appearance.mode) {
@@ -230,8 +244,8 @@ struct OrbitGeneralSettingsPane: View {
 
         private var focusesNewTabs: Binding<Bool> {
             Binding(
-                get: { core.state.linkPreferences?.focusesNewTabs == true },
-                set: { _ = try? core.send(SetLinkBehavior(behavior: .focusesNewTabs, isOn: $0)) })
+                get: { browser.core.state.linkPreferences?.focusesNewTabs == true },
+                set: { _ = try? browser.core.send(SetLinkBehavior(behavior: .focusesNewTabs, isOn: $0)) })
         }
 
         @ViewBuilder

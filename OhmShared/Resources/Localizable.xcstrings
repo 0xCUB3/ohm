@@ -857,6 +857,7 @@
     "%lld blocks": {
       "extractionState": "manual"
     },
+    "%lld bookmarks": {},
     "%lld can’t be imported (%@)": {
       "localizations": {
         "en": {
@@ -1039,6 +1040,7 @@
     "%lld hidden by you": {},
     "%lld history entries": {},
     "%lld history entry": {},
+    "%lld history items": {},
     "%lld in progress": {
       "localizations": {
         "en": {
@@ -1587,9 +1589,11 @@
     "1 block": {
       "extractionState": "manual"
     },
+    "1 bookmark": {},
     "1 day": {},
     "1 entry": {},
     "1 folder": {},
+    "1 history item": {},
     "1 hour": {},
     "1 line": {},
     "1 list couldn’t update.": {},
@@ -2721,6 +2725,7 @@
         }
       }
     },
+    "Bookmarks and history from a Safari export": {},
     "Bookmarks exported.": {
       "localizations": {
         "ar": {
@@ -3071,6 +3076,7 @@
     "Choose Ohm under Emblem to color the ohm": {},
     "Choose Other…": {},
     "Choose SF Symbol": {},
+    "Choose Safari Export…": {},
     "Choose a Folder": {},
     "Choose a Folder…": {},
     "Choose a Passkey for “%@”": {},
@@ -5469,6 +5475,8 @@
     "Import from Browser…": {},
     "Import from CSV…": {},
     "Import from Passwords…": {},
+    "Import from Safari": {},
+    "Import from Safari…": {},
     "Import, export, and runtime": {
       "localizations": {
         "ar": {
@@ -5482,6 +5490,7 @@
     "Important": {},
     "Imported": {},
     "Imported %@.": {},
+    "Imported %@. Some items were left out.": {},
     "Imported %lld": {},
     "Imported %lld tabs from %@": {
       "localizations": {
@@ -7185,6 +7194,7 @@
         }
       }
     },
+    "Open **Settings → Apps → Safari → Export** and save the export to Files.": {},
     "Open Agents": {},
     "Open Agents in Tab": {},
     "Open Ask": {},
@@ -10638,6 +10648,7 @@
     "Take Control": {},
     "Take Over": {},
     "Takes %@ on this Mac, and nothing else until a page uses it.": {},
+    "Tap **Choose Safari Export…** and select the .zip or Bookmarks.html file.": {},
     "Tap the field on the page, then choose again.": {},
     "Tap to hide. Hold and drag to select more.": {},
     "Teal": {},

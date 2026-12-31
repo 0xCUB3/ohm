@@ -7,7 +7,7 @@ import Foundation
 enum CoreCodec {
     /// SHA-256 of the canonical contract schema. The core refuses any other.
     static let fingerprint: [UInt8] = [
-        0x76, 0xb2, 0x91, 0x71, 0x4c, 0x0d, 0x05, 0x51, 0x55, 0x40, 0x07, 0x95, 0x5d, 0x08, 0x42, 0xda, 0xeb, 0x5f, 0x37, 0x66, 0x5b, 0xe3, 0x8e, 0x59, 0x29, 0xc4, 0x1a, 0x66, 0x58, 0xaf, 0xdd, 0xc7
+        0x8f, 0x28, 0xa0, 0x89, 0xa7, 0xbf, 0x37, 0x82, 0x6f, 0xc7, 0x03, 0x28, 0x57, 0xfe, 0xc4, 0xfb, 0xc1, 0x83, 0xa5, 0x6d, 0x2e, 0x2c, 0x3f, 0x5e, 0x93, 0x66, 0xdc, 0x8c, 0x99, 0xb2, 0x7e, 0x97
     ]
     /// SHA-256 of the engine contract alone, which an engine binding registers with.
     static let engineFingerprint: [UInt8] = [
@@ -18670,6 +18670,22 @@ extension ReadPageNetwork {
     }
 }
 
+extension ReadSafariExport {
+    func encode(into writer: inout WireWriter) {
+        writer.writeString(path)
+    }
+
+    func encodeQuery(into writer: inout WireWriter) {
+        writer.writeTag(147)
+        encode(into: &writer)
+    }
+
+    static func decodeAnswer(from reader: inout WireReader) throws(WireError) -> ImportedSpaces {
+        let answer = try ImportedSpaces(from: &reader)
+        return answer
+    }
+}
+
 extension ReadSiteCookies {
     init(from reader: inout WireReader) throws(WireError) {
         let profileID = try reader.readUUID()
@@ -18780,7 +18796,7 @@ extension RecentTabs {
     }
 
     func encodeQuery(into writer: inout WireWriter) {
-        writer.writeTag(148)
+        writer.writeTag(149)
         encode(into: &writer)
     }
 
@@ -18884,7 +18900,7 @@ extension RecordsToUpload {
     }
 
     func encodeQuery(into writer: inout WireWriter) {
-        writer.writeTag(149)
+        writer.writeTag(150)
         encode(into: &writer)
     }
 
@@ -19830,7 +19846,7 @@ extension ResolveAddress {
     }
 
     func encodeQuery(into writer: inout WireWriter) {
-        writer.writeTag(151)
+        writer.writeTag(152)
         encode(into: &writer)
     }
 
@@ -20254,7 +20270,7 @@ extension RouteExternalLink {
     }
 
     func encodeQuery(into writer: inout WireWriter) {
-        writer.writeTag(152)
+        writer.writeTag(153)
         encode(into: &writer)
     }
 
@@ -20273,7 +20289,7 @@ extension RouteLocalDocument {
     }
 
     func encodeQuery(into writer: inout WireWriter) {
-        writer.writeTag(153)
+        writer.writeTag(154)
         encode(into: &writer)
     }
 
@@ -20290,7 +20306,7 @@ extension SamePage {
     }
 
     func encodeQuery(into writer: inout WireWriter) {
-        writer.writeTag(154)
+        writer.writeTag(155)
         encode(into: &writer)
     }
 
@@ -20388,7 +20404,7 @@ extension SavedSiteZoom {
     }
 
     func encodeQuery(into writer: inout WireWriter) {
-        writer.writeTag(155)
+        writer.writeTag(156)
         encode(into: &writer)
     }
 
@@ -20417,7 +20433,7 @@ extension SchemeHandling {
     }
 
     func encodeQuery(into writer: inout WireWriter) {
-        writer.writeTag(156)
+        writer.writeTag(157)
         encode(into: &writer)
     }
 
@@ -20813,7 +20829,7 @@ extension SecureOriginCheck {
     }
 
     func encodeQuery(into writer: inout WireWriter) {
-        writer.writeTag(158)
+        writer.writeTag(159)
         encode(into: &writer)
     }
 
@@ -20933,7 +20949,7 @@ extension SelectionSearch {
     }
 
     func encodeQuery(into writer: inout WireWriter) {
-        writer.writeTag(161)
+        writer.writeTag(162)
         encode(into: &writer)
     }
 
@@ -22535,7 +22551,7 @@ extension SettingsSpaceTabContent {
     }
 
     func encodeQuery(into writer: inout WireWriter) {
-        writer.writeTag(164)
+        writer.writeTag(165)
         encode(into: &writer)
     }
 
@@ -24284,7 +24300,7 @@ extension SiteDecision {
     }
 
     func encodeQuery(into writer: inout WireWriter) {
-        writer.writeTag(177)
+        writer.writeTag(178)
         encode(into: &writer)
     }
 
@@ -25090,7 +25106,7 @@ extension SpaceSearch {
     }
 
     func encodeQuery(into writer: inout WireWriter) {
-        writer.writeTag(184)
+        writer.writeTag(185)
         encode(into: &writer)
     }
 
@@ -25854,7 +25870,7 @@ extension SplitJoinCandidate {
     }
 
     func encodeQuery(into writer: inout WireWriter) {
-        writer.writeTag(187)
+        writer.writeTag(188)
         encode(into: &writer)
     }
 
@@ -25954,7 +25970,7 @@ extension SpreadOneTimeCode {
     }
 
     func encodeQuery(into writer: inout WireWriter) {
-        writer.writeTag(188)
+        writer.writeTag(189)
         encode(into: &writer)
     }
 
@@ -26057,7 +26073,7 @@ extension StandaloneQuickWindowSpace {
     }
 
     func encodeQuery(into writer: inout WireWriter) {
-        writer.writeTag(189)
+        writer.writeTag(190)
         encode(into: &writer)
     }
 
@@ -26322,7 +26338,7 @@ extension StrongPassword {
     }
 
     func encodeQuery(into writer: inout WireWriter) {
-        writer.writeTag(191)
+        writer.writeTag(192)
         encode(into: &writer)
     }
 
@@ -26437,7 +26453,7 @@ extension SyncJournalManifest {
     }
 
     func encodeQuery(into writer: inout WireWriter) {
-        writer.writeTag(192)
+        writer.writeTag(193)
         encode(into: &writer)
     }
 
@@ -26495,7 +26511,7 @@ extension SyncPartsKeptHere {
     }
 
     func encodeQuery(into writer: inout WireWriter) {
-        writer.writeTag(193)
+        writer.writeTag(194)
         encode(into: &writer)
     }
 
@@ -27319,7 +27335,7 @@ extension TabToClose {
     }
 
     func encodeQuery(into writer: inout WireWriter) {
-        writer.writeTag(195)
+        writer.writeTag(196)
         encode(into: &writer)
     }
 
@@ -27428,7 +27444,7 @@ extension TabsOnOtherDevices {
     }
 
     func encodeQuery(into writer: inout WireWriter) {
-        writer.writeTag(196)
+        writer.writeTag(197)
         encode(into: &writer)
     }
 
@@ -27663,7 +27679,7 @@ extension TranslationChoice {
     }
 
     func encodeQuery(into writer: inout WireWriter) {
-        writer.writeTag(199)
+        writer.writeTag(200)
         encode(into: &writer)
     }
 
@@ -28085,7 +28101,7 @@ extension UpdateChannels {
     }
 
     func encodeQuery(into writer: inout WireWriter) {
-        writer.writeTag(201)
+        writer.writeTag(202)
         encode(into: &writer)
     }
 
@@ -28115,7 +28131,7 @@ extension UpdateIsNewer {
     }
 
     func encodeQuery(into writer: inout WireWriter) {
-        writer.writeTag(202)
+        writer.writeTag(203)
         encode(into: &writer)
     }
 
@@ -28286,7 +28302,7 @@ extension WebsiteDataRemoval {
     }
 
     func encodeQuery(into writer: inout WireWriter) {
-        writer.writeTag(207)
+        writer.writeTag(208)
         encode(into: &writer)
     }
 
@@ -28387,7 +28403,7 @@ extension WindowToReopen {
     }
 
     func encodeQuery(into writer: inout WireWriter) {
-        writer.writeTag(211)
+        writer.writeTag(212)
         encode(into: &writer)
     }
 

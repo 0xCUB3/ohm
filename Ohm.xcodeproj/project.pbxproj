@@ -2959,6 +2959,7 @@
 		8AE678C8576716FD0A9CDF17 /* BrowserQuickWindowRequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = E80F3246F34F75FC240F48D0 /* BrowserQuickWindowRequest.swift */; };
 		8AE788FF70C1D1EBBDA3B55E /* OrbitMCPServerEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 255BA02A93A84F759BB69E59 /* OrbitMCPServerEditor.swift */; };
 		8AECE0D8F84980A9432B1BE8 /* CloudTransportChanged+CoreState.swift in Sources */ = {isa = PBXBuildFile; fileRef = C762F36113E12B0406FD325B /* CloudTransportChanged+CoreState.swift */; };
+		8AED442D144A5F904DD0A58F /* SafariImportSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D3F0914DD749C2BEC853875 /* SafariImportSheet.swift */; };
 		8AF0ACBD4133C6A9ED526695 /* WKContentWorld+Ohm.swift in Sources */ = {isa = PBXBuildFile; fileRef = E64802504DF48C5A289C369B /* WKContentWorld+Ohm.swift */; };
 		8AF0D464618BA0E7B68F3644 /* CredentialLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42A48838D8AC888E4EB194EB /* CredentialLibrary.swift */; };
 		8B03F0A49BE8394D43044F64 /* CapacityLimits+Current.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6872FE7839362CC5A86A6CC /* CapacityLimits+Current.swift */; };
@@ -5661,6 +5662,7 @@
 		1D0A95D15127836529CD7C52 /* BrowserMacShell+Commands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BrowserMacShell+Commands.swift"; sourceTree = "<group>"; };
 		1D1F6459CE167061BFAE396C /* BrowserCredentialFieldRect.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserCredentialFieldRect.swift; sourceTree = "<group>"; };
 		1D30C70D025AAE533B3A35CA /* PageNavigationFailed+EnginePage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PageNavigationFailed+EnginePage.swift"; sourceTree = "<group>"; };
+		1D3F0914DD749C2BEC853875 /* SafariImportSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafariImportSheet.swift; sourceTree = "<group>"; };
 		1D5F885B3A579DAA63C6B6CB /* ActivityKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = ActivityKit.framework; path = System/Library/Frameworks/ActivityKit.framework; sourceTree = SDKROOT; };
 		1D7D8C9BC0F7A9CF26F6DCD8 /* MemoryDistiller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryDistiller.swift; sourceTree = "<group>"; };
 		1DC9A0343A3A967BB537BAEA /* MobileBrowserCommand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileBrowserCommand.swift; sourceTree = "<group>"; };
@@ -9258,6 +9260,7 @@
 				17B876EEDBD863E59E6838A9 /* OrbitMobileTokens.swift */,
 				D4D89F5D3E214FB3A19F430F /* OrbitMobileWebsitePermissions.swift */,
 				A4CB553C77A744BF83557BE2 /* OrbitSettingsPlatform+iOS.swift */,
+				1D3F0914DD749C2BEC853875 /* SafariImportSheet.swift */,
 			);
 			path = Orbit;
 			sourceTree = "<group>";
@@ -17687,6 +17690,7 @@
 				4C5CC86986D65F36C67F110F /* RemoveEngineDownload+WebKitEngineBinding.swift in Sources */,
 				24896B0A328D167C3FBA85F1 /* ResetPageScale+WebKitEnginePages.swift in Sources */,
 				2C0650957E3EDCD3BD0EC6DB /* RestoreInteractionState+WebKitEnginePages.swift in Sources */,
+				8AED442D144A5F904DD0A58F /* SafariImportSheet.swift in Sources */,
 				EE0EB3C8F5FF4AADD64D28CE /* SamePage+ArchivedState.swift in Sources */,
 				39979F277281457584E08111 /* SaveInteractionState+WebKitEnginePages.swift in Sources */,
 				9053333E5680C3A190E68538 /* Saved+CoreState.swift in Sources */,

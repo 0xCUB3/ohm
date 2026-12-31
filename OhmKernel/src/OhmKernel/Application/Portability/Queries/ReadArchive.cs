@@ -23,17 +23,9 @@ public sealed record ReadArchive(string Path) : Query<ImportedSpaces> {
     #region Actions - Answering
 
     internal override ImportedSpaces Answer(OhmApp app) {
-        var contents = ImportFile.Read(LocalPath(), BrowserDataFile.MaximumBytes, new ArchiveTooLarge(), new FileUnreadable());
+        var contents = ImportFile.Read(ImportFile.LocalPath(Path), BrowserDataFile.MaximumBytes, new ArchiveTooLarge(), new FileUnreadable());
         var now = app.Portability.Clock.Now;
         return new([.. BrowserDataFile.Read(contents).Select(space => space.Materialize(app.Portability.Ids, now))], [], []);
-    }
-
-    private string LocalPath() {
-        if (!Path.StartsWith("file:", StringComparison.OrdinalIgnoreCase)) return Path;
-        if (!Uri.TryCreate(Path, UriKind.Absolute, out var file) || !file.IsFile
-            || file.Query.Length != 0 || file.Fragment.Length != 0)
-            throw new Rejected(new FileUnreadable());
-        return file.LocalPath;
     }
 
     #endregion

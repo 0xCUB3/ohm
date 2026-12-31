@@ -8872,6 +8872,12 @@ struct ReadPageNetwork: PageRequest, Equatable, Sendable {
     let after: Int64
 }
 
+struct ReadSafariExport: Query, Equatable, Sendable {
+    typealias Answer = ImportedSpaces
+
+    let path: String
+}
+
 struct ReadSiteCookies: Equatable, Sendable {
     let profileID: UUID
     let host: String

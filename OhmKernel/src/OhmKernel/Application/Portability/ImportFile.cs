@@ -7,6 +7,14 @@ namespace OhmKernel.Application;
 internal static class ImportFile {
     #region Actions - Reading
 
+    public static string LocalPath(string path) {
+        if (!path.StartsWith("file:", StringComparison.OrdinalIgnoreCase)) return path;
+        if (!Uri.TryCreate(path, UriKind.Absolute, out var file) || !file.IsFile
+            || file.Query.Length != 0 || file.Fragment.Length != 0)
+            throw new Rejected(new FileUnreadable());
+        return file.LocalPath;
+    }
+
     /// The contents of the file at `path`. Throws `Rejected` with `tooLarge`
     /// for one larger than `maximum` bytes, `notAFile` for a path that names no
     /// file, and `FileUnreadable` for one that cannot be read.
