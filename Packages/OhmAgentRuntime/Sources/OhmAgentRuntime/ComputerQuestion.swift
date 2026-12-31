@@ -109,6 +109,7 @@ public struct ComputerUse: Sendable {
 extension OhmBrowserBridge {
     public func showComputerUse(_ use: ComputerUse) async {}
     public func endComputerUse(chatID: UUID) async {}
+    public func releaseComputerFront() async {}
     public func computerTarget(
         action: BrowserComputerAction, arguments: [String: JSONValue]
     ) async throws -> ComputerTarget? { nil }

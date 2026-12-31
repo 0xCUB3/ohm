@@ -113,6 +113,12 @@ public struct ComputerNode: Codable, Sendable, Hashable {
         return parts.joined(separator: " ")
     }
 
+    /// Names it as what has the keyboard. Its value stays in the outline.
+    public var focusSummary: String {
+        let label = (name ?? "").isEmpty ? "" : " \"\(Self.oneLine(name ?? "", maxLength: 80))\""
+        return (ref.isEmpty ? "" : "\(ref) ") + shortRole + label + (secure == true ? " [secure]" : "")
+    }
+
     public var changeKey: String {
         "\(shortRole)|\(name ?? "")|\(secure == true ? "S" : value ?? "")|\(enabled ?? true)|\(focused ?? false)|\(hiddenRows ?? 0)"
     }
@@ -144,6 +150,8 @@ public struct ComputerSnapshot: Codable, Sendable, Equatable {
     public let contentHash: UInt64
     public let imageWidth: Int?
     public let imageHeight: Int?
+    /// What the picture shows, in screen points: the window, or the part of it a `region` cut out.
+    public let imageBounds: CGRect
     public let hasOutline: Bool
     public let createdAt: Date
 
@@ -154,7 +162,7 @@ public struct ComputerSnapshot: Codable, Sendable, Equatable {
     public init(
         stateID: String, app: String, bundleID: String?, pid: pid_t, windowID: CGWindowID,
         title: String?, bounds: ComputerBounds, nodes: [ComputerNode], truncated: Bool,
-        imageWidth: Int? = nil, imageHeight: Int? = nil, createdAt: Date = Date()
+        imageWidth: Int? = nil, imageHeight: Int? = nil, imageBounds: CGRect? = nil, createdAt: Date = Date()
     ) {
         self.stateID = stateID
         self.app = app
@@ -167,12 +175,18 @@ public struct ComputerSnapshot: Codable, Sendable, Equatable {
         self.truncated = truncated
         self.imageWidth = imageWidth
         self.imageHeight = imageHeight
-        hasOutline = nodes.contains { !Self.isChrome($0, windowTitle: title) }
+        self.imageBounds = imageBounds ?? bounds.rect
+        hasOutline = Self.hasControls(nodes, windowTitle: title)
         self.createdAt = createdAt
         contentHash = Self.hash(title: title, bounds: bounds, nodes: nodes)
     }
 
     // MARK: - Actions
+
+    /// Whether `nodes` hold more than the window itself.
+    public static func hasControls(_ nodes: [ComputerNode], windowTitle: String?) -> Bool {
+        nodes.contains { !isChrome($0, windowTitle: windowTitle) }
+    }
 
     private static func isChrome(_ node: ComputerNode, windowTitle: String?) -> Bool {
         if ["AXWindow", "AXGroup", "AXScrollArea", "AXSplitGroup"].contains(node.role) { return true }
@@ -213,23 +227,30 @@ public struct ComputerSnapshot: Codable, Sendable, Equatable {
         guard x >= 0, y >= 0, x <= Double(w), y <= Double(h) else {
             return .failure(.pointOutOfBounds(x: x, y: y, width: w, height: h, stateID: stateID))
         }
-        let sx = bounds.width / Double(w)
-        let sy = bounds.height / Double(h)
-        return .success(CGPoint(x: bounds.x + x * sx, y: bounds.y + y * sy))
+        return .success(
+            CGPoint(
+                x: imageBounds.minX + x * imageBounds.width / Double(w),
+                y: imageBounds.minY + y * imageBounds.height / Double(h)))
     }
 
     /// Formats the full outline (optionally projected to `query` matches + ancestors + nearby children).
     public func formatOutline(query: String? = nil) -> String {
-        guard !nodes.isEmpty else {
+        guard !nodes.isEmpty || query?.isEmpty == false else {
             return "No accessibility controls; use picture x/y with state \(stateID)."
         }
-        let filtered = Self.project(nodes, query: query)
+        let filtered = Self.matches(in: nodes, query: query).map { nodes[$0] }
         var lines: [String] = []
+        if filtered.isEmpty { lines.append("Nothing matches `\(query ?? "")`.") }
         for node in filtered {
             let indent = String(repeating: "  ", count: min(node.depth, 6))
             lines.append(indent + node.outlineLine())
         }
-        if truncated { lines.append("[Outline truncated; pass `query` or `picture: true` for more.]") }
+        if truncated {
+            lines.append(
+                query?.isEmpty == false
+                    ? "[Search stopped before the end of the window; there may be more matches.]"
+                    : "[Outline truncated; pass `query` or `picture: true` for more.]")
+        }
         return lines.joined(separator: "\n")
     }
 
@@ -264,8 +285,12 @@ public struct ComputerSnapshot: Codable, Sendable, Equatable {
         return sameRoleName.count == 1 ? sameRoleName[0] : nil
     }
 
-    private static func project(_ nodes: [ComputerNode], query: String?) -> [ComputerNode] {
-        guard let raw = query?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nodes }
+    /// Where in `nodes` the matches of `query` are, with what they are in and a little of what they hold. `|` separates
+    /// alternatives, and no query matches everything.
+    public static func matches(in nodes: [ComputerNode], query: String?) -> [Int] {
+        guard let raw = query?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return Array(nodes.indices)
+        }
         let needle = raw.lowercased()
         let terms = needle.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         var keep = Set<Int>()
@@ -290,7 +315,7 @@ public struct ComputerSnapshot: Codable, Sendable, Equatable {
                 keep.insert(fwd)
             }
         }
-        return nodes.enumerated().compactMap { keep.contains($0.offset) ? $0.element : nil }
+        return keep.sorted()
     }
 }
 
@@ -328,25 +353,32 @@ public struct ComputerReply: Codable, Sendable {
     public let windowId: CGWindowID?
     public let title: String?
     public let bounds: ComputerBounds?
+    /// What has the app's keyboard.
+    public let focused: String?
     public let outline: String?
     public let changesOnly: Bool?
     public let note: String?
     public let path: String?
     public let imageWidth: Int?
     public let imageHeight: Int?
+    /// The part of the window a cropped picture shows, in window points from its top-left corner.
+    public let region: ComputerBounds?
     public let mimeType: String?
     public let base64JPEG: String?
     public let handoff: Bool?
     public let opened: Bool?
+    /// How many windows the action opened, when that is a burst.
+    public let windowBurst: Int?
 
     // MARK: - Initializers
 
     public init(
         ok: Bool, effect: ComputerEffect? = nil, state: String? = nil, app: String? = nil,
         bundleId: String? = nil, windowId: CGWindowID? = nil, title: String? = nil,
-        bounds: ComputerBounds? = nil, outline: String? = nil, changesOnly: Bool? = nil,
+        bounds: ComputerBounds? = nil, focused: String? = nil, outline: String? = nil, changesOnly: Bool? = nil,
         note: String? = nil, path: String? = nil, imageWidth: Int? = nil, imageHeight: Int? = nil,
-        mimeType: String? = nil, base64JPEG: String? = nil, handoff: Bool? = nil, opened: Bool? = nil
+        region: ComputerBounds? = nil, mimeType: String? = nil, base64JPEG: String? = nil, handoff: Bool? = nil,
+        opened: Bool? = nil, windowBurst: Int? = nil
     ) {
         self.ok = ok
         self.effect = effect
@@ -356,16 +388,19 @@ public struct ComputerReply: Codable, Sendable {
         self.windowId = windowId
         self.title = title.map { ComputerSecrets.redactText($0) }
         self.bounds = bounds
+        self.focused = focused.map { ComputerSecrets.redactText($0) }
         self.outline = outline
         self.changesOnly = changesOnly
         self.note = note.map { ComputerSecrets.redactText($0) }
         self.path = path
         self.imageWidth = imageWidth
         self.imageHeight = imageHeight
+        self.region = region
         self.mimeType = mimeType
         self.base64JPEG = base64JPEG
         self.handoff = handoff
         self.opened = opened
+        self.windowBurst = windowBurst
     }
 }
 
@@ -413,7 +448,7 @@ public struct ComputerStateStore: Sendable {
     public mutating func record(
         chatID: UUID, app: String, bundleID: String?, pid: pid_t, windowID: CGWindowID,
         title: String?, bounds: ComputerBounds, rawNodes: [ComputerNode], truncated: Bool,
-        imageWidth: Int? = nil, imageHeight: Int? = nil, markShown: Bool = true
+        imageWidth: Int? = nil, imageHeight: Int? = nil, imageBounds: CGRect? = nil, markShown: Bool = true
     ) -> ComputerSnapshot {
         let key = WindowKey(chatID: chatID, pid: pid, windowID: windowID)
         var refs = stableRefs[key] ?? [:]
@@ -437,8 +472,8 @@ public struct ComputerStateStore: Sendable {
                     enabled: node.enabled, focused: node.focused, secure: node.secure, bounds: node.bounds,
                     parentPath: node.parentPath, hiddenRows: node.hiddenRows))
         }
-        // Retain refs currently visible so removed rows don't grow forever.
-        refs = refs.filter { seen.contains($0.value) }
+        // Retain refs currently visible so removed rows don't grow forever. A search shows only its matches.
+        if markShown { refs = refs.filter { seen.contains($0.value) } }
         stableRefs[key] = refs
 
         let stateID = "s\(nextStateNumber)"
@@ -446,7 +481,7 @@ public struct ComputerStateStore: Sendable {
         let snap = ComputerSnapshot(
             stateID: stateID, app: app, bundleID: bundleID, pid: pid, windowID: windowID,
             title: title, bounds: bounds, nodes: assigned, truncated: truncated,
-            imageWidth: imageWidth, imageHeight: imageHeight)
+            imageWidth: imageWidth, imageHeight: imageHeight, imageBounds: imageBounds)
         snapshotsByID[stateID] = snap
         latestByWindow[key] = stateID
         if markShown { lastShownByWindow[key] = snap }

@@ -766,6 +766,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         OhmUsedApps.shared.use(use.app, by: agentID) { Task { await stop() } }
     }
 
+    func releaseComputerFront() async { await OhmMacComputer.shared.releaseFront(agentID: agentID) }
+
     func endComputerUse(chatID: UUID) async { OhmUsedApps.shared.rest(agentID) }
 
     func stopChat(_ threadID: UUID) { application.intelligence?.ask.stop(threadID) }

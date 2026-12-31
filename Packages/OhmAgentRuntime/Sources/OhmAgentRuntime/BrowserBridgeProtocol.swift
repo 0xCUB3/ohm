@@ -893,6 +893,8 @@ public protocol OhmBrowserBridge: Sendable {
     func computerTarget(action: BrowserComputerAction, arguments: [String: JSONValue]) async throws -> ComputerTarget?
     func grantComputerPermission(_ permission: ComputerPermission) async -> Bool
     func showComputerUse(_ use: ComputerUse) async
+    /// Gives the front back to the app that had it before an action with `keepFront` took it.
+    func releaseComputerFront() async
     func endComputerUse(chatID: UUID) async
     /// Never returns secrets.
     func loginList(tabID: UUID) async throws -> VaultLoginResponse

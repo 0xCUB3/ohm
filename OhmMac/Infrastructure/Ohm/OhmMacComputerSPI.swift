@@ -13,6 +13,7 @@ enum OhmMacComputerSPI {
         @convention(c) (
             UnsafePointer<ProcessSerialNumber>, UnsafeMutablePointer<pid_t>
         ) -> OSStatus
+    private typealias SetWindowLocationFn = @convention(c) (CGEvent, CGPoint) -> Void
     private typealias SLSMainConnectionIDFn = @convention(c) () -> Int32
     private typealias SLSHWCaptureFn =
         @convention(c) (
@@ -26,6 +27,7 @@ enum OhmMacComputerSPI {
     private static let axGetWindow = lookup("_AXUIElementGetWindow", as: AXGetWindowFn.self)
     private static let frontProcessFn = lookup("GetFrontProcess", as: GetFrontProcessFn.self)
     private static let processPIDFn = lookup("GetProcessPID", as: GetProcessPIDFn.self)
+    private static let setWindowLocationFn = lookup("CGEventSetWindowLocation", as: SetWindowLocationFn.self)
     private static let mainConnectionFn = lookup(
         "SLSMainConnectionID", in: skyLight, as: SLSMainConnectionIDFn.self)
     private static let slsCaptureFn = lookup(
@@ -39,6 +41,13 @@ enum OhmMacComputerSPI {
         var id: CGWindowID = 0
         guard axGetWindow(element, &id) == .success, id != kCGNullWindowID else { return nil }
         return id
+    }
+
+    /// Places `event` in its window apart from where it is on screen, or answers false when the SPI is absent.
+    static func setWindowLocation(_ location: CGPoint, of event: CGEvent) -> Bool {
+        guard let setWindowLocationFn else { return false }
+        setWindowLocationFn(event, location)
+        return true
     }
 
     /// Window-server frontmost application (avoids main-thread lag), falling back to `NSWorkspace`.

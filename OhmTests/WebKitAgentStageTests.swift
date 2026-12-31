@@ -719,6 +719,75 @@ final class WebKitAgentStageTests: XCTestCase {
         XCTAssertEqual(local.y, 960)
     }
 
+    /// AppKit reads a click's place in the window and WebKit its place on screen, so an event sent behind other apps
+    /// has to carry both.
+    func testBackgroundClickCarriesItsPlaceInTheWindowAndOnScreen() throws {
+        let window = NSWindow(
+            contentRect: CGRect(x: 240, y: 180, width: 500, height: 400), styleMask: [.titled, .fullSizeContentView],
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.orderBack(nil)
+        let screen = try XCTUnwrap(NSScreen.screens.first).frame
+        let bounds = CGRect(
+            x: window.frame.minX, y: screen.height - window.frame.maxY, width: window.frame.width,
+            height: window.frame.height)
+        let listed = OhmMacComputerWindow(
+            id: CGWindowID(window.windowNumber), pid: getpid(), layer: 0, bounds: bounds, title: nil, isOnScreen: true)
+        for local in [CGPoint(x: 120, y: 18), CGPoint(x: 333, y: 271)] {
+            let made = NSEvent.mouseEvent(
+                with: .leftMouseDown, location: OhmMacComputerWindow.eventLocation(for: local), modifierFlags: [],
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+                pressure: 1)
+            let event = try XCTUnwrap(made?.cgEvent)
+            listed.aim(event, at: local, bounds: bounds)
+            XCTAssertEqual(event.location, CGPoint(x: bounds.minX + local.x, y: bounds.minY + local.y))
+            let received = try XCTUnwrap(NSEvent(cgEvent: event))
+            XCTAssertEqual(received.windowNumber, window.windowNumber)
+            XCTAssertEqual(received.locationInWindow, CGPoint(x: local.x, y: bounds.height - local.y))
+        }
+    }
+
+    func testOnlyTheTrafficLightsOfAToolbarAreOffLimits() {
+        let window = OhmMacComputerWindow(
+            id: 1, pid: 1, layer: 0, bounds: CGRect(x: 97, y: 153, width: 1265, height: 762), title: "Inbox",
+            isOnScreen: true)
+        for point in [CGPoint(x: 14, y: 14), CGPoint(x: 75, y: 27)] {
+            XCTAssertTrue(window.isTrafficLight(at: point))
+        }
+        for point in [CGPoint(x: 76, y: 20), CGPoint(x: 640, y: 18), CGPoint(x: 20, y: 60)] {
+            XCTAssertFalse(window.isTrafficLight(at: point))
+        }
+        // A tall toolbar has them lower, where the window says they are.
+        let zoom = CGRect(x: 97 + 59, y: 153 + 32, width: 14, height: 14)
+        XCTAssertTrue(window.isTrafficLight(at: CGPoint(x: 66, y: 39), buttons: [zoom]))
+    }
+
+    func testTheWindowAPersonWorksInComesBeforeAnAppsOwnSmallOnes() {
+        func window(_ id: CGWindowID, _ width: CGFloat, _ height: CGFloat, title: String? = nil, onScreen: Bool)
+            -> OhmMacComputerWindow
+        {
+            OhmMacComputerWindow(
+                id: id, pid: 1, layer: 0, bounds: CGRect(x: 0, y: 0, width: width, height: height), title: title,
+                isOnScreen: onScreen)
+        }
+        let small = [window(1, 53, 48, onScreen: false), window(2, 64, 64, onScreen: false)]
+        let minimized = window(3, 900, 600, title: "Reminders", onScreen: false)
+        let main = window(4, 1265, 762, title: "Inbox", onScreen: true)
+        XCTAssertEqual(OhmMacComputerWindow.usable(small + [minimized, main]).map(\.id), [4, 3])
+        XCTAssertEqual(OhmMacComputerWindow.usable(small).map(\.id), [1, 2])
+        XCTAssertEqual([main, minimized, small[0]].map { $0.distance() }, [0, 1, 2])
+        // A sheet has no title and can be small.
+        XCTAssertEqual(window(5, 300, 90, onScreen: true).distance(isSheet: true), 0)
+    }
+
+    func testAMissingMenuItemNamesWhatTheMenuHas() {
+        let note = OhmMacComputer.missingMenuItem(
+            ["Edit", "Find", "Search"], at: 2, available: ["Find…", "", "Advanced Find"])
+        XCTAssertTrue(note.contains("`Search`") && note.contains("`Edit > Find`"))
+        XCTAssertTrue(note.contains("Available: Find…, Advanced Find."))
+    }
+
     func testWindowLeasesIsolateWindowsAndKeepMultipleAppsActive() {
         let usedApps = OhmUsedApps.shared
         let agentA = UUID()

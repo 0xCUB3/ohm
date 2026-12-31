@@ -119,6 +119,134 @@ struct ComputerStateTests {
         }
     }
 
+    @Test("A point in a cropped picture lands inside the crop, and a region outside the window is refused")
+    func croppedPictures() throws {
+        // The window and region that sent a click for the search field into the message list.
+        let window = ComputerBounds(CGRect(x: 97, y: 153, width: 1265, height: 762))
+        let crop = try #require(
+            ComputerCrop(
+                CGRect(x: 0, y: 0, width: 1000, height: 175), window: window.rect.size,
+                image: CGSize(width: 1280, height: 771)))
+        var store = ComputerStateStore()
+        let snap = store.record(
+            chatID: chatID, app: "Mail", bundleID: nil, pid: 7, windowID: 10, title: "Inbox", bounds: window,
+            rawNodes: [node("Search")], truncated: false, imageWidth: Int(crop.pixels.width),
+            imageHeight: Int(crop.pixels.height), imageBounds: crop.region.offsetBy(dx: window.x, dy: window.y))
+        let point = try store.validatePoint(
+            stateID: snap.stateID, x: 220, y: 18, liveWindowID: 10, liveBounds: window
+        ).get().point
+        #expect(abs(point.x - (97 + 220 * 1265.0 / 1280)) < 0.01)
+        #expect(abs(point.y - (153 + 18 * 762.0 / 771)) < 0.01)
+
+        let size = CGSize(width: 400, height: 300)
+        let image = CGSize(width: 800, height: 600)
+        // A crop away from the corner keeps its own origin, and one that runs over the edge stops there.
+        let inner = try #require(
+            ComputerCrop(CGRect(x: 100, y: 50, width: 900, height: 100), window: size, image: image))
+        #expect(inner.pixels == CGRect(x: 200, y: 100, width: 600, height: 200))
+        #expect(inner.region == CGRect(x: 100, y: 50, width: 300, height: 100))
+        #expect(ComputerCrop(CGRect(x: 500, y: 0, width: 50, height: 50), window: size, image: image) == nil)
+        #expect(ComputerCrop(CGRect(x: -90, y: -90, width: 90, height: 90), window: size, image: image) == nil)
+    }
+
+    private struct Control {
+        var role = "AXGroup"
+        var name: String?
+        var children: [Control] = []
+        var id = UUID()
+    }
+
+    private func walk(
+        _ root: Control, nodes: Int = 60, focused: UUID? = nil, editable: Set<UUID> = []
+    ) -> ComputerOutlineWalk<Control> {
+        ComputerOutlineWalk(
+            of: root, limits: .init(nodes: nodes, visits: 5_000, children: 500, duration: .seconds(30)),
+            read: { ComputerElementReading(role: $0.role, name: $0.name, children: $0.children) },
+            isFocused: { $0.id == focused }, isEditable: { editable.contains($0.id) })
+    }
+
+    @Test("A long sidebar leaves room for the other panes, and a query finds what a first look cut off")
+    func outlineCoversEveryPane() {
+        func wrapped(_ control: Control, _ times: Int) -> Control {
+            (0..<times).reduce(control) { inner, _ in Control(children: [inner]) }
+        }
+        let folders = (0..<200).map { row in
+            Control(role: "AXRow", children: [Control(role: "AXStaticText", name: "Folder \(row)")])
+        }
+        let page = Control(
+            role: "AXWebArea", name: "Message", children: [wrapped(Control(role: "AXLink", name: "Payroll"), 15)])
+        let window = Control(
+            role: "AXWindow", name: "Inbox",
+            children: [
+                Control(
+                    role: "AXSplitGroup",
+                    children: [
+                        Control(role: "AXOutline", name: "Folders", children: folders), wrapped(page, 10),
+                    ]),
+                Control(role: "AXToolbar", children: [Control(role: "AXTextField", name: "Search")]),
+            ])
+        let look = walk(window)
+        #expect(look.isTruncated && look.nodes.count <= 60)
+        #expect(look.nodes.contains { $0.name == "Search" })
+        // Wrappers without a name are left out, however deep they go.
+        let link = look.nodes.first { $0.name == "Payroll" }
+        #expect(link?.depth == 2)
+        #expect(!look.nodes.contains { $0.role == "AXGroup" })
+        #expect(!look.nodes.contains { $0.name == "Folder 199" })
+
+        let search = walk(window, nodes: 1_000)
+        let found = ComputerSnapshot.matches(in: search.nodes, query: "folder 199").map { search.nodes[$0].name }
+        #expect(!search.isTruncated && found.contains("Folder 199") && !found.contains("Folder 20"))
+        #expect(search.nodes.count == search.elements.count)
+        // Reading order stays that of the window.
+        #expect(search.nodes.first?.name == "Inbox" && search.nodes.last?.name == "Search")
+    }
+
+    @Test("Only what has the keyboard is focused, and nested copies of a field show as the one to type in")
+    func outlineFocusAndCopies() {
+        let field = Control(role: "AXTextField", name: "Search")
+        let nested = (0..<10).reduce(field) { inner, _ in
+            Control(role: "AXTextField", name: "Search", children: [inner])
+        }
+        let cells = (0..<10).map { _ in Control(role: "AXCell", name: "Message") }
+        let window = Control(role: "AXWindow", name: "Inbox", children: [nested] + cells)
+        let editable = walk(window, editable: [field.id])
+        #expect(editable.nodes.filter { $0.name == "Search" }.count == 1)
+        #expect(editable.elements.contains { $0.id == field.id })
+        #expect(!editable.nodes.contains { $0.focused == true })
+
+        let focused = walk(window, focused: cells[3].id)
+        #expect(zip(focused.nodes, focused.elements).filter { $0.0.focused == true }.map(\.1.id) == [cells[3].id])
+        // The copy that has the keyboard stands for the rest, whichever it is.
+        let outer = walk(window, focused: nested.id, editable: [field.id])
+        #expect(outer.nodes.filter { $0.name == "Search" }.map(\.focused) == [true])
+    }
+
+    @Test("A search keeps the refs of what it leaves out")
+    func searchKeepsRefs() {
+        var store = ComputerStateStore()
+        func record(_ nodes: [ComputerNode], shown: Bool) -> ComputerSnapshot {
+            store.record(
+                chatID: chatID, app: "Notes", bundleID: nil, pid: 7, windowID: 10, title: "Notes", bounds: bounds,
+                rawNodes: nodes, truncated: false, markShown: shown)
+        }
+        let first = record([node("Save"), node("Cancel")], shown: true)
+        _ = record([node("Save")], shown: false)
+        #expect(record([node("Save"), node("Cancel")], shown: true).nodes.map(\.ref) == first.nodes.map(\.ref))
+    }
+
+    @Test("Five windows opened at once is a burst, for its own chat and app, once and not much later")
+    func windowBursts() {
+        var burst = ComputerWindowBurst()
+        let start = ContinuousClock.now
+        #expect(burst.look(chatID: chatID, pid: 7, count: 1, now: start) == nil)
+        #expect(burst.look(chatID: chatID, pid: 7, count: 5, now: start) == nil)
+        #expect(burst.look(chatID: UUID(), pid: 7, count: 60, now: start) == nil)
+        #expect(burst.look(chatID: chatID, pid: 7, count: 60, now: start + .seconds(1)) == 55)
+        #expect(burst.look(chatID: chatID, pid: 7, count: 60, now: start + .seconds(2)) == nil)
+        #expect(burst.look(chatID: chatID, pid: 7, count: 90, now: start + .seconds(60)) == nil)
+    }
+
     @Test("One-shot refind accepts a unique match and refuses missing or ambiguous controls")
     func refindRules() {
         var store = ComputerStateStore()
