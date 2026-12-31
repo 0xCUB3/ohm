@@ -101,6 +101,7 @@ struct OrbitMobileAskPane: View {
                         .accessibilityHidden(true)
                 }
             }
+            .modifier(OrbitMobilePicturePresenter())
     }
 
     // MARK: - Actions - Header & Strip

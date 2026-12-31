@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "ios-chat-picture-swipe-down",
+      "category": "improved",
+      "platforms": ["ios"],
+      "message": "Pictures you open in a chat or a draft now close when you swipe down."
+    }
+  ]
+}

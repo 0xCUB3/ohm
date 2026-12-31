@@ -1,7 +1,6 @@
 import AVKit
 import ImageIO
 import OhmCore
-import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -33,7 +32,7 @@ struct OrbitAskHostFiles: Equatable {
     }
 }
 
-/// Presents selected files in the window's shared Quick Look panel.
+/// Presents selected files in the window's shared Quick Look panel, or in the picture viewer on iPhone and iPad.
 /// Held as a stable reference so SwiftUI environment dependents do not invalidate on every shell update.
 @MainActor
 final class OrbitQuickLookPreview {
@@ -55,7 +54,6 @@ final class OrbitQuickLookPreview {
 extension EnvironmentValues {
     /// Nil where a turn's files are on this device.
     @Entry var orbitAskHostFiles: OrbitAskHostFiles?
-    /// Nil on iOS, where Quick Look views fall back to SwiftUI's `.quickLookPreview`.
     @Entry var orbitQuickLookPreview: OrbitQuickLookPreview?
 }
 
@@ -148,7 +146,6 @@ struct OrbitAskPictureView: View {
     @Environment(\.orbitAskLinks) private var links
     @Environment(\.orbitQuickLookPreview) private var quickLookPreview
     @State private var load = Load.waiting
-    @State private var previewed: URL?
     @State private var hasStarted = false
     @State private var copy: URL?
     @State private var isOpening = false
@@ -293,10 +290,8 @@ struct OrbitAskPictureView: View {
                     guard let file = await enlarged() else { return }
                     if let onOpen {
                         onOpen(file, files)
-                    } else if let quickLookPreview {
-                        quickLookPreview(file, in: [file])
                     } else {
-                        previewed = file
+                        quickLookPreview?(file, in: [file])
                     }
                 }
             }
@@ -308,7 +303,6 @@ struct OrbitAskPictureView: View {
                         ?? NSItemProvider()
                 }
             #endif
-            .askQuickLookPreview($previewed, isEnabled: onOpen == nil)
             .contextMenu {
                 Group {
                     if let page { Button("Open Page", systemImage: "safari") { openURL(page) } }
@@ -512,8 +506,6 @@ struct OrbitAskViewedImagesView: View {
     var spacing: CGFloat = 8
 
     @Environment(\.orbitQuickLookPreview) private var quickLookPreview
-    @State private var previewed: URL?
-    @State private var previewItems: [URL] = []
 
     private var gallery: [OrbitAskPictureItem] { allImages ?? images }
     private var itemHeight: CGFloat { gallery.count == 1 ? singleMaxHeight : maxHeight }
@@ -532,7 +524,6 @@ struct OrbitAskViewedImagesView: View {
             }
         }
         .padding(.vertical, 2)
-        .askQuickLookPreview($previewed, in: previewItems)
     }
 
     @MainActor
@@ -559,12 +550,7 @@ struct OrbitAskViewedImagesView: View {
             }
         }
         if !items.contains(resolved) { items.append(resolved) }
-        if let quickLookPreview {
-            quickLookPreview(resolved, in: items)
-        } else {
-            previewItems = items
-            previewed = resolved
-        }
+        quickLookPreview?(resolved, in: items)
     }
 }
 
@@ -641,23 +627,6 @@ extension View {
             .overlay {
                 OrbitAskPictureView.edgeShape.strokeBorder(.separator, lineWidth: 0.5).allowsHitTesting(false)
             }
-    }
-
-    @ViewBuilder
-    fileprivate func askQuickLookPreview(
-        _ item: Binding<URL?>, isEnabled: Bool = true, in items: [URL]? = nil
-    ) -> some View {
-        #if os(macOS)
-            self
-        #else
-            if !isEnabled {
-                self
-            } else if let items {
-                quickLookPreview(item, in: items)
-            } else {
-                quickLookPreview(item)
-            }
-        #endif
     }
 }
 
