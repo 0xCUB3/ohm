@@ -662,6 +662,24 @@ final class MobileBrowserRootModelTests: XCTestCase {
         XCTAssertTrue(field.leaveSite())
         XCTAssertEqual(model.presentation.search?.text, "youtube")
         XCTAssertFalse(field.leaveSite())
+
+        // Without results a site keeps its query from the default search.
+        XCTAssertTrue(field.enterSite())
+        model.send(.typedSearch("lofi"))
+        try fixture.browser.core.send(SetSearchProviderEnabled(provider: .youTube, isEnabled: false))
+        XCTAssertTrue(rows().isEmpty)
+        field.openTyped(opening: .here)
+        XCTAssertEqual(model.presentation.search?.isSubmitted, false)
+        try fixture.browser.core.send(SetSearchProviderEnabled(provider: .youTube, isEnabled: true))
+        field.leaveSite()
+
+        // The core ranks what follows the notation, which is less than the field holds.
+        model.send(.typedSearch("$yt cats"))
+        try XCTUnwrap(rows().first { $0.title == "Search YouTube for “cats”" }).action(.here)
+        XCTAssertNil(model.presentation.search)
+        XCTAssertEqual(
+            fixture.pages.activePage?.live.displayURL?.absoluteString,
+            "https://www.youtube.com/results?search_query=cats")
     }
 
     func testAddressFieldCompletionAcceptsOnlyUnmodifiedRightArrowAtCollapsedEnd() {

@@ -472,6 +472,8 @@ final class OrbitCommandPaletteController {
     func leaveSite() -> Bool {
         guard let site else { return false }
         searchEngine.site = nil
+        // The emptied field has no caret after the word to complete at.
+        allowsInlineCompletion = false
         if query.isEmpty { query = site.word }
         return true
     }

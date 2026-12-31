@@ -468,6 +468,49 @@ final class OrbitCommandPaletteTests: XCTestCase {
         XCTAssertEqual(controller.query, "youtube keeps buffering")
     }
 
+    /// A site searches the text in the field now or nothing, and never hands its query to the default search.
+    func testASiteSearchFollowsTheLiveTextAndNeverReachesTheDefaultSearch() throws {
+        let space = SpaceState.Seed(name: "Main", symbol: "circle", accent: .indigo, folders: [], tabs: [.startPage()])
+        let model = makeModel([space])
+        let core = model.browser.core
+        let controller = OrbitCommandPaletteController()
+        let palette = OrbitCommandPaletteOverlay(
+            model: model, controller: controller, onOpenInTab: { _ in }, onOpenInDrawer: { _ in }, onToggleSidebar: {},
+            onOpenSettings: { _ in })
+        func rank(_ text: String) {
+            controller.query = text
+            controller.searchEngine.query(
+                text: text,
+                origin: PaletteOrigin(
+                    windowID: model.browser.windowID, spaceID: space.id, tabID: model.browser.shownTab?.id, pageID: nil,
+                    surface: .location), core: core, allowsCompletion: true, allowsRemoteSuggestions: false, now: true)
+        }
+        controller.open(mode: .search)
+
+        // The offer for "youtube" is still on screen when more is typed.
+        rank("youtube")
+        controller.query = "youtube cats"
+        XCTAssertFalse(palette.enterOfferedSite())
+        XCTAssertEqual(controller.query, "youtube cats")
+
+        // The word comes back without a completion, which the emptied field could not show.
+        rank("youtube")
+        controller.allowsInlineCompletion = true
+        XCTAssertTrue(palette.enterOfferedSite())
+        XCTAssertTrue(controller.leaveSite())
+        XCTAssertFalse(controller.allowsInlineCompletion)
+
+        rank("youtube")
+        XCTAssertTrue(palette.enterOfferedSite())
+        try core.send(SetSearchProviderEnabled(provider: .youTube, isEnabled: false))
+        controller.query = "lofi"
+        let tabs = model.browser.shownSpace?.tabs.models.map(\.url)
+        palette.handleReturn(modifiers: [])
+        XCTAssertTrue(controller.isPresented)
+        XCTAssertEqual(controller.query, "lofi")
+        XCTAssertEqual(model.browser.shownSpace?.tabs.models.map(\.url), tabs)
+    }
+
     func testRemoteSuggestionsOnlyReceiveShortSearchText() {
         XCTAssertTrue(OrbitCommandPaletteController.allowsSuggestions("weather boston", isPrivate: false))
         XCTAssertFalse(OrbitCommandPaletteController.allowsSuggestions("weather boston", isPrivate: true))

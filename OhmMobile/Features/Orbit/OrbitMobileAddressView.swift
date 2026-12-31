@@ -504,10 +504,8 @@ struct OrbitMobileAddressView: View {
         if engine.site != nil { suggestions.refresh(now: true) }
         if let row = selectedRow(in: offer.sections) {
             row.action(opening)
-        } else if opening == .splitView {
-            suggestions.openTyped(opening: .splitView)
         } else {
-            model.send(.submit)
+            suggestions.openTyped(opening: opening)
         }
     }
 

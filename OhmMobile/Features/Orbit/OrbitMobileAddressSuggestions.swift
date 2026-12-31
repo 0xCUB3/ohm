@@ -274,13 +274,13 @@ struct OrbitMobileAddressSuggestions {
         }
     }
 
+    /// Opens the text itself. A site never hands its query to the default search.
     func openTyped(opening: PaletteOpening) {
-        let raw = trimmedText
-        guard !raw.isEmpty else { return }
+        guard engine.site == nil else { return }
         if opening == .here {
             model.send(.submit)
-        } else {
-            perform(.openAddress(raw), opening: opening)
+        } else if !trimmedText.isEmpty {
+            perform(.openAddress(trimmedText), opening: opening)
         }
     }
 
@@ -442,8 +442,7 @@ struct OrbitMobileAddressSuggestions {
     ) {
         guard !isLocked(commit.origin.spaceID), spaceID.map(isLocked) != true,
             commit.origin.spaceID == browser.selectedSpaceID,
-            spaceID != nil || commit.origin.tabID == browser.shownTab?.id,
-            commit.text == text || commit.text == autocompleteText
+            spaceID != nil || commit.origin.tabID == browser.shownTab?.id
         else { return model.send(.close) }
         guard (try? browser.core.send(commit)) != nil else {
             if let fallback { openAddress(fallback, opening: commit.opening) }

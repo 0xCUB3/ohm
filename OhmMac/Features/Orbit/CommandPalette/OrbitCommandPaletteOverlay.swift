@@ -363,7 +363,7 @@ struct OrbitCommandPaletteOverlay: View {
     /// What Tab does while the query names a site.
     private func siteButton(_ provider: SearchProvider) -> some View {
         Button {
-            enterSite(provider)
+            _ = enterOfferedSite()
         } label: {
             HStack(spacing: 4) {
                 tabKeycap
@@ -614,24 +614,21 @@ struct OrbitCommandPaletteOverlay: View {
 
     /// Tab searches the site the query names, else goes between Search and Ask.
     private func handleTab(isAtEnd: Bool) -> Bool {
-        if isAtEnd, activeMode == .search, controller.site == nil {
-            scheduleSearchRefresh(for: controller.query, now: true)
-            let completes = resolveInlineCompletion(in: unlockedSpace) != nil
-            if let provider = controller.offeredSite(completing: completes) {
-                enterSite(provider)
-                return true
-            }
-        }
-        return controller.toggleMode(canUseAsk: canUseAsk)
+        isAtEnd && enterOfferedSite() || controller.toggleMode(canUseAsk: canUseAsk)
     }
 
-    /// Ranks at once, so the results change in place.
-    private func enterSite(_ provider: SearchProvider) {
+    /// Searches only the site the query names as it is now. Returns `false` when it names none.
+    func enterOfferedSite() -> Bool {
+        guard activeMode == .search, controller.site == nil else { return false }
+        scheduleSearchRefresh(for: controller.query, now: true)
+        let completes = resolveInlineCompletion(in: unlockedSpace) != nil
+        guard let provider = controller.offeredSite(completing: completes) else { return false }
         controller.enterSite(provider)
         scheduleSearchRefresh(for: controller.query, now: true)
+        return true
     }
 
-    private func handleReturn(modifiers: NSEvent.ModifierFlags) {
+    func handleReturn(modifiers: NSEvent.ModifierFlags) {
         guard !model.selectedSpaceIsLocked else { return }
         if controller.site != nil { scheduleSearchRefresh(for: controller.query, now: true) }
         if activeMode == .ask {
@@ -648,7 +645,7 @@ struct OrbitCommandPaletteOverlay: View {
         let opening = PaletteOpening.chosen(by: modifiers, opensInNewTab: shouldOpenSearchInNewTab)
         if let id = resolvedSelectedID(in: rows), let row = rows.first(where: { $0.id == id }) {
             execute(row, opening: opening)
-        } else if !isCommandQuery, !trimmedQuery.isEmpty,
+        } else if controller.site == nil, !isCommandQuery, !trimmedQuery.isEmpty,
             OrbitPaletteNavigationAction.openAddress(trimmedQuery).execute(in: model, opening: opening)
         {
             controller.dismiss(restoreFocus: false)
