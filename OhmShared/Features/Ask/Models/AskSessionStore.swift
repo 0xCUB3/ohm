@@ -2649,12 +2649,8 @@ final class AskSessionStore {
         let hostDeviceID = turn.host?.isOffloaded == true ? turn.host?.deviceID : thread.hostDeviceID
         let remoteSessionID =
             turn.host?.isOffloaded == true ? offloadedSessions[turn.id] : thread.remoteSessionID
-        let backend = backend(for: hostDeviceID)
-        Task {
-            await backend.stop(
-                threadID: id, turnID: turn.id, remoteSessionID: remoteSessionID,
-                hostDeviceID: hostDeviceID)
-        }
+        backend(for: hostDeviceID).beginStop(
+            threadID: id, turnID: turn.id, remoteSessionID: remoteSessionID, hostDeviceID: hostDeviceID)
     }
 
     func allowAlways(_ approvalID: UUID) {
@@ -3056,12 +3052,9 @@ final class AskSessionStore {
     func takeOver(_ id: UUID) {
         guard let thread = threadMetadata(id) else { return }
         leaseGates[id]?.userTakeOver()
-        let backend = backend(for: thread.hostDeviceID)
-        Task {
-            await backend.revokeLease(
-                threadID: id, tabID: thread.boundTabID, remoteSessionID: thread.remoteSessionID,
-                hostDeviceID: thread.hostDeviceID)
-        }
+        backend(for: thread.hostDeviceID).beginRevokingLease(
+            threadID: id, tabID: thread.boundTabID, remoteSessionID: thread.remoteSessionID,
+            hostDeviceID: thread.hostDeviceID)
         stop(id)
         update(id, content: false) { $0.leaseHeldByUser = true }
         if thread.hostDeviceID != nil { openRemoteTakeover(forChat: thread, isManualTakeover: true) }
@@ -3131,9 +3124,11 @@ final class AskSessionStore {
     func revokeLeaseFromRemote(_ id: UUID) async -> Bool {
         guard let thread = threadMetadata(id), thread.hostDeviceID == nil else { return false }
         leaseGates[id]?.userTakeOver()
-        await backend(for: nil).revokeLease(threadID: id, tabID: thread.boundTabID)
+        let revoked = backend(for: nil).beginRevokingLease(
+            threadID: id, tabID: thread.boundTabID, remoteSessionID: nil, hostDeviceID: nil)
         stop(id)
         update(id, content: false) { $0.leaseHeldByUser = true }
+        await revoked.value
         return true
     }
 
@@ -3628,13 +3623,14 @@ final class AskSessionStore {
             endTurn(turnID, in: id, as: .stopped, steps: .interrupted)
             syncDelegatedTask(of: id)
             if threadMetadata(id)?.turns.last?.id == turnID { pauseQueue(in: id) }
-        case .steeredLive:
-            guard let previousTurnID = previousRedirectedTurnID(before: turnID, in: id) else { break }
-            setTurn(previousTurnID, in: id, syncsShell: false) { turn in
-                for index in turn.steps.indices where turn.steps[index].wasInterrupted == true {
-                    turn.steps[index].isFinished = false
-                    turn.steps[index].wasInterrupted = nil
-                    turn.steps[index].finishedAt = nil
+        case .steeredLive(let firstTurnID):
+            for redirectedID in redirectedTurnIDs(from: firstTurnID, before: turnID, in: id) {
+                setTurn(redirectedID, in: id, syncsShell: false) { turn in
+                    for index in turn.steps.indices where turn.steps[index].wasInterrupted == true {
+                        turn.steps[index].isFinished = false
+                        turn.steps[index].wasInterrupted = nil
+                        turn.steps[index].finishedAt = nil
+                    }
                 }
             }
         case .offloadUnavailable:
@@ -3724,12 +3720,13 @@ final class AskSessionStore {
         }
     }
 
-    private func previousRedirectedTurnID(before turnID: UUID, in id: UUID) -> UUID? {
+    /// The turns whose work goes on in `turnID`, which joined the agent's turn that `firstTurnID` began.
+    private func redirectedTurnIDs(from firstTurnID: UUID, before turnID: UUID, in id: UUID) -> [UUID] {
         guard let turns = threadMetadata(id)?.turns,
-            let index = turns.firstIndex(where: { $0.id == turnID }), index > 0,
-            turns[index - 1].state == .redirected
-        else { return nil }
-        return turns[index - 1].id
+            let first = turns.firstIndex(where: { $0.id == firstTurnID }),
+            let index = turns.firstIndex(where: { $0.id == turnID }), first < index
+        else { return [] }
+        return turns[first..<index].filter { $0.state == .redirected }.map(\.id)
     }
 
     private func stepOwnerTurnID(for callID: String, currentTurnID: UUID, in id: UUID) -> UUID? {
@@ -3760,11 +3757,10 @@ final class AskSessionStore {
             Self.settleUnfinishedSteps(of: &$0, as: outcome)
             for index in $0.steps.indices where $0.steps[index].workID == nil { keepWork(of: &$0.steps[index]) }
         }
-        guard state != .redirected, outcome.wasInterrupted != nil || outcome.isError,
-            let turns = threadMetadata(id)?.turns,
+        guard let turns = threadMetadata(id)?.turns,
             let index = turns.firstIndex(where: { $0.id == turnID })
         else { return }
-        // Settle unfinished steps carried forward across earlier live-steered redirects when the turn finally stops.
+        // Settle what earlier turns left to this one as well. A message that joins the agent's turn takes it up again.
         var cursor = index - 1
         while cursor >= 0, turns[cursor].state == .redirected {
             let redirectedID = turns[cursor].id

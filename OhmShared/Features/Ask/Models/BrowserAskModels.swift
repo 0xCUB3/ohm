@@ -1797,8 +1797,9 @@ enum BrowserAskEvent: Sendable {
     case remoteSession(UUID)
     case completed(String?)
     case failed(String)
-    /// Confirms the transport steered the running turn live, so its unfinished steps keep running.
-    case steeredLive
+    /// Confirms the message joined the turn the agent began with that of turn `since`, so what every turn from that one
+    /// on left unfinished keeps running.
+    case steeredLive(since: UUID)
     /// Offload failed strictly before the remote request could be transmitted, so local fallback is safe.
     case offloadUnavailable(String)
     case stopped
@@ -1812,6 +1813,10 @@ protocol BrowserAskBackend: AnyObject {
     func providerCatalog() async -> (providers: [BrowserAskProvider], defaultProviderID: String?)
     func run(_ request: BrowserAskTurnRequest) -> AsyncStream<BrowserAskEvent>
     func stop(threadID: UUID, turnID: UUID, remoteSessionID: UUID?, hostDeviceID: UUID?) async
+    /// Begins to stop a turn, which ends with the task. A backend on this device has let go of the turn by the time this
+    /// returns, so the stop never reaches one that is sent right after.
+    @discardableResult
+    func beginStop(threadID: UUID, turnID: UUID, remoteSessionID: UUID?, hostDeviceID: UUID?) -> Task<Void, Never>
     /// Has a paired Mac stop all of a chat. Nil when it gave no answer.
     func stopSession(_ sessionID: UUID, on hostDeviceID: UUID) async -> Bool?
     @discardableResult
@@ -1845,6 +1850,11 @@ protocol BrowserAskBackend: AnyObject {
     func revokeLease(threadID: UUID, tabID: UUID?) async
     func restoreLease(threadID: UUID, tabID: UUID?) async
     func revokeLease(threadID: UUID, tabID: UUID?, remoteSessionID: UUID?, hostDeviceID: UUID?) async
+    /// Begins to revoke a lease, as `beginStop` does a stop.
+    @discardableResult
+    func beginRevokingLease(
+        threadID: UUID, tabID: UUID?, remoteSessionID: UUID?, hostDeviceID: UUID?
+    ) -> Task<Void, Never>
     func restoreLease(threadID: UUID, tabID: UUID?, remoteSessionID: UUID?, hostDeviceID: UUID?) async
     func providerSettingsSnapshot(forceRefresh: Bool) async -> RemoteProviderSettingsSnapshot?
     func applyProviderSettingsPatch(_ patch: RemoteProviderSettingsPatch) async -> RemoteProviderSettingsSnapshot?
@@ -1889,6 +1899,22 @@ extension BrowserAskBackend {
         threadID _: UUID, providerID _: String?, modelID _: String?, effortID _: String?, workspacePath _: String?,
         page _: BrowserAskPageContext?, boundTabID _: UUID?, spaceID _: UUID?
     ) async {}
+    @discardableResult
+    func beginStop(threadID: UUID, turnID: UUID, remoteSessionID: UUID?, hostDeviceID: UUID?) -> Task<Void, Never> {
+        Task {
+            await stop(
+                threadID: threadID, turnID: turnID, remoteSessionID: remoteSessionID, hostDeviceID: hostDeviceID)
+        }
+    }
+    @discardableResult
+    func beginRevokingLease(
+        threadID: UUID, tabID: UUID?, remoteSessionID: UUID?, hostDeviceID: UUID?
+    ) -> Task<Void, Never> {
+        Task {
+            await revokeLease(
+                threadID: threadID, tabID: tabID, remoteSessionID: remoteSessionID, hostDeviceID: hostDeviceID)
+        }
+    }
     func revokeLease(threadID _: UUID, tabID _: UUID?) async {}
     func restoreLease(threadID _: UUID, tabID _: UUID?) async {}
     func revokeLease(threadID: UUID, tabID: UUID?, remoteSessionID _: UUID?, hostDeviceID _: UUID?) async {

@@ -802,8 +802,14 @@ extension WarmSessionHarness {
         canResume: (Session) -> Bool,
         start: (Int, Session?, String?) -> AsyncStream<HarnessEvent>
     ) async -> AsyncStream<HarnessEvent> {
+        // The stream runs on without its caller, so a turn that was stopped on its way here must not install one.
+        guard !Task.isCancelled else { return AsyncStream { $0.finish() } }
         cancelIdleReap()
-        if warm.streamTask != nil { await stop() }
+        if warm.streamTask != nil {
+            let earlier = warm.turnGeneration
+            await stop()
+            guard warm.turnGeneration == earlier &+ 1, !Task.isCancelled else { return AsyncStream { $0.finish() } }
+        }
         warm.turnGeneration &+= 1
         let generation = warm.turnGeneration
         if let pending = warm.prewarm {

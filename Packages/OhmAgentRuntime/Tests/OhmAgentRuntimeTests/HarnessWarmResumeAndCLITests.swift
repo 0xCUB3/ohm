@@ -1053,6 +1053,19 @@ struct HarnessPrewarmAndSteerTests {
         await harness.stop()
     }
 
+    @Test("A turn stopped before the agent hears of it never starts one")
+    func cancelledTurnStartsNothing() async {
+        let harness = CodexHarness(executablePath: "/bin/cat", mode: .appServer)
+        let turn = Task {
+            while !Task.isCancelled { await Task.yield() }
+            for await _ in await harness.start(request: HarnessRequest(prompt: "Go", persistSession: true)) {}
+        }
+        turn.cancel()
+        await turn.value
+        #expect(await harness.warm.turnGeneration == 0)
+        await harness.stop()
+    }
+
     @Test("Pre-warm followed by Turn 1 reuses the spawned process across Claude, Codex, and ACP")
     func prewarmReusedOnFirstTurn() async throws {
         try await withTempDir("ohm-prewarm-reuse") { dir in

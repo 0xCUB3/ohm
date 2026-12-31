@@ -2073,7 +2073,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         store.send("Also say hi", in: thread.id)
         let secondTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
         await backend.waitForRun()
-        backend.emit(.steeredLive)
+        backend.emit(.steeredLive(since: firstTurnID))
         await waitUntil {
             store.thread(thread.id)?.turns.first { $0.id == firstTurnID }?.steps[1].isActive == true
         }
@@ -2100,7 +2100,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         store.send("Say hi", in: thread.id)
         let fourthTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
         await backend.waitForRun()
-        backend.emit(.steeredLive)
+        backend.emit(.steeredLive(since: thirdTurnID))
         await waitUntil {
             store.thread(thread.id)?.turns.first { $0.id == thirdTurnID }?.steps[0].isActive == true
         }
