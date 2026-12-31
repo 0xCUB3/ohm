@@ -8,8 +8,7 @@ import WebKit
 enum MobileWebKit {
     // MARK: - Static Variables
 
-    static let recommended = BrowserPlatformUserAgent.recommended(for: UIDevice.current.userInterfaceIdiom)
-    static let preferredContentMode = recommended.contentMode
+    static let preferredContentMode = WKWebpagePreferences.ContentMode.recommended
 
     /// Keeps every video, including ones a page adds later, playing inline
     /// rather than taking over the screen.
@@ -52,7 +51,6 @@ enum MobileWebKit {
     /// WebKit made for a popup.
     static func makeWebView(configuration: WKWebViewConfiguration) -> WKWebView {
         let webView = WKWebView(frame: .zero, configuration: configuration)
-        webView.customUserAgent = recommended.customUserAgent
         webView.underPageBackgroundColor = .clear
         return webView
     }

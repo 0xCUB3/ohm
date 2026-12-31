@@ -60,7 +60,9 @@ final class MobileBrowserLinkPreviewController: UIViewController, WKNavigationDe
             decisionHandler(.cancel, preferences)
             return
         }
-        if action.targetFrame?.isMainFrame == true { preferences.preferredContentMode = contentMode }
+        if action.targetFrame?.isMainFrame == true, contentMode != .recommended {
+            preferences.preferredContentMode = contentMode
+        }
         decisionHandler(.allow, preferences)
     }
 

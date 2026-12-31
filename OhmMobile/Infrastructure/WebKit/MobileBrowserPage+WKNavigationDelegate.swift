@@ -4,6 +4,8 @@ import WebKit
 
 extension MobileBrowserPage: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation?) {
+        // A redirect can turn a POST into a GET. Remember the request that started the chain.
+        provisionalGET = pendingGET
         beginProvisionalNavigation(navigation)
         readerModeSession.invalidate()
         faviconSession.invalidate()
@@ -12,6 +14,8 @@ extension MobileBrowserPage: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation?) {
         guard commitWebKitNavigation(navigation, in: webView, reporter: reporter) else { return }
+        effectiveContentMode = navigation?.effectiveContentMode ?? .recommended
+        redirectedGET = provisionalGET == webView.url ? nil : provisionalGET
         reporter.stateChanged()
         webKitPage.resetAutomaticDownloads()
     }
@@ -39,7 +43,8 @@ extension MobileBrowserPage: WKNavigationDelegate {
     ) {
         let followsLinkTap = navigationAction.navigationType == .linkActivated
         if navigationAction.targetFrame?.isMainFrame == true {
-            preferences.preferredContentMode = userAgent.contentMode
+            if websiteMode != .recommended { preferences.preferredContentMode = websiteMode }
+            pendingGET = navigationAction.request.httpMethod == "GET" ? navigationAction.request.url : nil
             mainFrameFollowsLinkTap = followsLinkTap
             webKitPage.engine.noteRequest(navigationAction.request)
         }

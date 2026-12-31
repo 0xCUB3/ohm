@@ -144,7 +144,7 @@ extension MobileBrowserPage: WKUIDelegate {
                 previewProvider: { [weak self] in
                     guard isCurrent(), let self, linkPeekPressCoordinator.phase != .committed else { return nil }
                     return MobileBrowserLinkPreviewController(
-                        url: url, source: self.webView, contentMode: self.userAgent.contentMode, isCurrent: isCurrent)
+                        url: url, source: self.webView, contentMode: self.websiteMode, isCurrent: isCurrent)
                 }
             ) { [weak self] suggested in
                 if self?.linkPeekPressCoordinator.phase == .committed { return UIMenu(children: []) }
@@ -250,9 +250,13 @@ extension MobileBrowserPage: WKUIDelegate {
         recordAcceptedPopup()
         let foreground = corePage.selectsOpenedWindow(gesture: navigationAction.linkGesture)
         return popupCoordinator.resolveOpen(for: navigationAction, currentURL: webView.url) { _ in
-            webKitPage.offer(
+            let popup = webKitPage.offer(
                 WebKitPopup(configuration: configuration), for: navigationAction.request, foreground: foreground
             )?.webView
+            if websiteMode != .recommended {
+                (popup?.navigationDelegate as? MobileBrowserPage)?.websiteMode = websiteMode
+            }
+            return popup
         }
     }
 

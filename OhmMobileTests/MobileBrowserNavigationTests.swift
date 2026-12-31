@@ -521,6 +521,31 @@ final class MobileBrowserNavigationTests: XCTestCase {
         }
     }
 
+    func testKeyboardInsetsFollowFrameChangesAndClearBeforeDismissal() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        let host = MobileBrowserWebHostView(frame: window.bounds)
+        window.addSubview(host)
+        let webView = WKWebView(frame: host.bounds)
+        host.attach(webView)
+
+        func send(_ name: Notification.Name, height: CGFloat) {
+            let frame = CGRect(x: 0, y: host.bounds.maxY - height, width: host.bounds.width, height: height)
+            NotificationCenter.default.post(
+                name: name, object: scene.screen,
+                userInfo: [
+                    UIResponder.keyboardFrameEndUserInfoKey: host.convert(frame, to: scene.screen.coordinateSpace)
+                ])
+        }
+
+        send(UIResponder.keyboardDidShowNotification, height: 260)
+        XCTAssertEqual(webView.obscuredContentInsets.bottom, 260, accuracy: 1)
+        send(UIResponder.keyboardWillChangeFrameNotification, height: 185)
+        XCTAssertEqual(webView.obscuredContentInsets.bottom, 185, accuracy: 1)
+        send(UIResponder.keyboardWillHideNotification, height: 0)
+        XCTAssertEqual(webView.obscuredContentInsets.bottom, 0)
+    }
+
     /// Marking an outgoing host covered must not disable user interaction on a
     /// `WKWebView` that has already moved to a newer host, and reattaching
     /// restores the surviving host's covered state.

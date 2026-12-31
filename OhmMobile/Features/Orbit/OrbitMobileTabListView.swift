@@ -695,7 +695,7 @@ extension MobileBrowserRootModel {
         guard browser.shownTab?.surface == .webPage, let page = selectedPage, page.live.documentURL != nil else {
             return nil
         }
-        let desktop = page.userAgent.isDesktop
+        let desktop = page.showsDesktopWebsite
         return OrbitTabMenuItem(
             title: desktop ? String(localized: "Request Mobile Website") : String(localized: "Request Desktop Website"),
             symbol: desktop ? "iphone" : "desktopcomputer"
