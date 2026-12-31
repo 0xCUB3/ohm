@@ -78,7 +78,7 @@ struct AskTakeoverRequest: Identifiable, Equatable, Sendable {
         case chat
     }
 
-    let id: UUID
+    let id = UUID()
     let hostDeviceID: UUID
     let hostName: String
     let chatID: UUID
@@ -86,19 +86,9 @@ struct AskTakeoverRequest: Identifiable, Equatable, Sendable {
     let target: Target
     let title: String
     let siteHost: String
-    let isManualTakeover: Bool
+    var isManualTakeover = false
     /// The remote simulator or emulator when opening a `.device` surface.
-    let device: AskRemoteSurface?
-
-    init(
-        id: UUID = UUID(), hostDeviceID: UUID, hostName: String, chatID: UUID, remoteSessionID: UUID,
-        target: Target, title: String, siteHost: String, isManualTakeover: Bool = false,
-        device: AskRemoteSurface? = nil
-    ) {
-        (self.id, self.hostDeviceID, self.hostName, self.chatID) = (id, hostDeviceID, hostName, chatID)
-        (self.remoteSessionID, self.target, self.title, self.siteHost) = (remoteSessionID, target, title, siteHost)
-        (self.isManualTakeover, self.device) = (isManualTakeover, device)
-    }
+    var device: AskRemoteSurface?
 
     fileprivate var wireTarget: TakeoverTargetRef {
         switch target {
@@ -326,87 +316,73 @@ struct AskLiveProblem: Error, Equatable, Sendable {
 
     init(_ reason: TakeoverEndReason, session: AskLiveSession) {
         let mac = session.hostName
-        if let device = session.remoteDevice {
-            switch reason {
-            case .permissionRevoked:
-                self.init(
-                    String(localized: "\(device.title) can’t be viewed on \(mac)"),
-                    detail: String(localized: "Permission for this device changed on \(mac)."))
-            case .spaceLocked:
-                self.init(String(localized: "That Space was locked on \(mac)"), symbol: "lock.fill")
-            case .timedOut:
-                self.init(String(localized: "\(device.title) timed out"), symbol: "clock")
-            case .targetClosed:
-                self.init(String(localized: "\(device.title) closed on \(mac)"))
-            case .userDone:
-                self.init(String(localized: "Done"), symbol: "checkmark.circle", isRetryable: false)
-            case .userClosed:
-                self.init(String(localized: "Closed"), symbol: "checkmark.circle", isRetryable: false)
-            case .hostStopped:
-                self.init(String(localized: "Stopped on \(mac)"))
-            case .sessionReplaced:
-                self.init(String(localized: "Opened on another device"))
-            case .disconnected:
-                self.init(String(localized: "Lost connection to \(mac)"), symbol: "wifi.slash")
-            }
-            return
-        }
-        switch (reason, session.isHandoff) {
-        case (.permissionRevoked, false):
+        let device = session.remoteDevice?.title
+        switch reason {
+        case .userDone:
+            self.init(String(localized: "Done"), symbol: "checkmark.circle", isRetryable: false)
+        case .userClosed:
+            self.init(String(localized: "Closed"), symbol: "checkmark.circle", isRetryable: false)
+        case .hostStopped: self.init(String(localized: "Stopped on \(mac)"))
+        case .sessionReplaced: self.init(String(localized: "Opened on another device"))
+        case .disconnected: self.init(String(localized: "Lost connection to \(mac)"), symbol: "wifi.slash")
+        case .spaceLocked where !session.isHandoff: self.init(.locked, mac: mac)
+        case .spaceLocked: self.init(String(localized: "That Space was locked on \(mac)"), symbol: "lock.fill")
+        case .targetClosed:
             self.init(
-                String(localized: "Screen Sharing stopped on \(mac)"),
-                detail: String(localized: "Permission for this device changed on \(mac)."))
-        case (.spaceLocked, false): self.init(.locked, mac: mac)
-        case (.timedOut, false): self.init(String(localized: "Screen Sharing timed out"), symbol: "clock")
-        case (.userDone, _): self.init(String(localized: "Done"), symbol: "checkmark.circle", isRetryable: false)
-        case (.userClosed, _): self.init(String(localized: "Closed"), symbol: "checkmark.circle", isRetryable: false)
-        case (.hostStopped, _): self.init(String(localized: "Stopped on \(mac)"))
-        case (.targetClosed, _): self.init(String(localized: "That page or window closed on \(mac)"))
-        case (.permissionRevoked, true):
+                device.map { String(localized: "\($0) closed on \(mac)") }
+                    ?? String(localized: "That page or window closed on \(mac)"))
+        case .timedOut:
+            let title =
+                if let device { String(localized: "\(device) timed out") } else if session.isHandoff {
+                    String(localized: "Live Page timed out")
+                } else { String(localized: "Screen Sharing timed out") }
+            self.init(title, symbol: "clock")
+        case .permissionRevoked where device == nil && session.isHandoff:
             self.init(String(localized: "Live Page permission was turned off on \(mac)"))
-        case (.spaceLocked, true):
-            self.init(String(localized: "That Space was locked on \(mac)"), symbol: "lock.fill")
-        case (.timedOut, true): self.init(String(localized: "Live Page timed out"), symbol: "clock")
-        case (.sessionReplaced, _): self.init(String(localized: "Opened on another device"))
-        case (.disconnected, _):
-            self.init(String(localized: "Lost connection to \(mac)"), symbol: "wifi.slash")
+        case .permissionRevoked:
+            self.init(
+                device.map { String(localized: "\($0) can’t be viewed on \(mac)") }
+                    ?? String(localized: "Screen Sharing stopped on \(mac)"),
+                detail: String(localized: "Permission for this device changed on \(mac)."))
         }
     }
 }
 
-/// App-level input event produced by the Mac/iOS Live Page canvas.
-struct AskTakeoverInput: Sendable {
-    enum Kind: Sendable {
-        case pointerMove
-        case pointerDown
-        case pointerUp
-        case scroll
-        case keyDown
-        case keyUp
-        case text
+/// The text field with the focus on the other Mac, as far as that Mac says.
+struct AskTextField: Equatable {
+    /// Where it is on the picture, from 0 to 1 each way.
+    var point: CGPoint?
+    var rect: CGRect?
+    var kind: TakeoverFieldKind?
+    /// Whether its form has a visible field for a username or a password.
+    var hasUsername = false
+    var hasPassword = false
+    /// Whether macOS's secure input keeps typing out of it, as it can of one that isn't on a page.
+    var isBlocked = false
+
+    init() {}
+
+    fileprivate init(_ page: TakeoverUpdateResponse) {
+        point = page.textInputPoint.map { CGPoint(x: $0.u, y: $0.v) }
+        rect = page.textInputRect.map { CGRect(x: $0.u, y: $0.v, width: $0.width, height: $0.height) }
+        (kind, isBlocked) = (page.textInputKind, page.textInputBlocked == true)
+        (hasUsername, hasPassword) = (page.textInputHasUsername == true, page.textInputHasPassword == true)
     }
+}
 
-    let kind: Kind
-    var u: Double?
-    var v: Double?
-    var button: Int?
-    var clickCount: Int?
-    var deltaX: Double?
-    var deltaY: Double?
-    var keyCode: UInt16?
-    var modifiers: UInt64 = 0
-    var text: String?
-    /// The origin a saved secret in `text` was chosen for. The other Mac types it nowhere else.
-    var secretOrigin: String?
-    /// The role inside the focused form that `text` fills. Sent only to hosts advertising `supportsCredentialFill`.
-    var secretRole: TakeoverSecretRole?
+typealias AskTakeoverInput = TakeoverInputEvent
 
+extension TakeoverInputEvent {
     /// The other Mac takes the Home key for a simulator's Home button, and ⌘⌫ for an emulator's Back.
     static let deviceHome = press(115)
-    static let deviceBack = press(51, modifiers: 8)
+    static let deviceBack = press(51, modifiers: .command)
 
-    private static func press(_ keyCode: UInt16, modifiers: UInt64 = 0) -> [Self] {
-        [.keyDown, .keyUp].map { Self(kind: $0, keyCode: keyCode, modifiers: modifiers) }
+    /// A key going down and up again. `text` is what it types.
+    static func press(_ keyCode: UInt16, modifiers: TakeoverModifiers = [], text: String? = nil) -> [Self] {
+        [
+            Self(kind: .keyDown, keyCode: keyCode, modifiers: modifiers, text: text),
+            Self(kind: .keyUp, keyCode: keyCode, modifiers: modifiers),
+        ]
     }
 
     /// This event and the `earlier` one as one, when nothing is lost by it: only the last of several moves counts,
@@ -435,62 +411,35 @@ struct AskTakeoverInput: Sendable {
         default: return nil
         }
     }
-
-    fileprivate var wire: TakeoverInputEvent {
-        let k: TakeoverInputEvent.Kind =
-            switch kind {
-            case .pointerMove: .pointerMove
-            case .pointerDown: .pointerDown
-            case .pointerUp: .pointerUp
-            case .scroll: .scroll
-            case .keyDown: .keyDown
-            case .keyUp: .keyUp
-            case .text: .text
-            }
-        return TakeoverInputEvent(
-            kind: k, u: u, v: v, button: button, clickCount: clickCount, deltaX: deltaX, deltaY: deltaY,
-            keyCode: keyCode, modifiers: TakeoverModifiers(rawValue: modifiers), text: text,
-            secretOrigin: secretOrigin, secretRole: secretRole)
-    }
 }
 
 // MARK: - Live Picture
 
 /// Reads the stills the other Mac sends for surface previews.
 enum AskTakeoverDecoder {
-    private static let maxJPEGPayloadBytes = 512 * 1024
-
-    static func decodeJPEG(_ data: Data) -> CGImage? {
-        guard data.count <= maxJPEGPayloadBytes,
-            let source = CGImageSourceCreateWithData(data as CFData, nil),
-            CGImageSourceGetType(source) as String? == "public.jpeg",
-            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-            let width = properties[kCGImagePropertyPixelWidth] as? Int, (1...8192).contains(width),
-            let height = properties[kCGImagePropertyPixelHeight] as? Int, (1...8192).contains(height)
-        else { return nil }
-        return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
-    }
+    static func decodeJPEG(_ data: Data) -> CGImage? { decode(data, as: .jpeg, atMost: 512 * 1024, side: 8192) }
 
     static func decodePreview(_ data: Data, format: PreviewImageFormat) -> CGImage? {
-        let expectedUTI = format == .heic ? "public.heic" : "public.jpeg"
-        guard data.count <= TakeoverWire.maxPreviewPayloadBytes,
-            let source = CGImageSourceCreateWithData(data as CFData, nil),
-            CGImageSourceGetType(source) as String? == expectedUTI,
-            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-            let width = properties[kCGImagePropertyPixelWidth] as? Int, (1...1024).contains(width),
-            let height = properties[kCGImagePropertyPixelHeight] as? Int, (1...1024).contains(height)
-        else { return nil }
-        return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+        decode(data, as: format, atMost: TakeoverWire.maxPreviewPayloadBytes, side: 1024)
     }
 
     /// A still's width over its height, read without decoding it.
-    static func aspect(of data: Data) -> CGFloat? {
+    static func aspect(of data: Data) -> CGFloat? { still(in: data, side: 8192).map { $0.size.width / $0.size.height } }
+
+    private static func decode(_ data: Data, as format: PreviewImageFormat, atMost bytes: Int, side: Int) -> CGImage? {
+        guard data.count <= bytes, let (source, _) = still(in: data, side: side),
+            CGImageSourceGetType(source) as String? == "public.\(format.rawValue)"
+        else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+    }
+
+    private static func still(in data: Data, side: Int) -> (source: CGImageSource, size: CGSize)? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
             let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-            let width = properties[kCGImagePropertyPixelWidth] as? Int, (1...8192).contains(width),
-            let height = properties[kCGImagePropertyPixelHeight] as? Int, (1...8192).contains(height)
+            let width = properties[kCGImagePropertyPixelWidth] as? Int, (1...side).contains(width),
+            let height = properties[kCGImagePropertyPixelHeight] as? Int, (1...side).contains(height)
         else { return nil }
-        return CGFloat(width) / CGFloat(height)
+        return (source, CGSize(width: width, height: height))
     }
 }
 
@@ -507,6 +456,7 @@ final class AskLivePicture {
     let layer = CALayer()
     private let still = CALayer()
     private nonisolated(unsafe) let video = AVSampleBufferDisplayLayer()
+    nonisolated private var renderer: AVSampleBufferVideoRenderer { video.sampleBufferRenderer }
     private let fastState = Mutex(
         (
             format: nil as CMVideoFormatDescription?,
@@ -551,8 +501,7 @@ final class AskLivePicture {
 
     /// Also check on heartbeat, since an asynchronous failure can follow the last frame on an idle screen.
     @discardableResult
-    func recoverRenderer() -> Bool {
-        let renderer = video.sampleBufferRenderer
+    nonisolated func recoverRenderer() -> Bool {
         guard renderer.status == .failed || renderer.requiresFlushToResumeDecoding else { return false }
         renderer.flush()
         fastState.withLock { $0.needsKey = true }
@@ -564,7 +513,7 @@ final class AskLivePicture {
         CATransaction.setDisableActions(true)
         still.contents = image
         CATransaction.commit()
-        video.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+        renderer.flush(removingDisplayedImage: true, completionHandler: nil)
         fastState.withLock { $0.needsKey = true }
     }
 
@@ -572,52 +521,11 @@ final class AskLivePicture {
     /// Direct off-main-actor decode & display into `AVSampleBufferDisplayLayer` with `displayImmediately = true`.
     /// Zero `@MainActor` hop, zero pixel copy, zero SwiftUI invalidation, zero rAF queueing.
     nonisolated func showFast(_ frame: MediaFrame) -> Bool {
-        let renderer = video.sampleBufferRenderer
-        if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
-            renderer.flush()
-            fastState.withLock { $0.needsKey = true }
-        }
-        guard renderer.isReadyForMoreMediaData else {
-            // The frames after this one build on it.
-            fastState.withLock { $0.needsKey = true }
-            return false
-        }
-        let format: CMVideoFormatDescription? = fastState.withLock { state in
-            if !frame.isKeyFrame && state.needsKey { return nil }
-            if !frame.parameterSets.isEmpty,
-                state.paramSets != frame.parameterSets || state.codec != frame.codec || state.format == nil
-            {
-                let created: CMVideoFormatDescription?
-                if frame.codec == .hevc, frame.parameterSets.count >= 3 {
-                    created = try? CMVideoFormatDescription(
-                        hevcParameterSets: frame.parameterSets, nalUnitHeaderLength: 4)
-                } else if frame.codec == .h264, frame.parameterSets.count >= 2 {
-                    created = try? CMVideoFormatDescription(
-                        h264ParameterSets: frame.parameterSets, nalUnitHeaderLength: 4)
-                } else {
-                    created = nil
-                }
-                guard let created else {
-                    state.needsKey = true
-                    return nil
-                }
-                if state.format != nil { renderer.flush() }
-                state.format = created
-                state.codec = frame.codec
-                state.paramSets = frame.parameterSets
-            }
-            guard let active = state.format,
-                active.dimensions.width == frame.width, active.dimensions.height == frame.height
-            else {
-                state.needsKey = true
-                return nil
-            }
-            state.needsKey = false
-            return active
-        }
-        guard let format,
+        recoverRenderer()
+        guard renderer.isReadyForMoreMediaData, let format = format(for: frame),
             let sample = Self.sample(of: frame.payload, isKeyFrame: frame.isKeyFrame, format: format)
         else {
+            // The frames after this one build on it.
             fastState.withLock { $0.needsKey = true }
             return false
         }
@@ -625,10 +533,36 @@ final class AskLivePicture {
         return true
     }
 
+    /// The format to decode `frame` with, or nil when it builds on one that was never shown.
+    nonisolated private func format(for frame: MediaFrame) -> CMVideoFormatDescription? {
+        fastState.withLock { state in
+            if !frame.isKeyFrame && state.needsKey { return nil }
+            let sets = frame.parameterSets
+            if !sets.isEmpty, state.paramSets != sets || state.codec != frame.codec || state.format == nil {
+                let created =
+                    switch frame.codec {
+                    case .hevc where sets.count >= 3:
+                        try? CMVideoFormatDescription(hevcParameterSets: sets, nalUnitHeaderLength: 4)
+                    case .h264 where sets.count >= 2:
+                        try? CMVideoFormatDescription(h264ParameterSets: sets, nalUnitHeaderLength: 4)
+                    default: nil as CMVideoFormatDescription?
+                    }
+                guard let created else { return nil }
+                if state.format != nil { renderer.flush() }
+                (state.format, state.codec, state.paramSets) = (created, frame.codec, sets)
+            }
+            guard let active = state.format, active.dimensions.width == frame.width,
+                active.dimensions.height == frame.height
+            else { return nil }
+            state.needsKey = false
+            return active
+        }
+    }
+
     /// Takes the picture off the screen, so nothing old stays there.
     func clear() {
         still.contents = nil
-        video.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+        renderer.flush(removingDisplayedImage: true, completionHandler: nil)
         fastState.withLock { $0 = (nil, .h264, [], true) }
     }
 
@@ -683,8 +617,6 @@ final class AskTakeoverController {
 
     struct PreviewSnapshot {
         let contentKey: String
-        let width: Int
-        let height: Int
         let requestedWidth: Int
         let requestedHeight: Int
         let image: CGImage
@@ -805,7 +737,7 @@ final class AskTakeoverController {
                 count += 1
             }
             guard count > 0 else { return nil }
-            var batch = pending.prefix(count).map(\.wire)
+            var batch = Array(pending.prefix(count))
             if desktop { batch = Array(batch.prefix(batch.desktopBatchLength)) }
             // Where the pointer goes after a click is answered on its own, so it never puts the click in doubt.
             if batch.contains(where: { $0.kind != .pointerMove }) {
@@ -897,19 +829,7 @@ final class AskTakeoverController {
     private(set) var isAwaitingControl = false
     private(set) var isWaitingApproval = false
     private(set) var textInputFocused = false
-    /// Where the field with the focus is on the picture, from 0 to 1 each way.
-    private(set) var textInputPoint: CGPoint?
-    /// The focused field's bounds on the picture, from 0 to 1 each way.
-    private(set) var textInputRect: CGRect?
-    /// What kind of field has the focus, or nil when none or an older host doesn't say.
-    private(set) var textInputKind: TakeoverFieldKind?
-    /// Whether the focused field's form contains a visible editable username / password field.
-    private(set) var textInputHasUsername = false
-    private(set) var textInputHasPassword = false
-    /// True when macOS secure input blocks typing into a non-page field on the host.
-    private(set) var textInputBlocked = false
-    /// True when the host supports role-targeted form filling and exact-origin re-checking.
-    private(set) var supportsCredentialFill = false
+    private(set) var field = AskTextField()
     /// The site a handed over page or shared browser tab is on now, which moves on as a sign-in does.
     private(set) var siteHost: String?
     /// Its whole origin, or nil when the other Mac's Ohm is too old to say or the target isn't a browser page.
@@ -929,8 +849,6 @@ final class AskTakeoverController {
     private var surfaceStateByThread: [UUID: ThreadSurfaceState] = [:]
     /// Per-host advertisement of whether Remote Live Page is enabled for this device (`nil` until reported).
     private(set) var hostAllowsRemoteTakeover: [UUID: Bool] = [:]
-    /// Per-host preview stream capability (`false` only once an older host rejects `watchPreviews`).
-    private var hostSupportsPreviewStream: [UUID: Bool] = [:]
     private var previewSnapshots: [PreviewInterestKey: PreviewSnapshot] = [:]
     @ObservationIgnored private var previewInterests: [PreviewInterestKey: PreviewInterest] = [:]
     @ObservationIgnored private var previewSyncTasks: [UUID: Task<Void, Never>] = [:]
@@ -944,7 +862,6 @@ final class AskTakeoverController {
     @ObservationIgnored private var takeoverID: UUID?
     @ObservationIgnored private var grantID: UUID?
     @ObservationIgnored private var catalogID: UUID?
-    @ObservationIgnored private var canControl = true
     private var generation = 0
     /// Frames before this one show the source the person left.
     @ObservationIgnored private var firstGeneration = 0
@@ -984,29 +901,19 @@ final class AskTakeoverController {
         return hostAllowsRemoteTakeover[hostDeviceID] ?? true
     }
 
-    func supportsPreviewStream(on hostDeviceID: UUID?) -> Bool {
-        guard let hostDeviceID else { return false }
-        return hostSupportsPreviewStream[hostDeviceID] ?? true
-    }
-
     func previewSnapshot(for surfaceID: UUID, in threadID: UUID) -> PreviewSnapshot? {
         previewSnapshots[PreviewInterestKey(threadID: threadID, surfaceID: surfaceID)]
-    }
-
-    func previewData(for surfaceID: UUID, in threadID: UUID) -> Data? {
-        previewSnapshots[PreviewInterestKey(threadID: threadID, surfaceID: surfaceID)]?.data
     }
 
     func setPreviewInterest(
         for surfaceID: UUID, in threadID: UUID, hostDeviceID: UUID, remoteSessionID: UUID,
         pixelWidth: Int, pixelHeight: Int
     ) {
-        guard allowsRemoteTakeover(on: hostDeviceID), supportsPreviewStream(on: hostDeviceID) else { return }
+        guard allowsRemoteTakeover(on: hostDeviceID) else { return }
         let key = PreviewInterestKey(threadID: threadID, surfaceID: surfaceID)
-        let clampedW = max(64, min(1024, pixelWidth))
-        let clampedH = max(64, min(1024, pixelHeight))
         let next = PreviewInterest(
-            hostDeviceID: hostDeviceID, remoteSessionID: remoteSessionID, pixelWidth: clampedW, pixelHeight: clampedH)
+            hostDeviceID: hostDeviceID, remoteSessionID: remoteSessionID,
+            pixelWidth: max(64, min(1024, pixelWidth)), pixelHeight: max(64, min(1024, pixelHeight)))
         guard previewInterests[key] != next else { return }
         previewInterests[key] = next
         schedulePreviewSync(forHost: hostDeviceID, chatID: remoteSessionID)
@@ -1033,7 +940,7 @@ final class AskTakeoverController {
         for (key, matched) in matches where previewInterests[key] != nil {
             let liveMatches = previewInterests[key] == matched
             previewSnapshots[key] = PreviewSnapshot(
-                contentKey: event.contentKey, width: event.width, height: event.height,
+                contentKey: event.contentKey,
                 requestedWidth: liveMatches ? matched.pixelWidth : 0,
                 requestedHeight: liveMatches ? matched.pixelHeight : 0,
                 image: decoded, data: event.payload)
@@ -1052,7 +959,7 @@ final class AskTakeoverController {
     }
 
     private func sendPreviewInterests(forHost hostDeviceID: UUID, chatID: UUID) async {
-        guard supportsPreviewStream(on: hostDeviceID), allowsRemoteTakeover(on: hostDeviceID) else { return }
+        guard allowsRemoteTakeover(on: hostDeviceID) else { return }
         let entries = previewInterests.compactMap { key, interest -> PreviewWatchEntry? in
             guard interest.hostDeviceID == hostDeviceID, interest.remoteSessionID == chatID else { return nil }
             let existing = previewSnapshots[key]
@@ -1067,17 +974,12 @@ final class AskTakeoverController {
             await ensurePreviewStream(forHost: hostDeviceID)
             ensurePreviewHeartbeat(forHost: hostDeviceID)
         } else {
-            stopPreviewStreamIfIdle(forHost: hostDeviceID)
+            stopPreviewStream(forHost: hostDeviceID, onlyIfIdle: true)
         }
         do {
             _ = try await bridge.watchPreviews(PreviewWatchRequest(chatID: chatID, entries: entries), on: hostDeviceID)
         } catch {
-            if Self.isUnknownTakeoverMethodError(error) {
-                hostSupportsPreviewStream[hostDeviceID] = false
-                stopPreviewStream(forHost: hostDeviceID)
-            } else if Self.isRemoteTakeoverDisabledError(error) {
-                setHostAllowsRemoteTakeover(false, for: hostDeviceID)
-            }
+            if Self.isRemoteTakeoverDisabledError(error) { setHostAllowsRemoteTakeover(false, for: hostDeviceID) }
         }
     }
 
@@ -1113,43 +1015,33 @@ final class AskTakeoverController {
         }
     }
 
-    private func stopPreviewStreamIfIdle(forHost hostDeviceID: UUID) {
-        let stillWatching = previewInterests.values.contains { $0.hostDeviceID == hostDeviceID }
-        guard !stillWatching else { return }
-        stopPreviewStream(forHost: hostDeviceID)
-    }
-
-    private func stopPreviewStream(forHost hostDeviceID: UUID) {
+    private func stopPreviewStream(forHost hostDeviceID: UUID, onlyIfIdle: Bool = false) {
+        guard !onlyIfIdle || !previewInterests.values.contains(where: { $0.hostDeviceID == hostDeviceID }) else {
+            return
+        }
         previewStreamTasks.removeValue(forKey: hostDeviceID)?.cancel()
         previewHeartbeatTasks.removeValue(forKey: hostDeviceID)?.cancel()
     }
 
-    private static func isUnknownTakeoverMethodError(_ error: Error) -> Bool {
-        error.localizedDescription.localizedCaseInsensitiveContains("Unknown takeover method")
+    /// Forgets the previews `isDropped` picks, and answers whether there were any.
+    @discardableResult
+    private func dropPreviews(where isDropped: (PreviewInterestKey) -> Bool) -> Bool {
+        let dropped = Set(previewSnapshots.keys).union(previewInterests.keys).filter(isDropped)
+        for key in dropped { (previewSnapshots[key], previewInterests[key]) = (nil, nil) }
+        return !dropped.isEmpty
     }
 
     func setHostAllowsRemoteTakeover(_ allowed: Bool?, for hostDeviceID: UUID) {
-        if let allowed {
-            hostAllowsRemoteTakeover[hostDeviceID] = allowed
-            if !allowed {
-                surfaceStateByThread = surfaceStateByThread.filter { $0.value.hostDeviceID != hostDeviceID }
-                let droppedKeys = previewInterests.filter { $0.value.hostDeviceID == hostDeviceID }.map(\.key)
-                for key in droppedKeys {
-                    previewInterests.removeValue(forKey: key)
-                    previewSnapshots.removeValue(forKey: key)
-                }
-                stopPreviewStream(forHost: hostDeviceID)
-            }
-        } else {
-            hostAllowsRemoteTakeover.removeValue(forKey: hostDeviceID)
-        }
+        hostAllowsRemoteTakeover[hostDeviceID] = allowed
+        guard allowed == false else { return }
+        surfaceStateByThread = surfaceStateByThread.filter { $0.value.hostDeviceID != hostDeviceID }
+        dropPreviews { previewInterests[$0]?.hostDeviceID == hostDeviceID }
+        stopPreviewStream(forHost: hostDeviceID)
     }
 
     private static func isRemoteTakeoverDisabledError(_ error: Error) -> Bool {
         error.localizedDescription.localizedCaseInsensitiveContains("Remote Live Page is off")
     }
-
-    func surfaces(for threadID: UUID) -> [AskRemoteSurface] { surfaceStateByThread[threadID]?.surfaces ?? [] }
 
     func surfaces(for threadID: UUID, hostDeviceID: UUID?, remoteSessionID: UUID?) -> [AskRemoteSurface] {
         guard let hostDeviceID, let remoteSessionID, allowsRemoteTakeover(on: hostDeviceID),
@@ -1161,7 +1053,7 @@ final class AskTakeoverController {
 
     @discardableResult
     func refreshSurfaces(
-        for threadID: UUID, remoteSessionID: UUID, hostDeviceID: UUID, includePreviews: Bool = true
+        for threadID: UUID, remoteSessionID: UUID, hostDeviceID: UUID, includePreviews: Bool = false
     ) async -> Bool {
         guard allowsRemoteTakeover(on: hostDeviceID) else {
             surfaceStateByThread[threadID] = nil
@@ -1180,17 +1072,12 @@ final class AskTakeoverController {
             hostAllowsRemoteTakeover[hostDeviceID] = true
             let nextSurfaces = wire.map(AskRemoteSurface.init)
             let validIDs = Set(nextSurfaces.map(\.id))
-            let droppedKeys = previewSnapshots.keys.filter {
-                $0.threadID == threadID && !validIDs.contains($0.surfaceID)
-            }
-            for key in droppedKeys {
-                previewSnapshots.removeValue(forKey: key)
-                previewInterests.removeValue(forKey: key)
-            }
             surfaceStateByThread[threadID] = ThreadSurfaceState(
                 hostDeviceID: hostDeviceID, remoteSessionID: remoteSessionID,
                 surfaces: nextSurfaces)
-            if !droppedKeys.isEmpty {
+            if dropPreviews(where: {
+                $0.threadID == threadID && previewSnapshots[$0] != nil && !validIDs.contains($0.surfaceID)
+            }) {
                 schedulePreviewSync(forHost: hostDeviceID, chatID: remoteSessionID)
             }
             return true
@@ -1218,22 +1105,15 @@ final class AskTakeoverController {
             ?? false
         if !closed {
             _ = await refreshSurfaces(
-                for: threadID, remoteSessionID: remoteSessionID, hostDeviceID: hostDeviceID, includePreviews: false)
+                for: threadID, remoteSessionID: remoteSessionID, hostDeviceID: hostDeviceID)
         }
     }
 
     func clearSurfaces(for threadID: UUID) {
         _ = nextRefreshGeneration(for: threadID)
         let removed = surfaceStateByThread.removeValue(forKey: threadID)
-        let droppedKeys = Set(previewSnapshots.keys.filter { $0.threadID == threadID })
-            .union(previewInterests.keys.filter { $0.threadID == threadID })
-        for key in droppedKeys {
-            previewSnapshots.removeValue(forKey: key)
-            previewInterests.removeValue(forKey: key)
-        }
-        if let removed {
-            schedulePreviewSync(forHost: removed.hostDeviceID, chatID: removed.remoteSessionID)
-        }
+        dropPreviews { $0.threadID == threadID }
+        if let removed { schedulePreviewSync(forHost: removed.hostDeviceID, chatID: removed.remoteSessionID) }
     }
 
     private func nextRefreshGeneration(for threadID: UUID) -> UInt64 {
@@ -1342,9 +1222,6 @@ final class AskTakeoverController {
             return
         }
         if session.isHandoff {
-            guard canControl else {
-                return tell(String(localized: "To control \(session.hostName), allow Accessibility for Ohm there."))
-            }
             isControlling = true
         } else if let takeoverID, let grantID, case .screen(let screen) = session {
             requestControl(of: takeoverID, grantID: grantID, on: screen, in: session)
@@ -1452,14 +1329,8 @@ final class AskTakeoverController {
             throw error
         }
         hostAllowsRemoteTakeover[request.hostDeviceID] = true
-        guard !Task.isCancelled else {
-            try? await bridge.stopTakeover(
-                TakeoverStopRequest(takeoverID: response.takeoverID, personDone: false), on: request.hostDeviceID)
-            return
-        }
-        guard response.media?.version == MediaWire.version else {
-            try? await bridge.stopTakeover(
-                TakeoverStopRequest(takeoverID: response.takeoverID, personDone: false), on: request.hostDeviceID)
+        guard !Task.isCancelled, response.media?.version == MediaWire.version else {
+            _ = await close(.handoff(request), stream: response.takeoverID, grant: nil).value
             throw Self.mediaUnavailableProblem(hostName: request.hostName)
         }
         isWaitingApproval = response.isWaitingApproval
@@ -1489,18 +1360,10 @@ final class AskTakeoverController {
         }
         guard status.availability == .available else { throw status.availability }
         try Task.checkCancellation()
-        canControl = status.canControl
-        let controlAlreadyAllowed = status.controlAllowed == true && status.hasAccessibility != false
-        let shouldRequestControl: Bool
-        if wantsExplicitControl {
-            shouldRequestControl = true
-        } else if isControlling && status.controlAllowed != nil {
-            shouldRequestControl = controlAlreadyAllowed
-            if !shouldRequestControl { isControlling = false }
-        } else {
-            shouldRequestControl = isControlling && canControl
-        }
-        let requestedMode: ScreenShareMode = shouldRequestControl ? .control : .view
+        // Control nobody there allowed yet is asked for only once the person takes it.
+        isControlling =
+            wantsExplicitControl
+            || isControlling && status.controlAllowed == true && status.hasAccessibility != false
         // Only show "Waiting for approval" if the host actually pauses for a first-time consent prompt.
         let approvalDelay = Task { [weak self] in
             guard (try? await Task.sleep(for: .milliseconds(450))) != nil, let self, self.session?.id == session.id,
@@ -1508,13 +1371,8 @@ final class AskTakeoverController {
             else { return }
             self.phase = .waitingForApproval
         }
-        let answer: ScreenShareRequestResponse
-        do {
-            answer = try await bridge.requestScreenShare(on: host, mode: requestedMode)
-        } catch {
-            approvalDelay.cancel()
-            throw error
-        }
+        defer { approvalDelay.cancel() }
+        let answer = try await bridge.requestScreenShare(on: host, mode: isControlling ? .control : .view)
         approvalDelay.cancel()
         try Task.checkCancellation()
         guard answer.availability == .available, let grant = answer.grantID else { throw answer.availability }
@@ -1624,20 +1482,27 @@ final class AskTakeoverController {
         session = nil
         (phase, isWaitingApproval, notice) = (.idle, false, nil)
         (sources, source) = ([], nil)
-        return Task { [bridge] in
-            switch closing {
+        guard let closing else { return Task { false } }
+        return close(closing, stream: takeoverID, grant: grantID, personDone: personDone)
+    }
+
+    /// Closes what `session` has on the other Mac, and answers whether that Mac heard.
+    private func close(
+        _ session: AskLiveSession, stream: UUID?, grant: UUID?, personDone: Bool = false
+    ) -> Task<Bool, Never> {
+        Task { [bridge] in
+            switch session {
             case .handoff(let request):
-                guard let takeoverID else { return false }
-                let stop = TakeoverStopRequest(takeoverID: takeoverID, personDone: personDone)
+                guard let stream else { return false }
+                let stop = TakeoverStopRequest(takeoverID: stream, personDone: personDone)
                 return (try? await bridge.stopTakeover(stop, on: request.hostDeviceID)) != nil
             case .screen(let request):
-                if let takeoverID {
-                    await bridge.stopScreenShare(on: request.hostDeviceID, takeoverID: takeoverID)
+                if let stream {
+                    await bridge.stopScreenShare(on: request.hostDeviceID, takeoverID: stream)
                 } else {
-                    await bridge.cancelScreenShare(on: request.hostDeviceID, requestID: nil, grantID: grantID)
+                    await bridge.cancelScreenShare(on: request.hostDeviceID, requestID: nil, grantID: grant)
                 }
                 return true
-            case nil: return false
             }
         }
     }
@@ -1661,12 +1526,10 @@ final class AskTakeoverController {
         (downgrading, upgrading, isAwaitingControl) = (nil, nil, false)
         (run, heartbeat, sending, switching, resizing) = (nil, nil, nil, nil, nil)
         (takeoverID, grantID, catalogID) = (nil, nil, nil)
-        canControl = true
         (generation, firstGeneration, shownGeneration) = (0, 0, 0)
         (awaitedGeneration, sentSize) = (nil, nil)
         (pending, held, textInputFocused) = (InputQueue(), HeldInputs(), false)
-        clearFieldState()
-        (siteHost, siteOrigin, supportsCredentialFill) = (nil, nil, false)
+        (field, siteHost, siteOrigin) = (AskTextField(), nil, nil)
         // Nothing a stream from before still sends is taken any more.
         streams += 1
         ledger.expect(streams)
@@ -1680,9 +1543,8 @@ final class AskTakeoverController {
     private func finish(_ reason: TakeoverEndReason, of id: UUID) {
         guard let session, takeoverID == id else { return }
         let wasControlling = isControlling
-        let wasSource = source
         if reason == .disconnected, case .screen = session,
-            scheduleQuietReconnect(in: session, controls: wasControlling, resuming: wasSource)
+            scheduleQuietReconnect(in: session, controls: wasControlling, resuming: source)
         {
             return
         }
@@ -1694,18 +1556,14 @@ final class AskTakeoverController {
                 guard let self, let status = try? await bridge.screenShareStatus(on: request.hostDeviceID),
                     self.session?.id == session.id
                 else { return }
-                let refined: AskLiveProblem
-                if status.availability == .disabled {
-                    refined = AskLiveProblem(.disabled, mac: session.hostName)
-                } else if status.availability == .locked {
-                    refined = AskLiveProblem(.locked, mac: session.hostName)
-                } else if status.hasScreenRecording == false {
-                    refined = AskLiveProblem(.screenRecordingRequired, mac: session.hostName)
-                } else if wasControlling && status.hasAccessibility == false {
-                    refined = AskLiveProblem(.accessibilityRequired, mac: session.hostName)
-                } else {
-                    refined = initial
-                }
+                let cause: ScreenShareAvailability? =
+                    switch status.availability {
+                    case .disabled, .locked: status.availability
+                    case _ where status.hasScreenRecording == false: .screenRecordingRequired
+                    case _ where wasControlling && status.hasAccessibility == false: .accessibilityRequired
+                    default: nil
+                    }
+                let refined = cause.map { AskLiveProblem($0, mac: session.hostName) } ?? initial
                 phase = .stopped(refined)
                 scheduleAutoResume(for: refined, in: session)
             }
@@ -1742,25 +1600,17 @@ final class AskTakeoverController {
                 do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
                 guard let self, self.session?.id == session.id else { return }
                 guard let status = try? await bridge.screenShareStatus(on: request.hostDeviceID) else { continue }
-                let ready: Bool
-                switch condition {
-                case .hostLocked, .hostBusy:
-                    ready = status.availability == .available
-                case .accessibility:
-                    ready = status.availability == .available && status.hasAccessibility == true
-                case .screenRecording:
-                    ready = status.availability == .available && status.hasScreenRecording == true
-                }
-                if ready {
-                    // One that is being watched goes on, and only gets control.
-                    if takeoverID != nil { return setControlling(true) }
-                    self.begin(
-                        session,
-                        controls: condition == .accessibility ? true : self.isControlling,
-                        resuming: self.source,
-                        explicitControl: condition == .accessibility)
-                    return
-                }
+                let isAllowed =
+                    switch condition {
+                    case .hostLocked, .hostBusy: true
+                    case .accessibility: status.hasAccessibility == true
+                    case .screenRecording: status.hasScreenRecording == true
+                    }
+                guard status.availability == .available, isAllowed else { continue }
+                // One that is being watched goes on, and only gets control.
+                if takeoverID != nil { return setControlling(true) }
+                let asks = condition == .accessibility
+                return begin(session, controls: asks || isControlling, resuming: source, explicitControl: asks)
             }
         }
     }
@@ -1795,21 +1645,9 @@ final class AskTakeoverController {
             isControlling = false
             wantsExplicitControl = false
         }
-        let (unused, stream) = (grantID, takeoverID)
-        let awaitingApproval = phase == .waitingForApproval
+        let (grant, stream) = (grantID, takeoverID)
         forgetStream()
-        if let stream {
-            Task { [bridge] in
-                switch session {
-                case .screen(let request): await bridge.stopScreenShare(on: request.hostDeviceID, takeoverID: stream)
-                case .handoff(let request):
-                    try? await bridge.stopTakeover(
-                        TakeoverStopRequest(takeoverID: stream, personDone: false), on: request.hostDeviceID)
-                }
-            }
-        } else if case .screen(let request) = session, unused != nil || awaitingApproval {
-            Task { await bridge.cancelScreenShare(on: request.hostDeviceID, requestID: nil, grantID: unused) }
-        }
+        _ = close(session, stream: stream, grant: grant)
         phase = .stopped(problem)
         scheduleAutoResume(for: problem, in: session)
     }
@@ -1929,8 +1767,7 @@ final class AskTakeoverController {
             onMediaFrame: makeFrameHandler())
         try Task.checkCancellation()
         source = next
-        clearFieldState()
-        (siteHost, siteOrigin, supportsCredentialFill) = (nil, nil, false)
+        (field, siteHost, siteOrigin) = (AskTextField(), nil, nil)
         remoteSize = CGSize(width: max(1, response.contentWidth), height: max(1, response.contentHeight))
         guard response.media?.version == MediaWire.version else {
             throw Self.mediaUnavailableProblem(hostName: session.hostName)
@@ -2029,68 +1866,30 @@ final class AskTakeoverController {
         queue(AskTakeoverInput(kind: .text, text: part))
     }
 
-    /// Types a saved secret, as the person asked with a click, and only while the page is still at `origin`.
-    func sendSecret(_ secret: String, for origin: String) {
-        guard acceptsInput, origin == siteOrigin, !secret.isEmpty, secret.utf16.count <= Self.batchText else {
-            return tell(Self.secretRefusal)
-        }
-        queue(AskTakeoverInput(kind: .text, text: secret, secretOrigin: origin))
-    }
-
-    /// Fills a saved login into the focused form at `origin`, sending both username and password only when the host
-    /// supports role-targeted form filling and reports those fields exist. Older hosts receive at most the single field.
+    /// Fills a saved login into the focused form at `origin`, as far as that form has fields for it. Each part is typed
+    /// only while the page is still there. Answers whether any of it was sent.
     @discardableResult
     func sendLogin(username: String, password: String, for origin: String) -> Bool {
-        guard acceptsInput, origin == siteOrigin else {
-            tell(Self.secretRefusal)
-            return false
-        }
-        guard supportsCredentialFill else {
-            if textInputKind == .username, !username.isEmpty {
-                sendSecret(username, for: origin)
-                return !username.isEmpty && username.utf16.count <= Self.batchText
-            }
-            sendSecret(password, for: origin)
-            return !password.isEmpty && password.utf16.count <= Self.batchText
-        }
-        let wantsUsername = !username.isEmpty && (textInputHasUsername || textInputKind == .username)
-        let wantsPassword = !password.isEmpty && (textInputHasPassword || textInputKind?.isPassword == true)
-        guard wantsUsername || wantsPassword else {
-            tell(Self.secretRefusal)
-            return false
-        }
-        var sent = false
-        if wantsUsername, username.utf16.count <= Self.batchText {
-            queue(AskTakeoverInput(kind: .text, text: username, secretOrigin: origin, secretRole: .username))
-            sent = true
-        }
-        if wantsPassword, password.utf16.count <= Self.batchText {
-            queue(AskTakeoverInput(kind: .text, text: password, secretOrigin: origin, secretRole: .password))
-            sent = true
-        }
-        return sent
+        var parts: [(String, TakeoverSecretRole)] = []
+        if field.hasUsername || field.kind == .username { parts.append((username, .username)) }
+        if field.hasPassword || field.kind?.isPassword == true { parts.append((password, .password)) }
+        return send(parts, for: origin)
     }
 
     /// Fills a one-time code into the focused code field at `origin`.
     @discardableResult
-    func sendCode(_ code: String, for origin: String) -> Bool {
-        guard acceptsInput, origin == siteOrigin, !code.isEmpty, code.utf16.count <= Self.batchText else {
+    func sendCode(_ code: String, for origin: String) -> Bool { send([(code, .code)], for: origin) }
+
+    private func send(_ secrets: [(text: String, role: TakeoverSecretRole)], for origin: String) -> Bool {
+        let sent = secrets.filter { !$0.text.isEmpty && $0.text.utf16.count <= Self.batchText }
+        guard acceptsInput, origin == siteOrigin, !sent.isEmpty else {
             tell(Self.secretRefusal)
             return false
         }
-        queue(
-            AskTakeoverInput(
-                kind: .text, text: code, secretOrigin: origin, secretRole: supportsCredentialFill ? .code : nil))
+        for (text, role) in sent {
+            queue(AskTakeoverInput(kind: .text, text: text, secretOrigin: origin, secretRole: role))
+        }
         return true
-    }
-
-    private func clearFieldState() {
-        textInputPoint = nil
-        textInputRect = nil
-        textInputKind = nil
-        textInputHasUsername = false
-        textInputHasPassword = false
-        textInputBlocked = false
     }
 
     private func scheduleFocusPoll(delay: Duration = .milliseconds(220)) {
@@ -2235,19 +2034,8 @@ final class AskTakeoverController {
     /// What the other Mac says of the page. Each changes rarely, so a view follows none that stayed the same.
     private func take(_ page: TakeoverUpdateResponse) {
         // Where the field is comes first, since the keyboard opens for it as the focus does.
-        let point = page.textInputPoint.map { CGPoint(x: $0.u, y: $0.v) }
-        let rect = page.textInputRect.map { CGRect(x: $0.u, y: $0.v, width: $0.width, height: $0.height) }
-        if textInputPoint != point { textInputPoint = point }
-        if textInputRect != rect { textInputRect = rect }
-        if textInputKind != page.textInputKind { textInputKind = page.textInputKind }
-        let hasUser = page.textInputHasUsername ?? (page.textInputKind == .username)
-        let hasPass = page.textInputHasPassword ?? (page.textInputKind?.isPassword == true)
-        if textInputHasUsername != hasUser { textInputHasUsername = hasUser }
-        if textInputHasPassword != hasPass { textInputHasPassword = hasPass }
-        let blocked = page.textInputBlocked == true
-        if textInputBlocked != blocked { textInputBlocked = blocked }
-        let supportsFill = page.supportsCredentialFill == true
-        if supportsCredentialFill != supportsFill { supportsCredentialFill = supportsFill }
+        let next = AskTextField(page)
+        if field != next { field = next }
         if textInputFocused != page.textInputFocused { textInputFocused = page.textInputFocused }
         let nextHost = page.siteHost?.nilIfEmpty
         if siteOrigin != page.siteOrigin { siteOrigin = page.siteOrigin }

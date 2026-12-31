@@ -63,28 +63,19 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         var isPresent: @MainActor () -> Bool = { true }
     }
 
-    @MainActor
-    private final class Stream {
-        let live: OhmLiveStream
+    private final class Stream: OhmLiveStream {
         let selection: Selection
         /// Seconds the display has been away.
         var absence = 0
 
-        var id: UUID { live.id }
-        var input: OhmTakeoverInput { live.input }
-        var target: OhmTakeoverInput.Target { live.target }
-        var capture: OhmTakeoverCapture { live.capture }
-        var generation: Int { live.generation }
-        var size: CGSize { live.lastContentSize }
-
         init(id: UUID, generation: Int, selection: Selection, capture: OhmTakeoverCapture) {
-            live = OhmLiveStream(id: id, generation: generation, target: selection.target, capture: capture)
             self.selection = selection
+            super.init(id: id, generation: generation, target: selection.target, capture: capture)
         }
 
-        func close() {
+        override func close() {
             selection.shield?.0.stop()
-            live.close()
+            super.close()
         }
     }
 
@@ -166,30 +157,23 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
 
     func status(for peer: PeerContext) -> ScreenShareStatusResponse {
         let access = hasAccessibility
-        let recording = hasScreenRecording
-        guard permitted(peer) else {
-            return .init(
-                availability: .disabled, controlAllowed: false, hasAccessibility: access,
-                hasScreenRecording: recording)
+        func answer(
+            _ availability: ScreenShareAvailability, canControl: Bool = false, controlAllowed: Bool = false
+        ) -> ScreenShareStatusResponse {
+            .init(
+                availability: availability, canControl: canControl, controlAllowed: controlAllowed,
+                hasAccessibility: access, hasScreenRecording: hasScreenRecording)
         }
-        guard unlocked else {
-            return .init(
-                availability: .locked, controlAllowed: false, hasAccessibility: access,
-                hasScreenRecording: recording)
-        }
-        guard grant?.peer.isSameDevice(as: peer) != false else {
-            return .init(
-                availability: .busy, controlAllowed: false, hasAccessibility: access,
-                hasScreenRecording: recording)
-        }
+        guard permitted(peer) else { return answer(.disabled) }
+        guard unlocked else { return answer(.locked) }
+        guard grant?.peer.isSameDevice(as: peer) != false else { return answer(.busy) }
         let controlAllowed =
             keepsControl(peer) || allowance.covers(peer)
             || grant.map { $0.once?.survives(hasStreamed: $0.hasStreamed) == true } == true
         // Browser tabs can still be shared without Screen Recording; request() and sources() handle missing access.
-        return .init(
-            availability: .available,
-            canControl: access && (controlAllowed || SystemBrowserDeviceAuthenticator.isAvailable),
-            controlAllowed: controlAllowed, hasAccessibility: access, hasScreenRecording: recording)
+        return answer(
+            .available, canControl: access && (controlAllowed || SystemBrowserDeviceAuthenticator.isAvailable),
+            controlAllowed: controlAllowed)
     }
 
     func request(_ request: ScreenShareRequest, peer: PeerContext) async -> ScreenShareRequestResponse {
@@ -373,7 +357,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
 
     private func authorized(_ owner: Grant, peer: PeerContext, current: Bool, eligible: Bool) -> Bool {
         let device = bridge.device(fingerprint: peer.publicKeyFingerprint)
-        let controlStillAllowed = !owner.persistedControl || device?.allowsScreenControl == true
+        let controlStillAllowed = !owner.persistedControl || keepsControl(peer)
         return gate.allowsFrame(
             paired: device?.id == peer.peerID,
             approved: (device?.grantedScope ?? .tabsOnly) >= .approve && peer.effectiveScope >= .approve,
@@ -564,20 +548,15 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         active = stream
         sessions.begin(stream.id) { [weak self] in self?.end(.sessionReplaced) }
         if mode == .control { stream.input.watchLocalInput() }
-        capture.onFailure = { [weak self, weak stream] in
-            guard let self, let stream, active === stream else { return }
-            end(.hostStopped)
+        /// Ends the share for `reason`, unless another stream took this one's place.
+        let ends = { @MainActor [weak self, weak stream] (reason: TakeoverEndReason) in
+            if let self, let stream, active === stream { end(reason) }
         }
+        capture.onFailure = { ends(.hostStopped) }
         if let (shield, coverage) = selection.shield { protect(stream, with: shield, covering: coverage) }
-        let offer = await stream.live.startMedia(
-            for: peer, purpose: .screenShare, requestedMaxFPS: request.maxFPS,
-            pictureGuard: selection.shield?.0,
-            onClosed: { [weak self, weak stream] in
-                Task { @MainActor in
-                    guard let self, let stream, self.active === stream else { return }
-                    self.end(.disconnected)
-                }
-            })
+        let offer = await capture.startMedia(
+            for: peer, purpose: .screenShare, requestedMaxFPS: request.maxFPS, pictureGuard: selection.shield?.0,
+            onClosed: { ends(.disconnected) })
         guard active === stream else {
             stream.close()
             throw ScreenShareAvailability.cancelled
@@ -588,15 +567,12 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         }
         // Immediately halt the video when a shared tab's Space locks.
         if case .tab(_, let spaceID) = handle {
-            stream.live.observeAccess(
+            stream.observeAccess(
                 allowed: { [weak self, weak stream] in
-                    guard let self, let stream, self.active === stream else { return false }
-                    return self.spaces.contains { $0.id == spaceID }
+                    guard let self, let stream, active === stream else { return false }
+                    return spaces.contains { $0.id == spaceID }
                 },
-                onRevoked: { [weak self, weak stream] in
-                    guard let self, let stream, self.active === stream else { return }
-                    self.end(.spaceLocked)
-                })
+                onRevoked: { ends(.spaceLocked) })
         }
         return .init(
             takeoverID: stream.id, geometryGeneration: stream.generation, contentWidth: Int(stream.size.width),
@@ -671,46 +647,36 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             end(.permissionRevoked)
             return denied
         }
-        stream.live.checkSize()
+        stream.checkSize()
         guard stream.generation == request.geometryGeneration else {
             if request.events.contains(where: { $0.kind == .keyUp || $0.kind == .pointerUp }) {
                 stream.input.releaseActiveInputs(on: stream.target)
             }
             return .rejected(.staleGeometry, geometryGeneration: stream.generation)
         }
-        stream.live.lastHeartbeat = .now
+        stream.heard(request)
         if stream.capture.hasDelivered { owner.hasStreamed = true }
-        if let width = request.viewportWidth {
-            stream.capture.updateViewport(width: CGFloat(width), height: request.viewportHeight.map(CGFloat.init))
-        }
-        if request.requestKeyFrame { stream.capture.requestKeyFrame() }
-        guard !request.events.isEmpty else { return stream.live.accepted() }
+        guard !request.events.isEmpty else { return stream.accepted() }
         guard request.events.count <= 128,
             request.events.reduce(0, { $0 + ($1.text?.utf16.count ?? 0) }) <= 4096
         else { return .rejected(.invalidTarget, geometryGeneration: stream.generation) }
-        return await stream.live.withSerializedInput {
+        return await stream.withSerializedInput {
             let stillLive = await current(peer)
             guard active === stream else { return denied }
-            var rejection = inputRejection(owner, on: stream, generation: request.geometryGeneration, live: stillLive)
+            @MainActor func refusal() -> TakeoverInputRejection? {
+                inputRejection(owner, on: stream, generation: request.geometryGeneration, live: stillLive)
+            }
+            var rejection = refusal()
             if rejection == nil {
-                rejection = await stream.input.apply(request.events, to: stream.target) {
-                    self.inputRejection(owner, on: stream, generation: request.geometryGeneration, live: stillLive)
-                        == nil
-                }
-                if rejection == .notControlling {
-                    rejection =
-                        inputRejection(owner, on: stream, generation: request.geometryGeneration, live: stillLive)
-                        ?? .notControlling
-                }
+                rejection = await stream.input.apply(request.events, to: stream.target) { refusal() == nil }
+                if rejection == .notControlling { rejection = refusal() ?? .notControlling }
             }
             guard active === stream else { return denied }
             if let rejection {
                 if !stream.selection.isEligible() { end(.permissionRevoked) }
                 return .rejected(rejection, geometryGeneration: stream.generation)
             }
-            if request.events.contains(where: OhmTakeoverInput.canMoveFocus) { stream.live.focus?.inputMovedFocus() }
-            stream.capture.nudge()
-            return stream.live.accepted()
+            return stream.accepted(request.events)
         }
     }
 
@@ -718,7 +684,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
     private func inputRejection(
         _ owner: Grant, on stream: Stream, generation: Int, live: Bool
     ) -> TakeoverInputRejection? {
-        stream.live.checkSize()
+        stream.checkSize()
         let isAllowed = gate.allowsInput(
             authorized: authorized(
                 owner, peer: owner.peer, current: live, eligible: stream.selection.isEligible()) && !owner.changing,
@@ -788,13 +754,9 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 guard let self, let grant else { return }
                 guard unlocked && permitted(grant.peer) else { return end(.permissionRevoked) }
-                if grant.persistedControl,
-                    bridge.device(fingerprint: grant.peer.publicKeyFingerprint)?.allowsScreenControl != true
-                {
-                    return end(.permissionRevoked)
-                }
+                if grant.persistedControl, !keepsControl(grant.peer) { return end(.permissionRevoked) }
                 if let stream = active {
-                    if .now - stream.live.lastHeartbeat >= TakeoverWire.leaseTimeout { return end(.timedOut) }
+                    if .now - stream.lastHeartbeat >= TakeoverWire.leaseTimeout { return end(.timedOut) }
                     stream.absence = stream.selection.isPresent() ? 0 : stream.absence + 1
                     if !stream.selection.isEligible() || stream.absence >= Self.longestAbsence {
                         return end(.targetClosed)

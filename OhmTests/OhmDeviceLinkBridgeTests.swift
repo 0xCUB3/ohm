@@ -529,7 +529,7 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
                 OrbitLiveSurfaceState(
                     picture: size, remote: size, isControlling: controlling,
                     acceptsInput: acceptsInput ?? controlling, isShown: true, hasPicture: true,
-                    showsRemoteCursor: true, isPillHovered: false, mac: "Mac"), showsActualSize: false)
+                    isPillHovered: false, mac: "Mac"), showsActualSize: false)
         }
         func escape(_ type: NSEvent.EventType, repeating: Bool = false) throws -> NSEvent {
             try XCTUnwrap(
@@ -1146,17 +1146,17 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
 
     func testFractionalScrollStaysWithItsTargetAndGesture() {
         var queue = AskTakeoverController.InputQueue()
-        func scroll(_ u: Double, modifiers: UInt64 = 0) {
+        func scroll(_ u: Double, modifiers: TakeoverModifiers = []) {
             queue.append(.init(kind: .scroll, u: u, v: 0.5, deltaX: 0.5, deltaY: -0.5, modifiers: modifiers))
         }
         scroll(0.2)
         XCTAssertNil(queue.takeBatch(desktop: true))
         scroll(0.3)
-        scroll(0.3, modifiers: 1)
+        scroll(0.3, modifiers: .shift)
         XCTAssertNil(queue.takeBatch(desktop: true))
-        scroll(0.3, modifiers: 1)
-        scroll(0.4, modifiers: 1)
-        scroll(0.4, modifiers: 1)
+        scroll(0.3, modifiers: .shift)
+        scroll(0.4, modifiers: .shift)
+        scroll(0.4, modifiers: .shift)
         let batch = queue.takeBatch(desktop: true)
         XCTAssertEqual(batch?.compactMap(\.u), [0.3, 0.4])
         XCTAssertEqual(batch?.compactMap(\.deltaX), [1, 1])
@@ -2550,6 +2550,13 @@ private actor ScriptedDeviceMac: LinkTransport {
         guard let picture else { return }
         sequence += 1
         media?.send(MediaFrame(picture, sequence: UInt32(sequence)))
+    }
+}
+
+extension OhmTakeoverEncoder {
+    fileprivate func encodeImage(_ image: CGImage, forceKeyFrame: Bool) async -> EncodedFrame? {
+        guard let sample = await sample(of: image) else { return nil }
+        return await encode(sample, forceKeyFrame: forceKeyFrame)
     }
 }
 

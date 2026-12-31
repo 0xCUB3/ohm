@@ -827,12 +827,10 @@ private struct OrbitAskTabContent: View, Equatable {
             activeRemoteRunningThreadIDs.insert(key.threadID)
             fetchedSettledRemoteKeys.remove(sessionKey)
             while !Task.isCancelled && OhmAIFeatures.shared.isEnabled && isPreviewWatched {
-                let needsLegacyPreviews = !ask.takeover.supportsPreviewStream(on: key.hostID)
                 await ask.takeover.refreshSurfaces(
-                    for: key.threadID, remoteSessionID: sessionID, hostDeviceID: key.hostID,
-                    includePreviews: needsLegacyPreviews)
+                    for: key.threadID, remoteSessionID: sessionID, hostDeviceID: key.hostID)
                 guard !Task.isCancelled, OhmAIFeatures.shared.isEnabled, isPreviewWatched else { return }
-                try? await Task.sleep(for: .milliseconds(needsLegacyPreviews ? 1_500 : 3_000))
+                try? await Task.sleep(for: .seconds(3))
             }
             return
         }
@@ -840,10 +838,8 @@ private struct OrbitAskTabContent: View, Equatable {
         let justFinished = activeRemoteRunningThreadIDs.contains(key.threadID)
         let needsInitialFetch = !fetchedSettledRemoteKeys.contains(sessionKey)
         guard justFinished || needsInitialFetch else { return }
-        let needsLegacyPreviews = !ask.takeover.supportsPreviewStream(on: key.hostID)
         let refreshed = await ask.takeover.refreshSurfaces(
-            for: key.threadID, remoteSessionID: sessionID, hostDeviceID: key.hostID,
-            includePreviews: needsLegacyPreviews)
+            for: key.threadID, remoteSessionID: sessionID, hostDeviceID: key.hostID)
         guard refreshed, !Task.isCancelled else { return }
         activeRemoteRunningThreadIDs.remove(key.threadID)
         fetchedSettledRemoteKeys.insert(sessionKey)

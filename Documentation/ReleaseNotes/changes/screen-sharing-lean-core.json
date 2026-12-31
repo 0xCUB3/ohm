@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "screen-sharing-lean-core",
+      "category": "internal",
+      "message": "Screen Sharing and Live Page share one stream, surface list and viewer model, and the paths nothing used any more are gone.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

@@ -14,15 +14,15 @@ final class PreviewCoordinatorTests: XCTestCase {
 
     func testFirstChangeFiresQuicklyAndRepeatedChangesThrottleToOnePerSecond() {
         let start = ContinuousClock.Instant.now
-        let first = OhmPagePreviewCoordinator.nextCaptureDeadline(now: start, lastCapture: nil, force: false)
+        let first = OhmPagePreviewCoordinator.nextCaptureDeadline(now: start, lastCapture: nil)
         XCTAssertEqual(start.duration(to: first), OhmPagePreviewCoordinator.firstChangeDelay)
 
         let rapid = OhmPagePreviewCoordinator.nextCaptureDeadline(
-            now: start + .milliseconds(200), lastCapture: start, force: false)
+            now: start + .milliseconds(200), lastCapture: start)
         XCTAssertEqual(start.duration(to: rapid), OhmPagePreviewCoordinator.minimumCaptureInterval)
 
         let afterIdle = OhmPagePreviewCoordinator.nextCaptureDeadline(
-            now: start + .seconds(2), lastCapture: start, force: false)
+            now: start + .seconds(2), lastCapture: start)
         XCTAssertEqual((start + .seconds(2)).duration(to: afterIdle), OhmPagePreviewCoordinator.firstChangeDelay)
     }
 

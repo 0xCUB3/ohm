@@ -371,7 +371,7 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
 // MARK: - Shared Remote Preview Image
 
 /// Shows a remote surface's exact-pixel redacted thumbnail from the controller's event stream,
-/// keeping the previous frame while resizing and falling back to legacy inline JPEG bytes for older hosts.
+/// keeping the previous frame while resizing.
 struct OrbitAskRemotePreviewImage: View {
     // MARK: - Types
 
@@ -396,11 +396,8 @@ struct OrbitAskRemotePreviewImage: View {
     var remoteSessionID: UUID? = nil
     var isWatched: Bool = true
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.displayScale) private var displayScale
     @State private var viewSize: CGSize = .zero
-    @State private var legacyImage: CGImage?
-    @State private var legacySurfaceID: UUID?
 
     private var watchKey: WatchKey {
         let scale = max(1, displayScale)
@@ -419,7 +416,7 @@ struct OrbitAskRemotePreviewImage: View {
     // MARK: - Body
 
     var body: some View {
-        let shown = streamedImage ?? (legacySurfaceID == surface.id ? legacyImage : nil)
+        let shown = streamedImage
         Color.clear
             .overlay(alignment: shown == nil ? .center : .top) {
                 if let shown {
@@ -460,27 +457,6 @@ struct OrbitAskRemotePreviewImage: View {
             .onDisappear {
                 if let takeover, let threadID {
                     takeover.removePreviewInterest(for: surface.id, in: threadID)
-                }
-            }
-            .task(id: surface.previewJPEG) {
-                guard streamedImage == nil else { return }
-                guard let data = surface.previewJPEG, !data.isEmpty else {
-                    if legacySurfaceID == surface.id { legacyImage = nil }
-                    return
-                }
-                let decoded = await Task.detached(priority: .utility) {
-                    AskTakeoverDecoder.decodeJPEG(data)
-                }.value
-                guard !Task.isCancelled else { return }
-                let isFirst = legacySurfaceID != surface.id || legacyImage == nil
-                if isFirst, decoded != nil {
-                    withAnimation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion)) {
-                        legacySurfaceID = surface.id
-                        legacyImage = decoded
-                    }
-                } else {
-                    legacySurfaceID = surface.id
-                    legacyImage = decoded
                 }
             }
     }

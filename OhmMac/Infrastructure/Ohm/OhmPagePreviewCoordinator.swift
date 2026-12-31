@@ -55,11 +55,6 @@ final class OhmPagePreviewCoordinator {
         }
     }
 
-    private struct DirtySlot {
-        var readyAt: ContinuousClock.Instant
-        var force: Bool
-    }
-
     // MARK: - Static Variables
 
     static let shared = OhmPagePreviewCoordinator()
@@ -74,7 +69,8 @@ final class OhmPagePreviewCoordinator {
     private var localWatches: [UUID: LocalWatch] = [:]
     private var remoteWatches: [TargetKey: RemoteWatch] = [:]
     private var liveListeners: [UUID: (pageID: UUID, onDirty: @MainActor () -> Void)] = [:]
-    private var dirtyQueue: [TargetKey: DirtySlot] = [:]
+    /// When each target may be captured next.
+    private var dirtyQueue: [TargetKey: ContinuousClock.Instant] = [:]
     private var lastCaptureAt: [TargetKey: ContinuousClock.Instant] = [:]
     private var drainTask: Task<Void, Never>?
     private var leaseTask: Task<Void, Never>?
@@ -106,9 +102,7 @@ final class OhmPagePreviewCoordinator {
             reconcileObserver(for: oldPageID, page: nil)
         }
         reconcileObserver(for: pageID, page: page)
-        if sizeChanged {
-            markDirty(.page(pageID), force: true)
-        }
+        if sizeChanged { markDirty(.page(pageID)) }
     }
 
     func unregisterLocal(watchID: UUID) {
@@ -145,28 +139,15 @@ final class OhmPagePreviewCoordinator {
     ) {
         let now = ContinuousClock.now
         let incomingIDs = Set(entries.map(\.surfaceID))
-        var removedPageIDs: Set<UUID> = []
-
-        // Drop surfaces no longer watched by this peer for this chat.
-        for (key, watch) in remoteWatches
-        where watch.peerFingerprint == peerFingerprint && watch.sessionID == sessionID && watch.chatID == chatID
-            && !incomingIDs.contains(watch.surfaceID)
-        {
-            remoteWatches.removeValue(forKey: key)
-            dirtyQueue[key] = nil
-            lastCaptureAt[key] = nil
-            if let pageID = watch.pageID { removedPageIDs.insert(pageID) }
+        dropRemote {
+            $0.peerFingerprint == peerFingerprint && $0.sessionID == sessionID && $0.chatID == chatID
+                && !incomingIDs.contains($0.surfaceID)
         }
-
         for entry in entries {
             let key = TargetKey.remote(
                 peerFingerprint: peerFingerprint, sessionID: sessionID, chatID: chatID, surfaceID: entry.surfaceID)
             guard let resolved = resolve(entry.surfaceID) else {
-                if let old = remoteWatches.removeValue(forKey: key), let pid = old.pageID {
-                    removedPageIDs.insert(pid)
-                }
-                dirtyQueue[key] = nil
-                lastCaptureAt[key] = nil
+                dropRemote { $0.key == key }
                 continue
             }
             let clampedW = max(64, min(1024, entry.pixelWidth))
@@ -179,57 +160,38 @@ final class OhmPagePreviewCoordinator {
             let needsCapture = sizeOrFormatChanged || existing?.lastSentKey == nil || entry.knownKey == nil
             let nextLastSentKey =
                 (sizeOrFormatChanged || entry.knownKey == nil) ? entry.knownKey : existing?.lastSentKey
-            let watch = RemoteWatch(
+            remoteWatches[key] = RemoteWatch(
                 peerFingerprint: peerFingerprint, sessionID: sessionID, chatID: chatID, surfaceID: entry.surfaceID,
                 pageID: resolved.pageID, pixelWidth: clampedW, pixelHeight: clampedH, preferredFormat: format,
                 lastSentKey: nextLastSentKey,
                 lastHeartbeat: now, target: resolved.target)
-            remoteWatches[key] = watch
-            if let oldPID = existing?.pageID, oldPID != resolved.pageID {
-                removedPageIDs.insert(oldPID)
-            }
+            if let old = existing?.pageID, !hasAnyWatcher(forPage: old) { reconcileObserver(for: old, page: nil) }
             if let pid = resolved.pageID, case .browserPage(let page) = resolved.target.source {
                 reconcileObserver(for: pid, page: page)
             }
             // Retry on heartbeats only when no frame was sent yet or the viewer still lacks one.
-            if needsCapture {
-                markDirty(key, force: true)
-            }
-        }
-
-        for pageID in removedPageIDs where !hasAnyWatcher(forPage: pageID) {
-            reconcileObserver(for: pageID, page: nil)
+            if needsCapture { markDirty(key) }
         }
         ensureLeaseSweep()
     }
 
     func clearPeer(fingerprint: String, sessionID: UUID) {
-        var removedPageIDs: Set<UUID> = []
-        for (key, watch) in remoteWatches
-        where watch.peerFingerprint == fingerprint && watch.sessionID == sessionID {
-            remoteWatches.removeValue(forKey: key)
-            dirtyQueue[key] = nil
-            lastCaptureAt[key] = nil
-            if let pid = watch.pageID { removedPageIDs.insert(pid) }
-        }
-        for pageID in removedPageIDs where !hasAnyWatcher(forPage: pageID) {
-            reconcileObserver(for: pageID, page: nil)
-        }
+        dropRemote { $0.peerFingerprint == fingerprint && $0.sessionID == sessionID }
         stopIdleTasks()
     }
 
     func clearAllRemote() {
-        var removedPageIDs: Set<UUID> = []
-        for (key, watch) in remoteWatches {
-            dirtyQueue[key] = nil
-            lastCaptureAt[key] = nil
-            if let pid = watch.pageID { removedPageIDs.insert(pid) }
-        }
-        remoteWatches.removeAll()
-        for pageID in removedPageIDs where !hasAnyWatcher(forPage: pageID) {
+        dropRemote { _ in true }
+        stopIdleTasks()
+    }
+
+    /// Forgets the remote watches `isDropped` picks, and leaves the pages nobody else watches alone.
+    private func dropRemote(where isDropped: (RemoteWatch) -> Bool) {
+        let dropped = remoteWatches.filter { isDropped($0.value) }
+        for key in dropped.keys { (remoteWatches[key], dirtyQueue[key], lastCaptureAt[key]) = (nil, nil, nil) }
+        for pageID in Set(dropped.values.compactMap(\.pageID)) where !hasAnyWatcher(forPage: pageID) {
             reconcileObserver(for: pageID, page: nil)
         }
-        stopIdleTasks()
     }
 
     // MARK: - Actions - Dirty Signals
@@ -240,11 +202,11 @@ final class OhmPagePreviewCoordinator {
         var matched = false
         if localWatches.values.contains(where: { $0.pageID == pageID }) {
             matched = true
-            markDirty(.page(pageID), force: false)
+            markDirty(.page(pageID))
         }
         for watch in remoteWatches.values where watch.pageID == pageID {
             matched = true
-            markDirty(watch.key, force: false)
+            markDirty(watch.key)
         }
         for listener in liveListeners.values where listener.pageID == pageID {
             matched = true
@@ -267,11 +229,7 @@ final class OhmPagePreviewCoordinator {
     func pageDidClose(_ pageID: UUID) {
         dirtyQueue[.page(pageID)] = nil
         lastCaptureAt[.page(pageID)] = nil
-        for (key, watch) in remoteWatches where watch.pageID == pageID {
-            remoteWatches.removeValue(forKey: key)
-            dirtyQueue[key] = nil
-            lastCaptureAt[key] = nil
-        }
+        dropRemote { $0.pageID == pageID }
         reconcileObserver(for: pageID, page: nil)
         stopIdleTasks()
     }
@@ -281,30 +239,15 @@ final class OhmPagePreviewCoordinator {
     /// Pure scheduling rule: first change after >= 1s idle fires in `firstChangeDelay`;
     /// subsequent changes within 1s of the last capture wait until `lastCapture + minimumCaptureInterval`.
     nonisolated static func nextCaptureDeadline(
-        now: ContinuousClock.Instant, lastCapture: ContinuousClock.Instant?, force: Bool
+        now: ContinuousClock.Instant, lastCapture: ContinuousClock.Instant?
     ) -> ContinuousClock.Instant {
-        if force {
-            if let lastCapture {
-                let earliest = lastCapture + minimumCaptureInterval
-                if earliest > now + firstChangeDelay { return earliest }
-            }
-            return now + firstChangeDelay
-        }
-        if let lastCapture {
-            let throttled = lastCapture + minimumCaptureInterval
-            if throttled > now + firstChangeDelay { return throttled }
-        }
-        return now + firstChangeDelay
+        let settled = now + firstChangeDelay
+        return lastCapture.map { max(settled, $0 + minimumCaptureInterval) } ?? settled
     }
 
-    private func markDirty(_ key: TargetKey, force: Bool) {
-        let now = ContinuousClock.now
-        let proposed = Self.nextCaptureDeadline(now: now, lastCapture: lastCaptureAt[key], force: force)
-        if let existing = dirtyQueue[key] {
-            dirtyQueue[key] = DirtySlot(readyAt: min(existing.readyAt, proposed), force: existing.force || force)
-        } else {
-            dirtyQueue[key] = DirtySlot(readyAt: proposed, force: force)
-        }
+    private func markDirty(_ key: TargetKey) {
+        let proposed = Self.nextCaptureDeadline(now: .now, lastCapture: lastCaptureAt[key])
+        dirtyQueue[key] = dirtyQueue[key].map { min($0, proposed) } ?? proposed
         ensureDrainLoop()
     }
 
@@ -312,10 +255,9 @@ final class OhmPagePreviewCoordinator {
         guard drainTask == nil, !dirtyQueue.isEmpty else { return }
         drainTask = Task { [weak self] in
             while let self, !Task.isCancelled {
-                guard let (nextKey, slot) = self.nextDirtyEntry() else { break }
-                let now = ContinuousClock.now
-                if slot.readyAt > now {
-                    do { try await Task.sleep(until: slot.readyAt, clock: .continuous) } catch { break }
+                guard let (nextKey, readyAt) = self.dirtyQueue.min(by: { $0.value < $1.value }) else { break }
+                if readyAt > .now {
+                    do { try await Task.sleep(until: readyAt, clock: .continuous) } catch { break }
                     continue
                 }
                 self.dirtyQueue.removeValue(forKey: nextKey)
@@ -324,10 +266,6 @@ final class OhmPagePreviewCoordinator {
             self?.drainTask = nil
             if let self, !self.dirtyQueue.isEmpty { self.ensureDrainLoop() }
         }
-    }
-
-    private func nextDirtyEntry() -> (TargetKey, DirtySlot)? {
-        dirtyQueue.min { $0.value.readyAt < $1.value.readyAt }
     }
 
     private func captureAndDeliver(_ key: TargetKey) async {
@@ -352,15 +290,7 @@ final class OhmPagePreviewCoordinator {
 
         case .remote:
             guard let watch = remoteWatches[key] else { return }
-            guard await watch.target.validate() else {
-                if let pid = watch.pageID {
-                    remoteWatches.removeValue(forKey: key)
-                    if !hasAnyWatcher(forPage: pid) { reconcileObserver(for: pid, page: nil) }
-                } else {
-                    remoteWatches.removeValue(forKey: key)
-                }
-                return
-            }
+            guard await watch.target.validate() else { return dropRemote { $0.key == key } }
             let width = watch.pixelWidth
             let height = watch.pixelHeight
             let format = watch.preferredFormat
@@ -396,16 +326,7 @@ final class OhmPagePreviewCoordinator {
             while let self, !Task.isCancelled, !self.remoteWatches.isEmpty {
                 do { try await Task.sleep(for: .seconds(15)) } catch { break }
                 let cutoff = ContinuousClock.now - TakeoverWire.previewLeaseTimeout
-                var removedPageIDs: Set<UUID> = []
-                for (key, watch) in self.remoteWatches where watch.lastHeartbeat < cutoff {
-                    self.remoteWatches.removeValue(forKey: key)
-                    self.dirtyQueue[key] = nil
-                    self.lastCaptureAt[key] = nil
-                    if let pid = watch.pageID { removedPageIDs.insert(pid) }
-                }
-                for pid in removedPageIDs where !self.hasAnyWatcher(forPage: pid) {
-                    self.reconcileObserver(for: pid, page: nil)
-                }
+                self.dropRemote { $0.lastHeartbeat < cutoff }
             }
             self?.leaseTask = nil
         }

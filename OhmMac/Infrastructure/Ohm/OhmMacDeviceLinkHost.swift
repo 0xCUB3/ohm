@@ -1084,7 +1084,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting, AgentRelayHosting {
         guard
             await server.emitUnicastEvent(
                 event, toPeerFingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID,
-                requiredScope: AgentNotificationEvent.scope, requiresRemoteTakeover: false)
+                requiredScope: AgentNotificationEvent.scope, permission: .scopeOnly)
         else { return false }
         let timeout = Task {
             try? await Task.sleep(for: .seconds(5))

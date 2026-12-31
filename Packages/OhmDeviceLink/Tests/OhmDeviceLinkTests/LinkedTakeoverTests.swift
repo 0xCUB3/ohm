@@ -102,6 +102,36 @@ struct LinkedTakeoverTests {
         }
     }
 
+    /// Opens one takeover for whoever asks, and keeps what it was told.
+    @MainActor
+    private final class TakeoverHostStub: TakeoverHosting {
+        let takeoverID = UUID()
+        private(set) var openedPeer: PeerContext?
+        private(set) var codes: [String] = []
+
+        nonisolated init() {}
+
+        func listSurfaces(_: RemoteAgentSurfacesRequest, peer: PeerContext) -> RemoteAgentSurfacesResponse {
+            .init(surfaces: [])
+        }
+        func closeSurface(_: RemoteCloseSurfaceRequest, peer: PeerContext) -> Bool { false }
+        func watchPreviews(_: PreviewWatchRequest, peer: PeerContext) -> Bool { false }
+        func open(_: TakeoverOpenRequest, peer: PeerContext) -> TakeoverOpenResponse {
+            openedPeer = peer
+            return .init(
+                takeoverID: takeoverID, geometryGeneration: 1, contentWidth: 1280, contentHeight: 800,
+                siteHost: "example.com", title: "Sign In", hostName: "Host Mac", isWaitingApproval: true)
+        }
+        func update(_: TakeoverUpdateRequest, peer: PeerContext) -> TakeoverUpdateResponse {
+            .init(accepted: true, geometryGeneration: 1)
+        }
+        func submitCode(_ request: TakeoverSubmitCodeRequest, peer: PeerContext) -> TakeoverSubmitCodeResponse {
+            codes.append(request.code)
+            return .init(accepted: true)
+        }
+        func stop(_: TakeoverStopRequest, peer: PeerContext) -> Bool { true }
+    }
+
     // MARK: - Tests
 
     @Test("A host that turns a call down is quoted, and only a failed handshake casts doubt on who it is")
@@ -147,8 +177,8 @@ struct LinkedTakeoverTests {
         ])
 
         let endedSessions = Mutex<[(String, UUID)]>([])
-        let openedPeerContext = Mutex<PeerContext?>(nil)
-        let takeoverID = UUID()
+        let host = TakeoverHostStub()
+        let takeoverID = host.takeoverID
 
         let listener = InMemoryListener()
         let server = DeviceLinkHostServer(
@@ -160,21 +190,7 @@ struct LinkedTakeoverTests {
                 endedSessions.withLock { $0.append((fp, sid)) }
             }
         )
-        await server.register(
-            TakeoverLinkCapability(
-                onOpen: { _, peer in
-                    openedPeerContext.withLock { $0 = peer }
-                    return TakeoverOpenResponse(
-                        takeoverID: takeoverID, geometryGeneration: 1,
-                        contentWidth: 1280, contentHeight: 800,
-                        siteHost: "example.com", title: "Sign In", hostName: hostID.name,
-                        isWaitingApproval: true, signInNeed: .code)
-                },
-                onUpdate: { _, _ in TakeoverUpdateResponse(accepted: true, geometryGeneration: 1) },
-                onSubmitCode: { _, _ in TakeoverSubmitCodeResponse(accepted: true) },
-                onStop: { _, _ in true }
-            )
-        )
+        await server.register(TakeoverLinkCapability(host: host))
         await server.startHosting()
         defer { Task { await server.stopHosting() } }
 
@@ -188,7 +204,7 @@ struct LinkedTakeoverTests {
         }
 
         let (sessionA1, clientA1) = try await connect(peerA)
-        let (sessionB, clientB) = try await connect(peerB)
+        let (sessionB, _) = try await connect(peerB)
         defer {
             Task {
                 await sessionA1.close()
@@ -196,15 +212,15 @@ struct LinkedTakeoverTests {
             }
         }
 
-        let eventsA1 = await clientA1.subscribeTakeoverEvents(takeoverID: takeoverID)
-        let eventsB = await clientB.subscribeTakeoverEvents(takeoverID: takeoverID)
+        let eventsA1 = await sessionA1.subscribeEvents(capability: TakeoverWire.capabilityID, sessionID: takeoverID)
+        let eventsB = await sessionB.subscribeEvents(capability: TakeoverWire.capabilityID, sessionID: takeoverID)
 
         let openReply = try await clientA1.openTakeover(
             TakeoverOpenRequest(
                 target: .approval(chatID: UUID(), approvalID: UUID()),
                 viewportWidth: 1000, viewportHeight: 700))
         #expect(openReply.takeoverID == takeoverID)
-        let owningContext = try #require(openedPeerContext.withLock { $0 })
+        let owningContext = try #require(await host.openedPeer)
 
         let ended = TakeoverEndedEvent(takeoverID: takeoverID, reason: .hostStopped)
         let wire = try TakeoverWire.encodeEnded(ended)
@@ -218,7 +234,7 @@ struct LinkedTakeoverTests {
 
         // Peer A1 receives the unicast ended event.
         var iterA1 = eventsA1.makeAsyncIterator()
-        let firstA1 = await iterA1.next()
+        let firstA1 = await iterA1.next().flatMap(TakeoverWire.decode)
         #expect(firstA1 == .ended(ended))
 
         // Legacy takeover frame events are ignored.
@@ -226,7 +242,7 @@ struct LinkedTakeoverTests {
             TakeoverWire.decode(
                 .init(
                     capability: TakeoverWire.capabilityID, sessionID: takeoverID,
-                    kind: TakeoverWire.frameKind, payload: Data([0xFF, 0xD8, 0xFF, 0xD9]), sequence: 1)) == nil)
+                    kind: "takeover.frame", payload: Data([0xFF, 0xD8, 0xFF, 0xD9]), sequence: 1)) == nil)
 
         // Peer B MUST NOT receive Peer A1's unicast event.
         let receivedOnB = await withTaskGroup(of: Bool.self) { group in
@@ -279,24 +295,8 @@ struct LinkedTakeoverTests {
             lookupPeer: { fp in peers.withLock { $0[fp] } },
             onPeerPaired: { _ in }
         )
-        let submittedCodes = Mutex<[String]>([])
-        await server.register(
-            TakeoverLinkCapability(
-                onOpen: { _, _ in
-                    TakeoverOpenResponse(
-                        takeoverID: UUID(), geometryGeneration: 1,
-                        contentWidth: 800, contentHeight: 600,
-                        siteHost: "example.com", title: "Test", hostName: hostID.name,
-                        isWaitingApproval: true)
-                },
-                onUpdate: { _, _ in TakeoverUpdateResponse(accepted: true, geometryGeneration: 1) },
-                onSubmitCode: { req, _ in
-                    submittedCodes.withLock { $0.append(req.code) }
-                    return TakeoverSubmitCodeResponse(accepted: true)
-                },
-                onStop: { _, _ in true }
-            )
-        )
+        let host = TakeoverHostStub()
+        await server.register(TakeoverLinkCapability(host: host))
         await server.startHosting()
         defer { Task { await server.stopHosting() } }
 
@@ -319,7 +319,7 @@ struct LinkedTakeoverTests {
         let codeReply = try await client.submitTakeoverCode(
             TakeoverSubmitCodeRequest(chatID: UUID(), approvalID: UUID(), code: "482913"))
         #expect(codeReply.accepted)
-        #expect(submittedCodes.withLock { $0 == ["482913"] })
+        #expect(await host.codes == ["482913"])
 
         // Turning off allowsRemoteTakeover immediately refuses further updates.
         peers.withLock { $0[peer.fingerprint]?.allowsRemoteTakeover = false }

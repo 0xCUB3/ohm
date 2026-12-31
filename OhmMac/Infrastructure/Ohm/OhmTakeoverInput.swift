@@ -115,6 +115,18 @@ final class OhmTakeoverInput {
           return /\\bsearch\\b/.test(h);
         }
         """
+    /// What a sign-in form's fields are for, going by their types and names alone.
+    private static let formFieldJS = """
+        \(isVisibleInputJS)
+        \(isSearchLikeJS)
+        const autocompleteOf = node => (node.getAttribute('autocomplete') || '').toLowerCase();
+        const maxLengthOf = node => parseInt(node.getAttribute('maxlength') || '0', 10);
+        const comesBefore = (node, other) => node.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING;
+        const mayTakeUsername = node => ['text','email','tel',''].includes((node.type || 'text').toLowerCase())
+          && !isSearchLike(node) && !autocompleteOf(node).includes('one-time-code');
+        const asksForUsername = node => autocompleteOf(node).includes('username')
+          || autocompleteOf(node).includes('email') || (node.type || '').toLowerCase() === 'email';
+        """
     private static let setInputValueJS = """
         function setVal(input, text, docWin) {
           const proto = docWin?.HTMLInputElement?.prototype || HTMLInputElement.prototype;
@@ -124,6 +136,16 @@ final class OhmTakeoverInput {
           const Evt = docWin?.Event || Event;
           input.dispatchEvent(new Evt('input', { bubbles: true }));
           input.dispatchEvent(new Evt('change', { bubbles: true }));
+        }
+        // A code split over fields of one character each, of which `first` is one.
+        function fillDigits(first, inputs, code, docWin) {
+          const digits = maxLengthOf(first) === 1 ? inputs.filter(i => maxLengthOf(i) === 1) : [];
+          if (!digits.length || digits.length < code.length) return false;
+          for (let i = 0; i < code.length; i++) {
+            digits[i].focus({ preventScroll: true });
+            setVal(digits[i], code[i], docWin);
+          }
+          return true;
         }
         """
     /// Where the focused text field is and what kind of field it is, through shadow roots and same-origin frames,
@@ -150,7 +172,8 @@ final class OhmTakeoverInput {
         const tokens = (el.getAttribute('autocomplete') || '').toLowerCase().split(/\\s+/).filter(Boolean);
         const hint = ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.placeholder || '') + ' '
           + (el.getAttribute('aria-label') || '')).toLowerCase();
-        const maxLen = parseInt(el.getAttribute('maxlength') || '0', 10);
+        \(formFieldJS)
+        const maxLen = maxLengthOf(el);
         const inputMode = (el.getAttribute('inputmode') || '').toLowerCase();
         let kind = 'other';
         if (tag === 'INPUT') {
@@ -176,7 +199,7 @@ final class OhmTakeoverInput {
             kind = 'username';
           } else if ((type === 'text' || type === 'tel' || type === '') && el.form) {
             const pw = el.form.querySelector('input[type="password"]:not([disabled]):not([readonly])');
-            if (pw && (el.compareDocumentPosition(pw) & Node.DOCUMENT_POSITION_FOLLOWING)) {
+            if (pw && comesBefore(el, pw)) {
               const fields = Array.from(el.form.querySelectorAll('input'))
                 .filter(i => !i.disabled && !i.readOnly && ['text','email','tel',''].includes((i.type || 'text').toLowerCase()));
               if (fields[0] === el) kind = 'username';
@@ -186,28 +209,14 @@ final class OhmTakeoverInput {
         const doc = el.ownerDocument || document;
         const win = doc.defaultView || window;
         const scope = el.form || null;
-        \(isVisibleInputJS)
-        \(isSearchLikeJS)
-        const root = scope || doc;
-        const allInputs = Array.from(root.querySelectorAll('input')).filter(n => isVisible(n, win));
-        const pwInputs = allInputs.filter(i => (i.type || '').toLowerCase() === 'password');
-        const userInputs = allInputs.filter(i => {
-          const t = (i.type || 'text').toLowerCase();
-          if (!['text','email','tel',''].includes(t) || isSearchLike(i)) return false;
-          const ac = (i.getAttribute('autocomplete') || '').toLowerCase();
-          return !ac.includes('one-time-code');
-        });
+        const inputs = Array.from((scope || doc).querySelectorAll('input')).filter(n => isVisible(n, win));
+        const passwords = inputs.filter(i => (i.type || '').toLowerCase() === 'password');
+        const users = inputs.filter(mayTakeUsername);
+        const before = users.filter(i => comesBefore(i, el));
         const hasPassword = kind === 'currentPassword' || kind === 'newPassword'
-          || (scope ? pwInputs.length > 0 : pwInputs.length === 1);
-        const hasUsername = kind === 'username'
-          || (userInputs.some(i => {
-            const ac = (i.getAttribute('autocomplete') || '').toLowerCase();
-            const t = (i.type || '').toLowerCase();
-            return ac.includes('username') || ac.includes('email') || t === 'email';
-          }))
-          || (kind === 'currentPassword' && (scope
-            ? userInputs.some(i => i.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)
-            : userInputs.filter(i => i.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING).length === 1));
+          || (scope ? passwords.length > 0 : passwords.length === 1);
+        const hasUsername = kind === 'username' || users.some(asksForUsername)
+          || (kind === 'currentPassword' && (scope ? before.length > 0 : before.length === 1));
         return {
           u, v, x: left, y: top, w: Math.max(0, right - left), h: Math.max(0, bottom - top),
           kind, hasUsername, hasPassword
@@ -224,24 +233,12 @@ final class OhmTakeoverInput {
         if (!el || el.tagName !== 'INPUT' || el.disabled || el.readOnly) return false;
         const doc = el.ownerDocument || document;
         const win = doc.defaultView || window;
-        \(isVisibleInputJS)
-        \(isSearchLikeJS)
+        \(formFieldJS)
         \(setInputValueJS)
         const scope = el.form || null;
+        const inputs = Array.from((scope || doc).querySelectorAll('input')).filter(n => isVisible(n, win));
         if (role === 'code') {
-          const maxLen = parseInt(el.getAttribute('maxlength') || '0', 10);
-          if (maxLen === 1) {
-            const container = scope || doc;
-            const digits = Array.from(container.querySelectorAll('input')).filter(i =>
-              isVisible(i, win) && parseInt(i.getAttribute('maxlength') || '0', 10) === 1);
-            if (digits.length >= value.length) {
-              for (let i = 0; i < value.length; i++) {
-                digits[i].focus({ preventScroll: true });
-                setVal(digits[i], value[i], win);
-              }
-              return true;
-            }
-          }
+          if (fillDigits(el, inputs, value, win)) return true;
           if (!isVisible(el, win)) return false;
           setVal(el, value, win);
           return true;
@@ -252,8 +249,7 @@ final class OhmTakeoverInput {
             setVal(el, value, win);
             return true;
           }
-          const root = scope || doc;
-          const passwords = Array.from(root.querySelectorAll('input[type="password"]')).filter(n => isVisible(n, win));
+          const passwords = inputs.filter(i => (i.type || '').toLowerCase() === 'password');
           const target = scope ? passwords[0] : (passwords.length === 1 ? passwords[0] : null);
           if (!target) return false;
           setVal(target, value, win);
@@ -265,20 +261,10 @@ final class OhmTakeoverInput {
             setVal(el, value, win);
             return true;
           }
-          const root = scope || doc;
-          const candidates = Array.from(root.querySelectorAll('input')).filter(i => {
-            if (!isVisible(i, win)) return false;
-            const t = (i.type || 'text').toLowerCase();
-            if (!['text','email','tel',''].includes(t) || isSearchLike(i)) return false;
-            const ac = (i.getAttribute('autocomplete') || '').toLowerCase();
-            return !ac.includes('one-time-code');
-          });
-          let target = candidates.find(i => {
-            const ac = (i.getAttribute('autocomplete') || '').toLowerCase();
-            return ac.includes('username') || ac.includes('email') || (i.type || '').toLowerCase() === 'email';
-          });
+          const candidates = inputs.filter(mayTakeUsername);
+          let target = candidates.find(asksForUsername);
           if (!target && activeType === 'password') {
-            const before = candidates.filter(i => i.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+            const before = candidates.filter(i => comesBefore(i, el));
             if (scope) target = before[before.length - 1] || null;
             else if (before.length === 1) target = before[0];
           }
@@ -292,23 +278,13 @@ final class OhmTakeoverInput {
     private static let submitCodeScript = """
         const code = String(codeValue ?? '').trim();
         if (!code) return false;
-        \(isVisibleInputJS)
+        \(formFieldJS)
         \(setInputValueJS)
         const inputs = Array.from(document.querySelectorAll('input')).filter(el => isVisible(el, window));
         const otpSingle = inputs.find(el => (el.autocomplete || '').toLowerCase() === 'one-time-code')
           || inputs.find(el => /otp|totp|2fa|mfa|code|token|verify|passcode/i.test((el.name || '') + ' ' + (el.id || '') + ' ' + (el.placeholder || '') + ' ' + (el.getAttribute('aria-label') || '')));
         if (otpSingle) {
-          const maxLen = parseInt(otpSingle.getAttribute('maxlength') || '0', 10);
-          if (maxLen === 1) {
-            const digits = inputs.filter(el => parseInt(el.getAttribute('maxlength') || '0', 10) === 1);
-            if (digits.length >= code.length) {
-              for (let i = 0; i < code.length; i++) {
-                digits[i].focus();
-                setVal(digits[i], code[i], window);
-              }
-              return true;
-            }
-          }
+          if (fillDigits(otpSingle, inputs, code, window)) return true;
           otpSingle.focus();
           setVal(otpSingle, code, window);
           return true;
@@ -508,22 +484,15 @@ final class OhmTakeoverInput {
         guard case .browserPage(let page) = target else { return nil }
         let scripts = OhmEnginePageScripts(page: page.enginePage, timeout: .milliseconds(400))
         guard let result = try? await scripts.runProbe(Self.focusQueryScript) as? [String: Any],
-            let u = (result["u"] as? NSNumber)?.doubleValue,
-            let v = (result["v"] as? NSNumber)?.doubleValue,
-            let x = (result["x"] as? NSNumber)?.doubleValue,
-            let y = (result["y"] as? NSNumber)?.doubleValue,
-            let w = (result["w"] as? NSNumber)?.doubleValue,
-            let h = (result["h"] as? NSNumber)?.doubleValue,
-            [u, v, x, y, w, h].allSatisfy(\.isFinite),
-            (0...1).contains(u), (0...1).contains(v),
-            (0...1).contains(x), (0...1).contains(y), (0...1).contains(w), (0...1).contains(h)
+            case let parts = ["u", "v", "x", "y", "w", "h"].compactMap({ (result[$0] as? NSNumber)?.doubleValue }),
+            parts.count == 6, parts.allSatisfy((0...1).contains)
         else { return nil }
         let kind = (result["kind"] as? String).flatMap(TakeoverFieldKind.init(rawValue:)) ?? .other
         let hasUsername = (result["hasUsername"] as? Bool) ?? (kind == .username)
         let hasPassword = (result["hasPassword"] as? Bool) ?? kind.isPassword
         return TakeoverFocusedField(
-            point: TakeoverPoint(u: u, v: v),
-            rect: TakeoverRect(u: x, v: y, width: w, height: h),
+            point: TakeoverPoint(u: parts[0], v: parts[1]),
+            rect: TakeoverRect(u: parts[2], v: parts[3], width: parts[4], height: parts[5]),
             kind: kind, hasUsername: hasUsername, hasPassword: hasPassword)
     }
 
@@ -815,10 +784,13 @@ final class OhmTakeoverInput {
             await page.enginePage.deliver(input, timeout: Self.inputTimeout)?.delivered == true ? nil : .eventFailed
         }
 
+        let topLeft = Self.clampedPoint(u: event.u, v: event.v, size: size)
+        let place = topLeft.map { WebKitPageAgents.viewPoint(fromTopLeft: $0, in: view, size: size) }
+
         switch event.kind {
         case .pointerMove:
-            guard let topLeft = Self.clampedPoint(u: event.u, v: event.v, size: size) else { return .invalidTarget }
-            lastPointerPoint = WebKitPageAgents.viewPoint(fromTopLeft: topLeft, in: view, size: size)
+            guard let topLeft, let place else { return .invalidTarget }
+            lastPointerPoint = place
             if !heldMouseButtons.isEmpty,
                 dispatchMouse(
                     heldMouseButtons.contains(1) ? .rightMouseDragged : .leftMouseDragged,
@@ -829,37 +801,33 @@ final class OhmTakeoverInput {
             return await deliver(.hover(at: PagePoint(x: topLeft.x, y: topLeft.y)))
 
         case .pointerDown:
-            guard let topLeft = Self.clampedPoint(u: event.u, v: event.v, size: size) else { return .invalidTarget }
+            guard let topLeft, let place else { return .invalidTarget }
             let button = event.button ?? 0
-            let isRight = button == 1
             let count = max(1, event.clickCount ?? 1)
-            guard button != 2 else {
-                return await deliver(
-                    .click(
-                        at: PagePoint(x: topLeft.x, y: topLeft.y), button: .middle, count: count,
-                        modifiers: Self.pageModifiers(event.modifierSet)))
+            if button != 2 {
+                lastPointerPoint = place
+                view.window?.makeFirstResponder(view)
+                if dispatchMouse(
+                    button == 1 ? .rightMouseDown : .leftMouseDown,
+                    point: place, in: view, modifiers: mods, clickCount: count, pressure: 1)
+                {
+                    heldMouseButtons.insert(button)
+                    return nil
+                }
             }
-            lastPointerPoint = WebKitPageAgents.viewPoint(fromTopLeft: topLeft, in: view, size: size)
-            view.window?.makeFirstResponder(view)
-            if dispatchMouse(
-                isRight ? .rightMouseDown : .leftMouseDown,
-                point: lastPointerPoint, in: view, modifiers: mods, clickCount: count, pressure: 1)
-            {
-                heldMouseButtons.insert(button)
-                return nil
-            }
-            // A page in no window takes the whole click at once, so nothing stays held.
+            // The middle button, and a page in no window, take the whole click at once, so nothing stays held.
             return await deliver(
                 .click(
-                    at: PagePoint(x: topLeft.x, y: topLeft.y), button: isRight ? .secondary : .primary,
+                    at: PagePoint(x: topLeft.x, y: topLeft.y),
+                    button: button == 2 ? .middle : button == 1 ? .secondary : .primary,
                     count: count, modifiers: Self.pageModifiers(event.modifierSet)))
 
         case .pointerUp:
             let button = event.button ?? 0
             guard heldMouseButtons.contains(button) else { return nil }
-            guard let topLeft = Self.clampedPoint(u: event.u, v: event.v, size: size) else { return .invalidTarget }
+            guard let place else { return .invalidTarget }
             heldMouseButtons.remove(button)
-            lastPointerPoint = WebKitPageAgents.viewPoint(fromTopLeft: topLeft, in: view, size: size)
+            lastPointerPoint = place
             let isReleased = dispatchMouse(
                 button == 1 ? .rightMouseUp : .leftMouseUp,
                 point: lastPointerPoint, in: view, modifiers: mods, clickCount: max(1, event.clickCount ?? 1),
@@ -867,10 +835,7 @@ final class OhmTakeoverInput {
             return isReleased ? nil : .eventFailed
 
         case .scroll:
-            let point = Self.clampedPoint(u: event.u, v: event.v, size: size).map {
-                WebKitPageAgents.viewPoint(fromTopLeft: $0, in: view, size: size)
-            }
-            guard let (dx, dy) = prepareScroll(event, at: point) else { return .invalidTarget }
+            guard let (dx, dy) = prepareScroll(event, at: place) else { return .invalidTarget }
             if let window = view.window,
                 let scroll = WebKitPageAgents.scrollEvent(
                     wheelDeltaX: dx, wheelDeltaY: dy, at: view.convert(lastPointerPoint, to: nil), in: window)
