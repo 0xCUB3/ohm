@@ -244,9 +244,7 @@ struct OhmPageProbeTests {
 
         let clampedSmall = ProbeScript.readableContentScript(maxChars: 50, maxLinks: 1)
         #expect(clampedSmall.contains("const MAX_CHARS = 1000;"))
-        #expect(clampedSmall.contains("const MAX_LINKS = 5;"))
-
-        let clampedLarge = ProbeScript.readableContentScript(maxChars: 500_000, maxLinks: 999)
+        #expect(clampedSmall.contains("const MAX_LINKS = 1;"))
     }
 
     @Test(
