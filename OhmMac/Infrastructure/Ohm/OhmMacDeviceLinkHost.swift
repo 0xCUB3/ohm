@@ -180,7 +180,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting, AgentRelayHosting {
     private var pendingAccessRequests: Set<String> = []
     private let linkRequestPanel = DeviceLinkRequestPanel()
     private let mover: OhmChatMover
-    private let takeover: OhmTakeoverHost
+    let takeover: OhmTakeoverHost
     private let screenShare: OhmScreenShareHost
     let delegation = DelegatedRepoHost()
     private var reports: [UUID: (peer: PeerContext, state: DevicePresenceReport, received: Date)] = [:]

@@ -212,6 +212,12 @@ final class OhmTakeoverHost: TakeoverHosting {
         var url: String? { if case .tab(let tab, _) = self { tab.url } else { nil } }
     }
 
+    /// The page a tab showed and the Space it was in. A tab keeps its ID as it moves to another Space.
+    private struct TabPlace: Equatable {
+        let spaceID: UUID
+        let pageID: UUID?
+    }
+
     private struct ChatSurfaces {
         let store: AskSessionStore
         let thread: BrowserAskThread
@@ -253,6 +259,7 @@ final class OhmTakeoverHost: TakeoverHosting {
     private var active: ActiveSession?
     /// Stable opaque UUID tokens for used apps and simulators so raw PIDs, CGWindowIDs and UDIDs never leave the Mac.
     private var surfaceTokens: [String: UUID] = [:]
+    var takePreview: @MainActor (OhmTakeoverCapture.Source) async -> Data? = OhmTakeoverCapture.snapshotPreview
 
     // MARK: - Initializers
 
@@ -300,12 +307,23 @@ final class OhmTakeoverHost: TakeoverHosting {
     private func captureSource(of surface: Surface) -> OhmTakeoverCapture.Source? {
         switch surface {
         case .device(let device): .device(OhmTakeoverDevice(device, viewer: ""))
-        case .tab(let tab, let space):
-            application.pages.residentPage(
-                matching: .init(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
-            ).map { .browserPage($0) }
+        case .tab(let tab, let space): residentPage(of: tab, in: space).map { .browserPage($0) }
         case .app(let app, let window): .appWindow(app, window)
         }
+    }
+
+    private func residentPage(of tab: TabStateModel, in space: SpaceModel) -> BrowserPage? {
+        application.pages.residentPage(matching: .init(tabID: tab.id, spaceID: space.id, profileID: space.profileID))
+    }
+
+    private func place(of surface: Surface) -> TabPlace? {
+        guard case .tab(let tab, let space) = surface else { return nil }
+        return TabPlace(spaceID: space.id, pageID: residentPage(of: tab, in: space)?.enginePage.id)
+    }
+
+    /// Whether a picture taken of surface `id` at `place` still is one of what `chat` has there now.
+    private func isStill(_ id: UUID, at place: TabPlace?, in chat: ChatSurfaces?) -> Bool {
+        chat?[id].map { self.place(of: $0) == place } == true
     }
 
     func listSurfaces(_ request: RemoteAgentSurfacesRequest, peer: PeerContext) async -> RemoteAgentSurfacesResponse {
@@ -313,22 +331,24 @@ final class OhmTakeoverHost: TakeoverHosting {
         guard var now = await surfaces(of: request.chatID, for: peer, withDevices: withDevices) else {
             return .init(surfaces: [])
         }
-        var previews: [UUID: (url: String?, jpeg: Data)] = [:]
+        var previews: [UUID: (place: TabPlace?, url: String?, jpeg: Data)] = [:]
         for (id, surface) in request.includePreviews ? now.items : [] {
             guard now[id] != nil, let source = captureSource(of: surface) else { continue }
-            let url = surface.url
-            let jpeg = await OhmTakeoverCapture.snapshotPreview(for: source)
+            let (place, url) = (self.place(of: surface), surface.url)
+            let jpeg = await takePreview(source)
             // The peer's access, Space locks, Private Browsing and what the chat owns are all looked at again after each
-            // capture. A picture goes along only while its surface is there and shows the address it was taken at.
+            // capture. A picture goes along only while its surface shows the same page at the same address in the same Space.
             guard let next = await surfaces(of: request.chatID, for: peer, withDevices: withDevices) else {
                 return .init(surfaces: [])
             }
             now = next
-            if let jpeg, now[id] != nil { previews[id] = (url, jpeg) }
+            if let jpeg, isStill(id, at: place, in: now) { previews[id] = (place, url, jpeg) }
         }
         return .init(
             surfaces: now.items.map { id, surface in
-                let preview = previews[id].flatMap { $0.url == surface.url ? $0.jpeg : nil }
+                let preview = previews[id].flatMap {
+                    $0.url == surface.url && isStill(id, at: $0.place, in: now) ? $0.jpeg : nil
+                }
                 return describe(surface, as: id, in: now, preview: preview)
             })
     }
@@ -364,14 +384,18 @@ final class OhmTakeoverHost: TakeoverHosting {
             peerFingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID, chatID: chatID,
             entries: now == nil ? [] : request.entries
         ) { id in
-            guard let source = now?[id].flatMap({ captureSource(of: $0) }) else { return nil }
+            guard let surface = now?[id], let source = captureSource(of: surface) else { return nil }
+            let place = self.place(of: surface)
             var pageID: UUID?
             if case .browserPage(let page) = source { pageID = page.enginePage.id }
             return (
                 pageID: pageID,
                 target: .init(
                     source: source,
-                    validate: { [weak self] in await self?.surfaces(of: chatID, for: peer)?[id] != nil },
+                    validate: { [weak self] in
+                        guard let self else { return false }
+                        return isStill(id, at: place, in: await surfaces(of: chatID, for: peer))
+                    },
                     emit: { [weak self] preview in
                         guard let self, let wire = try? TakeoverWire.encodePreview(preview) else { return false }
                         return await unicast(wire, to: peer, permission: .takeover)

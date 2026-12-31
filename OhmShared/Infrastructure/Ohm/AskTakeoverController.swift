@@ -359,6 +359,8 @@ struct AskTextField: Equatable {
     var hasPassword = false
     /// Whether macOS's secure input keeps typing out of it, as it can of one that isn't on a page.
     var isBlocked = false
+    /// Whether that Mac fills the fields around it by their role. One that doesn't say so only types into this one.
+    var fillsByRole = false
 
     init() {}
 
@@ -367,6 +369,7 @@ struct AskTextField: Equatable {
         rect = page.textInputRect.map { CGRect(x: $0.u, y: $0.v, width: $0.width, height: $0.height) }
         (kind, isBlocked) = (page.textInputKind, page.textInputBlocked == true)
         (hasUsername, hasPassword) = (page.textInputHasUsername == true, page.textInputHasPassword == true)
+        fillsByRole = page.supportsCredentialFill == true
     }
 }
 
@@ -1866,10 +1869,15 @@ final class AskTakeoverController {
         queue(AskTakeoverInput(kind: .text, text: part))
     }
 
-    /// Fills a saved login into the focused form at `origin`, as far as that form has fields for it. Each part is typed
-    /// only while the page is still there. Answers whether any of it was sent.
+    /// Fills a saved login into the focused form at `origin`, as far as that form has fields for it, or only into the
+    /// focused field on a Mac that can't tell roles apart. Each part is typed only while the page is still there.
+    /// Answers whether any of it was sent.
     @discardableResult
     func sendLogin(username: String, password: String, for origin: String) -> Bool {
+        guard field.fillsByRole else {
+            let takesUsername = field.kind == .username && !username.isEmpty
+            return send([takesUsername ? (username, .username) : (password, .password)], for: origin)
+        }
         var parts: [(String, TakeoverSecretRole)] = []
         if field.hasUsername || field.kind == .username { parts.append((username, .username)) }
         if field.hasPassword || field.kind?.isPassword == true { parts.append((password, .password)) }
@@ -1887,7 +1895,9 @@ final class AskTakeoverController {
             return false
         }
         for (text, role) in sent {
-            queue(AskTakeoverInput(kind: .text, text: text, secretOrigin: origin, secretRole: role))
+            queue(
+                AskTakeoverInput(
+                    kind: .text, text: text, secretOrigin: origin, secretRole: field.fillsByRole ? role : nil))
         }
         return true
     }

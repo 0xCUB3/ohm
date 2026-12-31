@@ -1610,6 +1610,65 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         await controller.stop(session.id)
     }
 
+    /// A Mac that doesn't say it fills a form by role gets one secret, for the field with the focus, and no role.
+    func testSecretsNameTheirRoleOnlyToAMacThatFillsByRole() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "ohm-fill-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let context = try XCTUnwrap(
+            CGContext(
+                data: nil, width: 640, height: 360, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let picture = await OhmTakeoverEncoder().encodeImage(try XCTUnwrap(context.makeImage()), forceKeyFrame: true)
+        let host = DeviceIdentity(name: "Studio Mac", kind: .macDesktop, isIsolated: true)
+        let mac = ScriptedScreenShareMac(
+            host: host, remoteHost: "127.0.0.1", emitImmediateDisconnect: false, picture: try XCTUnwrap(picture))
+        let bridge = OhmDeviceLinkBridge(archive: .init(url: dir.appending(path: "paired.json")), lanTransport: mac)
+        bridge.remember(
+            LinkedDevice(
+                id: host.deviceID, name: host.name, kind: host.kind, publicKeyFingerprint: host.fingerprint,
+                publicKeyData: host.publicKeyData, grantedScope: .approve))
+        let controller = AskTakeoverController(bridge: bridge)
+        let session = AskLiveSession.screen(
+            AskScreenRequest(hostDeviceID: host.deviceID, hostName: host.name, windowID: nil))
+        controller.start(session)
+        let isWatching = await waitUntil(timeout: .seconds(5)) { controller.phase == .live && controller.hasPicture }
+        XCTAssertTrue(isWatching)
+        controller.setControlling(true)
+        let controls = await waitUntil(timeout: .seconds(5)) { controller.acceptsInput }
+        XCTAssertTrue(controls)
+
+        let origin = "https://example.com"
+        func sent(
+            to kind: TakeoverFieldKind, supports: Bool?, _ fill: () -> Bool
+        ) async -> [TakeoverInputEvent] {
+            await mac.focus(kind, at: origin, supportsCredentialFill: supports)
+            controller.refresh()
+            let isFocused = await waitUntil(timeout: .seconds(5)) {
+                controller.field.kind == kind && controller.field.fillsByRole == (supports == true)
+                    && controller.siteOrigin == origin
+            }
+            XCTAssertTrue(isFocused && fill())
+            _ = await waitUntil(timeout: .seconds(5)) { await !mac.secrets.isEmpty }
+            // Another secret would follow at once.
+            try? await Task.sleep(for: .milliseconds(100))
+            return await mac.secrets
+        }
+        let login = { controller.sendLogin(username: "ada", password: "pw", for: origin) }
+        func event(_ text: String, _ role: TakeoverSecretRole?) -> TakeoverInputEvent {
+            .init(kind: .text, text: text, secretOrigin: origin, secretRole: role)
+        }
+        let olderUsername = await sent(to: .username, supports: nil, login)
+        XCTAssertEqual(olderUsername, [event("ada", nil)])
+        let olderPassword = await sent(to: .currentPassword, supports: nil, login)
+        XCTAssertEqual(olderPassword, [event("pw", nil)])
+        let olderCode = await sent(to: .oneTimeCode, supports: false) { controller.sendCode("123456", for: origin) }
+        XCTAssertEqual(olderCode, [event("123456", nil)])
+        let both = await sent(to: .currentPassword, supports: true, login)
+        XCTAssertEqual(both, [event("ada", .username), event("pw", .password)])
+        await controller.stop(session.id)
+    }
+
     func testRemoteAskBackendDeltaSyncAndRevisionMismatchFallback() async throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: "ohm-delta-sync-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -2627,8 +2686,7 @@ private final class StubScreenShareCapability: LinkCapability, @unchecked Sendab
         case "update":
             let request = try DeviceLinkCodec.decode(TakeoverUpdateRequest.self, from: call)
             if request.requestKeyFrame { await mac.sendPicture() }
-            return try DeviceLinkCodec.reply(
-                call, TakeoverUpdateResponse(accepted: true, geometryGeneration: request.geometryGeneration))
+            return try DeviceLinkCodec.reply(call, await mac.update(request))
         case "stop", "cancel":
             return LinkReply(callID: call.callID, ok: true)
         default:
@@ -2645,6 +2703,8 @@ private actor ScriptedScreenShareMac: LinkTransport {
     private let picture: OhmTakeoverEncoder.EncodedFrame?
     private(set) var openCount = 0
     private(set) var modes: [ScreenShareMode] = []
+    private(set) var secrets: [TakeoverInputEvent] = []
+    private var page = TakeoverUpdateResponse(accepted: true, geometryGeneration: 1)
     private var failsSources = false
     private var isInterrupted = false
     private var sequence: UInt32 = 1
@@ -2667,6 +2727,20 @@ private actor ScriptedScreenShareMac: LinkTransport {
     func resume() {
         isInterrupted = false
         sendPicture()
+    }
+
+    /// Has a text field of `kind` on a page take the focus, and forgets the secrets typed before.
+    func focus(_ kind: TakeoverFieldKind, at origin: String, supportsCredentialFill: Bool?) {
+        secrets = []
+        page = TakeoverUpdateResponse(
+            accepted: true, geometryGeneration: 1, textInputFocused: true, textInputKind: kind,
+            textInputHasUsername: true, textInputHasPassword: true, siteOrigin: origin,
+            supportsCredentialFill: supportsCredentialFill)
+    }
+
+    func update(_ request: TakeoverUpdateRequest) -> TakeoverUpdateResponse {
+        secrets += request.events.filter { $0.secretOrigin != nil }
+        return page
     }
 
     func answersSources() -> Bool {

@@ -710,6 +710,9 @@ public actor DeviceLinkHostServer {
                 else { return false }
                 return true
             }
+            if event.capability == TakeoverWire.capabilityID, event.kind == TakeoverWire.legacyFrameKind {
+                return false
+            }
             switch self {
             case .scopeOnly: return true
             case .takeover: return peer.allowsRemoteTakeover

@@ -444,6 +444,8 @@ public enum TakeoverStreamEvent: Sendable, Equatable {
 
 public enum TakeoverWire {
     public static let capabilityID = "takeover"
+    /// What carried video before media sessions did. It is refused, whatever a peer may do.
+    package static let legacyFrameKind = "takeover.frame"
     public static let endedKind = "takeover.ended"
     public static let previewKind = "takeover.preview"
     public static let maxPreviewPayloadBytes = 128 * 1024

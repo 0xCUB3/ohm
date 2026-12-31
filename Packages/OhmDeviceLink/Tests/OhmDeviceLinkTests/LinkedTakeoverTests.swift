@@ -237,12 +237,26 @@ struct LinkedTakeoverTests {
         let firstA1 = await iterA1.next().flatMap(TakeoverWire.decode)
         #expect(firstA1 == .ended(ended))
 
-        // Legacy takeover frame events are ignored.
+        // Legacy takeover frame events are ignored, and never sent, with remote takeover on or off.
+        let frame = LinkStreamEvent(
+            capability: TakeoverWire.capabilityID, sessionID: takeoverID, kind: "takeover.frame",
+            payload: Data([0xFF, 0xD8, 0xFF, 0xD9]), sequence: 1)
+        #expect(TakeoverWire.decode(frame) == nil)
+        for isAllowed in [true, false] {
+            peers.withLock { $0[peerA.fingerprint]?.allowsRemoteTakeover = isAllowed }
+            for permission in [DeviceLinkHostServer.UnicastPermission.scopeOnly, .takeover] {
+                #expect(
+                    await !server.emitUnicastEvent(
+                        frame, toPeerFingerprint: owningContext.publicKeyFingerprint,
+                        sessionID: owningContext.sessionID, permission: permission))
+            }
+        }
+        // That a session ended is told even so.
         #expect(
-            TakeoverWire.decode(
-                .init(
-                    capability: TakeoverWire.capabilityID, sessionID: takeoverID,
-                    kind: "takeover.frame", payload: Data([0xFF, 0xD8, 0xFF, 0xD9]), sequence: 1)) == nil)
+            await server.emitUnicastEvent(
+                wire, toPeerFingerprint: owningContext.publicKeyFingerprint, sessionID: owningContext.sessionID,
+                permission: .scopeOnly))
+        peers.withLock { $0[peerA.fingerprint]?.allowsRemoteTakeover = true }
 
         // Peer B MUST NOT receive Peer A1's unicast event.
         let receivedOnB = await withTaskGroup(of: Bool.self) { group in
