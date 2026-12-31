@@ -158,6 +158,80 @@ final class BrowserToolbarArrangementTests: XCTestCase {
         XCTAssertNil(defaults.object(forKey: "ohm.toolbar.hiddenItems"))
     }
 
+    /// Vertical tabs have a toolbar of their own over the page: arranging it leaves the other layouts' alone, and the
+    /// button that opens the sidebar stays in front of it, whatever the person takes out.
+    func testVerticalTabsKeepAnArrangementOfTheirOwn() async throws {
+        let (top, defaults) = try arrangement(order: nil, hidden: nil)
+        let sidebar = BrowserToolbarArrangement(
+            defaults: defaults, key: "ohm.toolbar.sidebar", initial: BrowserToolbarArrangement.sidebarInitial)
+        let window = try openWindow(following: top, sidebar: sidebar, layout: .vertical)
+        try await settle()
+        XCTAssertEqual(window.names, BrowserToolbarArrangement.sidebarInitial)
+        let toolbar = try XCTUnwrap(window.window.toolbar)
+        let allowed = window.toolbar.toolbarAllowedItemIdentifiers(toolbar)
+        for name in ["spaces", "blocking", "downloads", "activity", "askTab", "newTab"] {
+            XCTAssertTrue(allowed.contains(.init(name)), name)
+        }
+
+        toolbar.removeItem(identifier: .init("share"))
+        toolbar.removeItem(identifier: .init(BrowserToolbarArrangement.sidebarToggle))
+        try await settle()
+        let changed = BrowserToolbarArrangement.sidebarInitial.filter { $0 != "share" }
+        XCTAssertEqual(window.names, changed)
+        XCTAssertEqual(
+            toolbar.itemIdentifiers.prefix(BrowserToolbarArrangement.sidebarItems.count).map(\.rawValue),
+            BrowserToolbarArrangement.sidebarItems)
+        XCTAssertEqual(defaults.stringArray(forKey: "ohm.toolbar.sidebar.order"), changed)
+        XCTAssertNil(defaults.object(forKey: "ohm.toolbar.order"))
+
+        window.toolbar.state.layout = .standard
+        try await settle()
+        XCTAssertEqual(toolbar.itemIdentifiers.map(\.rawValue), BrowserToolbarArrangement.initial)
+        XCTAssertNil(defaults.object(forKey: "ohm.toolbar.order"))
+        window.toolbar.state.layout = .vertical
+        try await settle()
+        XCTAssertEqual(window.names, changed)
+    }
+
+    /// A change belongs to the layout it was made in, even where the person picks another before it is kept: right after
+    /// it, or with Customize Toolbar still open.
+    func testAChangeStaysWithItsLayoutAcrossASwitch() async throws {
+        for (from, to, customizes) in [
+            (BrowserTabLayout.vertical, BrowserTabLayout.standard, false), (.standard, .vertical, false),
+            (.vertical, .standard, true),
+        ] {
+            let (top, defaults) = try arrangement(order: nil, hidden: nil)
+            let sidebar = BrowserToolbarArrangement(
+                defaults: defaults, key: "ohm.toolbar.sidebar", initial: BrowserToolbarArrangement.sidebarInitial)
+            let window = try openWindow(following: top, sidebar: sidebar, layout: from)
+            try await settle()
+            let toolbar = try XCTUnwrap(window.window.toolbar)
+            if customizes {
+                // A window that isn't up never gets its sheet.
+                window.window.alphaValue = 0
+                window.window.orderBack(nil)
+                toolbar.runCustomizationPalette(nil)
+                try await settle()
+                XCTAssertTrue(toolbar.customizationPaletteIsRunning)
+            }
+            toolbar.removeItem(identifier: .init("share"))
+            window.toolbar.state.layout = to
+            if customizes {
+                try await settle()
+                let sheet = try XCTUnwrap(window.window.attachedSheet)
+                window.window.endSheet(sheet)
+            }
+            try await settle()
+
+            let (edited, other) = from.showsSidebar ? (sidebar, top) : (top, sidebar)
+            XCTAssertEqual(edited.order, edited.initial.filter { $0 != "share" })
+            XCTAssertEqual(other.order, other.initial)
+            XCTAssertNil(defaults.object(forKey: to.showsSidebar ? "ohm.toolbar.sidebar.order" : "ohm.toolbar.order"))
+            XCTAssertEqual(window.names, other.initial)
+            window.window.close()
+        }
+    }
+
     private struct OpenWindow {
         let window: NSWindow
         let toolbar: BrowserWindowToolbar
@@ -169,7 +243,10 @@ final class BrowserToolbarArrangementTests: XCTestCase {
         }
     }
 
-    private func openWindow(following arrangement: BrowserToolbarArrangement) throws -> OpenWindow {
+    private func openWindow(
+        following arrangement: BrowserToolbarArrangement, sidebar: BrowserToolbarArrangement = .sidebar,
+        layout: BrowserTabLayout = .standard
+    ) throws -> OpenWindow {
         let tab = TabState.Seed(title: "Tab", url: URL(string: "https://toolbar.ohm.test"), placement: .current)
         let space = SpaceState.Seed(name: "Test", symbol: "circle", accent: .indigo, folders: [], tabs: [tab])
         let browser = BrowserStore.hostingPages(SessionState.Seed(spaces: [space]))
@@ -179,12 +256,13 @@ final class BrowserToolbarArrangementTests: XCTestCase {
             spaceAccess: access, windowState: nil, startupBehavior: .lastActiveTab)
         let state = BrowserToolbarState(
             model: model, agentBeads: OrbitAgentBeadsController(), askHeader: OrbitAskHeader())
-        state.style = .items
+        state.isShown = true
+        state.layout = layout
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1200, height: 600),
             styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
-        let toolbar = BrowserWindowToolbar(state: state, arrangement: arrangement)
+        let toolbar = BrowserWindowToolbar(state: state, arrangement: arrangement, sidebarArrangement: sidebar)
         toolbar.attach(to: window)
         return OpenWindow(window: window, toolbar: toolbar)
     }

@@ -1,0 +1,28 @@
+{
+  "entries": [
+    {
+      "id": "vertical-tabs-customize-toolbar",
+      "category": "new",
+      "platforms": [
+        "mac"
+      ],
+      "message": "With vertical tabs, the toolbar above the page can be customized: right-click it and choose Customize Toolbar to add, remove, and rearrange its buttons. It keeps its own arrangement, apart from the other tab layouts."
+    },
+    {
+      "id": "vertical-tabs-sidebar-button-new-tab",
+      "category": "fixed",
+      "platforms": [
+        "mac"
+      ],
+      "message": "The sidebar button works on the first click in a new, empty tab."
+    },
+    {
+      "id": "vertical-tabs-open-location-in-field",
+      "category": "improved",
+      "platforms": [
+        "mac"
+      ],
+      "message": "With vertical tabs, Command-L edits the address right in the toolbar's field, as it does in the other tab layouts."
+    }
+  ]
+}

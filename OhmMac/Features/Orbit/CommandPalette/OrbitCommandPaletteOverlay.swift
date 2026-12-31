@@ -56,7 +56,6 @@ struct OrbitCommandPaletteOverlay: View {
     let onOpenSettings: (BrowserSettingsDestination?) -> Void
     var fieldOnly = false
     var usesToolbar = true
-    var verticalPage: OrbitShellDetail?
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.browserMacWindows) private var windows
@@ -71,8 +70,7 @@ struct OrbitCommandPaletteOverlay: View {
         reduceMotion ? .opacity : .scale(scale: OhmMotion.entranceScale, anchor: .top).combined(with: .opacity)
     }
 
-    private var floating: Bool { verticalPage != nil }
-    private var darkToolbar: Bool { usesToolbar && !floating && colorScheme == .dark }
+    private var darkToolbar: Bool { usesToolbar && colorScheme == .dark }
     private var canUseAsk: Bool { model.canUseAsk(through: ohm) }
     private var activeMode: OrbitCommandBarMode { (controller.mode == .ask && canUseAsk) ? .ask : .search }
     private var trimmedQuery: String { controller.query.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -107,7 +105,7 @@ struct OrbitCommandPaletteOverlay: View {
             let space = unlockedSpace
             let completion = resolveInlineCompletion(in: space)
             let rows: [OrbitPaletteRowModel] =
-                activeMode == .search && !floating
+                activeMode == .search
                 ? completion.map {
                     [
                         inlineCompletionRow(
@@ -158,11 +156,7 @@ struct OrbitCommandPaletteOverlay: View {
                             Color.clear.ignoresSafeArea().contentShape(Rectangle())
                                 .onTapGesture { controller.dismiss() }.accessibilityHidden(true)
                         }
-                        if let verticalPage {
-                            floatingEditor(
-                                in: verticalPage, window: proxy.size,
-                                sections: sections, rows: flatRows, completion: completion)
-                        } else if let field {
+                        if let field {
                             if !usesToolbar {
                                 addressField(flatRows: flatRows, completion: completion)
                                     .frame(width: field.width, height: field.height)
@@ -221,85 +215,40 @@ struct OrbitCommandPaletteOverlay: View {
         return CGRect(x: (size.width - w) / 2, y: OrbitTokens.bezel, width: w, height: OrbitTokens.controlHeight)
     }
 
-    /// Anchor the field to the page, keeping it stationary as the results change below it.
-    private func floatingEditor(
-        in page: OrbitShellDetail, window: CGSize, sections: [OrbitPaletteSectionModel],
-        rows: [OrbitPaletteRowModel], completion: AddressCompletion?
-    ) -> some View {
-        let visible = page.frame.intersection(CGRect(origin: .zero, size: window))
-        let area = visible.width >= 320 ? visible : CGRect(origin: .zero, size: window)
-        // The overlay already extends into the titlebar. Use the address slot unless the editor
-        // would cover nearby controls, in which case it opens immediately below the toolbar.
-        let slot = page.address ?? .zero
-        let fits = slot.width >= 320
-        let top = fits ? Self.margin : OrbitTokens.titlebarHeight
-        let width = fits ? slot.width : min(760, max(0, area.width - 48))
-        let center = fits ? slot.midX : area.midX
-        let shape = RoundedRectangle(cornerRadius: Self.panelRadius, style: .continuous)
-        let available = max(0, min(420, window.height - top - 80))
-        return VStack(spacing: 0) {
-            addressField(flatRows: rows, completion: completion)
-            if !sections.isEmpty {
-                floatingMatches(
-                    sections, selected: resolvedSelectedID(in: rows),
-                    available: max(0, available - (showsAskFooter ? Self.askFooterHeight : 0)))
-            }
-            if showsAskFooter { askFooter }
-        }
-        .frame(width: width)
-        .clipShape(shape)
-        .background(Color(nsColor: .windowBackgroundColor).opacity(0.82), in: shape)
-        .background { Color.clear.orbitFloatingSurface(in: shape, prominence: .commandBar) }
-        .transition(paletteTransition)
-        .frame(width: window.width, alignment: .center).offset(x: center - window.width / 2, y: top)
-    }
-
-    private func floatingMatches(_ sections: [OrbitPaletteSectionModel], selected: String?, available: CGFloat)
-        -> some View
-    {
-        let (rowH, headingH): (CGFloat, CGFloat) = (36, 30)
-        let contentH = sections.reduce(CGFloat.zero) {
-            $0 + CGFloat($1.rows.count) * rowH + ($1.title == nil ? 0 : headingH)
-        }
-        return scrollingSectionList(
-            sections: sections, activeID: selected, contentHeight: contentH, maxHeight: available,
-            showsIndicators: true, headingHeight: headingH
-        ) { _, row in
-            let isSelected = selected == row.id
-            OrbitPaletteDropdownRow(
-                isSelected: isSelected, height: rowH, inset: 12, cornerRadius: Self.rowRadius,
-                onPointerMove: { followPointer(to: row.id) }, onSelect: { selectDisplayedRow(row.id) }
-            ) { floatingRowLabel(row, showsReturn: isSelected) }.id(row.id)
-        }
-        .padding(Self.panelPadding)
-        .overlay(alignment: .top) { Divider() }
-    }
-
-    private func scrollingSectionList<Row: View>(
-        sections: [OrbitPaletteSectionModel], activeID: String?, contentHeight: CGFloat, maxHeight: CGFloat,
-        showsIndicators: Bool, headingHeight: CGFloat,
-        headingInsets: (first: CGFloat, other: CGFloat, bottom: CGFloat) = (0, 0, 0), contentPadding: CGFloat = 0,
-        @ViewBuilder rowContent: @escaping (OrbitPaletteSectionModel, OrbitPaletteRowModel) -> Row
+    private func sectionList(
+        _ sections: [OrbitPaletteSectionModel], activeID: String?, maxHeight: CGFloat
     ) -> some View {
         let firstSectionID = sections.first?.id
+        let height = estimatedListHeight(for: sections)
+        let scrolls = height > maxHeight
         return ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: showsIndicators) {
+            ScrollView(.vertical, showsIndicators: scrolls) {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(sections) { section in
                         if let title = section.title {
                             Text(verbatim: title).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10)
-                                .frame(height: headingHeight, alignment: .leading).accessibilityAddTraits(.isHeader)
-                                .padding(.top, section.id == firstSectionID ? headingInsets.first : headingInsets.other)
-                                .padding(.bottom, headingInsets.bottom)
+                                .frame(height: Self.headerTextHeight, alignment: .leading).accessibilityAddTraits(
+                                    .isHeader
+                                )
+                                .padding(
+                                    .top, section.id == firstSectionID ? Self.headerTopFirst : Self.headerTopOther
+                                )
+                                .padding(.bottom, Self.headerBottom)
                         }
-                        ForEach(section.rows) { row in rowContent(section, row) }
+                        ForEach(section.rows) { row in
+                            let isSelected = row.id == activeID
+                            OrbitPaletteDropdownRow(
+                                isSelected: isSelected, height: Self.rowHeight, cornerRadius: Self.rowRadius,
+                                onPointerMove: { followPointer(to: row.id) }, onSelect: { selectDisplayedRow(row.id) }
+                            ) { dropdownRowLabel(row, isSelected: isSelected, isTop: section.id == "top") }.id(row.id)
+                        }
                     }
                 }
-                .padding(contentPadding)
+                .padding(Self.panelPadding)
             }
-            .scrollBounceBehavior(.basedOnSize).frame(height: min(maxHeight, contentHeight))
-            .onChange(of: activeID, initial: true) { _, id in if showsIndicators, let id { proxy.scrollTo(id) } }
+            .scrollBounceBehavior(.basedOnSize).frame(height: min(maxHeight, height))
+            .onChange(of: activeID, initial: true) { _, id in if scrolls, let id { proxy.scrollTo(id) } }
         }
     }
 
@@ -319,15 +268,14 @@ struct OrbitCommandPaletteOverlay: View {
         let isAsk = activeMode == .ask
         let completedAddress = completion.map { $0.typed + $0.suffix }
         let hit =
-            !floating && completion != nil && resolvedSelectedID(in: flatRows) == flatRows.first?.id
+            completion != nil && resolvedSelectedID(in: flatRows) == flatRows.first?.id
             ? flatRows.first : nil
-        return HStack(spacing: floating ? 15 : 5) {
+        return HStack(spacing: 5) {
             if let hit {
                 OrbitPaletteItemIcon(symbol: "globe", faviconData: hit.faviconData).frame(width: 16, height: 16)
             } else {
                 Image(systemName: isAsk ? "sparkles" : (isCommandQuery ? "chevron.right" : "magnifyingglass"))
-                    .font(.system(size: floating ? 16 : 12, weight: .medium))
-                    .foregroundStyle(floating ? .primary : .secondary).frame(width: 16)
+                    .font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary).frame(width: 16)
             }
             OrbitPaletteTextField(
                 text: Binding(
@@ -355,7 +303,7 @@ struct OrbitCommandPaletteOverlay: View {
                 },
                 onEdit: { isDeletion in setFlag(\.allowsInlineCompletion, !isDeletion) },
                 onFieldChange: { controller.setPaletteTextField($0) },
-                onModifiersChange: { controller.heldModifiers = $0 }, fontSize: floating ? 17 : 13
+                onModifiersChange: { controller.heldModifiers = $0 }, fontSize: 13
             )
             .frame(maxWidth: .infinity)
             .overlay(alignment: .leading) {
@@ -374,9 +322,13 @@ struct OrbitCommandPaletteOverlay: View {
             }
             if canUseAsk { modeSwitchButton(isAsk: isAsk) }
         }
-        .padding(.leading, floating ? 20 : 8).padding(.trailing, floating ? 12 : 8).frame(height: floating ? 56 : 32)
+        .padding(.horizontal, 8).frame(height: 32)
         .background {
-            if !floating && !usesToolbar { Capsule(style: .continuous).fill(Color(nsColor: .textBackgroundColor)) }
+            if !usesToolbar {
+                let shape = Capsule(style: .continuous)
+                shape.fill(Color(nsColor: .textBackgroundColor)).orbitFloatingSurface(
+                    in: shape, prominence: .commandBar)
+            }
         }
     }
 
@@ -385,13 +337,9 @@ struct OrbitCommandPaletteOverlay: View {
         return Button {
             controller.toggleMode(canUseAsk: canUseAsk)
         } label: {
-            if floating || (usesToolbar && (controller.toolbarField?.width ?? 0) < 320) {
-                HStack(spacing: 2) {
-                    if floating { tabKeycap }
-                    Image(systemName: symbol).font(.system(size: floating ? 16 : 12, weight: .medium))
-                        .frame(width: floating ? 32 : 22, height: floating ? 32 : 22)
-                }
-                .contentShape(.rect).accessibilityElement(children: .ignore).accessibilityLabel(label)
+            if usesToolbar, (controller.toolbarField?.width ?? 0) < 320 {
+                Image(systemName: symbol).font(.system(size: 12, weight: .medium)).frame(width: 22, height: 22)
+                    .contentShape(.rect).accessibilityElement(children: .ignore).accessibilityLabel(label)
             } else {
                 HStack(spacing: 4) {
                     tabKeycap
@@ -411,8 +359,8 @@ struct OrbitCommandPaletteOverlay: View {
     /// The key that goes between Search and Ask, as it is printed on the keyboard.
     private var tabKeycap: some View {
         let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
-        return Text("Tab").font(.system(size: floating ? 11 : 10, weight: .medium)).foregroundStyle(.secondary)
-            .padding(.horizontal, floating ? 6 : 5).frame(height: floating ? 18 : 16)
+        return Text("Tab").font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
+            .padding(.horizontal, 5).frame(height: 16)
             .background(OrbitTokens.fieldFill(for: colorScheme), in: shape)
             .orbitHairlineRim(in: shape)
     }
@@ -421,22 +369,10 @@ struct OrbitCommandPaletteOverlay: View {
         sections: [OrbitPaletteSectionModel], flatRows: [OrbitPaletteRowModel], maxHeight: CGFloat
     ) -> some View {
         let activeID = resolvedSelectedID(in: flatRows)
-        let contentHeight = estimatedListHeight(for: sections)
-        let available = maxHeight - (showsAskFooter ? Self.askFooterHeight : 0)
         let shape = RoundedRectangle(cornerRadius: Self.panelRadius, style: .continuous)
         return VStack(spacing: 0) {
-            scrollingSectionList(
-                sections: sections, activeID: activeID, contentHeight: contentHeight, maxHeight: available,
-                showsIndicators: contentHeight > available, headingHeight: Self.headerTextHeight,
-                headingInsets: (Self.headerTopFirst, Self.headerTopOther, Self.headerBottom),
-                contentPadding: Self.panelPadding
-            ) { section, row in
-                let isSelected = row.id == activeID
-                OrbitPaletteDropdownRow(
-                    isSelected: isSelected, cornerRadius: Self.rowRadius, onPointerMove: { followPointer(to: row.id) },
-                    onSelect: { selectDisplayedRow(row.id) }
-                ) { dropdownRowLabel(row, isSelected: isSelected, isTop: section.id == "top") }.id(row.id)
-            }
+            sectionList(
+                sections, activeID: activeID, maxHeight: maxHeight - (showsAskFooter ? Self.askFooterHeight : 0))
             if showsAskFooter { askFooter }
         }
         .clipShape(shape)
@@ -448,19 +384,14 @@ struct OrbitCommandPaletteOverlay: View {
     }
 
     @ViewBuilder
-    private func rowTrailingMarks(
-        _ row: OrbitPaletteRowModel, color: Color, monospaced: Bool, isSelected: Bool, showsReturn: Bool
-    ) -> some View {
+    private func rowTrailingMarks(_ row: OrbitPaletteRowModel, isSelected: Bool) -> some View {
         if row.isChecked {
-            Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(color)
+            Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
         }
         if let splitTitle = splitTitle(for: row, isSelected: isSelected) {
-            Text(splitTitle).font(.system(size: 11)).foregroundStyle(color).lineLimit(1).fixedSize()
+            Text(splitTitle).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
         } else if let shortcut = row.shortcut, !shortcut.isEmpty {
-            let label = Text(verbatim: shortcut).font(.system(size: 11)).foregroundStyle(color)
-            if monospaced { label.monospacedDigit() } else { label }
-        } else if showsReturn {
-            Image(systemName: "return").font(.system(size: 12)).foregroundStyle(color).accessibilityHidden(true)
+            Text(verbatim: shortcut).font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
         }
     }
 
@@ -470,20 +401,6 @@ struct OrbitCommandPaletteOverlay: View {
             action.canOpenInSplit(in: model.browser, access: model.spaceAccess)
         else { return nil }
         return PaletteOpening.splitView.title
-    }
-
-    private func floatingRowLabel(_ row: OrbitPaletteRowModel, showsReturn: Bool) -> some View {
-        HStack(spacing: 16) {
-            OrbitPaletteItemIcon(symbol: row.symbol, faviconData: row.faviconData).frame(width: 16, height: 16)
-            Text(verbatim: row.title).font(.system(size: 14)).lineLimit(1).truncationMode(.tail).layoutPriority(1)
-            if let subtitle = row.subtitle, !subtitle.isEmpty {
-                Text(verbatim: subtitle).font(.system(size: 12)).foregroundStyle(.secondary)
-                    .lineLimit(1).truncationMode(.middle)
-            }
-            Spacer(minLength: 6)
-            rowTrailingMarks(
-                row, color: .secondary, monospaced: false, isSelected: showsReturn, showsReturn: showsReturn)
-        }
     }
 
     private func suggestionTitle(_ row: OrbitPaletteRowModel) -> Text {
@@ -517,8 +434,7 @@ struct OrbitCommandPaletteOverlay: View {
                 }
             }
             Spacer(minLength: 8)
-            rowTrailingMarks(
-                row, color: .secondary, monospaced: true, isSelected: isSelected, showsReturn: false)
+            rowTrailingMarks(row, isSelected: isSelected)
         }
     }
 
@@ -824,7 +740,7 @@ struct OrbitCommandPaletteOverlay: View {
         }
         let key = OrbitPaletteSectionKey(
             query: controller.query, mode: mode, completion: completion,
-            minute: Int(now.timeIntervalSince1970 / 60), isFloating: floating, hasWindows: windows != nil,
+            minute: Int(now.timeIntervalSince1970 / 60), hasWindows: windows != nil,
             isRightToLeft: layoutDirection == .rightToLeft)
         return controller.sections.value(for: key) { sections(ranked: rankedRows(in: mode)) }
     }
@@ -968,7 +884,7 @@ struct OrbitCommandPaletteOverlay: View {
             top.insert(commandRow(commands.remove(at: named)), at: 0)
         }
         var sections = [
-            ("top", nil, top), ("sug", floating ? nil : String(localized: "Search Suggestions"), suggestions),
+            ("top", nil, top), ("sug", String(localized: "Search Suggestions"), suggestions),
             ("tabs", String(localized: "Open Tabs"), tabs), ("hist", String(localized: "History"), history),
             ("chats", String(localized: "Recent Chats"), chats), ("spaces", String(localized: "Spaces"), spaces),
             ("closed", String(localized: "Closed"), closed),
@@ -1070,7 +986,7 @@ struct OrbitCommandPaletteOverlay: View {
                         OrbitPaletteCompletionHelper.normalizedHost(for:))
             }
         return OrbitPaletteRowModel(
-            id: item.id, title: item.title, subtitle: item.subtitle ?? (floating ? nil : host),
+            id: item.id, title: item.title, subtitle: item.subtitle ?? host,
             symbol: symbol ?? item.symbol, faviconData: item.faviconData ?? host.flatMap { favicons[$0] },
             action: .navigation(item.action))
     }
@@ -1193,8 +1109,7 @@ private struct ToolbarFieldAnchor: NSViewRepresentable {
 /// A row with the one highlight that the arrow keys and the pointer both move.
 private struct OrbitPaletteDropdownRow<Label: View>: View {
     let isSelected: Bool
-    var height: CGFloat = 40
-    var inset: CGFloat = 6
+    let height: CGFloat
     let cornerRadius: CGFloat
     let onPointerMove: () -> Void
     let onSelect: () -> Void
@@ -1203,7 +1118,7 @@ private struct OrbitPaletteDropdownRow<Label: View>: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         Button(action: onSelect) {
-            label().padding(.horizontal, inset).frame(maxWidth: .infinity, alignment: .leading).frame(height: height)
+            label().padding(.horizontal, 6).frame(maxWidth: .infinity, alignment: .leading).frame(height: height)
                 .contentShape(shape)
         }
         .buttonStyle(.plain)

@@ -22,6 +22,14 @@ struct BrowserToolbarItem {
         isShown: { $0.model.browser.spaceModels.count > 1 },
         view: { $0.host(OrbitSpacePickerView(model: $0.model)) },
         menu: { $0.menu(OrbitSpacePickerMenu(model: $0.model)) })
+    static let sidebarSpaces = BrowserToolbarItem(
+        name: BrowserToolbarArrangement.sidebarItems[0], title: String(localized: "Spaces"),
+        symbol: "circle.grid.2x2", isShown: { $0.showsSidebar },
+        view: { $0.host(OrbitSpacePickerView(model: $0.model, style: .sidebarHeader)) },
+        menu: { $0.menu(OrbitSpacePickerMenu(model: $0.model)) })
+    static let sidebar = BrowserToolbarItem(
+        name: BrowserToolbarArrangement.sidebarToggle, title: String(localized: "Sidebar"), symbol: "sidebar.left",
+        view: { $0.host(BrowserToolbarSidebarButton(state: $0)) }, perform: { $0.model.chrome.toggleSidebar() })
     static let history = BrowserToolbarItem(
         name: "history", title: String(localized: "Back/Forward"), symbol: "chevron.left",
         showsViewInPalette: true,
@@ -38,7 +46,7 @@ struct BrowserToolbarItem {
         name: BrowserToolbarArrangement.location, title: String(localized: "Smart Search Field"),
         symbol: "magnifyingglass",
         showsViewInPalette: true, view: { BrowserToolbarLocationHost(state: $0) },
-        perform: { $0.model.chrome.openLocation() })
+        perform: { $0.commandActions.openLocation() })
     static let update = BrowserToolbarItem(
         name: BrowserToolbarArrangement.softwareUpdate, title: String(localized: "Software Update"),
         symbol: "arrow.up.circle",
@@ -121,8 +129,8 @@ struct BrowserToolbarItem {
         menu: { $0.askHeader.content?.actions() ?? NSMenu() })
 
     static let all = [
-        spaces, history, blocking, location, update, viewScreen, downloads, share, activity, askTab, ask, newTab,
-        askHistory, askNew, askExpand, askMore,
+        sidebarSpaces, sidebar, spaces, history, blocking, location, update, viewScreen, downloads, share, activity,
+        askTab, ask, newTab, askHistory, askNew, askExpand, askMore,
     ]
     /// The items that come and go by themselves, and are no part of the person's order.
     static let transient = [update, viewScreen]
@@ -184,8 +192,9 @@ struct BrowserToolbarItem {
             // The toolbar follows the state its items show, which AppKit would otherwise answer for.
             item.autovalidates = false
         }
-        // The address field draws its own glass, which Compact tabs change the size of and no neighbor shares.
-        if name == BrowserToolbarArrangement.location { item.isBordered = false }
+        // The address field draws its own glass, which Compact tabs change the size of and no neighbor shares. The Space
+        // above the sidebar has none.
+        if [BrowserToolbarArrangement.location, Self.sidebarSpaces.name].contains(name) { item.isBordered = false }
         item.label = title
         item.paletteLabel = title
         item.menuFormRepresentation = overflowItem(for: toolbar)

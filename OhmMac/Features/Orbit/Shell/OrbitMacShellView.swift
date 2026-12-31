@@ -31,8 +31,6 @@ struct OrbitMacShellView: View {
     @Environment(BrowserSoftwareUpdateService.self) private var softwareUpdates: BrowserSoftwareUpdateService?
 
     @AppStorage(BrowserTabLayout.storageKey) private var layout = BrowserTabLayout.standard
-    @State private var isWindowFullScreen = false
-    @State private var windowButtonsRevealed = false
     @Namespace private var shellSpace
     @State private var detail = OrbitShellDetail()
     @State private var windowWidth: CGFloat = .infinity
@@ -83,7 +81,7 @@ struct OrbitMacShellView: View {
     /// On a narrow split-screen window, opening Ask temporarily borrows the sidebar's space.
     private var drawerNeedsSidebarSpace: Bool {
         layout.showsSidebar && (isAskDrawerVisible || waitsForDrawerToHide)
-            && windowWidth < Self.sidebarWidth + OrbitPageNavigation.minimumWidth(showsSidebar: true)
+            && windowWidth < Self.sidebarWidth + BrowserToolbarState.minimumPageWidth(besideSidebar: true)
                 + Self.minimumAskWidth + 2 * Self.dividerWidth
     }
 
@@ -138,14 +136,15 @@ struct OrbitMacShellView: View {
 
     /// Saved widths are preferences. Keep the page usable when restoring either pane.
     private var sidebarLimit: CGFloat {
-        guard sidebarTitlebar else { return Self.maximumSidebarWidth }
+        guard usesToolbar, layout.showsSidebar else { return Self.maximumSidebarWidth }
         let drawer = isAskDrawerVisible ? Self.minimumAskWidth + Self.dividerWidth : 0
-        let room = windowWidth - OrbitPageNavigation.minimumWidth(showsSidebar: true) - drawer - Self.dividerWidth
+        let page = BrowserToolbarState.minimumPageWidth(besideSidebar: true)
+        let room = windowWidth - page - drawer - Self.dividerWidth
         return min(Self.maximumSidebarWidth, max(Self.sidebarWidth, room))
     }
 
     private var drawerLimit: CGFloat {
-        guard sidebarTitlebar else { return Self.maximumAskWidth }
+        guard usesToolbar, layout.showsSidebar else { return Self.maximumAskWidth }
         let sidebar = showsSidebar ? clampedSidebarWidth + Self.dividerWidth : 0
         let room = windowWidth - minimumPageWidth - sidebar - Self.dividerWidth
         return min(Self.maximumAskWidth, max(Self.minimumAskWidth, room))
@@ -301,22 +300,6 @@ struct OrbitMacShellView: View {
             }
     }
 
-    private var sidebarTitlebar: Bool {
-        stylesWindow && layout.showsSidebar && !isContentFullscreen && !isReaderFocusMode
-    }
-
-    /// A full chat puts the same navigation controls beside its own title and actions.
-    private var agentNavigation: OrbitPageNavigation? {
-        guard sidebarTitlebar, model.browser.shownSpace.map(model.isShowingAgents) == true else { return nil }
-        return pageNavigation
-    }
-
-    private var pageNavigation: OrbitPageNavigation {
-        OrbitPageNavigation(
-            model: model, showsSidebar: showsSidebar, reservesButtons: !isWindowFullScreen || windowButtonsRevealed,
-            toggle: toggleSidebarLayout)
-    }
-
     private var sidebarListsChats: Bool {
         showsSidebar && !isReaderFocusMode
             && model.browser.shownSpace.map(model.isShowingAgents) == true
@@ -326,7 +309,7 @@ struct OrbitMacShellView: View {
         // Only changes that can constrain the vertical panes need to invalidate the shell.
         let limit =
             layout.showsSidebar
-            ? Self.maximumSidebarWidth + OrbitPageNavigation.minimumWidth(showsSidebar: true)
+            ? Self.maximumSidebarWidth + BrowserToolbarState.minimumPageWidth(besideSidebar: true)
                 + Self.maximumAskWidth + 2 * Self.dividerWidth
             : 0
         return
@@ -339,13 +322,6 @@ struct OrbitMacShellView: View {
             }
             // The split is wider than the window while its sidebar opens, and carries what lies with it to the left.
             .overlay(alignment: .topLeading) { sidebarPeekHost }
-            .modifier(
-                WindowButtonsOverlapObserver(
-                    windowID: model.windowID, isActive: sidebarTitlebar && isWindowFullScreen,
-                    overlap: { [self] window in buttonsOverlapSidebar(in: window) },
-                    onChange: { revealed in if windowButtonsRevealed != revealed { windowButtonsRevealed = revealed } }
-                )
-            )
             .overlay(alignment: .topTrailing) { askPeekHost }
             .environment(model)
             .environment(agentsChats)
@@ -485,46 +461,29 @@ struct OrbitMacShellView: View {
             }
 
             palette(fieldOnly: false)
-                .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
                 .zIndex(100)
         }
         .coordinateSpace(name: shellSpace)
-        .onAppear { isWindowFullScreen = windows?.window(for: model.windowID)?.styleMask.contains(.fullScreen) == true }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { note in
-            if (note.object as? BrowserMacWindow)?.windowID == model.windowID { isWindowFullScreen = true }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) { note in
-            if (note.object as? BrowserMacWindow)?.windowID == model.windowID {
-                isWindowFullScreen = false
-                windowButtonsRevealed = false
-            }
-        }
     }
 
     // MARK: - Actions - Window layout
 
     private var usesToolbar: Bool {
-        stylesWindow && !isContentFullscreen && !isReaderFocusMode && !layout.showsSidebar
+        stylesWindow && !isContentFullscreen && !isReaderFocusMode
     }
 
     /// How narrow the page may get beside Ask.
     private var minimumPageWidth: CGFloat {
-        if usesToolbar { return BrowserToolbarState.minimumPageWidth }
-        guard sidebarTitlebar else { return 0 }
-        return OrbitPageNavigation.minimumWidth(showsSidebar: showsSidebar)
+        usesToolbar ? BrowserToolbarState.minimumPageWidth(besideSidebar: showsSidebar) : 0
     }
 
     /// How narrow the window may get: with Ask open, no narrower than leaves the address readable above the page.
     private var minimumWidth: CGFloat? {
         guard stylesWindow else { return nil }
         let base = BrowserMacWindowKind.browserMinimumContentSize.width
-        if sidebarTitlebar {
-            guard isAskDrawerVisible else { return base }
-            let page = OrbitPageNavigation.minimumWidth(showsSidebar: false)
-            return max(base, page + Self.minimumAskWidth + Self.dividerWidth)
-        }
         guard usesToolbar, isAskDrawerVisible else { return base }
-        return max(base, minimumPageWidth + 1 + Self.minimumAskWidth)
+        let page = BrowserToolbarState.minimumPageWidth(besideSidebar: false)
+        return max(base, page + 1 + Self.minimumAskWidth)
     }
 
     private func updateToolbar(_ state: BrowserToolbarState, _ actions: BrowserToolbarState.Actions) {
@@ -535,10 +494,9 @@ struct OrbitMacShellView: View {
         state.softwareUpdates = softwareUpdates
         state.windows = windows
         state.paletteController = paletteController
-        // Keep native traffic lights centered above both vertical layouts.
-        state.set(\.style, usesToolbar ? .items : (sidebarTitlebar ? .titleBar : .none))
+        state.set(\.isShown, usesToolbar)
         state.set(\.layout, layout)
-        state.set(\.verticalPageMinimum, sidebarTitlebar ? minimumPageWidth : 0)
+        state.set(\.showsSidebar, showsSidebar)
         state.set(\.hasAsk, aiEnabled && !model.browser.isPrivateBrowsing && ohm != nil)
         state.set(\.canUseAsk, canUseAsk)
         state.set(\.canShowAsk, canShowAskDrawer)
@@ -563,8 +521,7 @@ struct OrbitMacShellView: View {
             onToggleSidebar: toggleSidebarLayout,
             onOpenSettings: openSettingsDestination,
             fieldOnly: fieldOnly,
-            usesToolbar: usesToolbar,
-            verticalPage: layout.showsSidebar && !isContentFullscreen ? detail : nil
+            usesToolbar: usesToolbar
         )
     }
 
@@ -573,13 +530,11 @@ struct OrbitMacShellView: View {
             NavigationSplitView(columnVisibility: columns) {
                 VStack(spacing: 0) {
                     if layout.showsSidebar {
-                        sidebarNavigation()
                         sidebar
                         sidebarActions()
                     }
                 }
                 .modifier(SidebarInk())
-                .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
                 .frame(minWidth: Self.sidebarWidth)
                 .background { OrbitWindowGround().ignoresSafeArea() }
                 .background {
@@ -598,7 +553,6 @@ struct OrbitMacShellView: View {
                 browserDetail
             }
             .navigationSplitViewStyle(.balanced)
-            .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
 
             // Reader Focus Mode's hover-revealed exit pill, tucked into the empty top band.
             if isReaderFocusMode {
@@ -632,42 +586,37 @@ struct OrbitMacShellView: View {
     private var sidebarPeekHost: some View {
         EdgePeekHost(
             edge: .leading, peek: $sidebarPeek, isAvailable: canPeekSidebar, width: clampedSidebarWidth,
-            // The window's buttons have the corner.
-            topInset: OrbitTokens.titlebarHeight, paletteController: paletteController,
-            lightGround: SidebarPageCard.lightGround
-        ) { margin in
-            sidebarNavigation(margin: margin)
+            paletteController: paletteController, lightGround: SidebarPageCard.lightGround
+        ) {
+            OrbitSpacePickerView(model: model, style: .sidebarHeader).padding(.horizontal, 8).padding(.top, 8)
             sidebar
             sidebarActions()
         }
-        .ignoresSafeArea(.container, edges: .top)
     }
 
     private var askPeekHost: some View {
         EdgePeekHost(
             edge: .trailing, peek: Binding(get: { askPeek }, set: moveAskPeek), isAvailable: canPeekAsk,
             width: clampedAskDrawerWidth, paletteController: paletteController,
-            closesOnClick: {
-                // Ask's own buttons are outside the page, and a click that picks an element is for Ask.
-                (detail.frame.minX...detail.frame.maxX).contains($0.x)
-                    && model.pages.activePage?.isPickingElement != true
-            },
+            closesOnClick: closesAskPeek,
             keepsMounted: ohm?.intelligence?.ask != nil,
             onApproach: prefetchAskDrawerChat
-        ) { _ in
+        ) {
             askPeekControls
             OrbitAskTabView(
                 isDrawerPresented: askPeek == .shown,
                 chats: askPeekChats,
-                // The row above stands in for the header, whose sidebar button would close Ask.
-                usesWindowToolbar: true,
                 onOpenSettings: openSettingsDestination,
-                onMove: { openAskTab() },
                 onCloseDrawer: closeAskPeek
             )
             .accessibilityIdentifier("orbit-ask-peek")
         }
-        .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
+    }
+
+    /// Ask's own buttons are outside the page, and a click that picks an element is for Ask.
+    private func closesAskPeek(clickAt point: NSPoint) -> Bool {
+        (detail.frame.minX...detail.frame.maxX).contains(point.x)
+            && model.pages.activePage?.isPickingElement != true
     }
 
     private var askPeekControls: some View {
@@ -684,39 +633,6 @@ struct OrbitMacShellView: View {
         .frame(height: OrbitTokens.titlebarHeight)
     }
 
-    /// The row beside the window's buttons, which come down with it when the sidebar floats `margin` from the window's
-    /// edges.
-    private func sidebarNavigation(margin: CGFloat = 0) -> some View {
-        HStack(spacing: 0) {
-            let reservesButtons = !isWindowFullScreen || windowButtonsRevealed
-            let title: LocalizedStringKey = showsSidebar ? "Hide Sidebar" : "Show Sidebar"
-            Color.clear.frame(width: reservesButtons ? OrbitTokens.titlebarControlsInset - margin : 8)
-                .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: reservesButtons)
-            OrbitSpacePickerView(model: model, style: .sidebarHeader)
-            Button(title, systemImage: "sidebar.left", action: toggleSidebarLayout)
-                .labelStyle(.iconOnly).buttonStyle(
-                    BrowserFieldButtonStyle(
-                        symbolSize: 16,
-                        size: CGSize(width: 34, height: 34))
-                )
-                .contextMenu { BrowserLayoutPicker(layout: $layout).labelStyle(.titleAndIcon) }
-                .help(title)
-        }
-        .padding(.trailing, 8)
-        .frame(height: OrbitTokens.titlebarHeight)
-        // Only where it floats, as two of these would each have the buttons their own way.
-        .background { if margin > 0, !isWindowFullScreen { WindowButtonsDrop(distance: margin) } }
-
-    }
-
-    private func buttonsOverlapSidebar(in window: NSWindow) -> Bool {
-        guard let button = window.standardWindowButton(.closeButton), let host = button.window,
-            host.isVisible, !button.isHiddenOrHasHiddenAncestor, button.alphaValue > 0
-        else { return false }
-        let frame = host.convertToScreen(button.convert(button.bounds, to: nil))
-        return window.frame.intersects(frame)
-    }
-
     private func sidebarActions() -> some View {
         OrbitSidebarFooterView(
             model: model, ohm: ohm, softwareUpdates: softwareUpdates, agentBeads: agentBeads,
@@ -724,92 +640,10 @@ struct OrbitMacShellView: View {
             settings: { openSettingsDestination(.general) })
     }
 
-    private var pageToolbar: some View {
-        let actions = model.commandActions(windows: windows, layoutDirection: layoutDirection)
-        let extensions = WebKitExtensionActions(model: model)
-        let items = extensions.items
-        let pinned = items.filter(\.isPinned)
-        return OrbitPageToolbar(navigation: pageNavigation, palette: paletteController) {
-            BrowserLocationButton(model: model, floating: true)
-                .onGeometryChange(for: CGRect.self) {
-                    $0.frame(in: .named(shellSpace))
-                } action: {
-                    detail.address = $0
-                }
-                .onDisappear { detail.address = nil }
-        } actions: {
-            if !model.selectedSpaceIsLocked, actions.hasCommandPage || canUseAsk || !items.isEmpty {
-                ViewThatFits(in: .horizontal) {
-                    if !pinned.isEmpty {
-                        HStack(spacing: 0) {
-                            pageActions(actions, extensions: extensions, items: items.filter { !$0.isPinned })
-                            ForEach(pinned) { item in extensions.button(for: item) }
-                        }
-                        .fixedSize()
-                    }
-                    HStack(spacing: 0) { pageActions(actions, extensions: extensions, items: items) }
-                        .fixedSize()
-                    Menu(String(localized: "More"), systemImage: "ellipsis") {
-                        pageActions(actions, extensions: extensions, items: items).labelStyle(.titleAndIcon)
-                    }
-                    .menuStyle(.button).menuIndicator(.hidden)
-                    .background { extensionAnchors(items) }
-                }
-            }
-        }
-    }
-
-    /// Point popups at the visible menu when an extension has no button of its own.
-    private func extensionAnchors(_ items: [WebKitExtensionActions.Item]) -> some View {
-        ZStack {
-            ForEach(items) { item in BrowserExtensionAnchor(extensionID: item.extensionID) }
-        }
-        .allowsHitTesting(false)
-    }
-
-    @ViewBuilder
-    private func pageActions(
-        _ actions: BrowserCommandActions, extensions: WebKitExtensionActions, items: [WebKitExtensionActions.Item]
-    ) -> some View {
-        if actions.hasCommandPage {
-            Button(String(localized: "Share"), systemImage: "square.and.arrow.up") { actions.perform(.sharePage) }
-                .help(String(localized: "Share"))
-        }
-        if canUseAsk {
-            OrbitAskPlaceButtons(
-                shown: model.isShowingAskSurface ? .tab : isAskDrawerVisible ? .sidebar : nil,
-                offersSidebar: offersAskSidebar, toggle: toggleAsk)
-        }
-        if !items.isEmpty {
-            Menu(String(localized: "Extensions"), systemImage: "puzzlepiece.extension") {
-                ForEach(items) { item in
-                    Menu {
-                        WebKitExtensionOverflowMenu(actions: extensions, item: item).labelStyle(.titleAndIcon)
-                    } label: {
-                        Label {
-                            Text(verbatim: extensions.title(of: item))
-                        } icon: {
-                            if let icon = extensions.icon(for: item) {
-                                Image(nsImage: icon)
-                            } else {
-                                Image(systemName: "puzzlepiece.extension")
-                            }
-                        }
-                    }
-                }
-                .labelStyle(.titleAndIcon)
-            }
-            .menuIndicator(.hidden).menuStyle(.button).help(String(localized: "Extensions"))
-            .background { extensionAnchors(items) }
-        }
-    }
-
     private var browserDetail: some View {
         let shellSpace = shellSpace
         return VStack(spacing: 0) {
-            if sidebarTitlebar, agentNavigation == nil {
-                pageToolbar
-            } else if !isReaderFocusMode && !layout.showsSidebar {
+            if !isReaderFocusMode && !layout.showsSidebar {
                 OrbitSeparateStripHost(model: model, layout: layout, usesToolbar: usesToolbar)
             }
             HStack(spacing: 0) {
@@ -819,11 +653,9 @@ struct OrbitMacShellView: View {
                     isOverlayActive: showsLiveSession,
                     onAskAboutSelection: canShowAskDrawer ? { askAboutSelection($0) } : nil,
                     onOpenCommandPalette: { model.chrome.openLocation() },
-                    onOpenSettings: openSettingsDestination,
-                    onDockAskToSidebar: canDockAsk ? { dockAskTabToSidebar() } : nil
+                    onOpenSettings: openSettingsDestination
                 )
                 .environment(\.browserPagePresentationWindowID, model.pages.windowID)
-                .environment(\.agentNavigation, agentNavigation)
                 .environment(\.sidebarListsChats, sidebarListsChats)
                 .modifier(OrbitShellPane(detail: detail, settling: activeSettling, onSettled: clearSettling))
                 .overlay { OrbitLiveSessionHost(model: model) }
@@ -847,9 +679,8 @@ struct OrbitMacShellView: View {
                 OrbitElementPickerBarHost(model: model)
             }
         }
-        .frame(minWidth: sidebarTitlebar ? minimumPageWidth : nil)
+        .frame(minWidth: layout.showsSidebar ? minimumPageWidth : nil)
         .modifier(OrbitPaletteHitTestingModifier(controller: paletteController, usesToolbar: usesToolbar))
-        .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
         .onGeometryChange(for: CGRect.self) {
             $0.frame(in: .named(shellSpace))
         } action: {
@@ -862,13 +693,13 @@ struct OrbitMacShellView: View {
         // with the page, or a sidebar's glass would show it too.
         .background {
             // The page card's ground extends behind the toolbar, below its controls.
-            if sidebarTitlebar { OrbitWindowGround().ignoresSafeArea() }
+            if usesToolbar, layout.showsSidebar { OrbitWindowGround().ignoresSafeArea() }
             OrbitToolbarAccentBackground(
                 model: model,
                 enabled: usesToolbar && layout.inline,
                 reduceMotion: reduceMotion
             )
-            if usesToolbar { OrbitStartPageToolbarBackground(model: model) }
+            if usesToolbar, !layout.showsSidebar { OrbitStartPageToolbarBackground(model: model) }
             BrowserToolbarSplitAnchor(handle: toolbarSplitAnchor)
                 .frame(width: 0, height: 0)
                 .allowsHitTesting(false)
@@ -884,12 +715,9 @@ struct OrbitMacShellView: View {
                         isDrawerPresented: isAskDrawerVisible,
                         focusRequest: askFocusRequest,
                         chats: askDrawerChats,
-                        usesWindowToolbar: usesToolbar,
                         onOpenSettings: openSettingsDestination,
-                        onMove: { openAskTab() },
                         onCloseDrawer: { closeAskDrawer() }
                     )
-                    .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
                     .accessibilityIdentifier("orbit-ask-drawer")
                     .background { OrbitWindowGround().ignoresSafeArea() }
                     .background {
@@ -1678,16 +1506,6 @@ private struct OrbitShellEventBridge: View {
     }
 }
 
-/// Only the address pill yields its place to the palette. Keep observation out of the shell.
-private struct OrbitAddressVisibility: ViewModifier {
-    let palette: OrbitCommandPaletteController?
-
-    func body(content: Content) -> some View {
-        let hidden = palette?.isPresented == true
-        content.opacity(hidden ? 0 : 1).allowsHitTesting(!hidden).accessibilityHidden(hidden)
-    }
-}
-
 /// Keeps clicks from the page while the command palette floats over it.
 private struct OrbitPaletteHitTestingModifier: ViewModifier {
     let controller: OrbitCommandPaletteController
@@ -2062,41 +1880,6 @@ private struct OrbitToolbarAccentBackground: View {
     }
 }
 
-/// Shows the window's controls when fullscreen reveals them over the sidebar,
-/// subscribing to `NSWindow.didUpdateNotification` only while fullscreen is active.
-private struct WindowButtonsOverlapObserver: ViewModifier {
-    let windowID: UUID
-    let isActive: Bool
-    let overlap: (NSWindow) -> Bool
-    let onChange: (Bool) -> Void
-
-    @State private var observer: (any NSObjectProtocol)?
-
-    func body(content: Content) -> some View {
-        content
-            .onChange(of: isActive, initial: true) { _, active in
-                stop()
-                guard active else { return }
-                let target = NSApp.windows.first { ($0 as? BrowserMacWindow)?.windowID == windowID }
-                if let target { onChange(overlap(target)) }
-                observer = NotificationCenter.default.addObserver(
-                    forName: NSWindow.didUpdateNotification, object: target, queue: .main
-                ) { [weak target] _ in
-                    MainActor.assumeIsolated {
-                        guard let window = target else { return }
-                        onChange(overlap(window))
-                    }
-                }
-            }
-            .onDisappear(perform: stop)
-    }
-
-    private func stop() {
-        if let observer { NotificationCenter.default.removeObserver(observer) }
-        observer = nil
-    }
-}
-
 /// Isolated sidebar footer so download progress, paired Mac reachability, update
 /// indicators, and Space deletion counts never invalidate `OrbitMacShellView.body`.
 private struct OrbitSidebarFooterView: View {
@@ -2117,7 +1900,7 @@ private struct OrbitSidebarFooterView: View {
             ohm: ohm, controller: agentBeads, currentSpaceID: model.browser.shownSpace?.id,
             arrowEdge: .top)
         let showsActivity = canShowAskDrawer && activity.isShown
-        return OrbitChromeLayout(spacing: 8) {
+        return OrbitChromeLayout {
             if !isSpaceLocked || showsUpdate {
                 HStack(spacing: 2) {
                     if showsUpdate {
@@ -2187,7 +1970,6 @@ private struct OrbitStartPageToolbarBackground: View {
 @MainActor
 final class OrbitShellDetail {
     var frame = CGRect(x: 0, y: 0, width: 800, height: 600)
-    var address: CGRect?
     @ObservationIgnored var paneWidth: CGFloat = 0
 }
 
@@ -2494,66 +2276,6 @@ private struct SidebarInk: ViewModifier {
     }
 }
 
-extension NSWindow {
-    /// The close, minimize and zoom buttons, those the window has.
-    fileprivate var windowButtons: [NSButton] {
-        [ButtonType.closeButton, .miniaturizeButton, .zoomButton].compactMap { standardWindowButton($0) }
-    }
-}
-
-/// Lowers the window's buttons by `distance` while it is in a window, so that they stay centered in a row that floats
-/// that far from the window's top edge. AppKit places them anew with each size and toolbar of the window.
-private struct WindowButtonsDrop: NSViewRepresentable {
-    let distance: CGFloat
-
-    func makeNSView(context: Context) -> DropView { DropView() }
-    func updateNSView(_ view: DropView, context: Context) { view.distance = distance }
-    static func dismantleNSView(_ view: DropView, coordinator: ()) { view.distance = 0 }
-
-    final class DropView: NSView {
-        var distance: CGFloat = 0 { didSet { if distance != oldValue { lower() } } }
-        /// Where AppKit last put the buttons, and where they went from there.
-        private var place: (own: CGFloat, lowered: CGFloat)?
-
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            let center = NotificationCenter.default
-            center.removeObserver(self, name: NSView.frameDidChangeNotification, object: nil)
-            for button in window?.windowButtons ?? [] {
-                button.postsFrameChangedNotifications = true
-                center.addObserver(
-                    self, selector: #selector(buttonMoved), name: NSView.frameDidChangeNotification, object: button)
-            }
-            lower()
-        }
-
-        /// AppKit places the buttons one after another, and the last can still be on its way.
-        @objc private func buttonMoved(_ note: Notification) {
-            lower()
-            Task { lower() }
-        }
-
-        private func lower() {
-            let buttons = window?.windowButtons ?? []
-            guard let close = buttons.first, let bar = close.superview else { return }
-            let y = close.frame.minY
-            let own = place.flatMap { $0.lowered == y ? $0.own : nil } ?? y
-            let lowered = own + (bar.isFlipped ? distance : -distance)
-            place = (own, lowered)
-            for button in buttons where button.frame.minY != lowered {
-                button.setFrameOrigin(NSPoint(x: button.frame.minX, y: lowered))
-            }
-        }
-
-        override func viewWillMove(toWindow newWindow: NSWindow?) {
-            if window != nil, newWindow !== window { distance = 0 }
-            super.viewWillMove(toWindow: newWindow)
-        }
-    }
-}
-
 /// Where a hidden pane is while the pointer can bring it over the page.
 private enum EdgePeek {
     case away
@@ -2576,8 +2298,6 @@ private struct EdgePeekHost<Panel: View>: View {
     @Binding var peek: EdgePeek
     let isAvailable: Bool
     let width: CGFloat
-    /// How much of the edge, from the top, brings nothing.
-    var topInset: CGFloat = 0
     let paletteController: OrbitCommandPaletteController
     /// What the panel lies on in the light.
     var lightGround = Color(nsColor: .controlBackgroundColor)
@@ -2587,8 +2307,7 @@ private struct EdgePeekHost<Panel: View>: View {
     var keepsMounted = false
     /// Called when the pointer enters the trigger edge so content can prefetch before the dwell ends.
     var onApproach: () -> Void = {}
-    /// The pane's rows, given how far the panel is from the window's edges.
-    @ViewBuilder let panel: (CGFloat) -> Panel
+    @ViewBuilder let panel: () -> Panel
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -2614,7 +2333,7 @@ private struct EdgePeekHost<Panel: View>: View {
         ZStack(alignment: alignment) {
             if isMounted {
                 // It goes to the pane's own place as that one opens, and fades once nothing moves between them.
-                VStack(spacing: 0) { panel(margin) }
+                VStack(spacing: 0) { panel() }
                     .modifier(SidebarInk())
                     .frame(width: width)
                     .frame(maxHeight: .infinity)
@@ -2652,7 +2371,6 @@ private struct EdgePeekHost<Panel: View>: View {
                     waitsForStillness: edge == .trailing, closesOnClick: closesOnClick, onApproach: onApproach
                 ) { peek = $0 ? .shown : .away }
                 .frame(width: isShown ? width + 2 * SidebarPageCard.margin : Self.edgeWidth)
-                .padding(.top, isShown ? 0 : topInset)
                 .transaction { $0.animation = nil }
             }
         }
@@ -2767,36 +2485,6 @@ private struct EdgePeekPointerArea: NSViewRepresentable {
     }
 }
 
-/// A web address or chat title between fixed groups. Narrow panes give up centering before clipping a control.
-struct OrbitPageToolbar<Title: View, Actions: View>: View {
-    // MARK: - Variables
-
-    let navigation: OrbitPageNavigation
-    var palette: OrbitCommandPaletteController?
-    @ViewBuilder let title: () -> Title
-    @ViewBuilder let actions: () -> Actions
-
-    // MARK: - Body
-
-    var body: some View {
-        let height = OrbitSidebarMetrics.rowHeight
-        OrbitChromeLayout(spacing: 6, preferredWidth: 560) {
-            navigation.layoutValue(key: OrbitChromeSlot.self, value: .leading)
-            title()
-                .frame(maxWidth: .infinity).frame(height: height)
-                .clipShape(.capsule).orbitGlassSurface(in: Capsule())
-                .modifier(OrbitAddressVisibility(palette: palette))
-                .layoutValue(key: OrbitChromeSlot.self, value: .center)
-            HStack(spacing: 0) { actions() }
-                .orbitGlassSurface(in: Capsule())
-                .layoutValue(key: OrbitChromeSlot.self, value: .trailing)
-        }
-        .labelStyle(.iconOnly)
-        .buttonStyle(BrowserFieldButtonStyle(symbolSize: 15, size: CGSize(width: height, height: height)))
-        .padding(.horizontal, 8).frame(height: OrbitTokens.titlebarHeight)
-    }
-}
-
 private enum OrbitChromeSlot: LayoutValueKey {
     case leading
     case center
@@ -2807,8 +2495,7 @@ private enum OrbitChromeSlot: LayoutValueKey {
 /// Keeps the center capsule centered when room allows, and clamps it cleanly between leading and trailing
 /// controls at narrow widths so nothing overlaps or crowds.
 private struct OrbitChromeLayout: Layout {
-    var spacing: CGFloat = 8
-    var preferredWidth: CGFloat?
+    private let spacing: CGFloat = 8
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let leading = size(of: .leading, in: subviews)
@@ -2822,16 +2509,7 @@ private struct OrbitChromeLayout: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         let leadingSize = size(of: .leading, in: subviews)
-        // Reserve room for the address when the actions can collapse into their menu.
-        let proposal: ProposedViewSize =
-            preferredWidth == nil
-            ? .unspecified
-            : ProposedViewSize(
-                width: max(
-                    OrbitSidebarMetrics.rowHeight,
-                    bounds.width - leadingSize.width - 2 * spacing - OrbitPageNavigation.minimumAddressWidth),
-                height: bounds.height)
-        let trailingSize = subviews.first { $0[OrbitChromeSlot.self] == .trailing }?.sizeThatFits(proposal) ?? .zero
+        let trailingSize = size(of: .trailing, in: subviews)
         let leadingWidth = leadingSize.width > 0 ? leadingSize.width + spacing : 0
         let trailingWidth = trailingSize.width > 0 ? trailingSize.width + spacing : 0
         let minCenterX = bounds.minX + leadingWidth
@@ -2843,10 +2521,10 @@ private struct OrbitChromeLayout: Layout {
             case .leading:
                 view.place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading, proposal: .unspecified)
             case .trailing:
-                view.place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing, proposal: proposal)
+                view.place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing, proposal: .unspecified)
             case .center:
                 let ideal = view.sizeThatFits(.unspecified)
-                let width = min(preferredWidth ?? ideal.width, available)
+                let width = min(ideal.width, available)
                 let idealOrigin = bounds.midX - width / 2
                 let clampedOrigin = max(minCenterX, min(idealOrigin, maxCenterX - width))
                 view.place(

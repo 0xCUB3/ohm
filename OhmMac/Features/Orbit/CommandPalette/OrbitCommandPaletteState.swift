@@ -37,7 +37,6 @@ struct OrbitPaletteSectionKey: Equatable {
     let completion: AddressCompletion?
     /// Rows tell how long ago a chat was, to the minute.
     let minute: Int
-    let isFloating: Bool
     let hasWindows: Bool
     let isRightToLeft: Bool
 }

@@ -314,6 +314,13 @@ final class BrowserPagePool:
         return tabRuntimes[activeTabID]?.page
     }
 
+    /// The address the location field opens on: the shown page's, or none where the tab shows no page.
+    var shownAddress: String {
+        guard let tab = browser.shownTab, tab.surface.showsPage else { return "" }
+        let page = browser.shownTabAssignment.flatMap { activePage(matching: $0) }
+        return page?.live.displayURL?.absoluteString ?? tab.url ?? ""
+    }
+
     func presentedPage(for tabID: UUID) -> BrowserPage? {
         guard presentedTabIDs.contains(tabID), host.residentTabIDs.contains(tabID),
             let runtime = tabRuntimes[tabID], runtime.presentationWindowID == windowID

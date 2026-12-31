@@ -28,6 +28,20 @@ final class BrowserPagePoolTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(pool.activePage).isCredentialAccessEnabled)
     }
 
+    /// The address field opens on the shown tab's address, never on the page of the one shown before it.
+    func testTheShownAddressIsNeverAnotherTabs() throws {
+        let first = TabState.Seed(title: "First", url: URL(string: "https://first.ohm.test"), placement: .current)
+        let second = TabState.Seed(title: "Second", url: URL(string: "https://second.ohm.test"), placement: .current)
+        let space = makeSpace(tabs: [first, second], selectedTabID: first.id)
+        let browser = hosting(space)
+        let pool = BrowserPagePool(browser: browser)
+        present(pool, tab: first.id, in: space.id)
+        XCTAssertEqual(URL(string: pool.shownAddress)?.host(), "first.ohm.test")
+
+        browser.selectTab(second.id)
+        XCTAssertEqual(URL(string: pool.shownAddress)?.host(), "second.ohm.test")
+    }
+
     func testPrivatePoolReusesOneEphemeralStorePerSpaceWithoutCredentialsOrExtensions() throws {
         let firstTab = TabState.Seed.startPage()
         let secondTab = TabState.Seed.startPage()

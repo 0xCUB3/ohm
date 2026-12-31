@@ -27,12 +27,8 @@ enum OrbitTokens {
     static let floatCornerRadius: CGFloat = 12
     /// Continuous corner radius of Favorites tiles in Sidebar mode.
     static let favoriteTileRadius: CGFloat = 10
-    /// Horizontal spacer width reserved for the three native traffic light buttons.
-    static let trafficLightsSpacerWidth: CGFloat = 70
-    /// The band the window's buttons are centered in beside a vertical sidebar.
+    /// The band the window's buttons are centered in, as tall as the window's toolbar.
     static let titlebarHeight: CGFloat = 52
-    /// Where that band's own controls start, past the window's buttons.
-    static let titlebarControlsInset: CGFloat = trafficLightsSpacerWidth + 18
     /// A control in that band, as large as the window toolbar's own.
     static let titlebarControlSize: CGFloat = if #available(macOS 26, *) { 36 } else { controlHeight }
 

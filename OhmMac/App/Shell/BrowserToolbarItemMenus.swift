@@ -2,8 +2,7 @@ import AppKit
 
 /// Shows a toolbar control's own menu on a right-click. A toolbar people can
 /// customize answers one anywhere in the title bar with its own menu, ahead
-/// of the menus its items give and those of the controls vertical tabs keep
-/// beneath it.
+/// of the menus its items give and those of the controls beneath it.
 @MainActor
 final class BrowserToolbarItemMenus {
     // MARK: - Variables

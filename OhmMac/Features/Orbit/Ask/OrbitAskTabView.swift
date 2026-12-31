@@ -54,8 +54,6 @@ extension BrowserAskPageContext {
 }
 
 extension EnvironmentValues {
-    /// Only a full chat in vertical layout owns the page toolbar. Split panes share the shell's.
-    @Entry var agentNavigation: OrbitPageNavigation?
     /// Whether the sidebar provides the chat list alongside the full Agents tab.
     @Entry var sidebarListsChats = false
 }
@@ -76,10 +74,7 @@ struct OrbitAskTabView: View {
     /// What the lists and menus of the chats share, and the conversation's header with it, for the window's toolbar to
     /// show in its place. The full tab has the window's own.
     var chats: OrbitAskChatState?
-    var usesWindowToolbar = false
     var onOpenSettings: ((BrowserSettingsDestination?) -> Void)? = nil
-    /// Moves Ask to its other place: a tab's to the sidebar, and the sidebar's to a tab.
-    var onMove: (() -> Void)? = nil
     var onCloseDrawer: (() -> Void)? = nil
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
@@ -96,8 +91,7 @@ struct OrbitAskTabView: View {
                     chats: chats ?? windowChats ?? ownChats, ask: ask,
                     thread: ask.current(in: model?.browser.shownSpace?.id), ohm: ohm,
                     isDrawerPresented: isDrawerPresented, externalFocusRequest: focusRequest,
-                    usesWindowToolbar: usesWindowToolbar, onOpenSettings: onOpenSettings,
-                    onMove: onMove, canMove: onMove != nil, onCloseDrawer: onCloseDrawer)
+                    onOpenSettings: onOpenSettings, onCloseDrawer: onCloseDrawer)
             } else {
                 ContentUnavailableView(
                     "Agents Unavailable", systemImage: "sparkles",
@@ -232,12 +226,8 @@ private struct OrbitAskTabContent: View, Equatable {
         let thread: ThreadChromeKey?
         let items: [ConversationItemKey]
         let recentTabID: UUID?
-        let hasNavigation: Bool
-        let reservesButtons: Bool
         let sidebarListsChats: Bool
         let isDrawer: Bool
-        let usesWindowToolbar: Bool
-        let canMove: Bool
         let isComposerFocused: Bool
         let focusRequest: Int
         let scrollToBottomTrigger: Int
@@ -400,16 +390,12 @@ private struct OrbitAskTabContent: View, Equatable {
     let ohm: OhmIntelligenceHost?
     let isDrawerPresented: Bool
     let externalFocusRequest: Int
-    let usesWindowToolbar: Bool
     let onOpenSettings: ((BrowserSettingsDestination?) -> Void)?
-    let onMove: (() -> Void)?
-    let canMove: Bool
     let onCloseDrawer: (() -> Void)?
 
     @Environment(BrowserRootModel.self) private var model: BrowserRootModel?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.appearsActive) private var appearsActive
-    @Environment(\.agentNavigation) private var navigation
     @Environment(\.sidebarListsChats) private var sidebarListsChats
     @State private var isComposerFocused = false
     @State private var isDrawerActive = false
@@ -484,8 +470,6 @@ private struct OrbitAskTabContent: View, Equatable {
             }
         return sameThread && one.isDrawerPresented == other.isDrawerPresented
             && one.externalFocusRequest == other.externalFocusRequest
-            && one.usesWindowToolbar == other.usesWindowToolbar
-            && one.canMove == other.canMove
     }
 
     // MARK: - Body
@@ -511,9 +495,7 @@ private struct OrbitAskTabContent: View, Equatable {
                     let room = room(in: pane.size.width, showsChatList: showsChatList, items: items)
                     let conversationKey = ConversationKey(
                         room: room, thread: threadKey, items: itemKeys, recentTabID: recentTabID,
-                        hasNavigation: navigation != nil, reservesButtons: navigation?.reservesButtons == true,
-                        sidebarListsChats: sidebarListsChats, isDrawer: isDrawer, usesWindowToolbar: usesWindowToolbar,
-                        canMove: onMove != nil,
+                        sidebarListsChats: sidebarListsChats, isDrawer: isDrawer,
                         isComposerFocused: isComposerFocused || isDrawerActive || finder.isShown,
                         focusRequest: focusRequest, scrollToBottomTrigger: scrollToBottomTrigger,
                         hidesPages: hidesPages, hiddenPreviews: hiddenPreviews, isWindowHidden: windowHidden,
@@ -992,36 +974,15 @@ private struct OrbitAskTabContent: View, Equatable {
         let working = (room.hasRoom || showsInlineRemoteDeck) ? nil : compactItem(in: items)
         let isEmptyFullTab = !isDrawer && (thread?.turns.isEmpty ?? true)
         return VStack(spacing: 0) {
-            if let onCloseDrawer, !usesWindowToolbar {
-                drawerHeader(close: onCloseDrawer).zIndex(1)
-            } else if !isDrawer, let navigation {
-                OrbitPageToolbar(navigation: navigation) {
-                    HStack(spacing: 4) {
-                        titleButton()
-                        OrbitAskGitPill(git: header.git, height: 28)
-                    }
-                } actions: {
-                    newThreadButton
-                    if let thread {
-                        OrbitAskSubagentsPill(threadID: thread.id, actions: actions).id(thread.id)
-                    }
-                    pageActions(in: room)
-                    moveButton
-                    if thread != nil { overflowMenu }
-                }
-                .menuStyle(.button).zIndex(1)
-            } else if !isDrawer {
-                fullTabHeader(in: room).zIndex(1)
-            }
+            if !isDrawer { fullTabHeader(in: room).zIndex(1) }
             let showsDrawerStrip =
                 header.git.snapshot != nil
-                || (usesWindowToolbar
-                    && thread.map { ask.subagentSummary(for: $0.id, visibleOnly: true).totalCount > 0 } == true)
+                || thread.map { ask.subagentSummary(for: $0.id, visibleOnly: true).totalCount > 0 } == true
             if isDrawer, showsDrawerStrip {
                 // The window's toolbar has no room beside the title.
                 HStack(spacing: 6) {
                     OrbitAskGitPill(git: header.git, height: 26)
-                    if usesWindowToolbar, let thread {
+                    if let thread {
                         OrbitAskSubagentsPill(threadID: thread.id, actions: actions, compactSurface: true)
                             .id(thread.id)
                     }
@@ -1071,7 +1032,6 @@ private struct OrbitAskTabContent: View, Equatable {
                     // Keep one mounted composer across empty, populated, and first-send states.
                     composerBar(presentsCommandListBelow: isEmptyFullTab)
                         .frame(maxWidth: isDrawer ? .infinity : width)
-                        .padding(.bottom, !isEmptyFullTab && navigation?.showsSidebar == false ? 8 : 0)
                         .zIndex(1)
                     if isEmptyFullTab {
                         Color.clear
@@ -1146,31 +1106,6 @@ private struct OrbitAskTabContent: View, Equatable {
             }
             .help(isAway ? "Show this chat's pages" : "Hide this chat's pages")
         }
-    }
-
-    /// The header where no toolbar reaches above the chat: what the toolbar shows there, in the same groups.
-    private func drawerHeader(close: @escaping () -> Void) -> some View {
-        HStack(spacing: 0) {
-            titleButton()
-            Spacer(minLength: 8)
-            HStack(spacing: 0) {
-                if let thread {
-                    OrbitAskSubagentsPill(threadID: thread.id, actions: actions).id(thread.id)
-                }
-                newThreadButton
-                overflowMenu.disabled(thread == nil)
-            }
-            .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
-            .padding(.trailing, 8)
-            HStack(spacing: 0) {
-                OrbitAskPlaceButtons(shown: .sidebar, offersSidebar: true) {
-                    if $0 == .sidebar { close() } else { onMove?() }
-                }
-            }
-            .modifier(OrbitTabStripSurface(isShown: true, isInteractive: true))
-        }
-        .buttonStyle(BrowserFieldButtonStyle.titlebar).menuStyle(.button).labelStyle(.iconOnly)
-        .padding(.horizontal, 8).frame(height: OrbitTokens.titlebarHeight)
     }
 
     private func dockCard<Content: View, ID: Hashable>(
@@ -1253,16 +1188,6 @@ private struct OrbitAskTabContent: View, Equatable {
     private var newThreadButton: some View {
         Button("New Chat", systemImage: "square.and.pencil") { actions.start() }
             .help("New Chat").accessibilityIdentifier("orbit-ask-new-thread")
-    }
-
-    /// Moves a tab's Ask to the sidebar.
-    @ViewBuilder
-    private var moveButton: some View {
-        if let onMove {
-            let place = OrbitAskPlace.sidebar
-            Button(place.title, systemImage: place.symbol, action: onMove)
-                .help(place.title).accessibilityIdentifier("orbit-ask-move-sidebar")
-        }
     }
 
     private func titleButton(inToolbar: Bool = false) -> some View {

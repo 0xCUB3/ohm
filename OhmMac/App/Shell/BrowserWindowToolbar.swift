@@ -5,14 +5,6 @@ import SwiftUI
 /// Manages a browser window's toolbar, dividers, and user arrangement across sidebar and Ask panes.
 @MainActor
 final class BrowserWindowToolbar: NSObject {
-    // MARK: - Types
-
-    enum Style {
-        case items
-        case titleBar
-        case none
-    }
-
     // MARK: - Static Variables
 
     private static let askItemsWidth: CGFloat = 216
@@ -25,9 +17,11 @@ final class BrowserWindowToolbar: NSObject {
     // MARK: - Variables
 
     let state: BrowserToolbarState
-    private let arrangement: BrowserToolbarArrangement
+    private let arrangements: (top: BrowserToolbarArrangement, sidebar: BrowserToolbarArrangement)
+    /// The one whose items the toolbar holds, which a change the person makes belongs to. It follows the layout once
+    /// that change is kept.
+    private var arrangement: BrowserToolbarArrangement
     private let toolbar = NSToolbar(identifier: "browser.\(UUID().uuidString)")
-    private let titleBar = NSToolbar(identifier: "browser.titleBar.\(UUID().uuidString)")
     private weak var window: NSWindow?
     private var observations: [NSKeyValueObservation] = []
     private var windowObservers: [any NSObjectProtocol] = []
@@ -64,12 +58,18 @@ final class BrowserWindowToolbar: NSObject {
         return start...max(start, split.bounds.width - askWidth)
     }
 
+    private var leadingItems: [String] {
+        arrangement === arrangements.sidebar ? BrowserToolbarArrangement.sidebarItems : []
+    }
+
     private var shownExtensions: [String] { state.extensions.items.filter(\.isPinned).map(\.id) }
 
     /// The person's items, with the ones that come and go in front of the buttons that end the toolbar.
-    private var shownItems: [String] {
+    private func shownItems(of arrangement: BrowserToolbarArrangement) -> [String] {
         var items = arrangement.items(showing: shownExtensions)
-        for item in BrowserToolbarItem.transient where item.isShown(state) && !items.contains(item.name) {
+        // An open sidebar has them at its foot.
+        for item in BrowserToolbarItem.transient
+        where !state.showsSidebar && item.isShown(state) && !items.contains(item.name) {
             let place = items.firstIndex { Self.itemsAfterTransient.contains($0) }
             items.insert(item.name, at: place ?? items.count)
         }
@@ -78,9 +78,13 @@ final class BrowserWindowToolbar: NSObject {
 
     // MARK: - Initializers
 
-    init(state: BrowserToolbarState, arrangement: BrowserToolbarArrangement = .shared) {
+    init(
+        state: BrowserToolbarState, arrangement: BrowserToolbarArrangement = .shared,
+        sidebarArrangement: BrowserToolbarArrangement = .sidebar
+    ) {
         self.state = state
-        self.arrangement = arrangement
+        arrangements = (arrangement, sidebarArrangement)
+        self.arrangement = state.layout.showsSidebar ? sidebarArrangement : arrangement
         super.init()
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
@@ -169,11 +173,9 @@ final class BrowserWindowToolbar: NSObject {
     private func update() {
         isArranging = true
         defer { isArranging = false }
-        let shown: NSToolbar? = state.style == .items ? toolbar : state.style == .titleBar ? titleBar : nil
+        let shown = state.isShown ? toolbar : nil
         if window?.toolbar !== shown { window?.toolbar = shown }
-        if state.style == .items {
-            arrange(shownItems)
-        }
+        if state.isShown { arrange() }
         let items = toolbar.items
         items.forEach(refresh)
         guard isWindowShown else {
@@ -202,12 +204,7 @@ final class BrowserWindowToolbar: NSObject {
         guard let panes = (askSplit?.delegate as? NSSplitViewController)?.splitViewItems,
             let page = panes.first, let ask = panes.last
         else { return }
-        let width: CGFloat =
-            switch state.style {
-            case .items: BrowserToolbarState.minimumPageWidth
-            case .titleBar: state.verticalPageMinimum
-            case .none: NSSplitViewItem.unspecifiedDimension
-            }
+        let width = state.isShown ? state.minimumPageWidth : NSSplitViewItem.unspecifiedDimension
         if page.minimumThickness != width { page.minimumThickness = width }
         if ask.collapseBehavior != .useConstraints { ask.collapseBehavior = .useConstraints }
     }
@@ -262,12 +259,18 @@ final class BrowserWindowToolbar: NSObject {
 
     // MARK: - Actions - Arrangement
 
-    private func arrange(_ items: [String]) {
+    private func arrange() {
+        // Read before the guard, so that `update()` hears of the next change even while the person makes one.
+        let next = state.layout.showsSidebar ? arrangements.sidebar : arrangements.top
+        let items = shownItems(of: next)
         guard !toolbar.customizationPaletteIsRunning, !isUnkept else { return }
+        arrangement = next
         let width = askWidth
-        let shown = BrowserToolbarArrangement.dividing(
-            items, besideAsk: width >= BrowserToolbarArrangement.dividingWidth(for: items),
-            showingAskItems: width >= Self.askItemsWidth)
+        let shown =
+            leadingItems
+            + BrowserToolbarArrangement.dividing(
+                items, besideAsk: width >= BrowserToolbarArrangement.dividingWidth(for: items),
+                showingAskItems: width >= Self.askItemsWidth)
         guard toolbar.itemIdentifiers.map(\.rawValue) != shown else { return }
         let wasArranging = isArranging
         isArranging = true
@@ -327,7 +330,7 @@ final class BrowserWindowToolbar: NSObject {
     }
 
     @objc private func paneMoved() {
-        guard state.style == .items else { return }
+        guard state.isShown else { return }
         measure()
         let width = askWidth
         let items = arrangement.items(showing: shownExtensions)
@@ -335,8 +338,8 @@ final class BrowserWindowToolbar: NSObject {
         if lastAskArrangementState.map({ $0 != nextState }) ?? true {
             lastAskArrangementState = nextState
             Task {
-                guard state.style == .items else { return }
-                arrange(shownItems)
+                guard state.isShown else { return }
+                arrange()
                 dressAskItems()
             }
         } else if width == 0, lastDressedAskState?.width ?? 0 > 0 {
@@ -362,7 +365,7 @@ final class BrowserWindowToolbar: NSObject {
         let changed = extensions.items.filter { $0.isPinned != items.contains($0.id) }
         extensions.setPinned(true, changed.filter { !$0.isPinned }.map(\.extensionID))
         extensions.setPinned(false, changed.filter(\.isPinned).map(\.extensionID))
-        arrange(shownItems)
+        arrange()
         toolbar.items.forEach(refresh)
     }
 
@@ -398,23 +401,26 @@ extension BrowserWindowToolbar: NSMenuItemValidation {
 
 extension BrowserWindowToolbar: NSToolbarDelegate {
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        BrowserToolbarArrangement.initial.map { .init($0) }
+        (leadingItems + arrangement.initial).map { .init($0) }
     }
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         let spaces: [NSToolbarItem.Identifier] = [.space, .flexibleSpace]
         return toolbarDefaultItemIdentifiers(toolbar).filter { !spaces.contains($0) }
-            + BrowserToolbarArrangement.optional.map { .init($0) }
+            + arrangement.optional.map { .init($0) }
             + state.extensions.items.map { .init($0.id) } + spaces
     }
     func toolbarImmovableItemIdentifiers(_ toolbar: NSToolbar) -> Set<NSToolbarItem.Identifier> {
-        let names = [BrowserToolbarArrangement.location] + BrowserToolbarArrangement.askItems
+        let names =
+            [BrowserToolbarArrangement.location] + BrowserToolbarArrangement.askItems
+            + BrowserToolbarArrangement.sidebarItems
         return Set(names.map { .init($0) } + [.inspectorTrackingSeparator])
     }
 
     func toolbar(_ toolbar: NSToolbar, itemIdentifier: NSToolbarItem.Identifier, canBeInsertedAt index: Int) -> Bool {
         guard index != NSNotFound else { return true }
         let ids = toolbar.itemIdentifiers
-        return index <= ids.firstIndex(of: .inspectorTrackingSeparator) ?? ids.count
+        let start = ids.firstIndex(of: .sidebarTrackingSeparator).map { $0 + 1 } ?? 0
+        return (start...(ids.firstIndex(of: .inspectorTrackingSeparator) ?? ids.count)).contains(index)
     }
 
     func toolbar(
