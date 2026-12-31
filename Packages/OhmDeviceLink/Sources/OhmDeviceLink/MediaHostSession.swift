@@ -33,7 +33,8 @@
 
         private struct State {
             var channel: (any MediaChannel)?
-            var unacknowledged = 0
+            /// The frames sent that the viewer hasn't acknowledged, oldest first.
+            var outstanding: [UInt32] = []
             var isClosed = false
             var hasDelivered = false
         }
@@ -51,7 +52,7 @@
 
         /// Whether a viewer is attached and keeps up, so the next frame is worth encoding.
         public var hasCapacity: Bool {
-            state.withLock { !$0.isClosed && $0.unacknowledged < ($0.channel?.window ?? 0) }
+            state.withLock { !$0.isClosed && $0.outstanding.count < ($0.channel?.window ?? 0) }
         }
 
         /// Whether any video ever reached the viewer.
@@ -78,10 +79,10 @@
         public func send(_ frame: MediaFrame) -> Bool {
             guard let bytes = frame.encode() else { return false }
             let channel = state.withLock { state -> (any MediaChannel)? in
-                guard !state.isClosed, let channel = state.channel, state.unacknowledged < channel.window,
+                guard !state.isClosed, let channel = state.channel, state.outstanding.count < channel.window,
                     bytes.count <= channel.maxFrameBytes
                 else { return nil }
-                state.unacknowledged += 1
+                state.outstanding.append(frame.sequence)
                 return channel
             }
             channel?.send(bytes)
@@ -100,7 +101,7 @@
         package func attach(_ channel: any MediaChannel, replacing: Bool) -> Bool {
             let (isAttached, replaced) = state.withLock { state -> (Bool, (any MediaChannel)?) in
                 guard !state.isClosed, replacing || state.channel == nil else { return (false, nil) }
-                defer { (state.channel, state.unacknowledged) = (channel, 0) }
+                defer { (state.channel, state.outstanding) = (channel, []) }
                 return (true, state.channel)
             }
             replaced?.cancel()
@@ -112,7 +113,10 @@
             let isCurrent = state.withLock { state in
                 guard !state.isClosed, state.channel === channel else { return false }
                 if feedback.ackedSequence > 0 {
-                    (state.unacknowledged, state.hasDelivered) = (max(0, state.unacknowledged - 1), true)
+                    // Only a frame that was sent can have arrived.
+                    guard let index = state.outstanding.firstIndex(of: feedback.ackedSequence) else { return false }
+                    state.outstanding.remove(at: index)
+                    state.hasDelivered = true
                 }
                 return true
             }

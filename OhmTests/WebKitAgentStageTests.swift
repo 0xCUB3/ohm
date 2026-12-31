@@ -520,6 +520,25 @@ final class WebKitAgentStageTests: XCTestCase {
         }
     }
 
+    /// A sheet or popover belongs to the window it hangs from, wherever another window of the app lies.
+    func testOnlyWhatHangsFromAWindowIsAttachedToIt() {
+        typealias Ancestor = OhmMacComputerWindow.Ancestor
+        let (window, sibling, sheet) = (CGWindowID(1), CGWindowID(2), CGWindowID(3))
+        func chain(_ links: (String, CGWindowID)...) -> [Ancestor] {
+            links.map { Ancestor(role: $0.0, id: $0.1) } + [Ancestor(role: kAXApplicationRole, id: nil)]
+        }
+        for role in [kAXSheetRole, "AXPopover"] {
+            let focused = chain((kAXTextFieldRole, sheet), (role, sheet), (kAXWindowRole, window))
+            XCTAssertTrue(OhmMacComputerWindow.hangs(sheet, from: window, by: focused))
+            XCTAssertFalse(OhmMacComputerWindow.hangs(sheet, from: sibling, by: focused))
+            XCTAssertFalse(OhmMacComputerWindow.hangs(sibling, from: window, by: focused))
+        }
+        let other = chain((kAXTextFieldRole, sibling), (kAXWindowRole, sibling))
+        XCTAssertFalse(OhmMacComputerWindow.hangs(sibling, from: window, by: other))
+        XCTAssertFalse(OhmMacComputerWindow.hangs(sheet, from: window, by: other))
+        XCTAssertFalse(OhmMacComputerWindow.hangs(sheet, from: window, by: []))
+    }
+
     /// What a device takes too long over isn't answered as done, goes on, and answers for no update but its own.
     func testASlowDeviceIsAnsweredAsUnfinishedAndNeverFailsWhatComesLater() async throws {
         var acted: [OhmDeviceAction] = []

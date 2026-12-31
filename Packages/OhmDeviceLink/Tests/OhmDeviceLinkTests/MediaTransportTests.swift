@@ -296,6 +296,32 @@ struct MediaTransportTests {
             func cancel() {}
         }
 
+        /// A viewer can't say it saw what was never sent, nor the same frame twice.
+        @Test func onlyAFrameThatIsUnderWayCountsAsDelivered() async throws {
+            let heard = Mutex(0)
+            let session = try await Self.openSession(onFeedback: { _ in heard.withLock { $0 += 1 } })
+            defer { session.close() }
+            let channel = FakeChannel()
+            #expect(session.attach(channel, replacing: false))
+            func acknowledge(_ sequence: UInt32) {
+                session.take(MediaFeedback(ackedSequence: sequence, echoHostTimeNs: 1), from: channel)
+            }
+            acknowledge(1)
+            #expect(!session.hasDelivered)
+            for sequence in UInt32(1)...8 { #expect(session.send(Self.frame(sequence))) }
+            #expect(!session.hasCapacity)
+            acknowledge(9)
+            session.take(.keepAlive, from: channel)
+            #expect(!session.hasDelivered && !session.hasCapacity)
+            acknowledge(1)
+            #expect(session.hasDelivered && session.hasCapacity)
+            #expect(session.send(Self.frame(9)))
+            acknowledge(1)
+            #expect(!session.hasCapacity)
+            // The keepalive and the one frame that arrived.
+            #expect(heard.withLock { $0 } == 2)
+        }
+
         /// QUIC that goes away as the Device Link connection takes over ends either nothing or everything, and never the
         /// session its successor was just let into.
         @Test func aDepartingChannelNeverClosesTheOneThatReplacedIt() {
