@@ -132,16 +132,23 @@ final class MobileBrowserWebHostView: UIView {
             awaitsSize = false
             clipsToBounds = false
         }
-        if keyboardFrame != nil { applyViewportInsets() } else { placeHostedWebView() }
+        if appliedViewport == nil || keyboardFrame != nil {
+            applyViewportInsets()
+        } else {
+            placeHostedWebView()
+        }
     }
 
     /// WebKit puts the web view back here when its page leaves full screen.
     override func didAddSubview(_ subview: UIView) {
         super.didAddSubview(subview)
         guard subview === hostedWebView else { return }
+        (hostedWebView?.uiDelegate as? MobileBrowserPage)?.updateElementFullscreen()
+        // WebKit restores its saved insets after adding the view. Apply the
+        // current viewport on the next layout, once that restore is complete.
         appliedViewport = nil
         applyCoverage()
-        applyViewportInsets()
+        setNeedsLayout()
     }
 
     /// Fits the web view this host shows to the host, clear of the viewport's

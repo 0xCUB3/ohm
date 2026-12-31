@@ -456,10 +456,37 @@ final class MobileBrowserNavigationTests: XCTestCase {
         XCTAssertTrue(firstPage.isCredentialAccessEnabled, "Selecting after deactivation must reconcile credentials.")
     }
 
-    /// Loaded webpages in the iPhone shell must receive mid-page taps in both
-    /// Light and Dark appearances without being intercepted by bottom-bar
-    /// scrims or overview transition hosting views.
-    func testMountedIPhoneWebPageReceivesMidPageTapsInLightAndDarkMode() async throws {
+    func testRotatingDuringElementFullscreenKeepsWebKitInControlUntilExit() async throws {
+        let (window, model) = try await mountWebPage()
+        let controller = try XCTUnwrap(window.rootViewController)
+        let webView = try XCTUnwrap(model.selectedPage?.webView)
+        let host = try XCTUnwrap(webView.superview as? MobileBrowserWebHostView)
+        window.makeKeyAndVisible()
+        try await webView.evaluateJavaScript("void document.body.requestFullscreen()")
+        try await waitUntil("WebKit entered fullscreen") { webView.fullscreenState == .inFullscreen }
+        let fullscreenWindow = try XCTUnwrap(webView.window)
+        XCTAssertFalse(fullscreenWindow === window)
+
+        controller.traitOverrides.horizontalSizeClass = .regular
+        controller.traitOverrides.verticalSizeClass = .compact
+        flushLayout(in: window)
+        try await waitUntil("landscape traits applied") {
+            controller.view.traitCollection.horizontalSizeClass == .regular
+        }
+        flushLayout(in: window)
+        XCTAssertTrue(webView.window === fullscreenWindow)
+        XCTAssertTrue(host.window === window)
+
+        try await webView.evaluateJavaScript("void document.exitFullscreen()")
+        try await waitUntil("page returned to the browser") {
+            self.flushLayout(in: window)
+            return webView.fullscreenState == .notInFullscreen && webView.window === window && model.isWide
+        }
+        XCTAssertTrue(webView.superview === firstWebHostView(in: window))
+        XCTAssertTrue(webView.isUserInteractionEnabled)
+    }
+
+    private func mountWebPage() async throws -> (UIWindow, MobileBrowserRootModel) {
         var space = makeSpace(index: 213)
         let webTab = TabState.Seed(
             id: UUID(fixed: 2131),
@@ -492,7 +519,7 @@ final class MobileBrowserNavigationTests: XCTestCase {
             safeAreaInsets: UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0),
             content: shell
         )
-        defer {
+        addTeardownBlock { @MainActor in
             window.isHidden = true
             window.rootViewController = nil
         }
@@ -504,6 +531,15 @@ final class MobileBrowserNavigationTests: XCTestCase {
             self.flushLayout(in: window)
             return self.firstWebHostView(in: window) != nil
         }
+
+        return (window, model)
+    }
+
+    /// Loaded webpages in the iPhone shell must receive mid-page taps in both
+    /// Light and Dark appearances without being intercepted by bottom-bar
+    /// scrims or overview transition hosting views.
+    func testMountedIPhoneWebPageReceivesMidPageTapsInLightAndDarkMode() async throws {
+        let (window, _) = try await mountWebPage()
 
         for style in [UIUserInterfaceStyle.light, UIUserInterfaceStyle.dark] {
             window.overrideUserInterfaceStyle = style

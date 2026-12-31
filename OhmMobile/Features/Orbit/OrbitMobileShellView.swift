@@ -37,7 +37,13 @@ struct OrbitMobileShellView: View {
     @State private var keyboardOverlap: CGFloat = 0
 
     private var browser: BrowserStore { model.browser }
-    private var isCompact: Bool { horizontalSizeClass != .regular }
+
+    /// WebKit returns the web view to the host it left. Keep that shell mounted
+    /// across size class changes until the page leaves element fullscreen.
+    private var isCompact: Bool {
+        if model.selectedPage?.isInElementFullscreen == true { return !model.isWide }
+        return horizontalSizeClass != .regular
+    }
 
     // MARK: - Initializers
 

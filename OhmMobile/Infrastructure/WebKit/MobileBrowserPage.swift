@@ -25,6 +25,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     var isAwaitingPopupNavigation = false
 
     var live: PageLiveStateModel { corePage.live }
+    private(set) var isInElementFullscreen = false
     private(set) var estimatedProgress = 0.0
     private(set) var faviconData: Data?
     private(set) var themeColor: UIColor?
@@ -439,6 +440,16 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         }
     }
 
+    /// A swipe can end fullscreen before WebKit returns the view. A button
+    /// can return the view first. Wait for both before replacing its host.
+    func updateElementFullscreen() {
+        if webView.fullscreenState != .notInFullscreen {
+            isInElementFullscreen = true
+        } else if webView.superview is MobileBrowserWebHostView || webView.superview == nil {
+            isInElementFullscreen = false
+        }
+    }
+
     private func installObservations() {
         observations = [
             observe(\.url, options: [.initial, .new]) { page, webView in
@@ -472,6 +483,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
                 page.refreshMediaActivity()
                 if !webView.isLoading { page.pullToRefreshControl.endRefreshing() }
             },
+            observe(\.fullscreenState) { page, _ in page.updateElementFullscreen() },
             observe(\.hasOnlySecureContent) { page, _ in page.reporter.stateChanged() },
             observe(\.serverTrust) { page, _ in page.reporter.stateChanged() },
             observe(\.cameraCaptureState) { page, _ in page.refreshMediaActivity() },

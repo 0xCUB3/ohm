@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "ios-fullscreen-rotation",
+      "category": "fixed",
+      "platforms": ["ios"],
+      "message": "On the iPhone, you can now rotate while in a full screen video and have access to the back button, address bar, and tabs again when you exit."
+    }
+  ]
+}
