@@ -868,12 +868,8 @@ final class OhmTakeoverCapture {
         var isAuthorized: Bool { state.withLock { $0.authorized } }
         func revoke() { state.withLock { $0.authorized = false } }
         func setFocused(_ focused: Bool) { state.withLock { $0.focused = focused } }
-        func setGeneration(_ generation: Int) {
-            state.withLock {
-                $0.generation = UInt32(max(1, generation))
-                $0.sequence = 0
-            }
-        }
+        /// Frames go on being counted from where they were, so no acknowledgment of one from before fits one after.
+        func setGeneration(_ generation: Int) { state.withLock { $0.generation = UInt32(max(1, generation)) } }
         func nextMeta() -> (UInt32, UInt32, Bool)? {
             state.withLock { s in
                 guard s.authorized else { return nil }

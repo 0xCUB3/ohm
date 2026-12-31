@@ -303,14 +303,16 @@ struct MediaTransportTests {
             defer { session.close() }
             let channel = FakeChannel()
             #expect(session.attach(channel, replacing: false))
-            func acknowledge(_ sequence: UInt32) {
-                session.take(MediaFeedback(ackedSequence: sequence, echoHostTimeNs: 1), from: channel)
+            func acknowledge(_ sequence: UInt32, capturedAt time: UInt64 = 42_000) {
+                session.take(MediaFeedback(ackedSequence: sequence, echoHostTimeNs: time), from: channel)
             }
             acknowledge(1)
             #expect(!session.hasDelivered)
             for sequence in UInt32(1)...8 { #expect(session.send(Self.frame(sequence))) }
             #expect(!session.hasCapacity)
             acknowledge(9)
+            // The number of one that is under way, but the picture of another, as from before a resize.
+            acknowledge(1, capturedAt: 41_000)
             session.take(.keepAlive, from: channel)
             #expect(!session.hasDelivered && !session.hasCapacity)
             acknowledge(1)

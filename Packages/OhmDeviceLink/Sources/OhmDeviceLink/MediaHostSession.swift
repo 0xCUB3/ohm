@@ -34,7 +34,7 @@
         private struct State {
             var channel: (any MediaChannel)?
             /// The frames sent that the viewer hasn't acknowledged, oldest first.
-            var outstanding: [UInt32] = []
+            var outstanding: [(sequence: UInt32, capturedAtNs: UInt64)] = []
             var isClosed = false
             var hasDelivered = false
         }
@@ -82,7 +82,7 @@
                 guard !state.isClosed, let channel = state.channel, state.outstanding.count < channel.window,
                     bytes.count <= channel.maxFrameBytes
                 else { return nil }
-                state.outstanding.append(frame.sequence)
+                state.outstanding.append((frame.sequence, frame.captureHostTimeNs))
                 return channel
             }
             channel?.send(bytes)
@@ -114,7 +114,10 @@
                 guard !state.isClosed, state.channel === channel else { return false }
                 if feedback.ackedSequence > 0 {
                     // Only a frame that was sent can have arrived.
-                    guard let index = state.outstanding.firstIndex(of: feedback.ackedSequence) else { return false }
+                    let index = state.outstanding.firstIndex {
+                        $0 == (feedback.ackedSequence, feedback.echoHostTimeNs)
+                    }
+                    guard let index else { return false }
                     state.outstanding.remove(at: index)
                     state.hasDelivered = true
                 }

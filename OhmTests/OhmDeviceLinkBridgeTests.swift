@@ -1010,6 +1010,21 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         XCTAssertFalse(allowance.covers(phone, now: start))
     }
 
+    /// Resizing starts a new generation and no new count, so a late acknowledgment never fits a frame sent since.
+    func testFramesAreCountedOnAcrossAResize() throws {
+        let state = OhmTakeoverCapture.FastMediaState()
+        var frames: [(generation: UInt32, sequence: UInt32)] = []
+        for generation in 1...3 {
+            state.setGeneration(generation)
+            for _ in 0..<2 {
+                let meta = try XCTUnwrap(state.nextMeta())
+                frames.append((meta.0, meta.1))
+            }
+        }
+        XCTAssertEqual(frames.map(\.generation), [1, 1, 2, 2, 3, 3])
+        XCTAssertEqual(frames.map(\.sequence), [1, 2, 3, 4, 5, 6])
+    }
+
     /// A display's filter can be replaced before its stream starts and while it does. What runs in the end always has
     /// the newest.
     func testADisplayStartsWithTheFilterItWasLastGiven() async throws {
