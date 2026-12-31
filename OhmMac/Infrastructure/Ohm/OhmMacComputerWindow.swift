@@ -26,6 +26,8 @@ struct OhmMacComputerWindow: Equatable {
         /// It says it has none, as a sheet does.
         case none
         case at(CGRect)
+        /// It said where some are and not the rest, which may be next to those or in either corner.
+        case near(CGRect)
         /// It didn't say, so they may be in either corner. macOS puts them on the right for languages read that way.
         case unknown
 
@@ -49,10 +51,9 @@ struct OhmMacComputerWindow: Equatable {
                 case .failure: isSure = false
                 }
             }
-            // One that is known says which corner the rest are in, next to it.
             if let first = frames.first {
                 let all = frames.dropFirst().reduce(first) { $0.union($1) }
-                self = .at(isSure ? all : all.insetBy(dx: -Self.corner.width, dy: 0))
+                self = isSure ? .at(all) : .near(all.insetBy(dx: -Self.corner.width, dy: 0))
             } else {
                 self = isSure ? .none : .unknown
             }
@@ -127,6 +128,7 @@ struct OhmMacComputerWindow: Equatable {
         switch lights {
         case .none: return false
         case .at(let frame): return frame.insetBy(dx: -4, dy: -4).contains(point)
+        case .near(let frame): return isTrafficLight(at: point, .at(frame)) || isTrafficLight(at: point, .unknown)
         case .unknown:
             let size = TrafficLights.corner
             return [bounds.minX, bounds.maxX - size.width].contains {

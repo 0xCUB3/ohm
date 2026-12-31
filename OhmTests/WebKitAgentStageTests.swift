@@ -787,10 +787,14 @@ final class WebKitAgentStageTests: XCTestCase {
         XCTAssertTrue(isOffLimits(1_240, 14, right))
         XCTAssertFalse(isOffLimits(20, 14, right))
 
-        // One that can't be read keeps its place next to the others, or either corner when none can.
+        // One that can't be read may be next to the others or in either corner.
         let partial = Lights([button(19, 7), .failure(.init()), .failure(.init())])
         XCTAssertTrue(isOffLimits(70, 14, partial))
+        XCTAssertTrue(isOffLimits(20, 14, partial) && isOffLimits(1_240, 14, partial))
         XCTAssertFalse(isOffLimits(640, 14, partial))
+        let mixed = Lights([button(1_232, 7), Lights.answer(.attributeUnsupported, frame: nil), button(1_186, 7)])
+        XCTAssertTrue(isOffLimits(20, 14, mixed) && isOffLimits(1_216, 14, mixed))
+        XCTAssertFalse(isOffLimits(640, 14, mixed))
         let unknown = Lights([.success(nil), .failure(.init()), .success(nil)])
         XCTAssertEqual(unknown, .unknown)
         XCTAssertTrue(isOffLimits(20, 14, unknown) && isOffLimits(1_240, 14, unknown))

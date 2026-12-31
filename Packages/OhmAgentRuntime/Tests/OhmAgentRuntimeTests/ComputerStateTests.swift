@@ -266,6 +266,41 @@ struct ComputerStateTests {
         }
     }
 
+    @Test("A focus click passes an editable container that a press sets off, unless it is a native text field")
+    func pressableContainers() {
+        func takesClick(container role: String, isPressable: Bool) -> Bool {
+            ComputerTypingField.takesClick(
+                on: "container", for: "field", isSame: ==, role: { $0 == "container" ? role : "AXTextField" },
+                isEditable: { _ in true }, isPressable: { $0 == "container" && isPressable },
+                parent: { $0 == "field" ? "container" : nil })
+        }
+        #expect(takesClick(container: "AXGroup", isPressable: false))
+        #expect(!takesClick(container: "AXGroup", isPressable: true))
+        #expect(!takesClick(container: "AXButton", isPressable: false))
+        for role in ComputerTextRole.all { #expect(takesClick(container: role, isPressable: true)) }
+    }
+
+    @Test("Replacing goes by the text field around what has the keyboard, and by its value when it has no length")
+    func replacedText() {
+        let parents = ["label": "editor", "editor": "window", "icon": "button", "button": "editor", "row": "window"]
+        let roles = ["button": "AXButton", "window": "AXWindow"]
+        func around(_ element: String) -> String? {
+            ComputerTypingField.around(
+                element, role: { roles[$0] ?? "AXGroup" }, isEditable: { $0 == "editor" }, parent: { parents[$0] })
+        }
+        #expect(around("label") == "editor" && around("editor") == "editor")
+        for other in ["icon", "button", "row", "window"] { #expect(around(other) == nil) }
+
+        #expect(ComputerFieldText(count: nil, value: "a", selected: 0).length == 1)
+        #expect(ComputerFieldText(count: 0, value: "abc", selected: 0).isAllSelected == false)
+        #expect(ComputerFieldText(count: nil, value: "abc", selected: 3).isAllSelected == true)
+        #expect(ComputerFieldText(count: 5, value: nil, selected: 4).isAllSelected == false)
+        #expect(ComputerFieldText(count: nil, value: "", selected: nil).isAllSelected == true)
+        // Saying nothing isn't having it all selected.
+        #expect(ComputerFieldText(count: nil, value: nil, selected: 3).isAllSelected == nil)
+        #expect(ComputerFieldText(count: 3, value: nil, selected: nil).isAllSelected == nil)
+    }
+
     @Test("A search keeps the refs of what it leaves out")
     func searchKeepsRefs() {
         var store = ComputerStateStore()
@@ -394,6 +429,10 @@ struct ComputerStateTests {
         #expect(refind(0, in: unique) == "Save")
         #expect(refind(0, in: ambiguous) == nil)
         #expect(refind(1, in: ambiguous) == nil)
+        // One of the same name elsewhere in the window is another button.
+        let (list, sheet) = (node("Delete", path: ["AXList:Mail"]), node("Delete", path: ["AXGroup:Drafts"]))
+        #expect(ComputerSnapshot.refind(list, in: [sheet], truncated: false) == nil)
+        #expect(ComputerSnapshot.refind(list, in: [sheet, list], truncated: false) == 1)
         // What was cut off may hold another.
         #expect(refind(0, in: unique, truncated: true) == nil)
     }

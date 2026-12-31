@@ -34,6 +34,10 @@ final class OhmMacComputer: Sendable {
         static func refused(_ reason: Reason, _ note: String, _ windowID: CGWindowID?, hasActed: Bool = false) -> Self {
             Self(effect: .refused, note: note, windowID: windowID, reason: reason, hasActed: hasActed)
         }
+        /// The same, after something was already sent.
+        func after(_ acted: Bool) -> Self {
+            Self(effect: effect, note: note, windowID: windowID, reason: reason, hasActed: hasActed || acted)
+        }
     }
 
     private struct WindowRead: @unchecked Sendable {
@@ -129,7 +133,7 @@ final class OhmMacComputer: Sendable {
         "AXOutline", "AXList", "AXRow", "AXColumn", "AXCell", "AXImage", "AXMenuBar", "AXMenuBarItem", "AXMenu",
         "AXMenuItem", "AXWebArea", "AXUnknown",
     ]
-    private static let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
+    private static let textRoles = ComputerTextRole.all
     private static let keyCodes: [String: Int] = [
         "return": kVK_Return, "enter": kVK_Return, "tab": kVK_Tab, "space": kVK_Space, "escape": kVK_Escape,
         "esc": kVK_Escape,
@@ -713,7 +717,8 @@ final class OhmMacComputer: Sendable {
             if count == 2, AXUIElementPerformAction(el, "AXOpen" as CFString) == .success { return .sent(window.id) }
             if count == 1, !isRight {
                 if Self.textRoles.contains(role) {
-                    return focus(el, in: window, axWindow: axWindow, app: app, front: front) ?? .sent(window.id)
+                    return focus(el, in: window, axWindow: axWindow, app: app, front: front).problem
+                        ?? .sent(window.id)
                 }
                 if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success
                     || AXUIElementPerformAction(el, kAXPickAction as CFString) == .success
@@ -790,21 +795,18 @@ final class OhmMacComputer: Sendable {
         guard place != .lost else { return .refused(.personActive, Self.personLeft, window.id) }
         let isFront = place == .front
         if !isFront { primeKeyboard(for: Self.focusedElement(of: app), in: window, axWindow: axWindow) }
-        if let field, let problem = focus(field, in: window, axWindow: axWindow, app: app, front: front),
-            problem.reason == .personActive
-        {
-            return problem
-        }
+        let focusing = field.map { focus($0, in: window, axWindow: axWindow, app: app, front: front) }
+        if let problem = focusing?.problem, problem.reason == .personActive { return problem }
         // Last of all, since coming to the front and becoming key can both move the focus.
         if let refusal = keyboardRefusal(
             for: field, needsField: replace, in: window, axWindow: axWindow, app: app)
         {
-            return refusal
+            return refusal.after(focusing?.hasClicked == true)
         }
         let wentElsewhere = ActResult.refused(
             .personActive, "Stopped typing because the person switched to another app.", window.id, hasActed: true)
         if replace {
-            guard let target = field ?? Self.focusedElement(of: app),
+            guard let target = field ?? Self.focusedElement(of: app).flatMap(Self.field(around:)),
                 selectAll(in: target, of: window, front: isFront)
             else {
                 return .refused(
@@ -847,30 +849,29 @@ final class OhmMacComputer: Sendable {
 
     /// Selects all the text in `field` and answers whether it is. Not every app takes ⌘A from behind as the command.
     private func selectAll(in field: AXUIElement, of window: OhmMacComputerWindow, front: Bool) -> Bool {
-        /// Nil when the field doesn't say.
-        func isSelected() -> Bool? {
-            guard
-                let count = (Self.attribute(field, kAXNumberOfCharactersAttribute) as? NSNumber)?.intValue
-                    ?? Self.string(field, kAXValueAttribute)?.utf16.count
-            else { return nil }
-            guard count > 0 else { return true }
+        func text() -> ComputerFieldText {
             var range = CFRange()
-            guard let value = Self.attribute(field, kAXSelectedTextRangeAttribute),
-                CFGetTypeID(value) == AXValueGetTypeID(), AXValueGetValue(value as! AXValue, .cfRange, &range)
-            else { return nil }
-            return range.length >= count
+            let selected = Self.attribute(field, kAXSelectedTextRangeAttribute).flatMap { value -> Int? in
+                guard CFGetTypeID(value) == AXValueGetTypeID(), AXValueGetValue(value as! AXValue, .cfRange, &range)
+                else { return nil }
+                return range.length
+            }
+            return ComputerFieldText(
+                count: (Self.attribute(field, kAXNumberOfCharactersAttribute) as? NSNumber)?.intValue,
+                value: Self.string(field, kAXValueAttribute), selected: selected)
         }
-        if isSelected() == true { return true }
-        var all = CFRange(
-            location: 0, length: (Self.attribute(field, kAXNumberOfCharactersAttribute) as? NSNumber)?.intValue ?? 0)
+        let now = text()
+        if now.isAllSelected == true { return true }
+        var all = CFRange(location: 0, length: now.length ?? 0)
         if all.length > 0, let value = AXValueCreate(.cfRange, &all),
             Self.set(field, kAXSelectedTextRangeAttribute, value),
-            Self.wait(for: .milliseconds(100), until: { isSelected() == true })
+            Self.wait(for: .milliseconds(100), until: { text().isAllSelected == true })
         {
             return true
         }
         guard postKeyCode(UInt16(kVK_ANSI_A), flags: .maskCommand, to: window.pid, front: front) else { return false }
-        return Self.wait(for: .milliseconds(150), until: { isSelected() == true }) || (front && isSelected() == nil)
+        return Self.wait(for: .milliseconds(150), until: { text().isAllSelected == true })
+            || (front && text().isAllSelected == nil)
     }
 
     private func doKey(
@@ -896,27 +897,26 @@ final class OhmMacComputer: Sendable {
             : .refused(.personActive, "Another app came to the front first, so the key was not pressed.", window.id)
     }
 
-    /// Gives `el` the keyboard, by asking for it and then by clicking it. Nil once it has it, or else what came of it.
+    /// Gives `el` the keyboard, by asking for it and then by clicking it. No problem means it has it.
     private func focus(
         _ el: AXUIElement, in window: OhmMacComputerWindow, axWindow: AXUIElement?, app: NSRunningApplication,
         front: () -> ComputerFrontHold.Place
-    ) -> ActResult? {
-        if Self.hasFocus(el, in: app) == true { return nil }
+    ) -> (problem: ActResult?, hasClicked: Bool) {
+        if Self.hasFocus(el, in: app) == true { return (nil, false) }
         if Self.set(el, kAXFocusedAttribute, kCFBooleanTrue),
             Self.wait(for: .milliseconds(60), until: { Self.hasFocus(el, in: app) == true })
         {
-            return nil
+            return (nil, false)
         }
         guard let center = Self.center(of: el), Self.takesClick(el, at: center, in: app) else {
-            return .refused(
-                .notFocused, "That field didn't take the keyboard, and it isn't clear that a click would reach it.",
-                window.id)
+            let note = "That field didn't take the keyboard, and it isn't clear that a click would reach it."
+            return (.refused(.notFocused, note, window.id), false)
         }
         let clicked = click(at: center, in: window, axWindow: axWindow, front: front)
-        guard clicked.effect == .sent else { return clicked }
-        return Self.wait(for: .milliseconds(200), until: { Self.hasFocus(el, in: app) == true })
-            ? nil
-            : .sent(window.id, "Couldn't tell that the keyboard focus moved to that field.", reason: .notFocused)
+        guard clicked.effect == .sent else { return (clicked, clicked.hasActed) }
+        let hasFocus = Self.wait(for: .milliseconds(200), until: { Self.hasFocus(el, in: app) == true })
+        let note = "Couldn't tell that the keyboard focus moved to that field."
+        return (hasFocus ? nil : .sent(window.id, note, reason: .notFocused), true)
     }
 
     /// Why keys must not be sent now, once the app had a moment to settle: they have to reach `field` when one is given,
@@ -935,7 +935,7 @@ final class OhmMacComputer: Sendable {
                     .notFocused, "Nothing was typed, because the keyboard focus isn't known to be in that field.",
                     window.id)
             }
-            if needsField, field == nil, !(focused.map(Self.isInField) ?? false) {
+            if needsField, field == nil, focused.flatMap(Self.field(around:)) == nil {
                 return .refused(
                     .notFocused, "Nothing was replaced, because no text field has the keyboard focus.", window.id)
             }
@@ -1005,14 +1005,11 @@ final class OhmMacComputer: Sendable {
         sequence(first: el) { element($0, kAXParentAttribute) }.prefix(24)
     }
 
-    /// Whether `el` is a text field or a part of one that takes no press of its own.
-    private static func isInField(_ el: AXUIElement) -> Bool {
-        for current in lineage(of: el) {
-            if isEditable(current) { return true }
-            let role = string(current, kAXRoleAttribute)
-            if role == kAXWindowRole || ComputerPressRole.contains(role) { return false }
-        }
-        return false
+    /// The text field `el` is, or is an inert part of.
+    private static func field(around el: AXUIElement) -> AXUIElement? {
+        ComputerTypingField.around(
+            el, role: { string($0, kAXRoleAttribute) }, isEditable: isEditable,
+            parent: { element($0, kAXParentAttribute) })
     }
 
     /// Whether `el`, something in it, or the text field it is part of has the keyboard. Nil when the app doesn't say.
@@ -1928,7 +1925,9 @@ final class OhmMacComputer: Sendable {
         if textRoles.contains(role) {
             return isSettable(el, kAXValueAttribute) || isSettable(el, kAXFocusedAttribute)
         }
-        return !ComputerPressRole.contains(role) && isSettable(el, kAXSelectedTextRangeAttribute)
+        // A label can let its text be selected.
+        return role != kAXStaticTextRole && !ComputerPressRole.contains(role)
+            && isSettable(el, kAXSelectedTextRangeAttribute)
     }
     static func center(of el: AXUIElement) -> CGPoint? {
         frame(of: el).flatMap { $0.isEmpty ? nil : CGPoint(x: $0.midX, y: $0.midY) }
