@@ -78,10 +78,14 @@ final class BrowserPageNavigationMarkerTests: XCTestCase {
         let opened = server.url(host: "127.0.0.1", path: "")
         let home = server.url(host: "127.0.0.1", path: "/home")
 
-        page.load(opened)
+        var request = URLRequest(url: opened)
+        request.setValue("http://127.0.0.1/from", forHTTPHeaderField: "Referer")
+        page.load(request)
         try await waitUntil(timeout: .seconds(5)) { page.webView.url == home && !page.webView.isLoading }
 
-        XCTAssertEqual(server.requests.filter { $0.path == "/home" }.map { $0.headers["cookie"] }, ["login=1"])
+        let homeRequests = server.requests.filter { $0.path == "/home" }
+        XCTAssertEqual(homeRequests.map { $0.headers["cookie"] }, ["login=1"])
+        XCTAssertNotNil(homeRequests.first?.headers["referer"], "The request starts again as it was.")
         XCTAssertNil(page.live.failure)
         XCTAssertEqual(server.requests.filter { $0.path == "/" }.count, 1, "The address starts again only once.")
         XCTAssertEqual(

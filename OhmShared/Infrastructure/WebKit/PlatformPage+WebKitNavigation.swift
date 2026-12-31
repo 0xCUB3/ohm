@@ -147,15 +147,15 @@ extension BrowserPlatformPage {
     }
 
     /// The request to start again when `navigationAction` follows a redirect
-    /// without cookies, or nil to let it go on. WebKit keeps a permanent
-    /// redirect together with the request that met it, so one a script fetched
-    /// without cookies, as YouTube's does youtube.com, later sends a visit on
-    /// without them too, and the site opens signed out. WebKit fixed this in
-    /// 326614@main, so this can go once every system Ohm runs on has that.
+    /// without cookies, or nil to let it go on. WebKit caches a redirect
+    /// together with the request that met it, so one a script fetched without
+    /// cookies, as YouTube's does youtube.com, later sends a visit on without
+    /// them too, and the site opens signed out. WebKit fixed this in
+    /// 326614@main, though redirects cached before then stay until they expire.
     ///
-    /// Only a request Ohm opened starts again, and only once. A page's own
-    /// navigation goes on as it is: started by Ohm, it would get cookies its
-    /// site withholds from other sites.
+    /// Only a request Ohm opened starts again, once and as it was. A page's own
+    /// navigation goes on as it is. Otherwise a link on another site could get
+    /// the `SameSite` cookies its destination withholds from it.
     private func requestToReopen(for navigationAction: WKNavigationAction) -> URLRequest? {
         if !navigationAction.request.httpShouldHandleCookies, navigationAction.navigationType == .other {
             var request = navigationHistory.takeOpening()

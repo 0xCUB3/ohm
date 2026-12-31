@@ -3,7 +3,7 @@
     {
       "id": "bare-address-keeps-sign-in",
       "category": "fixed",
-      "message": "Going to youtube.com no longer opens YouTube signed out while you're still signed in to it, which reloading the page didn't fix. Thanks to Zaahir (@zaahiral).",
+      "message": "Opening youtube.com from the address bar or a bookmark no longer shows YouTube signed out while you're still signed in to it, which reloading the page didn't fix. Thanks to Zaahir (@zaahiral).",
       "platforms": [
         "mac",
         "ios"
