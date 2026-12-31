@@ -25,6 +25,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
         var cleanup: Task<Void, Never>?
         private(set) var excludedTools = AgentToolCatalog.orchestrationToolNames
         private var repl: OhmJSREPL?
+        /// The moments that calls from before a message have left, in the turn the agent is in.
+        private var graces: [Task<Void, Never>] = []
 
         func configureTools(for host: (any AgentOrchestrationHost)?) {
             guard let host else {
@@ -52,6 +54,26 @@ final class OhmMacAskBackend: BrowserAskBackend {
         }
 
         func releaseREPL() { repl = nil }
+
+        /// Answers `calls`, which an agent made before a message joined its turn, so that it gets to read the message.
+        /// They have a moment to finish by themselves, also when more messages follow.
+        func answer(_ calls: Set<UUID>) {
+            guard !calls.isEmpty else { return }
+            graces.append(
+                Task { [server] in
+                    let deadline = ContinuousClock.now + .milliseconds(2_500)
+                    while ContinuousClock.now < deadline, await !server.inFlightToolTokens().isDisjoint(with: calls) {
+                        do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                    }
+                    await server.interruptInFlightRequestsForSteer(tokens: calls)
+                })
+        }
+
+        func endTurn() {
+            activeTurn = nil
+            for grace in graces { grace.cancel() }
+            graces = []
+        }
     }
 
     struct WarmContextState: Equatable {
@@ -118,10 +140,17 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let spawnDirectoryPath: String
     }
 
+    /// What the agent does next in the turn a message joined.
+    private struct JoinedTurn {
+        /// The turn whose message the agent began with. Every one since then joined it.
+        let firstTurnID: UUID
+        let events: AsyncStream<HarnessEvent>
+    }
+
     private struct RunningTurn {
         let turnID: UUID
-        /// Brings the turn's message to the agent, and answers what the agent does next when it joined a turn.
-        let handover: Task<AsyncStream<HarnessEvent>?, Never>
+        /// Brings the turn's message to the agent, and answers nil unless it joined a turn.
+        let handover: Task<JoinedTurn?, Never>
         let task: Task<Void, Never>
         var sawTerminal = false
     }
@@ -440,7 +469,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         // Any new turn on this chat supersedes a pending page-handoff auto-resume watcher.
         handoffWatcher.cancel(threadID: request.threadID)
         // Claim ownership synchronously before any await so a late turn cannot overwrite its replacement.
-        turns.claim(threadID: request.threadID, turnID: request.turnID)
+        let permit = turns.claim(threadID: request.threadID, turnID: request.turnID)
         onTurnStart?()
         let request = Self.keepingInterrupted(lastRequests[request.threadID], in: request)
         lastRequests[request.threadID] = BrowserAskTurn(
@@ -472,15 +501,16 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 host?.hand.goOn()
             }
             let handover = Task {
-                await self.handOver(request, after: prior, joining: joined?.transport, unanswered: unanswered)
+                await self.handOver(
+                    request, under: permit, after: prior, joining: joined?.transport, unanswered: unanswered)
             }
             let task = Task { @MainActor in
-                let stream = await handover.value
-                if let joined, let stream {
-                    continuation.yield(.steeredLive)
+                if let joined, let turn = await handover.value {
+                    continuation.yield(.steeredLive(since: turn.firstTurnID))
                     await self.runSteered(
-                        request, stream: stream, active: joined, origin: origin, continuation: continuation)
+                        request, stream: turn.events, active: joined, origin: origin, continuation: continuation)
                 } else {
+                    _ = await handover.value
                     await self.run(request, continuation)
                 }
                 if self.turnTasks[request.threadID]?.turnID == request.turnID {
@@ -507,16 +537,30 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     /// Brings `request` to the agent: into the turn it is in, or else by ending that turn, which answers nil. Messages
     /// go one at a time, so each finds the agent as the one before left it, and the agent's events go to the newest.
+    /// One that was still on its way as the person stopped the chat goes nowhere.
     private func handOver(
-        _ request: BrowserAskTurnRequest, after prior: RunningTurn?, joining transport: (any HarnessTransport)?,
-        unanswered: Set<UUID>
-    ) async -> AsyncStream<HarnessEvent>? {
+        _ request: BrowserAskTurnRequest, under permit: UUID, after prior: RunningTurn?,
+        joining transport: (any HarnessTransport)?, unanswered: Set<UUID>
+    ) async -> JoinedTurn? {
         let threadID = request.threadID
-        _ = await prior?.handover.value
+        let earlier = await prior?.handover.value
         await threadHosts[threadID]?.cleanup?.value
-        if let transport, let stream = await transport.steer(prompt: request.prompt) {
-            if let host = threadHosts[threadID] { unblockCalls(on: host, unanswered: unanswered) }
-            return stream
+        if let prior, let transport, turns.isPermitted(permit, in: threadID) {
+            let host = threadHosts[threadID]
+            // Only what the agent called before it could read the message.
+            let calls = await host?.server.inFlightToolTokens() ?? []
+            await deny(unanswered, waitingIn: calls, on: host)
+            if turns.isPermitted(permit, in: threadID),
+                let events = await transport.steer(prompt: request.prompt), turns.isPermitted(permit, in: threadID)
+            {
+                host?.answer(calls)
+                return JoinedTurn(firstTurnID: earlier?.firstTurnID ?? prior.turnID, events: events)
+            }
+        }
+        guard turns.isPermitted(permit, in: threadID) else {
+            // Whoever stopped the chat ends the agent's work.
+            await prior?.task.value
+            return nil
         }
         if let prior { await end(prior, in: threadID, unanswered: unanswered) }
         if let host = threadHosts[threadID], host.activeTurn != nil { release(host) }
@@ -524,24 +568,12 @@ final class OhmMacAskBackend: BrowserAskBackend {
         return nil
     }
 
-    /// Answers what the agent called before a message joined its turn, so that it gets to read the message. A tool that
-    /// still works has a moment to finish by itself, but one that waits for an answer to an earlier turn gets none.
-    private func unblockCalls(on host: ThreadHost, unanswered: Set<UUID>) {
-        let server = host.server
-        Task {
-            if !unanswered.isEmpty {
-                await server.interruptInFlightRequestsForSteer(tokens: await server.inFlightToolTokens())
-                for turnID in unanswered { approvals.deny(turnID: turnID) }
-            }
-            // A call from just before the message may still be on its way, and no model answers the message this soon.
-            try? await Task.sleep(for: .milliseconds(100))
-            let calls = await server.inFlightToolTokens()
-            let deadline = ContinuousClock.now + .milliseconds(2_400)
-            while ContinuousClock.now < deadline, await !server.inFlightToolTokens().isDisjoint(with: calls) {
-                try? await Task.sleep(for: .milliseconds(150))
-            }
-            await server.interruptInFlightRequestsForSteer(tokens: calls)
-        }
+    /// Turns down what earlier turns still asked the person. Some agents read nothing until they have that answer. The
+    /// calls that wait for one hear of the message first, since the person didn't refuse them.
+    private func deny(_ turnIDs: Set<UUID>, waitingIn calls: Set<UUID>, on host: ThreadHost?) async {
+        guard !turnIDs.isEmpty else { return }
+        await host?.server.interruptInFlightRequestsForSteer(tokens: calls)
+        for turnID in turnIDs { approvals.deny(turnID: turnID) }
     }
 
     /// Ends a turn that another takes the place of, and its agent's work with it.
@@ -1410,34 +1442,38 @@ final class OhmMacAskBackend: BrowserAskBackend {
         cancelPrompts(turnID: turnID)
         guard turns.isMostRecentClaim(threadID: threadID, turnID: turnID) else { return }
         if turnTasks[threadID]?.turnID == turnID { turnTasks[threadID]?.task.cancel() }
+        turns.revokePermits(in: threadID)
+        let stopped = stopWork(in: threadID)
         finish(threadID: threadID, turnID: turnID)
-        let stoppingTransport = transports[threadID]?.transport
-        await threadHosts[threadID]?.dispatcher.stopComputerUse()
-        guard turns.isMostRecentClaim(threadID: threadID, turnID: turnID) else { return }
-        await threadHosts[threadID]?.server.cancelAllInFlightRequests()
-        guard turns.isMostRecentClaim(threadID: threadID, turnID: turnID) else { return }
-        await threadHosts[threadID]?.dispatcher.cleanupSecrets()
-        guard let stoppingTransport, transports[threadID]?.transport === stoppingTransport else { return }
-        await stopCachedTransport(for: threadID, matching: stoppingTransport)
+        await stopped.value
     }
 
     func revokeLease(threadID: UUID, tabID: UUID?) async {
-        if let host = threadHosts[threadID] {
-            await host.dispatcher.humanTakeover()
-            await host.dispatcher.cleanupSecrets()
-        }
         turns.revoke(threadID: threadID)
-        if let host = threadHosts[threadID] {
-            host.activeTurn = nil
-            host.hand.release()
-        }
+        await stopWork(in: threadID, takingOver: true).value
+    }
+
+    /// Stops the agent of `threadID` for the person. A later turn waits for it as for any cleanup, so this ends only what
+    /// ran as it was asked for, even where that turn goes on with the same agent.
+    private func stopWork(in threadID: UUID, takingOver: Bool = false) -> Task<Void, Never> {
         approvals.deny(threadID: threadID)
         cancelPrompts(threadID: threadID)
-        await stopCachedTransport(for: threadID)
+        let transport = transports[threadID]?.transport
+        func stopAgent() async {
+            if let transport { await stopCachedTransport(for: threadID, matching: transport) }
+        }
+        guard let host = threadHosts[threadID] else { return Task { await stopAgent() } }
+        return release(host) {
+            if takingOver { await host.dispatcher.humanTakeover() }
+            await host.dispatcher.stopComputerUse()
+            await host.server.cancelAllInFlightRequests(as: .stoppedByUser)
+            await stopAgent()
+        }
     }
 
     /// Hands back one tab even without a bound tab so the session stays able to act.
     func restoreLease(threadID: UUID, tabID _: UUID?) async {
+        await threadHosts[threadID]?.cleanup?.value
         await threadHosts[threadID]?.dispatcher.handBack(attachedTabs: 1)
     }
 
@@ -1521,6 +1557,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         watchGenerationByThread.removeAll()
         scheduledTaskStoreStorage?.stopTimer()
         scheduledTaskStoreStorage = nil
+        turns.clearAll()
         for entry in turnTasks.values { entry.task.cancel() }
         turnTasks.removeAll()
         lastRequests.removeAll()
@@ -1535,7 +1572,6 @@ final class OhmMacAskBackend: BrowserAskBackend {
         pendingEvictions.removeAll()
         let hosts = threadHosts.values
         threadHosts.removeAll()
-        turns.clearAll()
         for host in hosts { await Self.close(host) }
     }
 
@@ -1957,21 +1993,25 @@ final class OhmMacAskBackend: BrowserAskBackend {
         }
     }
 
-    /// Lets go of all that the turn `host` ran last worked with. A later turn waits for `cleanup`, so this never reaches
-    /// that one's tool calls.
-    private func release(_ host: ThreadHost) {
-        host.activeTurn = nil
+    /// Lets go of all that the turn `host` ran last worked with, once it was stopped with `stop` if it hasn't ended by
+    /// itself. A later turn waits for `cleanup`, so this never reaches that one's tool calls.
+    @discardableResult
+    private func release(_ host: ThreadHost, stop: (@MainActor () async -> Void)? = nil) -> Task<Void, Never> {
+        host.endTurn()
         host.configureTools(for: nil)
         host.hand.release()
         host.hand.closeTabsLeftAlone()
-        host.cleanup = Task { [previous = host.cleanup] in
+        let cleanup = Task { [previous = host.cleanup] in
+            await stop?()
             await previous?.value
             await host.dispatcher.setOrchestrationHost(nil)
-            await host.server.cancelAllInFlightRequests()
+            await host.server.cancelAllInFlightRequests(as: .turnEnded)
             await host.dispatcher.cleanupSecrets()
             await host.dispatcher.closeHiddenCopies()
             await host.dispatcher.endComputerUse()
         }
+        host.cleanup = cleanup
+        return cleanup
     }
 
     // MARK: - Actions - Reactive Engines & Secrets
@@ -2391,7 +2431,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
     }
 
     private static func close(_ host: ThreadHost) async {
-        host.activeTurn = nil
+        host.endTurn()
         host.releaseREPL()
         host.hand.release()
         await host.dispatcher.cleanupSecrets()
@@ -2711,11 +2751,21 @@ final class OhmThreadTurnRegistry {
     private var latestTurnByThread: [UUID: UUID] = [:]
     private var activeTurnByThread: [UUID: UUID] = [:]
     private var lastClaimedTurnByThread: [UUID: UUID] = [:]
+    private var permitByThread: [UUID: UUID] = [:]
 
-    func claim(threadID: UUID, turnID: UUID) {
+    /// Answers the permit under which the turn's message may go to the agent, which holds until the person stops the
+    /// chat. A newer turn leaves it be, since the agent is to hear of every message.
+    func claim(threadID: UUID, turnID: UUID) -> UUID {
         latestTurnByThread[threadID] = turnID
         lastClaimedTurnByThread[threadID] = turnID
+        let permit = permitByThread[threadID] ?? UUID()
+        permitByThread[threadID] = permit
+        return permit
     }
+
+    func isPermitted(_ permit: UUID, in threadID: UUID) -> Bool { permitByThread[threadID] == permit }
+
+    func revokePermits(in threadID: UUID) { permitByThread[threadID] = nil }
 
     func activate(threadID: UUID, turnID: UUID) -> Bool {
         guard latestTurnByThread[threadID] == turnID else { return false }
@@ -2744,12 +2794,14 @@ final class OhmThreadTurnRegistry {
         latestTurnByThread[threadID] = nil
         activeTurnByThread[threadID] = nil
         lastClaimedTurnByThread[threadID] = nil
+        revokePermits(in: threadID)
     }
 
     func clearAll() {
         latestTurnByThread.removeAll()
         activeTurnByThread.removeAll()
         lastClaimedTurnByThread.removeAll()
+        permitByThread.removeAll()
     }
 
     /// Uses all 128 bits of `threadID` while staying under macOS's 104-byte Unix `sun_path` limit.

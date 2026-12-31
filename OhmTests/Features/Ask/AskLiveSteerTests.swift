@@ -4,21 +4,47 @@ import XCTest
 
 @testable import Ohm
 
+/// Holds whoever passes while it is closed.
+private actor Gate {
+    private(set) var arrivals = 0
+    private var isOpen = true
+    private var held: [CheckedContinuation<Void, Never>] = []
+
+    func close() { isOpen = false }
+
+    func open() {
+        isOpen = true
+        for passer in held { passer.resume() }
+        held = []
+    }
+
+    func pass() async {
+        arrivals += 1
+        if !isOpen { await withCheckedContinuation { held.append($0) } }
+    }
+}
+
 /// An agent that goes on in its turn as messages join it, and calls Ohm's tools over the socket it was given.
 private actor SteeredAgent: HarnessTransport {
     // MARK: - Types
 
-    /// A tool call that stays out until Ohm answers it.
+    /// A script that runs until Ohm ends it.
     static let stuckCode = "await new Promise(() => {})"
 
     // MARK: - Variables
 
     nonisolated let kind = HarnessKind.codex
+    nonisolated let steering = Gate()
+    nonisolated let stopping = Gate()
     private(set) var requests: [HarnessRequest] = []
     private(set) var steers: [String] = []
     private(set) var interrupts = 0
+    private(set) var approval: Bool?
     /// Whether each message to come may join the turn. Any past these may.
     private var steerAnswers: [Bool]
+    /// A call it makes the moment a message joins its turn.
+    private let callAfterSteer: Int?
+    private var awaitsApproval = false
     private var events: AsyncStream<HarnessEvent>.Continuation?
     private var socket: Int32?
     private var replies: [Int: String] = [:]
@@ -28,7 +54,10 @@ private actor SteeredAgent: HarnessTransport {
 
     // MARK: - Initializers
 
-    init(steerAnswers: [Bool] = []) { self.steerAnswers = steerAnswers }
+    init(steerAnswers: [Bool] = [], callAfterSteer: Int? = nil) {
+        self.steerAnswers = steerAnswers
+        self.callAfterSteer = callAfterSteer
+    }
 
     // MARK: - Actions - Turns
 
@@ -38,29 +67,55 @@ private actor SteeredAgent: HarnessTransport {
     }
 
     func steer(prompt: String) async -> AsyncStream<HarnessEvent>? {
-        let isTaken = steerAnswers.isEmpty || steerAnswers.removeFirst()
-        // As long as an agent takes to answer, so that messages sent together overlap.
-        try? await Task.sleep(for: .milliseconds(50))
-        guard isTaken else { return nil }
+        let turn = requests.count
+        await steering.pass()
+        // Codex reads nothing while it waits for an approval, and a message it doesn't take in time counts as refused.
+        let deadline = ContinuousClock.now + .seconds(2)
+        while awaitsApproval, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+        guard !awaitsApproval, events != nil, requests.count == turn, steerAnswers.isEmpty || steerAnswers.removeFirst()
+        else { return nil }
         steers.append(prompt)
+        if let callAfterSteer { try? call(callAfterSteer, code: Self.stuckCode) }
         return nextStream()
     }
 
     func interrupt() -> Bool {
+        guard events != nil else { return false }
         interrupts += 1
-        events?.finish()
+        endStream()
         return true
     }
 
-    func stop() { events?.finish() }
+    func stop() async {
+        await stopping.pass()
+        endStream()
+    }
+
+    func emit(_ event: HarnessEvent) { events?.yield(event) }
 
     func complete(_ text: String) {
-        events?.yield(.completed(finalText: text))
+        emit(.completed(finalText: text))
+        endStream()
+    }
+
+    func askForApproval() throws {
+        let ask = try XCTUnwrap(requests.last?.policyContext.approvalHandler)
+        awaitsApproval = true
+        Task {
+            approval = await ask(
+                AgentApprovalRequest(
+                    toolName: "shell", domain: "", actionSummary: "Remove the drafts", reversibility: .irreversible))
+            awaitsApproval = false
+        }
+    }
+
+    private func endStream() {
         events?.finish()
+        events = nil
     }
 
     private func nextStream() -> AsyncStream<HarnessEvent> {
-        events?.finish()
+        endStream()
         let (stream, continuation) = AsyncStream<HarnessEvent>.makeStream()
         events = continuation
         return stream
@@ -69,13 +124,11 @@ private actor SteeredAgent: HarnessTransport {
     // MARK: - Actions - Tools
 
     func call(_ id: Int, code: String) throws {
-        let fd = try connected()
-        send(
-            [
-                "jsonrpc": "2.0", "id": id, "method": "tools/call",
-                "params": ["name": "browser_repl", "arguments": ["code": code, "timeoutSeconds": 60]],
-            ], to: fd)
+        try call(id, "browser_repl", ["code": code, "timeoutSeconds": 60])
     }
+
+    /// Has Ohm answer a call that waits for no other, so whatever it wrote before has been read as well.
+    func callSomethingQuick(_ id: Int) throws { try call(id, "tool_search", ["query": "screenshot"]) }
 
     func reply(to id: Int) -> String? { replies[id] }
 
@@ -84,24 +137,35 @@ private actor SteeredAgent: HarnessTransport {
         socket = nil
     }
 
+    private func call(_ id: Int, _ tool: String, _ arguments: [String: Any]) throws {
+        let fd = try connected()
+        send(
+            [
+                "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                "params": ["name": tool, "arguments": arguments],
+            ], to: fd)
+    }
+
     private func connected() throws -> Int32 {
         if let socket { return socket }
         let request = try XCTUnwrap(requests.last)
         let fd = try XCTUnwrap(OhmMCPStdioBridge.connectUnixSocket(path: XCTUnwrap(request.mcpSocketPath)))
         socket = fd
-        Thread.detachNewThread { [weak self] in
-            while let line = OhmMCPStdioBridge.readLineFromFD(fd), !line.isEmpty {
-                guard let reply = OhmJSON.parseObject(line), let id = reply["id"] as? Int else { continue }
-                Task { await self?.take(line, for: id) }
-            }
+        let (lines, continuation) = AsyncStream<String>.makeStream()
+        Thread.detachNewThread {
+            while let line = OhmMCPStdioBridge.readLineFromFD(fd), !line.isEmpty { continuation.yield(line) }
+            continuation.finish()
             close(fd)
         }
+        Task { for await line in lines { take(line) } }
         send(
             ["jsonrpc": "2.0", "id": 0, "method": "ohm_auth", "params": ["nonce": request.mcpNonce ?? ""]], to: fd)
         return fd
     }
 
-    private func take(_ reply: String, for id: Int) { replies[id] = reply }
+    private func take(_ line: String) {
+        if let id = OhmJSON.parseObject(line)?["id"] as? Int { replies[id] = line }
+    }
 
     private func send(_ message: [String: Any], to fd: Int32) {
         guard var line = try? JSONSerialization.data(withJSONObject: message) else { return }
@@ -162,6 +226,8 @@ final class AskLiveSteerTests: XCTestCase {
         try await agent.call(1, code: SteeredAgent.stuckCode)
         try await waitUntil("the tool call") { await agent.isToolCallBusy }
         try await body(store, chatID)
+        await agent.steering.open()
+        await agent.stopping.open()
         await agent.hangUp()
         await backend.shutdown()
     }
@@ -174,75 +240,137 @@ final class AskLiveSteerTests: XCTestCase {
         XCTAssertEqual(turn.reply, "Here they are")
     }
 
+    private func assertAnswer(
+        to call: Int, of agent: SteeredAgent, says kind: String, file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
+        try await waitUntil("an answer to call \(call)", file: file, line: line) { await agent.reply(to: call) != nil }
+        let reply = await agent.reply(to: call)
+        XCTAssertTrue(reply?.contains(kind) == true, reply ?? "", file: file, line: line)
+    }
+
+    private func assertOneTurn(of agent: SteeredAgent, file: StaticString = #filePath, line: UInt = #line) async {
+        let (runs, interrupts) = await (agent.requests.count, agent.interrupts)
+        XCTAssertEqual(runs, 1, file: file, line: line)
+        XCTAssertEqual(interrupts, 0, file: file, line: line)
+    }
+
     // MARK: - Actions - Tests
 
-    func testAMessageThatJoinsATurnLeavesTheAgentNoToolCallToWaitForForever() async throws {
-        let agent = SteeredAgent()
+    func testAMessageThatJoinsATurnEndsOnlyTheCallsFromBeforeIt() async throws {
+        let agent = SteeredAgent(callAfterSteer: 2)
         try await withStuckTurn(of: agent) { store, chatID in
             XCTAssertTrue(store.send("Only the ones with a balcony", in: chatID))
             try await waitUntil("the message to join") { await agent.steers.count == 1 }
-            // The agent has read the message by now, so what it calls next is no part of the earlier work.
-            try await Task.sleep(for: .milliseconds(600))
             let early = await agent.reply(to: 1)
             XCTAssertNil(early, "A tool that may still finish by itself has a moment to.")
-            try await agent.call(2, code: "return 6 * 7")
-            try await agent.call(3, code: SteeredAgent.stuckCode)
-
-            try await waitUntil("an answer to the first call") { await agent.reply(to: 1) != nil }
-            let reply = await agent.reply(to: 1)
-            XCTAssertTrue(reply?.contains("steered_by_user") == true, reply ?? "")
-            try await waitUntil("an answer to the second call") { await agent.reply(to: 2) != nil }
-            let answer = await agent.reply(to: 2)
-            XCTAssertTrue(answer?.contains("42") == true, answer ?? "")
-            try await Task.sleep(for: .milliseconds(300))
-            let isBusy = await agent.isToolCallBusy
-            let later = await agent.reply(to: 3)
-            XCTAssertTrue(isBusy)
+            try await assertAnswer(to: 1, of: agent, says: "steered_by_user")
+            try await agent.callSomethingQuick(3)
+            try await waitUntil("an answer to the quick call") { await agent.reply(to: 3) != nil }
+            let (later, isBusy) = await (agent.reply(to: 2), agent.isToolCallBusy)
             XCTAssertNil(later, "A call from after the message goes on.")
-            let (runs, interrupts) = await (agent.requests.count, agent.interrupts)
-            XCTAssertEqual(runs, 1)
-            XCTAssertEqual(interrupts, 0)
+            XCTAssertTrue(isBusy)
+            await assertOneTurn(of: agent)
             try await finish(agent, in: chatID, of: store)
         }
     }
 
-    func testMessagesSentTogetherAllLeaveTheTurnRunning() async throws {
+    func testMessagesSentTogetherAllJoinTheTurnAndItsStepsGoOn() async throws {
         let agent = SteeredAgent()
         try await withStuckTurn(of: agent) { store, chatID in
-            for prompt in ["With a balcony", "And a garden", "Near the park"] {
-                XCTAssertTrue(store.send(prompt, in: chatID))
-                try await Task.sleep(for: .milliseconds(20))
-            }
-            try await waitUntil("an answer to the call") { await agent.reply(to: 1) != nil }
-            let reply = await agent.reply(to: 1)
-            XCTAssertTrue(reply?.contains("steered_by_user") == true, reply ?? "")
-            let (runs, interrupts, steers) = await (agent.requests.count, agent.interrupts, agent.steers)
-            XCTAssertEqual(runs, 1)
-            XCTAssertEqual(interrupts, 0)
+            @MainActor func step() -> BrowserAskStep? { store.thread(chatID)?.turns.first?.steps.first }
+            await agent.emit(.toolCallStarted(name: "shell", callID: "search"))
+            try await waitUntil("the step") { step() != nil }
+
+            await agent.steering.close()
+            XCTAssertTrue(store.send("With a balcony", in: chatID))
+            try await waitUntil("the first message to be on its way") { await agent.steering.arrivals == 1 }
+            XCTAssertTrue(store.send("And a garden", in: chatID))
+            XCTAssertTrue(store.send("Near the park", in: chatID))
+            await agent.steering.open()
+
+            try await waitUntil("the step to go on") { step()?.isActive == true }
+            XCTAssertNil(step()?.wasInterrupted)
+            await agent.emit(.toolCallFinished(name: "shell", callID: "search", isError: false))
+            try await waitUntil("the step to finish") { step()?.isFinished == true }
+            XCTAssertNil(step()?.wasInterrupted)
+            try await assertAnswer(to: 1, of: agent, says: "steered_by_user")
+            let steers = await agent.steers
             XCTAssertEqual(steers.count, 3)
             XCTAssertEqual(steers.last?.contains("Near the park"), true)
+            await assertOneTurn(of: agent)
             try await finish(agent, in: chatID, of: store)
         }
     }
 
     /// The message it turns down is followed by another before the agent has answered.
     func testATurnThatTakesNoMessageAnswersItsToolCallBeforeTheNextBegins() async throws {
-        let agent = SteeredAgent(steerAnswers: [false, false])
+        let agent = SteeredAgent(steerAnswers: [false])
         try await withStuckTurn(of: agent) { store, chatID in
+            await agent.steering.close()
             XCTAssertTrue(store.send("Only the ones with a balcony", in: chatID))
-            try await Task.sleep(for: .milliseconds(20))
+            try await waitUntil("the message to be on its way") { await agent.steering.arrivals == 1 }
             XCTAssertTrue(store.send("And a garden", in: chatID))
+            await agent.steering.open()
             try await waitUntil("the next turn") { await agent.requests.count == 2 }
-            try await waitUntil("an answer to the call") { await agent.reply(to: 1) != nil }
-            let reply = await agent.reply(to: 1)
-            XCTAssertTrue(reply?.contains("steered_by_user") == true, reply ?? "")
+            try await assertAnswer(to: 1, of: agent, says: "steered_by_user")
             let prompt = await agent.requests.last?.prompt
             XCTAssertTrue(prompt?.contains("And a garden") == true, prompt ?? "")
             try await agent.call(2, code: "return 6 * 7")
-            try await waitUntil("an answer to the next call") { await agent.reply(to: 2) != nil }
-            let answer = await agent.reply(to: 2)
-            XCTAssertTrue(answer?.contains("42") == true, answer ?? "")
+            try await assertAnswer(to: 2, of: agent, says: "42")
             try await finish(agent, in: chatID, of: store)
+        }
+    }
+
+    func testAnApprovalFromBeforeAMessageDoesNotKeepTheAgentFromIt() async throws {
+        let agent = SteeredAgent()
+        try await withStuckTurn(of: agent) { store, chatID in
+            try await agent.askForApproval()
+            try await waitUntil("the question") { store.thread(chatID)?.turns.last?.pendingApprovals.count == 1 }
+            XCTAssertTrue(store.send("Leave the drafts", in: chatID))
+            try await waitUntil("the message to join") { await agent.steers.count == 1 }
+            let approval = await agent.approval
+            XCTAssertEqual(approval, false)
+            try await assertAnswer(to: 1, of: agent, says: "steered_by_user")
+            await assertOneTurn(of: agent)
+            try await finish(agent, in: chatID, of: store)
+        }
+    }
+
+    func testAStopEndsTheMessagesOnTheirWayAndNothingOfTheNextTurn() async throws {
+        for takesOver in [false, true] {
+            let agent = SteeredAgent()
+            try await withStuckTurn(of: agent) { store, chatID in
+                await agent.steering.close()
+                await agent.stopping.close()
+                XCTAssertTrue(store.send("With a balcony", in: chatID))
+                try await waitUntil("the message to be on its way") { await agent.steering.arrivals == 1 }
+                XCTAssertTrue(store.send("And a garden", in: chatID))
+                if takesOver { store.takeOver(chatID) } else { store.stop(chatID) }
+                try await waitUntil("the stop") { await agent.stopping.arrivals == 1 }
+                try await assertAnswer(to: 1, of: agent, says: "stopped_by_user")
+                await agent.steering.open()
+                XCTAssertTrue(store.send("Look for a house", in: chatID))
+                // Long enough for a turn that doesn't wait for the stop to begin.
+                try await Task.sleep(for: .milliseconds(300))
+                let early = await agent.requests.count
+                XCTAssertEqual(early, 1)
+                await agent.stopping.open()
+
+                try await waitUntil("the next turn") { await agent.requests.count == 2 }
+                let steers = await agent.steers
+                XCTAssertFalse(steers.contains { $0.contains("And a garden") }, "\(steers)")
+                try await agent.call(2, code: "return 6 * 7")
+                try await assertAnswer(to: 2, of: agent, says: "42")
+                try await finish(agent, in: chatID, of: store)
+            }
+        }
+    }
+
+    func testATurnThatEndsByItselfDoesNotSayThePersonStoppedIt() async throws {
+        let agent = SteeredAgent()
+        try await withStuckTurn(of: agent) { store, chatID in
+            try await finish(agent, in: chatID, of: store)
+            try await assertAnswer(to: 1, of: agent, says: "turn_ended")
         }
     }
 }

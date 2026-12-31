@@ -3628,13 +3628,14 @@ final class AskSessionStore {
             endTurn(turnID, in: id, as: .stopped, steps: .interrupted)
             syncDelegatedTask(of: id)
             if threadMetadata(id)?.turns.last?.id == turnID { pauseQueue(in: id) }
-        case .steeredLive:
-            guard let previousTurnID = previousRedirectedTurnID(before: turnID, in: id) else { break }
-            setTurn(previousTurnID, in: id, syncsShell: false) { turn in
-                for index in turn.steps.indices where turn.steps[index].wasInterrupted == true {
-                    turn.steps[index].isFinished = false
-                    turn.steps[index].wasInterrupted = nil
-                    turn.steps[index].finishedAt = nil
+        case .steeredLive(let firstTurnID):
+            for redirectedID in redirectedTurnIDs(from: firstTurnID, before: turnID, in: id) {
+                setTurn(redirectedID, in: id, syncsShell: false) { turn in
+                    for index in turn.steps.indices where turn.steps[index].wasInterrupted == true {
+                        turn.steps[index].isFinished = false
+                        turn.steps[index].wasInterrupted = nil
+                        turn.steps[index].finishedAt = nil
+                    }
                 }
             }
         case .offloadUnavailable:
@@ -3724,12 +3725,13 @@ final class AskSessionStore {
         }
     }
 
-    private func previousRedirectedTurnID(before turnID: UUID, in id: UUID) -> UUID? {
+    /// The turns whose work goes on in `turnID`, which joined the agent's turn that `firstTurnID` began.
+    private func redirectedTurnIDs(from firstTurnID: UUID, before turnID: UUID, in id: UUID) -> [UUID] {
         guard let turns = threadMetadata(id)?.turns,
-            let index = turns.firstIndex(where: { $0.id == turnID }), index > 0,
-            turns[index - 1].state == .redirected
-        else { return nil }
-        return turns[index - 1].id
+            let first = turns.firstIndex(where: { $0.id == firstTurnID }),
+            let index = turns.firstIndex(where: { $0.id == turnID }), first < index
+        else { return [] }
+        return turns[first..<index].filter { $0.state == .redirected }.map(\.id)
     }
 
     private func stepOwnerTurnID(for callID: String, currentTurnID: UUID, in id: UUID) -> UUID? {
@@ -3760,11 +3762,11 @@ final class AskSessionStore {
             Self.settleUnfinishedSteps(of: &$0, as: outcome)
             for index in $0.steps.indices where $0.steps[index].workID == nil { keepWork(of: &$0.steps[index]) }
         }
-        guard state != .redirected, outcome.wasInterrupted != nil || outcome.isError,
+        guard state != .redirected,
             let turns = threadMetadata(id)?.turns,
             let index = turns.firstIndex(where: { $0.id == turnID })
         else { return }
-        // Settle unfinished steps carried forward across earlier live-steered redirects when the turn finally stops.
+        // Settle unfinished steps carried forward across earlier live-steered redirects when the turn finally ends.
         var cursor = index - 1
         while cursor >= 0, turns[cursor].state == .redirected {
             let redirectedID = turns[cursor].id

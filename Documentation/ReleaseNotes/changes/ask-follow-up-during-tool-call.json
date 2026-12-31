@@ -5,6 +5,12 @@
       "category": "fixed",
       "message": "Sending a follow-up while an agent is using one of Ohm's tools no longer leaves the chat stuck for three minutes and then ends it with \"Codex stopped responding\".",
       "platforms": ["mac"]
+    },
+    {
+      "id": "ask-stop-spares-next-message",
+      "category": "fixed",
+      "message": "Stopping a chat no longer also stops the message you send right after, and a follow-up that was still on its way when you stopped no longer reaches the agent.",
+      "platforms": ["mac"]
     }
   ]
 }

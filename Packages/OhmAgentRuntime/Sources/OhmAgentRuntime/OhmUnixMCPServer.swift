@@ -407,10 +407,10 @@ public actor OhmUnixMCPServer {
         acceptSource = source
     }
 
-    /// Cancels every in-flight `tools/call` and `resources/read` request, and answers each with `stopped_by_user`. The
+    /// Cancels every in-flight `tools/call` and `resources/read` request, and answers each with `reason`. The
     /// persistent socket stays open, so an agent would wait forever for one that got no answer.
-    public func cancelAllInFlightRequests() {
-        registry.interruptInFlight(registry.inFlightToolTokens(), replying: OhmMCPProtocol.stoppedReply)
+    public func cancelAllInFlightRequests(as reason: OhmMCPInterruption) {
+        registry.interruptInFlight(registry.inFlightToolTokens(), as: reason)
     }
 
     /// Returns the tokens of currently in-flight `tools/call` and `resources/read` requests.
@@ -419,7 +419,7 @@ public actor OhmUnixMCPServer {
     /// Cancels and answers only the in-flight `tools/call` and `resources/read` requests matching `tokens`, keeping
     /// the persistent socket open and leaving newer requests untouched.
     public func interruptInFlightRequestsForSteer(tokens: Set<UUID>) {
-        registry.interruptInFlight(tokens, replying: OhmMCPProtocol.steeredReply)
+        registry.interruptInFlight(tokens, as: .steeredByUser)
     }
 
     public func stop() {
@@ -754,7 +754,7 @@ public actor OhmUnixMCPServer {
                 return await unknownToolError(name)
             }
             guard !context.registry.isStopped(peer: session.peerPID) else {
-                return OhmMCPProtocol.stoppedReply(id: id, method: method)
+                return OhmMCPInterruption.stoppedByUser.reply(id: id, method: method)
             }
             var args = (params?["arguments"] as? [String: Any]) ?? [:]
             // MCP clients get compact JPEG screenshots unless they ask for PNG (including through `tool_call`).
@@ -788,7 +788,7 @@ public actor OhmUnixMCPServer {
             return OhmMCPProtocol.result(id: id, OhmMCPProtocol.toolCallResult(result, compact: !wantsStructured))
         case "resources/read":
             guard !context.registry.isStopped(peer: session.peerPID) else {
-                return OhmMCPProtocol.stoppedReply(id: id, method: method)
+                return OhmMCPInterruption.stoppedByUser.reply(id: id, method: method)
             }
             guard let uri = params?["uri"] as? String, !uri.isEmpty else {
                 return OhmMCPProtocol.error(id: id, code: -32602, message: "Missing resource uri")
@@ -973,9 +973,9 @@ final class ClientSession: Sendable {
         }
     }
 
-    /// Answers only the matching in-flight tool/resource requests with `reply` and cancels their tasks, keeping the
+    /// Answers only the matching in-flight tool/resource requests with `reason` and cancels their tasks, keeping the
     /// socket open and leaving newer or metadata requests untouched.
-    func interruptInFlight(_ tokens: Set<UUID>, replying reply: (_ id: Any, _ method: String) -> [String: Any]) {
+    func interruptInFlight(_ tokens: Set<UUID>, as reason: OhmMCPInterruption) {
         guard !tokens.isEmpty else { return }
         let matched: [(MCPRequestID, InFlight)] = state.withLock { s in
             let ids = s.inFlight.compactMap { id, entry -> MCPRequestID? in
@@ -985,7 +985,9 @@ final class ClientSession: Sendable {
         }
         for (requestID, entry) in matched {
             entry.task.cancel()
-            send(reply(requestID.foundationValue, entry.method), useContentLength: entry.useContentLength)
+            send(
+                reason.reply(id: requestID.foundationValue, method: entry.method),
+                useContentLength: entry.useContentLength)
         }
     }
 
@@ -994,7 +996,7 @@ final class ClientSession: Sendable {
         for (requestID, entry) in drainInFlight() {
             entry.task.cancel()
             send(
-                OhmMCPProtocol.stoppedReply(id: requestID.foundationValue, method: entry.method),
+                OhmMCPInterruption.stoppedByUser.reply(id: requestID.foundationValue, method: entry.method),
                 useContentLength: entry.useContentLength)
         }
         socket.shutdown()
@@ -1065,8 +1067,8 @@ private final class ClientRegistry: Sendable {
         allSessions.reduce(into: Set<UUID>()) { $0.formUnion($1.inFlightToolTokens()) }
     }
 
-    func interruptInFlight(_ tokens: Set<UUID>, replying reply: (_ id: Any, _ method: String) -> [String: Any]) {
-        for session in allSessions { session.interruptInFlight(tokens, replying: reply) }
+    func interruptInFlight(_ tokens: Set<UUID>, as reason: OhmMCPInterruption) {
+        for session in allSessions { session.interruptInFlight(tokens, as: reason) }
     }
 
     func stopEveryone() {

@@ -563,7 +563,7 @@ struct ExternalClientAccessTests {
 
     @Test(
         "A tool call Ohm interrupts is cancelled and answered on the open socket, while one the client cancels is not",
-        arguments: ["steered_by_user", "stopped_by_user"])
+        arguments: ["steered_by_user", "stopped_by_user", "turn_ended"])
     func interruptedCallsAreAnswered(kind: String) async throws {
         try await withTempDir("interrupt") { dir in
             let socketURL = dir.appendingPathComponent("mcp.sock")
@@ -600,7 +600,7 @@ struct ExternalClientAccessTests {
             if kind == "steered_by_user" {
                 await server.interruptInFlightRequestsForSteer(tokens: tokens)
             } else {
-                await server.cancelAllInFlightRequests()
+                await server.cancelAllInFlightRequests(as: kind == "turn_ended" ? .turnEnded : .stoppedByUser)
             }
             #expect(!server.hasActiveRequests)
             await waitUntil { await browser.screenshotCancelled }

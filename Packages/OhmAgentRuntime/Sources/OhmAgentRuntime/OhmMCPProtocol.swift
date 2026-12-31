@@ -216,7 +216,6 @@ public enum OhmMCPProtocol {
     public static let serverName = "ohm"
     public static let serverVersion = "1.0.0"
 
-    static let stoppedByUserKind = "stopped_by_user"
     public static let stoppedByUserMessage =
         "The user stopped this agent's access to Ohm. Don't retry; tell the user and wait for new instructions."
     public static let accessOffMessage =
@@ -294,25 +293,6 @@ public enum OhmMCPProtocol {
                 ]
             ]
         ]
-    }
-
-    /// What a call of `method` gets once the person stopped its agent.
-    static func stoppedReply(id: Any, method: String) -> [String: Any] {
-        let payload = ["kind": stoppedByUserKind, "message": stoppedByUserMessage]
-        return method == "tools/call"
-            ? result(id: id, toolTextResult(OhmJSON.string(payload), isError: true))
-            : error(id: id, code: -32004, message: stoppedByUserMessage, data: payload)
-    }
-
-    /// What an in-flight call gets when the person sends a live follow-up message redirecting the agent.
-    static func steeredReply(id: Any, method: String) -> [String: Any] {
-        let message =
-            "Interrupted because the user sent a follow-up message. This action may already have taken effect; "
-            + "check current state before retrying, and address the user's new message first."
-        let payload = ["kind": "steered_by_user", "message": message]
-        return method == "tools/call"
-            ? result(id: id, toolTextResult(OhmJSON.string(payload), isError: true))
-            : error(id: id, code: -32004, message: message, data: payload)
     }
 
     private static let pictureToolNames: Set<String> = ["browser_screenshot", "device", "browser_media"]
