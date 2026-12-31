@@ -146,8 +146,8 @@ private struct OrbitAskTabContent: View, Equatable {
     private static let leastWidthBesideChatList: CGFloat = 460
     private static let leastWidthWithChatList: CGFloat = 720
     static let readingWidth: CGFloat = 736
-    /// What the inspector's buttons take of the toolbar beside its title.
-    nonisolated private static let toolbarButtonsWidth: CGFloat = 180
+    /// What the inspector's buttons take of the toolbar beside its title, with the padding around the title.
+    nonisolated private static let toolbarButtonsWidth: CGFloat = 196
     private static let dockTransition: AnyTransition =
         .scale(scale: OhmMotion.entranceScale, anchor: .bottom).combined(with: .opacity)
 
@@ -1460,23 +1460,31 @@ private struct OrbitAskTitleButton<Chats: View>: View {
             $0.id != chat?.id && $0.lifecycleState == .needsInput
         }
         let title = chat?.title ?? String(localized: "New Chat")
-        let height = isInToolbar ? 28 : OrbitTokens.titlebarControlSize
-        Button {
+        let button = Button {
             actions.state.header.showsThreadList.toggle()
         } label: {
             HStack(spacing: 5) {
                 Text(verbatim: title).font(.body.weight(.medium)).lineLimit(1).truncationMode(.tail)
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .imageScale(.medium).foregroundStyle(.secondary)
                 if isWaitedFor {
                     Circle().fill(.tint).frame(width: 6, height: 6).padding(.leading, 1).transition(.opacity)
                 }
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, isInToolbar ? 4 : 10)
             .frame(maxWidth: isInToolbar ? actions.state.titleRoom : nil)
-            .frame(height: height)
+            .frame(height: isInToolbar ? nil : OrbitTokens.titlebarControlSize)
         }
-        .buttonStyle(OrbitPressButtonStyle(pressedScale: 1, cornerRadius: height / 2, showsHoverFill: true))
+        Group {
+            // The toolbar's own style draws the highlight its neighbors have, a point nearer the glass than theirs.
+            if isInToolbar {
+                button.padding(.leading, 1)
+            } else {
+                button.buttonStyle(
+                    OrbitPressButtonStyle(
+                        pressedScale: 1, cornerRadius: OrbitTokens.titlebarControlSize / 2, showsHoverFill: true))
+            }
+        }
         .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: isWaitedFor)
         .help("Recent Chats")
         .accessibilityLabel("Recent Chats")

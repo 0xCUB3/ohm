@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "agents-sidebar-title-highlight",
+      "category": "fixed",
+      "message": "The chat title above the Agents sidebar no longer sits too close to the left edge of its toolbar group when you point at it.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}
