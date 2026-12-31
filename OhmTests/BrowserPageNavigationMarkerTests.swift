@@ -97,8 +97,8 @@ final class BrowserPageNavigationMarkerTests: XCTestCase {
         XCTAssertEqual(page.webView.backForwardList.forwardList.map(\.url), [home])
     }
 
-    /// Opening it as Ohm's own address would send the other site the cookies
-    /// it keeps from links.
+    /// A page's link follows the cached redirect, and isn't opened again as an
+    /// address.
     func testALinkThroughARedirectCachedWithoutCookiesIsNotOpenedAsAnAddress() async throws {
         let (server, page) = try await makePageWithARedirectCachedWithoutCookies()
         defer { server.stop() }
