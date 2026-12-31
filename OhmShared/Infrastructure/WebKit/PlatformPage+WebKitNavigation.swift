@@ -81,6 +81,11 @@ extension BrowserPlatformPage {
         in webView: WKWebView,
         decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
     ) {
+        if let url = navigationAction.cookielessPageURL {
+            decisionHandler(.cancel)
+            loadWithCookies(url, in: webView)
+            return
+        }
         let sourcePresentation = linkSourcePresentation(for: navigationAction, in: webView)
         // The core decides what the link does, as it does for Chromium's.
         // Non-user-activated navigations always load in place, so skip the
@@ -138,6 +143,15 @@ extension BrowserPlatformPage {
             scriptlets.navigatingFrame(to: url, in: webView.configuration.userContentController)
         }
         decisionHandler(.allow)
+    }
+
+    /// Loads `url` in place of a navigation that would have asked for it
+    /// without cookies. It asks the network, whose redirects WebKit limits: a
+    /// cached one could send the page round in circles.
+    private func loadWithCookies(_ url: URL, in webView: WKWebView) {
+        navigationHistory.redirectLink(to: url)
+        // The cancelled navigation fails late, and must not end this one.
+        activeNavigation = webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
     }
 
     /// Opens a link's request in a new tab of the Space the page belongs to.
@@ -434,5 +448,19 @@ extension BrowserPlatformPage {
                 self?.receiveWebAuthnScriptMessage($0)
             }
         }
+    }
+}
+
+extension WKNavigationAction {
+    /// The address of a page WebKit would ask for without cookies, or nil when
+    /// it sends them. WebKit keeps a permanent redirect together with the
+    /// request that met it, so one a script fetched without cookies, as
+    /// YouTube's does youtube.com, later sends a visit on without them too.
+    /// The site then opens signed out, and reloading repeats the request.
+    fileprivate var cookielessPageURL: URL? {
+        guard targetFrame?.isMainFrame == true, !request.httpShouldHandleCookies, request.httpMethod == "GET",
+            let url = request.url, url.webScheme != nil
+        else { return nil }
+        return url
     }
 }

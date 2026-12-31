@@ -69,6 +69,33 @@ final class BrowserPageNavigationMarkerTests: XCTestCase {
         XCTAssertNil(page.live.failure, "Going back to a local PDF must not fail or glitch.")
     }
 
+    /// WebKit follows a cached redirect with the request that first met it,
+    /// which a page's script may have sent without cookies.
+    func testAPageAskedForWithoutCookiesLoadsWithThem() async throws {
+        let server = try BrowserPrivacyHTTPServer()
+        server.overrideResponse = { _ in
+            (
+                "200 OK", "Content-Type: text/html\r\nSet-Cookie: login=1; Max-Age=86400\r\n",
+                Data("<title>Page</title>".utf8)
+            )
+        }
+        try await server.start()
+        defer { server.stop() }
+
+        let page = try makePage()
+        let signInURL = server.url(host: "127.0.0.1", path: "/sign-in")
+        page.load(signInURL)
+        try await waitUntil(timeout: .seconds(5)) { page.webView.url == signInURL && !page.webView.isLoading }
+        let homeURL = server.url(host: "127.0.0.1", path: "/home")
+        var request = URLRequest(url: homeURL)
+        request.httpShouldHandleCookies = false
+        page.webView.load(request)
+        try await waitUntil(timeout: .seconds(5)) { page.live.documentURL == homeURL && !page.webView.isLoading }
+
+        XCTAssertEqual(server.requests.filter { $0.path == "/home" }.map { $0.headers["cookie"] }, ["login=1"])
+        XCTAssertNil(page.live.failure)
+    }
+
     private func waitUntil(timeout: Duration, condition: @escaping @MainActor () -> Bool) async throws {
         let deadline = ContinuousClock.now + timeout
         while !condition(), ContinuousClock.now < deadline {

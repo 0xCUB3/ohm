@@ -1,0 +1,13 @@
+{
+  "entries": [
+    {
+      "id": "bare-address-keeps-sign-in",
+      "category": "fixed",
+      "message": "Going to youtube.com no longer opens YouTube signed out while you're still signed in to it, which reloading the page didn't fix. The same goes for other sites whose short address leads to their full one. Thanks to Zaahir (@zaahiral).",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    }
+  ]
+}
