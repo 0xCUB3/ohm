@@ -113,11 +113,10 @@ extension BrowserPlatformPage {
             if navigationAction.navigationType == .linkActivated {
                 navigationHistory.recordLink(to: navigationAction.request.url, in: webView.backForwardList)
             }
-            if let url = addressToReopen(for: navigationAction) {
+            if let request = requestToReopen(for: navigationAction) {
                 decisionHandler(.cancel)
-                // The network's answer replaces the redirect WebKit kept. The
-                // cancelled navigation fails late, and must not end this one.
-                activeNavigation = webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
+                // The cancelled navigation fails late, and must not end this one.
+                activeNavigation = webView.load(request)
                 return
             }
             let url = navigationAction.request.url
@@ -147,23 +146,24 @@ extension BrowserPlatformPage {
         decisionHandler(.allow)
     }
 
-    /// The address to open again when `navigationAction` follows a redirect
+    /// The request to start again when `navigationAction` follows a redirect
     /// without cookies, or nil to let it go on. WebKit keeps a permanent
     /// redirect together with the request that met it, so one a script fetched
     /// without cookies, as YouTube's does youtube.com, later sends a visit on
     /// without them too, and the site opens signed out. WebKit fixed this in
     /// 326614@main, so this can go once every system Ohm runs on has that.
     ///
-    /// Only an address Ohm opened starts again, and only once. One a page
-    /// chose goes on as it is: opened as Ohm's own, it would get cookies its
-    /// site withholds from other sites' links.
-    private func addressToReopen(for navigationAction: WKNavigationAction) -> URL? {
-        let request = navigationAction.request
-        if !request.httpShouldHandleCookies, navigationAction.navigationType == .other {
-            return navigationHistory.takeOpening()
+    /// Only a request Ohm opened starts again, and only once. A page's own
+    /// navigation goes on as it is: started by Ohm, it would get cookies its
+    /// site withholds from other sites.
+    private func requestToReopen(for navigationAction: WKNavigationAction) -> URLRequest? {
+        if !navigationAction.request.httpShouldHandleCookies, navigationAction.navigationType == .other {
+            var request = navigationHistory.takeOpening()
+            // The network's answer replaces the redirect WebKit kept.
+            request?.cachePolicy = .reloadIgnoringLocalCacheData
+            return request
         }
-        let isOpening = request.httpMethod == "GET" && request.url == appInitiatedURL
-        navigationHistory.recordOpening(of: isOpening ? request.url : nil)
+        navigationHistory.recordOpening(navigationAction.request, of: appInitiatedURL)
         return nil
     }
 

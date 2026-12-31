@@ -74,7 +74,8 @@ final class BrowserPageNavigationMarkerTests: XCTestCase {
     func testAnAddressOpenedThroughARedirectCachedWithoutCookiesSendsThem() async throws {
         let (server, page) = try await makePageWithARedirectCachedWithoutCookies()
         defer { server.stop() }
-        let opened = server.url(host: "127.0.0.1", path: "/bare")
+        // As the address field gives it, without the slash WebKit adds.
+        let opened = server.url(host: "127.0.0.1", path: "")
         let home = server.url(host: "127.0.0.1", path: "/home")
 
         page.load(opened)
@@ -82,7 +83,9 @@ final class BrowserPageNavigationMarkerTests: XCTestCase {
 
         XCTAssertEqual(server.requests.filter { $0.path == "/home" }.map { $0.headers["cookie"] }, ["login=1"])
         XCTAssertNil(page.live.failure)
-        XCTAssertEqual(page.webView.backForwardList.currentItem?.initialURL, opened)
+        XCTAssertEqual(server.requests.filter { $0.path == "/" }.count, 1, "The address starts again only once.")
+        XCTAssertEqual(
+            page.webView.backForwardList.currentItem?.initialURL, server.url(host: "127.0.0.1", path: "/"))
         XCTAssertEqual(page.webView.backForwardList.backList.map(\.url.path), ["/sign-in"])
 
         page.goBack()
@@ -100,21 +103,22 @@ final class BrowserPageNavigationMarkerTests: XCTestCase {
         _ = try await page.webView.evaluateJavaScript("document.querySelector('a').click()")
         try await waitUntil(timeout: .seconds(5)) { page.webView.url == home && !page.webView.isLoading }
 
-        let requests = server.requests.filter { $0.path == "/home" }
-        XCTAssertEqual(requests.count, 1)
-        XCTAssertNotEqual(requests.first?.headers["sec-fetch-site"], "none")
+        let requests = server.requests.filter { $0.path != "/favicon.ico" }
+        XCTAssertEqual(requests.map(\.path), ["/home"], "The link follows the redirect WebKit kept.")
+        let site = try XCTUnwrap(requests.first?.headers["sec-fetch-site"])
+        XCTAssertNotEqual(site, "none")
     }
 
-    /// A signed-in page whose script fetched `/bare` without cookies, so WebKit
+    /// A signed-in page whose script fetched `/` without cookies, so WebKit
     /// keeps the redirect to `/home`. Only a store on disk keeps one.
     private func makePageWithARedirectCachedWithoutCookies() async throws -> (BrowserPrivacyHTTPServer, BrowserPage) {
         let server = try BrowserPrivacyHTTPServer()
         server.overrideResponse = { request in
-            guard request.path == "/bare" else {
+            guard request.path == "/" else {
                 let cookie = request.path == "/sign-in" ? "Set-Cookie: login=1; Max-Age=86400\r\n" : ""
                 return (
                     "200 OK", "Content-Type: text/html\r\nCache-Control: no-store\r\n\(cookie)",
-                    Data("<title>Page</title><a href='/bare'>Home</a>".utf8)
+                    Data("<title>Page</title><a href='/'>Home</a>".utf8)
                 )
             }
             return ("301 Moved Permanently", "Location: /home\r\nCache-Control: max-age=31536000\r\n", Data())
@@ -136,7 +140,7 @@ final class BrowserPageNavigationMarkerTests: XCTestCase {
         page.load(signIn)
         try await waitUntil(timeout: .seconds(5)) { page.webView.url == signIn && !page.webView.isLoading }
         _ = try await page.webView.callAsyncJavaScript(
-            "await (await fetch('/bare', { credentials: 'omit' })).text()", contentWorld: .page)
+            "await (await fetch('/', { credentials: 'omit' })).text()", contentWorld: .page)
         server.forgetRequests()
         return (server, page)
     }
