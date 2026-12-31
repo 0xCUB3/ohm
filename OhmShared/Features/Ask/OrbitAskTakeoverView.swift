@@ -234,7 +234,8 @@ struct OrbitAskTakeoverView: View {
     private var request: AskTakeoverRequest? { if case .handoff(let request) = session { request } else { nil } }
     private var isLive: Bool { controller.phase == .live || controller.phase == .switching }
     private var mac: String { session.hostName }
-    private var showsPill: Bool { isPillShown || session.isHandoff }
+    /// Watching keeps the way to take control in sight, since clicks do nothing until then.
+    private var showsPill: Bool { isPillShown || session.isHandoff || !controller.isControlling }
 
     private var isConfirmingSignIn: Bool {
         guard let request else { return false }
@@ -368,7 +369,9 @@ struct OrbitAskTakeoverView: View {
                     .transition(.opacity)
                 }
             #endif
-            if let notice = controller.notice {
+            if let notice = controller.isAwaitingControl
+                ? String(localized: "Waiting for someone at \(mac)…") : controller.notice
+            {
                 Text(verbatim: notice)
                     .font(.callout)
                     .multilineTextAlignment(.center)
@@ -392,6 +395,10 @@ struct OrbitAskTakeoverView: View {
         .padding(.top, Self.pillInset)
         .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: isPillShown)
         .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: controller.notice)
+        .animation(
+            OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: controller.isAwaitingControl
+        )
+        .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: controller.isControlling)
         .onAppear(perform: wake)
         .task(
             id: PillRest(
@@ -470,19 +477,22 @@ struct OrbitAskTakeoverView: View {
                     ) { touchMode = touchMode == .touchpad ? .direct : .touchpad }
                 }
                 if horizontalSizeClass == .regular || zoomMode != .fit { sizeControl }
-                // The system's own button, since any other way to the clipboard asks the person first.
-                PasteButton(payloadType: String.self) { texts in
-                    if let text = texts.first { controller.sendText(text) }
-                    wake()
+                // Watching leaves the room to Take Control.
+                if controller.isControlling {
+                    // The system's own button, since any other way to the clipboard asks the person first.
+                    PasteButton(payloadType: String.self) { texts in
+                        if let text = texts.first { controller.sendText(text) }
+                        wake()
+                    }
+                    .labelStyle(.iconOnly).buttonBorderShape(.capsule).tint(.gray)
+                    .disabled(!controller.acceptsInput)
+                    .accessibilityLabel("Send Clipboard")
+                    control(
+                        wantsKeyboard ? "Hide Keyboard" : "Show Keyboard",
+                        symbol: wantsKeyboard ? "keyboard.chevron.compact.down" : "keyboard", isOn: wantsKeyboard
+                    ) { wantsKeyboard.toggle() }
+                    .disabled(!controller.acceptsInput)
                 }
-                .labelStyle(.iconOnly).buttonBorderShape(.capsule).tint(.gray)
-                .disabled(!controller.acceptsInput)
-                .accessibilityLabel("Send Clipboard")
-                control(
-                    wantsKeyboard ? "Hide Keyboard" : "Show Keyboard",
-                    symbol: wantsKeyboard ? "keyboard.chevron.compact.down" : "keyboard", isOn: wantsKeyboard
-                ) { wantsKeyboard.toggle() }
-                .disabled(!controller.acceptsInput)
             #else
                 controlToggle
                 sizeControl
@@ -527,8 +537,9 @@ struct OrbitAskTakeoverView: View {
         control(
             controller.isControlling ? "Only Watch" : "Take Control",
             symbol: controller.isControlling ? "cursorarrow.motionlines" : "eye",
-            isOn: controller.isControlling, showsTitle: horizontalSizeClass != .compact
+            isOn: controller.isControlling, showsTitle: horizontalSizeClass != .compact || !controller.isControlling
         ) { controller.setControlling(!controller.isControlling) }
+        .disabled(controller.isAwaitingControl)
         .accessibilityValue(controller.isControlling ? Text("Controlling") : Text("Watching"))
     }
 

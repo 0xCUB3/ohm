@@ -747,6 +747,25 @@ public actor DeviceLinkHostServer {
         ) { [weak self] in await self?.closeSessionIfCurrent(fingerprint: fingerprint, sessionID: sessionID) }
     }
 
+    /// Has what `peer`'s session sends of live video session `id` go to `handler`.
+    func setMediaHandler(_ handler: (@Sendable (Data?) -> Void)?, for id: UUID, of peer: PeerContext) async -> Bool {
+        guard let entry = activeSessions[peer.publicKeyFingerprint], entry.sessionID == peer.sessionID else {
+            return false
+        }
+        await entry.session.setMediaHandler(handler, for: id)
+        return true
+    }
+
+    /// Sends one frame of live video session `id` to the session it was opened on, while `peer` may still see it.
+    func sendMedia(_ frame: Data, for id: UUID, to peer: PeerContext, purpose: MediaPurpose) async -> Bool {
+        guard
+            let (current, live) = await revalidateSession(
+                fingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID, notifyOnRevoke: true),
+            purpose.isAllowed(for: live)
+        else { return false }
+        return (try? await current.session.sendMedia(frame, for: id)) != nil
+    }
+
     /// Re-reads every connected device's persisted record (e.g., when another process updated it).
     public func refreshPeers() async {
         authorizationGeneration &+= 1

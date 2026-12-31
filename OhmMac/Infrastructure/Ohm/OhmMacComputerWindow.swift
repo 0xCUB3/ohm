@@ -6,6 +6,21 @@ import Synchronization
 
 /// A window as the window server lists it. Shared by computer use and live remote previews.
 struct OhmMacComputerWindow: Equatable {
+    // MARK: - Types
+
+    /// An element on the way up from one to its window, and the window the server draws it in.
+    struct Ancestor {
+        let role: String?
+        let id: CGWindowID?
+
+        init(role: String?, id: CGWindowID?) { (self.role, self.id) = (role, id) }
+
+        init(_ element: AXUIElement) {
+            self.init(
+                role: OhmMacComputer.string(element, kAXRoleAttribute), id: OhmMacComputerSPI.windowID(of: element))
+        }
+    }
+
     // MARK: - Variables
 
     let id: CGWindowID
@@ -14,6 +29,8 @@ struct OhmMacComputerWindow: Equatable {
     let bounds: CGRect
     let title: String?
     let isOnScreen: Bool
+    /// The name of the process it belongs to, which not every process that has windows is an app to give.
+    var owner: String? = nil
 
     var boundsNow: CGRect { Self.listed(.optionIncludingWindow, id).first?.bounds ?? bounds }
     var isAlive: Bool {
@@ -37,6 +54,72 @@ struct OhmMacComputerWindow: Equatable {
     static func eventLocation(for topLeft: CGPoint, primaryScreenHeight: CGFloat? = nil) -> CGPoint {
         let screenH = primaryScreenHeight ?? NSScreen.screens.first?.frame.height ?? 0
         return CGPoint(x: topLeft.x, y: screenH - topLeft.y)
+    }
+
+    /// The window a click at `point`, measured from the top left of the main display, would reach.
+    @MainActor
+    static func hit(at point: CGPoint) -> OhmMacComputerWindow? {
+        let number = NSWindow.windowNumber(at: eventLocation(for: point), belowWindowWithWindowNumber: 0)
+        return CGWindowID(exactly: number).flatMap { listed(.optionIncludingWindow, $0).first }
+    }
+
+    /// The window of app `pid` that has its keyboard, or nil when Accessibility doesn't say. A popover can have it while
+    /// the window it is over counts as the focused one.
+    static func focused(of pid: pid_t) -> OhmMacComputerWindow? {
+        let app = accessibleApp(pid)
+        let element =
+            OhmMacComputer.element(app, kAXFocusedUIElementAttribute)
+            ?? OhmMacComputer.element(app, kAXFocusedWindowAttribute)
+        return element.flatMap(OhmMacComputerSPI.windowID).flatMap { listed(.optionIncludingWindow, $0).first }
+    }
+
+    /// Whether it is a sheet or popover of `window`'s, by what Accessibility says it hangs from. Where it lies says
+    /// nothing, since another window of the app can lie there too.
+    func isAttached(to window: OhmMacComputerWindow) -> Bool {
+        guard pid == window.pid else { return false }
+        let app = Self.accessibleApp(pid)
+        var ancestry: [Ancestor] = []
+        var element = OhmMacComputer.element(app, kAXFocusedUIElementAttribute)
+        while let current = element, ancestry.count < 64 {
+            ancestry.append(Ancestor(current))
+            element = OhmMacComputer.element(current, kAXParentAttribute)
+        }
+        if Self.hangs(id, from: window.id, by: ancestry) { return true }
+        // One without the focus is still among what its window holds.
+        return OhmMacComputer.elements(app, kAXWindowsAttribute)
+            .first { OhmMacComputerSPI.windowID(of: $0) == window.id }
+            .map { OhmMacComputer.elements($0, kAXChildrenAttribute) }?
+            .contains {
+                Self.hangs(id, from: window.id, by: [Ancestor($0), Ancestor(role: kAXWindowRole, id: window.id)])
+            }
+            == true
+    }
+
+    /// Whether the chain from an element up to its window goes through `id` and ends at `window`.
+    static func hangs(_ id: CGWindowID, from window: CGWindowID, by ancestry: [Ancestor]) -> Bool {
+        guard let top = ancestry.firstIndex(where: { $0.role == kAXWindowRole }), ancestry[top].id == window else {
+            return false
+        }
+        return ancestry[..<top].contains { $0.id == id }
+    }
+
+    /// Makes it the main window of the app in front. macOS doesn't let an app in the background bring up another by
+    /// asking for it, but does as Accessibility.
+    @MainActor
+    func bringForward() {
+        guard let app = NSRunningApplication(processIdentifier: pid) else { return }
+        app.activate()
+        _ = OhmMacComputer.set(Self.accessibleApp(pid), kAXFrontmostAttribute, kCFBooleanTrue)
+        OhmMacComputer.shared.raise(self, of: app)
+        if let element = OhmMacComputer.shared.axWindowElement(for: id, pid: pid) {
+            _ = OhmMacComputer.set(element, kAXMainAttribute, kCFBooleanTrue)
+        }
+    }
+
+    private static func accessibleApp(_ pid: pid_t) -> AXUIElement {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        return app
     }
 
     static func onScreen() -> [OhmMacComputerWindow] {
@@ -70,7 +153,8 @@ struct OhmMacComputerWindow: Equatable {
             return OhmMacComputerWindow(
                 id: id, pid: pid, layer: info[kCGWindowLayer as String] as? Int ?? 0, bounds: bounds,
                 title: info[kCGWindowName as String] as? String,
-                isOnScreen: info[kCGWindowIsOnscreen as String] as? Bool ?? false)
+                isOnScreen: info[kCGWindowIsOnscreen as String] as? Bool ?? false,
+                owner: info[kCGWindowOwnerName as String] as? String)
         }
     }
 }

@@ -4,6 +4,7 @@ import CoreMedia
 import CoreVideo
 import CryptoKit
 import Foundation
+import IOKit.pwr_mgt
 import IOSurface
 import OSLog
 import OhmAgentRuntime
@@ -76,9 +77,9 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
         let nowNs = DispatchTime.now().uptimeNanoseconds
         lock.withLock {
             guard var rc = rateController, let session, !invalidated else { return }
-            let result = rc.recordFeedback(feedback, nowNs: nowNs)
+            let isChanged = rc.recordFeedback(feedback, nowNs: nowNs)
             rateController = rc
-            if result.bitrateChanged {
+            if isChanged {
                 targetBitrate = rc.targetBitrate
                 Self.applyBitrate(rc.targetBitrate, to: session)
             }
@@ -328,6 +329,14 @@ struct OhmTakeoverDevice: Sendable {
     }
 }
 
+/// Decides which pictures of a shared display may leave this Mac, off the main actor.
+protocol OhmPictureGuard: AnyObject, Sendable {
+    /// Lets a picture just taken be encoded, or answers nil when it may not be, or not yet.
+    nonisolated func admit() -> UInt64?
+    /// Runs `send` if what `admit` answered still holds, and answers whether that sent it.
+    nonisolated func send(admittedAt ticket: UInt64, _ send: () -> Bool) -> Bool
+}
+
 /// Captures frames from displays, windows, browser tabs, and simulators over one low-latency VideoToolbox pipeline.
 /// Holds zero resources when stopped.
 @MainActor
@@ -350,6 +359,25 @@ final class OhmTakeoverCapture {
         let surface: IOSurfaceRef
     }
 
+    /// Where encoded frames go, and whether there is room for another.
+    private struct Delivery: Sendable {
+        let hasCapacity: @Sendable () -> Bool
+        let emit: @Sendable (OhmTakeoverEncoder.EncodedFrame) -> Bool
+    }
+
+    /// Keeps the displays on while someone elsewhere watches them, for as long as it is kept.
+    private final class AwakeHold {
+        private var id = IOPMAssertionID(kIOPMNullAssertionID)
+
+        init() {
+            IOPMAssertionCreateWithName(
+                kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                "Ohm Screen Sharing" as CFString, &id)
+        }
+
+        deinit { IOPMAssertionRelease(id) }
+    }
+
     private enum Capture {
         case picture(CGImage)
         case sample(OhmTakeoverEncoder.DesktopSample)
@@ -367,24 +395,25 @@ final class OhmTakeoverCapture {
         private var dirty = false
         private var nextIsPaintover = false
         private var refineItem: DispatchWorkItem?
+        private var stallItem: DispatchWorkItem?
         private var invalidated = false
-        private let failed: @Sendable () -> Void
+        private let failed: @Sendable (DesktopOutput, _ byPerson: Bool) -> Void
         var isValid: Bool { lock.withLock { !invalidated } }
 
-        init(failed: @escaping @Sendable () -> Void) { self.failed = failed }
+        init(failed: @escaping @Sendable (DesktopOutput, _ byPerson: Bool) -> Void) { self.failed = failed }
 
         func stream(_ stream: SCStream, didStopWithError error: any Error) {
             let userStopped = (error as? SCStreamError)?.code == .userStopped
             invalidate()
             if !userStopped { OhmTakeoverCapture.logger.error("Capture stream stopped: \(error.localizedDescription)") }
-            failed()
+            failed(self, userStopped)
         }
 
         func invalidate() {
             lock.withLock {
                 invalidated = true
-                refineItem?.cancel()
-                refineItem = nil
+                for item in [refineItem, stallItem] { item?.cancel() }
+                (refineItem, stallItem) = (nil, nil)
                 latest = nil
                 dirty = false
             }
@@ -400,10 +429,8 @@ final class OhmTakeoverCapture {
                     as? [[SCStreamFrameInfo: Any]])?.first,
                 let raw = info[.status] as? Int, let status = SCFrameStatus(rawValue: raw)
             else { return }
-            if status == .blank || status == .suspended || status == .stopped {
-                invalidate()
-                return failed()
-            }
+            if status == .stopped { return stall(for: .seconds(0)) }
+            if status == .blank || status == .suspended { return stall(for: .seconds(1)) }
             guard status == .complete, (info[.dirtyRects] as? NSArray)?.count != 0,
                 let buffer = sampleBuffer.imageBuffer, CVPixelBufferGetIOSurface(buffer) != nil,
                 CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
@@ -411,16 +438,33 @@ final class OhmTakeoverCapture {
             store(.init(buffer: buffer, captureHostTimeNs: DispatchTime.now().uptimeNanoseconds))
         }
 
+        /// The picture went away. Unless another comes within `patience`, the capture has to start over.
+        private func stall(for patience: DispatchTimeInterval) {
+            let item = DispatchWorkItem { [weak self] in
+                guard let self, isValid else { return }
+                invalidate()
+                failed(self, false)
+            }
+            let isFirst = lock.withLock {
+                guard !invalidated, stallItem == nil else { return false }
+                stallItem = item
+                return true
+            }
+            if isFirst { refineQueue.asyncAfter(deadline: .now() + patience, execute: item) }
+        }
+
         func store(_ sample: OhmTakeoverEncoder.DesktopSample) {
             let work = DispatchWorkItem { [weak self] in self?.refine() }
-            lock.withLock {
-                guard !invalidated else { return }
+            let isStored = lock.withLock {
+                guard !invalidated else { return false }
                 latest = sample
                 dirty = true
                 nextIsPaintover = false
-                refineItem?.cancel()
-                refineItem = work
+                for item in [refineItem, stallItem] { item?.cancel() }
+                (refineItem, stallItem) = (work, nil)
+                return true
             }
+            guard isStored else { return }
             refineQueue.asyncAfter(deadline: .now() + .milliseconds(160), execute: work)
             wake.continuation.yield()
         }
@@ -433,6 +477,9 @@ final class OhmTakeoverCapture {
                 wake.continuation.yield()
             }
         }
+
+        /// Puts back what was taken but may not be sent yet.
+        func putBack() { lock.withLock { dirty = latest != nil } }
 
         func takeMarked(force: Bool) -> (sample: OhmTakeoverEncoder.DesktopSample, paintover: Bool)? {
             lock.withLock {
@@ -450,6 +497,8 @@ final class OhmTakeoverCapture {
     fileprivate nonisolated static let logger = Logger(subsystem: "app.ohm.browser", category: "TakeoverCapture")
     private static let fallbackViewport = CGSize(width: 1280, height: 800)
     private static let devicePreviewWidth: CGFloat = 400
+    /// macOS interrupts a capture for reasons that pass, such as a display that changes its mode.
+    private static let restartDelays: [Duration] = [.milliseconds(100), .milliseconds(600), .seconds(2)]
     private nonisolated static let imageContext = CIContext(options: [.cacheIntermediates: false])
 
     // MARK: - Variables
@@ -464,7 +513,11 @@ final class OhmTakeoverCapture {
         set { outputBox.withLock { $0 = newValue } }
     }
     private var desktopConfiguration: SCStreamConfiguration?
+    /// What the stream there is now was made with or changed to, or what the next one starts with.
     private var activeFilter: SCContentFilter?
+    /// Whether that stream runs already. One that is still starting takes no change that can be relied on.
+    private var isStreaming = false
+    private let startCapture: @MainActor (SCStream, SCContentFilter) async throws -> Void
     private var stream: SCStream?
     private var streamTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
@@ -486,107 +539,15 @@ final class OhmTakeoverCapture {
         }
     }
 
-    /// Thread-safe async signal waking the capture loop immediately when QUIC send capacity returns or stops.
-    private final class CapacitySignal: Sendable {
-        private enum WaitSlot {
-            case pending
-            case waiting(CheckedContinuation<Void, Never>)
-            case done
-        }
-
-        private struct State {
-            var signaled = false
-            var nextID: UInt64 = 0
-            var waiters: [UInt64: WaitSlot] = [:]
-        }
-
-        private let state = Mutex(State())
-
-        func clear() {
-            state.withLock { $0.signaled = false }
-        }
-
-        func signal() {
-            let continuations = state.withLock { s -> [CheckedContinuation<Void, Never>] in
-                if s.waiters.isEmpty {
-                    s.signaled = true
-                    return []
-                }
-                s.signaled = false
-                var ready: [CheckedContinuation<Void, Never>] = []
-                for (id, slot) in s.waiters {
-                    switch slot {
-                    case .waiting(let continuation):
-                        ready.append(continuation)
-                        s.waiters[id] = .done
-                    case .pending:
-                        s.waiters[id] = .done
-                    case .done:
-                        break
-                    }
-                }
-                return ready
-            }
-            for continuation in continuations { continuation.resume() }
-        }
-
-        func wait(upTo timeout: Duration) async {
-            let registration: UInt64? = state.withLock { s in
-                if s.signaled || Task.isCancelled {
-                    s.signaled = false
-                    return nil
-                }
-                s.nextID &+= 1
-                let id = s.nextID
-                s.waiters[id] = .pending
-                return id
-            }
-            guard let id = registration else { return }
-            let timer = Task<Void, Never> { [weak self] in
-                try? await Task.sleep(for: timeout)
-                self?.resumeWaiter(id)
-            }
-            defer {
-                timer.cancel()
-                state.withLock { _ = $0.waiters.removeValue(forKey: id) }
-            }
-            await withTaskCancellationHandler {
-                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                    let shouldResumeNow = state.withLock { s -> Bool in
-                        guard case .pending = s.waiters[id] else { return true }
-                        if Task.isCancelled {
-                            s.waiters[id] = .done
-                            return true
-                        }
-                        s.waiters[id] = .waiting(continuation)
-                        return false
-                    }
-                    if shouldResumeNow { continuation.resume() }
-                }
-            } onCancel: { [weak self] in
-                self?.resumeWaiter(id)
-            }
-        }
-
-        private func resumeWaiter(_ id: UInt64) {
-            let continuation: CheckedContinuation<Void, Never>? = state.withLock { s in
-                switch s.waiters[id] {
-                case .waiting(let current):
-                    s.waiters[id] = .done
-                    return current
-                case .pending:
-                    s.waiters[id] = .done
-                    return nil
-                case .done, nil:
-                    return nil
-                }
-            }
-            continuation?.resume()
-        }
-    }
-
     private let forceKey = ForceKeyFlag()
-    private let capacitySignal = CapacitySignal()
+    private var delivery: Delivery?
+    private var awakeHold: AwakeHold?
+    /// Starts since the last picture.
+    private var restarts = 0
+    /// Asked about each picture of a display once it is taken, and again once it is encoded.
+    private var pictureGuard: (any OhmPictureGuard)?
+    private var media: MediaHostSession?
+    private var awaitsCapacity = false
     var onFailure: (@MainActor () -> Void)?
     private var maxWidth: CGFloat
     private var maxHeight: CGFloat?
@@ -610,15 +571,21 @@ final class OhmTakeoverCapture {
         if case .browserPage(let page) = source { return page.committedNavigationCount }
         return nil
     }
-    var isActive: Bool { !isStopped && desktopOutput?.isValid != false }
+    var isActive: Bool { !isStopped }
+    /// Whether any picture of it ever reached the viewer.
+    var hasDelivered: Bool { media?.hasDelivered == true }
 
     // MARK: - Initializers
 
     init(
         source: Source, maxWidth: CGFloat, maxHeight: CGFloat? = nil,
-        audience: SecretFieldCover.Audience = .anyone
+        audience: SecretFieldCover.Audience = .anyone,
+        startCapture: @escaping @MainActor (SCStream, SCContentFilter) async throws -> Void = { stream, _ in
+            try await stream.startCapture()
+        }
     ) {
         self.source = source
+        self.startCapture = startCapture
         self.audience = audience
         self.maxWidth = max(320, min(3840, maxWidth))
         self.maxHeight = maxHeight.map { max(240, min(3840, $0)) }
@@ -630,36 +597,32 @@ final class OhmTakeoverCapture {
 
     // MARK: - Actions - Lifecycle
 
-    /// Starts the low-latency H.264 capture loop off the main actor for QUIC delivery.
+    /// Starts the low-latency H.264 capture loop off the main actor. A display asks `pictureGuard` about each picture,
+    /// and holds one back until `retryPicture` when it may not go out yet.
     func startFast(
         targetFPS: Int,
+        pictureGuard: (any OhmPictureGuard)? = nil,
         hasCapacity: @escaping @Sendable () -> Bool,
         onFrame: @escaping @Sendable (OhmTakeoverEncoder.EncodedFrame) -> Bool
     ) {
-        guard !isStopped, captureTask == nil else {
+        guard !isStopped, delivery == nil else {
             if isStopped { onFailure?() }
             return
         }
         self.targetFPS = targetFPS >= 120 ? 120 : 60
+        self.pictureGuard = pictureGuard
+        let delivery = Delivery(hasCapacity: hasCapacity, emit: onFrame)
+        self.delivery = delivery
         switch source {
         case .desktop(let filter):
-            let output = DesktopOutput { [weak self] in Task { @MainActor in self?.streamFailed() } }
-            startSCStream(filter: filter, output: output, hasCapacity: hasCapacity, emitFast: onFrame)
+            awakeHold = AwakeHold()
+            // It may have been replaced while the media session opened.
+            startSCStream(filter: activeFilter ?? filter)
         case .appWindow(let usedApp, let window):
-            guard CGPreflightScreenCaptureAccess() else { return streamFailed() }
-            let output = DesktopOutput { [weak self] in Task { @MainActor in self?.streamFailed() } }
-            desktopOutput = output
-            streamTask = Task { [weak self] in
-                guard let self else { return }
-                do {
-                    let filter = try await OhmWindowPictures.filter(of: window)
-                    guard !Task.isCancelled, !self.isStopped else { return }
-                    usedApp?.setRemoteStreamActive(true)
-                    self.startSCStream(filter: filter, output: output, hasCapacity: hasCapacity, emitFast: onFrame)
-                } catch {
-                    self.streamFailed()
-                }
-            }
+            guard CGPreflightScreenCaptureAccess() else { return fail() }
+            awakeHold = AwakeHold()
+            usedApp?.setRemoteStreamActive(true)
+            startWindowStream(window)
         case .browserPage(let page):
             let size =
                 page.viewportSize.width >= 320 && page.viewportSize.height >= 240
@@ -668,56 +631,85 @@ final class OhmTakeoverCapture {
             OhmPagePreviewCoordinator.shared.registerLiveDirtyListener(id: liveDirtyID, page: page) { [weak self] in
                 self?.nudge()
             }
-            captureTask = Task { [weak self] in await self?.runLoop(hasCapacity: hasCapacity, emitFast: onFrame) }
+            captureTask = Task { [weak self] in await self?.runLoop(delivery) }
         case .device:
-            captureTask = Task { [weak self] in await self?.runLoop(hasCapacity: hasCapacity, emitFast: onFrame) }
+            captureTask = Task { [weak self] in await self?.runLoop(delivery) }
         }
     }
 
-    private func startSCStream(
-        filter: SCContentFilter, output: DesktopOutput,
-        hasCapacity: @escaping @Sendable () -> Bool,
-        emitFast: @escaping @Sendable (OhmTakeoverEncoder.EncodedFrame) -> Bool
-    ) {
+    private func startWindowStream(_ window: OhmMacComputerWindow) {
+        streamTask = Task { [weak self] in
+            let filter = try? await OhmWindowPictures.filter(of: window)
+            guard let self, !Task.isCancelled, !isStopped else { return }
+            if let filter { startSCStream(filter: filter) } else { restart() }
+        }
+    }
+
+    private func startSCStream(filter: SCContentFilter) {
+        guard let delivery else { return }
+        let output = DesktopOutput { [weak self] output, byPerson in
+            Task { @MainActor in
+                guard let self, self.desktopOutput === output else { return }
+                if byPerson { self.fail() } else { self.restart() }
+            }
+        }
         desktopOutput = output
-        activeFilter = filter
+        (activeFilter, isStreaming) = (filter, false)
         let config = SCStreamConfiguration()
         configureSize(config, filter: filter)
         config.minimumFrameInterval = CMTime(value: 1, timescale: Int32(targetFPS))
         config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-        config.queueDepth = 2
+        config.queueDepth = 5
         config.showsCursor = true
         config.capturesAudio = false
         let scStream = SCStream(filter: filter, configuration: config, delegate: output)
         desktopConfiguration = config
         stream = scStream
+        forceKey.set()
         streamTask = Task { [weak self] in
             guard let self else { return }
             do {
                 try scStream.addStreamOutput(output, type: .screen, sampleHandlerQueue: sampleQueue)
-                try await scStream.startCapture()
-                if isStopped { try? await scStream.stopCapture() }
+                try await startCapture(scStream, filter)
+                if stream === scStream { isStreaming = true } else { try? await scStream.stopCapture() }
             } catch {
-                streamFailed()
+                if stream === scStream { restart() }
             }
         }
         let encoder = self.encoder
         let fps = self.targetFPS
         let forceKey = self.forceKey
+        let pictureGuard = self.pictureGuard
         captureTask = Task.detached(priority: .userInteractive) { [weak self, weak output] in
             guard let output else { return }
             var currentFPS = fps
             var drops = 0
+            var isFirst = true
             for await _ in output.wake.stream {
                 guard !Task.isCancelled, output.isValid else { return }
-                guard hasCapacity(), let taken = output.takeMarked(force: forceKey.value) else { continue }
+                guard delivery.hasCapacity(), let taken = output.takeMarked(force: forceKey.value) else { continue }
+                let ticket = pictureGuard?.admit()
+                guard pictureGuard == nil || ticket != nil else {
+                    output.putBack()
+                    continue
+                }
+                if isFirst { await self?.captured(output) }
+                isFirst = false
                 let force = forceKey.take()
                 let frame = await encoder.encode(
                     taken.sample, fps: currentFPS, forceKeyFrame: force, paintover: taken.paintover && !force)
                 guard !Task.isCancelled, output.isValid else { return }
                 if let frame {
                     drops = 0
-                    if !emitFast(frame) { forceKey.set() }
+                    let isSent =
+                        if let pictureGuard, let ticket {
+                            pictureGuard.send(admittedAt: ticket) { delivery.emit(frame) }
+                        } else { delivery.emit(frame) }
+                    // The next one can't build on what never went out.
+                    if !isSent {
+                        forceKey.set()
+                        output.putBack()
+                    }
                 } else {
                     drops += 1
                     if drops < 5 {
@@ -737,20 +729,75 @@ final class OhmTakeoverCapture {
         }
     }
 
-    nonisolated func recordFeedback(_ feedback: MediaFeedback) {
-        encoder.recordFeedback(feedback)
-        if feedback.requestKeyFrame {
-            forceKey.set()
-            outputBox.withLock { $0 }?.wake.continuation.yield()
+    private func captured(_ output: DesktopOutput) { if desktopOutput === output { restarts = 0 } }
+
+    /// Starts a display's or window's capture over after macOS interrupted it. The session ends only when that keeps
+    /// failing.
+    private func restart() {
+        guard !isStopped else { return }
+        guard restarts < Self.restartDelays.count else { return fail() }
+        let delay = Self.restartDelays[restarts]
+        restarts += 1
+        endSCStream()
+        streamTask = Task { [weak self] in
+            guard (try? await Task.sleep(for: delay)) != nil, let self, !isStopped else { return }
+            switch source {
+            case .desktop(let filter): startSCStream(filter: activeFilter ?? filter)
+            case .appWindow(_, let window):
+                OhmWindowPictures.invalidateFilter(for: window.id)
+                startWindowStream(window)
+            case .browserPage, .device: break
+            }
         }
     }
 
-    nonisolated func signalCapacity() {
-        outputBox.withLock { $0 }?.wake.continuation.yield()
-        capacitySignal.signal()
+    private func endSCStream() {
+        streamTask?.cancel()
+        captureTask?.cancel()
+        (streamTask, captureTask) = (nil, nil)
+        desktopOutput?.invalidate()
+        let ended = stream
+        (desktopOutput, desktopConfiguration, stream) = (nil, nil, nil)
+        if let ended { Task { try? await ended.stopCapture() } }
     }
 
-    private func streamFailed() {
+    /// Shows what `filter` does from when this returns, or throws and leaves the one before. With `discardingPictures`, no
+    /// picture made with that one goes out any more. Those under way say nothing of which filter made them, so then a
+    /// stream of its own starts for the new one, as it does when the one there is hasn't started yet.
+    func replaceFilter(_ filter: SCContentFilter, discardingPictures: Bool) async throws {
+        guard !isStopped, let current = stream else {
+            // The next stream starts with it.
+            activeFilter = filter
+            return
+        }
+        guard isStreaming, !discardingPictures else {
+            endSCStream()
+            return startSCStream(filter: filter)
+        }
+        try await current.updateContentFilter(filter)
+        // Another stream took its place meanwhile, with the filter before.
+        guard stream === current else { throw CancellationError() }
+        activeFilter = filter
+        forceKey.set()
+        if let config = desktopConfiguration, configureSize(config, filter: filter) { applyConfiguration() }
+    }
+
+    nonisolated func recordFeedback(_ feedback: MediaFeedback) {
+        encoder.recordFeedback(feedback)
+        if feedback.requestKeyFrame { forceKey.set() }
+        signalCapacity()
+    }
+
+    /// There may be room for a frame again.
+    nonisolated func signalCapacity() {
+        retryPicture()
+        Task { @MainActor [weak self] in if self?.awaitsCapacity == true { self?.sleepTask?.cancel() } }
+    }
+
+    /// Looks again at a picture that was held back.
+    nonisolated func retryPicture() { outputBox.withLock { $0 }?.wake.continuation.yield() }
+
+    private func fail() {
         guard !isStopped else { return }
         stop()
         onFailure?()
@@ -759,20 +806,31 @@ final class OhmTakeoverCapture {
     private func stepDownSCStreamFrameRate(to fps: Int) {
         guard !isStopped, targetFPS > fps else { return }
         targetFPS = fps
-        guard let config = desktopConfiguration, let stream else { return }
+        guard let config = desktopConfiguration else { return }
         config.minimumFrameInterval = CMTime(value: 1, timescale: Int32(fps))
+        applyConfiguration()
+    }
+
+    private func applyConfiguration() {
+        guard let config = desktopConfiguration, let stream else { return }
         Task { [weak self] in
-            do { try await stream.updateConfiguration(config) } catch { self?.streamFailed() }
+            do { try await stream.updateConfiguration(config) } catch {
+                if self?.stream === stream { self?.restart() }
+            }
         }
     }
 
-    private func configureSize(_ config: SCStreamConfiguration, filter: SCContentFilter) {
+    /// Fits `config` to the viewer, and answers whether that changed its size.
+    @discardableResult
+    private func configureSize(_ config: SCStreamConfiguration, filter: SCContentFilter) -> Bool {
         let size = filter.contentRect.size
         let widthScale = maxWidth / max(1, size.width)
         let heightScale = maxHeight.map { $0 / max(1, size.height) } ?? .greatestFiniteMagnitude
         let scale = min(CGFloat(filter.pointPixelScale), widthScale, heightScale)
+        let previous = (config.width, config.height)
         config.width = max(2, Int(size.width * scale) / 2 * 2)
         config.height = max(2, Int(size.height * scale) / 2 * 2)
+        return previous != (config.width, config.height)
     }
 
     func updateViewport(width: CGFloat, height: CGFloat? = nil) {
@@ -787,11 +845,8 @@ final class OhmTakeoverCapture {
         guard abs(clampedW - maxWidth) >= 24 || heightChanged else { return }
         maxWidth = clampedW
         maxHeight = clampedH ?? maxHeight
-        if let filter = activeFilter, let config = desktopConfiguration, let stream {
-            configureSize(config, filter: filter)
-            Task { [weak self] in
-                do { try await stream.updateConfiguration(config) } catch { self?.streamFailed() }
-            }
+        if let filter = activeFilter, let config = desktopConfiguration, configureSize(config, filter: filter) {
+            applyConfiguration()
         }
         requestKeyFrame()
     }
@@ -813,12 +868,8 @@ final class OhmTakeoverCapture {
         var isAuthorized: Bool { state.withLock { $0.authorized } }
         func revoke() { state.withLock { $0.authorized = false } }
         func setFocused(_ focused: Bool) { state.withLock { $0.focused = focused } }
-        func setGeneration(_ generation: Int) {
-            state.withLock {
-                $0.generation = UInt32(max(1, generation))
-                $0.sequence = 0
-            }
-        }
+        /// Frames go on being counted from where they were, so no acknowledgment of one from before fits one after.
+        func setGeneration(_ generation: Int) { state.withLock { $0.generation = UInt32(max(1, generation)) } }
         func nextMeta() -> (UInt32, UInt32, Bool)? {
             state.withLock { s in
                 guard s.authorized else { return nil }
@@ -829,69 +880,61 @@ final class OhmTakeoverCapture {
         }
     }
 
-    /// Starts the shared QUIC media pipeline off the main actor (zero per-frame `@MainActor` hops).
+    /// Opens a media session of its own for `peer` and feeds it off the main actor. Only this capture can send into it.
     func startMediaSession(
-        requestedMaxFPS: Int?,
-        fastState: FastMediaState,
-        checkAuthorized: @escaping @Sendable () -> Bool = { true },
+        for peer: PeerContext, purpose: MediaPurpose, requestedMaxFPS: Int?, fastState: FastMediaState,
+        pictureGuard: (any OhmPictureGuard)? = nil,
         onClosed: @escaping @Sendable () -> Void
     ) async -> MediaSessionOffer? {
         let hostMaxFPS = NSScreen.screens.map(\.maximumFramesPerSecond).max() ?? 60
         let targetFPS = min(requestedMaxFPS ?? 60, hostMaxFPS) >= 120 ? 120 : 60
-        guard
-            let offer = await MediaQUICHost.shared.openSession(
-                maxFPS: targetFPS, codec: .h264,
-                onConnected: { [weak self] in
-                    self?.forceKey.set()
-                    self?.signalCapacity()
-                },
-                onFeedback: { [weak self] feedback in self?.recordFeedback(feedback) },
-                onClosed: onClosed)
-        else { return nil }
-        startFast(
-            targetFPS: targetFPS,
-            hasCapacity: {
-                fastState.isAuthorized && checkAuthorized()
-                    && (!MediaQUICHost.shared.isConnected || MediaQUICHost.shared.hasSendCapacity)
+        let opened = await MediaHost.shared.open(
+            for: peer, purpose: purpose, maxFPS: targetFPS, codec: .h264,
+            onConnected: { [weak self] in
+                self?.forceKey.set()
+                self?.signalCapacity()
             },
-            onFrame: { [weak self] encoded in
-                guard MediaQUICHost.shared.isConnected, let (gen, seq, focused) = fastState.nextMeta() else {
-                    return false
-                }
-                let frame = MediaFrame(
-                    codec: .h264, isKeyFrame: encoded.isKeyFrame, textInputFocused: focused,
-                    width: encoded.width, height: encoded.height, geometryGeneration: gen, sequence: seq,
-                    captureHostTimeNs: encoded.captureHostTimeNs, parameterSets: encoded.parameterSets,
-                    payload: encoded.payload)
-                return MediaQUICHost.shared.sendFrame(frame) { [weak self] in self?.signalCapacity() }
+            onFeedback: { [weak self] feedback in self?.recordFeedback(feedback) },
+            onClosed: onClosed)
+        guard let session = opened else { return nil }
+        guard !isStopped else {
+            session.close()
+            return nil
+        }
+        media = session
+        startFast(
+            targetFPS: targetFPS, pictureGuard: pictureGuard,
+            hasCapacity: { fastState.isAuthorized && session.hasCapacity },
+            onFrame: { encoded in
+                guard let (gen, seq, focused) = fastState.nextMeta() else { return false }
+                return session.send(
+                    MediaFrame(
+                        codec: .h264, isKeyFrame: encoded.isKeyFrame, textInputFocused: focused,
+                        width: encoded.width, height: encoded.height, geometryGeneration: gen, sequence: seq,
+                        captureHostTimeNs: encoded.captureHostTimeNs, parameterSets: encoded.parameterSets,
+                        payload: encoded.payload))
             })
-        return offer
+        return session.offer
+    }
+
+    /// Ends the media session at once, so nothing more leaves this Mac even before the capture stops.
+    func closeMedia() {
+        media?.close()
+        media = nil
     }
 
     func stop() {
         guard !isStopped else { return }
         isStopped = true
-        signalCapacity()
+        closeMedia()
         shownFingerprint = nil
         shownDeviceFrame = nil
-        streamTask?.cancel()
-        streamTask = nil
         sleepTask?.cancel()
         sleepTask = nil
-        captureTask?.cancel()
-        captureTask = nil
-        desktopOutput?.invalidate()
-        desktopOutput = nil
-        desktopConfiguration = nil
+        endSCStream()
         activeFilter = nil
+        awakeHold = nil
         encoder.invalidate()
-        let activeStream = stream
-        stream = nil
-        if let activeStream {
-            Task {
-                try? await activeStream.stopCapture()
-            }
-        }
         switch source {
         case .browserPage(let page):
             OhmPagePreviewCoordinator.shared.unregisterLiveDirtyListener(id: liveDirtyID)
@@ -1039,14 +1082,10 @@ final class OhmTakeoverCapture {
 
     // MARK: - Actions - Tab & Simulator Capture Loop (60 fps)
 
-    private func runLoop(
-        hasCapacity: @escaping @Sendable () -> Bool,
-        emitFast: @escaping @Sendable (OhmTakeoverEncoder.EncodedFrame) -> Bool
-    ) async {
+    private func runLoop(_ delivery: Delivery) async {
         let activeInterval: Duration = .nanoseconds(16_666_667)
-        let initialCapacityBackoff: Duration = .milliseconds(8)
-        let maximumCapacityBackoff: Duration = .milliseconds(100)
-        var capacityBackoff = initialCapacityBackoff
+        /// An acknowledgment ends the wait early.
+        let capacityWait: Duration = .milliseconds(100)
         var sentFirst = false
         var drops = 0
         var paintoverDue: ContinuousClock.Instant?
@@ -1054,13 +1093,12 @@ final class OhmTakeoverCapture {
         var lastSample: OhmTakeoverEncoder.DesktopSample?
 
         while !Task.isCancelled && !isStopped {
-            capacitySignal.clear()
-            if !hasCapacity() {
-                await capacitySignal.wait(upTo: capacityBackoff)
-                capacityBackoff = min(maximumCapacityBackoff, capacityBackoff * 2)
+            if !delivery.hasCapacity() {
+                awaitsCapacity = true
+                await rest(until: .now + capacityWait)
+                awaitsCapacity = false
                 continue
             }
-            capacityBackoff = initialCapacityBackoff
             let started = ContinuousClock.now
             let captureNs = DispatchTime.now().uptimeNanoseconds
             let currentBounds = bounds
@@ -1082,7 +1120,7 @@ final class OhmTakeoverCapture {
                 } else {
                     refined = nil
                 }
-                if let frame = refined, !isStopped, !Task.isCancelled { _ = emitFast(frame) }
+                if let frame = refined, !isStopped, !Task.isCancelled { _ = delivery.emit(frame) }
                 continue
             }
 
@@ -1113,7 +1151,7 @@ final class OhmTakeoverCapture {
 
             if let frame = encoded, !isStopped, !Task.isCancelled {
                 drops = 0
-                if emitFast(frame) {
+                if delivery.emit(frame) {
                     sentFirst = true
                     lastActivity = .now
                     paintoverDue = .now + .milliseconds(160)
@@ -1144,13 +1182,18 @@ final class OhmTakeoverCapture {
                 if interval == activeInterval {
                     try? await Task.sleep(until: nextDeadline, clock: .continuous)
                 } else {
-                    let sleeper = Task<Void, Never> { try? await Task.sleep(until: nextDeadline, clock: .continuous) }
-                    sleepTask = sleeper
-                    await sleeper.value
-                    sleepTask = nil
+                    await rest(until: nextDeadline)
                 }
             }
         }
+    }
+
+    /// Sleeps until `deadline`, or until something happens.
+    private func rest(until deadline: ContinuousClock.Instant) async {
+        let sleeper = Task<Void, Never> { try? await Task.sleep(until: deadline, clock: .continuous) }
+        sleepTask = sleeper
+        await sleeper.value
+        sleepTask = nil
     }
 
     private func pace(after quiet: Duration, activeInterval: Duration) -> Duration {

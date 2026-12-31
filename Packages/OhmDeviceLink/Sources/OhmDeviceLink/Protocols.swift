@@ -324,6 +324,33 @@ public enum LinkWireMessage: Codable, Sendable, Equatable {
     case pong(Date)
     case goodbye(reason: String)
     case link(LinkRequestMessage)
+    /// A piece of the live video session `id`, or of what its viewer answers. Its bytes go over as they are.
+    case media(id: UUID, Data)
+
+    // MARK: - Static Variables
+
+    /// No JSON begins with it.
+    private static let mediaTag: UInt8 = 0x00
+
+    // MARK: - Actions
+
+    func encoded() throws -> Data {
+        guard case .media(let id, let bytes) = self else { return try DeviceLinkCodec.encode(self) }
+        var data = Data(capacity: 17 + bytes.count)
+        data.append(Self.mediaTag)
+        withUnsafeBytes(of: id.uuid) { data.append(contentsOf: $0) }
+        data.append(bytes)
+        return data
+    }
+
+    static func decoded(from data: Data) throws -> LinkWireMessage {
+        guard data.first == mediaTag else { return try DeviceLinkCodec.decode(LinkWireMessage.self, from: data) }
+        let body = data.dropFirst()
+        guard let id = MediaSessionOffer.linkID(for: Data(body.prefix(MediaWire.tokenBytes))) else {
+            throw DeviceLinkError.invalidFrame("media frame too short")
+        }
+        return .media(id: id, Data(body.dropFirst(MediaWire.tokenBytes)))
+    }
 }
 
 /// Canonical Device Link storage shared by `Ohm.app` and headless `ohmd`.

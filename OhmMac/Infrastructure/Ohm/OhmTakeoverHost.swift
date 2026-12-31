@@ -7,7 +7,7 @@ import OhmDeviceLink
 import OhmDeviceLinkHost
 import Synchronization
 
-/// Shared QUIC live-stream session state for both `OhmTakeoverHost` and `OhmScreenShareHost`.
+/// Shared live-stream session state for both `OhmTakeoverHost` and `OhmScreenShareHost`.
 /// Owns input serialization, focus tracking, geometry updates, response building, and immediate access-loss halt.
 @MainActor
 final class OhmLiveStream {
@@ -21,7 +21,6 @@ final class OhmLiveStream {
     var generation: Int
     var lastHeartbeat = ContinuousClock.Instant.now
     var lastContentSize: CGSize
-    var usesQUIC = false
     private(set) var isApplying = false
     private(set) var focus: OhmTakeoverFocus?
     private var applyWaiters: [CheckedContinuation<Void, Never>] = []
@@ -132,23 +131,19 @@ final class OhmLiveStream {
         return await body()
     }
 
-    // MARK: - Actions - QUIC & Revocation
+    // MARK: - Actions - Video & Revocation
 
-    func startQUIC(
-        requestedMaxFPS: Int?,
-        checkAuthorized: @escaping @Sendable () -> Bool = { true },
-        onClosed: @escaping @Sendable () -> Void
+    /// Starts this stream's own media session. Nil when it couldn't start or the stream closed meanwhile.
+    func startMedia(
+        for peer: PeerContext, purpose: MediaPurpose, requestedMaxFPS: Int?,
+        pictureGuard: (any OhmPictureGuard)? = nil, onClosed: @escaping @Sendable () -> Void
     ) async -> MediaSessionOffer? {
-        guard
-            let offer = await capture.startMediaSession(
-                requestedMaxFPS: requestedMaxFPS, fastState: fastState,
-                checkAuthorized: checkAuthorized, onClosed: onClosed)
-        else { return nil }
-        usesQUIC = true
-        return offer
+        await capture.startMediaSession(
+            for: peer, purpose: purpose, requestedMaxFPS: requestedMaxFPS, fastState: fastState,
+            pictureGuard: pictureGuard, onClosed: onClosed)
     }
 
-    /// Immediately halts the QUIC stream when any observed authorization condition flips (e.g. Space lock).
+    /// Immediately halts the video when any observed authorization condition flips (e.g. Space lock).
     func observeAccess(
         allowed: @escaping @MainActor () -> Bool,
         onRevoked: @escaping @MainActor () -> Void
@@ -164,7 +159,7 @@ final class OhmLiveStream {
                     continuation.finish()
                 }
                 guard ok else {
-                    self.haltQUIC()
+                    self.haltMedia()
                     onRevoked()
                     return
                 }
@@ -173,12 +168,9 @@ final class OhmLiveStream {
         }
     }
 
-    func haltQUIC() {
+    private func haltMedia() {
         fastState.revoke()
-        if usesQUIC {
-            usesQUIC = false
-            MediaQUICHost.shared.closeSession()
-        }
+        capture.closeMedia()
     }
 
     func close() {
@@ -186,7 +178,7 @@ final class OhmLiveStream {
         isClosed = true
         revocationTask?.cancel()
         revocationTask = nil
-        haltQUIC()
+        haltMedia()
         focus?.stop()
         input.releaseHeldInputs(on: target)
         capture.stop()
@@ -198,7 +190,7 @@ final class OhmLiveStream {
 
 /// Host-side coordinator for remote Live Page takeover and per-thread remote agent surfaces.
 /// Enforces `LinkedTakeoverGate` on every open, input batch, disconnect, lock, and completion,
-/// and streams video strictly over an authenticated QUIC media session.
+/// and streams video strictly over a media session of its own.
 @MainActor
 final class OhmTakeoverHost {
     // MARK: - Actions - Authorization
@@ -323,6 +315,7 @@ final class OhmTakeoverHost {
 
     private unowned let application: BrowserMacApplication
     private let bridge: OhmDeviceLinkBridge
+    private let sessions: OhmLiveSessions
     private let ask: @MainActor () -> AskSessionStore?
     private weak var server: DeviceLinkHostServer?
     private var active: ActiveSession?
@@ -332,11 +325,12 @@ final class OhmTakeoverHost {
     // MARK: - Initializers
 
     init(
-        application: BrowserMacApplication, bridge: OhmDeviceLinkBridge,
+        application: BrowserMacApplication, bridge: OhmDeviceLinkBridge, sessions: OhmLiveSessions,
         ask: @escaping @MainActor () -> AskSessionStore?
     ) {
         self.application = application
         self.bridge = bridge
+        self.sessions = sessions
         self.ask = ask
     }
 
@@ -646,6 +640,9 @@ final class OhmTakeoverHost {
 
     private func open(_ request: TakeoverOpenRequest, peer: PeerContext) async throws -> TakeoverOpenResponse {
         guard let server else { throw DeviceLinkError.transportClosed }
+        guard (request.mediaVersion ?? 0) >= MediaWire.version else {
+            throw DeviceLinkError.requestFailed("Update Ohm on this device to open Live Page.")
+        }
         let devices = await Self.devices(of: request.target.chatID)
         guard let store = ask(), let thread = store.thread(request.target.chatID), thread.hostDeviceID == nil else {
             throw DeviceLinkError.requestFailed("That chat isn’t available on this Mac.")
@@ -682,6 +679,10 @@ final class OhmTakeoverHost {
         }
         if case .tab(_, _, let page) = session.target.source { page.isWatchedRemotely = true }
         active = session
+        sessions.begin(takeoverID) { [weak self, weak session] in
+            Task { @MainActor in if let session { await self?.endSession(session, reason: .sessionReplaced) } }
+        }
+        if case .app = session.target.source { session.input.watchLocalInput() }
 
         showHostNotice(for: session)
         startWatchdog(for: session)
@@ -691,20 +692,19 @@ final class OhmTakeoverHost {
                 await self.endSession(session, reason: .hostStopped)
             }
         }
-        guard (request.mediaVersion ?? 0) >= MediaWire.version,
-            let mediaOffer = await session.stream.startQUIC(
-                requestedMaxFPS: request.maxFPS,
-                onClosed: { [weak self, weak session] in
-                    Task { @MainActor in
-                        guard let self, let session, self.active === session, session.stream.usesQUIC else { return }
-                        await self.endSession(session, reason: .disconnected, notifyPeer: false)
-                    }
-                })
-        else {
+        let offer = await session.stream.startMedia(
+            for: peer, purpose: .livePage, requestedMaxFPS: request.maxFPS,
+            onClosed: { [weak self, weak session] in
+                Task { @MainActor in
+                    guard let self, let session, self.active === session else { return }
+                    await self.endSession(session, reason: .disconnected, notifyPeer: false)
+                }
+            })
+        guard let offer, active === session else {
             await endSession(session, reason: .hostStopped)
             throw DeviceLinkError.requestFailed("Could not start the Live Page video stream.")
         }
-        // Immediately halt QUIC when a Space locks, Private Browsing starts, or the thread stops being shareable.
+        // Immediately halt the video when a Space locks, Private Browsing starts, or the thread stops being shareable.
         session.stream.observeAccess(
             allowed: { [weak self, weak session] in
                 guard let self, let session, self.active === session else { return false }
@@ -723,7 +723,7 @@ final class OhmTakeoverHost {
             contentWidth: Int(size.width.rounded()), contentHeight: Int(size.height.rounded()),
             siteHost: resolved.target.siteHost, title: resolved.target.title,
             hostName: await bridge.identity().name, isWaitingApproval: resolved.isWaitingApproval,
-            signInNeed: resolved.signInNeed, targetKind: resolved.target.kind, media: mediaOffer)
+            signInNeed: resolved.signInNeed, targetKind: resolved.target.kind, media: offer)
     }
 
     private func update(_ request: TakeoverUpdateRequest, peer: PeerContext) async -> TakeoverUpdateResponse {
@@ -744,18 +744,17 @@ final class OhmTakeoverHost {
         if !events.isEmpty {
             return await session.stream.withSerializedInput {
                 guard active === session, await authorize(session, peer: peer) else { return denied }
-                let applied = await session.input.apply(events, to: session.target.inputTarget) {
+                let rejection = await session.input.apply(events, to: session.target.inputTarget) {
                     await self.checkDevice(of: session)
                     guard await self.authorize(session, peer: peer) else { return false }
                     session.checkSize()
                     return session.gate.authorizeInput(
                         sameTarget: true, sameGeneration: request.geometryGeneration == session.geometryGeneration)
                 }
-                guard applied else {
-                    session.input.releaseActiveInputs(on: session.target.inputTarget)
-                    return .init(
-                        accepted: false, geometryGeneration: session.geometryGeneration,
-                        rejectedStaleGeometry: request.geometryGeneration != session.geometryGeneration)
+                if let rejection {
+                    let isStale = request.geometryGeneration != session.geometryGeneration
+                    return .rejected(
+                        isStale ? .staleGeometry : rejection, geometryGeneration: session.geometryGeneration)
                 }
                 if events.contains(where: OhmTakeoverInput.canMoveFocus) { session.stream.focus?.inputMovedFocus() }
                 session.capture.nudge()
@@ -934,6 +933,7 @@ final class OhmTakeoverHost {
     private func endSession(_ session: ActiveSession, reason: TakeoverEndReason, notifyPeer: Bool = true) async {
         guard active === session else { return }
         active = nil
+        sessions.finish(session.takeoverID)
         if case .tab(_, _, let page) = session.target.source { page.isWatchedRemotely = false }
         session.watchdogTask?.cancel()
         session.watchdogTask = nil

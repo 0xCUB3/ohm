@@ -264,6 +264,29 @@ public struct TakeoverClipboardPayload: Codable, Sendable, Equatable {
     }
 }
 
+/// Why the host didn't act on input it was sent. The stream goes on.
+public enum TakeoverInputRejection: String, Codable, Sendable, Equatable, Error {
+    /// Someone at the host is using it right now.
+    case localActivity
+    /// It would have gone to a window or app that is left out of the picture.
+    case protectedTarget
+    /// macOS keeps typing from other apps out of the field that has the focus.
+    case secureInput
+    case accessibilityMissing
+    /// The viewer only watches.
+    case notControlling
+    /// What was shown changed size or was replaced since.
+    case staleGeometry
+    /// It has no place on what is shown, or that couldn't be brought to the front.
+    case invalidTarget
+    /// It was understood, and what is shown didn't take it.
+    case eventFailed
+    /// What is shown has nothing like it, as a phone has no function keys.
+    case unsupported
+    /// What is shown is still at it, so nothing says yet whether it was done. It goes on, and what comes next may be sent.
+    case unfinished
+}
+
 public struct TakeoverUpdateResponse: Codable, Sendable, Equatable {
     public let accepted: Bool
     public let geometryGeneration: Int
@@ -289,6 +312,8 @@ public struct TakeoverUpdateResponse: Codable, Sendable, Equatable {
     public let cursorShape: TakeoverCursorShape?
     /// Optional clipboard update from the host when in control mode.
     public let clipboard: TakeoverClipboardPayload?
+    /// Why `accepted` is false, when input was why.
+    public let inputRejection: TakeoverInputRejection?
 
     public init(
         accepted: Bool, geometryGeneration: Int, textInputFocused: Bool = false, rejectedStaleGeometry: Bool = false,
@@ -296,7 +321,8 @@ public struct TakeoverUpdateResponse: Codable, Sendable, Equatable {
         textInputKind: TakeoverFieldKind? = nil, textInputHasUsername: Bool? = nil,
         textInputHasPassword: Bool? = nil, textInputBlocked: Bool? = nil,
         siteHost: String? = nil, siteOrigin: String? = nil, supportsCredentialFill: Bool? = nil,
-        cursorShape: TakeoverCursorShape? = nil, clipboard: TakeoverClipboardPayload? = nil
+        cursorShape: TakeoverCursorShape? = nil, clipboard: TakeoverClipboardPayload? = nil,
+        inputRejection: TakeoverInputRejection? = nil
     ) {
         (self.accepted, self.geometryGeneration, self.textInputFocused, self.rejectedStaleGeometry) = (
             accepted, geometryGeneration, textInputFocused, rejectedStaleGeometry
@@ -306,7 +332,14 @@ public struct TakeoverUpdateResponse: Codable, Sendable, Equatable {
         )
         (self.textInputHasUsername, self.textInputHasPassword) = (textInputHasUsername, textInputHasPassword)
         (self.siteHost, self.siteOrigin, self.supportsCredentialFill) = (siteHost, siteOrigin, supportsCredentialFill)
-        (self.cursorShape, self.clipboard) = (cursorShape, clipboard)
+        (self.cursorShape, self.clipboard, self.inputRejection) = (cursorShape, clipboard, inputRejection)
+    }
+
+    /// The answer to input that wasn't acted on.
+    public static func rejected(_ reason: TakeoverInputRejection, geometryGeneration: Int) -> Self {
+        Self(
+            accepted: false, geometryGeneration: geometryGeneration, rejectedStaleGeometry: reason == .staleGeometry,
+            inputRejection: reason)
     }
 
     public init(from decoder: Decoder) throws {
@@ -327,6 +360,7 @@ public struct TakeoverUpdateResponse: Codable, Sendable, Equatable {
         supportsCredentialFill = try container.decodeIfPresent(Bool.self, forKey: .supportsCredentialFill)
         cursorShape = try? container.decodeIfPresent(TakeoverCursorShape.self, forKey: .cursorShape)
         clipboard = try? container.decodeIfPresent(TakeoverClipboardPayload.self, forKey: .clipboard)
+        inputRejection = try? container.decodeIfPresent(TakeoverInputRejection.self, forKey: .inputRejection)
     }
 }
 

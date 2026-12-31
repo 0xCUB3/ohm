@@ -721,7 +721,9 @@ public enum BrowserComputerAppProtection: Sendable, Equatable {
     ]
     private static let refusedNames: Set<String> = [
         "ohm", "passwords", "keychain access", "securityagent", "loginwindow", "1password", "1password 7", "bitwarden",
-        "dashlane", "lastpass", "keepassxc", "strongbox",
+        "dashlane", "lastpass", "keepassxc", "strongbox", "enpass", "nordpass", "proton pass",
+        "keeper password manager", "proton authenticator", "authy", "authy desktop", "ente auth", "2fas", "otp auth",
+        "step two",
     ]
     private static let alwaysAskBundles = [
         "com.apple.terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "net.kovidgoyal.kitty", "org.alacritty",

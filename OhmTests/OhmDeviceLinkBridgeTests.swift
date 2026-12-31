@@ -7,6 +7,8 @@ import OhmAgentRuntime
 import OhmCore
 import OhmDeviceLink
 import OhmDeviceLinkHost
+import ScreenCaptureKit
+import Synchronization
 import XCTest
 
 @testable import Ohm
@@ -582,7 +584,7 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
 
     func testStoppedDesktopCannotReuseALateSampleForAForcedKeyFrame() async throws {
         // Desktop refinement passes carry paintover = true; initial motion frame does not.
-        let output = OhmTakeoverCapture.DesktopOutput(failed: {})
+        let output = OhmTakeoverCapture.DesktopOutput(failed: { _, _ in })
         var buffer: CVPixelBuffer?
         XCTAssertEqual(CVPixelBufferCreate(nil, 16, 16, kCVPixelFormatType_32BGRA, nil, &buffer), kCVReturnSuccess)
         let sample = OhmTakeoverEncoder.DesktopSample(buffer: try XCTUnwrap(buffer))
@@ -701,9 +703,12 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         queue.append(.init(kind: .keyDown, keyCode: 7))
         queue.append(.init(kind: .pointerMove, u: 0.8, v: 0.1))
         queue.relinquishControl()
-        XCTAssertEqual(queue.takeBatch(desktop: true), [.init(kind: .keyUp, keyCode: 4)])
         XCTAssertEqual(
-            queue.takeBatch(desktop: true), [.init(kind: .pointerUp, u: 0.2, v: 0.5, button: 0, clickCount: 1)])
+            queue.takeBatch(desktop: true),
+            [
+                .init(kind: .keyUp, keyCode: 4),
+                .init(kind: .pointerUp, u: 0.2, v: 0.5, button: 0, clickCount: 1),
+            ])
         XCTAssertNil(queue.takeBatch(desktop: true))
     }
 
@@ -762,99 +767,371 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         for waiting in asked.dropFirst(2) { waiting.resume(returning: nil) }
     }
 
-    func testDesktopIgnoresWindowServerOverlaysButBlocksOhmAndUnapprovedWindows() {
-        let protection = OhmScreenShareHost.DesktopProtection(approved: [:])
-        let point = CGPoint(x: 20, y: 20)
-        let rect = CGRect(x: 0, y: 0, width: 100, height: 100)
-        var snapshot = OhmScreenShareHost.DesktopProtection.Snapshot()
-        snapshot.recordWindow(
-            CGRect(origin: point, size: CGSize(width: 16, height: 16)), ownerName: "Window Server",
-            hasApplication: false, included: false)
-        snapshot.recordWindow(rect, ownerName: "Editor", hasApplication: true, included: true)
-        XCTAssertTrue(protection.accepts(snapshot))
-        XCTAssertTrue(protection.permits(point))
-
-        var impostor = OhmScreenShareHost.DesktopProtection.Snapshot()
-        impostor.recordWindow(rect, ownerName: "Window Server", hasApplication: true, included: false)
-        impostor.windows += snapshot.windows
-        XCTAssertTrue(protection.accepts(impostor))
-        XCTAssertFalse(protection.permits(point))
-
-        var menu = OhmScreenShareHost.DesktopProtection.Snapshot()
-        menu.recordOhmWindow(42, bounds: rect, layer: NSWindow.Level.popUpMenu.rawValue, protected: nil)
-        menu.windows += snapshot.windows
-        XCTAssertTrue(protection.accepts(menu))
-        XCTAssertFalse(protection.permits(point))
-        XCTAssertTrue(protection.accepts(snapshot))
-        snapshot.recordOhmWindow(43, bounds: rect, layer: 0, protected: false)
-        XCTAssertTrue(protection.accepts(snapshot))
-        snapshot.recordOhmWindow(43, bounds: rect, layer: 0, protected: true)
-        XCTAssertFalse(protection.accepts(snapshot))
+    func testOnlyTheNewestLiveSessionStaysAndAnEndedOneTakesNothingWithIt() {
+        let sessions = OhmLiveSessions()
+        let (screen, page) = (UUID(), UUID())
+        var ended: [UUID] = []
+        func begin(_ id: UUID) { sessions.begin(id) { ended.append(id) } }
+        begin(screen)
+        // Another source of the same share isn't another session.
+        begin(screen)
+        XCTAssertEqual(ended, [])
+        begin(page)
+        XCTAssertEqual(ended, [screen])
+        sessions.finish(screen)
+        begin(screen)
+        XCTAssertEqual(ended, [screen, page])
+        sessions.finish(screen)
+        begin(page)
+        XCTAssertEqual(ended, [screen, page])
     }
 
-    func testDesktopReleasesOnlyHeldInputsToOriginalRecipientAfterRevocation() async throws {
-        let recipient = NSRunningApplication.current
-        var focused: NSRunningApplication? = recipient
-        var posted: [(event: CGEvent, pid: pid_t?)] = []
-        let input = OhmTakeoverInput(
+    /// A password manager or a private window that opens while a display is shared is left out of it, and the share goes
+    /// on. An app that opens, and Ohm's ordinary windows, show and take clicks.
+    func testProtectedWindowsLeaveASharedDesktopWithoutEndingIt() async throws {
+        let ohm = getpid()
+        func window(_ id: CGWindowID, _ pid: pid_t, layer: Int = 0) -> OhmMacComputerWindow {
+            OhmMacComputerWindow(
+                id: id, pid: pid, layer: layer, bounds: CGRect(x: 0, y: 0, width: 100, height: 100), title: nil,
+                isOnScreen: true, owner: pid == 1 ? "Window Server" : "App")
+        }
+        let (menuBar, editor, vault, newApp) = (window(1, 1, layer: 24), window(2, 20), window(3, 30), window(4, 40))
+        let (page, settings, late) = (window(5, ohm), window(6, ohm), window(7, 70))
+        let screen = Mutex([menuBar, editor])
+        var front = editor
+        var updates = 0
+        let gate = AsyncSignal()
+        let shield = OhmDesktopShield(
             desktop: .init(
-                frontmostApplication: { focused }, isTrusted: { true }, post: { posted.append(($0, $1)) }))
+                windows: { screen.withLock { $0 } },
+                windowAt: { point in point.y < 5 ? menuBar : screen.withLock { $0.last } },
+                typingTargets: { [front.pid] }, keyWindow: { front.id },
+                bounds: { CGRect(x: 0, y: 0, width: 100, height: 100) },
+                isRefused: { pid, _ in [vault.pid, late.pid].contains(pid) },
+                showsOhmWindow: { $0.id == page.id }))
+        var retries = 0
+        shield.start(
+            covering: .init(hiddenApps: [ohm], bounds: CGRect(x: 0, y: 0, width: 100, height: 100)),
+            update: {
+                updates += 1
+                let shown = screen.withLock { $0 }
+                await gate.wait()
+                return .init(
+                    hiddenApps: Set([ohm] + [vault, late].filter(shown.contains).map(\.pid)),
+                    exceptions: shown.contains(page) ? [page.id] : [],
+                    bounds: CGRect(x: 0, y: 0, width: 100, height: 100))
+            }, retryPicture: { retries += 1 })
+        defer { shield.stop() }
+        func isSent(within limit: Duration = .seconds(2)) async -> Bool {
+            await waitUntil(timeout: limit) { shield.admit() != nil }
+        }
+        let center = OhmTakeoverInput.Destination.pointer(CGPoint(x: 50, y: 50))
+        XCTAssertNotNil(shield.admit())
+        XCTAssertNil(shield.rejection(of: center))
+
+        // Any other app that opens shows as soon as it has been looked at.
+        screen.withLock { $0.append(newApp) }
+        XCTAssertNil(shield.admit())
+        let showsNewApp = await isSent()
+        XCTAssertTrue(showsNewApp)
+        XCTAssertNil(shield.rejection(of: center))
+        XCTAssertEqual(updates, 0)
+
+        // No picture goes out with a protected window until the filter leaves it out.
+        screen.withLock { $0.append(vault) }
+        front = vault
+        let leaks = await isSent(within: .milliseconds(500))
+        XCTAssertFalse(leaks)
+        XCTAssertEqual(updates, 1)
+        // Another one opens before the filter for the first is there, and gets a filter of its own.
+        screen.withLock { $0.insert(late, at: 0) }
+        await gate.open()
+        let goesOn = await isSent()
+        XCTAssertTrue(goesOn)
+        XCTAssertGreaterThan(retries, 0)
+        XCTAssertTrue(shield.applied.hides(vault) && shield.applied.hides(late))
+        XCTAssertEqual(shield.rejection(of: center), .protectedTarget)
+        XCTAssertEqual(shield.rejection(of: .keyboard), .protectedTarget)
+        XCTAssertEqual(shield.rejection(of: .pointer(CGPoint(x: 50, y: 2))), .protectedTarget)
+
+        // It goes, and everything is as before.
+        screen.withLock { _ = $0.removeLast() }
+        front = editor
+        let isBack = await isSent()
+        XCTAssertTrue(isBack)
+        XCTAssertNil(shield.rejection(of: center))
+        XCTAssertNil(shield.rejection(of: .pointer(CGPoint(x: 50, y: 2))))
+        XCTAssertNil(shield.rejection(of: .keyboard))
+
+        // Ohm's own windows are hidden until known to be ordinary, so Settings needs no new filter.
+        let before = updates
+        screen.withLock { $0.append(settings) }
+        front = settings
+        let hidesSettings = await isSent()
+        XCTAssertTrue(hidesSettings)
+        XCTAssertEqual(updates, before)
+        XCTAssertEqual(shield.rejection(of: center), .protectedTarget)
+        XCTAssertEqual(shield.rejection(of: .keyboard), .protectedTarget)
+        screen.withLock { $0.append(page) }
+        front = page
+        let showsPage = await waitUntil(timeout: .seconds(2)) { shield.applied.exceptions == [page.id] }
+        XCTAssertTrue(showsPage)
+        XCTAssertNotNil(shield.admit())
+        XCTAssertNil(shield.rejection(of: center))
+        XCTAssertNil(shield.rejection(of: .keyboard))
+
+        shield.stop()
+        XCTAssertNil(shield.admit())
+    }
+
+    /// A window that turns private keeps its ID. Nothing taken before leaves from that moment on, encoded or not, and
+    /// pictures go out again only once a new filter made them.
+    func testAWindowThatTurnsPrivateStopsWhatWasTakenBefore() async {
+        let access = TestAccessFlag()
+        let bounds = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let page = OhmMacComputerWindow(
+            id: 5, pid: getpid(), layer: 0, bounds: bounds, title: nil, isOnScreen: true)
+        let gate = AsyncSignal()
+        var updates = 0
+        let shield = OhmDesktopShield(
+            desktop: .init(
+                windows: { [page] }, windowAt: { _ in page }, typingTargets: { [page.pid] }, keyWindow: { page.id },
+                bounds: { bounds }, isRefused: { _, _ in false }, showsOhmWindow: { _ in access.allowed }))
+        shield.start(
+            covering: .init(hiddenApps: [page.pid], exceptions: [page.id], bounds: bounds),
+            update: {
+                updates += 1
+                XCTAssertTrue(shield.discardsPictures)
+                await gate.wait()
+                return .init(hiddenApps: [page.pid], exceptions: access.allowed ? [page.id] : [], bounds: bounds)
+            }, retryPicture: {})
+        defer { shield.stop() }
+        guard let taken = shield.admit() else { return XCTFail("An ordinary window shows.") }
+        XCTAssertTrue(shield.send(admittedAt: taken) { true })
+
+        access.allowed = false
+        XCTAssertNil(shield.admit())
+        var left = false
+        func sendTaken() -> Bool {
+            shield.send(admittedAt: taken) {
+                left = true
+                return true
+            }
+        }
+        XCTAssertFalse(sendTaken())
+
+        let isUpdating = await waitUntil(timeout: .seconds(2)) { updates == 1 }
+        XCTAssertTrue(isUpdating)
+        // It is ordinary again before the filter changed, and what was taken meanwhile may still show it.
+        access.allowed = true
+        try? await Task.sleep(for: .milliseconds(300))
+        XCTAssertNil(shield.admit())
+        await gate.open()
+        let goesOn = await waitUntil(timeout: .seconds(2)) { shield.admit() != nil }
+        XCTAssertTrue(goesOn)
+        XCTAssertFalse(sendTaken())
+        XCTAssertFalse(left)
+    }
+
+    /// While a filter changes to show a window, that window turning private waits for the change, whichever filter it is
+    /// that shows by then.
+    func testAWindowThatTurnsPrivateWhileTheFilterChangesStaysOut() async {
+        let access = TestAccessFlag()
+        let bounds = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let page = OhmMacComputerWindow(
+            id: 5, pid: getpid(), layer: 0, bounds: bounds, title: nil, isOnScreen: true)
+        let (shows, hides) = (AsyncSignal(), AsyncSignal())
+        var discards: [Bool] = []
+        let shield = OhmDesktopShield(
+            desktop: .init(
+                windows: { [page] }, windowAt: { _ in page }, typingTargets: { [page.pid] }, keyWindow: { page.id },
+                bounds: { bounds }, isRefused: { _, _ in false }, showsOhmWindow: { _ in access.allowed }))
+        shield.start(
+            covering: .init(hiddenApps: [page.pid], bounds: bounds),
+            update: {
+                discards.append(shield.discardsPictures)
+                let exceptions: Set<CGWindowID> = access.allowed ? [page.id] : []
+                await (discards.count == 1 ? shows : hides).wait()
+                return .init(hiddenApps: [page.pid], exceptions: exceptions, bounds: bounds)
+            }, retryPicture: {})
+        defer { shield.stop() }
+        let isUpdating = await waitUntil(timeout: .seconds(2)) { discards.count == 1 }
+        XCTAssertTrue(isUpdating)
+        XCTAssertNotNil(shield.admit())
+        access.allowed = false
+        let escapes = await waitUntil(timeout: .milliseconds(500)) { shield.admit() != nil }
+        XCTAssertFalse(escapes)
+        await shows.open()
+        let hidesIt = await waitUntil(timeout: .seconds(2)) { discards == [false, true] }
+        XCTAssertTrue(hidesIt)
+        XCTAssertNil(shield.admit())
+        await hides.open()
+        let goesOn = await waitUntil(timeout: .seconds(2)) { shield.admit() != nil }
+        XCTAssertTrue(goesOn)
+        XCTAssertTrue(shield.applied.hides(page))
+    }
+
+    /// Allowing control once is good for the share it was for and one after it dropped, if anyone watched it at all.
+    func testControlAllowedOnceIsKeptForOneReconnectAtMost() {
+        func peer(_ key: String) -> PeerContext {
+            PeerContext(
+                peerID: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!, peerName: "Phone",
+                peerKind: .iPhone, publicKeyFingerprint: key, effectiveScope: .approve)
+        }
+        let start = ContinuousClock.now
+        let phone = peer("key")
+        var allowance = OhmReconnectAllowance()
+        XCTAssertNil(allowance.take(for: phone, now: start))
+        // Someone said yes, and nothing was ever shown.
+        allowance.shareDropped(with: .consented, hasStreamed: false, of: phone, now: start)
+        XCTAssertFalse(allowance.covers(phone, now: start))
+
+        allowance.shareDropped(with: .consented, hasStreamed: true, of: phone, now: start)
+        XCTAssertFalse(allowance.covers(peer("other"), now: start))
+        XCTAssertTrue(allowance.covers(phone, now: start + .seconds(59)))
+        // Looking at it once it ran out forgets it, so an earlier clock doesn't bring it back.
+        XCTAssertFalse(allowance.covers(phone, now: start + .seconds(60)))
+        XCTAssertFalse(allowance.covers(phone, now: start))
+
+        allowance.shareDropped(with: .consented, hasStreamed: true, of: phone, now: start)
+        let control = allowance.take(for: phone, now: start + .seconds(30))
+        XCTAssertEqual(control, .kept)
+        XCTAssertNil(allowance.take(for: phone, now: start + .seconds(30)))
+        // The share it was used for leaves none, however long it ran.
+        for hasStreamed in [false, true] {
+            allowance.shareDropped(with: .kept, hasStreamed: hasStreamed, of: phone, now: start + .seconds(31))
+            XCTAssertFalse(allowance.covers(phone, now: start + .seconds(31)))
+        }
+
+        allowance.shareDropped(with: .consented, hasStreamed: true, of: phone, now: start)
+        allowance.discard(for: UUID())
+        XCTAssertTrue(allowance.covers(phone, now: start))
+        allowance.discard()
+        XCTAssertFalse(allowance.covers(phone, now: start))
+    }
+
+    /// Resizing starts a new generation and no new count, so a late acknowledgment never fits a frame sent since.
+    func testFramesAreCountedOnAcrossAResize() throws {
+        let state = OhmTakeoverCapture.FastMediaState()
+        var frames: [(generation: UInt32, sequence: UInt32)] = []
+        for generation in 1...3 {
+            state.setGeneration(generation)
+            for _ in 0..<2 {
+                let meta = try XCTUnwrap(state.nextMeta())
+                frames.append((meta.0, meta.1))
+            }
+        }
+        XCTAssertEqual(frames.map(\.generation), [1, 1, 2, 2, 3, 3])
+        XCTAssertEqual(frames.map(\.sequence), [1, 2, 3, 4, 5, 6])
+    }
+
+    /// A display's filter can be replaced before its stream starts and while it does. What runs in the end always has
+    /// the newest.
+    func testADisplayStartsWithTheFilterItWasLastGiven() async throws {
+        let filters = (0..<4).map { _ in SCContentFilter() }
+        let opened = AsyncSignal()
+        var started: [SCContentFilter] = []
+        let capture = OhmTakeoverCapture(
+            source: .desktop(filters[0]), maxWidth: 640,
+            startCapture: { _, filter in
+                started.append(filter)
+                await opened.wait()
+            })
+        defer { capture.stop() }
+        // The media session is still opening.
+        try await capture.replaceFilter(filters[1], discardingPictures: false)
+        capture.startFast(targetFPS: 60, hasCapacity: { false }, onFrame: { _ in false })
+        let starts = await waitUntil(timeout: .seconds(2)) { started.count == 1 }
+        XCTAssertTrue(starts)
+        // The stream is still starting, so it can't be relied on to take a change.
+        try await capture.replaceFilter(filters[2], discardingPictures: false)
+        let startsOver = await waitUntil(timeout: .seconds(2)) { started.count == 2 }
+        XCTAssertTrue(startsOver)
+        await opened.open()
+        try await Task.sleep(for: .milliseconds(100))
+        try await capture.replaceFilter(filters[3], discardingPictures: true)
+        let startsFresh = await waitUntil(timeout: .seconds(2)) { started.count == 3 }
+        XCTAssertTrue(startsFresh)
+        XCTAssertTrue(zip(started, filters.dropFirst()).allSatisfy { $0 === $1 })
+    }
+
+    func testDesktopReleasesOnlyHeldInputsWhereTheyWereLastAllowed() async throws {
+        var posted: [CGEvent] = []
+        let input = OhmTakeoverInput(
+            desktop: .init(isTrusted: { true }, isSecureInputActive: { false }, post: { posted.append($0) }))
         let target = OhmTakeoverInput.Target.display(CGMainDisplayID())
-        input.permitsDesktopEvent = { _, _ in true }
+        input.desktopGate = { _ in nil }
         for event in [
             TakeoverInputEvent(kind: .keyDown, keyCode: 4),
             .init(kind: .pointerDown, u: 0.2, v: 0.5),
             .init(kind: .pointerMove, u: 0.4, v: 0.6),
         ] {
-            let accepted = await input.apply([event], to: target)
-            XCTAssertTrue(accepted)
+            let rejection = await input.apply([event], to: target)
+            XCTAssertNil(rejection)
         }
         let point = input.lastPointerPoint
-        focused = nil
-        input.permitsDesktopEvent = { _, _ in false }
-        let accepted = await input.apply([.init(kind: .pointerUp, u: 0.9, v: 0.9)], to: target)
-        XCTAssertFalse(accepted)
-        input.releaseDesktopInputs()
+        // Dragging over what is private and letting go there drops nothing on it.
+        input.desktopGate = { _ in .protectedTarget }
+        let moved = await input.apply([.init(kind: .pointerMove, u: 0.8, v: 0.8)], to: target)
+        XCTAssertEqual(moved, .protectedTarget)
+        XCTAssertEqual(posted.count, 3)
+        let dropped = await input.apply([.init(kind: .pointerUp, u: 0.9, v: 0.9)], to: target)
+        XCTAssertEqual(dropped, .protectedTarget)
         input.releaseHeldInputs(on: target)
 
-        XCTAssertEqual(
-            posted.map { $0.event.type }, [.keyDown, .leftMouseDown, .leftMouseDragged, .leftMouseUp, .keyUp])
-        let mouseUp = try XCTUnwrap(posted.first { $0.event.type == .leftMouseUp })
-        XCTAssertEqual(mouseUp.event.location, point)
-        XCTAssertNil(mouseUp.pid)
-        let keyUp = try XCTUnwrap(posted.first { $0.event.type == .keyUp })
-        XCTAssertEqual(keyUp.pid, recipient.processIdentifier)
-        XCTAssertEqual(keyUp.event.getIntegerValueField(.keyboardEventKeycode), 4)
+        XCTAssertEqual(posted.map(\.type), [.keyDown, .leftMouseDown, .leftMouseDragged, .leftMouseUp, .keyUp])
+        let mouseUp = try XCTUnwrap(posted.first { $0.type == .leftMouseUp })
+        XCTAssertEqual(mouseUp.location, point)
+        XCTAssertEqual(posted.last?.getIntegerValueField(.keyboardEventKeycode), 4)
     }
 
-    func testDesktopRefusesInputAfterFocusChangesOrAProtectedWindowAppears() async {
-        let protection = OhmScreenShareHost.DesktopProtection(approved: [:])
-        let rect = CGRect(x: 0, y: 0, width: 100, height: 100)
-        XCTAssertTrue(protection.accepts(.init(windows: [(rect, false), (rect, true)])))
-        XCTAssertFalse(protection.permits(CGPoint(x: 20, y: 20)))
-        XCTAssertTrue(protection.accepts(.init()))
-        XCTAssertFalse(protection.accepts(.init(protectedWindows: [123: 456])))
-        XCTAssertFalse(protection.accepts(.init()))
+    /// A click takes one update, a system shortcut reaches the session with its modifier, and what isn't acted on says
+    /// why.
+    func testDesktopTakesAPressWithItsReleaseAndSaysWhyItRefuses() async {
+        var posted: [CGEvent] = []
+        var isTrusted = true
+        var isSecure = false
+        let input = OhmTakeoverInput(
+            desktop: .init(
+                isTrusted: { isTrusted }, isSecureInputActive: { isSecure }, post: { posted.append($0) }))
+        let target = OhmTakeoverInput.Target.display(CGMainDisplayID())
+        let click = [
+            TakeoverInputEvent(kind: .pointerDown, u: 0.5, v: 0.5), .init(kind: .pointerUp, u: 0.5, v: 0.5),
+        ]
+        let ungated = await input.apply(click, to: target)
+        XCTAssertEqual(ungated, .protectedTarget)
+        input.desktopGate = { _ in nil }
+        let clicked = await input.apply(click, to: target)
+        XCTAssertNil(clicked)
+        XCTAssertEqual(posted.map(\.type), [.leftMouseDown, .leftMouseUp])
 
-        let input = OhmTakeoverInput()
-        var attempts = 0
-        input.permitsDesktopEvent = { _, _ in
-            attempts += 1
-            return attempts == 1
-        }
-        for change in [
-            TakeoverInputEvent(kind: .keyDown, keyCode: 48, modifiers: .command),
-            TakeoverInputEvent(kind: .pointerDown, u: 0.5, v: 0.5),
-        ] {
-            let applied = await input.apply([change, .init(kind: .text, text: "private")], to: .display(0))
-            XCTAssertFalse(applied)
-        }
-        XCTAssertEqual(attempts, 0)
-        // An empty move has no native effect. A changed destination must still block the next event.
-        let blocked = await input.apply(
-            [.init(kind: .pointerMove), .init(kind: .text, text: "private")], to: .display(0))
-        XCTAssertFalse(blocked)
-        XCTAssertEqual(attempts, 2)
+        posted = []
+        // What follows a press may land in whatever it brought to the front, so it waits for the next update.
+        let blind = await input.apply(click + [.init(kind: .text, text: "private")], to: target)
+        XCTAssertEqual(blind, .invalidTarget)
+        XCTAssertTrue(posted.isEmpty)
+
+        let switched = await input.apply(
+            [
+                .init(kind: .keyDown, keyCode: 48, modifiers: .command),
+                .init(kind: .keyUp, keyCode: 48, modifiers: .command),
+            ], to: target)
+        XCTAssertNil(switched)
+        XCTAssertEqual(posted.map { $0.getIntegerValueField(.keyboardEventKeycode) }, [55, 48, 48, 55])
+        XCTAssertTrue(posted[1].flags.contains(.maskCommand))
+        XCTAssertFalse(posted[3].flags.contains(.maskCommand))
+
+        isSecure = true
+        let secret = await input.apply([.init(kind: .text, text: "a")], to: target)
+        XCTAssertEqual(secret, .secureInput)
+        isSecure = false
+        input.noteLocalInput()
+        let busy = await input.apply(click, to: target)
+        XCTAssertEqual(busy, .localActivity)
+        isTrusted = false
+        let untrusted = await input.apply(click, to: target)
+        XCTAssertEqual(untrusted, .accessibilityMissing)
+        XCTAssertEqual(posted.count, 4)
     }
 
     func testViewerInputRequiresAnUninterruptedCurrentPicture() {
@@ -903,10 +1180,13 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         queue.append(.init(kind: .pointerMove, u: 0.7, v: 0.7, button: 0))
         queue.append(.init(kind: .pointerUp, u: 0.7, v: 0.7, button: 0, clickCount: 1))
 
+        queue.append(.init(kind: .pointerDown, u: 0.7, v: 0.7, button: 0, clickCount: 2))
+        queue.append(.init(kind: .pointerUp, u: 0.7, v: 0.7, button: 0, clickCount: 2))
+
+        // A press goes with its release in one round trip, and the next press in another.
         XCTAssertEqual(
-            queue.takeBatch(desktop: true)?.map(\.kind), [.pointerMove, .pointerDown])
-        XCTAssertEqual(
-            queue.takeBatch(desktop: true)?.map(\.kind), [.pointerMove, .pointerUp])
+            queue.takeBatch(desktop: true)?.map(\.kind), [.pointerMove, .pointerDown, .pointerMove, .pointerUp])
+        XCTAssertEqual(queue.takeBatch(desktop: true)?.map(\.kind), [.pointerDown, .pointerUp])
         XCTAssertNil(queue.takeBatch(desktop: true))
 
         // Jittery trackpad momentum scrolls merge smoothly without dropping fractional deltas.
@@ -1206,6 +1486,43 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         }
     #endif
 
+    /// Stopping a Live Page that another took the place of leaves the other's video alone.
+    func testALateStopLeavesTheNextLivePageItsVideo() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "ohm-late-stop-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let host = DeviceIdentity(name: "Mac mini", kind: .macDesktop, isIsolated: true)
+        let mac = ScriptedDeviceMac(host: host, stopCounter: StopCounter(), opened: AsyncSignal())
+        let bridge = OhmDeviceLinkBridge(archive: .init(url: dir.appending(path: "paired.json")), lanTransport: mac)
+        bridge.remember(
+            LinkedDevice(
+                id: host.deviceID, name: host.name, kind: host.kind, publicKeyFingerprint: host.fingerprint,
+                publicKeyData: host.publicKeyData, grantedScope: .approve))
+        let jpeg = try makeMockPhoneJPEG(width: 402, height: 874, title: "Ohm", subtitle: "iOS")
+        let request = TakeoverOpenRequest(target: .chat(chatID: UUID()), viewportWidth: 400, viewportHeight: 800)
+        func open(_ frames: FrameCounter) async throws -> (TakeoverOpenResponse, AsyncStream<TakeoverStreamEvent>) {
+            await mac.setFrame(jpeg, width: 402, height: 874)
+            return try await bridge.openTakeover(
+                request, on: host.deviceID,
+                onMediaFrame: { _ in
+                    frames.count.withLock { $0 += 1 }
+                    return true
+                })
+        }
+        let (oldFrames, newFrames) = (FrameCounter(), FrameCounter())
+        let (old, oldEvents) = try await open(oldFrames)
+        let (new, newEvents) = try await open(newFrames)
+        XCTAssertNotEqual(old.takeoverID, new.takeoverID)
+        let shows = await waitUntil(timeout: .seconds(5)) { newFrames.count.withLock { $0 } == 1 }
+        XCTAssertTrue(shows)
+        try await bridge.stopTakeover(.init(takeoverID: old.takeoverID), on: host.deviceID)
+        await mac.sendAgain()
+        let goesOn = await waitUntil(timeout: .seconds(5)) { newFrames.count.withLock { $0 } == 2 }
+        XCTAssertTrue(goesOn)
+        try await bridge.stopTakeover(.init(takeoverID: new.takeoverID), on: host.deviceID)
+        withExtendedLifetime((oldEvents, newEvents)) {}
+    }
+
     func testScreenShareDisconnectBeforeFirstPictureStopsInsteadOfRetryingForever() async throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: "ohm-screen-retry-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -1242,36 +1559,55 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         XCTAssertEqual(openCalls, 1)
     }
 
-    func testOpenScreenShareFailsExplicitlyWhenRemoteHostIsMissing() async throws {
-        let dir = FileManager.default.temporaryDirectory.appending(path: "ohm-screen-nohost-\(UUID().uuidString)")
+    /// Watching turns into controlling on the stream that is up. A picture that comes back the same as before ends the
+    /// interruption it came after.
+    func testControlAndRecoveryKeepTheStreamThatIsUp() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "ohm-screen-mode-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-
-        let host = DeviceIdentity(name: "NoHost Mac", kind: .macDesktop, isIsolated: true)
-        let mac = ScriptedScreenShareMac(host: host, remoteHost: nil, emitImmediateDisconnect: false)
+        let context = try XCTUnwrap(
+            CGContext(
+                data: nil, width: 640, height: 360, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let picture = await OhmTakeoverEncoder().encodeImage(
+            try XCTUnwrap(context.makeImage()), forceKeyFrame: true)
+        let host = DeviceIdentity(name: "Studio Mac", kind: .macDesktop, isIsolated: true)
+        let mac = ScriptedScreenShareMac(
+            host: host, remoteHost: "127.0.0.1", emitImmediateDisconnect: false, picture: try XCTUnwrap(picture))
         let bridge = OhmDeviceLinkBridge(archive: .init(url: dir.appending(path: "paired.json")), lanTransport: mac)
         bridge.remember(
             LinkedDevice(
                 id: host.deviceID, name: host.name, kind: host.kind, publicKeyFingerprint: host.fingerprint,
                 publicKeyData: host.publicKeyData, grantedScope: .approve))
+        let controller = AskTakeoverController(bridge: bridge)
+        let session = AskLiveSession.screen(
+            AskScreenRequest(hostDeviceID: host.deviceID, hostName: host.name, windowID: nil))
+        controller.start(session)
+        let isWatching = await waitUntil(timeout: .seconds(5)) { controller.phase == .live && controller.hasPicture }
+        XCTAssertTrue(isWatching)
+        XCTAssertFalse(controller.isControlling || controller.acceptsInput)
 
-        let request = try await bridge.requestScreenShare(on: host.deviceID, mode: .view)
-        let grantID = try XCTUnwrap(request.grantID)
-        let sources = try await bridge.screenShareSources(on: host.deviceID, grantID: grantID)
-        let display = try XCTUnwrap(sources.displays.first)
-
-        do {
-            _ = try await bridge.openScreenShare(
-                on: host.deviceID,
-                request: ScreenShareOpenRequest(
-                    grantID: grantID, catalogID: sources.catalogID, target: .display(display.id),
-                    viewportWidth: 1280, viewportHeight: 720, mediaVersion: MediaWire.version, maxFPS: 60),
-                onMediaFrame: { _ in },
-                onEnded: { _ in })
-            XCTFail("Expected openScreenShare to fail when media offer is returned without remoteHost")
-        } catch OhmDeviceLinkBridge.Failure.mediaEndpointUnavailable {
-            // Expected.
+        var wasInterrupted = false
+        controller.setControlling(true)
+        let controls = await waitUntil(timeout: .seconds(5)) {
+            if controller.phase != .live || !controller.hasPicture { wasInterrupted = true }
+            return controller.acceptsInput
         }
+        XCTAssertTrue(controls)
+        XCTAssertFalse(wasInterrupted)
+
+        await mac.interrupt()
+        controller.refreshSources()
+        let isInterrupted = await waitUntil(timeout: .seconds(5)) { controller.isReconnecting }
+        XCTAssertTrue(isInterrupted)
+        XCTAssertFalse(controller.acceptsInput)
+        await mac.resume()
+        let recovers = await waitUntil(timeout: .seconds(1)) { controller.acceptsInput }
+        XCTAssertTrue(recovers)
+        let (opens, modes) = await (mac.openCount, mac.modes)
+        XCTAssertEqual(opens, 1)
+        XCTAssertEqual(modes, [.control])
+        await controller.stop(session.id)
     }
 
     func testRemoteAskBackendDeltaSyncAndRevisionMismatchFallback() async throws {
@@ -2090,6 +2426,8 @@ private final class LoopbackLinkPipe: LinkPipe {
     func close() async { await inner.close() }
 }
 
+private final class FrameCounter: Sendable { let count = Mutex(0) }
+
 private actor StopCounter {
     private(set) var count = 0
     func increment() { count += 1 }
@@ -2139,6 +2477,8 @@ private actor ScriptedDeviceMac: LinkTransport {
     private var frame: (data: Data, width: Int, height: Int)?
     private var sequence = 0
     private var session: LinkSession?
+    private var media: MediaHostSession?
+    private var picture: OhmTakeoverEncoder.EncodedFrame?
 
     init(host: DeviceIdentity, stopCounter: StopCounter, opened: AsyncSignal) {
         self.host = host
@@ -2162,17 +2502,9 @@ private actor ScriptedDeviceMac: LinkTransport {
             let encoded = await OhmTakeoverEncoder().encodeImage(image, forceKeyFrame: true)
         {
             sequence += 1
-            let seq = UInt32(sequence)
-            offer = await MediaQUICHost.shared.openSession(
-                maxFPS: 60, codec: .h264,
-                onConnected: {
-                    let mediaFrame = MediaFrame(
-                        codec: .h264, isKeyFrame: true, width: encoded.width, height: encoded.height,
-                        geometryGeneration: 1, sequence: seq, captureHostTimeNs: encoded.captureHostTimeNs,
-                        parameterSets: encoded.parameterSets, payload: encoded.payload)
-                    _ = MediaQUICHost.shared.sendFrame(mediaFrame)
-                },
-                onFeedback: { _ in })
+            picture = encoded
+            media = await MediaHost.shared.open(encoded, sequence: UInt32(sequence))
+            offer = media?.offer
         }
         return TakeoverOpenResponse(
             takeoverID: id, geometryGeneration: 1, contentWidth: width, contentHeight: height,
@@ -2199,8 +2531,8 @@ private actor ScriptedDeviceMac: LinkTransport {
                     onUpdate: { request in
                         TakeoverUpdateResponse(accepted: true, geometryGeneration: request.geometryGeneration)
                     },
-                    onStop: { _ in
-                        MediaQUICHost.shared.closeSession()
+                    onStop: { [weak owner] request in
+                        await owner?.closeMedia(of: request.takeoverID)
                         await stopCounter.increment()
                         return true
                     }))
@@ -2211,17 +2543,49 @@ private actor ScriptedDeviceMac: LinkTransport {
     }
 
     private func setSession(_ session: LinkSession) { self.session = session }
+
+    private func closeMedia(of id: UUID) { if id == takeoverID { media?.close() } }
+
+    func sendAgain() {
+        guard let picture else { return }
+        sequence += 1
+        media?.send(MediaFrame(picture, sequence: UInt32(sequence)))
+    }
+}
+
+extension MediaHost {
+    /// Opens a session that sends `picture` once its viewer is there.
+    fileprivate func open(_ picture: OhmTakeoverEncoder.EncodedFrame, sequence: UInt32) async -> MediaHostSession? {
+        let connected = AsyncStream<Void>.makeStream()
+        let session = await open(
+            purpose: .screenShare, maxFPS: 60, codec: .h264,
+            onConnected: {
+                connected.continuation.yield()
+                connected.continuation.finish()
+            }, onFeedback: { _ in })
+        Task {
+            for await _ in connected.stream { session?.send(MediaFrame(picture, sequence: sequence)) }
+        }
+        return session
+    }
+}
+
+extension MediaFrame {
+    fileprivate init(_ picture: OhmTakeoverEncoder.EncodedFrame, sequence: UInt32) {
+        self.init(
+            codec: .h264, isKeyFrame: true, width: picture.width, height: picture.height, geometryGeneration: 1,
+            sequence: sequence, captureHostTimeNs: picture.captureHostTimeNs, parameterSets: picture.parameterSets,
+            payload: picture.payload)
+    }
 }
 
 private final class StubScreenShareCapability: LinkCapability, @unchecked Sendable {
     let id = ScreenShareWire.capabilityID
-    private let onOpen: @Sendable () async -> ScreenShareOpenResponse
+    private let mac: ScriptedScreenShareMac
     private let catalogID = UUID()
     private let displayID = UUID()
 
-    init(onOpen: @escaping @Sendable () async -> ScreenShareOpenResponse) {
-        self.onOpen = onOpen
-    }
+    init(mac: ScriptedScreenShareMac) { self.mac = mac }
 
     func minimumScope(for method: String) -> DeviceLinkScope { .approve }
 
@@ -2231,7 +2595,7 @@ private final class StubScreenShareCapability: LinkCapability, @unchecked Sendab
             return try DeviceLinkCodec.reply(
                 call,
                 ScreenShareStatusResponse(
-                    availability: .available, canControl: true, controlAllowed: true,
+                    availability: .available, canControl: true, controlAllowed: false,
                     hasAccessibility: true, hasScreenRecording: true))
         case "request":
             let request = try DeviceLinkCodec.decode(ScreenShareRequest.self, from: call)
@@ -2240,6 +2604,7 @@ private final class StubScreenShareCapability: LinkCapability, @unchecked Sendab
                 ScreenShareRequestResponse(
                     requestID: request.requestID, availability: .available, grantID: UUID(), mode: request.mode))
         case "sources":
+            guard await mac.answersSources() else { return .failure(callID: call.callID, message: "Busy") }
             let display = ScreenShareDisplay(
                 id: displayID, name: "Built-in Display", isBuiltIn: true, isMain: true,
                 pixelWidth: 3024, pixelHeight: 1964)
@@ -2248,8 +2613,15 @@ private final class StubScreenShareCapability: LinkCapability, @unchecked Sendab
                 ScreenShareReply.success(
                     ScreenShareSourcesResponse(catalogID: catalogID, displays: [display], windows: [], tabs: [])))
         case "open":
-            let response = await onOpen()
-            return try DeviceLinkCodec.reply(call, ScreenShareReply.success(response))
+            return try DeviceLinkCodec.reply(call, ScreenShareReply.success(await mac.handleOpen()))
+        case "mode":
+            let request = try DeviceLinkCodec.decode(ScreenShareModeRequest.self, from: call)
+            return try DeviceLinkCodec.reply(call, ScreenShareReply.success(await mac.setMode(request.mode)))
+        case "update":
+            let request = try DeviceLinkCodec.decode(TakeoverUpdateRequest.self, from: call)
+            if request.requestKeyFrame { await mac.sendPicture() }
+            return try DeviceLinkCodec.reply(
+                call, TakeoverUpdateResponse(accepted: true, geometryGeneration: request.geometryGeneration))
         case "stop", "cancel":
             return LinkReply(callID: call.callID, ok: true)
         default:
@@ -2263,22 +2635,59 @@ private actor ScriptedScreenShareMac: LinkTransport {
     private let host: DeviceIdentity
     private let remoteHost: String?
     private let emitImmediateDisconnect: Bool
+    private let picture: OhmTakeoverEncoder.EncodedFrame?
     private(set) var openCount = 0
+    private(set) var modes: [ScreenShareMode] = []
+    private var failsSources = false
+    private var isInterrupted = false
+    private var sequence: UInt32 = 1
+    private var media: MediaHostSession?
     private var session: LinkSession?
 
-    init(host: DeviceIdentity, remoteHost: String?, emitImmediateDisconnect: Bool) {
+    init(
+        host: DeviceIdentity, remoteHost: String?, emitImmediateDisconnect: Bool,
+        picture: OhmTakeoverEncoder.EncodedFrame? = nil
+    ) {
+        self.picture = picture
         self.host = host
         self.remoteHost = remoteHost
         self.emitImmediateDisconnect = emitImmediateDisconnect
     }
 
-    private func handleOpen() -> ScreenShareOpenResponse {
+    /// Fails the next list of sources and sends no picture until it resumes, as on a connection that hiccups.
+    func interrupt() { (failsSources, isInterrupted) = (true, true) }
+
+    func resume() {
+        isInterrupted = false
+        sendPicture()
+    }
+
+    func answersSources() -> Bool {
+        defer { failsSources = false }
+        return !failsSources
+    }
+
+    func setMode(_ mode: ScreenShareMode) -> ScreenShareMode {
+        modes.append(mode)
+        return mode
+    }
+
+    func sendPicture() {
+        guard let picture, !isInterrupted else { return }
+        sequence += 1
+        media?.send(MediaFrame(picture, sequence: sequence))
+    }
+
+    func handleOpen() async -> ScreenShareOpenResponse {
         openCount += 1
         let takeoverID = UUID()
-        let offer = MediaSessionOffer(
-            version: MediaWire.version, port: 49_999,
-            token: Data(repeating: 0x01, count: MediaWire.tokenBytes),
-            certSHA256: Data(repeating: 0x02, count: 32), maxFPS: 120, codec: .h264)
+        if let picture { media = await MediaHost.shared.open(picture, sequence: sequence) }
+        let offer =
+            media?.offer
+            ?? MediaSessionOffer(
+                version: MediaWire.version, port: 49_999,
+                token: Data(repeating: 0x01, count: MediaWire.tokenBytes),
+                certSHA256: Data(repeating: 0x02, count: 32), maxFPS: 120, codec: .h264)
         if emitImmediateDisconnect, let session {
             Task {
                 try? await Task.sleep(for: .milliseconds(30))
@@ -2304,7 +2713,7 @@ private actor ScriptedScreenShareMac: LinkTransport {
             else { return }
             let session = LinkSession(channel: channel, grantedScope: .approve)
             await session.register(
-                StubScreenShareCapability(onOpen: { await owner.handleOpen() }))
+                StubScreenShareCapability(mac: owner))
             await session.start()
             await owner.setSession(session)
         }

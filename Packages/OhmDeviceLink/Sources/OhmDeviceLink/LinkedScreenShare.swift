@@ -180,14 +180,11 @@ public struct ScreenShareSwitchRequest: Codable, Sendable, Equatable {
     public let target: ScreenShareTarget
     public let viewportWidth: Int
     public let viewportHeight: Int
-    /// A one-way change on the current stream. Older hosts must still answer with their actual mode.
-    public let relinquishControl: Bool?
 
     public init(
         takeoverID: UUID, geometryGeneration: Int, grantID: UUID, catalogID: UUID, target: ScreenShareTarget,
-        viewportWidth: Int = 1920, viewportHeight: Int = 1080, relinquishControl: Bool? = nil
+        viewportWidth: Int = 1920, viewportHeight: Int = 1080
     ) {
-        self.relinquishControl = relinquishControl
         self.takeoverID = takeoverID
         self.geometryGeneration = geometryGeneration
         self.grantID = grantID
@@ -195,6 +192,17 @@ public struct ScreenShareSwitchRequest: Codable, Sendable, Equatable {
         self.target = target
         self.viewportWidth = viewportWidth
         self.viewportHeight = viewportHeight
+    }
+}
+
+/// Asks for control of the stream that is up, or gives it back. The picture goes on either way.
+public struct ScreenShareModeRequest: Codable, Sendable, Equatable {
+    public let takeoverID: UUID
+    public let grantID: UUID
+    public let mode: ScreenShareMode
+
+    public init(takeoverID: UUID, grantID: UUID, mode: ScreenShareMode) {
+        (self.takeoverID, self.grantID, self.mode) = (takeoverID, grantID, mode)
     }
 }
 
@@ -260,28 +268,25 @@ public struct ScreenShareCatalog: Sendable {
         sameProcess: Bool, now: ContinuousClock.Instant = .now
     ) -> Bool {
         LinkedScreenShareGate().allowsSelection(
-            authorized: owner.ownsScreenShare(peer) && self.grantID == grantID
+            authorized: owner.isSameSession(as: peer) && self.grantID == grantID
                 && peer.allowsScreenSharing && peer.effectiveScope >= .approve,
             sameCatalog: id == catalogID, fresh: now < deadline, listed: targets.contains(target),
             sameProcess: sameProcess)
     }
 }
 
-extension PeerContext {
-    public func ownsScreenShare(_ peer: PeerContext) -> Bool {
-        peerID == peer.peerID && publicKeyFingerprint == peer.publicKeyFingerprint && sessionID == peer.sessionID
-    }
-}
-
 extension TakeoverInputEvent {
-    /// A click or keyboard shortcut can activate a different process. Wait for the next
-    /// acknowledged batch before accepting more input for the desktop.
-    public var endsDesktopBatch: Bool {
+    /// Whether it goes to whatever has the focus, or gives something else the focus once it is let go of.
+    fileprivate var pressesDesktop: Bool {
         switch kind {
-        case .pointerDown, .pointerUp, .keyDown, .keyUp: true
-        case .pointerMove, .scroll, .text: false
+        case .pointerDown, .text: true
+        case .keyDown: !isModifierKey
+        case .pointerMove, .pointerUp, .scroll, .keyUp: false
         }
     }
+
+    /// Command, Shift, Caps Lock, Option, Control and their right-hand twins.
+    private var isModifierKey: Bool { keyCode.map { (54...62).contains($0) } == true }
 
     /// CGDisplayBounds already uses top-left Quartz points, including negative origins. Stay inside the final pixel.
     public func displayPoint(in bounds: CGRect) -> CGPoint? {
@@ -291,6 +296,18 @@ extension TakeoverInputEvent {
         return CGPoint(
             x: bounds.minX + min(bounds.width - 1, u * bounds.width),
             y: bounds.minY + min(bounds.height - 1, v * bounds.height))
+    }
+}
+
+extension Collection<TakeoverInputEvent> {
+    /// How many events, from the first, a desktop takes in one update. One press and its release go together. The next
+    /// press or text waits for an answer, since the first may have brought another app to the front.
+    public var desktopBatchLength: Int {
+        var presses = 0
+        return prefix {
+            if $0.pressesDesktop { presses += 1 }
+            return presses <= 1
+        }.count
     }
 }
 
@@ -339,8 +356,15 @@ extension DeviceLinkClient {
         try await selection("switch", request)
     }
 
-    private func selection<B: Encodable, R: Codable & Sendable>(_ method: String, _ body: B) async throws -> R {
-        let reply: ScreenShareReply<R> = try await call(ScreenShareWire.capabilityID, method, body)
+    /// Someone at the host may have to answer first, so this waits as long as asking for a new share does.
+    public func setScreenShareMode(_ request: ScreenShareModeRequest) async throws -> ScreenShareMode {
+        try await selection("mode", request, timeout: 100)
+    }
+
+    private func selection<B: Encodable, R: Codable & Sendable>(
+        _ method: String, _ body: B, timeout: Double = 10
+    ) async throws -> R {
+        let reply: ScreenShareReply<R> = try await call(ScreenShareWire.capabilityID, method, body, timeout: timeout)
         switch reply {
         case .success(let value): return value
         case .denied(let reason): throw reason

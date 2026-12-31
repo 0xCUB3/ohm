@@ -9,6 +9,7 @@ public protocol ScreenShareHosting: AnyObject, Sendable {
     func sources(_ request: ScreenShareSourcesRequest, peer: PeerContext) async throws -> ScreenShareSourcesResponse
     func open(_ request: ScreenShareOpenRequest, peer: PeerContext) async throws -> ScreenShareOpenResponse
     func switchSource(_ request: ScreenShareSwitchRequest, peer: PeerContext) async throws -> ScreenShareOpenResponse
+    func setMode(_ request: ScreenShareModeRequest, peer: PeerContext) async throws -> ScreenShareMode
     func update(_ request: TakeoverUpdateRequest, peer: PeerContext) async -> TakeoverUpdateResponse
     func stop(_ request: ScreenShareStopRequest, peer: PeerContext) -> Bool
     func cancel(_ request: ScreenShareCancelRequest, peer: PeerContext) -> Bool
@@ -58,6 +59,8 @@ public struct ScreenShareLinkCapability: LinkCapability {
             return try await selection {
                 try await host.switchSource(decode(ScreenShareSwitchRequest.self), peer: peer)
             }
+        case "mode":
+            return try await selection { try await host.setMode(decode(ScreenShareModeRequest.self), peer: peer) }
         case "update":
             return try DeviceLinkCodec.reply(
                 call, await host.update(try decode(TakeoverUpdateRequest.self), peer: peer))

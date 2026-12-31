@@ -272,7 +272,7 @@ public actor SecureChannel {
     // MARK: - Transport Actions
 
     public func send(_ message: LinkWireMessage) async throws {
-        let plaintext = try DeviceLinkCodec.encode(message)
+        let plaintext = try message.encoded()
         // Reject oversized frames before consuming `sendCounter` so the AEAD counter stays synchronized.
         let projectedFrameBytes = 8 + 12 + plaintext.count + 16
         guard projectedFrameBytes <= pipe.maxFrameBytes else {
@@ -320,7 +320,7 @@ public actor SecureChannel {
             throw DeviceLinkError.invalidFrame("authentication tag failed")
         }
         recvCounter += 1
-        return try DeviceLinkCodec.decode(LinkWireMessage.self, from: plaintext)
+        return try LinkWireMessage.decoded(from: plaintext)
     }
 
     public func close() async { await pipe.close() }

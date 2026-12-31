@@ -48,6 +48,13 @@ struct LinkedScreenShareTests {
                 contentWidth: 800, contentHeight: 600, title: "Window", mode: .view)
         }
 
+        func setMode(_ request: ScreenShareModeRequest, peer: PeerContext) async throws -> ScreenShareMode {
+            guard request.takeoverID == streamID, request.grantID == grantID else {
+                throw ScreenShareAvailability.unauthorized
+            }
+            return request.mode
+        }
+
         func update(_ request: TakeoverUpdateRequest, peer: PeerContext) async -> TakeoverUpdateResponse {
             .init(accepted: request.events.isEmpty, geometryGeneration: request.geometryGeneration)
         }
@@ -206,6 +213,22 @@ struct LinkedScreenShareTests {
         #expect(TakeoverInputEvent(kind: .pointerDown, u: 0, v: 0).displayPoint(in: .zero) == nil)
     }
 
+    /// A click takes one round trip. What follows it waits, since the click may have put another app in front.
+    @Test func aDesktopBatchHoldsOnePressWithItsRelease() {
+        func length(_ events: TakeoverInputEvent...) -> Int { events.desktopBatchLength }
+        let move = TakeoverInputEvent(kind: .pointerMove, u: 0.5, v: 0.5)
+        let (down, up) = (TakeoverInputEvent(kind: .pointerDown), TakeoverInputEvent(kind: .pointerUp))
+        let text = TakeoverInputEvent(kind: .text, text: "private")
+        #expect(length(move, down, up, move) == 4)
+        #expect(length(down, up, down, up) == 2)
+        #expect(length(down, up, text) == 2)
+        #expect(length(text, text) == 1)
+        func key(_ kind: TakeoverInputEvent.Kind, _ code: UInt16) -> TakeoverInputEvent {
+            .init(kind: kind, keyCode: code, modifiers: .command)
+        }
+        #expect(length(key(.keyDown, 55), key(.keyDown, 48), key(.keyUp, 48), key(.keyUp, 55), text) == 4)
+    }
+
     // MARK: - Actions - Protocol
 
     @Test @MainActor func pinnedRPCsAndFramePermission() async throws {
@@ -292,6 +315,12 @@ struct LinkedScreenShareTests {
                 takeoverID: id, geometryGeneration: 1,
                 grantID: grant, catalogID: sources.catalogID, target: .window(UUID())))
         #expect(switched.geometryGeneration == 2 && switched.takeoverID == id)
+        // Control changes on the stream that is up, which keeps its ID and its video.
+        let mode = try await client.setScreenShareMode(.init(takeoverID: id, grantID: grant, mode: .control))
+        #expect(mode == .control)
+        await #expect(throws: ScreenShareAvailability.unauthorized) {
+            try await client.setScreenShareMode(.init(takeoverID: id, grantID: UUID(), mode: .control))
+        }
         let ack = try await client.updateScreenShare(.init(takeoverID: id, geometryGeneration: 2))
         #expect(ack.accepted)
         try await client.stopScreenShare(takeoverID: id)

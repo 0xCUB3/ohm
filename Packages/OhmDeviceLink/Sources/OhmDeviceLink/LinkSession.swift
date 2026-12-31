@@ -101,6 +101,8 @@ public actor LinkSession {
     private var regularInFlightCallIDs: Set<UUID> = []
     private var controlInFlightCallIDs: Set<UUID> = []
     private var eventSubscribers: [UUID: EventSubscriber] = [:]
+    /// Who takes the bytes of each live video session on this connection. They hear nil once it closes.
+    private var mediaHandlers: [UUID: @Sendable (Data?) -> Void] = [:]
     private var receiveTask: Task<Void, Never>?
     private var onClosed: (@Sendable () async -> Void)?
     private var isClosed = false
@@ -160,6 +162,8 @@ public actor LinkSession {
         let subscribers = eventSubscribers
         eventSubscribers.removeAll()
         for var sub in subscribers.values { sub.finish() }
+        for handler in mediaHandlers.values { handler(nil) }
+        mediaHandlers.removeAll()
         let closedCallback = onClosed
         onClosed = nil
         await channel.close()
@@ -232,6 +236,17 @@ public actor LinkSession {
         try requireOpen()
         guard gate.authorizeCapability(requiredScope: requiredScope.rank, targetIsPrivate: false) else { return }
         try await channel.send(.event(event))
+    }
+
+    /// Hands the bytes of live video session `id` to `handler`, and drops them when there is none.
+    package func setMediaHandler(_ handler: (@Sendable (Data?) -> Void)?, for id: UUID) {
+        if let handler, isClosed { return handler(nil) }
+        mediaHandlers[id] = handler
+    }
+
+    package func sendMedia(_ bytes: Data, for id: UUID) async throws {
+        try requireOpen()
+        try await channel.send(.media(id: id, bytes))
     }
 
     /// Subscribes to live server-pushed `LinkStreamEvent` frames for `capability` (optionally scoped to `sessionID`).
@@ -310,6 +325,8 @@ public actor LinkSession {
                         }
                         eventSubscribers.formIndex(after: &index)
                     }
+                case .media(let id, let bytes):
+                    mediaHandlers[id]?(bytes)
                 case .ping(let date):
                     try await channel.send(.pong(date))
                 case .pong, .link:
@@ -1198,6 +1215,10 @@ public struct DeviceLinkClient: Sendable {
         try DeviceLinkCodec.decode(
             R.self,
             from: try await invokeOK(capability, method, payload: try DeviceLinkCodec.encode(body), timeout: timeout))
+    }
+
+    func sendPayload(_ capability: String, _ method: String, _ payload: Data) async throws {
+        _ = try await invokeOK(capability, method, payload: payload)
     }
 
     func send<B: Encodable>(

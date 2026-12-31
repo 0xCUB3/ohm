@@ -834,12 +834,15 @@ final class TakeoverUIView: UIView, UITextFieldDelegate, UIGestureRecognizerDele
         click(at: place, button: 0, count: isSecond ? 2 : 1)
     }
 
-    @objc private func rightClicked() {
-        guard state?.acceptsInput == true else { return }
-        if usesTouchpad {
-            sendNormalized(.pointerDown, at: touchpadCursor, button: 1, count: 1)
-            sendNormalized(.pointerUp, at: touchpadCursor, button: 1, count: 1)
+    /// Clicks with the other button where the pointer is, or between the two fingers when they point directly.
+    @objc private func rightClicked(_ gesture: UITapGestureRecognizer) {
+        guard state?.acceptsInput == true else {
+            onTap?()
+            return
         }
+        guard usesTouchpad else { return click(at: gesture.location(in: self), button: 1, count: 1) }
+        sendNormalized(.pointerDown, at: touchpadCursor, button: 1, count: 1)
+        sendNormalized(.pointerUp, at: touchpadCursor, button: 1, count: 1)
     }
 
     @objc private func pressedLong(_ gesture: UIGestureRecognizer) {

@@ -1,0 +1,34 @@
+{
+  "entries": [
+    {
+      "id": "screen-sharing-stays-connected",
+      "category": "fixed",
+      "platforms": ["mac", "ios"],
+      "message": "Fixed Screen Sharing and Live Page disconnecting when nothing moved on the other Mac, freezing after a brief interruption, or not connecting on networks that block UDP. Both devices need this version of Ohm."
+    },
+    {
+      "id": "screen-sharing-shows-the-whole-desktop",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "Sharing a Mac’s desktop now shows the Dock, the wallpaper, newly opened apps, and your Ohm windows. Password managers, Private Browsing, locked Spaces, Settings, and Passwords stay hidden, and opening one no longer ends the session."
+    },
+    {
+      "id": "screen-sharing-faster-clicks-and-shortcuts",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "Clicks reach a shared Mac faster, a shared window comes to the front to take them, and system shortcuts such as ⌘Tab and ⌘Space work there. Ohm says why when a click or key can’t be used."
+    },
+    {
+      "id": "screen-sharing-take-control-in-place",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "Take Control now starts without interrupting the picture, stays in view while you watch, and lasts through a brief reconnect when allowed once."
+    },
+    {
+      "id": "screen-sharing-two-finger-right-click",
+      "category": "fixed",
+      "platforms": ["ios"],
+      "message": "Tapping with two fingers now right-clicks in Direct Touch."
+    }
+  ]
+}
