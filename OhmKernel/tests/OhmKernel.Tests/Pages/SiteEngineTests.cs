@@ -163,6 +163,32 @@ public sealed partial class BrowserContractsTests {
         Assert.Equal(EngineKind.WebKit, app.Pages.Hosted(page)!.Engine.Kind);
     }
 
+    /// An address typed again is a new navigation, though the page's history
+    /// holds it, and its redirect moves the page. A swipe back to it does not.
+    [Fact]
+    public void ATypedAddressThePageVisitedBeforeStillFollowsItsRedirectToAnotherEngine() {
+        var (app, webKit, _, page, _, _, space, _) = LivePage();
+        using var disposal = app;
+        app.RegisterEngine(new EngineRegistration(EngineKind.Chromium, EngineCapability.Required, IsDefault: false), _ => { });
+        const string typed = "https://youtube.com/", reached = "https://www.youtube.com/", shown = "https://plain.example/";
+        app.Send(new ChooseSiteEngine(space, new WebAddress(reached).Origin!, EngineKind.Chromium));
+        EngineKind RedirectedFrom(string url) {
+            app.Report(webKit, new NavigationStarted(page, url, SameDocument: false));
+            app.Report(webKit, new PageStateChanged(page, PageSnapshot.Blank with { Url = shown, PendingUrl = url }));
+            app.Report(webKit, new PageStateChanged(page, PageSnapshot.Blank with { Url = shown, PendingUrl = reached }));
+            return app.Pages.Hosted(page)!.Engine.Kind;
+        }
+        app.Send(new Navigate(page, shown));
+        app.Report(webKit, new NavigationStarted(page, shown, SameDocument: false));
+        app.Report(webKit, new NavigationCommitted(page, shown, SameDocument: false));
+        app.Report(webKit, new PageHistoryReported(page,
+            [new PageHistoryEntry(Guid.NewGuid(), typed, ""), new PageHistoryEntry(Guid.NewGuid(), shown, "")], 1));
+
+        Assert.Equal(EngineKind.WebKit, RedirectedFrom(typed));
+        app.Send(new Navigate(page, typed));
+        Assert.Equal(EngineKind.Chromium, RedirectedFrom(typed));
+    }
+
     /// Two sites that redirect to each other from different engines move the
     /// page once, and its next navigation may move it again.
     [Fact]

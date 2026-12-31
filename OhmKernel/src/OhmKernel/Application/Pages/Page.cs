@@ -286,6 +286,9 @@ internal sealed class Page {
     private enum RedirectCourse {
         /// It may.
         Open,
+        /// It may, and the page was asked to load an address, so the
+        /// navigation that starts next is new, even to an entry it holds.
+        Asked,
         /// The navigation goes back or forward, and a move would drop the
         /// entries ahead.
         Retracing,
@@ -369,12 +372,12 @@ internal sealed class Page {
     /// A navigation to another document started at `url`. One that starts on
     /// the engine a redirect moved the page to goes on with that redirect.
     public void Start(string url) {
-        if (History.Retraces(url)) course = RedirectCourse.Retracing;
-        else if (course == RedirectCourse.Retracing) course = RedirectCourse.Open;
+        if (course == RedirectCourse.Asked ? History.Replays(url) : History.Retraces(url)) course = RedirectCourse.Retracing;
+        else if (course != RedirectCourse.Crossed) course = RedirectCourse.Open;
     }
 
     /// Whether a redirect may move the page to another engine.
-    public bool FollowsRedirects => course == RedirectCourse.Open;
+    public bool FollowsRedirects => course is RedirectCourse.Open or RedirectCourse.Asked;
 
     /// A redirect moved the page to the engine it is on now.
     public void Cross() => course = RedirectCourse.Crossed;
@@ -588,7 +591,7 @@ internal sealed class Page {
         httpFallback = null;
         crashes = 0;
         stoppedUnseen = null;
-        course = RedirectCourse.Open;
+        course = RedirectCourse.Asked;
         loadedAt = Interlocked.Increment(ref loads);
         shown = shown with { PendingUrl = url };
     }

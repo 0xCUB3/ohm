@@ -478,7 +478,8 @@ internal sealed partial class PageHistory {
 
     /// Whether a navigation that starts at `url` may go back or forward: the
     /// one the core asked for, or one to an entry the engine holds, which a
-    /// swipe or the page's own script reaches without the core.
+    /// swipe or the page's own script reaches without the core. A load the
+    /// page was asked for is new even there, which only the page knows.
     public bool Retraces(string url) => Replays(url)
         || Entries.Any(entry => native.Contains(entry.Id) && new WebAddress(entry.Url).IsSamePage(new WebAddress(url)));
 
