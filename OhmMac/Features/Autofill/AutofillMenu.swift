@@ -123,6 +123,7 @@ final class AutofillMenu {
         panel.hasShadow = true
         panel.isReleasedWhenClosed = false
         panel.becomesKeyOnlyIfNeeded = true
+        panel.identifier = OhmDesktopShield.hiddenPanel
         panel.animationBehavior = .none
         panel.contentView = AutofillMenuHost(rootView: AutofillMenuList(menu: self))
         isBuilt = true

@@ -161,7 +161,7 @@ final class LivePasswordsTakeoverTests: XCTestCase {
                 TakeoverInputEvent(kind: .text, text: "hunter2", secretOrigin: origin, secretRole: .password),
             ],
             to: .browserPage(page))
-        XCTAssertTrue(filled)
+        XCTAssertNil(filled)
         let searchVal = try await value(of: "#search")
         let acctVal = try await value(of: "#acct")
         let pwVal = try await value(of: "#pw")
@@ -190,7 +190,7 @@ final class LivePasswordsTakeoverTests: XCTestCase {
                     kind: .text, text: "correct-horse", secretOrigin: Self.otherSite, secretRole: .password),
             ],
             to: .browserPage(page))
-        XCTAssertFalse(refused)
+        XCTAssertEqual(refused, .protectedTarget)
         let refusedUser = try await value(of: "#user")
         let refusedPass = try await value(of: "#pass")
         XCTAssertEqual(refusedUser, "")
@@ -202,7 +202,7 @@ final class LivePasswordsTakeoverTests: XCTestCase {
                 TakeoverInputEvent(kind: .text, text: "correct-horse", secretOrigin: origin, secretRole: .password),
             ],
             to: .browserPage(page))
-        XCTAssertTrue(filled)
+        XCTAssertNil(filled)
         let filledUser = try await value(of: "#user")
         let filledPass = try await value(of: "#pass")
         XCTAssertEqual(filledUser, "ada@ohm.test")
@@ -212,7 +212,7 @@ final class LivePasswordsTakeoverTests: XCTestCase {
         let codeFilled = await input.apply(
             [TakeoverInputEvent(kind: .text, text: "4829", secretOrigin: origin, secretRole: .code)],
             to: .browserPage(page))
-        XCTAssertTrue(codeFilled)
+        XCTAssertNil(codeFilled)
         let digits =
             try await page.webView.evaluateJavaScript(
                 "['#d0','#d1','#d2','#d3'].map(s => document.querySelector(s).value).join('')") as? String
@@ -228,7 +228,7 @@ final class LivePasswordsTakeoverTests: XCTestCase {
         let refusedOnDisplay = await guarded.apply(
             [TakeoverInputEvent(kind: .text, text: "secret", secretOrigin: "https://login.ohm.test")],
             to: .display(CGMainDisplayID()))
-        XCTAssertFalse(refusedOnDisplay)
+        XCTAssertEqual(refusedOnDisplay, .protectedTarget)
     }
 
     // MARK: - Actions - OrbitLivePasswords

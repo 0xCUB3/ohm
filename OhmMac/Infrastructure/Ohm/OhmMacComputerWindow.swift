@@ -14,6 +14,8 @@ struct OhmMacComputerWindow: Equatable {
     let bounds: CGRect
     let title: String?
     let isOnScreen: Bool
+    /// The name of the process it belongs to, which not every process that has windows is an app to give.
+    var owner: String? = nil
 
     var boundsNow: CGRect { Self.listed(.optionIncludingWindow, id).first?.bounds ?? bounds }
     var isAlive: Bool {
@@ -37,6 +39,13 @@ struct OhmMacComputerWindow: Equatable {
     static func eventLocation(for topLeft: CGPoint, primaryScreenHeight: CGFloat? = nil) -> CGPoint {
         let screenH = primaryScreenHeight ?? NSScreen.screens.first?.frame.height ?? 0
         return CGPoint(x: topLeft.x, y: screenH - topLeft.y)
+    }
+
+    /// The window a click at `point`, measured from the top left of the main display, would reach.
+    @MainActor
+    static func hit(at point: CGPoint) -> OhmMacComputerWindow? {
+        let number = NSWindow.windowNumber(at: eventLocation(for: point), belowWindowWithWindowNumber: 0)
+        return CGWindowID(exactly: number).flatMap { listed(.optionIncludingWindow, $0).first }
     }
 
     static func onScreen() -> [OhmMacComputerWindow] {
@@ -70,7 +79,8 @@ struct OhmMacComputerWindow: Equatable {
             return OhmMacComputerWindow(
                 id: id, pid: pid, layer: info[kCGWindowLayer as String] as? Int ?? 0, bounds: bounds,
                 title: info[kCGWindowName as String] as? String,
-                isOnScreen: info[kCGWindowIsOnscreen as String] as? Bool ?? false)
+                isOnScreen: info[kCGWindowIsOnscreen as String] as? Bool ?? false,
+                owner: info[kCGWindowOwnerName as String] as? String)
         }
     }
 }

@@ -25,19 +25,32 @@ final class OhmTakeoverInput {
         let since: ContinuousClock.Instant
     }
 
+    /// Where a native event ends up.
+    enum Destination: Equatable {
+        case pointer(CGPoint)
+        case keyboard
+    }
+
+    /// What this Mac says and does for native input.
     @MainActor
     struct Desktop {
-        var frontmostApplication: () -> NSRunningApplication? = { NSWorkspace.shared.frontmostApplication }
         var isTrusted: () -> Bool = { AXIsProcessTrusted() }
-        var windowQuiet: () -> Bool = {
-            [CGEventType.leftMouseDown, .rightMouseDown, .keyDown].allSatisfy {
-                CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) > 0.35
-            }
-        }
-        var post: (CGEvent, pid_t?) -> Void = { event, pid in
-            if let pid { event.postToPid(pid) } else { event.post(tap: .cgSessionEventTap) }
-        }
         var isSecureInputActive: () -> Bool = { IsSecureEventInputEnabled() }
+        /// Posting to the session, not to a process, is what lets ⌘Tab, ⌘Space and the Dock see it.
+        var post: (CGEvent) -> Void = { $0.post(tap: .cgSessionEventTap) }
+        var windowAt: (CGPoint) -> OhmMacComputerWindow? = { OhmMacComputerWindow.hit(at: $0) }
+        /// The window typing goes to, or nil while another app's panel takes it over the one in front.
+        var frontWindow: () -> OhmMacComputerWindow? = {
+            guard let front = OhmMacComputerSPI.frontApp?.processIdentifier,
+                OhmDesktopShield.focusedApp().map({ $0 == front }) != false
+            else { return nil }
+            return OhmMacComputerWindow.onScreen().first { $0.pid == front && $0.layer == 0 }
+        }
+        var bringForward: (OhmMacComputerWindow) -> Void = { window in
+            guard let app = NSRunningApplication(processIdentifier: window.pid) else { return }
+            app.activate()
+            OhmMacComputer.shared.raise(window, of: app)
+        }
     }
 
     // MARK: - Static Variables
@@ -46,6 +59,16 @@ final class OhmTakeoverInput {
     private static let mouseUp: [CGEventType] = [.leftMouseUp, .rightMouseUp, .otherMouseUp]
     private static let mouseDrag: [CGEventType] = [.leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
     private static let inputTimeout: Duration = .seconds(2)
+    /// How long a window may take to come to the front.
+    private static let activationTimeout: Duration = .milliseconds(600)
+    /// How long someone at this Mac has it to themselves after a click or key of their own.
+    private static let localActivityPause: Duration = .milliseconds(350)
+    private static let modifierKeys: [(flag: CGEventFlags, keys: [CGKeyCode])] = [
+        (.maskCommand, [CGKeyCode(kVK_Command), CGKeyCode(kVK_RightCommand)]),
+        (.maskShift, [CGKeyCode(kVK_Shift), CGKeyCode(kVK_RightShift)]),
+        (.maskAlternate, [CGKeyCode(kVK_Option), CGKeyCode(kVK_RightOption)]),
+        (.maskControl, [CGKeyCode(kVK_Control), CGKeyCode(kVK_RightControl)]),
+    ]
     private static let walkActiveElementJS = """
         let el = document.activeElement, x = 0, y = 0;
         while (el) {
@@ -293,7 +316,9 @@ final class OhmTakeoverInput {
     // MARK: - Variables
 
     private let desktop: Desktop
-    private var desktopKeyRecipients: [CGKeyCode: NSRunningApplication] = [:]
+    private var desktopKeys: Set<CGKeyCode> = []
+    /// Modifiers pressed here for a key that came with them but without their own presses.
+    private var chordKeys: Set<CGKeyCode> = []
     private var desktopButtons: Set<Int> = []
     private lazy var desktopSource = CGEventSource(stateID: .privateState)
     private let marker = Int64.random(in: 1...Int64.max)
@@ -301,7 +326,8 @@ final class OhmTakeoverInput {
     private var globalMonitor: Any?
     private var lastHumanInput: ContinuousClock.Instant?
     private var released = false
-    var permitsDesktopEvent: ((TakeoverInputEvent, NSRunningApplication?) -> Bool)?
+    /// Why an event for a shared display may not go to its destination, or nil when it may. Without it none may.
+    var desktopGate: ((Destination) -> TakeoverInputRejection?)?
     private var heldKeyCodes: Set<UInt16> = []
     private var heldMouseButtons: Set<Int> = []
     private(set) var lastPointerPoint: CGPoint = .zero
@@ -328,52 +354,67 @@ final class OhmTakeoverInput {
 
     // MARK: - Actions - Input Dispatch
 
+    /// Acts on `events` in order until one can't be, and answers why, letting go of all that was held. Nil means
+    /// everything was posted.
     @discardableResult
     func apply(
         _ events: [TakeoverInputEvent], to target: Target,
         authorized: @escaping @MainActor () async -> Bool = { true }
-    ) async -> Bool {
-        // Reject a batch with a focus-changing prefix before posting even its first press.
-        if case .display = target, events.dropLast().contains(where: \.endsDesktopBatch) { return false }
+    ) async -> TakeoverInputRejection? {
+        // What a press brings to the front may not take input, and only shows once it is there.
+        if case .display = target, events.desktopBatchLength < events.count { return .invalidTarget }
         for event in events {
-            guard !released, await authorized(), !released, !Task.isCancelled else { return false }
-            if let button = event.button, !Self.mouseDown.indices.contains(button) { continue }
-            if let count = event.clickCount, !(0...3).contains(count) { continue }
-            switch target {
-            case .display(let id):
-                guard event.secretOrigin == nil else { return false }
-                let destination = desktop.frontmostApplication()
-                guard permitsDesktopEvent?(event, destination) == true else { return false }
-                applyToDisplay(event, display: id, destination: destination)
-            case .browserPage(let page):
-                if let origin = event.secretOrigin {
-                    guard event.kind == .text, let text = event.text, !text.isEmpty,
-                        await takesSecret(for: origin, on: page), await authorized(), !released, !Task.isCancelled
-                    else { return false }
-                    keepFromAgents(text, typedInto: page)
-                    if let role = event.secretRole {
-                        let filled =
-                            (try? await page.credentialMainFrameEvaluator?(
-                                Self.fillSecretRoleScript, ["secretRole": role.rawValue, "secretValue": text]))
-                            as? Bool
-                        guard filled == true else { return false }
-                        continue
-                    }
-                }
-                page.notePersonInput()
-                await applyToBrowserPage(event, page: page)
-            case .appWindow(let window):
-                guard event.secretOrigin == nil else { return false }
-                applyToAppWindow(event, window: window)
-            case .device(let device):
-                // No device says which app its text goes to, so a saved secret never goes there.
-                guard event.secretOrigin == nil else { return false }
-                deviceActions += actions(for: event, on: device)
-                actOnQueued(device, authorized: authorized)
+            if let reason = await rejection(applying: event, to: target, authorized: authorized) {
+                releaseActiveInputs(on: target)
+                return reason
             }
         }
         if case .device = target { await waitForDevice(atMost: Self.inputTimeout) }
-        return !released
+        return released ? .notControlling : nil
+    }
+
+    private func rejection(
+        applying event: TakeoverInputEvent, to target: Target, authorized: @escaping @MainActor () async -> Bool
+    ) async -> TakeoverInputRejection? {
+        guard !released, await authorized(), !released, !Task.isCancelled else { return .notControlling }
+        guard event.button.map(Self.mouseDown.indices.contains) != false,
+            event.clickCount.map((0...3).contains) != false
+        else { return .invalidTarget }
+        if event.secretOrigin != nil {
+            // Only a page says which site its text goes to, so a saved secret never goes anywhere else.
+            guard case .browserPage = target else { return .protectedTarget }
+        }
+        switch target {
+        case .display(let id):
+            guard CGDisplayIsActive(id) != 0 else { return .invalidTarget }
+            return await postNative(event, in: CGDisplayBounds(id)) { [desktopGate] destination, _ in
+                desktopGate.map { $0(destination) } ?? .protectedTarget
+            }
+        case .appWindow(let window):
+            return await postNative(event, in: window.boundsNow) { [self] destination, mayActivate in
+                await reach(window, for: destination, mayActivate: mayActivate) ? nil : .invalidTarget
+            }
+        case .browserPage(let page):
+            if let origin = event.secretOrigin {
+                guard event.kind == .text, let text = event.text, !text.isEmpty,
+                    await takesSecret(for: origin, on: page), await authorized(), !released, !Task.isCancelled
+                else { return .protectedTarget }
+                keepFromAgents(text, typedInto: page)
+                if let role = event.secretRole {
+                    let filled =
+                        (try? await page.credentialMainFrameEvaluator?(
+                            Self.fillSecretRoleScript, ["secretRole": role.rawValue, "secretValue": text])) as? Bool
+                    return filled == true ? nil : .invalidTarget
+                }
+            }
+            page.notePersonInput()
+            await applyToBrowserPage(event, page: page)
+            return nil
+        case .device(let device):
+            deviceActions += actions(for: event, on: device)
+            actOnQueued(device, authorized: authorized)
+            return nil
+        }
     }
 
     func submitCode(
@@ -480,14 +521,13 @@ final class OhmTakeoverInput {
 
     /// Releases any currently pressed mouse buttons and keys without ending future input on this session.
     func releaseActiveInputs(on target: Target) {
-        if case .display = target { return releaseDesktopInputs() }
         let buttons = heldMouseButtons
         let keys = heldKeyCodes
         heldMouseButtons.removeAll()
         heldKeyCodes.removeAll()
 
         switch target {
-        case .display: break
+        case .display, .appWindow: releaseDesktopInputs()
         case .device:
             // A press reaches a simulator only as a whole gesture, so nothing is ever held down there.
             (devicePress, deviceScroll) = (nil, .zero)
@@ -500,21 +540,21 @@ final class OhmTakeoverInput {
                     point: lastPointerPoint, in: view, modifiers: [], clickCount: 1, pressure: 0)
             }
             for keyCode in keys { dispatchKey(.keyUp, keyCode: keyCode, characters: "", modifiers: [], in: view) }
-        case .appWindow(let window):
-            for keyCode in keys { postAppKey(keyCode, down: false, window: window) }
-            for button in buttons {
-                postAppMouse(button == 1 ? .rightMouseUp : .leftMouseUp, at: lastPointerPoint, window: window)
-            }
         }
     }
 
     func releaseHeldInputs(on target: Target) {
         released = true
+        stopWatchingLocalInput()
+        releaseActiveInputs(on: target)
+    }
+
+    func stopWatchingLocalInput() {
         if let localMonitor { NSEvent.removeMonitor(localMonitor) }
         if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
         localMonitor = nil
         globalMonitor = nil
-        releaseActiveInputs(on: target)
+        lastHumanInput = nil
     }
 
     nonisolated static func clampedPoint(u: Double?, v: Double?, size: CGSize) -> CGPoint? {
@@ -524,9 +564,10 @@ final class OhmTakeoverInput {
         return CGPoint(x: u * size.width, y: v * size.height)
     }
 
-    // MARK: - Actions - Desktop
+    // MARK: - Actions - Displays & Windows
 
-    /// Observe only during control. An event posted through Quartz may also return via AppKit.
+    /// Observes only during control, so the click that allowed it doesn't count. An event posted through Quartz may
+    /// also return via AppKit.
     func watchLocalInput() {
         guard localMonitor == nil else { return }
         let mask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown, .scrollWheel]
@@ -540,123 +581,182 @@ final class OhmTakeoverInput {
     }
 
     private func observed(_ event: NSEvent) {
-        guard event.cgEvent?.getIntegerValueField(.eventSourceUserData) != marker else { return }
+        if event.cgEvent?.getIntegerValueField(.eventSourceUserData) != marker { noteLocalInput() }
+    }
+
+    /// Someone at this Mac used it, so it is theirs for a moment and nothing stays pressed under their hands.
+    func noteLocalInput() {
         lastHumanInput = .now
         releaseDesktopInputs()
     }
 
-    private func post(_ event: CGEvent, flags: CGEventFlags, to pid: pid_t? = nil) {
+    private func post(_ event: CGEvent?, flags: CGEventFlags) -> TakeoverInputRejection? {
+        guard let event else { return .eventFailed }
         event.flags = flags
         event.setIntegerValueField(.eventSourceUserData, value: marker)
-        desktop.post(event, pid)
+        desktop.post(event)
+        return nil
     }
 
-    // gdp: law Presses require focus: (result && down) implies frontmost
-    // gdp: law Live recipients can always receive releases: (!down && !terminated) implies result
-    // gdp: law Never target a terminated recipient: result implies !terminated
-    private static func canPostKey(down: Bool, frontmost: Bool, terminated: Bool) -> Bool {
-        return !terminated && (!down || frontmost)
-    }
-
-    @discardableResult
-    private func postDesktopKey(
-        _ event: CGEvent?, down: Bool, to recipient: NSRunningApplication, flags: CGEventFlags = []
-    ) -> Bool {
-        guard let event,
-            Self.canPostKey(
-                down: down, frontmost: desktop.frontmostApplication() == recipient, terminated: recipient.isTerminated)
-        else { return false }
-        post(event, flags: flags, to: recipient.processIdentifier)
-        return true
-    }
-
-    @discardableResult
-    private func desktopMouse(
+    private func postMouse(
         _ type: CGEventType, button: Int, count: Int = 1, flags: CGEventFlags = []
-    ) -> Bool {
+    ) -> TakeoverInputRejection? {
         let buttons: [CGMouseButton] = [.left, .right, .center]
-        guard buttons.indices.contains(button),
-            let event = CGEvent(
-                mouseEventSource: desktopSource, mouseType: type, mouseCursorPosition: lastPointerPoint,
-                mouseButton: buttons[button])
-        else { return false }
-        event.setIntegerValueField(.mouseEventClickState, value: Int64(max(1, min(3, count))))
-        post(event, flags: flags)
-        return true
+        let event = CGEvent(
+            mouseEventSource: desktopSource, mouseType: type, mouseCursorPosition: lastPointerPoint,
+            mouseButton: buttons[button])
+        event?.setIntegerValueField(.mouseEventClickState, value: Int64(max(1, min(3, count))))
+        return post(event, flags: flags)
     }
 
-    private func releaseDesktopKey(_ key: CGKeyCode, flags: CGEventFlags = []) {
-        guard let recipient = desktopKeyRecipients.removeValue(forKey: key) else { return }
-        postDesktopKey(
-            CGEvent(keyboardEventSource: desktopSource, virtualKey: key, keyDown: false),
-            down: false, to: recipient, flags: flags)
+    private func postKey(_ key: CGKeyCode, down: Bool, flags: CGEventFlags = []) -> TakeoverInputRejection? {
+        post(CGEvent(keyboardEventSource: desktopSource, virtualKey: key, keyDown: down), flags: flags)
     }
 
-    /// Revocation blocks new input. Balance only presses already posted by this stream, using
-    /// the last accepted point and the original running applications even if focus moved.
-    func releaseDesktopInputs() {
-        for button in desktopButtons {
-            desktopMouse(Self.mouseUp[button], button: button)
+    /// The app switcher and the like watch the modifier keys themselves, which not every viewer sends.
+    private func pressKey(_ key: CGKeyCode, flags: CGEventFlags) -> TakeoverInputRejection? {
+        if !Self.isModifier(key) {
+            for (flag, keys) in Self.modifierKeys where flags.contains(flag) && desktopKeys.isDisjoint(with: keys) {
+                guard let modifier = keys.first else { continue }
+                if let reason = postKey(modifier, down: true, flags: flags) { return reason }
+                desktopKeys.insert(modifier)
+                chordKeys.insert(modifier)
+            }
         }
-        desktopButtons.removeAll()
-        for key in desktopKeyRecipients.keys { releaseDesktopKey(key) }
+        if let reason = postKey(key, down: true, flags: flags) { return reason }
+        desktopKeys.insert(key)
+        return nil
     }
 
-    private func applyToDisplay(
-        _ event: TakeoverInputEvent, display: CGDirectDisplayID, destination: NSRunningApplication?
-    ) {
-        guard CGDisplayIsActive(display) != 0, desktop.isTrusted() else { return }
-        if let lastHumanInput, ContinuousClock.now - lastHumanInput < .milliseconds(350) { return }
+    private func releaseKey(_ key: CGKeyCode, flags: CGEventFlags = []) {
+        guard desktopKeys.remove(key) != nil else { return }
+        _ = postKey(key, down: false, flags: flags)
+        guard desktopKeys.allSatisfy(Self.isModifier) else { return }
+        for modifier in chordKeys where desktopKeys.remove(modifier) != nil { _ = postKey(modifier, down: false) }
+        chordKeys.removeAll()
+    }
+
+    private static func isModifier(_ key: CGKeyCode) -> Bool { modifierKeys.contains { $0.keys.contains(key) } }
+
+    /// Lets go of what this stream pressed and nothing else, at the last place it was allowed to be.
+    func releaseDesktopInputs() {
+        for button in desktopButtons { _ = postMouse(Self.mouseUp[button], button: button) }
+        desktopButtons.removeAll()
+        for key in desktopKeys.filter({ !Self.isModifier($0) }) { releaseKey(key) }
+        for key in desktopKeys { releaseKey(key) }
+    }
+
+    /// Whether what is posted for `destination` reaches `window`, which comes to the front for it when it may.
+    private func reach(_ window: OhmMacComputerWindow, for destination: Destination, mayActivate: Bool) async -> Bool {
+        let deadline = ContinuousClock.now + Self.activationTimeout
+        var isRaised = false
+        while !released {
+            let front = desktop.frontWindow()
+            let met: OhmMacComputerWindow? =
+                switch destination {
+                case .pointer(let point): desktop.windowAt(point)
+                case .keyboard: front
+                }
+            // Its menus, sheets and popovers are windows of their own, in the same app. Pointing at it needs no focus.
+            if !mayActivate || front?.pid == window.pid, let met, met.pid == window.pid,
+                met.id == window.id || met.layer != 0 || isRaised
+            {
+                return true
+            }
+            guard mayActivate, .now < deadline, !Task.isCancelled else { return false }
+            if !isRaised { desktop.bringForward(window) }
+            isRaised = true
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        return false
+    }
+
+    /// Posts one event at its place in `bounds`, once `gate` lets it go where it would end up. The gate also hears
+    /// whether what it's for may be brought to the front, which moving the pointer never does.
+    private func postNative(
+        _ event: TakeoverInputEvent, in bounds: CGRect,
+        gate: (Destination, Bool) async -> TakeoverInputRejection?
+    ) async -> TakeoverInputRejection? {
+        guard desktop.isTrusted() else { return .accessibilityMissing }
         let flags: CGEventFlags = Self.mapModifiers(
             event.modifierSet, .maskShift, .maskControl, .maskAlternate, .maskCommand)
-        let bounds = CGDisplayBounds(display)
+        // A release only balances a press that was allowed, so neither focus nor local activity holds it back.
+        if event.kind == .keyUp {
+            if let key = event.keyCode { releaseKey(key, flags: flags) }
+            return nil
+        }
+        let button = event.button ?? 0
+        if event.kind == .pointerUp, !desktopButtons.contains(button) { return nil }
+        if event.kind != .pointerUp, let lastHumanInput, .now - lastHumanInput < Self.localActivityPause {
+            return .localActivity
+        }
         switch event.kind {
-        case .pointerMove, .pointerDown, .pointerUp:
-            let button = event.button ?? 0
-            guard Self.mouseDown.indices.contains(button), let point = event.displayPoint(in: bounds) else { return }
+        case .pointerMove:
+            guard let point = event.displayPoint(in: bounds) else { return .invalidTarget }
+            // The pointer goes around what takes no input, and a drag goes on beyond it.
+            guard await gate(.pointer(point), false) == nil else { return nil }
             lastPointerPoint = point
-            if event.kind == .pointerMove {
-                let held = desktopButtons.min()
-                desktopMouse(held.map { Self.mouseDrag[$0] } ?? .mouseMoved, button: held ?? 0, flags: flags)
-            } else if event.kind == .pointerDown {
-                if desktopMouse(Self.mouseDown[button], button: button, count: event.clickCount ?? 1, flags: flags) {
-                    desktopButtons.insert(button)
-                }
-            } else if desktopButtons.remove(button) != nil {
-                desktopMouse(Self.mouseUp[button], button: button, count: event.clickCount ?? 1, flags: flags)
+            let held = desktopButtons.min()
+            return postMouse(held.map { Self.mouseDrag[$0] } ?? .mouseMoved, button: held ?? 0, flags: flags)
+        case .pointerDown:
+            guard let point = event.displayPoint(in: bounds) else { return .invalidTarget }
+            if let reason = await gate(.pointer(point), true) { return reason }
+            lastPointerPoint = point
+            let count = event.clickCount ?? 1
+            if let reason = postMouse(Self.mouseDown[button], button: button, count: count, flags: flags) {
+                return reason
             }
+            desktopButtons.insert(button)
+        case .pointerUp:
+            let point = event.displayPoint(in: bounds) ?? lastPointerPoint
+            switch await gate(.pointer(point), false) {
+            case nil: lastPointerPoint = point
+            // A drag that left its window ends at the window's edge.
+            case .invalidTarget: break
+            case let reason?: return reason
+            }
+            desktopButtons.remove(button)
+            return postMouse(Self.mouseUp[button], button: button, count: event.clickCount ?? 1, flags: flags)
         case .scroll:
-            guard let (dx, dy) = prepareScroll(event, at: event.displayPoint(in: bounds)) else { return }
-            guard bounds.contains(lastPointerPoint) else { return }
+            let from = lastPointerPoint
+            guard let (dx, dy) = prepareScroll(event, at: event.displayPoint(in: bounds)),
+                bounds.contains(lastPointerPoint)
+            else { return .invalidTarget }
+            if let reason = await gate(.pointer(lastPointerPoint), true) {
+                lastPointerPoint = from
+                return reason
+            }
             let scroll = CGEvent(
                 scrollWheelEvent2Source: desktopSource, units: .pixel, wheelCount: 2,
                 wheel1: Int32(dy.rounded()), wheel2: Int32(dx.rounded()), wheel3: 0)
             scroll?.location = lastPointerPoint
             scroll?.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
-            if let scroll { post(scroll, flags: flags) }
+            return post(scroll, flags: flags)
         case .keyDown:
-            guard let destination, let key = event.keyCode, key < 128 else { return }
-            if let original = desktopKeyRecipients[key], original != destination { return }
-            if postDesktopKey(
-                CGEvent(keyboardEventSource: desktopSource, virtualKey: key, keyDown: true),
-                down: true, to: destination, flags: flags)
-            {
-                desktopKeyRecipients[key] = destination
-            }
-        case .keyUp:
-            guard let key = event.keyCode else { return }
-            releaseDesktopKey(key, flags: flags)
+            guard let key = event.keyCode, key < 128 else { return .invalidTarget }
+            if let reason = await typingRejection(gate) { return reason }
+            return pressKey(key, flags: flags)
+        case .keyUp: break
         case .text:
-            guard let destination, let text = event.text, text.utf16.count <= 4096 else { return }
-            for scalar in text.unicodeScalars {
-                let units = Array(scalar.utf16)
+            guard let text = event.text, !text.isEmpty, text.utf16.count <= 4096 else { return .invalidTarget }
+            for (index, character) in text.enumerated() {
+                // A long text takes long enough for something else to come to the front.
+                if index.isMultiple(of: 16), let reason = await typingRejection(gate) { return reason }
+                let units = Array(character.utf16.prefix(20))
                 for down in [true, false] {
                     let key = CGEvent(keyboardEventSource: desktopSource, virtualKey: 0, keyDown: down)
                     key?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-                    guard postDesktopKey(key, down: down, to: destination) else { return }
+                    if let reason = post(key, flags: []) { return reason }
                 }
             }
         }
+        return nil
+    }
+
+    private func typingRejection(
+        _ gate: (Destination, Bool) async -> TakeoverInputRejection?
+    ) async -> TakeoverInputRejection? {
+        desktop.isSecureInputActive() ? .secureInput : await gate(.keyboard, true)
     }
 
     // MARK: - Actions - Browser Page
@@ -689,6 +789,13 @@ final class OhmTakeoverInput {
             let button = event.button ?? 0
             let isRight = button == 1
             let count = max(1, event.clickCount ?? 1)
+            guard button != 2 else {
+                _ = await page.enginePage.deliver(
+                    .click(
+                        at: PagePoint(x: topLeft.x, y: topLeft.y), button: .middle, count: count,
+                        modifiers: Self.pageModifiers(event.modifierSet)), timeout: Self.inputTimeout)
+                return
+            }
             heldMouseButtons.insert(button)
             lastPointerPoint = WebKitPageAgents.viewPoint(fromTopLeft: topLeft, in: view, size: size)
             view.window?.makeFirstResponder(view)
@@ -795,113 +902,6 @@ final class OhmTakeoverInput {
                 type: type, in: window, keyCode: keyCode, characters: characters, modifierFlags: modifiers)
         else { return }
         if type == .keyDown { view.keyDown(with: event) } else { view.keyUp(with: event) }
-    }
-
-    // MARK: - Actions - Native App Window
-
-    private func applyToAppWindow(_ event: TakeoverInputEvent, window: OhmMacComputerWindow) {
-        // Local activity blocks new presses, but never strands a remote press.
-        if event.kind == .keyUp {
-            guard let code = event.keyCode, heldKeyCodes.remove(code) != nil else { return }
-        } else if event.kind == .pointerUp {
-            guard heldMouseButtons.remove(event.button ?? 0) != nil else { return }
-        } else if !desktop.windowQuiet() {
-            return
-        }
-
-        let bounds = window.boundsNow
-        let mods = Self.nsModifiers(event.modifierSet)
-        let cgMods: CGEventFlags = Self.mapModifiers(
-            event.modifierSet, .maskShift, .maskControl, .maskAlternate, .maskCommand)
-
-        switch event.kind {
-        case .pointerMove:
-            guard let local = Self.clampedPoint(u: event.u, v: event.v, size: bounds.size) else { return }
-            lastPointerPoint = local
-            guard !heldMouseButtons.isEmpty else { return }
-            let type: NSEvent.EventType = heldMouseButtons.contains(1) ? .rightMouseDragged : .leftMouseDragged
-            postAppMouse(
-                type, at: local, window: window, windowHeight: bounds.height, modifiers: mods, pressure: 1)
-
-        case .pointerDown:
-            guard let local = Self.clampedPoint(u: event.u, v: event.v, size: bounds.size) else { return }
-            let button = event.button ?? 0
-            heldMouseButtons.insert(button)
-            lastPointerPoint = local
-            postAppMouse(
-                button == 1 ? .rightMouseDown : .leftMouseDown, at: local, window: window,
-                windowHeight: bounds.height, modifiers: mods, clickCount: max(1, event.clickCount ?? 1), pressure: 1)
-
-        case .pointerUp:
-            let button = event.button ?? 0
-            let local = Self.clampedPoint(u: event.u, v: event.v, size: bounds.size) ?? lastPointerPoint
-            lastPointerPoint = local
-            postAppMouse(
-                button == 1 ? .rightMouseUp : .leftMouseUp, at: local, window: window,
-                windowHeight: bounds.height, modifiers: mods, clickCount: max(1, event.clickCount ?? 1))
-
-        case .scroll:
-            let local = Self.clampedPoint(u: event.u, v: event.v, size: bounds.size)
-            guard let (dx, dy) = prepareScroll(event, at: local) else { return }
-            guard
-                let scroll = CGEvent(
-                    scrollWheelEvent2Source: CGEventSource(stateID: .privateState), units: .pixel, wheelCount: 2,
-                    wheel1: Int32(dy.rounded()), wheel2: Int32(dx.rounded()), wheel3: 0
-                )
-            else { return }
-            scroll.location = CGPoint(x: bounds.minX + lastPointerPoint.x, y: bounds.minY + lastPointerPoint.y)
-            scroll.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
-            scroll.flags = cgMods
-            desktop.post(scroll, window.pid)
-
-        case .keyDown:
-            guard let keyCode = event.keyCode else { return }
-            heldKeyCodes.insert(keyCode)
-            postAppKey(keyCode, down: true, window: window, flags: cgMods)
-
-        case .keyUp:
-            guard let keyCode = event.keyCode else { return }
-            postAppKey(keyCode, down: false, window: window, flags: cgMods)
-
-        case .text:
-            guard let text = event.text, !text.isEmpty, text.count <= 4096 else { return }
-            let source = CGEventSource(stateID: .privateState)
-            for character in text {
-                let units = Array(character.utf16.prefix(20))
-                for isDown in [true, false] {
-                    if let cg = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: isDown) {
-                        cg.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-                        desktop.post(cg, window.pid)
-                    }
-                }
-            }
-        }
-    }
-
-    private func postAppMouse(
-        _ type: NSEvent.EventType, at local: CGPoint, window: OhmMacComputerWindow,
-        windowHeight: CGFloat? = nil, modifiers: NSEvent.ModifierFlags = [], clickCount: Int = 1, pressure: Float = 0
-    ) {
-        let location = OhmMacComputerWindow.eventLocation(for: local)
-        guard
-            let mouse = NSEvent.mouseEvent(
-                with: type, location: location, modifierFlags: modifiers,
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: Int(window.id),
-                context: nil, eventNumber: 0, clickCount: clickCount, pressure: pressure
-            )?.cgEvent
-        else { return }
-        desktop.post(mouse, window.pid)
-    }
-
-    private func postAppKey(
-        _ keyCode: UInt16, down: Bool, window: OhmMacComputerWindow, flags: CGEventFlags = []
-    ) {
-        guard
-            let cg = CGEvent(
-                keyboardEventSource: CGEventSource(stateID: .privateState), virtualKey: keyCode, keyDown: down)
-        else { return }
-        cg.flags = flags
-        desktop.post(cg, window.pid)
     }
 
     // MARK: - Actions - Simulator

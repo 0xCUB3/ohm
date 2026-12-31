@@ -275,7 +275,7 @@ final class WebKitAgentStageTests: XCTestCase {
                 .init(kind: .keyDown, keyCode: 51), .init(kind: .keyDown, keyCode: 115),
                 .init(kind: .keyDown, keyCode: 51, modifiers: .command),
             ], to: target)
-        XCTAssertTrue(applied)
+        XCTAssertNil(applied)
         XCTAssertEqual(
             acted,
             [
@@ -288,14 +288,14 @@ final class WebKitAgentStageTests: XCTestCase {
         acted = []
         let secret = await input.apply(
             [.init(kind: .text, text: "hunter2!", secretOrigin: "https://example.com")], to: target)
-        XCTAssertFalse(secret)
+        XCTAssertEqual(secret, .protectedTarget)
         // Permission that goes while a long text is typed stops the rest of it.
         let long = String(repeating: "a", count: 400)
         await input.apply([.init(kind: .text, text: long)], to: target) { acted.count < 3 }
         XCTAssertEqual(acted.count, 3)
         input.releaseHeldInputs(on: target)
         let late = await input.apply([.init(kind: .keyDown, keyCode: 115)], to: target)
-        XCTAssertFalse(late)
+        XCTAssertEqual(late, .notControlling)
         XCTAssertEqual(acted.count, 3)
     }
 
@@ -361,16 +361,16 @@ final class WebKitAgentStageTests: XCTestCase {
         await click(0.6)
         let password = TakeoverInputEvent(kind: .text, text: "hunter2!", secretOrigin: origin)
         var accepted = false
-        for _ in 0..<60 where !accepted { accepted = await input.apply([password], to: target) }
+        for _ in 0..<60 where !accepted { accepted = await input.apply([password], to: target) == nil }
         XCTAssertTrue(accepted)
         let elsewhere = await input.apply(
             [.init(kind: .text, text: "leak", secretOrigin: "https://example.com")], to: target)
-        XCTAssertFalse(elsewhere)
+        XCTAssertEqual(elsewhere, .protectedTarget)
         let filled = try await value("pass", is: "hunter2!")
         XCTAssertEqual(filled, "hunter2!")
         _ = try await page.webView.callAsyncJavaScript("document.activeElement.blur()", contentWorld: .page)
         let blind = await input.apply([password], to: target)
-        XCTAssertFalse(blind)
+        XCTAssertEqual(blind, .protectedTarget)
     }
 
     func testCoveredPicturesKeepEveryPixelAndCoverCardsFromThePersonSigningInToo() async throws {
@@ -433,22 +433,22 @@ final class WebKitAgentStageTests: XCTestCase {
         XCTAssertNotEqual(changed, all.fingerprint)
     }
 
-    func testDisplayScrollRejectsMalformedPointsAndPreservesTheHeldButton() async {
+    func testDisplayScrollRejectsMalformedPointsAndReleasesTheButtonWhereItWas() async {
         var posted = [CGEvent]()
-        let input = OhmTakeoverInput(desktop: .init(isTrusted: { true }, post: { event, _ in posted.append(event) }))
-        input.permitsDesktopEvent = { _, _ in true }
+        let input = OhmTakeoverInput(desktop: .init(isTrusted: { true }, post: { posted.append($0) }))
+        input.desktopGate = { _ in nil }
         let display = CGMainDisplayID()
         let target = OhmTakeoverInput.Target.display(display)
         await input.apply([.init(kind: .pointerDown, u: 0.25, v: 0.5)], to: target)
         await input.apply(
-            [
-                .init(kind: .scroll, u: 0.75, v: 0.25, deltaY: 10),
-                .init(kind: .scroll, u: 0.2, deltaY: 10),
-                .init(kind: .scroll, v: 0.4, deltaY: 10),
-                .init(kind: .scroll, u: .nan, v: 0.5, deltaY: 10),
-                .init(kind: .scroll, u: 0.5, v: 1.1, deltaY: 10),
-                .init(kind: .scroll, deltaY: 10),
-            ], to: target)
+            [.init(kind: .scroll, u: 0.75, v: 0.25, deltaY: 10), .init(kind: .scroll, deltaY: 10)], to: target)
+        for malformed in [
+            TakeoverInputEvent(kind: .scroll, u: 0.2, deltaY: 10), .init(kind: .scroll, v: 0.4, deltaY: 10),
+            .init(kind: .scroll, u: .nan, v: 0.5, deltaY: 10), .init(kind: .scroll, u: 0.5, v: 1.1, deltaY: 10),
+        ] {
+            let rejection = await input.apply([malformed], to: target)
+            XCTAssertEqual(rejection, .invalidTarget)
+        }
         input.releaseHeldInputs(on: target)
         let bounds = CGDisplayBounds(display)
         let point = CGPoint(x: bounds.width * 0.75, y: bounds.height * 0.25)
@@ -464,7 +464,9 @@ final class WebKitAgentStageTests: XCTestCase {
         for loss in Loss.allCases {
             var posted: [CGEventType] = []
             let input = OhmTakeoverInput(
-                desktop: .init(windowQuiet: { true }, post: { event, _ in posted.append(event.type) }))
+                desktop: .init(
+                    isTrusted: { true }, isSecureInputActive: { false }, post: { posted.append($0.type) },
+                    windowAt: { _ in window }, frontWindow: { window }, bringForward: { _ in }))
             let target = OhmTakeoverInput.Target.appWindow(window)
             var active = UUID()
             let original = active
@@ -490,38 +492,62 @@ final class WebKitAgentStageTests: XCTestCase {
                 return OhmTakeoverHost.permitsAccess(
                     sameSession: active == original, permitted: permitted, shareable: unlocked, owned: owned)
             }
-            XCTAssertFalse(applied)
+            XCTAssertEqual(applied, .notControlling)
             input.releaseHeldInputs(on: target)
             XCTAssertEqual(posted, [.keyDown, .keyUp])
         }
     }
 
-    func testWindowScrollAndHeldReleasesDuringLocalInput() async throws {
-        var quiet = true
-        var posted: [CGEvent] = []
-        let input = OhmTakeoverInput(
-            desktop: .init(windowQuiet: { quiet }, post: { event, _ in posted.append(event) }))
+    /// A shared window comes to the front for a press and takes it as its own app would, middle button and all. Nothing
+    /// goes to a window that is in its place.
+    func testWindowTakesInputOnlyOnceItIsInFrontAndYieldsToSomeoneThere() async throws {
         let window = OhmMacComputerWindow(
             id: .max, pid: -1, layer: 0, bounds: CGRect(x: 20, y: 30, width: 200, height: 100),
             title: nil, isOnScreen: true)
+        let other = OhmMacComputerWindow(
+            id: .max - 1, pid: -2, layer: 0, bounds: window.bounds, title: nil, isOnScreen: true)
+        var shown = other
+        var comesForward = false
+        var posted: [CGEvent] = []
+        let input = OhmTakeoverInput(
+            desktop: .init(
+                isTrusted: { true }, isSecureInputActive: { false }, post: { posted.append($0) },
+                windowAt: { _ in shown }, frontWindow: { shown },
+                bringForward: { if comesForward { shown = $0 } }))
         let target = OhmTakeoverInput.Target.appWindow(window)
+        let click = [
+            TakeoverInputEvent(kind: .pointerDown, u: 0.25, v: 0.5, button: 2),
+            TakeoverInputEvent(kind: .pointerUp, u: 0.25, v: 0.5, button: 2),
+        ]
+        let hidden = await input.apply(click, to: target)
+        XCTAssertEqual(hidden, .invalidTarget)
+        let hover = await input.apply([.init(kind: .pointerMove, u: 0.5, v: 0.5)], to: target)
+        XCTAssertNil(hover)
+        XCTAssertTrue(posted.isEmpty)
+
+        comesForward = true
+        let clicked = await input.apply(click + [.init(kind: .pointerMove, u: 0.5, v: 0.5)], to: target)
+        XCTAssertNil(clicked)
+        XCTAssertEqual(posted.map(\.type), [.otherMouseDown, .otherMouseUp, .mouseMoved])
+        XCTAssertEqual(posted.first?.location, CGPoint(x: 70, y: 80))
+        XCTAssertEqual(posted.first?.getIntegerValueField(.mouseEventButtonNumber), 2)
+
+        posted = []
         await input.apply(
             [
                 .init(kind: .pointerDown, u: 0.25, v: 0.5),
-                .init(kind: .scroll, deltaY: 10, modifiers: [.shift, .option]),
-                .init(kind: .keyDown, keyCode: 4),
+                .init(kind: .scroll, deltaY: 10, modifiers: [.shift, .option]), .init(kind: .keyDown, keyCode: 4),
             ], to: target)
         let scroll = try XCTUnwrap(posted.first { $0.type == .scrollWheel })
         XCTAssertEqual(scroll.location, CGPoint(x: 70, y: 80))
         XCTAssertTrue(scroll.flags.contains([.maskShift, .maskAlternate]))
-        quiet = false
-        await input.apply(
-            [
-                .init(kind: .keyDown, keyCode: 5), .init(kind: .keyUp, keyCode: 5),
-                .init(kind: .keyUp, keyCode: 4), .init(kind: .pointerUp),
-            ], to: target)
-        XCTAssertEqual(posted.map(\.type), [.leftMouseDown, .scrollWheel, .keyDown, .keyUp, .leftMouseUp])
-        input.releaseHeldInputs(on: target)
+        input.noteLocalInput()
+        XCTAssertEqual(posted.map(\.type), [.leftMouseDown, .scrollWheel, .keyDown, .leftMouseUp, .keyUp])
+        let busy = await input.apply([.init(kind: .keyDown, keyCode: 5)], to: target)
+        XCTAssertEqual(busy, .localActivity)
+        // What was let go of already has nothing left to release.
+        let releases = await input.apply([.init(kind: .keyUp, keyCode: 4), .init(kind: .pointerUp)], to: target)
+        XCTAssertNil(releases)
         XCTAssertEqual(posted.count, 5)
     }
 

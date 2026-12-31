@@ -222,8 +222,9 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting, AgentRelayHosting {
                 },
                 takeChat: { arrival, mac in try await bridge.call(mac) { try await $0.takeChat(arrival) } }),
             ask: ask)
-        screenShare = OhmScreenShareHost(application: application, bridge: bridge)
-        takeover = OhmTakeoverHost(application: application, bridge: bridge, ask: ask)
+        let sessions = OhmLiveSessions()
+        screenShare = OhmScreenShareHost(application: application, bridge: bridge, sessions: sessions)
+        takeover = OhmTakeoverHost(application: application, bridge: bridge, sessions: sessions, ask: ask)
         bridge.notificationPeers = { [weak self] in self?.notificationPeers() ?? [] }
         bridge.notifyPeer = { [weak self] in await self?.notify($0, on: $1) ?? false }
         bridge.dismissPeers = { [weak self] in await self?.dismiss($0) }
@@ -422,6 +423,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting, AgentRelayHosting {
                 onAnswer: { [weak self] in await self?.answer($0) ?? false }))
         await server.register(takeover.attach(server: server))
         await server.register(screenShare.attach(server: server))
+        await server.register(MediaLinkCapability(server: server))
         if let engine = bridge.syncEngine { await server.register(SyncLinkCapability(engine: engine)) }
         return server
     }
