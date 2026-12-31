@@ -8,6 +8,15 @@
         "mac",
         "ios"
       ]
+    },
+    {
+      "id": "lost-page-is-not-a-download",
+      "category": "fixed",
+      "message": "A page whose response goes missing, as YouTube's sometimes did, no longer downloads as a file such as www.youtube.com.html. Thanks to Zaahir (@zaahiral).",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     }
   ]
 }

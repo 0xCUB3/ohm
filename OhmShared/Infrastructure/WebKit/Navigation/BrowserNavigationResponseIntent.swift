@@ -26,7 +26,8 @@ struct BrowserNavigationResponseIntent: Equatable, Sendable {
 
     /// A response downloads when its server sends an attachment, or when it
     /// brings a file WebKit cannot show. A web page, an HTTP error response,
-    /// or an empty response never downloads without an explicit attachment.
+    /// an empty response, or one no server gave never downloads without an
+    /// explicit attachment.
     static func classify(
         canShowMIMEType: Bool,
         response: URLResponse?,
@@ -56,8 +57,10 @@ struct BrowserNavigationResponseIntent: Equatable, Sendable {
         return response?.expectedContentLength == 0
     }
 
+    /// WebKit gives a web address's response that has no HTTP status as a plain
+    /// `URLResponse`.
     private static func isHTTPError(_ response: URLResponse?) -> Bool {
-        guard let response = response as? HTTPURLResponse else { return false }
+        guard let response = response as? HTTPURLResponse else { return response?.url?.webScheme != nil }
         return response.statusCode >= 400
     }
 
@@ -80,20 +83,9 @@ struct BrowserNavigationResponseIntent: Equatable, Sendable {
     }
 
     static func requestsDownload(_ response: URLResponse?) -> Bool {
-        guard let response = response as? HTTPURLResponse,
-            let disposition = response.value(
-                forHTTPHeaderField: "Content-Disposition"
-            )
-        else {
-            return false
-        }
-        let directive =
-            disposition
-            .split(separator: ";", maxSplits: 1)
-            .first?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        return directive == "attachment"
+        let disposition = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")
+        let directive = disposition?.split(separator: ";", maxSplits: 1).first
+        return directive?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "attachment"
     }
 }
 
@@ -185,24 +177,12 @@ struct BrowserDirectMediaNavigation: Equatable {
                 response: response
             ) == .display,
             let url = response?.url, url.webScheme != nil,
-            let mimeType = response?.mimeType?.lowercased()
+            let mimeType = response?.mimeType?.lowercased(),
+            let kind = Kind(rawValue: String(mimeType.prefix { $0 != "/" }))
         else {
             return nil
         }
-
-        let kind: Kind
-        if mimeType.hasPrefix("video/") {
-            kind = .video
-        } else if mimeType.hasPrefix("audio/") {
-            kind = .audio
-        } else {
-            return nil
-        }
-        return BrowserDirectMediaNavigation(
-            url: url,
-            kind: kind,
-            mimeType: mimeType
-        )
+        return BrowserDirectMediaNavigation(url: url, kind: kind, mimeType: mimeType)
     }
 
     private static func escapeHTML(_ value: String) -> String {

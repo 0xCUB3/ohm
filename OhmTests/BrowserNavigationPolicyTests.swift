@@ -137,6 +137,18 @@ final class BrowserNavigationPolicyTests: XCTestCase {
             try intent(["Content-Type": "application/octet-stream"], path: "/index.html", isForMainFrame: false),
             .display)
         XCTAssertEqual(try intent([:], path: "/firmware", isForMainFrame: true), .download)
+        // WebKit gives a response without an HTTP status as a plain one, which
+        // is no file from the web, unlike one a script made.
+        for (address, expected) in [
+            ("https://www.youtube.com/", BrowserNavigationResponseIntent.display),
+            ("blob:https://www.youtube.com/1", .download),
+        ] {
+            let response = URLResponse(
+                url: try XCTUnwrap(URL(string: address)), mimeType: nil, expectedContentLength: -1,
+                textEncodingName: nil)
+            XCTAssertEqual(
+                BrowserNavigationResponseIntent.classify(canShowMIMEType: false, response: response), expected, address)
+        }
     }
 
     func testHTTPErrorsAndZeroByteResponsesDoNotAutoDownload() throws {
