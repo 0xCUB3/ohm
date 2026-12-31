@@ -188,6 +188,68 @@ final class PreviewCoordinatorTests: XCTestCase {
         XCTAssertEqual(coordinator.captureCount, stoppedCount)
     }
 
+    // MARK: - Actions - Replaced Watches
+
+    /// A watch asked for anew while a picture is taken never gets that picture, whether or not the one before may still
+    /// show it. It gets the next, although nothing changed since.
+    func testAWatchReplacedDuringItsCaptureGetsAPictureOfItsOwn() async throws {
+        let app = try BrowserMacApplication()
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let file = FileManager.default.temporaryDirectory.appending(path: "ohm-preview-\(UUID().uuidString).html")
+        try "<!doctype html><body style='background:#00f'>".write(to: file, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let tabID = try XCTUnwrap(app.browser.openNewTab(url: file, in: space.id, selecting: false))
+        let page = try XCTUnwrap(app.pages.agentPage(for: try XCTUnwrap(space.tabs.model(tabID)), in: space))
+        try await Task.sleep(for: .milliseconds(800))
+
+        for (staysValid, color) in [(false, "#f00"), (true, "#0f0")] {
+            let coordinator = OhmPagePreviewCoordinator()
+            let (sessionID, chatID) = (UUID(), UUID())
+            var sent: [(watch: String, capture: Int, key: String)] = []
+            var (replaces, isReplaced) = (false, false)
+            func watch(_ name: String, knownKey: String?, validate: @escaping @MainActor () async -> Bool) {
+                coordinator.updateRemoteChat(
+                    peerFingerprint: "peer", sessionID: sessionID, chatID: chatID,
+                    entries: [.init(surfaceID: tabID, pixelWidth: 256, pixelHeight: 160, knownKey: knownKey)]
+                ) { _ in
+                    (
+                        pageID: page.enginePage.id,
+                        target: .init(
+                            source: .browserPage(page), validate: validate,
+                            emit: { event in
+                                sent.append((name, coordinator.captureCount, event.contentKey))
+                                return true
+                            })
+                    )
+                }
+            }
+            watch("first", knownKey: nil) {
+                if replaces {
+                    replaces = false
+                    // It runs once the capture under way first waits.
+                    Task { @MainActor in
+                        isReplaced = true
+                        watch("second", knownKey: sent.first?.key) { true }
+                    }
+                }
+                return staysValid || !isReplaced
+            }
+            try await Task.sleep(for: .milliseconds(700))
+            XCTAssertEqual(sent.map(\.watch), ["first"])
+
+            _ = try await page.webKitView?.evaluateJavaScript("document.body.style.background = '\(color)'; 0")
+            replaces = true
+            coordinator.markPageDirty(page.enginePage.id)
+            try await Task.sleep(for: .milliseconds(3_000))
+            XCTAssertTrue(isReplaced)
+            XCTAssertEqual(sent.map(\.watch), ["first", "second"])
+            // The second capture was for the watch that is gone.
+            XCTAssertEqual(sent.map(\.capture), [1, 3])
+            XCTAssertNotEqual(sent.first?.key, sent.last?.key)
+            coordinator.clearAllRemote()
+        }
+    }
+
     // MARK: - Actions - Live View
 
     func testALivePageShowsWhatItDrawsWithoutSayingSoAndCanBeWatchedAgain() async throws {

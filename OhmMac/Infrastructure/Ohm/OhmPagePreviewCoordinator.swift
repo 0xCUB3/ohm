@@ -49,6 +49,8 @@ final class OhmPagePreviewCoordinator {
         var lastSentKey: String?
         var lastHeartbeat: ContinuousClock.Instant
         let target: RemoteTarget
+        /// Each time the viewer asks makes a watch of its own.
+        let id = UUID()
 
         var key: TargetKey {
             .remote(peerFingerprint: peerFingerprint, sessionID: sessionID, chatID: chatID, surfaceID: surfaceID)
@@ -290,7 +292,7 @@ final class OhmPagePreviewCoordinator {
 
         case .remote:
             guard let watch = remoteWatches[key] else { return }
-            guard await watch.target.validate() else { return dropRemote { $0.key == key } }
+            guard await watch.target.validate() else { return dropRemote { $0.id == watch.id } }
             let width = watch.pixelWidth
             let height = watch.pixelHeight
             let format = watch.preferredFormat
@@ -304,15 +306,16 @@ final class OhmPagePreviewCoordinator {
                 return (data, Self.contentKey(for: data))
             }.value
             guard let (payload, contentKey) = encoded else { return }
-            // Revalidate watch membership and authorization after async capture and encode.
-            guard let live = remoteWatches[key], live.pixelWidth == width, live.pixelHeight == height,
-                live.preferredFormat == format, await live.target.validate()
-            else { return }
-            guard live.lastSentKey != contentKey else { return }
+            // The picture is only good for the watch it was taken for, if that may still show it and is still there.
+            let isValid = await watch.target.validate()
+            guard let live = remoteWatches[key] else { return }
+            // One that took its place meanwhile gets a picture of its own.
+            guard live.id == watch.id else { return markDirty(key) }
+            guard isValid, live.lastSentKey != contentKey else { return }
             let event = PreviewImageEvent(
                 chatID: live.chatID, surfaceID: live.surfaceID, contentKey: contentKey, format: format,
                 width: image.width, height: image.height, payload: payload)
-            if await live.target.emit(event) {
+            if await live.target.emit(event), remoteWatches[key]?.id == live.id {
                 remoteWatches[key]?.lastSentKey = contentKey
             }
         }
