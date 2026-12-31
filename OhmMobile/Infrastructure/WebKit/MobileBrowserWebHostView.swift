@@ -35,6 +35,7 @@ final class MobileBrowserWebHostView: UIView {
     /// Holds the previous bottom inset while the keyboard rises so WebKit's
     /// scroll-into-view doesn't clamp against a sudden inset drop.
     private var isHoldingBottomInset = false
+    private var keyboardInset: CGFloat = 0
     private var heldViewport: MobileBrowserPageViewport?
     /// Whether an overlay covers this host; applied only while this host owns `hostedWebView`.
     private var isCovered = false
@@ -195,7 +196,10 @@ final class MobileBrowserWebHostView: UIView {
     private func applyViewportInsets() {
         guard let hostedWebView, hostedWebView.superview === self else { return }
         let target = effectiveViewport
-        let overlayInsets = target.chromeOverlayInsets
+        var overlayInsets = target.chromeOverlayInsets
+        // WebKit shrinks the visual viewport for the keyboard, but fixed
+        // controls also need the covered part of this host in the layout viewport.
+        overlayInsets.bottom = max(overlayInsets.bottom, keyboardInset)
         let viewportRange = target.viewportRangeInsets
         let scrollView = hostedWebView.scrollView
 
@@ -223,6 +227,7 @@ final class MobileBrowserWebHostView: UIView {
     }
 
     private func registerKeyboardObservers() {
+        keyboardLayoutGuide.usesBottomSafeArea = false
         let center = NotificationCenter.default
         center.addObserver(
             self, selector: #selector(keyboardWillShow), name: UIResponder.keyboardWillShowNotification, object: nil)
@@ -240,8 +245,9 @@ final class MobileBrowserWebHostView: UIView {
         heldViewport = appliedViewport ?? viewport
     }
 
-    @objc private func keyboardDidFinishTransition() {
-        guard isHoldingBottomInset else { return }
+    @objc private func keyboardDidFinishTransition(_ notification: Notification) {
+        keyboardInset =
+            notification.name == UIResponder.keyboardDidShowNotification ? keyboardLayoutGuide.layoutFrame.height : 0
         isHoldingBottomInset = false
         heldViewport = nil
         applyViewportInsets()

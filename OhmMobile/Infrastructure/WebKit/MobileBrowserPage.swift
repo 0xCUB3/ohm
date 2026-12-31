@@ -40,6 +40,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         get { pageEngine.history }
         set { pageEngine.history = newValue }
     }
+    private(set) var userAgent = MobileWebKit.recommended
     var pageZoom: CGFloat { zoomSession.factor }
     let zoomSession: BrowserPageZoomSession
     let translation = BrowserPageTranslation()
@@ -347,6 +348,12 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     // MARK: - Actions - Content & display
 
     func reloadOrStop() { performReload(.standard) }
+
+    func toggleWebsiteMode() {
+        userAgent = userAgent.isDesktop ? .mobile : .desktop
+        webView.customUserAgent = userAgent.customUserAgent
+        enginePage.reload(bypassingCache: true)
+    }
 
     func applyContentBlocking(
         policy: ContentBlockingPolicy, balancedRuleLists: [WKContentRuleList],

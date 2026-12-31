@@ -7,10 +7,14 @@ import WebKit
 final class MobileBrowserLinkPreviewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
     let webView: WKWebView
     private let url: URL
+    private let contentMode: WKWebpagePreferences.ContentMode
     private let isCurrent: () -> Bool
 
-    init(url: URL, source: WKWebView, isCurrent: @escaping () -> Bool) {
+    init(
+        url: URL, source: WKWebView, contentMode: WKWebpagePreferences.ContentMode, isCurrent: @escaping () -> Bool
+    ) {
         self.url = url
+        self.contentMode = contentMode
         self.isCurrent = isCurrent
         let configuration = source.configuration.copy() as! WKWebViewConfiguration
         configuration.preferences = source.configuration.preferences.copy() as! WKPreferences
@@ -45,17 +49,19 @@ final class MobileBrowserLinkPreviewController: UIViewController, WKNavigationDe
 
     func webView(
         _ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-        decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+        preferences: WKWebpagePreferences,
+        decisionHandler: @escaping @MainActor (WKNavigationActionPolicy, WKWebpagePreferences) -> Void
     ) {
         guard isCurrent(), !action.shouldPerformDownload, action.targetFrame != nil,
             let url = action.request.url,
             ExternalWebLink.accepts(url)
                 || (action.targetFrame?.isMainFrame == false && url.urlScheme == .about)
         else {
-            decisionHandler(.cancel)
+            decisionHandler(.cancel, preferences)
             return
         }
-        decisionHandler(.allow)
+        if action.targetFrame?.isMainFrame == true { preferences.preferredContentMode = contentMode }
+        decisionHandler(.allow, preferences)
     }
 
     func webView(

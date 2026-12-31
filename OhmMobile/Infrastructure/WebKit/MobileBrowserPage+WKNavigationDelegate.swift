@@ -34,10 +34,12 @@ extension MobileBrowserPage: WKNavigationDelegate {
     func webView(
         _ webView: WKWebView,
         decidePolicyFor navigationAction: WKNavigationAction,
-        decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
+        preferences: WKWebpagePreferences,
+        decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy, WKWebpagePreferences) -> Void
     ) {
         let followsLinkTap = navigationAction.navigationType == .linkActivated
         if navigationAction.targetFrame?.isMainFrame == true {
+            preferences.preferredContentMode = userAgent.contentMode
             mainFrameFollowsLinkTap = followsLinkTap
             webKitPage.engine.noteRequest(navigationAction.request)
         }
@@ -45,12 +47,12 @@ extension MobileBrowserPage: WKNavigationDelegate {
         // in only to close again once the file arrives. If a web page answers
         // instead, `didBecome` opens the tab after all.
         if Self.guessesFile(navigationAction) {
-            decisionHandler(.download)
+            decisionHandler(.download, preferences)
             return
         }
         let decision = BrowserNavigationDecision.classify(
             navigationAction, isAppInitiated: isAppInitiated(navigationAction, in: webView))
-        decision.apply(to: self, for: navigationAction, in: webView, decisionHandler: decisionHandler)
+        decision.apply(to: self, for: navigationAction, in: webView) { decisionHandler($0, preferences) }
     }
 
     /// A Peek here comes up in the middle, not out of its link.

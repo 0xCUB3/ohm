@@ -11,6 +11,51 @@ import XCTest
 @MainActor
 final class MobileBrowserInteropTests: XCTestCase {
 
+    func testWebsiteModeReloadsAndAppliesToTheNextNavigation() async throws {
+        let server = try MobileDownloadHTTPServer(payload: Data(), filename: "unused", pageHTML: "<title>Mode</title>")
+        let port = try await server.start()
+        defer { server.stop() }
+        let url = try XCTUnwrap(URL(string: "http://localhost:\(port)/page"))
+        let browser = BrowserStore.privateBrowsing(core: .hostingPages())
+        let pages = MobileBrowserPageStore(browser: browser, workspaceKind: .private)
+        defer { pages.closePrivateBrowsingSession(browser.spaceModels.map(BrowserSpaceRuntimeAssignment.init(space:))) }
+        pages.select()
+        let page = try XCTUnwrap(pages.activePage)
+        let webView = page.webView
+        let pad = UIDevice.current.userInterfaceIdiom == .pad
+
+        func checkDocument(desktop: Bool) async throws {
+            let agent = try await webView.evaluateJavaScript("navigator.userAgent") as? String
+            let platform = try await webView.evaluateJavaScript("navigator.platform") as? String
+            XCTAssertEqual(platform, desktop ? "MacIntel" : pad ? "iPad" : "iPhone")
+            if desktop {
+                XCTAssertEqual(agent, BrowserPlatformUserAgent.desktop.customUserAgent)
+            } else {
+                let device = pad ? "iPad; CPU OS" : "iPhone; CPU iPhone OS"
+                // WebKit can freeze the compatibility OS independently of the Safari version.
+                let os = try XCTUnwrap(agent?.firstMatch(of: /OS ([0-9_]+) like/)?.1)
+                XCTAssertEqual(
+                    agent,
+                    "Mozilla/5.0 (\(device) \(os) like Mac OS X) AppleWebKit/605.1.15 "
+                        + "(KHTML, like Gecko) \(BrowserPlatformUserAgent.applicationName)")
+            }
+        }
+
+        webView.load(URLRequest(url: url))
+        try await waitUntil(timeout: 10) { page.completedNavigationCount > 0 }
+        try await checkDocument(desktop: pad)
+        for desktop in [!pad, pad] {
+            let completed = page.completedNavigationCount
+            page.toggleWebsiteMode()
+            try await waitUntil(timeout: 10) { page.completedNavigationCount > completed }
+            try await checkDocument(desktop: desktop)
+            let navigation = try XCTUnwrap(webView.load(URLRequest(url: url)))
+            try await waitUntil(timeout: 10) { page.completedNavigationCount > completed + 1 }
+            XCTAssertEqual(navigation.effectiveContentMode, desktop ? .desktop : .mobile)
+            try await checkDocument(desktop: desktop)
+        }
+    }
+
     func testPrivateDisguisedExecutableDownloadWaitsForItsSpaceAndCancellationWritesNothing() async throws {
         let filename = "ohm-private-\(UUID().uuidString).jpg"
         let server = try MobileDownloadHTTPServer(
@@ -154,7 +199,7 @@ final class MobileBrowserInteropTests: XCTestCase {
         let deadline = Date().addingTimeInterval(timeout)
         while try await !condition() {
             if Date() >= deadline {
-                throw MobileBrowserInteropTestError.timedOutWaitingForDownload
+                throw MobileBrowserInteropTestError.timedOut
             }
             try await Task.sleep(for: .milliseconds(25))
         }
@@ -342,7 +387,7 @@ private final class MobileRemoteTurnsBackend: BrowserAskBackend {
 }
 
 private enum MobileBrowserInteropTestError: Error {
-    case timedOutWaitingForDownload
+    case timedOut
     case listenerFailed
 }
 

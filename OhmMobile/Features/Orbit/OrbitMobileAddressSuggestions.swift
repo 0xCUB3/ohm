@@ -354,6 +354,9 @@ struct OrbitMobileAddressSuggestions {
                 Row(id: "find", symbol: "text.page.badge.magnifyingglass", title: String(localized: "Find on Page")) {
                     model.findOnPage()
                 })
+            if let item = model.websiteModeItem {
+                rows.append(cmd("website-mode", item.symbol, item.title, item.perform))
+            }
             rows.append(cmd("reload", "arrow.clockwise", String(localized: "Reload Page")) { page.reload() })
         }
         for space in browser.availableSpaces where space.id != browser.selectedSpaceID {

@@ -143,7 +143,8 @@ extension MobileBrowserPage: WKUIDelegate {
                 identifier: nil,
                 previewProvider: { [weak self] in
                     guard isCurrent(), let self, linkPeekPressCoordinator.phase != .committed else { return nil }
-                    return MobileBrowserLinkPreviewController(url: url, source: self.webView, isCurrent: isCurrent)
+                    return MobileBrowserLinkPreviewController(
+                        url: url, source: self.webView, contentMode: self.userAgent.contentMode, isCurrent: isCurrent)
                 }
             ) { [weak self] suggested in
                 if self?.linkPeekPressCoordinator.phase == .committed { return UIMenu(children: []) }

@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "mobile-website-mode",
+      "category": "new",
+      "platforms": ["ios"],
+      "message": "Switch a tab between the desktop and mobile versions of a site directly from the Page menu."
+    },
+    {
+      "id": "mobile-fixed-message-box",
+      "category": "fixed",
+      "platforms": ["ios"],
+      "message": "The iPhone keyboard no longer covers up the message box on some web sites."
+    }
+  ]
+}
