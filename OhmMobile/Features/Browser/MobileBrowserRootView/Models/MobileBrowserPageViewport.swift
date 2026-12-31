@@ -19,8 +19,6 @@ import UIKit
 struct MobileBrowserPageViewport: Equatable {
     // MARK: - Static Variables
 
-    /// The 44-point controls plus six points above and below their glass scope.
-    static let compactToolbarHeight: CGFloat = 56
     static let compactDomainChipHeight: CGFloat = 44
 
     /// A page that stays inside the bounds its container gives it: the iPad's
@@ -76,12 +74,9 @@ struct MobileBrowserPageViewport: Equatable {
         return (
             minimum: Self.chromeOverlayInsets(
                 safeAreaInsets: systemSafeAreaInsets,
-                bottomChromeHeight: Self.compactDomainChipHeight
+                bottomChromeHeight: min(Self.compactDomainChipHeight, bottomChromeHeight)
             ),
-            maximum: Self.chromeOverlayInsets(
-                safeAreaInsets: systemSafeAreaInsets,
-                bottomChromeHeight: Self.compactToolbarHeight
-            )
+            maximum: chromeOverlayInsets
         )
     }
 

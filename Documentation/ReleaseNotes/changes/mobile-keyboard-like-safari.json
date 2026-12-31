@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "mobile-keyboard-like-safari",
+      "category": "fixed",
+      "platforms": ["ios"],
+      "message": "The keyboard no longer covers the text box on messaging sites, and pages stay steady while you type, as in Safari."
+    }
+  ]
+}

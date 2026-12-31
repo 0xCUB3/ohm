@@ -62,16 +62,9 @@ struct OrbitIPhoneShellView: View {
         return max(0, windowControlsHeight - safeArea.top)
     }
 
-    private var pageBottomInset: CGFloat {
-        guard !barIsOnTop else { return 0 }
-        return switch bars {
-        // Keep WebKit's bottom overlay inset constant across bar collapse so
-        // scrolling never resizes or re-insets the page mid-flick.
-        case .full, .collapsed, .field: OrbitMobileTokens.iphoneCapsuleHeight + 18
-        // The page leaves for its card, or gives its bottom to the keyboard.
-        case .hidden: overview.phase.hidesPage ? OrbitMobileTokens.iphoneCapsuleHeight + 18 : 0
-        }
-    }
+    /// Constant while the bar collapses, hides or makes way for the keyboard,
+    /// so nothing re-insets the page mid-scroll or while someone types.
+    private var pageBottomInset: CGFloat { barIsOnTop ? 0 : OrbitMobileTokens.iphoneCapsuleHeight + 18 }
 
     private var stageBackgroundColor: Color {
         if overview.phase.hidesPage || model.selectedSpaceIsLocked {
@@ -106,8 +99,8 @@ struct OrbitIPhoneShellView: View {
                 canAddTab: canAddTab,
                 topBarInset: topBarInset,
                 safeArea: safeArea,
-                coversBottomSafeArea: !(bars == .hidden && isKeyboardShown),
-                bottomInset: pageBottomInset
+                bottomInset: pageBottomInset,
+                yieldsBottomToKeyboard: bars == .hidden && isKeyboardShown && !overview.phase.hidesPage
             )
             .background { OrbitMobileOverviewAnchor { overview.pageView = $0 } }
             .ignoresSafeArea(.container)
@@ -181,13 +174,15 @@ struct OrbitIPhoneShellView: View {
             windowControlsHeight = $0
         }
         .background {
+            // Measured inside the view that ignores the keyboard: outside it,
+            // the insets still count the keyboard.
             Color.clear
-                .ignoresSafeArea(.keyboard)
                 .onGeometryChange(for: EdgeInsets.self) {
                     $0.safeAreaInsets
                 } action: {
                     safeArea = $0
                 }
+                .ignoresSafeArea(.keyboard)
         }
         .task {
             try? await Task.sleep(for: .milliseconds(500))

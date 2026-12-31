@@ -9,8 +9,10 @@ struct OrbitMobilePageStage: View {
     let canAddTab: Bool
     let topBarInset: CGFloat
     let safeArea: EdgeInsets
-    let coversBottomSafeArea: Bool
     let bottomInset: CGFloat
+    /// Whether the keyboard took the bar's place. Ohm's own surfaces lay out
+    /// above it; WebKit fits a web page to it, so a page's insets stay put.
+    let yieldsBottomToKeyboard: Bool
 
     @Environment(\.orbitPageIsCovered) private var isCovered
 
@@ -53,6 +55,7 @@ struct OrbitMobilePageStage: View {
         let isAsk =
             OhmAIFeatures.shared.isEnabled && slot.tab?.nativeView == .ask && model.presentation.conversation != nil
         let hasPicture = slot.tab.map { model.tabPictures[$0.id] != nil } == true
+        let yieldsBottom = page == nil && yieldsBottomToKeyboard
         let isBlank = (page?.committedNavigationCount ?? 0) == 0 && page?.live.failure == nil
         let hasPaintedPage = page != nil && !isBlank
         let isWeb = slot.tab?.surface == .webPage && !isLocked && slot.id != drag.outgoingID
@@ -63,9 +66,9 @@ struct OrbitMobilePageStage: View {
             color(of: page, in: slot.tab).ignoresSafeArea()
             if !isPictured || hasPaintedPage, isShown || page != nil || slot.tab?.surface != .webPage {
                 OrbitMobilePageCardView(
-                    model: model, tab: slot.tab, page: page, bottomOverlayInset: bottomInset,
+                    model: model, tab: slot.tab, page: page, bottomOverlayInset: yieldsBottom ? 0 : bottomInset,
                     systemSafeAreaTop: safeArea.top + topBarInset,
-                    systemSafeAreaBottom: coversBottomSafeArea ? safeArea.bottom : 0,
+                    systemSafeAreaBottom: yieldsBottom ? 0 : safeArea.bottom,
                     systemSafeAreaSides: isAsk ? safeArea : EdgeInsets()
                 )
                 .padding(.top, page == nil ? safeArea.top + topBarInset : 0)

@@ -33,29 +33,8 @@ final class MobileBrowserWebHostView: UIView {
     /// being laid out at none for a frame as it moves between hosts, which
     /// shows its page narrower for a moment.
     private var awaitsSize = false
-    /// Holds the previous bottom inset while the keyboard rises so WebKit's
-    /// scroll-into-view doesn't clamp against a sudden inset drop.
-    private var isHoldingBottomInset = false
-    private var keyboardFrame: CGRect?
-    private var heldViewport: MobileBrowserPageViewport?
     /// Whether an overlay covers this host; applied only while this host owns `hostedWebView`.
     private var isCovered = false
-
-    // MARK: - Initializers
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        registerKeyboardObservers()
-    }
-
-    required init?(coder: NSCoder) {
-        super.init(coder: coder)
-        registerKeyboardObservers()
-    }
-
-    deinit {
-        NotificationCenter.default.removeObserver(self)
-    }
 
     // MARK: - Actions - Hosting
 
@@ -135,11 +114,7 @@ final class MobileBrowserWebHostView: UIView {
             awaitsSize = false
             clipsToBounds = false
         }
-        if appliedViewport == nil || keyboardFrame != nil {
-            applyViewportInsets()
-        } else {
-            placeHostedWebView()
-        }
+        applyViewportInsets()
     }
 
     /// WebKit puts the web view back here when its page leaves full screen.
@@ -175,24 +150,10 @@ final class MobileBrowserWebHostView: UIView {
 
     // MARK: - Actions - Viewport
 
-    private var effectiveViewport: MobileBrowserPageViewport {
-        guard isHoldingBottomInset,
-            let held = heldViewport,
-            held.obscuresSystemSafeAreas,
-            viewport.obscuresSystemSafeAreas,
-            viewport.chromeOverlayInsets.bottom < held.chromeOverlayInsets.bottom
-        else { return viewport }
-        return MobileBrowserPageViewport(
-            obscuresSystemSafeAreas: true,
-            systemSafeAreaInsets: UIEdgeInsets(
-                top: viewport.systemSafeAreaInsets.top,
-                left: viewport.systemSafeAreaInsets.left,
-                bottom: max(viewport.systemSafeAreaInsets.bottom, held.systemSafeAreaInsets.bottom),
-                right: viewport.systemSafeAreaInsets.right
-            ),
-            bottomChromeHeight: max(viewport.bottomChromeHeight, held.bottomChromeHeight)
-        )
-    }
+    /// What covers the page here, for the scroll view to keep clear of. It is
+    /// this host's own answer rather than the window's, so a page that a swipe
+    /// or the overview moves or shrinks keeps the insets it has at rest.
+    override var safeAreaInsets: UIEdgeInsets { viewport.chromeOverlayInsets }
 
     func configureViewport(_ viewport: MobileBrowserPageViewport) {
         guard self.viewport != viewport else { return }
@@ -201,84 +162,27 @@ final class MobileBrowserWebHostView: UIView {
     }
 
     /// The viewport is applied from the value SwiftUI hands down rather than
-    /// from this view's own `safeAreaInsets`. `MobileBrowserPageViewport`
-    /// carries the reasoning.
+    /// from the window's safe area. `MobileBrowserPageViewport` carries the
+    /// reasoning.
+    ///
+    /// The keyboard is WebKit's to handle: it shrinks the visual viewport and
+    /// pans it to the focused field. With obscured insets set, UIKit makes the
+    /// scroll room for that pan only while the scroll view always adjusts its
+    /// insets, so what covers the page reaches it as this host's safe area.
     private func applyViewportInsets() {
         guard let hostedWebView, hostedWebView.superview === self else { return }
-        let target = effectiveViewport
-        var overlayInsets = target.chromeOverlayInsets
-        // WebKit shrinks the visual viewport for the keyboard, but fixed
-        // controls also need the covered part of this host in the layout viewport.
-        if let keyboardFrame, let screen = window?.windowScene?.screen {
-            let frame = convert(keyboardFrame, from: screen.coordinateSpace)
-            if frame.maxY >= bounds.maxY, frame.width >= bounds.width {
-                overlayInsets.bottom = max(overlayInsets.bottom, bounds.intersection(frame).height)
-            }
-        }
-        let viewportRange = target.viewportRangeInsets
-        let scrollView = hostedWebView.scrollView
-
-        // Keep the WebKit surface full-height so ordinary scrolling content
-        // remains visible below Liquid Glass. The bottom-only content inset
-        // extends the terminal scroll range without changing the web view's
-        // frame or the viewport range WebKit reports to fixed, sticky, svh,
-        // and lvh layouts.
         placeHostedWebView()
-        guard
-            scrollView.contentInset != overlayInsets || hostedWebView.obscuredContentInsets != overlayInsets
-                || appliedViewport != target
-        else { return }
-        appliedViewport = target
-        let restsAtTop = scrollView.contentOffset.y <= -scrollView.contentInset.top
+        guard appliedViewport != viewport else { return }
+        appliedViewport = viewport
+        let viewportRange = viewport.viewportRangeInsets
         hostedWebView.setMinimumViewportInset(
             viewportRange.minimum,
             maximumViewportInset: viewportRange.maximum
         )
-        hostedWebView.obscuredContentInsets = overlayInsets
-        scrollView.contentInsetAdjustmentBehavior = .never
-        scrollView.contentInset = overlayInsets
-        scrollView.verticalScrollIndicatorInsets = overlayInsets
-        if restsAtTop { scrollView.contentOffset.y = -overlayInsets.top }
-    }
-
-    private func registerKeyboardObservers() {
-        let center = NotificationCenter.default
-        center.addObserver(
-            self, selector: #selector(keyboardWillShow(_:)), name: UIResponder.keyboardWillShowNotification, object: nil
-        )
-        for name in [
-            UIResponder.keyboardDidShowNotification, UIResponder.keyboardWillChangeFrameNotification,
-            UIResponder.keyboardWillHideNotification, UIResponder.keyboardDidHideNotification,
-            UIWindow.didBecomeKeyNotification,
-        ] {
-            center.addObserver(self, selector: #selector(keyboardChanged), name: name, object: nil)
-        }
-    }
-
-    @objc private func keyboardWillShow(_ notification: Notification) {
-        guard !isHoldingBottomInset, let window, window.keyboardOverlap(from: notification) > 0 else { return }
-        isHoldingBottomInset = true
-        heldViewport = appliedViewport ?? viewport
-    }
-
-    @objc private func keyboardChanged(_ notification: Notification) {
-        switch notification.name {
-        case UIWindow.didBecomeKeyNotification:
-            guard notification.object as? UIWindow === window, window?.hasDockedKeyboard == false else { return }
-            keyboardFrame = nil
-        case UIResponder.keyboardWillChangeFrameNotification:
-            // WebKit accounts for the initial rise while it scrolls the field into view.
-            guard keyboardFrame != nil || (isHoldingBottomInset && window?.keyboardOverlap(from: notification) == 0)
-            else { return }
-            fallthrough
-        case UIResponder.keyboardDidShowNotification:
-            keyboardFrame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
-        default:
-            keyboardFrame = nil
-        }
-        isHoldingBottomInset = false
-        heldViewport = nil
-        applyViewportInsets()
+        hostedWebView.obscuredContentInsets = viewport.chromeOverlayInsets
+        hostedWebView.scrollView.contentInsetAdjustmentBehavior = .always
+        // UIKit reads this host's safe area again when it lays the web view out.
+        hostedWebView.setNeedsLayout()
     }
 }
 
