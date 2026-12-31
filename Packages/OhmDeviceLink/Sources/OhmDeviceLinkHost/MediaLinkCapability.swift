@@ -59,15 +59,24 @@
                     guard let bytes else { return session.channelEnded(self) }
                     if let feedback = MediaFeedback.decode(from: bytes) { session.take(feedback, from: self) }
                 }, for: id, of: peer)
-            guard hears, session.attach(self, replacing: true) else { return false }
+            guard hears, session.attach(self, replacing: true) else {
+                await stopHearing()
+                return false
+            }
             Task { [self] in
-                for await frame in queued {
+                // What still waits when the session closes or goes another way is never sent.
+                for await frame in queued where session.carries(self) {
                     guard await server.sendMedia(frame, for: id, to: peer, purpose: session.purpose) else { break }
                 }
                 session.channelEnded(self)
-                _ = await server.setMediaHandler(nil, for: id, of: peer)
+                await stopHearing()
             }
             return true
+        }
+
+        /// A channel that took this one's place hears by the same name, and goes on hearing.
+        private func stopHearing() async {
+            if session.isClosed { _ = await server.setMediaHandler(nil, for: id, of: peer) }
         }
 
         func send(_ frame: Data) { frames.yield(frame) }

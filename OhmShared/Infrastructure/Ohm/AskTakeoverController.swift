@@ -807,6 +807,10 @@ final class AskTakeoverController {
             guard count > 0 else { return nil }
             var batch = pending.prefix(count).map(\.wire)
             if desktop { batch = Array(batch.prefix(batch.desktopBatchLength)) }
+            // Where the pointer goes after a click is answered on its own, so it never puts the click in doubt.
+            if batch.contains(where: { $0.kind != .pointerMove }) {
+                while batch.last?.kind == .pointerMove { batch.removeLast() }
+            }
             for input in pending.prefix(batch.count) { _ = sent.take(input) }
             pending.removeFirst(batch.count)
             return batch
@@ -2221,7 +2225,9 @@ final class AskTakeoverController {
                 String(localized: "\(mac) only takes typing from its own keyboard right now.")
             case .accessibilityMissing: String(localized: "To control \(mac), allow Accessibility for Ohm there.")
             case .invalidTarget: String(localized: "That couldn’t be reached on \(mac).")
-            case .notControlling, .staleGeometry, .eventFailed: nil
+            case .eventFailed: String(localized: "\(mac) didn’t take that.")
+            case .unsupported: String(localized: "That doesn’t work there.")
+            case .notControlling, .staleGeometry: nil
             }
         if let message, message != notice { tell(message) }
     }

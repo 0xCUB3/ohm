@@ -135,22 +135,49 @@ struct MediaTransportTests {
         #expect(!changed)
     }
 
-    @Test func aLongRouteIsNoQueueButOneThatFillsUpIs() {
-        var rc = MediaRateController(width: 1920, height: 1080, fps: 60)
-        let initial = rc.targetBitrate
-        func run(rtt: UInt64, from start: UInt64) {
-            for step in 0..<120 {
-                let now = (start + UInt64(step) * 16) * 1_000_000
-                _ = rc.recordFeedback(
-                    MediaFeedback(ackedSequence: 1, echoHostTimeNs: now - rtt * 1_000_000), nowNs: now)
-            }
+    /// Runs a controller for `seconds` on a route whose round trip `rtt` gives for the bitrate it sends at.
+    private static func run(
+        _ rc: inout MediaRateController, from start: UInt64, seconds: Int, rtt: (Int) -> Double
+    ) -> (lowest: Int, end: UInt64) {
+        var (lowest, now) = (rc.targetBitrate, start)
+        for _ in 0..<(seconds * 60) {
+            now += 16_666_667
+            _ = rc.recordFeedback(
+                MediaFeedback(ackedSequence: 1, echoHostTimeNs: now - UInt64(rtt(rc.targetBitrate) * 1_000_000)),
+                nowNs: now)
+            lowest = min(lowest, rc.targetBitrate)
         }
-        run(rtt: 180, from: 1_000)
-        #expect(rc.targetBitrate >= initial)
-        let ramped = rc.targetBitrate
-        run(rtt: 400, from: 4_000)
-        #expect(rc.targetBitrate < ramped)
-        #expect(rc.targetBitrate > MediaRateController.minBitrate)
+        return (lowest, now)
+    }
+
+    @Test func aRouteThatGetsLongerWithoutLossKeepsItsBitrate() {
+        for rtt in [130.0, 180, 300] {
+            var rc = MediaRateController(width: 1920, height: 1080, fps: 120)
+            let (_, warm) = Self.run(&rc, from: 5_000_000_000, seconds: 1) { _ in 20 }
+            let before = rc.targetBitrate
+            let (lowest, _) = Self.run(&rc, from: warm, seconds: 5) { _ in rtt }
+            #expect(rc.targetBitrate >= before, "\(rtt) ms")
+            #expect(lowest > before / 2, "\(rtt) ms")
+        }
+        var distant = MediaRateController(width: 1920, height: 1080, fps: 60)
+        let initial = distant.targetBitrate
+        #expect(Self.run(&distant, from: 5_000_000_000, seconds: 5) { _ in 180 }.lowest == initial)
+    }
+
+    /// Eight frames wait their turn on a link too slow for them, so each takes as long as those before it.
+    @Test func framesThatPileUpBringTheBitrateDownToWhatFits() {
+        for capacity in [3_000_000.0, 6_000_000] {
+            var rc = MediaRateController(width: 1920, height: 1080, fps: 120)
+            #expect(Double(rc.targetBitrate) > capacity * 2)
+            // The first frames find the link empty.
+            _ = rc.recordFeedback(
+                MediaFeedback(ackedSequence: 1, echoHostTimeNs: 4_980_000_000), nowNs: 5_000_000_000)
+            _ = Self.run(&rc, from: 5_000_000_000, seconds: 12) { bitrate in
+                20 + (Double(bitrate) > capacity ? 8 * Double(bitrate) / 60 / capacity * 1_000 : 0)
+            }
+            #expect(Double(rc.targetBitrate) < capacity * 1.4)
+            #expect(rc.targetBitrate > MediaRateController.minBitrate)
+        }
     }
 
     @Test func normalizedRemoteHostPreservesIPv6LinkLocalScope() throws {
@@ -260,6 +287,46 @@ struct MediaTransportTests {
             #expect(try await Self.waitUntil { newEnded.withLock { $0 } })
         }
 
+        private final class FakeChannel: MediaChannel {
+            let window = 8
+            let maxFrameBytes = Int.max
+            func send(_ frame: Data) {}
+            func cancel() {}
+        }
+
+        /// QUIC that goes away as the Device Link connection takes over ends either nothing or everything, and never the
+        /// session its successor was just let into.
+        @Test func aDepartingChannelNeverClosesTheOneThatReplacedIt() {
+            let offer = MediaSessionOffer(
+                port: 1, token: Data(repeating: 1, count: MediaWire.tokenBytes), certSHA256: Data(count: 32))
+            for _ in 0..<20_000 {
+                let closed = Mutex(false)
+                let session = MediaHostSession(
+                    offer: offer, peer: nil, purpose: .screenShare, onConnected: {}, onFeedback: { _ in },
+                    onClosed: { closed.withLock { $0 = true } }, onEnded: { _ in })
+                let (old, new) = (FakeChannel(), FakeChannel())
+                _ = session.attach(old, replacing: false)
+                let isAttached = Mutex(false)
+                let arrived = Atomic(0)
+                DispatchQueue.concurrentPerform(iterations: 2) { side in
+                    // Both start at once, to meet in the middle, unless one thread has to run them in turn.
+                    arrived.add(1, ordering: .sequentiallyConsistent)
+                    for _ in 0..<10_000 where arrived.load(ordering: .sequentiallyConsistent) < 2 {}
+                    if side == 0 {
+                        session.channelEnded(old)
+                    } else {
+                        let isLetIn = session.attach(new, replacing: true)
+                        isAttached.withLock { $0 = isLetIn }
+                    }
+                }
+                let isLetIn = isAttached.withLock { $0 }
+                guard session.hasCapacity == isLetIn, closed.withLock({ $0 }) != isLetIn else {
+                    Issue.record("A session closed under the channel it was just given.")
+                    return
+                }
+            }
+        }
+
         @Test func aStillScreenOutlivesTheIdleTimeout() async throws {
             let ended = Mutex(false)
             let session = try await Self.openSession(onClosed: { ended.withLock { $0 = true } })
@@ -285,8 +352,13 @@ struct MediaTransportTests {
                     publicKeyFingerprint: remote.fingerprint, publicKeyData: remote.publicKeyData,
                     grantedScope: .approve, allowsScreenSharing: true))
             let listener = InMemoryListenerTransport()
+            let isHeld = Mutex(false)
             let server = DeviceLinkHostServer(
-                identity: identity, transport: listener, lookupPeer: { _ in paired.value }, onPeerPaired: { _ in })
+                identity: identity, transport: listener,
+                lookupPeer: { _ in
+                    while isHeld.withLock({ $0 }) { try? await Task.sleep(for: .milliseconds(5)) }
+                    return paired.value
+                }, onPeerPaired: { _ in })
             let caller = PeerCatcher()
             await server.register(caller)
             await server.register(MediaLinkCapability(server: server))
@@ -326,6 +398,20 @@ struct MediaTransportTests {
                 #expect(session.send(Self.frame(sequence, isKeyFrame: sequence == 1, bytes: 200_000)))
             }
             #expect(try await Self.waitUntil { viewer.sequences == Array(1...12) })
+
+            // Frames that still wait when their session closes are never sent.
+            let short = try await Self.openSession(for: peer)
+            let shortViewer = Viewer()
+            let shortClient = shortViewer.open(short.offer, host: nil, link: link)
+            defer { shortClient.close() }
+            #expect(try await Self.waitUntil { short.hasCapacity })
+            isHeld.withLock { $0 = true }
+            for sequence in UInt32(1)...3 { #expect(short.send(Self.frame(sequence, isKeyFrame: true))) }
+            try await Task.sleep(for: .milliseconds(50))
+            short.close()
+            isHeld.withLock { $0 = false }
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(shortViewer.sequences.count <= 1)
 
             paired.mutate { $0.allowsScreenSharing = false }
             #expect(try await Self.waitUntil { session.hasCapacity })

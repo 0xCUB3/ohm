@@ -25,6 +25,10 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         var mode: ScreenShareMode?
         var authenticated = false
         var persistedControl = false
+        /// Whether someone here allowed it control just this once.
+        var controlsOnce = false
+        /// When that ends unless a stream comes of it, for control that outlived the connection before.
+        var onceUntil: ContinuousClock.Instant?
         var endReason: TakeoverEndReason?
         var catalog: ScreenShareCatalog?
         var handles: [ScreenShareTarget: Handle] = [:]
@@ -90,8 +94,6 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
     private static let consentTime: Duration = .seconds(90)
     /// How long a viewer has to choose what to look at.
     private static let selectionTime: Duration = .seconds(90)
-    /// How long control given once outlives the connection it was given over.
-    private static let reconnectTime: Duration = .seconds(60)
     private static let longestAbsence = 5
 
     // MARK: - Variables
@@ -103,9 +105,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
     private weak var server: DeviceLinkHostServer?
     private var grant: Grant?
     private var active: Stream?
-    /// The device someone here gave control just this once. It keeps it through a short drop of the connection, until
-    /// the time set when the connection went.
-    private var allowedOnce: (peer: PeerContext, until: ContinuousClock.Instant?)?
+    private var allowance = OhmReconnectAllowance()
     private var statusItem: NSStatusItem?
     private var consentSheet: NSAlert?
     private var consentPanel: NSPanel?
@@ -122,12 +122,12 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         super.init()
         bridge.screenSharingChanged = { [weak self] id, allowed in
             guard let self, !allowed else { return }
-            if allowedOnce?.peer.peerID == id { allowedOnce = nil }
+            allowance.discard(for: id)
             if grant?.peer.peerID == id { end(.permissionRevoked) }
         }
         bridge.screenControlChanged = { [weak self] id, allowed in
             guard let self, !allowed else { return }
-            if allowedOnce?.peer.peerID == id { allowedOnce = nil }
+            allowance.discard(for: id)
             if let grant, grant.peer.peerID == id, grant.mode == .control { end(.permissionRevoked) }
         }
     }
@@ -182,7 +182,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
                 availability: .busy, controlAllowed: false, hasAccessibility: access,
                 hasScreenRecording: recording)
         }
-        let controlAllowed = keepsControl(peer) || isAllowedOnce(peer)
+        let controlAllowed = keepsControl(peer) || grant?.controlsOnce == true || allowance.covers(peer)
         // Browser tabs can still be shared without Screen Recording; request() and sources() handle missing access.
         return .init(
             availability: .available,
@@ -202,6 +202,10 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             end(.disconnected)
         }
         let pending = Grant(request: request, peer: peer)
+        // It is good for asking to control again, once. Anything else asked for gives it up.
+        if let until = allowance.take(for: peer), request.mode == .control {
+            (pending.controlsOnce, pending.onceUntil) = (true, until)
+        }
         grant = pending
         startWatchdog()
         var refusal: ScreenShareAvailability?
@@ -229,7 +233,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         switch request.mode {
         case .view:
             dismissConsent()
-            (owner.mode, owner.authenticated, owner.persistedControl, allowedOnce) = (.view, false, false, nil)
+            (owner.mode, owner.authenticated, owner.persistedControl, owner.controlsOnce) = (.view, false, false, false)
             if let active {
                 active.input.stopWatchingLocalInput()
                 active.input.releaseActiveInputs(on: active.target)
@@ -247,11 +251,6 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         bridge.device(fingerprint: peer.publicKeyFingerprint)?.allowsScreenControl == true
     }
 
-    private func isAllowedOnce(_ peer: PeerContext) -> Bool {
-        guard let allowedOnce, allowedOnce.peer.isSameDevice(as: peer) else { return false }
-        return allowedOnce.until.map { .now < $0 } ?? true
-    }
-
     /// Asks whoever is at this Mac to let `owner` control it, unless they already did. Answers why it may not.
     private func refusal(ofControlFor owner: Grant) async -> ScreenShareAvailability? {
         let peer = owner.peer
@@ -260,9 +259,8 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             BrowserPermissionGuide.shared.show(.accessibility)
             return .accessibilityRequired
         }
-        if keepsControl(peer) || isAllowedOnce(peer) {
+        if keepsControl(peer) || owner.controlsOnce {
             (owner.authenticated, owner.persistedControl) = (true, keepsControl(peer))
-            allowedOnce?.until = nil
             return nil
         }
         guard consentSheet == nil, consentContinuation == nil else { return .busy }
@@ -293,7 +291,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             _ = bridge.setAllowsScreenControl(true, for: peer.peerID)
             owner.persistedControl = true
         } else {
-            allowedOnce = (peer, nil)
+            owner.controlsOnce = true
         }
         owner.authenticated = true
         return nil
@@ -512,6 +510,10 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
     // MARK: - Actions - Selection
 
     func open(_ request: ScreenShareOpenRequest, peer: PeerContext) async throws -> ScreenShareOpenResponse {
+        // An older Ohm knows no reason for this, and shows what it is told instead.
+        guard (request.mediaVersion ?? 0) >= MediaWire.version else {
+            throw DeviceLinkError.requestFailed("Update Ohm on this device to view this Mac’s screen.")
+        }
         guard active == nil else { throw ScreenShareAvailability.busy }
         return try await select(request, peer: peer, replacing: nil)
     }
@@ -536,7 +538,6 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             catalog.allows(
                 request.target, peer: peer, grantID: owner.id, catalogID: request.catalogID, sameProcess: true)
         else { throw ScreenShareAvailability.staleCatalog }
-        guard (request.mediaVersion ?? 0) >= MediaWire.version else { throw ScreenShareAvailability.targetUnavailable }
         owner.changing = true
         defer { owner.changing = false }
         let oldGeneration = previous?.generation
@@ -567,10 +568,9 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             end(.hostStopped)
         }
         if let (shield, coverage) = selection.shield { protect(stream, with: shield, covering: coverage) }
-        let shield = selection.shield?.0
         let offer = await stream.live.startMedia(
             for: peer, purpose: .screenShare, requestedMaxFPS: request.maxFPS,
-            permitsPicture: { shield?.permitsPicture() ?? true },
+            pictureGuard: selection.shield?.0,
             onClosed: { [weak self, weak stream] in
                 Task { @MainActor in
                     guard let self, let stream, self.active === stream else { return }
@@ -648,7 +648,10 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             update: { [weak shield, weak capture = stream.capture] in
                 guard let shield, let capture else { throw CancellationError() }
                 let next = try await shield.filter(for: display)
-                if next.coverage != shield.applied { try await capture.replaceFilter(next.filter) }
+                let discards = shield.discardsPictures
+                if discards || next.coverage != shield.applied {
+                    try await capture.replaceFilter(next.filter, discardingPictures: discards)
+                }
                 return next.coverage
             },
             retryPicture: { [weak capture = stream.capture] in capture?.retryPicture() })
@@ -728,14 +731,14 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
 
     func stop(_ request: ScreenShareStopRequest, peer: PeerContext) -> Bool {
         // The viewer is done, so control given once is used up, even if its video went away first.
-        if allowedOnce?.peer.isSameDevice(as: peer) == true { allowedOnce = nil }
+        allowance.discard(for: peer.peerID)
         guard grant?.peer.isSameSession(as: peer) == true, active?.id == request.takeoverID else { return false }
         end(.userClosed)
         return true
     }
 
     func cancel(_ request: ScreenShareCancelRequest, peer: PeerContext) -> Bool {
-        if allowedOnce?.peer.isSameDevice(as: peer) == true { allowedOnce = nil }
+        allowance.discard(for: peer.peerID)
         guard let grant, grant.peer.isSameSession(as: peer), request.requestID != nil || request.grantID != nil,
             request.requestID == nil || request.requestID == grant.requestID,
             request.grantID == nil || request.grantID == grant.id
@@ -804,11 +807,12 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
 
     /// Ends what is shared or asked for, and with it control given once, unless only the connection dropped.
     func end(_ reason: TakeoverEndReason) {
-        switch reason {
-        case .disconnected, .timedOut: allowedOnce?.until = .now + Self.reconnectTime
-        default: allowedOnce = nil
-        }
+        let isDropped = reason == .disconnected || reason == .timedOut
+        if !isDropped { allowance.discard() }
         guard let owner = grant else { return }
+        if isDropped, owner.controlsOnce, owner.authenticated, owner.mode == .control {
+            allowance.keep(for: owner.peer, until: active == nil ? owner.onceUntil : nil)
+        }
         owner.endReason = reason
         grant = nil
         let stream = active

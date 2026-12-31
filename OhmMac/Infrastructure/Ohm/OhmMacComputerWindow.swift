@@ -48,6 +48,52 @@ struct OhmMacComputerWindow: Equatable {
         return CGWindowID(exactly: number).flatMap { listed(.optionIncludingWindow, $0).first }
     }
 
+    /// The window of app `pid` that has its keyboard, by Accessibility or else by which lies on top.
+    static func focused(of pid: pid_t) -> OhmMacComputerWindow? {
+        let app = accessibleApp(pid)
+        if let id = OhmMacComputer.element(app, kAXFocusedWindowAttribute).flatMap(OhmMacComputerSPI.windowID) {
+            return listed(.optionIncludingWindow, id).first
+        }
+        return onScreen().first { $0.pid == pid && $0.layer == 0 }
+    }
+
+    /// Whether it is a sheet or popover of `window`'s, which what lies in its middle hangs from.
+    func isAttached(to window: OhmMacComputerWindow) -> Bool {
+        guard pid == window.pid else { return false }
+        var element: AXUIElement?
+        guard
+            AXUIElementCopyElementAtPosition(
+                Self.accessibleApp(pid), Float(bounds.midX), Float(bounds.midY), &element) == .success
+        else { return false }
+        for _ in 0..<64 {
+            guard let current = element else { return false }
+            if OhmMacComputer.string(current, kAXRoleAttribute) == kAXWindowRole {
+                return OhmMacComputerSPI.windowID(of: current) == window.id
+            }
+            element = OhmMacComputer.element(current, kAXParentAttribute)
+        }
+        return false
+    }
+
+    /// Makes it the main window of the app in front. macOS doesn't let an app in the background bring up another by
+    /// asking for it, but does as Accessibility.
+    @MainActor
+    func bringForward() {
+        guard let app = NSRunningApplication(processIdentifier: pid) else { return }
+        app.activate()
+        _ = OhmMacComputer.set(Self.accessibleApp(pid), kAXFrontmostAttribute, kCFBooleanTrue)
+        OhmMacComputer.shared.raise(self, of: app)
+        if let element = OhmMacComputer.shared.axWindowElement(for: id, pid: pid) {
+            _ = OhmMacComputer.set(element, kAXMainAttribute, kCFBooleanTrue)
+        }
+    }
+
+    private static func accessibleApp(_ pid: pid_t) -> AXUIElement {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        return app
+    }
+
     static func onScreen() -> [OhmMacComputerWindow] {
         listed([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
     }

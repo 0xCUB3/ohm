@@ -85,7 +85,12 @@
         }
 
         /// Ends the session at once. The host ended it, so `onClosed` isn't called.
-        public func close() { _ = end() }
+        public func close() { _ = end(over: nil) }
+
+        /// Whether `channel` is still the way to the viewer, so what waits in it may go out.
+        package func carries(_ channel: any MediaChannel) -> Bool { state.withLock { $0.channel === channel } }
+
+        package var isClosed: Bool { state.withLock { $0.isClosed } }
 
         /// Makes `channel` the way to the viewer. Only the authenticated peer may replace one, as when UDP failed it.
         package func attach(_ channel: any MediaChannel, replacing: Bool) -> Bool {
@@ -108,15 +113,16 @@
             if isCurrent { onFeedback(feedback) }
         }
 
-        package func channelEnded(_ channel: any MediaChannel) {
-            guard state.withLock({ $0.channel === channel }), end() else { return }
-            onClosed()
-        }
+        /// `channel` went away, which ends the session unless another took its place.
+        package func channelEnded(_ channel: any MediaChannel) { if end(over: channel) { onClosed() } }
 
-        private func end() -> Bool {
+        /// Ends the session, or only if `departing` is what carries it when one is given. Whether it is and that it ends
+        /// are one step, so a channel attached meanwhile is never the one that closes.
+        private func end(over departing: (any MediaChannel)?) -> Bool {
             let (isEnding, channel) = state.withLock { state -> (Bool, (any MediaChannel)?) in
+                guard !state.isClosed, departing == nil || state.channel === departing else { return (false, nil) }
                 defer { (state.isClosed, state.channel) = (true, nil) }
-                return (!state.isClosed, state.channel)
+                return (true, state.channel)
             }
             channel?.cancel()
             if isEnding { onEnded(self) }

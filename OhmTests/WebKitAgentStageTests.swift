@@ -262,7 +262,10 @@ final class WebKitAgentStageTests: XCTestCase {
     /// What a viewer does to another Mac's simulator arrives as whole gestures, in order, and only while it may.
     func testSimulatorTakesGesturesInOrderAndNothingOnceTheViewerMayNot() async {
         var acted: [OhmDeviceAction] = []
-        let input = OhmTakeoverInput(actOnDevice: { _, action in acted.append(action) })
+        let input = OhmTakeoverInput(actOnDevice: { _, action in
+            acted.append(action)
+            return action != .key(code: "tab")
+        })
         let info = OhmDeviceInfo(
             id: "emulator-0", name: "Pixel", platform: .android, state: .booted,
             screenSize: CGSize(width: 1200, height: 2400))
@@ -284,6 +287,14 @@ final class WebKitAgentStageTests: XCTestCase {
                 .type(text: "hi"), .key(code: "return"), .type(text: "you"), .key(code: "delete"), .button(.home),
                 .button(.back),
             ])
+
+        // What a device has nothing like, and what it didn't do, isn't answered as done.
+        let functionKey = await input.apply([.init(kind: .keyDown, keyCode: 122, text: "\u{F704}")], to: target)
+        XCTAssertEqual(functionKey, .unsupported)
+        let failed = await input.apply([.init(kind: .keyDown, keyCode: 48)], to: target)
+        XCTAssertEqual(failed, .eventFailed)
+        let modifier = await input.apply([.init(kind: .keyDown, keyCode: 55, modifiers: .command)], to: target)
+        XCTAssertNil(modifier)
 
         acted = []
         let secret = await input.apply(
@@ -371,6 +382,16 @@ final class WebKitAgentStageTests: XCTestCase {
         _ = try await page.webView.callAsyncJavaScript("document.activeElement.blur()", contentWorld: .page)
         let blind = await input.apply([password], to: target)
         XCTAssertEqual(blind, .protectedTarget)
+
+        // A page that is gone takes nothing, and says so.
+        page.enginePage.close()
+        for event in [
+            TakeoverInputEvent(kind: .text, text: "x"), .init(kind: .pointerDown, u: 0.2, v: 0.1),
+            .init(kind: .keyDown, keyCode: 48), .init(kind: .pointerMove, u: 0.3, v: 0.1),
+        ] {
+            let gone = await input.apply([event], to: target)
+            XCTAssertEqual(gone, .eventFailed, "\(event.kind)")
+        }
     }
 
     func testCoveredPicturesKeepEveryPixelAndCoverCardsFromThePersonSigningInToo() async throws {
@@ -466,7 +487,8 @@ final class WebKitAgentStageTests: XCTestCase {
             let input = OhmTakeoverInput(
                 desktop: .init(
                     isTrusted: { true }, isSecureInputActive: { false }, post: { posted.append($0.type) },
-                    windowAt: { _ in window }, frontWindow: { window }, bringForward: { _ in }))
+                    windowAt: { _ in window }, frontWindow: { window },
+                    bringForward: { _ in }))
             let target = OhmTakeoverInput.Target.appWindow(window)
             var active = UUID()
             let original = active
@@ -506,6 +528,10 @@ final class WebKitAgentStageTests: XCTestCase {
             title: nil, isOnScreen: true)
         let other = OhmMacComputerWindow(
             id: .max - 1, pid: -2, layer: 0, bounds: window.bounds, title: nil, isOnScreen: true)
+        let sibling = OhmMacComputerWindow(
+            id: .max - 2, pid: window.pid, layer: 0, bounds: window.bounds, title: nil, isOnScreen: true)
+        let sheet = OhmMacComputerWindow(
+            id: .max - 3, pid: window.pid, layer: 0, bounds: window.bounds, title: nil, isOnScreen: true)
         var shown = other
         var comesForward = false
         var posted: [CGEvent] = []
@@ -513,7 +539,7 @@ final class WebKitAgentStageTests: XCTestCase {
             desktop: .init(
                 isTrusted: { true }, isSecureInputActive: { false }, post: { posted.append($0) },
                 windowAt: { _ in shown }, frontWindow: { shown },
-                bringForward: { if comesForward { shown = $0 } }))
+                isAttached: { met, _ in met == sheet }, bringForward: { if comesForward { shown = $0 } }))
         let target = OhmTakeoverInput.Target.appWindow(window)
         let click = [
             TakeoverInputEvent(kind: .pointerDown, u: 0.25, v: 0.5, button: 2),
@@ -522,9 +548,20 @@ final class WebKitAgentStageTests: XCTestCase {
         let hidden = await input.apply(click, to: target)
         XCTAssertEqual(hidden, .invalidTarget)
         let hover = await input.apply([.init(kind: .pointerMove, u: 0.5, v: 0.5)], to: target)
-        XCTAssertNil(hover)
+        XCTAssertEqual(hover, .invalidTarget)
+        // Another window of the same app that stays in its place takes nothing meant for it.
+        shown = sibling
+        for events in [click, [.init(kind: .keyDown, keyCode: 4)], [.init(kind: .text, text: "private")]] {
+            let misdirected = await input.apply(events, to: target)
+            XCTAssertEqual(misdirected, .invalidTarget)
+        }
         XCTAssertTrue(posted.isEmpty)
+        shown = sheet
+        let attached = await input.apply(click, to: target)
+        XCTAssertNil(attached)
+        posted = []
 
+        shown = sibling
         comesForward = true
         let clicked = await input.apply(click + [.init(kind: .pointerMove, u: 0.5, v: 0.5)], to: target)
         XCTAssertNil(clicked)

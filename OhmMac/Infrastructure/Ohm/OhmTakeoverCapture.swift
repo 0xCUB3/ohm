@@ -329,6 +329,14 @@ struct OhmTakeoverDevice: Sendable {
     }
 }
 
+/// Decides which pictures of a shared display may leave this Mac, off the main actor.
+protocol OhmPictureGuard: AnyObject, Sendable {
+    /// Lets a picture just taken be encoded, or answers nil when it may not be, or not yet.
+    nonisolated func admit() -> UInt64?
+    /// Runs `send` if what `admit` answered still holds, and answers whether that sent it.
+    nonisolated func send(admittedAt ticket: UInt64, _ send: () -> Bool) -> Bool
+}
+
 /// Captures frames from displays, windows, browser tabs, and simulators over one low-latency VideoToolbox pipeline.
 /// Holds zero resources when stopped.
 @MainActor
@@ -389,8 +397,6 @@ final class OhmTakeoverCapture {
         private var refineItem: DispatchWorkItem?
         private var stallItem: DispatchWorkItem?
         private var invalidated = false
-        /// When the filter in use took effect. What was on screen before may show what it now leaves out.
-        private var validSince: UInt64 = 0
         private let failed: @Sendable (DesktopOutput, _ byPerson: Bool) -> Void
         var isValid: Bool { lock.withLock { !invalidated } }
 
@@ -429,9 +435,7 @@ final class OhmTakeoverCapture {
                 let buffer = sampleBuffer.imageBuffer, CVPixelBufferGetIOSurface(buffer) != nil,
                 CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
             else { return }
-            store(
-                .init(buffer: buffer, captureHostTimeNs: DispatchTime.now().uptimeNanoseconds),
-                shownAt: info[.displayTime] as? UInt64)
+            store(.init(buffer: buffer, captureHostTimeNs: DispatchTime.now().uptimeNanoseconds))
         }
 
         /// The picture went away. Unless another comes within `patience`, the capture has to start over.
@@ -449,19 +453,10 @@ final class OhmTakeoverCapture {
             if isFirst { refineQueue.asyncAfter(deadline: .now() + patience, execute: item) }
         }
 
-        /// Forgets every picture from before now, and expects another soon.
-        func startOver() {
-            lock.withLock {
-                (validSince, latest, dirty) = (mach_absolute_time(), nil, false)
-                refineItem?.cancel()
-            }
-            stall(for: .seconds(1))
-        }
-
-        func store(_ sample: OhmTakeoverEncoder.DesktopSample, shownAt: UInt64? = nil) {
+        func store(_ sample: OhmTakeoverEncoder.DesktopSample) {
             let work = DispatchWorkItem { [weak self] in self?.refine() }
             let isStored = lock.withLock {
-                guard !invalidated, (shownAt ?? .max) >= validSince else { return false }
+                guard !invalidated else { return false }
                 latest = sample
                 dirty = true
                 nextIsPaintover = false
@@ -545,8 +540,8 @@ final class OhmTakeoverCapture {
     private var awakeHold: AwakeHold?
     /// Starts since the last picture.
     private var restarts = 0
-    /// Asked of each picture of a display, off the main actor, once it is taken and before it is encoded.
-    private var permitsPicture: @Sendable () -> Bool = { true }
+    /// Asked about each picture of a display once it is taken, and again once it is encoded.
+    private var pictureGuard: (any OhmPictureGuard)?
     private var media: MediaHostSession?
     private var awaitsCapacity = false
     var onFailure: (@MainActor () -> Void)?
@@ -592,11 +587,11 @@ final class OhmTakeoverCapture {
 
     // MARK: - Actions - Lifecycle
 
-    /// Starts the low-latency H.264 capture loop off the main actor. A display asks `permitsPicture` about each picture,
+    /// Starts the low-latency H.264 capture loop off the main actor. A display asks `pictureGuard` about each picture,
     /// and holds one back until `retryPicture` when it may not go out yet.
     func startFast(
         targetFPS: Int,
-        permitsPicture: @escaping @Sendable () -> Bool = { true },
+        pictureGuard: (any OhmPictureGuard)? = nil,
         hasCapacity: @escaping @Sendable () -> Bool,
         onFrame: @escaping @Sendable (OhmTakeoverEncoder.EncodedFrame) -> Bool
     ) {
@@ -605,7 +600,7 @@ final class OhmTakeoverCapture {
             return
         }
         self.targetFPS = targetFPS >= 120 ? 120 : 60
-        self.permitsPicture = permitsPicture
+        self.pictureGuard = pictureGuard
         let delivery = Delivery(hasCapacity: hasCapacity, emit: onFrame)
         self.delivery = delivery
         switch source {
@@ -673,7 +668,7 @@ final class OhmTakeoverCapture {
         let encoder = self.encoder
         let fps = self.targetFPS
         let forceKey = self.forceKey
-        let permitsPicture = self.permitsPicture
+        let pictureGuard = self.pictureGuard
         captureTask = Task.detached(priority: .userInteractive) { [weak self, weak output] in
             guard let output else { return }
             var currentFPS = fps
@@ -682,7 +677,8 @@ final class OhmTakeoverCapture {
             for await _ in output.wake.stream {
                 guard !Task.isCancelled, output.isValid else { return }
                 guard delivery.hasCapacity(), let taken = output.takeMarked(force: forceKey.value) else { continue }
-                guard permitsPicture() else {
+                let ticket = pictureGuard?.admit()
+                guard pictureGuard == nil || ticket != nil else {
                     output.putBack()
                     continue
                 }
@@ -694,7 +690,15 @@ final class OhmTakeoverCapture {
                 guard !Task.isCancelled, output.isValid else { return }
                 if let frame {
                     drops = 0
-                    if !delivery.emit(frame) { forceKey.set() }
+                    let isSent =
+                        if let pictureGuard, let ticket {
+                            pictureGuard.send(admittedAt: ticket) { delivery.emit(frame) }
+                        } else { delivery.emit(frame) }
+                    // The next one can't build on what never went out.
+                    if !isSent {
+                        forceKey.set()
+                        output.putBack()
+                    }
                 } else {
                     drops += 1
                     if drops < 5 {
@@ -746,13 +750,17 @@ final class OhmTakeoverCapture {
         if let ended { Task { try? await ended.stopCapture() } }
     }
 
-    /// Shows what `filter` does from the next picture on. No picture from before goes out any more.
-    func replaceFilter(_ filter: SCContentFilter) async throws {
+    /// Shows what `filter` does. With `discardingPictures`, no picture made with the one before goes out any more. Those
+    /// under way say nothing of which filter made them, so then a stream of its own starts for the new one.
+    func replaceFilter(_ filter: SCContentFilter, discardingPictures: Bool) async throws {
         activeFilter = filter
         // One that is starting over takes it then.
-        guard let stream, let output = desktopOutput, let config = desktopConfiguration else { return }
+        guard !isStopped, let stream, let config = desktopConfiguration else { return }
+        guard !discardingPictures else {
+            endSCStream()
+            return startSCStream(filter: filter)
+        }
         try await stream.updateContentFilter(filter)
-        output.startOver()
         forceKey.set()
         if configureSize(config, filter: filter) { try await stream.updateConfiguration(config) }
     }
@@ -862,7 +870,7 @@ final class OhmTakeoverCapture {
     /// Opens a media session of its own for `peer` and feeds it off the main actor. Only this capture can send into it.
     func startMediaSession(
         for peer: PeerContext, purpose: MediaPurpose, requestedMaxFPS: Int?, fastState: FastMediaState,
-        permitsPicture: @escaping @Sendable () -> Bool = { true },
+        pictureGuard: (any OhmPictureGuard)? = nil,
         onClosed: @escaping @Sendable () -> Void
     ) async -> MediaSessionOffer? {
         let hostMaxFPS = NSScreen.screens.map(\.maximumFramesPerSecond).max() ?? 60
@@ -882,7 +890,7 @@ final class OhmTakeoverCapture {
         }
         media = session
         startFast(
-            targetFPS: targetFPS, permitsPicture: permitsPicture,
+            targetFPS: targetFPS, pictureGuard: pictureGuard,
             hasCapacity: { fastState.isAuthorized && session.hasCapacity },
             onFrame: { encoded in
                 guard let (gen, seq, focused) = fastState.nextMeta() else { return false }

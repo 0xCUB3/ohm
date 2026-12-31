@@ -279,8 +279,10 @@ public enum TakeoverInputRejection: String, Codable, Sendable, Equatable, Error 
     case staleGeometry
     /// It has no place on what is shown, or that couldn't be brought to the front.
     case invalidTarget
-    /// macOS made no event of it.
+    /// It was understood, and what is shown didn't take it.
     case eventFailed
+    /// What is shown has nothing like it, as a phone has no function keys.
+    case unsupported
 }
 
 public struct TakeoverUpdateResponse: Codable, Sendable, Equatable {

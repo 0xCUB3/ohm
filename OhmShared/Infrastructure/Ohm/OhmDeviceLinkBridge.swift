@@ -145,7 +145,8 @@ final class OhmDeviceLinkBridge {
     var screenSharingChanged: ((UUID, Bool) -> Void)?
     var screenControlChanged: ((UUID, Bool) -> Void)?
     private var screenShares: [UUID: ScreenSharePin] = [:]
-    private var takeoverMediaClients: [UUID: MediaClient] = [:]
+    /// The video of the Live Page open on each device, by the takeover it belongs to.
+    private var takeoverMediaClients: [UUID: (takeoverID: UUID, client: MediaClient)] = [:]
     private var legacyViews: [UUID: UUID] = [:]
     private struct SentPresence: Equatable {
         let awake: Bool
@@ -1003,7 +1004,7 @@ final class OhmDeviceLinkBridge {
         let response = try await DeviceLinkClient(session: link.session).openTakeover(request)
         seen(id)
         let takeoverID = response.takeoverID
-        takeoverMediaClients.removeValue(forKey: id)?.close()
+        takeoverMediaClients.removeValue(forKey: id)?.client.close()
         let filtered = AsyncStream<TakeoverStreamEvent>(bufferingPolicy: .bufferingNewest(2)) { continuation in
             let mediaClient: MediaClient?
             if let offer = response.media, let onMediaFrame {
@@ -1013,7 +1014,7 @@ final class OhmDeviceLinkBridge {
                         continuation.yield(.ended(TakeoverEndedEvent(takeoverID: takeoverID, reason: .disconnected)))
                         continuation.finish()
                     })
-                takeoverMediaClients[id] = client
+                takeoverMediaClients[id] = (takeoverID, client)
                 mediaClient = client
             } else {
                 mediaClient = nil
@@ -1030,13 +1031,7 @@ final class OhmDeviceLinkBridge {
             continuation.onTermination = { [weak self] _ in
                 task.cancel()
                 mediaClient?.close()
-                if let mediaClient {
-                    Task { @MainActor in
-                        if self?.takeoverMediaClients[id] === mediaClient {
-                            self?.takeoverMediaClients.removeValue(forKey: id)
-                        }
-                    }
-                }
+                Task { @MainActor in self?.closeTakeoverMedia(of: takeoverID, on: id) }
             }
         }
         return (response, filtered)
@@ -1053,8 +1048,14 @@ final class OhmDeviceLinkBridge {
     }
 
     func stopTakeover(_ request: TakeoverStopRequest, on id: UUID) async throws {
-        takeoverMediaClients.removeValue(forKey: id)?.close()
+        closeTakeoverMedia(of: request.takeoverID, on: id)
         try await call(id) { try await $0.stopTakeover(request) }
+    }
+
+    /// Ends the video of `takeoverID`. One opened on the same device since goes on.
+    private func closeTakeoverMedia(of takeoverID: UUID, on id: UUID) {
+        guard takeoverMediaClients[id]?.takeoverID == takeoverID else { return }
+        takeoverMediaClients.removeValue(forKey: id)?.client.close()
     }
 
     /// Runs `body` against device `id`'s link, dialing it first when needed.

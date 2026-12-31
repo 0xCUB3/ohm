@@ -136,11 +136,11 @@ final class OhmLiveStream {
     /// Starts this stream's own media session. Nil when it couldn't start or the stream closed meanwhile.
     func startMedia(
         for peer: PeerContext, purpose: MediaPurpose, requestedMaxFPS: Int?,
-        permitsPicture: @escaping @Sendable () -> Bool = { true }, onClosed: @escaping @Sendable () -> Void
+        pictureGuard: (any OhmPictureGuard)? = nil, onClosed: @escaping @Sendable () -> Void
     ) async -> MediaSessionOffer? {
         await capture.startMediaSession(
             for: peer, purpose: purpose, requestedMaxFPS: requestedMaxFPS, fastState: fastState,
-            permitsPicture: permitsPicture, onClosed: onClosed)
+            pictureGuard: pictureGuard, onClosed: onClosed)
     }
 
     /// Immediately halts the video when any observed authorization condition flips (e.g. Space lock).

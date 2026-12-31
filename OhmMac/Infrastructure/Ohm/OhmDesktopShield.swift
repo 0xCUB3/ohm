@@ -1,5 +1,6 @@
 import AppKit
 import OSLog
+import Observation
 import OhmAgentRuntime
 import OhmDeviceLink
 @preconcurrency import ScreenCaptureKit
@@ -11,8 +12,18 @@ import Synchronization
 /// opened stays hidden until it is known to be ordinary. A picture goes out only if every window on screen has been
 /// looked at, so an app that opens while the display is shared never shows before it is known to be harmless.
 @MainActor
-final class OhmDesktopShield {
+final class OhmDesktopShield: OhmPictureGuard {
     // MARK: - Types
+
+    /// Whether pictures may go out, which any thread may ask.
+    private struct Clearance {
+        /// The windows a picture may be sent with on screen, or nil while none may be sent.
+        var windows: Set<CGWindowID>?
+        /// Goes up whenever that ends, so a picture taken before never passes for one taken after.
+        var epoch: UInt64 = 0
+        /// Ohm's own windows whose standing is being followed.
+        var followed: Set<CGWindowID>?
+    }
 
     /// What a capture filter leaves out, by the rule ScreenCaptureKit has for it.
     struct Coverage: Equatable {
@@ -64,8 +75,9 @@ final class OhmDesktopShield {
     private(set) var applied = Coverage()
     /// What the filter still got wrong after the last update, which another one wouldn't change.
     private var unfixable: Set<CGWindowID> = []
-    /// The windows a picture may be sent with on screen, or nil while one of them would show that must not.
-    private let cleared = Mutex<Set<CGWindowID>?>(nil)
+    /// Whether something showed that must not, so only pictures a new filter made may go out.
+    private var needsFreshPicture = false
+    private let clearance = Mutex(Clearance())
     private let wake = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
     private var tasks: [Task<Void, Never>] = []
     private var isUpdating = false
@@ -98,6 +110,9 @@ final class OhmDesktopShield {
         )
     }
 
+    /// Whether the filter has to be set again even if it stays the same, to be rid of the pictures from before.
+    var discardsPictures: Bool { needsFreshPicture }
+
     /// Watches the display from now on. `update` changes the capture's filter and answers what the new one covers.
     func start(
         covering coverage: Coverage, update: @escaping @MainActor () async throws -> Coverage,
@@ -116,19 +131,51 @@ final class OhmDesktopShield {
     }
 
     func stop() {
-        cleared.withLock { $0 = nil }
+        close()
         for task in tasks { task.cancel() }
         tasks = []
         wake.continuation.finish()
     }
 
-    /// Whether the picture just taken may go out. One taken with a window on screen that nobody looked at yet has that
-    /// done first.
-    nonisolated func permitsPicture() -> Bool {
+    /// Lets a picture just taken be encoded, or answers nil. One taken with a window on screen that nobody looked at
+    /// yet has that done first.
+    nonisolated func admit() -> UInt64? {
         let onScreen = listWindows().map(\.id)
-        let isClear = cleared.withLock { $0?.isSuperset(of: onScreen) == true }
-        if !isClear { wake.continuation.yield() }
-        return isClear
+        let epoch = clearance.withLock { $0.windows?.isSuperset(of: onScreen) == true ? $0.epoch : nil }
+        if epoch == nil { wake.continuation.yield() }
+        return epoch
+    }
+
+    /// Runs `send` for a picture let through at `epoch`, unless something became private since. That can't happen while
+    /// it runs, so once a window is private nothing taken before leaves this Mac.
+    nonisolated func send(admittedAt epoch: UInt64, _ send: () -> Bool) -> Bool {
+        clearance.withLock { $0.windows != nil && $0.epoch == epoch && send() }
+    }
+
+    /// Lets no picture out, those being encoded included, until the display was looked at again.
+    private nonisolated func close() {
+        clearance.withLock { clearance in
+            guard clearance.windows != nil else { return }
+            clearance.windows = nil
+            clearance.epoch += 1
+        }
+    }
+
+    /// Classifies `windows`, and closes at once when what an Ohm window of theirs shows changes, before it does.
+    private func shown(of windows: [OhmMacComputerWindow]) -> Set<CGWindowID> {
+        let own = Set(windows.filter { $0.pid == getpid() }.map(\.id))
+        let follows = clearance.withLock { clearance in
+            defer { clearance.followed = own }
+            return clearance.followed != own
+        }
+        func classify() -> Set<CGWindowID> { Set(windows.filter(shows).map(\.id)) }
+        guard follows else { return classify() }
+        return withObservationTracking(classify) { [weak self] in
+            guard let self else { return }
+            clearance.withLock { $0.followed = nil }
+            close()
+            wake.continuation.yield()
+        }
     }
 
     /// Looks at what is on screen, and has the filter follow it. Right after an update, `attempted` is what it was for.
@@ -137,24 +184,35 @@ final class OhmDesktopShield {
         after attempted: Set<CGWindowID>? = nil
     ) {
         let windows = desktop.windows()
-        let wrong = windows.filter { applied.hides($0) == shows($0) }
+        let shown = shown(of: windows)
+        let wrong = windows.filter { applied.hides($0) == shown.contains($0.id) }
         let isLeaking = wrong.contains { !applied.hides($0) }
-        let known = isLeaking ? nil : Set(windows.map(\.id))
-        let isNews = cleared.withLock { cleared in
-            defer { cleared = known }
-            return cleared != known
+        if isLeaking { needsFreshPicture = true }
+        if needsFreshPicture {
+            close()
+        } else {
+            let known = Set(windows.map(\.id))
+            let isNews = clearance.withLock { clearance in
+                defer { clearance.windows = known }
+                return clearance.windows != known
+            }
+            if isNews { retryPicture() }
         }
-        if isNews && !isLeaking { retryPicture() }
         let wrongIDs = Set(wrong.map(\.id))
         // A window no filter can hide holds the picture back until it is gone. One that came meanwhile gets its own.
         if let attempted { unfixable = wrongIDs.intersection(attempted) }
-        guard !isUpdating, !wrongIDs.isSubset(of: unfixable) || applied.bounds != desktop.bounds() else { return }
+        guard !isUpdating,
+            needsFreshPicture && !isLeaking || !wrongIDs.isSubset(of: unfixable) || applied.bounds != desktop.bounds()
+        else { return }
         isUpdating = true
+        let discards = needsFreshPicture
         Task { [weak self] in
             do {
                 let coverage = try await update()
                 guard let self else { return }
                 (applied, isUpdating) = (coverage, false)
+                // Every picture from before is gone then, whatever showed meanwhile. A harmless change discards none.
+                if discards { needsFreshPicture = false }
                 inspect(update: update, retryPicture: retryPicture, after: wrongIDs)
             } catch {
                 self?.isUpdating = false

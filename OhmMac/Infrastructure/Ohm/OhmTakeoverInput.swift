@@ -44,12 +44,12 @@ final class OhmTakeoverInput {
             guard let front = OhmMacComputerSPI.frontApp?.processIdentifier,
                 OhmDesktopShield.focusedApp().map({ $0 == front }) != false
             else { return nil }
-            return OhmMacComputerWindow.onScreen().first { $0.pid == front && $0.layer == 0 }
+            return OhmMacComputerWindow.focused(of: front)
         }
+        /// Whether the first is a sheet or popover of the second's.
+        var isAttached: (OhmMacComputerWindow, OhmMacComputerWindow) -> Bool = { $0.isAttached(to: $1) }
         var bringForward: (OhmMacComputerWindow) -> Void = { window in
-            guard let app = NSRunningApplication(processIdentifier: window.pid) else { return }
-            app.activate()
-            OhmMacComputer.shared.raise(window, of: app)
+            window.bringForward()
         }
     }
 
@@ -331,31 +331,35 @@ final class OhmTakeoverInput {
     private var heldKeyCodes: Set<UInt16> = []
     private var heldMouseButtons: Set<Int> = []
     private(set) var lastPointerPoint: CGPoint = .zero
-    private let actOnDevice: @MainActor (OhmTakeoverDevice, OhmDeviceAction) async -> Void
+    private let actOnDevice: @MainActor (OhmTakeoverDevice, OhmDeviceAction) async -> Bool
     private var devicePress: DevicePress?
     /// Scrolling too short to swipe for yet.
     private var deviceScroll = CGSize.zero
     private var deviceActions: [OhmDeviceAction] = []
     private var deviceWorker: Task<Void, Never>?
+    /// What a device didn't do since the viewer was last answered.
+    private var deviceRejection: TakeoverInputRejection?
 
     // MARK: - Initializers
 
     init(
         desktop: Desktop = Desktop(),
-        actOnDevice: (@MainActor (OhmTakeoverDevice, OhmDeviceAction) async -> Void)? = nil
+        actOnDevice: (@MainActor (OhmTakeoverDevice, OhmDeviceAction) async -> Bool)? = nil
     ) {
         self.desktop = desktop
         self.actOnDevice =
             actOnDevice ?? { device, action in
-                _ = try? await OhmDeviceController.shared.act(
+                let result = try? await OhmDeviceController.shared.act(
                     deviceID: device.id, action: action, owner: device.viewer)
+                return result?.ok == true
             }
     }
 
     // MARK: - Actions - Input Dispatch
 
-    /// Acts on `events` in order until one can't be, and answers why, letting go of all that was held. Nil means
-    /// everything was posted.
+    /// Acts on `events` in order until one can't be, and answers why, letting go of all that was held. Nil means what
+    /// they ask for was done. A pointer that can't go somewhere stays where it was, and a drag goes on beyond it, so
+    /// only one that ends there is answered with why.
     @discardableResult
     func apply(
         _ events: [TakeoverInputEvent], to target: Target,
@@ -363,14 +367,26 @@ final class OhmTakeoverInput {
     ) async -> TakeoverInputRejection? {
         // What a press brings to the front may not take input, and only shows once it is there.
         if case .display = target, events.desktopBatchLength < events.count { return .invalidTarget }
+        var passedOver: TakeoverInputRejection?
         for event in events {
-            if let reason = await rejection(applying: event, to: target, authorized: authorized) {
+            let reason = await rejection(applying: event, to: target, authorized: authorized)
+            if let reason, event.kind != .pointerMove || !Self.leavesPointer(reason) {
                 releaseActiveInputs(on: target)
                 return reason
             }
+            passedOver = reason
         }
-        if case .device = target { await waitForDevice(atMost: Self.inputTimeout) }
-        return released ? .notControlling : nil
+        if case .device = target {
+            await waitForDevice(atMost: Self.inputTimeout)
+            defer { deviceRejection = nil }
+            if let deviceRejection { return deviceRejection }
+        }
+        return released ? .notControlling : passedOver
+    }
+
+    /// Whether a pointer refused for `reason` only stays where it was. The others end what the viewer is doing.
+    private static func leavesPointer(_ reason: TakeoverInputRejection) -> Bool {
+        [.protectedTarget, .invalidTarget, .eventFailed].contains(reason)
     }
 
     private func rejection(
@@ -408,10 +424,10 @@ final class OhmTakeoverInput {
                 }
             }
             page.notePersonInput()
-            await applyToBrowserPage(event, page: page)
-            return nil
+            return await applyToBrowserPage(event, page: page)
         case .device(let device):
-            deviceActions += actions(for: event, on: device)
+            guard let actions = actions(for: event, on: device) else { return .unsupported }
+            deviceActions += actions
             actOnQueued(device, authorized: authorized)
             return nil
         }
@@ -646,27 +662,27 @@ final class OhmTakeoverInput {
         for key in desktopKeys { releaseKey(key) }
     }
 
-    /// Whether what is posted for `destination` reaches `window`, which comes to the front for it when it may.
+    /// Whether what is posted for `destination` reaches `window`. When it may, it is brought to the front first, and
+    /// only its being there counts, since another window of the same app may have stayed in its place.
     private func reach(_ window: OhmMacComputerWindow, for destination: Destination, mayActivate: Bool) async -> Bool {
+        func isTarget(_ met: OhmMacComputerWindow) -> Bool {
+            met.pid == window.pid && (met.id == window.id || desktop.isAttached(met, window))
+        }
+        func isReached() -> Bool {
+            // Pointing at it needs no focus.
+            if mayActivate { guard let front = desktop.frontWindow(), isTarget(front) else { return false } }
+            guard case .pointer(let point) = destination else { return true }
+            guard let met = desktop.windowAt(point) else { return false }
+            // An open menu belongs to whichever window of its app is in front.
+            return met.pid == window.pid && met.layer == CGWindowLevelForKey(.popUpMenuWindow) || isTarget(met)
+        }
+        if isReached() { return true }
+        guard mayActivate else { return false }
+        desktop.bringForward(window)
         let deadline = ContinuousClock.now + Self.activationTimeout
-        var isRaised = false
-        while !released {
-            let front = desktop.frontWindow()
-            let met: OhmMacComputerWindow? =
-                switch destination {
-                case .pointer(let point): desktop.windowAt(point)
-                case .keyboard: front
-                }
-            // Its menus, sheets and popovers are windows of their own, in the same app. Pointing at it needs no focus.
-            if !mayActivate || front?.pid == window.pid, let met, met.pid == window.pid,
-                met.id == window.id || met.layer != 0 || isRaised
-            {
-                return true
-            }
-            guard mayActivate, .now < deadline, !Task.isCancelled else { return false }
-            if !isRaised { desktop.bringForward(window) }
-            isRaised = true
+        while !released, !Task.isCancelled, .now < deadline {
             try? await Task.sleep(for: .milliseconds(15))
+            if isReached() { return true }
         }
         return false
     }
@@ -693,8 +709,7 @@ final class OhmTakeoverInput {
         switch event.kind {
         case .pointerMove:
             guard let point = event.displayPoint(in: bounds) else { return .invalidTarget }
-            // The pointer goes around what takes no input, and a drag goes on beyond it.
-            guard await gate(.pointer(point), false) == nil else { return nil }
+            if let reason = await gate(.pointer(point), false) { return reason }
             lastPointerPoint = point
             let held = desktopButtons.min()
             return postMouse(held.map { Self.mouseDrag[$0] } ?? .mouseMoved, button: held ?? 0, flags: flags)
@@ -762,7 +777,11 @@ final class OhmTakeoverInput {
     // MARK: - Actions - Browser Page
 
     /// A person's input goes in at once. An agent's has pauses between its keys and clicks, which theirs never needs.
-    private func applyToBrowserPage(_ event: TakeoverInputEvent, page: BrowserPage) async {
+    private func applyToBrowserPage(
+        _ event: TakeoverInputEvent, page: BrowserPage
+    ) async -> TakeoverInputRejection? {
+        // Its view may still be in a window, where events would seem to arrive.
+        guard !page.enginePage.closed else { return .eventFailed }
         let agents = page.webKitEnginePage?.binding?.enginePages.agents
         // A page that lost its window since the last event takes native input only once it is staged again.
         _ = agents?.liveInputWindow(for: page.enginePage.id)
@@ -770,106 +789,115 @@ final class OhmTakeoverInput {
         let size =
             view.bounds.width > 0 && view.bounds.height > 0 ? view.bounds.size : CGSize(width: 1280, height: 800)
         let mods = Self.nsModifiers(event.modifierSet)
+        func deliver(_ input: EnginePageInput) async -> TakeoverInputRejection? {
+            await page.enginePage.deliver(input, timeout: Self.inputTimeout)?.delivered == true ? nil : .eventFailed
+        }
 
         switch event.kind {
         case .pointerMove:
-            guard let topLeft = Self.clampedPoint(u: event.u, v: event.v, size: size) else { return }
+            guard let topLeft = Self.clampedPoint(u: event.u, v: event.v, size: size) else { return .invalidTarget }
             lastPointerPoint = WebKitPageAgents.viewPoint(fromTopLeft: topLeft, in: view, size: size)
-            if heldMouseButtons.isEmpty
-                || !dispatchMouse(
+            if !heldMouseButtons.isEmpty,
+                dispatchMouse(
                     heldMouseButtons.contains(1) ? .rightMouseDragged : .leftMouseDragged,
                     point: lastPointerPoint, in: view, modifiers: mods, clickCount: 1, pressure: 1)
             {
-                _ = await page.enginePage.deliver(
-                    .hover(at: PagePoint(x: topLeft.x, y: topLeft.y)), timeout: Self.inputTimeout)
+                return nil
             }
+            return await deliver(.hover(at: PagePoint(x: topLeft.x, y: topLeft.y)))
 
         case .pointerDown:
-            guard let topLeft = Self.clampedPoint(u: event.u, v: event.v, size: size) else { return }
+            guard let topLeft = Self.clampedPoint(u: event.u, v: event.v, size: size) else { return .invalidTarget }
             let button = event.button ?? 0
             let isRight = button == 1
             let count = max(1, event.clickCount ?? 1)
             guard button != 2 else {
-                _ = await page.enginePage.deliver(
+                return await deliver(
                     .click(
                         at: PagePoint(x: topLeft.x, y: topLeft.y), button: .middle, count: count,
-                        modifiers: Self.pageModifiers(event.modifierSet)), timeout: Self.inputTimeout)
-                return
+                        modifiers: Self.pageModifiers(event.modifierSet)))
             }
-            heldMouseButtons.insert(button)
             lastPointerPoint = WebKitPageAgents.viewPoint(fromTopLeft: topLeft, in: view, size: size)
             view.window?.makeFirstResponder(view)
-            if !dispatchMouse(
+            if dispatchMouse(
                 isRight ? .rightMouseDown : .leftMouseDown,
                 point: lastPointerPoint, in: view, modifiers: mods, clickCount: count, pressure: 1)
             {
-                _ = await page.enginePage.deliver(
-                    .click(
-                        at: PagePoint(x: topLeft.x, y: topLeft.y), button: isRight ? .secondary : .primary,
-                        count: count, modifiers: Self.pageModifiers(event.modifierSet)),
-                    timeout: Self.inputTimeout)
+                heldMouseButtons.insert(button)
+                return nil
             }
+            // A page in no window takes the whole click at once, so nothing stays held.
+            return await deliver(
+                .click(
+                    at: PagePoint(x: topLeft.x, y: topLeft.y), button: isRight ? .secondary : .primary,
+                    count: count, modifiers: Self.pageModifiers(event.modifierSet)))
 
         case .pointerUp:
             let button = event.button ?? 0
-            guard let topLeft = Self.clampedPoint(u: event.u, v: event.v, size: size),
-                heldMouseButtons.remove(button) != nil
-            else { return }
+            guard heldMouseButtons.contains(button) else { return nil }
+            guard let topLeft = Self.clampedPoint(u: event.u, v: event.v, size: size) else { return .invalidTarget }
+            heldMouseButtons.remove(button)
             lastPointerPoint = WebKitPageAgents.viewPoint(fromTopLeft: topLeft, in: view, size: size)
-            _ = dispatchMouse(
+            let isReleased = dispatchMouse(
                 button == 1 ? .rightMouseUp : .leftMouseUp,
                 point: lastPointerPoint, in: view, modifiers: mods, clickCount: max(1, event.clickCount ?? 1),
                 pressure: 0)
+            return isReleased ? nil : .eventFailed
 
         case .scroll:
             let point = Self.clampedPoint(u: event.u, v: event.v, size: size).map {
                 WebKitPageAgents.viewPoint(fromTopLeft: $0, in: view, size: size)
             }
-            guard let (dx, dy) = prepareScroll(event, at: point) else { return }
+            guard let (dx, dy) = prepareScroll(event, at: point) else { return .invalidTarget }
             if let window = view.window,
                 let scroll = WebKitPageAgents.scrollEvent(
                     wheelDeltaX: dx, wheelDeltaY: dy, at: view.convert(lastPointerPoint, to: nil), in: window)
             {
                 view.scrollWheel(with: scroll)
-            } else {
-                let y = view.isFlipped ? lastPointerPoint.y : size.height - lastPointerPoint.y
-                _ = await page.enginePage.deliver(
-                    .scroll(x: lastPointerPoint.x, y: y, deltaX: -dx, deltaY: -dy), timeout: Self.inputTimeout)
+                return nil
             }
+            let y = view.isFlipped ? lastPointerPoint.y : size.height - lastPointerPoint.y
+            return await deliver(.scroll(x: lastPointerPoint.x, y: y, deltaX: -dx, deltaY: -dy))
 
         case .keyDown:
-            guard let keyCode = event.keyCode else { return }
+            guard let keyCode = event.keyCode else { return .invalidTarget }
             let isRepeat = !heldKeyCodes.insert(keyCode).inserted
             if let pageKey = Self.pageKey(for: keyCode) {
                 let pageMods = Self.pageModifiers(event.modifierSet)
                 if agents?.sendLiveKey(
-                    .keyDown, pageKey, modifiers: pageMods, isRepeat: isRepeat, to: page.enginePage.id) != true
+                    .keyDown, pageKey, modifiers: pageMods, isRepeat: isRepeat, to: page.enginePage.id) == true
                 {
-                    _ = await page.enginePage.deliver(
-                        .press(pageKey, modifiers: pageMods), timeout: Self.inputTimeout)
+                    return nil
                 }
-            } else {
-                dispatchKey(.keyDown, keyCode: keyCode, characters: event.text ?? "", modifiers: mods, in: view)
+                heldKeyCodes.remove(keyCode)
+                return await deliver(.press(pageKey, modifiers: pageMods))
             }
+            if dispatchKey(.keyDown, keyCode: keyCode, characters: event.text ?? "", modifiers: mods, in: view) {
+                return nil
+            }
+            heldKeyCodes.remove(keyCode)
+            // What a modifier does comes with the keys pressed while it is held.
+            return Self.isModifier(keyCode) ? nil : .eventFailed
 
         case .keyUp:
-            guard let keyCode = event.keyCode, heldKeyCodes.remove(keyCode) != nil else { return }
+            guard let keyCode = event.keyCode, heldKeyCodes.remove(keyCode) != nil else { return nil }
             if let pageKey = Self.pageKey(for: keyCode),
                 agents?.sendLiveKey(
                     .keyUp, pageKey, modifiers: Self.pageModifiers(event.modifierSet), to: page.enginePage.id) == true
             {
-                return
+                return nil
             }
-            dispatchKey(.keyUp, keyCode: keyCode, characters: "", modifiers: mods, in: view)
+            let isReleased = dispatchKey(.keyUp, keyCode: keyCode, characters: "", modifiers: mods, in: view)
+            return isReleased ? nil : .eventFailed
 
         case .text:
-            guard let text = event.text, !text.isEmpty, text.count <= 4096 else { return }
-            if agents?.typeLive(text, to: page.enginePage.id) == true { return }
-            if let inputClient = view as? NSTextInputClient, view.window != nil {
-                inputClient.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
-            } else {
-                _ = await page.enginePage.deliver(.type(text), timeout: Self.inputTimeout)
+            guard let text = event.text, !text.isEmpty, text.count <= 4096 else { return .invalidTarget }
+            if agents?.typeLive(text, to: page.enginePage.id) == true { return nil }
+            guard let inputClient = view as? NSTextInputClient, view.window != nil else {
+                return await deliver(.type(text))
             }
+            inputClient.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+            return nil
         }
     }
 
@@ -893,15 +921,17 @@ final class OhmTakeoverInput {
         return true
     }
 
+    @discardableResult
     private func dispatchKey(
         _ type: NSEvent.EventType, keyCode: UInt16, characters: String, modifiers: NSEvent.ModifierFlags,
         in view: NSView
-    ) {
+    ) -> Bool {
         guard let window = view.window,
             let event = WebKitPageAgents.keyEvent(
                 type: type, in: window, keyCode: keyCode, characters: characters, modifierFlags: modifiers)
-        else { return }
+        else { return false }
         if type == .keyDown { view.keyDown(with: event) } else { view.keyUp(with: event) }
+        return true
     }
 
     // MARK: - Actions - Simulator
@@ -914,10 +944,11 @@ final class OhmTakeoverInput {
             while let self, !released, !deviceActions.isEmpty {
                 guard await authorized(), !released else {
                     deviceActions.removeAll()
+                    deviceRejection = .notControlling
                     break
                 }
                 guard !deviceActions.isEmpty else { break }
-                await actOnDevice(device, deviceActions.removeFirst())
+                if await !actOnDevice(device, deviceActions.removeFirst()) { deviceRejection = .eventFailed }
             }
             self?.deviceWorker = nil
         }
@@ -934,12 +965,14 @@ final class OhmTakeoverInput {
     /// Returns once no action is under way, so the viewer's lease can go without one taking it again.
     func finishDeviceActions() async { await deviceWorker?.value }
 
-    private func actions(for event: TakeoverInputEvent, on device: OhmTakeoverDevice) -> [OhmDeviceAction] {
+    /// What `event` comes to on a device, which is nothing yet while a gesture or a scroll goes on, or nil when a device
+    /// has nothing like it.
+    private func actions(for event: TakeoverInputEvent, on device: OhmTakeoverDevice) -> [OhmDeviceAction]? {
         let unit = CGSize(width: 1, height: 1)
         switch event.kind {
         case .pointerMove, .keyUp: return []
         case .pointerDown:
-            guard let point = Self.clampedPoint(u: event.u, v: event.v, size: unit) else { return [] }
+            guard let point = Self.clampedPoint(u: event.u, v: event.v, size: unit) else { return nil }
             devicePress = DevicePress(point: point, button: event.button ?? 0, since: .now)
             return []
         case .pointerUp:
@@ -952,7 +985,7 @@ final class OhmTakeoverInput {
         case .scroll:
             guard let anchor = Self.clampedPoint(u: event.u, v: event.v, size: unit),
                 let (dx, dy) = prepareScroll(event, at: anchor)
-            else { return [] }
+            else { return nil }
             deviceScroll.width += dx
             deviceScroll.height += dy
             let distance = hypot(deviceScroll.width, deviceScroll.height)
@@ -965,19 +998,21 @@ final class OhmTakeoverInput {
                     endYNorm: min(1, max(0, anchor.y + deviceScroll.height / device.size.height)))
             ]
         case .keyDown:
-            guard let keyCode = event.keyCode else { return [] }
+            guard let keyCode = event.keyCode else { return nil }
+            // A modifier comes with the keys it is held for.
+            if Self.isModifier(keyCode) { return [] }
             if event.modifierSet.contains(.command) {
-                return Self.deviceShortcuts[Int(keyCode)].map { [.button($0)] } ?? []
+                return Self.deviceShortcuts[Int(keyCode)].map { [.button($0)] }
             }
             if keyCode == kVK_Home { return [.button(.home)] }
             if let key = Self.deviceKeys[Int(keyCode)] { return [.key(code: key)] }
             // AppKit gives the function keys characters of their own, from U+F700 on, that nobody can type.
             guard !event.modifierSet.contains(.control), let text = event.text,
                 text.unicodeScalars.allSatisfy({ $0.value >= 32 && !(0xF700...0xF8FF).contains($0.value) })
-            else { return [] }
+            else { return nil }
             return Self.typing(text)
         case .text:
-            guard let text = event.text, text.count <= 4096 else { return [] }
+            guard let text = event.text, text.count <= 4096 else { return nil }
             return Self.typing(text)
         }
     }
