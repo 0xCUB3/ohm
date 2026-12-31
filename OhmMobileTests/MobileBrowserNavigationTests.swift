@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 import WebKit
@@ -629,6 +630,22 @@ final class MobileBrowserNavigationTests: XCTestCase {
             "fixed": "\(rows)<div style='position:fixed;bottom:0'>\(field)</div>",
             "tall, top": field + rows, "tall, middle": rows + field + rows, "tall, bottom": rows + field,
         ]
+        // Quirks mode sizes the root element differently from the sites this stands for.
+        let mode = try await webView.evaluateJavaScript("document.compatMode") as? String
+        XCTAssertEqual(mode, "CSS1Compat")
+
+        var keyboardTop: CGFloat?
+        let screen = try XCTUnwrap(window.windowScene?.screen)
+        let center = NotificationCenter.default
+        let keyboard = center.publisher(for: UIResponder.keyboardDidShowNotification, object: screen)
+            .merge(with: center.publisher(for: UIResponder.keyboardDidHideNotification, object: screen))
+            .sink { notification in
+                let overlap = window.keyboardOverlap(from: notification)
+                // An accessory bar alone covers far less than a keyboard.
+                keyboardTop = overlap > 200 ? window.bounds.maxY - overlap : nil
+            }
+        defer { keyboard.cancel() }
+
         for (name, body) in layouts {
             let content = "<head>\(head)</head><body>\(body)</body>"
             _ = try await webView.callAsyncJavaScript(
@@ -640,14 +657,6 @@ final class MobileBrowserNavigationTests: XCTestCase {
             let resting = webView.scrollView.adjustedContentInset
             let layoutHeight = try await webView.evaluateJavaScript("document.documentElement.clientHeight") as? Int
 
-            var keyboardTop: CGFloat?
-            let observer = NotificationCenter.default.addObserver(
-                forName: UIResponder.keyboardDidShowNotification, object: nil, queue: .main
-            ) { notification in
-                let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
-                MainActor.assumeIsolated { keyboardTop = frame?.minY }
-            }
-            defer { NotificationCenter.default.removeObserver(observer) }
             webView.becomeFirstResponder()
             _ = try await webView.evaluateJavaScript("document.getElementById('field').focus()")
             try await waitUntil("\(name) keyboard shown", timeout: .seconds(5)) { keyboardTop != nil }
@@ -669,8 +678,8 @@ final class MobileBrowserNavigationTests: XCTestCase {
             XCTAssertEqual(typingHeight, layoutHeight, "The keyboard laid \(name) out again.")
 
             _ = try await webView.evaluateJavaScript("document.activeElement.blur()")
-            try await waitUntil("\(name) insets restored", timeout: .seconds(5)) {
-                webView.scrollView.adjustedContentInset == resting
+            try await waitUntil("\(name) keyboard gone and insets restored", timeout: .seconds(5)) {
+                keyboardTop == nil && webView.scrollView.adjustedContentInset == resting
             }
         }
     }
@@ -712,7 +721,7 @@ final class MobileBrowserNavigationTests: XCTestCase {
     /// since memory pressure never unloads a page that showed none.
     private func showDocument(in page: MobileBrowserPage) async throws {
         let url = try XCTUnwrap(URL(string: "https://pressure.ohm.test/\(page.tabID.uuidString)"))
-        page.webView.loadSimulatedRequest(URLRequest(url: url), responseHTML: "<p>Resident</p>")
+        page.webView.loadSimulatedRequest(URLRequest(url: url), responseHTML: "<!doctype html><p>Resident</p>")
         try await waitUntil(timeout: .seconds(5)) { page.corePage.live.url != nil && !page.corePage.live.isLoading }
     }
 
