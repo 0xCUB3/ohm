@@ -48,21 +48,13 @@ extension BrowserPlatformPage {
                 return true
             }
         }
-        if let sourceOriginProvider = navigationAction as? any BrowserNavigationActionSourceOriginProviding {
-            guard let origin = sourceOriginProvider.browserSourceOrigin else {
-                return false
-            }
-            if origin.scheme.isEmpty, origin.host.isEmpty {
-                return true
-            }
-            return UrlScheme.named(origin.scheme) == .file
-        }
-        let origin = navigationAction.sourceFrame.securityOrigin
-        let scheme = origin.protocol.lowercased()
-        if scheme.isEmpty, origin.host.isEmpty {
-            return true
-        }
-        return UrlScheme.named(scheme) == .file
+        let provider = navigationAction as? any BrowserNavigationActionSourceOriginProviding
+        // A synthetic action names its own origin, or none.
+        guard
+            let origin = provider.map(\.browserSourceOrigin)
+                ?? SiteOrigin(navigationAction.sourceFrame.securityOrigin)
+        else { return false }
+        return origin.scheme.isEmpty && origin.host.isEmpty || UrlScheme.named(origin.scheme) == .file
     }
 
     /// Attaches the Chrome Web Store bridge before a matching main-frame
@@ -113,6 +105,12 @@ extension BrowserPlatformPage {
             if navigationAction.navigationType == .linkActivated {
                 navigationHistory.recordLink(to: navigationAction.request.url, in: webView.backForwardList)
             }
+            if losesCookies(navigationAction) {
+                decisionHandler(.cancel)
+                // The cancelled navigation fails late, and must not end this one.
+                activeNavigation = webKitEngine?.reopen()
+                return
+            }
             let url = navigationAction.request.url
             prepareStorefront(for: url)
             let isBackForward = navigationAction.navigationType == .backForward
@@ -138,6 +136,22 @@ extension BrowserPlatformPage {
             scriptlets.navigatingFrame(to: url, in: webView.configuration.userContentController)
         }
         decisionHandler(.allow)
+    }
+
+    /// Whether `navigationAction` takes the address Ohm opened through a
+    /// redirect without its cookies, so it has to start again. WebKit caches a
+    /// redirect together with the request that met it, so one a script fetched
+    /// without cookies, as YouTube's does youtube.com, later sends a visit on
+    /// without them too, and the site opens signed out. WebKit fixed this in
+    /// 326614@main, though redirects cached before then stay until they expire.
+    ///
+    /// Only a request Ohm opened starts again, as it was, and only once: what
+    /// starts is a navigation of its own. A page's own navigation goes on as it
+    /// is. Started again, a link on another site would reach its destination as
+    /// an address the person typed.
+    private func losesCookies(_ navigationAction: WKNavigationAction) -> Bool {
+        guard let opening = webKitEngine?.opening, navigationAction.navigationType == .other else { return false }
+        return !navigationAction.request.httpShouldHandleCookies && opening.navigation === activeNavigation
     }
 
     /// Opens a link's request in a new tab of the Space the page belongs to.
@@ -259,6 +273,14 @@ extension BrowserPlatformPage {
         credentialState.didStartNavigation()
     }
 
+    /// Tells the core `navigation` began. An address started again goes on with
+    /// the navigation the core knows, which it would otherwise take for a
+    /// return to the page's history.
+    func reportStart(of navigation: WKNavigation?, in webView: WKWebView) {
+        if let navigation, navigation === webKitEngine?.reopened { return }
+        navigationReporter?.started(webView.url)
+    }
+
     /// Applies shared commit bookkeeping and returns `false` if a reload replaced this commit.
     func commitWebKitNavigation(
         _ navigation: WKNavigation?, in webView: WKWebView, reporter: EnginePageReporter?,
@@ -302,13 +324,12 @@ extension BrowserPlatformPage {
             finish(cachedTitle)
             return
         }
-        Task { @MainActor [weak self, weak webView] in
-            guard let self, let webView else { return }
+        Task { @MainActor [weak webView] in
+            guard let webView else { return }
             let documentTitle = try? await webView.evaluateJavaScript("document.title") as? String
             // A move within the document while its title was read, such as a
             // script router's first `replaceState`, belongs to this load,
             // which finishes where the document is now.
-            guard self.activeNavigation == nil, self.committedNavigationCount == committedNavigation else { return }
             finish(documentTitle?.isEmpty == false ? documentTitle : webView.title)
         }
     }

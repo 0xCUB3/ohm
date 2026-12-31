@@ -9,7 +9,7 @@ extension MobileBrowserPage: WKNavigationDelegate {
         beginProvisionalNavigation(navigation)
         readerModeSession.invalidate()
         faviconSession.invalidate()
-        reporter.started(webView.url)
+        reportStart(of: navigation, in: webView)
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation?) {

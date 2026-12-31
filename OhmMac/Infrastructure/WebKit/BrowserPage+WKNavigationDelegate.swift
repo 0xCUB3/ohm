@@ -20,7 +20,7 @@ extension BrowserPage: WKNavigationDelegate {
         beginHostedWebNotificationNavigation()
         readerModeSession?.invalidate()
         faviconSession?.invalidate()
-        webKitAdapter?.reporter?.started(webView.url)
+        reportStart(of: navigation, in: webView)
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation?) {

@@ -69,6 +69,141 @@ final class BrowserPageNavigationMarkerTests: XCTestCase {
         XCTAssertNil(page.live.failure, "Going back to a local PDF must not fail or glitch.")
     }
 
+    /// WebKit follows a cached redirect with the request that first met it,
+    /// which a page's script may have sent without cookies.
+    func testAnAddressOpenedThroughARedirectCachedWithoutCookiesSendsThem() async throws {
+        let (server, page) = try await makePageWithARedirectCachedWithoutCookies()
+        defer { server.stop() }
+        // As the address field gives it, without the slash WebKit adds.
+        let opened = server.url(host: "127.0.0.1", path: "")
+        let home = server.url(host: "127.0.0.1", path: "/home")
+
+        var request = URLRequest(url: opened)
+        request.setValue("http://127.0.0.1/from", forHTTPHeaderField: "Referer")
+        page.load(request)
+        try await waitUntil(timeout: .seconds(5)) { page.webView.url == home && !page.webView.isLoading }
+
+        let homeRequests = server.requests.filter { $0.path == "/home" }
+        XCTAssertEqual(homeRequests.map { $0.headers["cookie"] }, ["login=1"])
+        XCTAssertNotNil(homeRequests.first?.headers["referer"], "The request starts again as it was.")
+        XCTAssertNil(page.live.failure)
+        XCTAssertEqual(server.requests.filter { $0.path == "/" }.count, 1, "The address starts again only once.")
+        XCTAssertEqual(
+            page.webView.backForwardList.currentItem?.initialURL, server.url(host: "127.0.0.1", path: "/"))
+        XCTAssertEqual(page.webView.backForwardList.backList.map(\.url.path), ["/sign-in"])
+
+        page.goBack()
+        try await waitUntil(timeout: .seconds(5)) { page.webView.url?.path == "/sign-in" && !page.webView.isLoading }
+        XCTAssertEqual(page.webView.backForwardList.forwardList.map(\.url), [home])
+
+        // A redirect WebKit cached with cookies leads to the one without them.
+        try await cacheRedirectWithoutCookies(after: "/first", in: page)
+        server.forgetRequests()
+        page.load(server.url(host: "127.0.0.1", path: "/first"))
+        try await waitUntil(timeout: .seconds(5)) { page.webView.url == home && !page.webView.isLoading }
+        XCTAssertEqual(server.requests.map(\.path).filter { $0 != "/favicon.ico" }, ["/first", "/", "/home"])
+        XCTAssertEqual(server.requests.first { $0.path == "/home" }?.headers["cookie"], "login=1")
+    }
+
+    /// A page's link follows the cached redirect, and isn't opened again as an
+    /// address.
+    func testALinkThroughARedirectCachedWithoutCookiesIsNotOpenedAsAnAddress() async throws {
+        let (server, page) = try await makePageWithARedirectCachedWithoutCookies()
+        defer { server.stop() }
+        let home = server.url(host: "127.0.0.1", path: "/home")
+
+        _ = try await page.webView.evaluateJavaScript("document.querySelector('a').click()")
+        try await waitUntil(timeout: .seconds(5)) { page.webView.url == home && !page.webView.isLoading }
+
+        let requests = server.requests.filter { $0.path != "/favicon.ico" }
+        XCTAssertEqual(requests.map(\.path), ["/home"], "The link follows the redirect WebKit kept.")
+        let site = try XCTUnwrap(requests.first?.headers["sec-fetch-site"])
+        XCTAssertNotEqual(site, "none")
+    }
+
+    /// A request made without cookies on purpose goes through its redirect once.
+    func testARequestOpenedWithoutCookiesIsNotSentAgain() async throws {
+        let (server, page) = try await makePageWithARedirectCachedWithoutCookies()
+        defer { server.stop() }
+        var request = URLRequest(url: server.url(host: "127.0.0.1", path: "/first"))
+        request.httpShouldHandleCookies = false
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        page.load(request)
+        try await waitUntil(timeout: .seconds(5)) { page.webView.url?.path == "/home" && !page.webView.isLoading }
+        XCTAssertEqual(server.requests.map(\.path).filter { $0 != "/favicon.ico" }, ["/first", "/", "/home"])
+    }
+
+    /// An address the page visited before is as new to the core started again
+    /// as it was the first time, so its redirect still reaches the engine
+    /// chosen for the site it leads to.
+    func testAnAddressStartedAgainFollowsItsRedirectToTheSitesEngine() async throws {
+        let (server, page) = try await makePageWithARedirectCachedWithoutCookies()
+        defer { server.stop() }
+        let core = try XCTUnwrap(pool).browser.core
+        core.engines.register(IdleChromiumBinding(), isDefault: false)
+        let site = try XCTUnwrap(SiteOrigin(url: server.url(host: "localhost", path: "/home")))
+        try core.send(EditEngineRule(previousOrigin: nil, origin: site, engine: .chromium))
+        try await cacheRedirectWithoutCookies(at: "/away", in: page)
+        _ = try await page.webView.evaluateJavaScript("history.pushState(null, '', '/away')")
+        let other = server.url(host: "127.0.0.1", path: "/other")
+        page.load(other)
+        try await waitUntil(timeout: .seconds(5)) { page.webView.url == other && !page.webView.isLoading }
+        XCTAssertEqual(page.backHistory.first?.url.path, "/away")
+
+        page.corePage.load(server.url(host: "127.0.0.1", path: "/away"))
+        try await waitUntil(timeout: .seconds(5)) { page.corePage.state?.engine == .chromium }
+        XCTAssertEqual(page.corePage.state?.engine, .chromium)
+    }
+
+    /// A signed-in page whose script fetched `/` without cookies, so WebKit
+    /// keeps the redirect to `/home`. Only a store on disk keeps one.
+    private func makePageWithARedirectCachedWithoutCookies() async throws -> (BrowserPrivacyHTTPServer, BrowserPage) {
+        let server = try BrowserPrivacyHTTPServer()
+        server.overrideResponse = { [unowned server] request in
+            let away = server.url(host: "localhost", path: "/home").absoluteString
+            let redirects = ["/first": "/", "/": "/home", "/away": away]
+            guard let location = redirects[request.path] else {
+                let cookie = request.path == "/sign-in" ? "Set-Cookie: login=1; Max-Age=86400\r\n" : ""
+                return (
+                    "200 OK", "Content-Type: text/html\r\nCache-Control: no-store\r\n\(cookie)",
+                    Data("<title>Page</title><a href='/'>Home</a>".utf8)
+                )
+            }
+            return ("301 Moved Permanently", "Location: \(location)\r\nCache-Control: max-age=31536000\r\n", Data())
+        }
+        try await server.start()
+        let core = OhmKernel()
+        core.engines.register(
+            WebKitEngineBinding(
+                keepsProfilesInMemory: false, sessionCookies: WebKitSessionCookieArchive(directory: nil)),
+            isDefault: true)
+        let page = try makePage(core: core)
+        let store = page.webView.configuration.websiteDataStore
+        let storeID = try XCTUnwrap(store.identifier)
+        addTeardownBlock { @MainActor [weak self] in
+            self?.pool = nil
+            try? await WKWebsiteDataStore.remove(forIdentifier: storeID)
+        }
+        let signIn = server.url(host: "127.0.0.1", path: "/sign-in")
+        page.load(signIn)
+        try await waitUntil(timeout: .seconds(5)) { page.webView.url == signIn && !page.webView.isLoading }
+        try await cacheRedirectWithoutCookies(in: page)
+        server.forgetRequests()
+        return (server, page)
+    }
+
+    /// Has the page's script fetch `path` with cookies, then `anonymous`
+    /// without them, so WebKit keeps the redirect each met.
+    private func cacheRedirectWithoutCookies(
+        after path: String = "/home", at anonymous: String = "/", in page: BrowserPage
+    ) async throws {
+        _ = try await page.webView.callAsyncJavaScript(
+            """
+            await (await fetch(path)).text();
+            await (await fetch(anonymous, { credentials: 'omit', cache: 'reload', mode: 'no-cors' })).text();
+            """, arguments: ["path": path, "anonymous": anonymous], contentWorld: .page)
+    }
+
     private func waitUntil(timeout: Duration, condition: @escaping @MainActor () -> Bool) async throws {
         let deadline = ContinuousClock.now + timeout
         while !condition(), ContinuousClock.now < deadline {
@@ -94,7 +229,7 @@ final class BrowserPageNavigationMarkerTests: XCTestCase {
         %%EOF
         """.utf8)
 
-    private func makePage() throws -> BrowserPage {
+    private func makePage(core: OhmKernel = .hostingPages()) throws -> BrowserPage {
         let tab = TabState.Seed.startPage()
         let space = SpaceState.Seed(
             name: "Marker",
@@ -103,7 +238,7 @@ final class BrowserPageNavigationMarkerTests: XCTestCase {
             folders: [],
             tabs: [tab]
         )
-        let pool = BrowserPagePool(browser: .hostingPages(SessionState.Seed(spaces: [space])))
+        let pool = BrowserPagePool(browser: .hostingPages(SessionState.Seed(spaces: [space]), core: core))
         self.pool = pool
         pool.present(tab: tab.id, in: space.id)
         return try XCTUnwrap(pool.activePage)

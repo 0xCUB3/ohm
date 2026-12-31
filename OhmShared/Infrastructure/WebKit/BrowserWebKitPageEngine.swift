@@ -34,6 +34,11 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
     /// snapshot reports.
     @ObservationIgnored private(set) var knownMediaActivity: PageMediaActivity = []
     @ObservationIgnored private var stagedRequest: URLRequest?
+    /// The web address Ohm last opened here with cookies, and WebKit's
+    /// navigation to it, until its page commits.
+    @ObservationIgnored private(set) var opening: (navigation: WKNavigation, request: URLRequest)?
+    /// WebKit's navigation that started an opening again.
+    @ObservationIgnored private(set) var reopened: WKNavigation?
     /// Whether the web view runs `WebKitRestoredTraversalBridge`, which it
     /// takes on the first restore of saved history and removes once it leaves.
     @ObservationIgnored private var runsRestoredTraversalBridge = false
@@ -123,9 +128,10 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
         return true
     }
 
-    /// Removes the restored traversal bridge once the tab commits a document
-    /// outside the history restored from saved session state.
+    /// Ends the opening, and removes the restored traversal bridge once the tab
+    /// commits a document outside the history restored from saved session state.
     func documentDidCommit() {
+        opening = nil
         guard runsRestoredTraversalBridge else { return }
         if let current = webView.backForwardList.currentItem,
             restoredTraversalEntries.contains(ObjectIdentifier(current))
@@ -216,10 +222,7 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
         commitReload = nil
         if let staged = stagedRequest {
             stagedRequest = nil
-            if staged.url == request.url {
-                webView.load(staged)
-                return
-            }
+            if staged.url == request.url { return open(staged) }
         }
         // A local document needs an explicit read-access root before WebKit will
         // give the document its own file origin; an ordinary request would load
@@ -230,7 +233,21 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
             webView.loadFileURL(url, allowingReadAccessTo: folder)
             return
         }
-        webView.load(request)
+        open(request)
+    }
+    private func open(_ request: URLRequest) {
+        let keepsCookies = request.httpShouldHandleCookies && request.url?.webScheme != nil
+        let navigation = webView.load(request)
+        opening = keepsCookies && request.httpMethod == "GET" ? navigation.map { ($0, request) } : nil
+    }
+    /// Starts the opening again from the network, whose answer replaces the
+    /// redirect WebKit kept.
+    func reopen() -> WKNavigation? {
+        guard var request = opening?.request else { return nil }
+        opening = nil
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        reopened = webView.load(request)
+        return reopened
     }
     /// Shows the history entry `entryID` names, as WebKit keeps it; false
     /// when the page no longer keeps it.

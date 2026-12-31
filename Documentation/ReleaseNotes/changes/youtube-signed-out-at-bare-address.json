@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "bare-address-keeps-sign-in",
+      "category": "fixed",
+      "message": "Opening youtube.com from the address bar or a bookmark no longer shows YouTube signed out while you're still signed in to it, which reloading the page didn't fix. Thanks to Zaahir (@zaahiral).",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "lost-page-is-not-a-download",
+      "category": "fixed",
+      "message": "A page whose response goes missing, as YouTube's sometimes did, no longer downloads as a file such as www.youtube.com.html. Thanks to Zaahir (@zaahiral).",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    }
+  ]
+}

@@ -109,6 +109,8 @@ final class BrowserPrivacyHTTPServer: @unchecked Sendable {
 
     func stop() { listener.cancel() }
 
+    func forgetRequests() { lock.withLock { captured = [] } }
+
     private func receive(_ connection: NWConnection, data: Data) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] chunk, _, complete, error in
             guard let self else { return }
