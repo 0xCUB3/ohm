@@ -228,8 +228,8 @@ struct OrbitLiveSecureInputNotice: View {
 
 /// A page Ask handed over, or another Mac's screen, over the whole room it is given.
 ///
-/// The picture has it all. One small pill holds the controls. It goes away on its own over a screen, and stays over a
-/// page Ask handed over, where the person has to find Done.
+/// One small pill holds the controls. It stays above the picture on a Mac and for a page Ask handed over. On iPhone and
+/// iPad a screen has all the room, and the pill over it goes away on its own.
 struct OrbitAskTakeoverView: View {
     // MARK: - Types
 
@@ -275,15 +275,22 @@ struct OrbitAskTakeoverView: View {
     @State private var fullScreenToggle = 0
     @State private var isPillShown = true
     @State private var isPillHovered = false
-    @State private var isAtTopEdge = false
     @State private var didShowReleaseHint = false
     @State private var wakes = 0
 
     private var request: AskTakeoverRequest? { if case .handoff(let request) = session { request } else { nil } }
     private var isLive: Bool { controller.phase == .live || controller.phase == .switching }
     private var mac: String { session.hostName }
+    /// Whether the pill has room of its own above the picture, and so never goes away.
+    private var keepsPill: Bool {
+        #if os(macOS)
+            true
+        #else
+            session.isHandoff
+        #endif
+    }
     /// Watching keeps the way to take control in sight, since clicks do nothing until then.
-    private var showsPill: Bool { isPillShown || session.isHandoff || !controller.isControlling }
+    private var showsPill: Bool { keepsPill || isPillShown || !controller.isControlling }
 
     private var isConfirmingSignIn: Bool {
         guard let request else { return false }
@@ -330,12 +337,11 @@ struct OrbitAskTakeoverView: View {
                     isControlling: controller.isControlling, acceptsInput: controller.acceptsInput, isShown: isLive,
                     hasPicture: controller.hasPicture && controller.phase == .live, isPillHovered: isPillHovered,
                     isHandoff: session.isHandoff, field: controller.field, siteOrigin: controller.siteOrigin,
-                    controlsHeight: session.isHandoff ? Self.pillInset + Self.pillHeight + Self.pillGap : 0,
+                    controlsHeight: keepsPill ? Self.pillInset + Self.pillHeight + Self.pillGap : 0,
                     touchMode: session.isHandoff ? .direct : touchMode,
                     deviceName: device?.title, mac: mac),
                 wantsKeyboard: $wantsKeyboard, zoomMode: $zoomMode,
                 fullScreenToggle: fullScreenToggle,
-                onTopEdge: { isAtTopEdge = $0 },
                 onTap: {
                     wake()
                     controller.showWatchOnlyHint()
@@ -433,15 +439,10 @@ struct OrbitAskTakeoverView: View {
                 wakes: wakes, stays: isPillHovered || voiceOver || controller.isReconnecting || !controller.hasPicture)
         ) {
             if voiceOver || controller.isReconnecting || !controller.hasPicture { isPillShown = true }
-            guard !isPillHovered, !voiceOver, !controller.isReconnecting, controller.hasPicture,
+            guard !keepsPill, !isPillHovered, !voiceOver, !controller.isReconnecting, controller.hasPicture,
                 (try? await Task.sleep(for: .seconds(2))) != nil
             else { return }
             isPillShown = false
-        }
-        // Only a pointer that rests at the top is after the pill. One on its way through is after the menu bar there.
-        .task(id: isAtTopEdge) {
-            guard isAtTopEdge, (try? await Task.sleep(for: .milliseconds(350))) != nil else { return }
-            wake()
         }
     }
 
@@ -458,7 +459,7 @@ struct OrbitAskTakeoverView: View {
     private var pill: some View {
         // On an iPhone every point goes to the site's or device's name.
         HStack(spacing: session.isHandoff && horizontalSizeClass == .compact ? 1 : Self.pillGap) {
-            if isConfirmingSignIn || offersResume { control("Close", symbol: "xmark", action: close) }
+            control("Close", symbol: "xmark", action: close).accessibilityIdentifier("orbit-live-close")
             if controller.isReconnecting {
                 Text("Reconnecting…").font(.callout).foregroundStyle(.secondary).lineLimit(1).padding(.horizontal, 6)
             } else if !session.isHandoff {
@@ -579,13 +580,11 @@ struct OrbitAskTakeoverView: View {
     @ViewBuilder private var doneButton: some View {
         Group {
             if isConfirmingSignIn {
-                Button("Done") { finish(personDone: true) }
+                Button("Done", action: finish)
                     .tint(ohmAccent)
                     .accessibilityIdentifier("orbit-takeover-done")
             } else if offersResume {
                 Button("Resume", action: resume).accessibilityIdentifier("orbit-takeover-resume")
-            } else {
-                Button("Done", action: close).accessibilityIdentifier("orbit-live-done")
             }
         }
         .fontWeight(.semibold)
@@ -728,11 +727,12 @@ struct OrbitAskTakeoverView: View {
         wakes &+= 1
     }
 
-    private func close() { finish(personDone: false) }
+    /// Goes away at once, since a Mac that no longer answers can take a while to hear that the session ended.
+    private func close() { onDismiss() }
 
-    private func finish(personDone: Bool) {
+    private func finish() {
         Task {
-            await controller.stop(session.id, personDone: personDone)
+            await controller.stop(session.id, personDone: true)
             onDismiss()
         }
     }

@@ -124,6 +124,12 @@ enum AskLiveSession: Identifiable, Equatable, Sendable {
         case .screen(let request): request.hostName
         }
     }
+    var hostDeviceID: UUID {
+        switch self {
+        case .handoff(let request): request.hostDeviceID
+        case .screen(let request): request.hostDeviceID
+        }
+    }
     var windowID: UUID? { if case .screen(let request) = self { request.windowID } else { nil } }
     var isHandoff: Bool { if case .handoff = self { true } else { false } }
     /// The remote simulator or emulator this session shows, or nil for a tab, app or screen share.
@@ -880,6 +886,8 @@ final class AskTakeoverController {
     @ObservationIgnored private var upgrading: Task<Void, Never>?
     @ObservationIgnored private var wantsExplicitControl = false
     @ObservationIgnored private var run: Task<Void, Never>?
+    /// What still closes on each Mac, however soon the person asks it for more.
+    @ObservationIgnored private var closings: [UUID: Task<Bool, Never>] = [:]
     @ObservationIgnored private var heartbeat: Task<Void, Never>?
     @ObservationIgnored private var sending: Task<Void, Never>?
     @ObservationIgnored private var switching: Task<Void, Never>?
@@ -1287,8 +1295,8 @@ final class AskTakeoverController {
         keepingPicture: Bool = false
     ) {
         // Asking again over a dropped connection continues the share there, and closing it first would end it.
-        let closing = keepingPicture ? nil : end()
-        if keepingPicture { forgetStream(keepingPicture: true) }
+        if keepingPicture { forgetStream(keepingPicture: true) } else { end() }
+        let closing = closings[session.hostDeviceID]
         self.session = session
         wantsExplicitControl = explicitControl
         if keepingPicture {
@@ -1298,7 +1306,7 @@ final class AskTakeoverController {
             (phase, isControlling, source) = (.connecting, controls, resuming)
         }
         run = Task { [weak self] in
-            // The other Mac shares with one at a time, so what ran before has to be over there first.
+            // The other Mac takes a share it still has for a dropped one, and lets the next keep control given once.
             _ = await closing?.value
             guard let self, !Task.isCancelled else { return }
             do {
@@ -1493,21 +1501,27 @@ final class AskTakeoverController {
     private func close(
         _ session: AskLiveSession, stream: UUID?, grant: UUID?, personDone: Bool = false
     ) -> Task<Bool, Never> {
-        Task { [bridge] in
-            switch session {
-            case .handoff(let request):
-                guard let stream else { return false }
+        let host = session.hostDeviceID
+        let earlier = closings[host]
+        let closing = Task { [bridge] in
+            var heard = true
+            switch (session, stream) {
+            case (.handoff, let stream?):
                 let stop = TakeoverStopRequest(takeoverID: stream, personDone: personDone)
-                return (try? await bridge.stopTakeover(stop, on: request.hostDeviceID)) != nil
-            case .screen(let request):
-                if let stream {
-                    await bridge.stopScreenShare(on: request.hostDeviceID, takeoverID: stream)
-                } else {
-                    await bridge.cancelScreenShare(on: request.hostDeviceID, requestID: nil, grantID: grant)
-                }
-                return true
+                heard = (try? await bridge.stopTakeover(stop, on: host)) != nil
+            case (.handoff, nil): heard = false
+            case (.screen, let stream?): await bridge.stopScreenShare(on: host, takeoverID: stream)
+            case (.screen, nil): await bridge.cancelScreenShare(on: host, requestID: nil, grantID: grant)
             }
+            _ = await earlier?.value
+            return heard
         }
+        closings[host] = closing
+        Task { [weak self] in
+            _ = await closing.value
+            if self?.closings[host] == closing { self?.closings[host] = nil }
+        }
+        return closing
     }
 
     private func forgetStream(keepingPicture: Bool = false) {

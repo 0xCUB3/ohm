@@ -14,7 +14,6 @@ struct OrbitAskTakeoverSurface: UIViewRepresentable {
     @Binding var wantsKeyboard: Bool
     @Binding var zoomMode: OrbitLiveCanvas.ZoomMode
     var fullScreenToggle: Int = 0
-    let onTopEdge: (Bool) -> Void
     let onTap: () -> Void
     let onEscape: () -> Void
 
