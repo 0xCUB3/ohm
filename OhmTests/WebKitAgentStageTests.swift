@@ -487,7 +487,7 @@ final class WebKitAgentStageTests: XCTestCase {
             let input = OhmTakeoverInput(
                 desktop: .init(
                     isTrusted: { true }, isSecureInputActive: { false }, post: { posted.append($0.type) },
-                    windowAt: { _ in window }, frontWindow: { window },
+                    windowAt: { _ in window }, frontApp: { window.pid }, keyWindow: { window },
                     bringForward: { _ in }))
             let target = OhmTakeoverInput.Target.appWindow(window)
             var active = UUID()
@@ -520,6 +520,35 @@ final class WebKitAgentStageTests: XCTestCase {
         }
     }
 
+    /// What a device takes too long over isn't answered as done, goes on, and answers for no update but its own.
+    func testASlowDeviceIsAnsweredAsUnfinishedAndNeverFailsWhatComesLater() async throws {
+        var acted: [OhmDeviceAction] = []
+        var slow: CheckedContinuation<Bool, Never>?
+        let input = OhmTakeoverInput(actOnDevice: { _, action in
+            acted.append(action)
+            guard action == .key(code: "tab") else { return true }
+            return await withCheckedContinuation { slow = $0 }
+        })
+        let info = OhmDeviceInfo(
+            id: "emulator-0", name: "Pixel", platform: .android, state: .booted,
+            screenSize: CGSize(width: 1200, height: 2400))
+        let target = OhmTakeoverInput.Target.device(OhmTakeoverDevice(info, viewer: "viewer"))
+        let started = ContinuousClock.now
+        let late = await input.apply(
+            [.init(kind: .keyDown, keyCode: 48), .init(kind: .keyDown, keyCode: 51)], to: target)
+        XCTAssertEqual(late, .unfinished)
+        XCTAssertGreaterThanOrEqual(ContinuousClock.now - started, .seconds(2))
+
+        async let next = input.apply([.init(kind: .text, text: "hi")], to: target)
+        try await Task.sleep(for: .milliseconds(100))
+        try XCTUnwrap(slow).resume(returning: false)
+        let answer = await next
+        XCTAssertNil(answer)
+        XCTAssertEqual(acted, [.key(code: "tab"), .key(code: "delete"), .type(text: "hi")])
+        let quick = await input.apply([.init(kind: .keyDown, keyCode: 51)], to: target)
+        XCTAssertNil(quick)
+    }
+
     /// A shared window comes to the front for a press and takes it as its own app would, middle button and all. Nothing
     /// goes to a window that is in its place.
     func testWindowTakesInputOnlyOnceItIsInFrontAndYieldsToSomeoneThere() async throws {
@@ -534,11 +563,12 @@ final class WebKitAgentStageTests: XCTestCase {
             id: .max - 3, pid: window.pid, layer: 0, bounds: window.bounds, title: nil, isOnScreen: true)
         var shown = other
         var comesForward = false
+        var confirmed = true
         var posted: [CGEvent] = []
         let input = OhmTakeoverInput(
             desktop: .init(
                 isTrusted: { true }, isSecureInputActive: { false }, post: { posted.append($0) },
-                windowAt: { _ in shown }, frontWindow: { shown },
+                windowAt: { _ in shown }, frontApp: { shown.pid }, keyWindow: { confirmed ? shown : nil },
                 isAttached: { met, _ in met == sheet }, bringForward: { if comesForward { shown = $0 } }))
         let target = OhmTakeoverInput.Target.appWindow(window)
         let click = [
@@ -560,6 +590,18 @@ final class WebKitAgentStageTests: XCTestCase {
         let attached = await input.apply(click, to: target)
         XCTAssertNil(attached)
         posted = []
+
+        // On top isn't enough for typing. A click reaches the window it hits, but only what Accessibility names has the
+        // keyboard.
+        (shown, confirmed) = (window, false)
+        for events in [[TakeoverInputEvent(kind: .keyDown, keyCode: 4)], [.init(kind: .text, text: "private")]] {
+            let unconfirmed = await input.apply(events, to: target)
+            XCTAssertEqual(unconfirmed, .invalidTarget)
+        }
+        XCTAssertTrue(posted.isEmpty)
+        let hit = await input.apply(click, to: target)
+        XCTAssertNil(hit)
+        (posted, confirmed) = ([], true)
 
         shown = sibling
         comesForward = true

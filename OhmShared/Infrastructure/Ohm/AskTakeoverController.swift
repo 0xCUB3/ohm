@@ -2187,7 +2187,7 @@ final class AskTakeoverController {
         if !response.accepted, events.contains(where: { $0.secretOrigin != nil }) { tell(Self.secretRefusal) }
         if !response.accepted && !response.rejectedStaleGeometry && !events.isEmpty {
             // A protected window can reject a single batch while the picture and grant stay live.
-            if events.contains(where: { $0.kind != .pointerMove }) {
+            if response.inputRejection != .unfinished, events.contains(where: { $0.kind != .pointerMove }) {
                 releaseInputs(discardPending: true)
                 if let reason = response.inputRejection, !events.contains(where: { $0.secretOrigin != nil }) {
                     explain(reason, on: session.hostName)
@@ -2227,7 +2227,7 @@ final class AskTakeoverController {
             case .invalidTarget: String(localized: "That couldn’t be reached on \(mac).")
             case .eventFailed: String(localized: "\(mac) didn’t take that.")
             case .unsupported: String(localized: "That doesn’t work there.")
-            case .notControlling, .staleGeometry: nil
+            case .notControlling, .staleGeometry, .unfinished: nil
             }
         if let message, message != notice { tell(message) }
     }

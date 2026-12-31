@@ -513,7 +513,11 @@ final class OhmTakeoverCapture {
         set { outputBox.withLock { $0 = newValue } }
     }
     private var desktopConfiguration: SCStreamConfiguration?
+    /// What the stream there is now was made with or changed to, or what the next one starts with.
     private var activeFilter: SCContentFilter?
+    /// Whether that stream runs already. One that is still starting takes no change that can be relied on.
+    private var isStreaming = false
+    private let startCapture: @MainActor (SCStream, SCContentFilter) async throws -> Void
     private var stream: SCStream?
     private var streamTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
@@ -568,14 +572,20 @@ final class OhmTakeoverCapture {
         return nil
     }
     var isActive: Bool { !isStopped }
+    /// Whether any picture of it ever reached the viewer.
+    var hasDelivered: Bool { media?.hasDelivered == true }
 
     // MARK: - Initializers
 
     init(
         source: Source, maxWidth: CGFloat, maxHeight: CGFloat? = nil,
-        audience: SecretFieldCover.Audience = .anyone
+        audience: SecretFieldCover.Audience = .anyone,
+        startCapture: @escaping @MainActor (SCStream, SCContentFilter) async throws -> Void = { stream, _ in
+            try await stream.startCapture()
+        }
     ) {
         self.source = source
+        self.startCapture = startCapture
         self.audience = audience
         self.maxWidth = max(320, min(3840, maxWidth))
         self.maxHeight = maxHeight.map { max(240, min(3840, $0)) }
@@ -606,7 +616,8 @@ final class OhmTakeoverCapture {
         switch source {
         case .desktop(let filter):
             awakeHold = AwakeHold()
-            startSCStream(filter: filter)
+            // It may have been replaced while the media session opened.
+            startSCStream(filter: activeFilter ?? filter)
         case .appWindow(let usedApp, let window):
             guard CGPreflightScreenCaptureAccess() else { return fail() }
             awakeHold = AwakeHold()
@@ -643,7 +654,7 @@ final class OhmTakeoverCapture {
             }
         }
         desktopOutput = output
-        activeFilter = filter
+        (activeFilter, isStreaming) = (filter, false)
         let config = SCStreamConfiguration()
         configureSize(config, filter: filter)
         config.minimumFrameInterval = CMTime(value: 1, timescale: Int32(targetFPS))
@@ -659,8 +670,8 @@ final class OhmTakeoverCapture {
             guard let self else { return }
             do {
                 try scStream.addStreamOutput(output, type: .screen, sampleHandlerQueue: sampleQueue)
-                try await scStream.startCapture()
-                if stream !== scStream { try? await scStream.stopCapture() }
+                try await startCapture(scStream, filter)
+                if stream === scStream { isStreaming = true } else { try? await scStream.stopCapture() }
             } catch {
                 if stream === scStream { restart() }
             }
@@ -750,19 +761,25 @@ final class OhmTakeoverCapture {
         if let ended { Task { try? await ended.stopCapture() } }
     }
 
-    /// Shows what `filter` does. With `discardingPictures`, no picture made with the one before goes out any more. Those
-    /// under way say nothing of which filter made them, so then a stream of its own starts for the new one.
+    /// Shows what `filter` does from when this returns, or throws and leaves the one before. With `discardingPictures`, no
+    /// picture made with that one goes out any more. Those under way say nothing of which filter made them, so then a
+    /// stream of its own starts for the new one, as it does when the one there is hasn't started yet.
     func replaceFilter(_ filter: SCContentFilter, discardingPictures: Bool) async throws {
-        activeFilter = filter
-        // One that is starting over takes it then.
-        guard !isStopped, let stream, let config = desktopConfiguration else { return }
-        guard !discardingPictures else {
+        guard !isStopped, let current = stream else {
+            // The next stream starts with it.
+            activeFilter = filter
+            return
+        }
+        guard isStreaming, !discardingPictures else {
             endSCStream()
             return startSCStream(filter: filter)
         }
-        try await stream.updateContentFilter(filter)
+        try await current.updateContentFilter(filter)
+        // Another stream took its place meanwhile, with the filter before.
+        guard stream === current else { throw CancellationError() }
+        activeFilter = filter
         forceKey.set()
-        if configureSize(config, filter: filter) { try await stream.updateConfiguration(config) }
+        if let config = desktopConfiguration, configureSize(config, filter: filter) { applyConfiguration() }
     }
 
     nonisolated func recordFeedback(_ feedback: MediaFeedback) {

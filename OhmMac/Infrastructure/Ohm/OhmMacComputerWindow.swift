@@ -48,13 +48,10 @@ struct OhmMacComputerWindow: Equatable {
         return CGWindowID(exactly: number).flatMap { listed(.optionIncludingWindow, $0).first }
     }
 
-    /// The window of app `pid` that has its keyboard, by Accessibility or else by which lies on top.
+    /// The window of app `pid` that has its keyboard, or nil when Accessibility doesn't say.
     static func focused(of pid: pid_t) -> OhmMacComputerWindow? {
-        let app = accessibleApp(pid)
-        if let id = OhmMacComputer.element(app, kAXFocusedWindowAttribute).flatMap(OhmMacComputerSPI.windowID) {
-            return listed(.optionIncludingWindow, id).first
-        }
-        return onScreen().first { $0.pid == pid && $0.layer == 0 }
+        OhmMacComputer.element(accessibleApp(pid), kAXFocusedWindowAttribute).flatMap(OhmMacComputerSPI.windowID)
+            .flatMap { listed(.optionIncludingWindow, $0).first }
     }
 
     /// Whether it is a sheet or popover of `window`'s, which what lies in its middle hangs from.

@@ -25,6 +25,21 @@ final class OhmTakeoverInput {
         let since: ContinuousClock.Instant
     }
 
+    /// What one update asked of a device, and how that went. It only ever answers for itself.
+    @MainActor
+    private final class DeviceBatch {
+        var remaining = 0
+        var rejection: TakeoverInputRejection?
+        var isUnderWay: Bool { remaining > 0 && rejection == nil }
+    }
+
+    private struct QueuedDeviceAction {
+        let action: OhmDeviceAction
+        let batch: DeviceBatch
+        /// Whether the viewer that asked still may.
+        let authorized: @MainActor () async -> Bool
+    }
+
     /// Where a native event ends up.
     enum Destination: Equatable {
         case pointer(CGPoint)
@@ -39,12 +54,11 @@ final class OhmTakeoverInput {
         /// Posting to the session, not to a process, is what lets ⌘Tab, ⌘Space and the Dock see it.
         var post: (CGEvent) -> Void = { $0.post(tap: .cgSessionEventTap) }
         var windowAt: (CGPoint) -> OhmMacComputerWindow? = { OhmMacComputerWindow.hit(at: $0) }
-        /// The window typing goes to, or nil while another app's panel takes it over the one in front.
-        var frontWindow: () -> OhmMacComputerWindow? = {
-            guard let front = OhmMacComputerSPI.frontApp?.processIdentifier,
-                OhmDesktopShield.focusedApp().map({ $0 == front }) != false
-            else { return nil }
-            return OhmMacComputerWindow.focused(of: front)
+        var frontApp: () -> pid_t? = { OhmMacComputerSPI.frontApp?.processIdentifier }
+        /// The window typing goes to as Accessibility has it, or nil when it doesn't say. Which one lies on top is no
+        /// answer, since another window or another app's panel can have the keyboard.
+        var keyWindow: () -> OhmMacComputerWindow? = {
+            OhmDesktopShield.focusedApp().flatMap(OhmMacComputerWindow.focused)
         }
         /// Whether the first is a sheet or popover of the second's.
         var isAttached: (OhmMacComputerWindow, OhmMacComputerWindow) -> Bool = { $0.isAttached(to: $1) }
@@ -335,10 +349,9 @@ final class OhmTakeoverInput {
     private var devicePress: DevicePress?
     /// Scrolling too short to swipe for yet.
     private var deviceScroll = CGSize.zero
-    private var deviceActions: [OhmDeviceAction] = []
+    private var deviceActions: [QueuedDeviceAction] = []
+    private var deviceBatch: DeviceBatch?
     private var deviceWorker: Task<Void, Never>?
-    /// What a device didn't do since the viewer was last answered.
-    private var deviceRejection: TakeoverInputRejection?
 
     // MARK: - Initializers
 
@@ -367,6 +380,8 @@ final class OhmTakeoverInput {
     ) async -> TakeoverInputRejection? {
         // What a press brings to the front may not take input, and only shows once it is there.
         if case .display = target, events.desktopBatchLength < events.count { return .invalidTarget }
+        let batch = DeviceBatch()
+        deviceBatch = batch
         var passedOver: TakeoverInputRejection?
         for event in events {
             let reason = await rejection(applying: event, to: target, authorized: authorized)
@@ -377,9 +392,10 @@ final class OhmTakeoverInput {
             passedOver = reason
         }
         if case .device = target {
-            await waitForDevice(atMost: Self.inputTimeout)
-            defer { deviceRejection = nil }
-            if let deviceRejection { return deviceRejection }
+            await wait(for: batch, atMost: Self.inputTimeout)
+            if let rejection = batch.rejection { return rejection }
+            // It goes on, but nobody can say yet that it was done.
+            if batch.isUnderWay { return released ? .notControlling : .unfinished }
         }
         return released ? .notControlling : passedOver
     }
@@ -427,8 +443,11 @@ final class OhmTakeoverInput {
             return await applyToBrowserPage(event, page: page)
         case .device(let device):
             guard let actions = actions(for: event, on: device) else { return .unsupported }
-            deviceActions += actions
-            actOnQueued(device, authorized: authorized)
+            if let batch = deviceBatch {
+                batch.remaining += actions.count
+                deviceActions += actions.map { QueuedDeviceAction(action: $0, batch: batch, authorized: authorized) }
+            }
+            actOnQueued(device)
             return nil
         }
     }
@@ -670,11 +689,14 @@ final class OhmTakeoverInput {
         }
         func isReached() -> Bool {
             // Pointing at it needs no focus.
-            if mayActivate { guard let front = desktop.frontWindow(), isTarget(front) else { return false } }
-            guard case .pointer(let point) = destination else { return true }
+            if mayActivate, desktop.frontApp() != window.pid { return false }
+            guard case .pointer(let point) = destination else { return desktop.keyWindow().map(isTarget) == true }
             guard let met = desktop.windowAt(point) else { return false }
-            // An open menu belongs to whichever window of its app is in front.
-            return met.pid == window.pid && met.layer == CGWindowLevelForKey(.popUpMenuWindow) || isTarget(met)
+            guard met.pid == window.pid, met.layer == CGWindowLevelForKey(.popUpMenuWindow) else {
+                return isTarget(met)
+            }
+            // An open menu belongs to whichever window of its app has the keyboard.
+            return !mayActivate || desktop.keyWindow().map(isTarget) == true
         }
         if isReached() { return true }
         guard mayActivate else { return false }
@@ -938,26 +960,29 @@ final class OhmTakeoverInput {
 
     /// Works through what is queued in order, and asks again before each action whether the viewer still may. Typing a
     /// long text takes longer than the viewer waits for an answer, so it goes on after one.
-    private func actOnQueued(_ device: OhmTakeoverDevice, authorized: @escaping @MainActor () async -> Bool) {
+    private func actOnQueued(_ device: OhmTakeoverDevice) {
         guard deviceWorker == nil, !deviceActions.isEmpty else { return }
         deviceWorker = Task { [weak self] in
-            while let self, !released, !deviceActions.isEmpty {
-                guard await authorized(), !released else {
-                    deviceActions.removeAll()
-                    deviceRejection = .notControlling
-                    break
+            while let self, !released, let next = deviceActions.first {
+                guard await next.authorized(), !released else {
+                    next.batch.rejection = .notControlling
+                    deviceActions.removeAll { $0.batch === next.batch }
+                    continue
                 }
-                guard !deviceActions.isEmpty else { break }
-                if await !actOnDevice(device, deviceActions.removeFirst()) { deviceRejection = .eventFailed }
+                // Letting go of everything empties the queue, and meanwhile another may have come.
+                guard deviceActions.first?.batch === next.batch else { continue }
+                deviceActions.removeFirst()
+                if await !actOnDevice(device, next.action) { next.batch.rejection = .eventFailed }
+                next.batch.remaining -= 1
             }
             self?.deviceWorker = nil
         }
     }
 
-    /// Holds the viewer's next batch back while the device catches up, so scrolling adds up there meanwhile.
-    private func waitForDevice(atMost limit: Duration) async {
+    /// Holds the viewer's next batch back while the device does this one, so scrolling adds up there meanwhile.
+    private func wait(for batch: DeviceBatch, atMost limit: Duration) async {
         let deadline = ContinuousClock.now + limit
-        while deviceWorker != nil, !released, .now < deadline, !Task.isCancelled {
+        while batch.isUnderWay, !released, .now < deadline, !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(10))
         }
     }

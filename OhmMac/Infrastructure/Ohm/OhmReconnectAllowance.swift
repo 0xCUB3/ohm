@@ -3,9 +3,22 @@ import OhmDeviceLink
 
 /// Control someone allowed just once, kept for the device that had it while its connection is briefly gone.
 ///
-/// Only a share that was being controlled leaves one behind. It is good for one request, and nothing makes one that ran
-/// out good again.
+/// Allowing it once leaves at most one behind, and only if the share it was for was watched. It is good for one request
+/// within a minute, and what comes of that leaves none.
 struct OhmReconnectAllowance {
+    // MARK: - Types
+
+    /// How a share came by control it was allowed just once.
+    enum Control {
+        /// Someone at this Mac said so for this share.
+        case consented
+        /// The share before was allowed it, and dropped.
+        case kept
+
+        /// Whether it outlives its share's connection.
+        func survives(hasStreamed: Bool) -> Bool { self == .consented && hasStreamed }
+    }
+
     // MARK: - Static Variables
 
     private static let lifetime: Duration = .seconds(60)
@@ -16,11 +29,11 @@ struct OhmReconnectAllowance {
 
     // MARK: - Actions
 
-    /// Keeps control for `peer`, until `deadline` when it was kept before and nothing came of it.
-    mutating func keep(
-        for peer: PeerContext, until deadline: ContinuousClock.Instant? = nil, now: ContinuousClock.Instant = .now
+    /// Takes note that `peer`'s share dropped while it had `control`, and whether anyone had watched it.
+    mutating func shareDropped(
+        with control: Control, hasStreamed: Bool, of peer: PeerContext, now: ContinuousClock.Instant = .now
     ) {
-        kept = (peer, deadline ?? now + Self.lifetime)
+        kept = control.survives(hasStreamed: hasStreamed) ? (peer, now + Self.lifetime) : nil
     }
 
     mutating func covers(_ peer: PeerContext, now: ContinuousClock.Instant = .now) -> Bool {
@@ -28,11 +41,11 @@ struct OhmReconnectAllowance {
         return kept?.peer.isSameDevice(as: peer) == true
     }
 
-    /// Uses it up, and answers how long it had, or nil when there is none for `peer`.
-    mutating func take(for peer: PeerContext, now: ContinuousClock.Instant = .now) -> ContinuousClock.Instant? {
+    /// Uses up what is kept for `peer`, or answers nil when there is nothing.
+    mutating func take(for peer: PeerContext, now: ContinuousClock.Instant = .now) -> Control? {
         guard covers(peer, now: now) else { return nil }
-        defer { kept = nil }
-        return kept?.until
+        kept = nil
+        return .kept
     }
 
     /// Forgets it, or only what device `id` has when one is given.

@@ -35,6 +35,7 @@
             var channel: (any MediaChannel)?
             var unacknowledged = 0
             var isClosed = false
+            var hasDelivered = false
         }
 
         // MARK: - Variables
@@ -52,6 +53,9 @@
         public var hasCapacity: Bool {
             state.withLock { !$0.isClosed && $0.unacknowledged < ($0.channel?.window ?? 0) }
         }
+
+        /// Whether any video ever reached the viewer.
+        public var hasDelivered: Bool { state.withLock { $0.hasDelivered } }
 
         // MARK: - Initializers
 
@@ -107,7 +111,9 @@
         package func take(_ feedback: MediaFeedback, from channel: any MediaChannel) {
             let isCurrent = state.withLock { state in
                 guard !state.isClosed, state.channel === channel else { return false }
-                if feedback.ackedSequence > 0 { state.unacknowledged = max(0, state.unacknowledged - 1) }
+                if feedback.ackedSequence > 0 {
+                    (state.unacknowledged, state.hasDelivered) = (max(0, state.unacknowledged - 1), true)
+                }
                 return true
             }
             if isCurrent { onFeedback(feedback) }

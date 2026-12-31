@@ -283,6 +283,8 @@ public enum TakeoverInputRejection: String, Codable, Sendable, Equatable, Error 
     case eventFailed
     /// What is shown has nothing like it, as a phone has no function keys.
     case unsupported
+    /// What is shown is still at it, so nothing says yet whether it was done. It goes on, and what comes next may be sent.
+    case unfinished
 }
 
 public struct TakeoverUpdateResponse: Codable, Sendable, Equatable {

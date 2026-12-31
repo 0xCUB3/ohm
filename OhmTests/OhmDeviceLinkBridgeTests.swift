@@ -7,6 +7,7 @@ import OhmAgentRuntime
 import OhmCore
 import OhmDeviceLink
 import OhmDeviceLinkHost
+import ScreenCaptureKit
 import Synchronization
 import XCTest
 
@@ -932,36 +933,111 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         XCTAssertFalse(left)
     }
 
-    /// Control allowed once outlives only the connection it was used over, once, and never comes back by watching.
-    func testControlAllowedOnceRunsOutAndIsUsedUp() {
-        func peer(_ key: String, session: UUID = UUID()) -> PeerContext {
+    /// While a filter changes to show a window, that window turning private waits for the change, whichever filter it is
+    /// that shows by then.
+    func testAWindowThatTurnsPrivateWhileTheFilterChangesStaysOut() async {
+        let access = TestAccessFlag()
+        let bounds = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let page = OhmMacComputerWindow(
+            id: 5, pid: getpid(), layer: 0, bounds: bounds, title: nil, isOnScreen: true)
+        let (shows, hides) = (AsyncSignal(), AsyncSignal())
+        var discards: [Bool] = []
+        let shield = OhmDesktopShield(
+            desktop: .init(
+                windows: { [page] }, windowAt: { _ in page }, typingTargets: { [page.pid] }, keyWindow: { page.id },
+                bounds: { bounds }, isRefused: { _, _ in false }, showsOhmWindow: { _ in access.allowed }))
+        shield.start(
+            covering: .init(hiddenApps: [page.pid], bounds: bounds),
+            update: {
+                discards.append(shield.discardsPictures)
+                let exceptions: Set<CGWindowID> = access.allowed ? [page.id] : []
+                await (discards.count == 1 ? shows : hides).wait()
+                return .init(hiddenApps: [page.pid], exceptions: exceptions, bounds: bounds)
+            }, retryPicture: {})
+        defer { shield.stop() }
+        let isUpdating = await waitUntil(timeout: .seconds(2)) { discards.count == 1 }
+        XCTAssertTrue(isUpdating)
+        XCTAssertNotNil(shield.admit())
+        access.allowed = false
+        let escapes = await waitUntil(timeout: .milliseconds(500)) { shield.admit() != nil }
+        XCTAssertFalse(escapes)
+        await shows.open()
+        let hidesIt = await waitUntil(timeout: .seconds(2)) { discards == [false, true] }
+        XCTAssertTrue(hidesIt)
+        XCTAssertNil(shield.admit())
+        await hides.open()
+        let goesOn = await waitUntil(timeout: .seconds(2)) { shield.admit() != nil }
+        XCTAssertTrue(goesOn)
+        XCTAssertTrue(shield.applied.hides(page))
+    }
+
+    /// Allowing control once is good for the share it was for and one after it dropped, if anyone watched it at all.
+    func testControlAllowedOnceIsKeptForOneReconnectAtMost() {
+        func peer(_ key: String) -> PeerContext {
             PeerContext(
                 peerID: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!, peerName: "Phone",
-                peerKind: .iPhone, publicKeyFingerprint: key, effectiveScope: .approve, sessionID: session)
+                peerKind: .iPhone, publicKeyFingerprint: key, effectiveScope: .approve)
         }
         let start = ContinuousClock.now
+        let phone = peer("key")
         var allowance = OhmReconnectAllowance()
-        XCTAssertNil(allowance.take(for: peer("key"), now: start))
-        allowance.keep(for: peer("key"), now: start)
+        XCTAssertNil(allowance.take(for: phone, now: start))
+        // Someone said yes, and nothing was ever shown.
+        allowance.shareDropped(with: .consented, hasStreamed: false, of: phone, now: start)
+        XCTAssertFalse(allowance.covers(phone, now: start))
+
+        allowance.shareDropped(with: .consented, hasStreamed: true, of: phone, now: start)
         XCTAssertFalse(allowance.covers(peer("other"), now: start))
-        XCTAssertTrue(allowance.covers(peer("key"), now: start + .seconds(59)))
+        XCTAssertTrue(allowance.covers(phone, now: start + .seconds(59)))
         // Looking at it once it ran out forgets it, so an earlier clock doesn't bring it back.
-        XCTAssertFalse(allowance.covers(peer("key"), now: start + .seconds(60)))
-        XCTAssertFalse(allowance.covers(peer("key"), now: start))
+        XCTAssertFalse(allowance.covers(phone, now: start + .seconds(60)))
+        XCTAssertFalse(allowance.covers(phone, now: start))
 
-        allowance.keep(for: peer("key"), now: start)
-        let until = allowance.take(for: peer("key"), now: start + .seconds(30))
-        XCTAssertEqual(until, start + .seconds(60))
-        XCTAssertNil(allowance.take(for: peer("key"), now: start + .seconds(30)))
-        // A request nothing came of keeps the time it had left.
-        allowance.keep(for: peer("key"), until: until, now: start + .seconds(50))
-        XCTAssertFalse(allowance.covers(peer("key"), now: start + .seconds(61)))
+        allowance.shareDropped(with: .consented, hasStreamed: true, of: phone, now: start)
+        let control = allowance.take(for: phone, now: start + .seconds(30))
+        XCTAssertEqual(control, .kept)
+        XCTAssertNil(allowance.take(for: phone, now: start + .seconds(30)))
+        // The share it was used for leaves none, however long it ran.
+        for hasStreamed in [false, true] {
+            allowance.shareDropped(with: .kept, hasStreamed: hasStreamed, of: phone, now: start + .seconds(31))
+            XCTAssertFalse(allowance.covers(phone, now: start + .seconds(31)))
+        }
 
-        allowance.keep(for: peer("key"), now: start)
+        allowance.shareDropped(with: .consented, hasStreamed: true, of: phone, now: start)
         allowance.discard(for: UUID())
-        XCTAssertTrue(allowance.covers(peer("key"), now: start))
+        XCTAssertTrue(allowance.covers(phone, now: start))
         allowance.discard()
-        XCTAssertFalse(allowance.covers(peer("key"), now: start))
+        XCTAssertFalse(allowance.covers(phone, now: start))
+    }
+
+    /// A display's filter can be replaced before its stream starts and while it does. What runs in the end always has
+    /// the newest.
+    func testADisplayStartsWithTheFilterItWasLastGiven() async throws {
+        let filters = (0..<4).map { _ in SCContentFilter() }
+        let opened = AsyncSignal()
+        var started: [SCContentFilter] = []
+        let capture = OhmTakeoverCapture(
+            source: .desktop(filters[0]), maxWidth: 640,
+            startCapture: { _, filter in
+                started.append(filter)
+                await opened.wait()
+            })
+        defer { capture.stop() }
+        // The media session is still opening.
+        try await capture.replaceFilter(filters[1], discardingPictures: false)
+        capture.startFast(targetFPS: 60, hasCapacity: { false }, onFrame: { _ in false })
+        let starts = await waitUntil(timeout: .seconds(2)) { started.count == 1 }
+        XCTAssertTrue(starts)
+        // The stream is still starting, so it can't be relied on to take a change.
+        try await capture.replaceFilter(filters[2], discardingPictures: false)
+        let startsOver = await waitUntil(timeout: .seconds(2)) { started.count == 2 }
+        XCTAssertTrue(startsOver)
+        await opened.open()
+        try await Task.sleep(for: .milliseconds(100))
+        try await capture.replaceFilter(filters[3], discardingPictures: true)
+        let startsFresh = await waitUntil(timeout: .seconds(2)) { started.count == 3 }
+        XCTAssertTrue(startsFresh)
+        XCTAssertTrue(zip(started, filters.dropFirst()).allSatisfy { $0 === $1 })
     }
 
     func testDesktopReleasesOnlyHeldInputsWhereTheyWereLastAllowed() async throws {

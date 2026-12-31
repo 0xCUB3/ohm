@@ -229,6 +229,7 @@ struct MediaTransportTests {
             let client = viewer.open(offer)
             defer { client.close() }
             #expect(try await Self.waitUntil { session.hasCapacity })
+            #expect(!session.hasDelivered)
             for sequence in UInt32(1)...40 {
                 #expect(try await Self.waitUntil { session.hasCapacity })
                 #expect(session.send(Self.frame(sequence, isKeyFrame: sequence == 1, bytes: 40_000)))
@@ -236,6 +237,7 @@ struct MediaTransportTests {
             #expect(try await Self.waitUntil { viewer.sequences.count == 40 })
             #expect(viewer.sequences == Array(1...40))
             #expect(try await Self.waitUntil { feedback.withLock { $0.last?.ackedSequence == 40 } })
+            #expect(session.hasDelivered)
 
             session.close()
             #expect(!session.send(Self.frame(41)))

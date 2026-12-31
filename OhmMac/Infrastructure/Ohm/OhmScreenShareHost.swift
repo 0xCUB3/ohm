@@ -26,9 +26,9 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         var authenticated = false
         var persistedControl = false
         /// Whether someone here allowed it control just this once.
-        var controlsOnce = false
-        /// When that ends unless a stream comes of it, for control that outlived the connection before.
-        var onceUntil: ContinuousClock.Instant?
+        var once: OhmReconnectAllowance.Control?
+        /// Whether any video of it ever reached the viewer.
+        var hasStreamed = false
         var endReason: TakeoverEndReason?
         var catalog: ScreenShareCatalog?
         var handles: [ScreenShareTarget: Handle] = [:]
@@ -182,7 +182,9 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
                 availability: .busy, controlAllowed: false, hasAccessibility: access,
                 hasScreenRecording: recording)
         }
-        let controlAllowed = keepsControl(peer) || grant?.controlsOnce == true || allowance.covers(peer)
+        let controlAllowed =
+            keepsControl(peer) || allowance.covers(peer)
+            || grant.map { $0.once?.survives(hasStreamed: $0.hasStreamed) == true } == true
         // Browser tabs can still be shared without Screen Recording; request() and sources() handle missing access.
         return .init(
             availability: .available,
@@ -203,9 +205,8 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         }
         let pending = Grant(request: request, peer: peer)
         // It is good for asking to control again, once. Anything else asked for gives it up.
-        if let until = allowance.take(for: peer), request.mode == .control {
-            (pending.controlsOnce, pending.onceUntil) = (true, until)
-        }
+        let kept = allowance.take(for: peer)
+        if request.mode == .control { pending.once = kept }
         grant = pending
         startWatchdog()
         var refusal: ScreenShareAvailability?
@@ -233,7 +234,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         switch request.mode {
         case .view:
             dismissConsent()
-            (owner.mode, owner.authenticated, owner.persistedControl, owner.controlsOnce) = (.view, false, false, false)
+            (owner.mode, owner.authenticated, owner.persistedControl, owner.once) = (.view, false, false, nil)
             if let active {
                 active.input.stopWatchingLocalInput()
                 active.input.releaseActiveInputs(on: active.target)
@@ -259,7 +260,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             BrowserPermissionGuide.shared.show(.accessibility)
             return .accessibilityRequired
         }
-        if keepsControl(peer) || owner.controlsOnce {
+        if keepsControl(peer) || owner.once != nil {
             (owner.authenticated, owner.persistedControl) = (true, keepsControl(peer))
             return nil
         }
@@ -291,7 +292,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             _ = bridge.setAllowsScreenControl(true, for: peer.peerID)
             owner.persistedControl = true
         } else {
-            owner.controlsOnce = true
+            owner.once = .consented
         }
         owner.authenticated = true
         return nil
@@ -678,6 +679,7 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
             return .rejected(.staleGeometry, geometryGeneration: stream.generation)
         }
         stream.live.lastHeartbeat = .now
+        if stream.capture.hasDelivered { owner.hasStreamed = true }
         if let width = request.viewportWidth {
             stream.capture.updateViewport(width: CGFloat(width), height: request.viewportHeight.map(CGFloat.init))
         }
@@ -810,8 +812,9 @@ final class OhmScreenShareHost: NSObject, ScreenShareHosting {
         let isDropped = reason == .disconnected || reason == .timedOut
         if !isDropped { allowance.discard() }
         guard let owner = grant else { return }
-        if isDropped, owner.controlsOnce, owner.authenticated, owner.mode == .control {
-            allowance.keep(for: owner.peer, until: active == nil ? owner.onceUntil : nil)
+        if isDropped, let once = owner.once, owner.authenticated, owner.mode == .control {
+            allowance.shareDropped(
+                with: once, hasStreamed: owner.hasStreamed || active?.capture.hasDelivered == true, of: owner.peer)
         }
         owner.endReason = reason
         grant = nil

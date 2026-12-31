@@ -25,6 +25,12 @@ final class OhmDesktopShield: OhmPictureGuard {
         var followed: Set<CGWindowID>?
     }
 
+    /// A window the filter shows or hides although it shouldn't.
+    private struct Mistake: Hashable {
+        let window: CGWindowID
+        let isShown: Bool
+    }
+
     /// What a capture filter leaves out, by the rule ScreenCaptureKit has for it.
     struct Coverage: Equatable {
         var hiddenApps: Set<pid_t> = []
@@ -74,7 +80,7 @@ final class OhmDesktopShield: OhmPictureGuard {
     private nonisolated let listWindows: @Sendable () -> [OhmMacComputerWindow]
     private(set) var applied = Coverage()
     /// What the filter still got wrong after the last update, which another one wouldn't change.
-    private var unfixable: Set<CGWindowID> = []
+    private var unfixable: Set<Mistake> = []
     /// Whether something showed that must not, so only pictures a new filter made may go out.
     private var needsFreshPicture = false
     private let clearance = Mutex(Clearance())
@@ -181,16 +187,20 @@ final class OhmDesktopShield: OhmPictureGuard {
     /// Looks at what is on screen, and has the filter follow it. Right after an update, `attempted` is what it was for.
     private func inspect(
         update: @escaping @MainActor () async throws -> Coverage, retryPicture: @escaping @MainActor () -> Void,
-        after attempted: Set<CGWindowID>? = nil
+        after attempted: Set<Mistake>? = nil
     ) {
         let windows = desktop.windows()
         let shown = shown(of: windows)
-        let wrong = windows.filter { applied.hides($0) == shown.contains($0.id) }
-        let isLeaking = wrong.contains { !applied.hides($0) }
+        let mistakes = Set(
+            windows.filter { applied.hides($0) == shown.contains($0.id) }
+                .map { Mistake(window: $0.id, isShown: !applied.hides($0)) })
+        let isLeaking = mistakes.contains(where: \.isShown)
         if isLeaking { needsFreshPicture = true }
+        // While the filter changes, what it hides isn't known. Something that turned private just then waits for it.
+        let isWaiting = isUpdating && clearance.withLock { $0.windows == nil }
         if needsFreshPicture {
             close()
-        } else {
+        } else if !isWaiting {
             let known = Set(windows.map(\.id))
             let isNews = clearance.withLock { clearance in
                 defer { clearance.windows = known }
@@ -198,11 +208,10 @@ final class OhmDesktopShield: OhmPictureGuard {
             }
             if isNews { retryPicture() }
         }
-        let wrongIDs = Set(wrong.map(\.id))
         // A window no filter can hide holds the picture back until it is gone. One that came meanwhile gets its own.
-        if let attempted { unfixable = wrongIDs.intersection(attempted) }
+        if let attempted { unfixable = mistakes.intersection(attempted) }
         guard !isUpdating,
-            needsFreshPicture && !isLeaking || !wrongIDs.isSubset(of: unfixable) || applied.bounds != desktop.bounds()
+            needsFreshPicture && !isLeaking || !mistakes.isSubset(of: unfixable) || applied.bounds != desktop.bounds()
         else { return }
         isUpdating = true
         let discards = needsFreshPicture
@@ -213,7 +222,7 @@ final class OhmDesktopShield: OhmPictureGuard {
                 (applied, isUpdating) = (coverage, false)
                 // Every picture from before is gone then, whatever showed meanwhile. A harmless change discards none.
                 if discards { needsFreshPicture = false }
-                inspect(update: update, retryPicture: retryPicture, after: wrongIDs)
+                inspect(update: update, retryPicture: retryPicture, after: mistakes)
             } catch {
                 self?.isUpdating = false
                 Self.logger.error("Couldn’t update the display’s filter: \(error.localizedDescription)")
