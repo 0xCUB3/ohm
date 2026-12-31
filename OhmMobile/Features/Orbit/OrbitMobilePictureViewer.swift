@@ -1,5 +1,5 @@
+import OhmCore
 import SwiftUI
-import UniformTypeIdentifiers
 import VisionKit
 
 /// Opens the pictures of a chat and its draft over the window that shows them.
@@ -23,11 +23,13 @@ struct OrbitMobilePicturePresenter: ViewModifier {
         content
             .environment(\.orbitQuickLookPreview, preview)
             .onAppear {
-                preview.connect { [$gallery] selected, pictures in
+                preview.connect { [$gallery] selected, files in
+                    // A reply can show a video or a sound beside its pictures, which play in place.
+                    let pictures = files.filter { $0 == selected || ChatFileLink.isImagePath($0.lastPathComponent) }
+                    guard let index = pictures.firstIndex(of: selected) else { return }
                     // The viewer grows in and carries itself off, so the cover itself never slides.
                     withTransaction(\.disablesAnimations, true) {
-                        $gallery.wrappedValue = Gallery(
-                            pictures: pictures, selected: pictures.firstIndex(of: selected) ?? 0)
+                        $gallery.wrappedValue = Gallery(pictures: pictures, selected: index)
                     }
                 }
             }
@@ -143,10 +145,12 @@ private struct OrbitMobilePictureViewer: View {
 
             Spacer()
 
-            ShareLink(item: pictures[selected]) { controlSymbol("square.and.arrow.up") }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .circle)
-                .accessibilityLabel(Text("Share"))
+            if pictures.indices.contains(selected) {
+                ShareLink(item: pictures[selected]) { controlSymbol("square.and.arrow.up") }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: .circle)
+                    .accessibilityLabel(Text("Share"))
+            }
         }
         .padding(.horizontal, 16)
         .padding(.top, 8)
@@ -231,33 +235,59 @@ private struct OrbitMobilePictureDragGesture: UIGestureRecognizerRepresentable {
     }
 }
 
-/// Decodes an oriented preview (bounded to 2,560 px, what a paired Mac sends) inside a zoomable scroll view.
+/// Decodes an oriented picture within the viewer's pixel budget, and holds it only while its page shows.
 private struct OrbitMobileZoomablePicture: View {
+    // MARK: - Types
+
+    private enum Load {
+        case loading
+        case missing
+        case shown(UIImage, animates: Bool)
+    }
+
     // MARK: - Variables
 
     let file: URL
     let showsControls: Bool
     let onTap: () -> Void
-    @State private var image: UIImage?
+    @State private var load = Load.loading
 
     // MARK: - Body
 
     var body: some View {
         Group {
-            if let image {
-                ZoomableImageView(image: image, file: file, showsControls: showsControls, onTap: onTap)
-            } else {
+            switch load {
+            case .loading:
                 ProgressView()
                     .tint(.white)
                     .accessibilityLabel(Text("Loading picture"))
+            case .missing:
+                ContentUnavailableView("Image isn’t available", systemImage: "photo.badge.exclamationmark")
+            case .shown(let image, let animates):
+                ZoomableImageView(
+                    image: image, file: file, animates: animates, showsControls: showsControls, onTap: onTap
+                )
+                .id(ObjectIdentifier(image))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: file) {
-            let loaded = await OrbitMobileAskAttachmentImporter.decodeImage(at: file.path, maxPixels: 2_560)
+            let loaded = await Self.read(file)
             guard !Task.isCancelled else { return }
-            image = loaded
+            load = loaded
         }
+        .onDisappear { load = .loading }
+    }
+
+    // MARK: - Actions
+
+    @concurrent
+    nonisolated private static func read(_ file: URL) async -> Load {
+        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+            let extent = OrbitMobilePictureExtent(source),
+            let image = OrbitMobileAskAttachmentImporter.decodeImage(from: source, maxPixels: extent.decodedSide)
+        else { return .missing }
+        return .shown(image, animates: extent.animates)
     }
 }
 
@@ -266,6 +296,7 @@ private struct ZoomableImageView: UIViewRepresentable {
 
     let image: UIImage
     let file: URL
+    let animates: Bool
     let showsControls: Bool
     let onTap: () -> Void
 
@@ -273,12 +304,17 @@ private struct ZoomableImageView: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
+    static func dismantleUIView(_ scroll: UIScrollView, coordinator: Coordinator) {
+        coordinator.analysis?.cancel()
+    }
+
     func makeUIView(context: Context) -> UIScrollView {
         let coordinator = context.coordinator
         let scroll = UIScrollView()
         scroll.delegate = coordinator
         scroll.minimumZoomScale = 1
-        scroll.maximumZoomScale = 4
+        // A tall screenshot is a sliver at rest, so it zooms further.
+        scroll.maximumZoomScale = max(4, image.size.height / image.size.width)
         scroll.showsHorizontalScrollIndicator = false
         scroll.showsVerticalScrollIndicator = false
         scroll.contentInsetAdjustmentBehavior = .never
@@ -312,7 +348,7 @@ private struct ZoomableImageView: UIViewRepresentable {
         imageView.addGestureRecognizer(tap)
         coordinator.scrollView = scroll
 
-        if UTType(filenameExtension: file.pathExtension) == .gif {
+        if animates {
             CGAnimateImageAtURLWithBlock(file as CFURL, nil) { [weak imageView] _, frame, stop in
                 imageView?.image = UIImage(cgImage: frame)
                 stop.pointee = imageView == nil
@@ -320,9 +356,11 @@ private struct ZoomableImageView: UIViewRepresentable {
         } else if ImageAnalyzer.isSupported {
             coordinator.liveText.preferredInteractionTypes = .automatic
             imageView.addInteraction(coordinator.liveText)
-            Task {
-                coordinator.liveText.analysis = try? await ImageAnalyzer().analyze(
+            coordinator.analysis = Task { [weak coordinator] in
+                let analysis = try? await ImageAnalyzer().analyze(
                     image, configuration: .init([.text, .machineReadableCode]))
+                guard !Task.isCancelled, let coordinator, coordinator.imageView.image === image else { return }
+                coordinator.liveText.analysis = analysis
             }
         }
         return scroll
@@ -339,6 +377,7 @@ private struct ZoomableImageView: UIViewRepresentable {
     final class Coordinator: NSObject, UIScrollViewDelegate, UIGestureRecognizerDelegate {
         let imageView = UIImageView()
         let liveText = ImageAnalysisInteraction()
+        var analysis: Task<Void, Never>?
         weak var scrollView: UIScrollView?
         var onTap: () -> Void = {}
 
@@ -359,12 +398,19 @@ private struct ZoomableImageView: UIViewRepresentable {
                 scrollView.setZoomScale(1, animated: true)
             } else {
                 let point = recognizer.location(in: imageView)
-                let size = CGSize(width: scrollView.bounds.width / 2.2, height: scrollView.bounds.height / 2.2)
+                let zoom = min(max(2.2, widthFillingZoom(in: scrollView.bounds.size)), scrollView.maximumZoomScale)
+                let size = CGSize(width: scrollView.bounds.width / zoom, height: scrollView.bounds.height / zoom)
                 let rect = CGRect(
                     x: point.x - size.width / 2, y: point.y - size.height / 2,
                     width: size.width, height: size.height)
                 scrollView.zoom(to: rect, animated: true)
             }
+        }
+
+        /// How far a picture taller than `room` zooms to be as wide as it.
+        private func widthFillingZoom(in room: CGSize) -> CGFloat {
+            guard let size = imageView.image?.size, size.height > 0, room.height > 0 else { return 1 }
+            return room.width / room.height * size.height / size.width
         }
     }
 }

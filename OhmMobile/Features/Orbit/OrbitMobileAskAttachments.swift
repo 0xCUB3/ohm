@@ -426,7 +426,12 @@ final class OrbitMobileAskAttachmentImporter {
 
     @concurrent
     nonisolated static func decodeImage(at path: String, maxPixels: Int) async -> UIImage? {
-        guard let source = CGImageSourceCreateWithURL(URL(filePath: path) as CFURL, nil) else { return nil }
+        CGImageSourceCreateWithURL(URL(filePath: path) as CFURL, nil).flatMap {
+            decodeImage(from: $0, maxPixels: maxPixels)
+        }
+    }
+
+    nonisolated static func decodeImage(from source: CGImageSource, maxPixels: Int) -> UIImage? {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
