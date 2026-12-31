@@ -227,6 +227,37 @@ final class BrowserPagePoolTests: XCTestCase {
         }
     }
 
+    /// A `target=_blank` link gives its page no `window.opener`, so the page follows the engine chosen for its site.
+    /// One that keeps an opener stays beside it.
+    func testALinksNewTabFollowsItsSitesEngineUnlessItKeepsAnOpener() async throws {
+        for (relation, engine) in [("", EngineKind.chromium), ("opener", .webKit)] {
+            let context = try makePopupContext()
+            let core = context.store.core
+            core.engines.register(IdleChromiumBinding(), isDefault: false)
+            let destination = try XCTUnwrap(URL(string: "https://linked.ohm.test/"))
+            let site = try XCTUnwrap(SiteOrigin(url: destination))
+            try core.send(EditEngineRule(previousOrigin: nil, origin: site, engine: .chromium))
+            context.opener.webView.configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
+            try await load(try XCTUnwrap(URL(string: "https://opener.ohm.test/")), in: context.opener)
+            _ = try await context.opener.webView.evaluateJavaScript(
+                """
+                const link = document.createElement('a');
+                Object.assign(link, { href: '\(destination)', target: '_blank', rel: '\(relation)' });
+                document.body.append(link);
+                link.click();
+                """)
+            func openedPage() -> PageStateModel? {
+                core.state.pages.values.first { $0.id != context.opener.corePage.id }
+            }
+            // The address resolves nowhere, so a page that stays may have failed already.
+            let headed = await waitUntil {
+                openedPage().map { $0.live.pendingURL != nil || $0.live.failure != nil } == true
+            }
+            XCTAssertTrue(headed)
+            XCTAssertEqual(openedPage()?.engine, engine, "rel=\(relation)")
+        }
+    }
+
     func testPopupWindowRequestClaimsParkedPageWithGeometryWithoutLoadingOverIt() throws {
         let context = try makePopupContext()
         var presented: [BrowserQuickWindowRequest] = []
@@ -776,6 +807,14 @@ private final class StubPopupWindowFeatures: WKWindowFeatures {
     override var toolbarsVisibility: NSNumber? { stubToolbarsVisibility }
 }
 
+/// A second engine that runs nothing, for the core to move pages to.
+@MainActor
+private final class IdleChromiumBinding: EngineBinding {
+    let integration = BrowserEngineRegistration.chromium
+    func attach(to engines: Engines) {}
+    func run(_ command: EngineCommand) {}
+}
+
 /// WebKit never lets an app build a real `WKNavigationAction`, so popup tests stand in for it.
 final class StubPopupNavigationAction: WKNavigationAction, BrowserNavigationActionSourceOriginProviding {
     private let stubRequest: URLRequest
@@ -796,6 +835,10 @@ final class StubPopupNavigationAction: WKNavigationAction, BrowserNavigationActi
     override var targetFrame: WKFrameInfo? { nil }
     override var modifierFlags: NSEvent.ModifierFlags { stubModifierFlags }
     override var buttonNumber: Int { 0 }
+    // The empty superclass holds no action for WebKit's own answer to read.
+    override func responds(to selector: Selector!) -> Bool {
+        selector == NSSelectorFromString("_hasOpener") ? false : super.responds(to: selector)
+    }
     var browserSourceOrigin: SiteOrigin? { nil }
 }
 

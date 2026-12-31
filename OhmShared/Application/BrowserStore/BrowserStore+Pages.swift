@@ -5,8 +5,8 @@ import Foundation
 extension BrowserStore {
     /// Opens a page through the core, from this window, for `tabID` in
     /// `spaceID`, or for a transient request presenting as `transient` when
-    /// `tabID` is nil. A page another page opened, `opener`, runs on its
-    /// opener's engine, and one a tab with no page opened, `openerTab`, goes
+    /// `tabID` is nil. A page a link in `opener` opened runs on that page's
+    /// engine unless its site is chosen for another, and one a tab with no page opened, `openerTab`, goes
     /// back to that tab. Nil when a rule refuses it, such as a locked Space,
     /// one being deleted, or a tab that already has a page.
     func openPage(

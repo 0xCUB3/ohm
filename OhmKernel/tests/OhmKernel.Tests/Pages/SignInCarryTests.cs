@@ -183,5 +183,69 @@ public sealed partial class BrowserContractsTests {
                 [Cookie("SID", "b", "youtube.com"), Cookie("SID", "b", "google.com")]);
             Assert.Equal([Cookie("SID", "a", "youtube.com")], moving.Writing!.Cookies);
         }
+        // YouTube gives every visitor cookies only the server reads, so neither engine's prove a sign-in.
+        SiteCookie Visitor(string name) => Cookie(name, domain: "youtube.com");
+        var session = Cookie("SID", domain: "youtube.com", httpOnly: false);
+        using (var moving = new MovingPage(document: "https://news.example/", to: "https://www.youtube.com/")) {
+            moving.Answer([Visitor("YSC"), session], [Visitor("YSC"), Visitor("GPS")]);
+            Assert.Equal([session], moving.Writing!.Cookies);
+        }
+        using (var moving = new MovingPage(document: "https://www.youtube.com/")) {
+            moving.Answer([Visitor("YSC"), Visitor("GPS")], [Visitor("YSC"), session]);
+            Assert.Null(moving.Writing);
+        }
+    }
+
+    /// A tab opened on the engine its site is chosen for is signed in as one
+    /// that moved there is, whether the person opened it or followed a link.
+    [Fact]
+    public void ANewTabTakesTheSignInToTheEngineChosenForItsSiteBeforeItLoads() {
+        const string video = "https://www.youtube.com/watch?v=1";
+        foreach (bool followed in new[] { false, true }) {
+            var (app, webKit, webKitBinding, opener, workspace, window, space, _) = LivePage();
+            using var disposal = app;
+            var chromiumBinding = new RecordingEngine();
+            var chromium = app.RegisterEngine(new EngineRegistration(EngineKind.Chromium, EngineCapability.Required, IsDefault: false),
+                chromiumBinding.Run);
+            app.Send(new ChooseSiteEngine(space, new WebAddress(video).Origin!, EngineKind.Chromium));
+            Guid Open() {
+                var (tab, page) = (Guid.NewGuid(), Guid.NewGuid());
+                app.Send(new OpenTab(workspace, window, space, tab, new TabContent(video, View: null, Title: null), TabPlacement.Current,
+                    AfterTabId: null, Shows: true));
+                app.Send(new OpenPage(page, workspace, space, tab, window, OpenerPageId: followed ? opener : null));
+                app.Send(new Navigate(page, video));
+                return page;
+            }
+            var page = Open();
+            var reads = new[] { webKitBinding, chromiumBinding }.Select(binding => Assert.Single(binding.Commands.OfType<ReadSiteCookies>())).ToArray();
+            Assert.IsType<ReadSiteCookies>(Assert.Single(chromiumBinding.Commands));
+            var session = Cookie("SID", domain: "youtube.com");
+            app.Report(webKit, new SiteCookiesRead(reads[0].ReadingId, [session]));
+            app.Report(chromium, new SiteCookiesRead(reads[1].ReadingId, []));
+            var writing = Assert.IsType<WriteSiteCookies>(chromiumBinding.Commands[^1]);
+            Assert.Equal([session], writing.Cookies);
+            app.Report(chromium, new SiteCookiesWritten(writing.WritingId));
+            Assert.Equal(page, Assert.IsType<CreatePage>(chromiumBinding.Commands[^1]).PageId);
+            app.Report(chromium, new PageCreated(page));
+            Assert.Equal([new LoadPage(page, video)], chromiumBinding.Commands.OfType<LoadPage>());
+
+            // One closed while it waits is never created.
+            var closed = Open();
+            app.Send(new ReleasePage(closed, KeepsState: false));
+            CarryNothing(app, (webKit, webKitBinding), (chromium, chromiumBinding));
+            Assert.DoesNotContain(chromiumBinding.Commands, command => command is CreatePage create && create.PageId == closed);
+        }
+    }
+
+    /// WebKit builds its page as the platform asks for it, and nothing starts
+    /// an engine only to read what it keeps.
+    [Fact]
+    public void ANewTabOnTheEngineThatRunsInTheAppIsCreatedAtOnce() {
+        var (app, chromium, chromiumBinding, _, webKitBinding, _, workspace, window, space, _) = ChromiumPage();
+        using var disposal = app;
+        app.Send(new ChooseSiteEngine(space, new WebAddress(SignedInSite).Origin!, EngineKind.WebKit));
+        var (_, page) = LiveTab(app, chromium, workspace, window, space, SignedInSite);
+        Assert.Equal(page, Assert.IsType<CreatePage>(Assert.Single(webKitBinding.Commands)).PageId);
+        Assert.Empty(chromiumBinding.Commands.OfType<ReadSiteCookies>());
     }
 }

@@ -190,6 +190,7 @@ final class WebKitEngineBinding: EngineBinding {
             return nil
         }
         engines.core.drain()
+        if !popup.hasOpener { _ = try? engines.core.send(DetachPageFromOpener(pageID: page.id)) }
         return page
     }
 

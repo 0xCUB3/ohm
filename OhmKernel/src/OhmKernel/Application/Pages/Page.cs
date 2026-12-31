@@ -64,10 +64,15 @@ internal sealed class Page {
     /// Whether another page opened this one: a script's window, a link to a
     /// new tab or window, a link the person followed into a new tab, Peek or
     /// split, or an extension's tab or window, whose opener is the extension.
-    /// Such a page runs on its opener's engine, the site's engine choice moves
-    /// it only when the person asks for an address in it, and it may close
-    /// itself.
+    /// Such a page may close itself.
     public bool OpenedByPage { get; }
+
+    /// Whether the page stays on its opener's engine wherever it goes, since a
+    /// move would cut the tie between their documents, as it would a sign-in
+    /// window's `window.opener`. The site's engine choice moves it only when
+    /// the person asks for an address in it. A page that opened from a link
+    /// has no such tie and follows each site's choice.
+    public bool StaysWithOpener { get; private set; }
 
     /// The tab that opened this page's tab, while that tab is an open tab: a
     /// link followed into a new tab or split, from a page or from a chat in
@@ -304,7 +309,7 @@ internal sealed class Page {
         TabId = tabId;
         WindowId = windowId;
         Transient = transient;
-        OpenedByPage = openedByPage;
+        OpenedByPage = StaysWithOpener = openedByPage;
         OpenerTabId = openerTabId;
         SignIn = signIn is { Stage: not SignInStage.None } ? signIn : new(id);
     }
@@ -333,6 +338,9 @@ internal sealed class Page {
         TabId = tabId;
         WindowId = windowId;
     }
+
+    /// A link opened the page, so nothing ties it to its opener's engine.
+    public void LeaveOpenersEngine() => StaysWithOpener = false;
 
     /// The page moves to `engine` for `reason`, and `engine` opens it anew and
     /// loads `address` once it has created it. Nothing the old engine showed

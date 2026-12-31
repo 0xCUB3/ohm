@@ -26,10 +26,13 @@ Quick Window, so a popup window opens there as a tab. A script that does not
 preserve a link or new-window gesture cannot be classified from the appearance
 of its card. Ohm does not rewrite sites or infer missing input intent.
 
-A page another page opens stays on its opener's engine, whatever the site's
-engine choice. The engine loads the page it made for a new window, so opener
-identity, writable blank windows, request bodies and the source profile
-survive.
+A window a page opens for itself stays on its opener's engine, whatever the
+site's engine choice. The engine loads the page it made for a new window, so
+opener identity, writable blank windows, request bodies and the source profile
+survive. A link a person follows into a new tab, a Peek or a split opens on the
+engine chosen for its site, and on the engine of the page it was in when none
+is. A plain `target=_blank` link does too on WebKit, since it gives the new page
+no opener; `rel=opener` and a named target keep one.
 
 ## Loading and residency
 

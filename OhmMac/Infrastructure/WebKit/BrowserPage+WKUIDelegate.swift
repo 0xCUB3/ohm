@@ -68,7 +68,7 @@ extension BrowserPage: WKUIDelegate {
     // MARK: - Actions - Popups and Lifecycle
 
     /// Builds a popup from WebKit's configuration to keep `window.opener` and
-    /// `about:blank` writable; the core decides where it shows and keeps it on WebKit.
+    /// `about:blank` writable; the core decides where it shows and keeps one with an opener on WebKit.
     func webView(
         _ webView: WKWebView,
         createWebViewWith configuration: WKWebViewConfiguration,
@@ -83,7 +83,9 @@ extension BrowserPage: WKUIDelegate {
         let input = (webView as? BrowserDesktopWebView)?.personInput
         let reported = navigationAction.linkGesture
         let foreground = corePage.selectsOpenedWindow(gesture: input?.gesture(for: reported) ?? reported)
-        let popup = WebKitPopup(configuration: configuration, geometry: windowFeatures.popupWindowGeometry)
+        let popup = WebKitPopup(
+            configuration: configuration, geometry: windowFeatures.popupWindowGeometry,
+            hasOpener: navigationAction.givesOpener)
         return popups.resolveOpen(for: navigationAction, currentURL: webView.url) { _ in
             webKitAdapter?.webKitPage.offer(
                 popup, for: navigationAction.request, foreground: foreground, isPersons: input != nil)?.webView

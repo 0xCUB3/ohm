@@ -1,6 +1,17 @@
 import WebKit
 
 extension WKNavigationAction {
+    /// Whether the window this navigation opens gets `window.opener`, which a
+    /// plain `target="_blank"` link does not give. WebKit names this only
+    /// privately. A system without it, and a window no link opened, count as
+    /// giving one.
+    var givesOpener: Bool {
+        typealias BooleanGetter = @convention(c) (AnyObject, Selector) -> Bool
+        let selector = NSSelectorFromString("_hasOpener")
+        guard navigationType == .linkActivated, responds(to: selector) else { return true }
+        return unsafeBitCast(method(for: selector), to: BooleanGetter.self)(self, selector)
+    }
+
     /// How the person followed this navigation's link, for the core's link
     /// rules: whether they activated a link, whether it loads the whole page,
     /// the keys they held and whether they clicked the middle button.

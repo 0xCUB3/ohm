@@ -79,9 +79,9 @@ type you touch. The rules that matter most:
   difference between a core intent and a direct engine call visible at the call
   site.
 - **Engines stay behind adapters.** Shared code never calls WebKit or Chromium
-  APIs; it talks to the engine abstraction. A page opened by another page runs
-  in the opener's engine. Per-site and default engine rules apply only to
-  navigations a person starts.
+  APIs; it talks to the engine abstraction. A window with an opener, such as a
+  sign-in popup, runs in the opener's engine. Per-site engine rules apply to
+  every other navigation, links followed into a new tab and redirects included.
 - **Addresses leave Ohm clean.** Any path that hands a page's or tab's
   address to another app (the pasteboard, a share sheet, Markdown, a drag)
   takes a `BrowserCopiedLink`, which only `OhmKernel.linkToCopy(_:)` makes.
