@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "screen-sharing-controls-stay-on-mac",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Screen Sharing controls now stay in view above the other Mac’s screen instead of hiding after a moment."
+    },
+    {
+      "id": "screen-sharing-close-button",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "Screen Sharing and Live Page now always have a Close button at the start of their controls, and close right away even when the other Mac isn’t responding."
+    }
+  ]
+}

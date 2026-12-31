@@ -30,7 +30,6 @@ struct OrbitAskTakeoverSurface: NSViewRepresentable {
     @Binding var wantsKeyboard: Bool
     @Binding var zoomMode: OrbitLiveCanvas.ZoomMode
     var fullScreenToggle: Int = 0
-    let onTopEdge: (Bool) -> Void
     let onTap: () -> Void
     let onEscape: () -> Void
 
@@ -43,7 +42,7 @@ struct OrbitAskTakeoverSurface: NSViewRepresentable {
     }
 
     func updateNSView(_ view: TakeoverNSView, context: Context) {
-        (view.onTopEdge, view.onTap, view.onEscape) = (onTopEdge, onTap, onEscape)
+        (view.onTap, view.onEscape) = (onTap, onEscape)
         view.onZoomed = { zoomMode = $0 ? .manual : .fit }
         view.update(
             state, showsActualSize: zoomMode == .actual, manual: zoomMode == .manual,
@@ -60,7 +59,6 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
         36, 48, 51, 53, 76, 115, 116, 117, 119, 121, 123, 124, 125, 126,
         122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111,
     ]
-    private static let topEdgeHeight: CGFloat = 4
     private static let modifierKeyCodes: [UInt16: NSEvent.ModifierFlags] = [
         54: .command, 55: .command, 56: .shift, 60: .shift,
         58: .option, 61: .option, 59: .control, 62: .control,
@@ -68,7 +66,6 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
 
     // MARK: - Variables
 
-    var onTopEdge: ((Bool) -> Void)?
     var onTap: (() -> Void)?
     var onEscape: (() -> Void)?
     var onZoomed: ((Bool) -> Void)?
@@ -98,7 +95,6 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
     private var state: OrbitLiveSurfaceState?
     private var canvas = OrbitLiveCanvas()
     private var showsActualSize = false
-    private var isAtTopEdge = false
     private var pointer = CGPoint.zero
     private var marked = NSAttributedString()
     private var tracking: NSTrackingArea?
@@ -313,10 +309,7 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
     // MARK: - Actions - Pointer
 
     override func mouseEntered(with event: NSEvent) { move(event) }
-    override func mouseExited(with event: NSEvent) {
-        setCursor(.arrow)
-        setAtTopEdge(false)
-    }
+    override func mouseExited(with event: NSEvent) { setCursor(.arrow) }
     override func mouseMoved(with event: NSEvent) { move(event) }
 
     override func mouseDown(with event: NSEvent) { press(event, button: 0) }
@@ -373,10 +366,7 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
         return CGPoint(x: point.x, y: bounds.height - point.y)
     }
 
-    private func move(_ event: NSEvent) {
-        send(.pointerMove, event, button: nil)
-        setAtTopEdge((0...Self.topEdgeHeight).contains(pointer.y))
-    }
+    private func move(_ event: NSEvent) { send(.pointerMove, event, button: nil) }
 
     private func press(_ event: NSEvent, button: Int) {
         guard canvas.point(at: location(of: event)) != nil else { return }
@@ -408,12 +398,6 @@ final class TakeoverNSView: NSView, @preconcurrency NSTextInputClient {
                 kind: kind, u: point.u, v: point.v, button: button,
                 clickCount: kind == .pointerMove ? nil : min(3, max(1, event.clickCount)),
                 modifiers: Self.modifiers(event.modifierFlags)))
-    }
-
-    private func setAtTopEdge(_ isAtTopEdge: Bool) {
-        guard isAtTopEdge != self.isAtTopEdge else { return }
-        self.isAtTopEdge = isAtTopEdge
-        onTopEdge?(isAtTopEdge)
     }
 
     // MARK: - Actions - Local Cursor
