@@ -783,7 +783,9 @@ final class OhmMacComputer: Sendable {
                 window.id)
         }
         if let field {
-            if Self.isSecure(field) { return .refused(.secureField, "Cannot type into a password field.", window.id) }
+            if Self.isInSecureField(field) {
+                return .refused(.secureField, "Cannot type into a password field.", window.id)
+            }
             if replace, !text.contains(where: { $0.isNewline || $0 == "\t" }),
                 Self.set(field, kAXValueAttribute, text as CFTypeRef), Self.string(field, kAXValueAttribute) == text
             {
@@ -807,7 +809,7 @@ final class OhmMacComputer: Sendable {
             .personActive, "Stopped typing because the person switched to another app.", window.id, hasActed: true)
         if replace {
             guard let target = field ?? Self.focusedElement(of: app).flatMap(Self.field(around:)),
-                !Self.isSecure(target),
+                !Self.isInSecureField(target),
                 selectAll(in: target, of: window, front: isFront)
             else {
                 return .refused(
@@ -1014,7 +1016,8 @@ final class OhmMacComputer: Sendable {
     }
 
     private static func isInSecureField(_ el: AXUIElement) -> Bool {
-        isSecure(el) || field(around: el).map(isSecure) == true
+        ComputerTypingField.isSecured(
+            el, role: { string($0, kAXRoleAttribute) }, isSecure: isSecure, parent: { element($0, kAXParentAttribute) })
     }
 
     /// Whether `el`, something in it, or the text field it is part of has the keyboard. Nil when the app doesn't say.
@@ -1032,7 +1035,7 @@ final class OhmMacComputer: Sendable {
         guard let el, let value = arguments["text"]?.stringValue else {
             return .refused(.invalid, "`set` needs `ref` and `text`.", window.id)
         }
-        if Self.isSecure(el) { return .refused(.secureField, "Cannot set a password field.", window.id) }
+        if Self.isInSecureField(el) { return .refused(.secureField, "Cannot set a password field.", window.id) }
         let lower = value.lowercased().trimmingCharacters(in: .whitespaces)
         let actions = Self.actions(of: el)
         let offersPress = actions.contains(kAXPressAction)
@@ -1106,7 +1109,9 @@ final class OhmMacComputer: Sendable {
 
     private func doSelect(el: AXUIElement?, arguments: Arguments, window: OhmMacComputerWindow) -> ActResult {
         guard let el else { return .refused(.invalid, "`select` needs `ref`.", window.id) }
-        if Self.isSecure(el) { return .refused(.secureField, "Cannot select text in a password field.", window.id) }
+        if Self.isInSecureField(el) {
+            return .refused(.secureField, "Cannot select text in a password field.", window.id)
+        }
         if let text = arguments["text"]?.stringValue {
             guard let full = Self.string(el, kAXValueAttribute), let range = full.range(of: text) else {
                 return .refused(.notFound, "Text `\(text)` not found in control.", window.id)

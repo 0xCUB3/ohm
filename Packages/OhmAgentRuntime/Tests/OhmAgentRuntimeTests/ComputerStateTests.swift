@@ -311,6 +311,21 @@ struct ComputerStateTests {
         #expect(ComputerFieldText(count: 3, value: nil, selected: nil).isAllSelected == nil)
     }
 
+    @Test("Anything in a password field is secured, an editable part of it included")
+    func securedParts() {
+        let parents = [
+            "text": "editor", "editor": "password", "eye": "password", "password": "form", "name": "form",
+            "form": "window", "window": "vault",
+        ]
+        func isSecured(_ element: String) -> Bool {
+            ComputerTypingField.isSecured(
+                element, role: { $0 == "window" ? "AXWindow" : "AXTextField" },
+                isSecure: { ["password", "vault"].contains($0) }, parent: { parents[$0] })
+        }
+        for secured in ["text", "editor", "eye", "password"] { #expect(isSecured(secured)) }
+        for open in ["name", "form", "window"] { #expect(!isSecured(open)) }
+    }
+
     @Test("A search keeps the refs of what it leaves out")
     func searchKeepsRefs() {
         var store = ComputerStateStore()

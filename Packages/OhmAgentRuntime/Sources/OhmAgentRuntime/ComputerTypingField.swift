@@ -61,6 +61,18 @@ public struct ComputerTypingField<Element> {
         return false
     }
 
+    /// Whether `element` is a password field or anywhere in one, whatever lies between them.
+    public static func isSecured(
+        _ element: Element, role: (Element) -> String?, isSecure: (Element) -> Bool,
+        parent: @escaping (Element) -> Element?
+    ) -> Bool {
+        for current in sequence(first: element, next: parent).prefix(64) {
+            if isSecure(current) { return true }
+            if role(current) == "AXWindow" { return false }
+        }
+        return false
+    }
+
     /// The text field `element` is, or is an inert part of.
     public static func around(
         _ element: Element, role: (Element) -> String?, isEditable: (Element) -> Bool,
