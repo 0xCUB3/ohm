@@ -52,8 +52,7 @@ final class OhmMobileDelegate: NSObject, UIApplicationDelegate, @preconcurrency 
     func application(_: UIApplication, didReceiveRemoteNotification _: [AnyHashable: Any]) async
         -> UIBackgroundFetchResult
     {
-        await MobileAgentRuns.current?.refresh()
-        return .newData
+        await MobileAgentRuns.refreshInBackground()
     }
 
     // MARK: - Actions - Notifications

@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "ask-cross-device-notifications",
+      "category": "fixed",
+      "message": "If you read a chat on another device, the notification will be dismissed and your badge will be updated.",
+      "platforms": [
+        "ios"
+      ]
+    }
+  ]
+}

@@ -63,9 +63,6 @@ struct AgentRunCloud: Sendable {
         }
     }
 
-    /// Every Mac's runs, as it last wrote them.
-    func runs() async throws -> [AgentRun] { try await reports().flatMap(\.runs) }
-
     /// What each Mac last wrote. One that wrote nothing, or nothing this version can read, isn't among them, which is
     /// not the same as one that says it has no runs.
     func reports() async throws -> [AgentRunReport] {

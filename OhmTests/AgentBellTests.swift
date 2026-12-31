@@ -148,6 +148,32 @@ final class AgentBellTests: XCTestCase {
         XCTAssertEqual(ask.preferredPlacement(for: tabChat.id), .sidebar)
     }
 
+    @MainActor
+    func testReadingOnTheHostOrAPeerRetiresTheCallAfterTheReaderLeaves() throws {
+        let intelligence = OhmIntelligence(local: { _, _ in nil }, hosting: { _, _ in nil })
+        let ask = intelligence.ask
+        let turn = BrowserAskTurn(id: UUID(), prompt: "Go", reply: "Done", state: .done, finishedAt: .now)
+        ask.threads = [BrowserAskThread(id: chat, title: "", turns: [turn], hasUnread: true)]
+        func report() throws -> AgentRun {
+            try XCTUnwrap(AgentRun(try XCTUnwrap(ask.threadMetadata(chat)), in: ask, isHidden: false))
+        }
+
+        let surface = UUID()
+        ask.isPersonHere = false
+        ask.setViewedThread(chat, forSurface: surface)
+        XCTAssertTrue(try report().calls)
+        ask.isPersonHere = true
+        ask.setViewedThread(nil, forSurface: surface)
+        XCTAssertFalse(try report().calls)
+
+        ask.markUnread(chat)
+        XCTAssertTrue(try report().calls)
+        let peer = UUID()
+        ask.setViewedThreads([chat], onDevice: peer)
+        ask.setViewedThreads([], onDevice: peer)
+        XCTAssertFalse(try report().calls)
+    }
+
     func testAQuestionAndAnOutcomeEachRingOnce() {
         let (turn, first, second) = (UUID(), UUID(), UUID())
         XCTAssertFalse(rings(.running, turn))

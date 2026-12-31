@@ -3,7 +3,7 @@ import UserNotifications
 
 /// What a notification says of a run, and which notifications still have something to say. Ohm and its notice extension
 /// both use it, so one that came while Ohm was closed reads and clears like any other.
-enum AgentNotice {
+struct AgentNotice: Sendable {
     // MARK: - Static Variables
 
     static let prefix = "agent."
@@ -43,6 +43,36 @@ enum AgentNotice {
             UNNotificationCategory(
                 identifier: followUpCategory, actions: [followUp], intentIdentifiers: []),
         ]
+    }
+
+    // MARK: - Types
+
+    struct Update: Sendable {
+        let removed: [String]
+        let badge: Int
+    }
+
+    // MARK: - Variables
+
+    let identifier: String
+    let deliveryID: String?
+    private let destination: AgentNotificationDestination?
+    private let hidden: Bool
+
+    // MARK: - Initializers
+
+    /// A failure can name just a chat. A push the extension couldn't word names nothing.
+    init?(_ request: UNNotificationRequest) {
+        let run = Self.run(of: request.content)
+        let target = run?.destination ?? Self.destination(of: request.content)
+        guard
+            target != nil || request.identifier.hasPrefix(Self.failurePrefix)
+                || request.trigger is UNPushNotificationTrigger
+        else { return nil }
+        identifier = request.identifier
+        deliveryID = run?.deliveryID
+        destination = target
+        hidden = run.map(Self.isRedacted) ?? false
     }
 
     // MARK: - Actions
@@ -132,16 +162,6 @@ enum AgentNotice {
         return run(of: content)?.destination
     }
 
-    static func dismiss(_ run: AgentRun) async {
-        let center = UNUserNotificationCenter.current()
-        let shown = await center.deliveredNotifications()
-        let ids = shown.filter {
-            destination(of: $0.request.content) == run.destination
-        }.map { $0.request.identifier }
-        center.removePendingNotificationRequests(withIdentifiers: [run.deliveryID])
-        center.removeDeliveredNotifications(withIdentifiers: ids)
-    }
-
     static func run(of content: UNNotificationContent) -> AgentRun? {
         (content.userInfo[runKey] as? String).flatMap { try? JSONDecoder().decode(AgentRun.self, from: Data($0.utf8)) }
     }
@@ -152,42 +172,74 @@ enum AgentNotice {
             && (run.question?.summary.isEmpty ?? true)
     }
 
-    /// Distinguishes redacted (locked-Space or private) notifications from unredacted ones so locking clears old text.
-    private static func deliveryKey(of run: AgentRun, settings: AgentActivitySettings = .standard) -> String {
-        isRedacted(settings.redacted(run)) ? "\(run.deliveryID)#hidden" : run.deliveryID
+    // MARK: - Actions - Clearing
+
+    static func delivered() async -> [AgentNotice] {
+        await UNUserNotificationCenter.current().deliveredNotifications().compactMap { AgentNotice($0.request) }
     }
 
-    /// The notifications on screen, by identifier, and what each calls for. A push nobody got to word names nothing.
-    /// Failure banners carry `failurePrefix` and no run payload so `clear(_:except:)` removes stale ones too.
-    static func delivered() async -> [String: String?] {
-        let shown = await UNUserNotificationCenter.current().deliveredNotifications().filter {
-            run(of: $0.request.content) != nil
-                || $0.request.identifier.hasPrefix(failurePrefix)
-                || $0.request.trigger is UNPushNotificationTrigger
+    /// Only a Mac that reported can retire its calls. A push with no destination must wait for every known Mac.
+    static func update(
+        _ shown: [AgentNotice], from reports: [AgentRunReport], macs: Set<UUID>? = nil,
+        settings: AgentActivitySettings = .standard
+    ) -> Update {
+        let reported = Set(reports.map(\.macID))
+        let active = reports.flatMap(\.runs).filter { $0.calls && !$0.isWatched }
+        let known = (macs ?? []).union(shown.compactMap { $0.destination?.hostDeviceID })
+        let allQuiet = !reported.isEmpty && known.isSubset(of: reported) && active.isEmpty
+        var badge = active.count
+        let removed = shown.compactMap { notice -> String? in
+            guard let mac = notice.destination?.hostDeviceID else { return allQuiet ? notice.identifier : nil }
+            guard reported.contains(mac) else {
+                badge += 1
+                return nil
+            }
+            let remains = active.contains { run in
+                guard run.macID == mac else { return false }
+                guard let deliveryID = notice.deliveryID else { return run.id == notice.destination?.sessionID }
+                return run.deliveryID == deliveryID && isRedacted(settings.redacted(run)) == notice.hidden
+            }
+            return remains ? nil : notice.identifier
         }
-        return Dictionary(
-            shown.map { notification in
-                let id = notification.request.identifier
-                let key =
-                    run(of: notification.request.content).map { deliveryKey(of: $0) }
-                    ?? (id.hasPrefix(failurePrefix) ? id : nil)
-                return (id, key)
-            },
-            uniquingKeysWith: { $1 })
+        return Update(removed: removed, badge: badge)
     }
 
-    /// Takes away those of `shown` that no longer call according to `runs`, seen or answered on whichever device, and has
-    /// the badge count the runs that do. `shown` is from before `runs` were read, so one that came since is never taken
-    /// for old. One that names nothing stays while anything calls.
+    /// Take the snapshot before fetching reports so a new notification can't be mistaken for an old one.
     static func clear(
-        _ shown: [String: String?], except runs: [AgentRun], settings: AgentActivitySettings = .standard
+        _ shown: [AgentNotice], from reports: [AgentRunReport], macs: Set<UUID>? = nil,
+        settings: AgentActivitySettings = .standard
     ) async {
+        guard !reports.isEmpty else { return }
+        await apply(update(shown, from: reports, macs: macs, settings: settings))
+    }
+
+    /// Device Link dismisses a chat, even if the delivered turn, question or parent is different.
+    static func update(_ shown: [AgentNotice], dismissing run: AgentRun, among runs: [AgentRun]) -> Update {
+        var calls = Set(
+            runs.filter {
+                $0.calls && !$0.isWatched && ($0.macID != run.macID || $0.id != run.id)
+            }.map(\.deliveryID))
+        let removed = shown.compactMap { notice -> String? in
+            guard let target = notice.destination else { return nil }
+            if target.hostDeviceID == run.destination.hostDeviceID && target.sessionID == run.id {
+                return notice.identifier
+            }
+            calls.insert(notice.deliveryID ?? notice.identifier)
+            return nil
+        }
+        return Update(removed: removed, badge: calls.count)
+    }
+
+    static func dismiss(_ run: AgentRun, among runs: [AgentRun]) async {
+        let shown = await delivered()
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [run.deliveryID])
+        await apply(update(shown, dismissing: run, among: runs))
+    }
+
+    private static func apply(_ update: Update) async {
         let center = UNUserNotificationCenter.current()
-        let activeRuns = runs.filter { $0.calls && !$0.isWatched }
-        let keys = Set(activeRuns.map { deliveryKey(of: $0, settings: settings) })
-        let over = shown.filter { _, key in key.map { !keys.contains($0) } ?? keys.isEmpty }
-        center.removeDeliveredNotifications(withIdentifiers: Array(over.keys))
-        try? await center.setBadgeCount(activeRuns.count)
+        center.removeDeliveredNotifications(withIdentifiers: update.removed)
+        try? await center.setBadgeCount(update.badge)
     }
 
     private static func words(for state: AgentRun.State) -> String {

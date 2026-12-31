@@ -12,16 +12,31 @@ final class MobileAgentRuns {
     // MARK: - Types
 
     /// What the linked Macs last said, each for itself.
-    private struct News: Equatable {
-        var reports: [AgentRunReport]
+    struct News: Equatable {
+        let reports: [AgentRunReport]
         /// The linked Macs, or nil while that can't be told.
-        var macs: Set<UUID>?
+        let macs: Set<UUID>?
+        /// A live link supersedes iCloud for its Mac. Cached chats help the Live Activity, but can't retire a notice.
+        let noticeReports: [AgentRunReport]
 
-        /// Every run, or nil while a Mac has yet to be heard of. Until then what is on screen stays, since not knowing
-        /// of a run isn't its end.
-        var runs: [AgentRun]? {
-            guard let macs, macs.allSatisfy({ mac in reports.contains { $0.macID == mac } }) else { return nil }
-            return reports.flatMap(\.runs)
+        var runs: [AgentRun] { noticeReports.flatMap(\.runs) }
+
+        init(reports: [AgentRunReport], macs: Set<UUID>?, cloud: [AgentRunReport], dismissed: Set<String> = []) {
+            self.reports = reports
+            self.macs = macs
+            let live = reports.filter { $0.writtenAt == nil }
+            let heard = Set(live.map(\.macID))
+            // The linked chat list can lag a dismissal and doesn't carry another device's viewing state.
+            // Suppress only that call so a new question in the same chat can still ring.
+            let quiet = dismissed.union(
+                cloud.flatMap(\.runs).filter { $0.isWatched || $0.isSeen == true }.map(\.deliveryID))
+            noticeReports = (live + cloud.filter { !heard.contains($0.macID) }).map { report in
+                var report = report
+                for index in report.runs.indices where quiet.contains(report.runs[index].deliveryID) {
+                    report.runs[index].isWatched = true
+                }
+                return report
+            }
         }
     }
 
@@ -77,6 +92,7 @@ final class MobileAgentRuns {
     private static let engagedChatLimit = 200
     /// What was answered and stopped here, which its Mac may not have said yet.
     private var replies = AgentRunReplies()
+    private var dismissed: Set<String> = []
     /// Tracks runs seen over DeviceLink so transitions fire local notifications even without an iCloud push.
     private var bell = AgentBell()
     private var isOnScreen = false
@@ -99,22 +115,25 @@ final class MobileAgentRuns {
 
     /// Every linked Mac's runs as this device knows them best. A Mac it knows nothing of isn't among the reports.
     private var news: News {
-        guard let ask, let macs = ohm.intelligence?.deviceLink.pairedMacs else {
-            return News(reports: [], macs: OhmDeviceLinkBridge.hasDevices ? nil : [])
-        }
-        let reports = macs.compactMap { mac -> AgentRunReport? in
-            let told = cloudReports.first { $0.macID == mac.id }
-            guard isOnScreen, mac.isReachable ? ask.heardMacs.contains(mac.id) : told?.runs.isEmpty != false else {
-                return told
-            }
-            return AgentRunReport(
-                macID: mac.id, runs: linkedRuns(of: mac, in: ask), writtenAt: mac.isReachable ? nil : .distantPast)
-        }.map { report in
+        let cloud = cloudReports.map { report in
             var report = report
             report.runs = report.runs.map(replies.applied(to:))
             return report
         }
-        return News(reports: reports, macs: Set(macs.map(\.id)))
+        guard let ask, let macs = ohm.intelligence?.deviceLink.pairedMacs else {
+            return News(
+                reports: [], macs: OhmDeviceLinkBridge.hasDevices ? nil : [], cloud: cloud, dismissed: dismissed)
+        }
+        let reports = macs.compactMap { mac -> AgentRunReport? in
+            let told = cloud.first { $0.macID == mac.id }
+            guard isOnScreen, mac.isReachable ? ask.heardMacs.contains(mac.id) : told?.runs.isEmpty != false else {
+                return told
+            }
+            return AgentRunReport(
+                macID: mac.id, runs: linkedRuns(of: mac, in: ask).map(replies.applied(to:)),
+                writtenAt: mac.isReachable ? nil : .distantPast)
+        }
+        return News(reports: reports, macs: Set(macs.map(\.id)), cloud: cloud, dismissed: dismissed)
     }
 
     // MARK: - Initializers
@@ -126,11 +145,7 @@ final class MobileAgentRuns {
         self.ohm = ohm
         self.usesCloud = usesCloud
         self.requiresUnlocking = requiresUnlocking
-        let configuration = isIsolated ? nil : BrowserCloudSyncConfiguration.configured()
-        cloud = configuration.flatMap {
-            CloudKitBrowserCloudSyncRemoteService.currentProcessContainsContainer($0.containerIdentifier)
-                ? AgentRunCloud() : nil
-        }
+        cloud = isIsolated ? nil : Self.configuredCloud()
         Self.current = self
         engagedChatIDs = (UserDefaults.standard.stringArray(forKey: AgentActivitySettings.engagedChatsKey) ?? [])
             .compactMap(UUID.init(uuidString:))
@@ -156,7 +171,10 @@ final class MobileAgentRuns {
             return (active, active, active, 0)
         }
         bridge.receiveNotification = { [weak self] in await self?.receive($0) ?? false }
-        bridge.dismissNotification = { await AgentNotice.dismiss($0) }
+        bridge.dismissNotification = { [weak self] run in
+            self?.dismissed.insert(run.deliveryID)
+            await AgentNotice.dismiss(run, among: self?.news.runs ?? [])
+        }
         ask.isPersonHere = isOnScreen
         bridge.publishPresence()
     }
@@ -172,11 +190,11 @@ final class MobileAgentRuns {
         let hidden = chat.map { isLocked($0, in: ask) || !ask.isVisible($0) } ?? true
         let content = UNMutableNotificationContent()
         AgentNotice.fill(
-            content, with: hidden ? run.redacted : run, among: news.runs ?? [run],
+            content, with: hidden ? run.redacted : run, among: news.runs,
             settings: activityPreferences.settings)
         do {
             try await center.add(.init(identifier: run.deliveryID, content: content, trigger: nil))
-            if isShowing(run) { await AgentNotice.dismiss(run) }
+            if isShowing(run) { await AgentNotice.dismiss(run, among: news.runs) }
             return true
         } catch { return false }
     }
@@ -224,15 +242,42 @@ final class MobileAgentRuns {
                 if hasPairedMac { await askToNotify() }
                 if let ask { recordEngaged(in: ask) }
                 if news != shown {
-                    let due = news.runs.map { bell.rings(for: $0) }?.filter { run in
+                    let due = bell.rings(for: news.runs).filter { run in
                         ask?.heardMacs.contains(run.macID) == true && ask?.routingHosts.contains(run.macID) == false
                     }
-                    await show(news, over: delivered, ringing: due ?? [])
+                    await show(news, over: delivered, ringing: due)
                 }
                 // A reply being written changes many times a second, and the screen reads just as well at one.
                 try? await Task.sleep(for: .seconds(1))
             }
         }
+    }
+
+    private static func configuredCloud() -> AgentRunCloud? {
+        guard let configuration = BrowserCloudSyncConfiguration.configured(),
+            CloudKitBrowserCloudSyncRemoteService.currentProcessContainsContainer(configuration.containerIdentifier)
+        else { return nil }
+        return AgentRunCloud()
+    }
+
+    /// A quiet push can wake the process before SwiftUI creates the application and its linked devices.
+    static func refreshInBackground() async -> UIBackgroundFetchResult {
+        if let current {
+            await current.refresh()
+            return .newData
+        }
+        let launch = BrowserLaunchEnvironment.current
+        guard !launch.requiresIsolation, OhmAIFeatures.shared.isEnabled,
+            let choice = launch.deviceDefaults.string(forKey: BrowserSync.choiceKey).flatMap(BrowserSyncChoice.init),
+            choice.usesICloud, let cloud = configuredCloud()
+        else { return .noData }
+        let task = MobileBackgroundTask(named: "Refresh agent notifications")
+        defer { task.end() }
+        let delivered = await AgentNotice.delivered()
+        guard let reports = try? await cloud.reports() else { return .failed }
+        guard !Task.isCancelled, OhmAIFeatures.shared.isEnabled, current?.usesCloud() != false else { return .noData }
+        await AgentNotice.clear(delivered, from: reports, settings: .load())
+        return reports.isEmpty ? .noData : .newData
     }
 
     /// Reads what iCloud says now, when it can, and brings everything on screen in line.
@@ -275,18 +320,21 @@ final class MobileAgentRuns {
     /// Shows `news` once whatever was shown before is, so two changes at once never start two activities. When `due`
     /// contains transitions detected over DeviceLink, delivers local notifications deduplicated by `run.deliveryID`.
     /// Without `delivered` it leaves the notifications alone and sees to the Live Activity only.
-    private func show(_ news: News, over delivered: [String: String?]? = nil, ringing due: [AgentRun] = []) async {
+    private func show(_ news: News, over delivered: [AgentNotice]? = nil, ringing due: [AgentRun] = []) async {
         let backgroundTask = MobileBackgroundTask(named: "Show agent runs")
         defer { backgroundTask.end() }
-        if delivered != nil { shown = news }
+        if delivered != nil {
+            shown = news
+            dismissed.formIntersection(news.runs.map(\.deliveryID))
+        }
         let earlier = showing
         let next = Task {
             await earlier?.value
             guard !Task.isCancelled, OhmAIFeatures.shared.isEnabled else { return }
             let settings = activityPreferences.settings
-            if let delivered, let runs = news.runs {
-                await AgentNotice.clear(delivered, except: runs, settings: settings)
-                await ring(due, among: runs, over: delivered)
+            if let delivered {
+                await AgentNotice.clear(delivered, from: news.noticeReports, macs: news.macs, settings: settings)
+                await ring(due, among: news.runs, over: delivered)
             }
             guard !Task.isCancelled, OhmAIFeatures.shared.isEnabled else { return }
             let nextLook = await activity.present(
@@ -298,8 +346,8 @@ final class MobileAgentRuns {
         await next.value
     }
 
-    private func ring(_ due: [AgentRun], among runs: [AgentRun], over delivered: [String: String?]) async {
-        let alreadyShown = Set(delivered.values.compactMap { $0?.split(separator: "#").first.map(String.init) })
+    private func ring(_ due: [AgentRun], among runs: [AgentRun], over delivered: [AgentNotice]) async {
+        let alreadyShown = Set(delivered.compactMap(\.deliveryID))
         let center = UNUserNotificationCenter.current()
         for run in due where !isShowing(run) && !alreadyShown.contains(run.deliveryID) {
             guard !Task.isCancelled, OhmAIFeatures.shared.isEnabled else { return }
