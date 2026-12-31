@@ -50,8 +50,7 @@ struct OrbitTabBehavior<Accessories: View, FieldItems: View>: ViewModifier {
                 .labelStyle(.titleAndIcon)
             }
             .orbitMiddleClick(isEnabled: tab.placement != .pinned) {
-                closeHold?.clicked(tab.id)
-                close()
+                OrbitTabActions.close(tab: tab, in: space, model: model, closeHold: closeHold)
             }
     }
 

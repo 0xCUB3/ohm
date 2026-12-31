@@ -126,17 +126,27 @@ extension BrowserStore {
     /// A saved or pinned tab's page is put away by `BrowserDurableTabCloseAction`,
     /// which retires the page first, so this path leaves it alone.
     @discardableResult
-    func closeTab(_ id: UUID, in spaceID: UUID) -> Bool {
-        guard let space = spaceModel(spaceID) else { return false }
-        return closeTab(id, in: space)
+    func closeTab(
+        _ id: UUID, in spaceID: UUID, completion: @escaping @MainActor (Bool) -> Void = { _ in }
+    ) -> Bool {
+        guard let space = spaceModel(spaceID) else {
+            completion(false)
+            return false
+        }
+        return closeTab(id, in: space, completion: completion)
     }
 
-    private func closeTab(_ id: UUID, in space: SpaceModel) -> Bool {
-        guard let tab = space.shownTab(id), !tab.placement.isDurable else { return false }
+    private func closeTab(
+        _ id: UUID, in space: SpaceModel, completion: @escaping @MainActor (Bool) -> Void = { _ in }
+    ) -> Bool {
+        guard let tab = space.shownTab(id), !tab.placement.isDurable else {
+            completion(false)
+            return false
+        }
         let spaceID = space.id
         let assignment = BrowserTabRuntimeAssignment(tabID: id, spaceID: spaceID, profileID: space.profileID)
         // The core asks the tab's page whether it may go before it closes the tab.
-        return performPageDismissal(of: [assignment]) { [weak self] in
+        return performPageDismissal(of: [assignment], completion: completion) { [weak self] in
             guard let self, let space = self.spaceModel(spaceID) else { return false }
             // Saved and pinned tabs are there whether a window is open or not, and a Start Page behind them isn't listed.
             let closesWindow =

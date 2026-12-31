@@ -305,7 +305,7 @@ struct OrbitTopbarView: View {
             strip
             .environment(closeHold)
             .background {
-                OrbitTabCloseHold.Anchor(hold: closeHold)
+                OrbitTabCloseHold.Anchor(hold: closeHold, windowID: model.windowID)
                     .frame(height: compact ? OrbitCompactTabLayout.height : OrbitTabTrack.height)
             }
             .onChange(of: identity) { old, new in closeHold.changed(from: old, to: new) }
