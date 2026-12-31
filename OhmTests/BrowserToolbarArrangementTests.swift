@@ -193,6 +193,45 @@ final class BrowserToolbarArrangementTests: XCTestCase {
         XCTAssertEqual(window.names, changed)
     }
 
+    /// A change belongs to the layout it was made in, even where the person picks another before it is kept: right after
+    /// it, or with Customize Toolbar still open.
+    func testAChangeStaysWithItsLayoutAcrossASwitch() async throws {
+        for (from, to, customizes) in [
+            (BrowserTabLayout.vertical, BrowserTabLayout.standard, false), (.standard, .vertical, false),
+            (.vertical, .standard, true),
+        ] {
+            let (top, defaults) = try arrangement(order: nil, hidden: nil)
+            let sidebar = BrowserToolbarArrangement(
+                defaults: defaults, key: "ohm.toolbar.sidebar", initial: BrowserToolbarArrangement.sidebarInitial)
+            let window = try openWindow(following: top, sidebar: sidebar, layout: from)
+            try await settle()
+            let toolbar = try XCTUnwrap(window.window.toolbar)
+            if customizes {
+                // A window that isn't up never gets its sheet.
+                window.window.alphaValue = 0
+                window.window.orderBack(nil)
+                toolbar.runCustomizationPalette(nil)
+                try await settle()
+                XCTAssertTrue(toolbar.customizationPaletteIsRunning)
+            }
+            toolbar.removeItem(identifier: .init("share"))
+            window.toolbar.state.layout = to
+            if customizes {
+                try await settle()
+                let sheet = try XCTUnwrap(window.window.attachedSheet)
+                window.window.endSheet(sheet)
+            }
+            try await settle()
+
+            let (edited, other) = from.showsSidebar ? (sidebar, top) : (top, sidebar)
+            XCTAssertEqual(edited.order, edited.initial.filter { $0 != "share" })
+            XCTAssertEqual(other.order, other.initial)
+            XCTAssertNil(defaults.object(forKey: to.showsSidebar ? "ohm.toolbar.sidebar.order" : "ohm.toolbar.order"))
+            XCTAssertEqual(window.names, other.initial)
+            window.window.close()
+        }
+    }
+
     private struct OpenWindow {
         let window: NSWindow
         let toolbar: BrowserWindowToolbar

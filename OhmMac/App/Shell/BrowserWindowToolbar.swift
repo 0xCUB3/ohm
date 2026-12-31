@@ -18,9 +18,9 @@ final class BrowserWindowToolbar: NSObject {
 
     let state: BrowserToolbarState
     private let arrangements: (top: BrowserToolbarArrangement, sidebar: BrowserToolbarArrangement)
-    private var arrangement: BrowserToolbarArrangement {
-        state.layout.showsSidebar ? arrangements.sidebar : arrangements.top
-    }
+    /// The one whose items the toolbar holds, which a change the person makes belongs to. It follows the layout once
+    /// that change is kept.
+    private var arrangement: BrowserToolbarArrangement
     private let toolbar = NSToolbar(identifier: "browser.\(UUID().uuidString)")
     private weak var window: NSWindow?
     private var observations: [NSKeyValueObservation] = []
@@ -59,13 +59,13 @@ final class BrowserWindowToolbar: NSObject {
     }
 
     private var leadingItems: [String] {
-        state.layout.showsSidebar ? BrowserToolbarArrangement.sidebarItems : []
+        arrangement === arrangements.sidebar ? BrowserToolbarArrangement.sidebarItems : []
     }
 
     private var shownExtensions: [String] { state.extensions.items.filter(\.isPinned).map(\.id) }
 
     /// The person's items, with the ones that come and go in front of the buttons that end the toolbar.
-    private var shownItems: [String] {
+    private func shownItems(of arrangement: BrowserToolbarArrangement) -> [String] {
         var items = arrangement.items(showing: shownExtensions)
         // An open sidebar has them at its foot.
         for item in BrowserToolbarItem.transient
@@ -84,6 +84,7 @@ final class BrowserWindowToolbar: NSObject {
     ) {
         self.state = state
         arrangements = (arrangement, sidebarArrangement)
+        self.arrangement = state.layout.showsSidebar ? sidebarArrangement : arrangement
         super.init()
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
@@ -174,7 +175,7 @@ final class BrowserWindowToolbar: NSObject {
         defer { isArranging = false }
         let shown = state.isShown ? toolbar : nil
         if window?.toolbar !== shown { window?.toolbar = shown }
-        if state.isShown { arrange(shownItems) }
+        if state.isShown { arrange() }
         let items = toolbar.items
         items.forEach(refresh)
         guard isWindowShown else {
@@ -258,8 +259,12 @@ final class BrowserWindowToolbar: NSObject {
 
     // MARK: - Actions - Arrangement
 
-    private func arrange(_ items: [String]) {
+    private func arrange() {
+        // Read before the guard, so that `update()` hears of the next change even while the person makes one.
+        let next = state.layout.showsSidebar ? arrangements.sidebar : arrangements.top
+        let items = shownItems(of: next)
         guard !toolbar.customizationPaletteIsRunning, !isUnkept else { return }
+        arrangement = next
         let width = askWidth
         let shown =
             leadingItems
@@ -334,7 +339,7 @@ final class BrowserWindowToolbar: NSObject {
             lastAskArrangementState = nextState
             Task {
                 guard state.isShown else { return }
-                arrange(shownItems)
+                arrange()
                 dressAskItems()
             }
         } else if width == 0, lastDressedAskState?.width ?? 0 > 0 {
@@ -360,7 +365,7 @@ final class BrowserWindowToolbar: NSObject {
         let changed = extensions.items.filter { $0.isPinned != items.contains($0.id) }
         extensions.setPinned(true, changed.filter { !$0.isPinned }.map(\.extensionID))
         extensions.setPinned(false, changed.filter(\.isPinned).map(\.extensionID))
-        arrange(shownItems)
+        arrange()
         toolbar.items.forEach(refresh)
     }
 
