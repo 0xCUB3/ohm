@@ -278,6 +278,16 @@ struct ComputerStateTests {
         #expect(!takesClick(container: "AXGroup", isPressable: true))
         #expect(!takesClick(container: "AXButton", isPressable: false))
         for role in ComputerTextRole.all { #expect(takesClick(container: role, isPressable: true)) }
+
+        // The field itself is held to the same.
+        func takesClick(field role: String, isPressable: Bool) -> Bool {
+            ComputerTypingField.takesClick(
+                on: "field", for: "field", isSame: ==, role: { _ in role }, isEditable: { _ in true },
+                isPressable: { _ in isPressable }, parent: { _ in nil })
+        }
+        #expect(takesClick(field: "AXGroup", isPressable: false))
+        #expect(!takesClick(field: "AXGroup", isPressable: true))
+        for role in ComputerTextRole.all { #expect(takesClick(field: role, isPressable: true)) }
     }
 
     @Test("Replacing goes by the text field around what has the keyboard, and by its value when it has no length")

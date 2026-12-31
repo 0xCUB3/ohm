@@ -51,10 +51,11 @@ public struct ComputerTypingField<Element> {
     ) -> Bool {
         func lineage(_ element: Element) -> some Sequence<Element> { sequence(first: element, next: parent).prefix(24) }
         for current in lineage(hit) {
+            // A text field can list a press that only gives it the keyboard. Of anything else, the field itself included,
+            // it does what it says.
+            if isPressable(current), !ComputerTextRole.contains(role(current)) { return false }
             if isSame(current, field) { return true }
             if ComputerPressRole.contains(role(current)) { return false }
-            // A text field can list a press that only gives it the keyboard. Of anything else, it does what it says.
-            if isPressable(current), !ComputerTextRole.contains(role(current)) { return false }
             if isEditable(current) { return lineage(field).contains { isSame($0, current) } }
         }
         return false

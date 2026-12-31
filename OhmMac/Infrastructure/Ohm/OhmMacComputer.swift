@@ -807,6 +807,7 @@ final class OhmMacComputer: Sendable {
             .personActive, "Stopped typing because the person switched to another app.", window.id, hasActed: true)
         if replace {
             guard let target = field ?? Self.focusedElement(of: app).flatMap(Self.field(around:)),
+                !Self.isSecure(target),
                 selectAll(in: target, of: window, front: isFront)
             else {
                 return .refused(
@@ -833,7 +834,7 @@ final class OhmMacComputer: Sendable {
             let isStillHere = Self.wait(for: .milliseconds(120)) {
                 hasKeyboard(window, axWindow: axWindow, focused: Self.focusedElement(of: app), app: app) == true
             }
-            if let focused = Self.focusedElement(of: app), Self.isSecure(focused) {
+            if let focused = Self.focusedElement(of: app), Self.isInSecureField(focused) {
                 return .sent(
                     window.id, "Stopped after navigation because focus moved to a password field.",
                     reason: .secureField)
@@ -927,7 +928,7 @@ final class OhmMacComputer: Sendable {
     ) -> ActResult? {
         func problem() -> ActResult? {
             let focused = Self.focusedElement(of: app)
-            if let focused, Self.isSecure(focused) {
+            if let focused, Self.isInSecureField(focused) {
                 return .refused(.secureField, "Focused field is a password field.", window.id)
             }
             if let field, Self.hasFocus(field, in: app) != true {
@@ -1005,11 +1006,15 @@ final class OhmMacComputer: Sendable {
         sequence(first: el) { element($0, kAXParentAttribute) }.prefix(24)
     }
 
-    /// The text field `el` is, or is an inert part of.
+    /// The text field `el` is, or is an inert part of. One for a password counts, for typing in it to be refused.
     private static func field(around el: AXUIElement) -> AXUIElement? {
         ComputerTypingField.around(
-            el, role: { string($0, kAXRoleAttribute) }, isEditable: isEditable,
+            el, role: { string($0, kAXRoleAttribute) }, isEditable: { isEditable($0) || isSecure($0) },
             parent: { element($0, kAXParentAttribute) })
+    }
+
+    private static func isInSecureField(_ el: AXUIElement) -> Bool {
+        isSecure(el) || field(around: el).map(isSecure) == true
     }
 
     /// Whether `el`, something in it, or the text field it is part of has the keyboard. Nil when the app doesn't say.
