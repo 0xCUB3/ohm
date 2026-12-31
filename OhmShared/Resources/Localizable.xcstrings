@@ -1612,7 +1612,6 @@
     "@ Filters": {},
     "A Mac you connect to can also run Agents for this device.": {},
     "A Mac you connect to can also run Ask for this device.": {},
-    "A Sidebar That Peeks": {},
     "A Space can hold up to %lld pinned tabs. Unpin tabs or select fewer tabs.": {},
     "A Space has more pinned tabs than it can hold.": {},
     "A Space with Sub-Spaces can't become a Sub-Space.": {},
@@ -1914,7 +1913,6 @@
     "Agents can’t work in “%@”. Choose the chat’s folder again on this Mac.": {},
     "Agents carry on automatically once you’re done.": {},
     "Agents on This Device": {},
-    "Agents on Your Device": {},
     "Agents on Your Mac": {},
     "Agents run on your Mac and follow the permissions you set there.": {},
     "Agents run on your Mac. Connect to one in Settings > Devices.": {},
@@ -2779,7 +2777,6 @@
     "Brightness": {},
     "Bring All to Front": {},
     "Bring Tabs": {},
-    "Bring Your Passwords": {},
     "Bring Your Stuff": {},
     "Bring your tabs over, then set up your Spaces.": {},
     "Browse Extensions": {},
@@ -2936,7 +2933,6 @@
     "Chat title": {},
     "Chat titles": {},
     "Chat widgets": {},
-    "Chat with Apple Intelligence without an account or API key. The chat stays on this device.": {},
     "Chats": {},
     "Chats are deleted too. Passwords and passkeys are kept.": {},
     "Chats can’t be saved right now. Check that this device has free space.": {},
@@ -3527,7 +3523,6 @@
     },
     "Context Awareness": {},
     "Continue": {},
-    "Continue a page or video on another Apple device right where you left off.": {},
     "Continue with %@": {},
     "Continue “%@”": {},
     "Continued for %@": {},
@@ -4850,6 +4845,7 @@
     "Fit Space icons to sidebar": {},
     "Fix Link": {},
     "Fix “%@”": {},
+    "Fixed": {},
     "Flags": {},
     "Flame": {
       "localizations": {
@@ -5168,7 +5164,6 @@
         }
       }
     },
-    "Handoff Keeps Your Place": {},
     "Hard Reload": {},
     "Hare": {
       "localizations": {
@@ -5284,7 +5279,6 @@
     "Hide Translation Controls": {},
     "Hide Translation Toolbar": {},
     "Hide Update": {},
-    "Hide the sidebar, then rest the pointer at the window’s edge to bring it back over the page.": {},
     "Hide this chat's pages": {},
     "Hide until this tab plays again": {},
     "Hide until you check for updates": {},
@@ -5475,7 +5469,6 @@
     "Import from Browser…": {},
     "Import from CSV…": {},
     "Import from Passwords…": {},
-    "Import them from Apple Passwords or a CSV file.": {},
     "Import, export, and runtime": {
       "localizations": {
         "ar": {
@@ -6603,6 +6596,7 @@
     "No Paused Sites": {},
     "No Providers": {},
     "No Recently Closed Tabs": {},
+    "No Release Notes": {},
     "No Results": {
       "localizations": {
         "ar": {
@@ -9903,7 +9897,6 @@
     "Shut Down Device": {},
     "Shut Down Device (Agent Active)": {},
     "Shut down this Ohm-owned device.": {},
-    "Side Chats and Auto-Resume": {},
     "Side panels open in the main window. Open this page there to use it.": {},
     "Sidebar": {},
     "Sidebar Widgets": {},
@@ -10715,7 +10708,6 @@
     "The Space is locked or no longer active. Unlock it and select the tabs again.": {},
     "The Space is no longer available.": {},
     "The Space this import was for is gone.": {},
-    "The Start Page and Private Browsing let what’s behind the window show through.": {},
     "The address uses a format or protocol Ohm doesn’t support.": {
       "localizations": {
         "ar": {
@@ -11295,7 +11287,6 @@
     "Translation": {},
     "Translation cancelled. Original text restored.": {},
     "Translation could not finish. %@": {},
-    "Translucent Start Page": {},
     "Travel": {
       "localizations": {
         "ar": {
@@ -11455,7 +11446,6 @@
       }
     },
     "Type $yt and a space to search YouTube.": {},
-    "Type /btw to ask on the side. Interrupted chats on your Mac pick up where they left off.": {},
     "Type @tabs, @saved, @history, @actions or @spaces, then a space or Tab, to show only that kind.": {},
     "Type Keys": {},
     "Type Shortcut": {},
@@ -11839,7 +11829,6 @@
     "View on Mac": {},
     "View pages side by side, change focus, and rearrange cards.": {},
     "View the Roadmap": {},
-    "View your Mac’s desktop, a window, or a tab from your other devices.": {},
     "Viewed %@ in %@": {
       "extractionState": "manual"
     },
@@ -12091,7 +12080,6 @@
     "Working section": {},
     "Working…": {},
     "Wrap Lines": {},
-    "Write a short report in Ohm, and see everything in it before you share it.": {},
     "Write your answer…": {
       "extractionState": "manual"
     },
@@ -12128,7 +12116,6 @@
     "Your Mac can’t use this Space. Unlock it there, or sync Spaces with your Mac, then try again.": {},
     "Your Mac didn’t take this message.": {},
     "Your Mac is offline. Try again when it connects.": {},
-    "Your Mac’s Screen, Anywhere": {},
     "Your Space": {
       "localizations": {
         "ar": {

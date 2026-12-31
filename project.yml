@@ -59,6 +59,16 @@ targetTemplates:
   # The Ohm packages every Apple target links. Only the Infrastructure/Ohm
   # bridge files import them.
   OhmApple:
+    postBuildScripts:
+      - name: Bundle What's New
+        basedOnDependencyAnalysis: false
+        outputFiles:
+          - "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/WhatsNew.json"
+        script: |
+          set -eu
+          platform=ios
+          if [ "$PLATFORM_NAME" = macosx ]; then platform=mac; fi
+          python3 -B "$SRCROOT/Scripts/bundle-whats-new.py" "$platform" "$SCRIPT_OUTPUT_FILE_0"
     dependencies:
       - package: OhmCore
       - package: OhmMemory

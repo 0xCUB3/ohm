@@ -89,6 +89,32 @@ class ReleaseNoteCatalogTests(unittest.TestCase):
     def start_pull_request(self) -> None:
         self.git("switch", "-C", "pull-request", "main")
 
+    def test_whats_new_keeps_whole_public_versions_for_the_device(self) -> None:
+        self.write_fragment("device-changes", [
+            self.entry("mobile", "improved", "On phones", platforms=["ios"]),
+            self.entry("desktop", "fixed", "On desktops", platforms=["mac", "windows"]),
+            self.entry("private", "internal", "Keep private"),
+            self.entry("shared", "new", "Everywhere"),
+        ])
+        self.git("add", ".")
+        self.git("commit", "-m", "device changes")
+        self.write_fragment("more", [self.entry(f"change-{i}", "new", f"Change {i}") for i in range(29)])
+
+        output = self.repository / "WhatsNew.json"
+        subprocess.run(
+            ["python3", str(CATALOG_SCRIPT.with_name("bundle-whats-new.py")), "ios", str(output)],
+            cwd=self.repository, check=True,
+        )
+        newest, previous = json.loads(output.read_text())
+        self.assertEqual(newest["version"], "0.1.3")
+        self.assertEqual(len(newest["new"]), 29)
+        self.assertEqual(previous, {
+            "version": "0.1.2",
+            "new": [{"id": "shared", "message": "Everywhere"}],
+            "improved": [{"id": "mobile", "message": "On phones"}],
+            "fixed": [],
+        })
+
     def test_notes_files_must_be_well_formed_and_where_they_belong(self) -> None:
         self.write_fragment("pending-fix", [self.entry("pending-fix", "fixed", "Describe a pending fix")])
         valid = self.run_catalog_check()
