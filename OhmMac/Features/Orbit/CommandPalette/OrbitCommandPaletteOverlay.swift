@@ -74,7 +74,7 @@ struct OrbitCommandPaletteOverlay: View {
     private var canUseAsk: Bool { model.canUseAsk(through: ohm) }
     private var activeMode: OrbitCommandBarMode { (controller.mode == .ask && canUseAsk) ? .ask : .search }
     private var trimmedQuery: String { controller.query.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var isCommandQuery: Bool { activeMode == .search && trimmedQuery.hasPrefix(">") }
+    private var isCommandQuery: Bool { activeMode == .search && controller.site == nil && trimmedQuery.hasPrefix(">") }
     private var unlockedSpace: SpaceModel? {
         model.browser.shownSpace.flatMap { model.spaceAccess.isLocked($0) ? nil : $0 }
     }
@@ -124,7 +124,7 @@ struct OrbitCommandPaletteOverlay: View {
 
     private func resolveInlineCompletion(in space: SpaceModel?) -> AddressCompletion? {
         let query = controller.query
-        guard activeMode == .search, controller.allowsInlineCompletion, !isCommandQuery,
+        guard activeMode == .search, controller.site == nil, controller.allowsInlineCompletion, !isCommandQuery,
             !query.isEmpty, !model.selectedSpaceIsLocked
         else { return nil }
         if let completion = controller.searchEngine.inlineCompletion, !completion.suffix.isEmpty,
@@ -271,7 +271,9 @@ struct OrbitCommandPaletteOverlay: View {
             completion != nil && resolvedSelectedID(in: flatRows) == flatRows.first?.id
             ? flatRows.first : nil
         return HStack(spacing: 5) {
-            if let hit {
+            if let site = controller.site {
+                sitePill(site.provider)
+            } else if let hit {
                 OrbitPaletteItemIcon(symbol: "globe", faviconData: hit.faviconData).frame(width: 16, height: 16)
             } else {
                 Image(systemName: isAsk ? "sparkles" : (isCommandQuery ? "chevron.right" : "magnifyingglass"))
@@ -283,18 +285,25 @@ struct OrbitCommandPaletteOverlay: View {
                     set: {
                         setFlag(
                             \.revealsMatches,
-                            activeMode == .ask || !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            activeMode == .ask || controller.site != nil
+                                || !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         if controller.selectedID != nil { controller.selectedID = nil }
                         if controller.query != $0 { controller.query = $0 }
                     }),
                 placeholder: isAsk
-                    ? String(localized: "Ask anything…") : String(localized: "Search or enter website name"),
+                    ? String(localized: "Ask anything…")
+                    : controller.site?.placeholder ?? String(localized: "Search or enter website name"),
                 inlineSuffix: completion?.suffix ?? "", focusRevision: controller.focusRevision,
                 selectAllOnFocus: controller.selectAllOnFocus,
                 onMoveUp: { moveSelection(by: -1) }, onMoveDown: { moveSelection(by: 1) },
                 onOptionMove: { moveAskHost(by: $0) }, onReturn: { handleReturn(modifiers: $0) },
-                onPasteAndGo: isAsk ? nil : { openPasted($0) },
-                onEscape: { controller.dismiss() }, onTab: { controller.toggleMode(canUseAsk: canUseAsk) },
+                onPasteAndGo: isAsk || controller.site != nil ? nil : { openPasted($0) },
+                onEscape: { controller.dismiss() }, onTab: { handleTab(isAtEnd: $0) },
+                onDeleteWhenEmpty: {
+                    guard controller.leaveSite() else { return false }
+                    scheduleSearchRefresh(for: controller.query, now: true)
+                    return true
+                },
                 onAcceptInlineCompletion: {
                     if let c = resolveInlineCompletion(in: unlockedSpace) {
                         controller.allowsInlineCompletion = false
@@ -320,7 +329,9 @@ struct OrbitCommandPaletteOverlay: View {
                     .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
-            if canUseAsk { modeSwitchButton(isAsk: isAsk) }
+            let offered = controller.offeredSite(completing: completion != nil)
+            if let offered { siteButton(offered) }
+            if canUseAsk { modeSwitchButton(isAsk: isAsk, takesTab: offered == nil) }
         }
         .padding(.horizontal, 8).frame(height: 32)
         .background {
@@ -332,12 +343,45 @@ struct OrbitCommandPaletteOverlay: View {
         }
     }
 
-    private func modeSwitchButton(isAsk: Bool) -> some View {
+    /// The site the field searches, before the query.
+    private func sitePill(_ provider: SearchProvider) -> some View {
+        siteLabel(provider, title: provider.title)
+            .padding(.horizontal, 6).frame(height: 20)
+            .background(OrbitTokens.fieldFill(for: colorScheme), in: Capsule(style: .continuous))
+            .orbitHairlineRim(in: Capsule(style: .continuous))
+            .accessibilityElement(children: .ignore).accessibilityLabel(provider.actionTitle)
+    }
+
+    private func siteLabel(_ provider: SearchProvider, title: String) -> some View {
+        HStack(spacing: 4) {
+            OrbitPaletteItemIcon(symbol: provider.kind.symbol, faviconData: hostFavicons[provider.site])
+                .frame(width: 14, height: 14)
+            Text(verbatim: title).font(.system(size: 11, weight: .medium)).lineLimit(1).fixedSize()
+        }
+    }
+
+    /// What Tab does while the query names a site.
+    private func siteButton(_ provider: SearchProvider) -> some View {
+        Button {
+            _ = enterOfferedSite()
+        } label: {
+            HStack(spacing: 4) {
+                tabKeycap
+                siteLabel(provider, title: provider.actionTitle)
+            }
+            .foregroundStyle(darkToolbar ? .primary : .secondary).frame(height: 20).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(provider.actionTitle)
+        .accessibilityIdentifier("orbit-omnibox-site-search")
+    }
+
+    private func modeSwitchButton(isAsk: Bool, takesTab: Bool) -> some View {
         let (symbol, label) = (isAsk ? "magnifyingglass" : "sparkles", isAsk ? "Search" : "Ask")
         return Button {
             controller.toggleMode(canUseAsk: canUseAsk)
         } label: {
-            if usesToolbar, (controller.toolbarField?.width ?? 0) < 320 {
+            if !takesTab || usesToolbar && (controller.toolbarField?.width ?? 0) < 320 {
                 Image(systemName: symbol).font(.system(size: 12, weight: .medium)).frame(width: 22, height: 22)
                     .contentShape(.rect).accessibilityElement(children: .ignore).accessibilityLabel(label)
             } else {
@@ -352,7 +396,7 @@ struct OrbitCommandPaletteOverlay: View {
         }
         .buttonStyle(.plain)
         .opacity(usesToolbar && controller.toolbarField == nil ? 0 : 1)
-        .help(isAsk ? "Switch to Search (Tab)" : "Switch to Ask (Tab)")
+        .help(isAsk ? "Switch to Search (Tab)" : takesTab ? "Switch to Ask (Tab)" : "Switch to Ask")
         .accessibilityIdentifier("orbit-omnibox-mode-switch")
     }
 
@@ -568,8 +612,25 @@ struct OrbitCommandPaletteOverlay: View {
         execute(current, opening: .chosen(by: NSEvent.modifierFlags, opensInNewTab: shouldOpenSearchInNewTab))
     }
 
-    private func handleReturn(modifiers: NSEvent.ModifierFlags) {
+    /// Tab searches the site the query names, else goes between Search and Ask.
+    private func handleTab(isAtEnd: Bool) -> Bool {
+        isAtEnd && enterOfferedSite() || controller.toggleMode(canUseAsk: canUseAsk)
+    }
+
+    /// Searches only the site the query names as it is now. Returns `false` when it names none.
+    func enterOfferedSite() -> Bool {
+        guard activeMode == .search, controller.site == nil else { return false }
+        scheduleSearchRefresh(for: controller.query, now: true)
+        let completes = resolveInlineCompletion(in: unlockedSpace) != nil
+        guard let provider = controller.offeredSite(completing: completes) else { return false }
+        controller.enterSite(provider)
+        scheduleSearchRefresh(for: controller.query, now: true)
+        return true
+    }
+
+    func handleReturn(modifiers: NSEvent.ModifierFlags) {
         guard !model.selectedSpaceIsLocked else { return }
+        if controller.site != nil { scheduleSearchRefresh(for: controller.query, now: true) }
         if activeMode == .ask {
             guard let id = controller.selectedID, id != Self.askRowID else { return dispatchAsk(modifiers: modifiers) }
             // A highlighted chat can leave the list. Never send the prompt in its place.
@@ -584,7 +645,7 @@ struct OrbitCommandPaletteOverlay: View {
         let opening = PaletteOpening.chosen(by: modifiers, opensInNewTab: shouldOpenSearchInNewTab)
         if let id = resolvedSelectedID(in: rows), let row = rows.first(where: { $0.id == id }) {
             execute(row, opening: opening)
-        } else if !isCommandQuery, !trimmedQuery.isEmpty,
+        } else if controller.site == nil, !isCommandQuery, !trimmedQuery.isEmpty,
             OrbitPaletteNavigationAction.openAddress(trimmedQuery).execute(in: model, opening: opening)
         {
             controller.dismiss(restoreFocus: false)
@@ -651,17 +712,21 @@ struct OrbitCommandPaletteOverlay: View {
 
     // MARK: - Actions - Sections & Ranking
 
-    private func scheduleSearchRefresh(for text: String) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard activeMode == .search, !trimmed.hasPrefix(">"), let space = unlockedSpace else {
+    private func scheduleSearchRefresh(for text: String, now: Bool = false) {
+        guard activeMode == .search, !isCommandQuery, let space = unlockedSpace else {
             return controller.searchEngine.clear()
         }
-        controller.searchEngine.queryLocation(
-            text: text, windowID: model.browser.windowID, spaceID: space.id, tabID: model.browser.shownTab?.id,
-            pageID: activeWebPage?.corePage.id, core: model.browser.core,
+        controller.searchEngine.query(
+            text: text, origin: origin(in: space), core: model.browser.core,
             allowsCompletion: controller.allowsInlineCompletion,
             allowsRemoteSuggestions: OrbitCommandPaletteController.allowsSuggestions(
-                text, isPrivate: model.browser.isPrivateBrowsing))
+                text, isPrivate: model.browser.isPrivateBrowsing), now: now)
+    }
+
+    private func origin(in space: SpaceModel) -> PaletteOrigin {
+        PaletteOrigin(
+            windowID: model.browser.windowID, spaceID: space.id, tabID: model.browser.shownTab?.id,
+            pageID: activeWebPage?.corePage.id, surface: .location)
     }
 
     private func matchedCommands(_ filter: String, allowAll: Bool) -> [OrbitPaletteBrowserCommand] {
@@ -739,7 +804,7 @@ struct OrbitCommandPaletteOverlay: View {
             return sections(ranked: [])
         }
         let key = OrbitPaletteSectionKey(
-            query: controller.query, mode: mode, completion: completion,
+            query: controller.query, mode: mode, site: controller.site, completion: completion,
             minute: Int(now.timeIntervalSince1970 / 60), hasWindows: windows != nil,
             isRightToLeft: layoutDirection == .rightToLeft)
         return controller.sections.value(for: key) { sections(ranked: rankedRows(in: mode)) }
@@ -747,11 +812,7 @@ struct OrbitCommandPaletteOverlay: View {
 
     private func rankedRows(in mode: OrbitCommandBarMode) -> [PaletteRankedRow] {
         guard mode == .search, !isCommandQuery, let space = unlockedSpace else { return [] }
-        return controller.searchEngine.displayRows(
-            for: controller.query,
-            origin: PaletteOrigin(
-                windowID: model.browser.windowID, spaceID: space.id, tabID: model.browser.shownTab?.id,
-                pageID: activeWebPage?.corePage.id, surface: .location))
+        return controller.searchEngine.displayRows(for: controller.query, origin: origin(in: space))
     }
 
     private func buildSections(
@@ -775,6 +836,10 @@ struct OrbitCommandPaletteOverlay: View {
             ranked.compactMap { OrbitPaletteNavigationItem.map($0, favicons: favicons, includeFolders: true) },
             in: model
         ).filter { !model.browser.isPrivateBrowsing || $0.kind != .archivedTab }
+        if controller.site != nil {
+            let rows = allowed.map { navRow($0, favicons: favByHost) }
+            return rows.isEmpty ? [] : [OrbitPaletteSectionModel(id: "site", title: nil, rows: rows)]
+        }
 
         var (top, suggestions, tabs, closed, spaces) = (
             [OrbitPaletteRowModel](), [OrbitPaletteRowModel](), [OrbitPaletteRowModel](),
@@ -987,7 +1052,8 @@ struct OrbitCommandPaletteOverlay: View {
             }
         return OrbitPaletteRowModel(
             id: item.id, title: item.title, subtitle: item.subtitle ?? host,
-            symbol: symbol ?? item.symbol, faviconData: item.faviconData ?? host.flatMap { favicons[$0] },
+            symbol: symbol ?? item.symbol,
+            faviconData: item.faviconData ?? (host ?? item.site?.site).flatMap { favicons[$0] },
             action: .navigation(item.action))
     }
 

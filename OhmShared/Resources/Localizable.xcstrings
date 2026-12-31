@@ -9300,6 +9300,16 @@
     "Search %@": {
       "comment": "A palette row that searches a search engine or website."
     },
+    "Search %@ for “%@”": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "Search %1$@ for “%2$@”"
+          }
+        }
+      }
+    },
     "Search %@…": {},
     "Search Apps": {},
     "Search Archive": {},

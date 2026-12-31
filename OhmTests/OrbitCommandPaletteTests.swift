@@ -147,12 +147,22 @@ final class OrbitCommandPaletteTests: XCTestCase {
         final class Edits {
             var text = "https://example.com/page"
             var areDeletions: [Bool] = []
+            var tabsAtEnd: [Bool] = []
+            var emptyDeletions = 0
         }
         let edits = Edits()
         let coordinator = OrbitPaletteTextField(
             text: Binding(get: { edits.text }, set: { edits.text = $0 }), placeholder: "", inlineSuffix: "",
             focusRevision: 0, selectAllOnFocus: true, onMoveUp: {}, onMoveDown: {}, onOptionMove: { _ in false },
-            onReturn: { _ in }, onPasteAndGo: nil, onEscape: {}, onTab: { false }, onAcceptInlineCompletion: {},
+            onReturn: { _ in }, onPasteAndGo: nil, onEscape: {},
+            onTab: {
+                edits.tabsAtEnd.append($0)
+                return true
+            },
+            onDeleteWhenEmpty: {
+                edits.emptyDeletions += 1
+                return true
+            }, onAcceptInlineCompletion: {},
             onEdit: { edits.areDeletions.append($0) }, onFieldChange: { _ in }, onModifiersChange: { _ in },
             fontSize: 13
         ).makeCoordinator()
@@ -185,13 +195,18 @@ final class OrbitCommandPaletteTests: XCTestCase {
         }
         XCTAssertEqual(edits.text, "")
         // A delete with nothing left to take away says nothing of the letter typed after it.
+        XCTAssertEqual(edits.emptyDeletions, 0)
         XCTAssertEqual(isDeletion { editor.doCommand(by: #selector(NSResponder.deleteBackward(_:))) }, [])
+        XCTAssertEqual(edits.emptyDeletions, 1)
         XCTAssertEqual(isDeletion { type("go") }, [false])
         XCTAssertEqual(isDeletion { editor.doCommand(by: #selector(NSResponder.deleteToBeginningOfLine(_:))) }, [true])
 
         // The Edit menu takes text away too, by its keys or by a click.
         type("news")
+        editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
         editor.setSelectedRange(NSRange(location: 2, length: 2))
+        editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        XCTAssertEqual(edits.tabsAtEnd, [true, false])
         let menu = NSMenu()
         menu.addItem(withTitle: "Delete", action: #selector(NSText.delete(_:)), keyEquivalent: "").target = editor
         XCTAssertEqual(isDeletion { menu.performActionForItem(at: 0) }, [true])
@@ -378,21 +393,19 @@ final class OrbitCommandPaletteTests: XCTestCase {
         )
         let browser = BrowserStore.hostingPages(SessionState.Seed(spaces: [space]))
         let engine = OrbitPaletteSearchEngine()
+        var origin = PaletteOrigin(
+            windowID: browser.windowID, spaceID: space.id, tabID: browser.shownTab?.id,
+            pageID: nil, surface: .location)
         func rank(_ text: String) {
-            engine.queryLocation(
-                text: text, windowID: browser.windowID, spaceID: space.id,
-                tabID: browser.shownTab?.id, pageID: nil, core: browser.core,
-                allowsCompletion: true, allowsRemoteSuggestions: false
-            )
+            engine.query(
+                text: text, origin: origin, core: browser.core, allowsCompletion: true,
+                allowsRemoteSuggestions: false)
         }
 
         rank("ht")
         try await waitUntil("the prefix to have a search result") { !engine.rows(for: "ht").isEmpty }
         let address = "https://example.com"
         XCTAssertTrue(engine.rows(for: address).isEmpty)
-        var origin = PaletteOrigin(
-            windowID: browser.windowID, spaceID: space.id, tabID: browser.shownTab?.id,
-            pageID: nil, surface: .location)
         rank(address)
         XCTAssertFalse(engine.displayRows(for: address, origin: origin).isEmpty)
         XCTAssertTrue(engine.displayRows(for: "different", origin: origin).isEmpty)
@@ -407,6 +420,95 @@ final class OrbitCommandPaletteTests: XCTestCase {
         XCTAssertTrue(engine.rows(for: address).isEmpty)
         try await waitUntil("the full address to be ranked") { !engine.rows(for: address).isEmpty }
         XCTAssertTrue(engine.rows(for: "ht").isEmpty)
+    }
+
+    /// A key acts on the text as it is now, so a fast Tab enters the site named and a fast Return searches it.
+    func testTabAndReturnSearchANamedSiteBeforeItsResultsAreRanked() throws {
+        let space = SpaceState.Seed(name: "Main", symbol: "circle", accent: .indigo, folders: [], tabs: [.startPage()])
+        let browser = BrowserStore.hostingPages(SessionState.Seed(spaces: [space]))
+        let origin = PaletteOrigin(
+            windowID: browser.windowID, spaceID: space.id, tabID: browser.shownTab?.id, pageID: nil, surface: .location)
+        let controller = OrbitCommandPaletteController()
+        let engine = controller.searchEngine
+        func type(_ text: String) -> SearchProvider? {
+            controller.query = text
+            engine.query(
+                text: text, origin: origin, core: browser.core, allowsCompletion: true, allowsRemoteSuggestions: false,
+                now: true)
+            return controller.offeredSite(completing: false)
+        }
+
+        controller.open(mode: .search)
+        XCTAssertNil(type("yout"))
+        controller.enterSite(try XCTUnwrap(type("youtube")))
+        XCTAssertEqual(controller.query, "")
+        XCTAssertTrue(engine.rows(for: "youtube").isEmpty)
+        XCTAssertNil(type("lofi"))
+        XCTAssertEqual(
+            engine.rows(for: "lofi").first?.row.address, "https://www.youtube.com/results?search_query=lofi")
+
+        // Tab in a site asks what was typed there, or the word that named it when nothing was.
+        XCTAssertTrue(controller.toggleMode(canUseAsk: true))
+        XCTAssertNil(controller.site)
+        XCTAssertEqual(controller.query, "lofi")
+        controller.open(mode: .search)
+        controller.enterSite(try XCTUnwrap(type("youtube")))
+        XCTAssertTrue(controller.toggleMode(canUseAsk: true))
+        XCTAssertEqual(controller.mode, .ask)
+        XCTAssertEqual(controller.query, "youtube")
+
+        controller.open(mode: .search)
+        controller.enterSite(try XCTUnwrap(type("youtube")))
+        XCTAssertTrue(controller.leaveSite())
+        XCTAssertEqual(controller.query, "youtube")
+        XCTAssertFalse(controller.leaveSite())
+
+        XCTAssertNil(type("youtube keeps buffering"))
+        XCTAssertTrue(controller.toggleMode(canUseAsk: true))
+        XCTAssertEqual(controller.query, "youtube keeps buffering")
+    }
+
+    /// A site searches the text in the field now or nothing, and never hands its query to the default search.
+    func testASiteSearchFollowsTheLiveTextAndNeverReachesTheDefaultSearch() throws {
+        let space = SpaceState.Seed(name: "Main", symbol: "circle", accent: .indigo, folders: [], tabs: [.startPage()])
+        let model = makeModel([space])
+        let core = model.browser.core
+        let controller = OrbitCommandPaletteController()
+        let palette = OrbitCommandPaletteOverlay(
+            model: model, controller: controller, onOpenInTab: { _ in }, onOpenInDrawer: { _ in }, onToggleSidebar: {},
+            onOpenSettings: { _ in })
+        func rank(_ text: String) {
+            controller.query = text
+            controller.searchEngine.query(
+                text: text,
+                origin: PaletteOrigin(
+                    windowID: model.browser.windowID, spaceID: space.id, tabID: model.browser.shownTab?.id, pageID: nil,
+                    surface: .location), core: core, allowsCompletion: true, allowsRemoteSuggestions: false, now: true)
+        }
+        controller.open(mode: .search)
+
+        // The offer for "youtube" is still on screen when more is typed.
+        rank("youtube")
+        controller.query = "youtube cats"
+        XCTAssertFalse(palette.enterOfferedSite())
+        XCTAssertEqual(controller.query, "youtube cats")
+
+        // The word comes back without a completion, which the emptied field could not show.
+        rank("youtube")
+        controller.allowsInlineCompletion = true
+        XCTAssertTrue(palette.enterOfferedSite())
+        XCTAssertTrue(controller.leaveSite())
+        XCTAssertFalse(controller.allowsInlineCompletion)
+
+        rank("youtube")
+        XCTAssertTrue(palette.enterOfferedSite())
+        try core.send(SetSearchProviderEnabled(provider: .youTube, isEnabled: false))
+        controller.query = "lofi"
+        let tabs = model.browser.shownSpace?.tabs.models.map(\.url)
+        palette.handleReturn(modifiers: [])
+        XCTAssertTrue(controller.isPresented)
+        XCTAssertEqual(controller.query, "lofi")
+        XCTAssertEqual(model.browser.shownSpace?.tabs.models.map(\.url), tabs)
     }
 
     func testRemoteSuggestionsOnlyReceiveShortSearchText() {

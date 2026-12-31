@@ -72,12 +72,15 @@ struct OrbitMobileAddressSuggestions {
     private var text: String { search?.text ?? "" }
     private var trimmedText: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var canAsk: Bool { model.presentation.conversation != nil }
-    var isSearching: Bool { search?.typed != nil && !trimmedText.isEmpty }
+    var isSearching: Bool { engine.site != nil || search?.typed != nil && !trimmedText.isEmpty }
 
-    private var autocompleteText: String { Self.strippingSchemeForAutocomplete(text) }
+    private var autocompleteText: String {
+        engine.site == nil ? Self.strippingSchemeForAutocomplete(text) : text
+    }
 
     var completion: AddressCompletion? {
-        guard completes, isSearching, !model.selectedSpaceIsLocked, let space = browser.shownSpace else { return nil }
+        guard completes, engine.site == nil, isSearching, !model.selectedSpaceIsLocked, let space = browser.shownSpace
+        else { return nil }
         let query = autocompleteText
         if let found = engine.inlineCompletion, !found.suffix.isEmpty,
             found.typed.lowercased() == query.lowercased()
@@ -89,6 +92,10 @@ struct OrbitMobileAddressSuggestions {
 
     func sections(with completion: AddressCompletion?) -> [Section] {
         guard !model.selectedSpaceIsLocked, isSearching else { return [] }
+        if engine.site != nil {
+            let section = Section(title: String(localized: "Suggestions"), rows: allowedItems.map(row(from:)))
+            return section.rows.isEmpty ? [] : [section]
+        }
         if trimmedText.hasPrefix("?"), canAsk { return [question] }
         return (trimmedText.hasPrefix(">") ? [commands] : searchSections(with: completion)).filter { !$0.rows.isEmpty }
     }
@@ -114,18 +121,22 @@ struct OrbitMobileAddressSuggestions {
             spaces: browser.spaceModels, shownSpace: browser.shownSpace, isSpaceLocked: model.spaceAccess.isLocked)
     }
 
-    private func searchSections(with completion: AddressCompletion?) -> [Section] {
+    private var allowedItems: [OrbitPaletteNavigationItem] {
         guard let origin else { return [] }
+        return access.allowed(
+            engine.mappedNavigationItems(
+                for: autocompleteText, origin: origin, favicons: browser.core.state.favicons, includeFolders: false,
+                limit: 12))
+    }
+
+    private func searchSections(with completion: AddressCompletion?) -> [Section] {
         let raw = trimmedText
-        let items = engine.mappedNavigationItems(
-            for: autocompleteText, origin: origin, favicons: browser.core.state.favicons, includeFolders: false,
-            limit: 12)
         var library: [OrbitPaletteNavigationItem] = []
         var guesses: [OrbitPaletteNavigationItem] = []
-        for item in access.allowed(items) {
+        for item in allowedItems {
             if item.isInLibrary {
                 library.append(item)
-            } else if item.kind != .search && item.kind != .openAddress {
+            } else if item.site != nil || item.kind != .search && item.kind != .openAddress {
                 guesses.append(item)
             }
         }
@@ -147,6 +158,10 @@ struct OrbitMobileAddressSuggestions {
                     guard let current = self.completion else { return }
                     perform(.openAddress(current.accepted), opening: opening)
                 }, at: 0)
+        }
+        if let site = engine.offeredSite(completing: completion != nil) {
+            suggestions.append(
+                Row(id: "site", symbol: site.kind.symbol, title: site.actionTitle) { _ = enterSite() })
         }
         suggestions += guesses.prefix(Self.sectionLimit - 1).map(row(from:))
         if canAsk, !isAddress {
@@ -192,15 +207,38 @@ struct OrbitMobileAddressSuggestions {
 
     // MARK: - Actions - Search
 
-    func refresh() {
-        guard isSearching, !trimmedText.hasPrefix(">"), !trimmedText.hasPrefix("?"), !model.selectedSpaceIsLocked,
-            let origin
-        else { return engine.clear() }
+    /// Ranks the text, with `now` before it returns.
+    func refresh(now: Bool = false) {
+        guard isSearching, !model.selectedSpaceIsLocked, let origin else { return engine.clear() }
         let queryText = autocompleteText
-        guard !queryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return engine.clear() }
+        if engine.site == nil {
+            guard !trimmedText.hasPrefix(">"), !trimmedText.hasPrefix("?"),
+                queryText.contains(where: { !$0.isWhitespace })
+            else { return engine.clear() }
+        }
         engine.query(
             text: queryText, origin: origin, core: browser.core, allowsCompletion: true,
-            allowsRemoteSuggestions: !browser.isPrivateBrowsing)
+            allowsRemoteSuggestions: !browser.isPrivateBrowsing, now: now)
+    }
+
+    /// Searches only the site the text names. Returns `false` when it names none.
+    func enterSite() -> Bool {
+        guard engine.site == nil else { return false }
+        refresh(now: true)
+        guard let provider = engine.offeredSite(completing: completion != nil) else { return false }
+        engine.site = OrbitSiteSearch(provider: provider, word: text)
+        model.send(.typedSearch(""))
+        return true
+    }
+
+    /// Searches everything again, with the word that named the site if nothing followed it. Returns `false` when the
+    /// field searched no site.
+    @discardableResult
+    func leaveSite() -> Bool {
+        guard let site = engine.site else { return false }
+        engine.site = nil
+        if text.isEmpty { model.send(.typedSearch(site.word)) }
+        return true
     }
 
     private static func strippingSchemeForAutocomplete(_ input: String) -> String {
@@ -236,13 +274,13 @@ struct OrbitMobileAddressSuggestions {
         }
     }
 
+    /// Opens the text itself. A site never hands its query to the default search.
     func openTyped(opening: PaletteOpening) {
-        let raw = trimmedText
-        guard !raw.isEmpty else { return }
+        guard engine.site == nil else { return }
         if opening == .here {
             model.send(.submit)
-        } else {
-            perform(.openAddress(raw), opening: opening)
+        } else if !trimmedText.isEmpty {
+            perform(.openAddress(trimmedText), opening: opening)
         }
     }
 
@@ -404,8 +442,7 @@ struct OrbitMobileAddressSuggestions {
     ) {
         guard !isLocked(commit.origin.spaceID), spaceID.map(isLocked) != true,
             commit.origin.spaceID == browser.selectedSpaceID,
-            spaceID != nil || commit.origin.tabID == browser.shownTab?.id,
-            commit.text == text || commit.text == autocompleteText
+            spaceID != nil || commit.origin.tabID == browser.shownTab?.id
         else { return model.send(.close) }
         guard (try? browser.core.send(commit)) != nil else {
             if let fallback { openAddress(fallback, opening: commit.opening) }

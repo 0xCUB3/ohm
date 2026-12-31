@@ -10,7 +10,7 @@ public sealed partial class BrowserContractsTests {
     #region Actions - Typed palette
 
     /// The ranker still leads with its best match. Tab uses a shortcut before a suffix
-    /// and a weaker match after it.
+    /// and never the start of one.
     [Fact]
     public void PaletteMatchesKeepsTheLeadAndChoosesTabForTheCurrentEdit() {
         var shown = Guid.NewGuid();
@@ -30,7 +30,7 @@ public sealed partial class BrowserContractsTests {
 
         var prefix = device.Query(Matching(origin, "y"));
         Assert.IsType<PaletteAcceptMove>(prefix.Tab.WithCompletion);
-        Assert.IsType<PaletteProviderMove>(prefix.Tab.WithoutCompletion);
+        Assert.IsType<PaletteNextMove>(prefix.Tab.WithoutCompletion);
         Assert.IsType<PaletteScopeMove>(device.Query(Matching(origin, "@history")).Tab.WithoutCompletion);
 
         var preferences = AppPreferences.Default with { Palette = PalettePreferences.Default with { SearchesSitesWithTab = false } };
@@ -41,6 +41,74 @@ public sealed partial class BrowserContractsTests {
         Assert.IsType<PaletteNextMove>(tabOff.Tab.WithoutCompletion);
         var entry = Assert.IsType<PaletteProviderMove>(device.Query(Matching(origin, "$yt cats")).Entry);
         Assert.Equal("cats", entry.Text);
+    }
+
+    /// Tab searches a site only when the whole text names it, and leaves loose starts, words of a
+    /// search and assistants alone.
+    [Theory]
+    [InlineData("yt", "youTube")]
+    [InlineData("YouTube", "youTube")]
+    [InlineData("x", "x")]
+    [InlineData("github.com", "gitHub")]
+    [InlineData("$claude", "claude")]
+    [InlineData("y", null)]
+    [InlineData("apple", null)]
+    [InlineData("chat", null)]
+    [InlineData("news", null)]
+    [InlineData("youtube ", null)]
+    [InlineData("youtube keeps buffering", null)]
+    [InlineData("claude", null)]
+    [InlineData("chatgpt.com", null)]
+    public void PaletteTabSearchesOnlyASiteTheWholeTextNames(string text, string? provider) {
+        var (session, space) = PaletteSession([]);
+        using var device = new TestDevice(session);
+        var window = device.Open(space);
+        var origin = new PaletteOrigin(window, space, device.Tab(window, space), null, PaletteSurface.Location);
+
+        var tab = device.Query(Matching(origin, text)).Tab;
+
+        Assert.Equal(provider, (tab.WithoutCompletion as PaletteProviderMove)?.Provider.Name);
+        Assert.Equal(provider, (tab.WithCompletion as PaletteProviderMove)?.Provider.Name);
+    }
+
+    /// The site a completion shows wins Tab over a shortcut the text also spells, and only while it shows.
+    [Theory]
+    [InlineData("yout", "youTube", null)]
+    [InlineData("gi", "gitHub", "googleImages")]
+    [InlineData("cl", null, null)]
+    public void PaletteTabSearchesTheSiteACompletionShows(string text, string? completed, string? typed) {
+        var shown = Guid.NewGuid();
+        var (session, space) = PaletteSession([
+            OpenTab(shown, "Home", "https://home.example/"),
+            OpenTab(Guid.NewGuid(), "Videos", "https://www.youtube.com/"),
+            OpenTab(Guid.NewGuid(), "Code", "https://github.com/"),
+            OpenTab(Guid.NewGuid(), "Assistant", "https://claude.ai/")]);
+        using var device = new TestDevice(session);
+        var window = device.Open(space, (space, shown));
+
+        var frame = device.Query(Matching(new(window, space, shown, null, PaletteSurface.Location), text));
+
+        Assert.NotNull(frame.Continuation);
+        Assert.Equal(completed, (frame.Tab.WithCompletion as PaletteProviderMove)?.Provider.Name);
+        Assert.Equal(typed, (frame.Tab.WithoutCompletion as PaletteProviderMove)?.Provider.Name);
+    }
+
+    /// A website's name before more words offers its search below the ordinary one, which Return still runs.
+    [Theory]
+    [InlineData("youtube lofi beats", "https://www.youtube.com/results?search_query=lofi%20beats")]
+    [InlineData("x lofi beats", null)]
+    [InlineData("claude lofi beats", null)]
+    [InlineData("lofi beats youtube", null)]
+    public void PaletteOffersAWebsitesSearchBelowTheOrdinaryOne(string text, string? address) {
+        var (session, space) = PaletteSession([]);
+        using var device = new TestDevice(session);
+        var window = device.Open(space);
+        var origin = new PaletteOrigin(window, space, device.Tab(window, space), null, PaletteSurface.Location);
+
+        var rows = Ranked(device.Query(Matching(origin, text))).Where(row => row.Row.Kind == PaletteRowKind.Search).ToList();
+
+        Assert.Equal(text, rows[0].Row.Subtitle);
+        Assert.Equal(address, rows.Skip(1).SingleOrDefault()?.Row.Address);
     }
 
     /// A provider chip retains its action when the Space trigger is on and Tab does not enter it.
