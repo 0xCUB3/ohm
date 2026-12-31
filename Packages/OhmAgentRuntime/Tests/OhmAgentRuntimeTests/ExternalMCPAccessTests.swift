@@ -40,6 +40,7 @@ private actor DevToolsBridge: StubOhmBrowserBridge {
         screenshotPNG = data
         slowScreenshots = slow
     }
+    func forgetScreenshots() { (screenshotStarted, screenshotCancelled) = (false, false) }
     func listTabs(includePrivate: Bool) async -> [AgentTabSummary] {
         [localTab, remoteTab] + (includePrivate ? [privateTab] : [])
     }
@@ -561,10 +562,10 @@ struct ExternalClientAccessTests {
     }
 
     @Test(
-        "interruptInFlightRequestsForSteer cancels and replies to blocked tool calls while keeping the socket open"
-    )
-    func interruptInFlightForSteer() async throws {
-        try await withTempDir("steer-interrupt") { dir in
+        "A tool call Ohm interrupts is cancelled and answered on the open socket, while one the client cancels is not",
+        arguments: ["steered_by_user", "stopped_by_user"])
+    func interruptedCallsAreAnswered(kind: String) async throws {
+        try await withTempDir("interrupt") { dir in
             let socketURL = dir.appendingPathComponent("mcp.sock")
             let browser = DevToolsBridge()
             await browser.setScreenshot(makePNG(width: 8, height: 8), slow: true)
@@ -574,34 +575,48 @@ struct ExternalClientAccessTests {
 
             let fd = try connectRaw(socketURL.path)
             defer { close(fd) }
-            let nonce = await server.sessionNonce
-            _ = try await rawRPC(fd, ["jsonrpc": "2.0", "id": 1, "method": "ohm_auth", "params": ["nonce": nonce]])
-            var request = try JSONSerialization.data(withJSONObject: [
-                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                "params": ["name": "browser_screenshot", "arguments": [String: Any]()],
-            ])
-            request.append(0x0A)
-            _ = OhmMCPStdioBridge.writeAll(fd: fd, data: request)
+            try await authenticate(fd, on: server)
+            func send(_ message: [String: Any]) throws {
+                var line = try JSONSerialization.data(withJSONObject: message)
+                line.append(0x0A)
+                _ = OhmMCPStdioBridge.writeAll(fd: fd, data: line)
+            }
+            func call(_ id: Int) throws {
+                try send([
+                    "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                    "params": ["name": "browser_screenshot", "arguments": [String: Any]()],
+                ])
+            }
+            try call(1)
             await waitUntil { await browser.screenshotStarted }
+            try send(["jsonrpc": "2.0", "method": "notifications/cancelled", "params": ["requestId": 1]])
+            await waitUntil { await browser.screenshotCancelled }
+            await browser.forgetScreenshots()
 
-            let priorTokens = await server.inFlightToolTokens()
-            #expect(priorTokens.count == 1)
-            await server.interruptInFlightRequestsForSteer(tokens: priorTokens)
-            let reply = try #require(await readLineOffPool(fd).flatMap(OhmJSON.parseObject))
-            let payload = try #require(OhmJSON.parseObject(toolText(reply)))
-            #expect(reply["id"] as? Int == 2 && isToolError(reply))
-            #expect(payload["kind"] as? String == "steered_by_user")
-            #expect((payload["message"] as? String)?.contains("check current state before retrying") == true)
+            try call(2)
+            await waitUntil { await browser.screenshotStarted }
+            let tokens = await server.inFlightToolTokens()
+            #expect(tokens.count == 1)
+            if kind == "steered_by_user" {
+                await server.interruptInFlightRequestsForSteer(tokens: tokens)
+            } else {
+                await server.cancelAllInFlightRequests()
+            }
+            #expect(!server.hasActiveRequests)
             await waitUntil { await browser.screenshotCancelled }
             #expect(await browser.screenshotCancelled, "the wedged tool task is cancelled")
 
-            let next = try await rawRPC(
-                fd,
-                [
-                    "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-                    "params": ["name": "browser_tabs", "arguments": [String: Any]()],
-                ])
-            #expect(next["id"] as? Int == 3 && !isToolError(next), "the persistent socket stays usable after steer")
+            // The next request makes sure there is a line to read even when the interrupted call goes unanswered.
+            try send([
+                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": ["name": "browser_tabs", "arguments": [String: Any]()],
+            ])
+            let reply = try #require(await readLineOffPool(fd).flatMap(OhmJSON.parseObject))
+            #expect(reply["id"] as? Int == 2 && isToolError(reply), "only the call Ohm interrupted is answered")
+            let payload = try #require(OhmJSON.parseObject(toolText(reply)))
+            #expect(payload["kind"] as? String == kind)
+            let next = try #require(await readLineOffPool(fd).flatMap(OhmJSON.parseObject))
+            #expect(next["id"] as? Int == 3 && !isToolError(next), "the persistent socket stays usable")
         }
     }
 
