@@ -81,11 +81,6 @@ extension BrowserPlatformPage {
         in webView: WKWebView,
         decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
     ) {
-        if let url = navigationAction.cookielessPageURL {
-            decisionHandler(.cancel)
-            loadWithCookies(url, in: webView)
-            return
-        }
         let sourcePresentation = linkSourcePresentation(for: navigationAction, in: webView)
         // The core decides what the link does, as it does for Chromium's.
         // Non-user-activated navigations always load in place, so skip the
@@ -118,6 +113,13 @@ extension BrowserPlatformPage {
             if navigationAction.navigationType == .linkActivated {
                 navigationHistory.recordLink(to: navigationAction.request.url, in: webView.backForwardList)
             }
+            if let url = addressToReopen(for: navigationAction) {
+                decisionHandler(.cancel)
+                // The network's answer replaces the redirect WebKit kept. The
+                // cancelled navigation fails late, and must not end this one.
+                activeNavigation = webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
+                return
+            }
             let url = navigationAction.request.url
             prepareStorefront(for: url)
             let isBackForward = navigationAction.navigationType == .backForward
@@ -145,13 +147,24 @@ extension BrowserPlatformPage {
         decisionHandler(.allow)
     }
 
-    /// Loads `url` in place of a navigation that would have asked for it
-    /// without cookies. It asks the network, whose redirects WebKit limits: a
-    /// cached one could send the page round in circles.
-    private func loadWithCookies(_ url: URL, in webView: WKWebView) {
-        navigationHistory.redirectLink(to: url)
-        // The cancelled navigation fails late, and must not end this one.
-        activeNavigation = webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
+    /// The address to open again when `navigationAction` follows a redirect
+    /// without cookies, or nil to let it go on. WebKit keeps a permanent
+    /// redirect together with the request that met it, so one a script fetched
+    /// without cookies, as YouTube's does youtube.com, later sends a visit on
+    /// without them too, and the site opens signed out. WebKit fixed this in
+    /// 326614@main, so this can go once every system Ohm runs on has that.
+    ///
+    /// Only an address Ohm opened starts again, and only once. One a page
+    /// chose goes on as it is: opened as Ohm's own, it would get cookies its
+    /// site withholds from other sites' links.
+    private func addressToReopen(for navigationAction: WKNavigationAction) -> URL? {
+        let request = navigationAction.request
+        if !request.httpShouldHandleCookies, navigationAction.navigationType == .other {
+            return navigationHistory.takeOpening()
+        }
+        let isOpening = request.httpMethod == "GET" && request.url == appInitiatedURL
+        navigationHistory.recordOpening(of: isOpening ? request.url : nil)
+        return nil
     }
 
     /// Opens a link's request in a new tab of the Space the page belongs to.
@@ -448,19 +461,5 @@ extension BrowserPlatformPage {
                 self?.receiveWebAuthnScriptMessage($0)
             }
         }
-    }
-}
-
-extension WKNavigationAction {
-    /// The address of a page WebKit would ask for without cookies, or nil when
-    /// it sends them. WebKit keeps a permanent redirect together with the
-    /// request that met it, so one a script fetched without cookies, as
-    /// YouTube's does youtube.com, later sends a visit on without them too.
-    /// The site then opens signed out, and reloading repeats the request.
-    fileprivate var cookielessPageURL: URL? {
-        guard targetFrame?.isMainFrame == true, !request.httpShouldHandleCookies, request.httpMethod == "GET",
-            let url = request.url, url.webScheme != nil
-        else { return nil }
-        return url
     }
 }

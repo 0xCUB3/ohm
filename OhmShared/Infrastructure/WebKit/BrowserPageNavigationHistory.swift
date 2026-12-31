@@ -35,6 +35,8 @@ struct BrowserPageNavigationHistory {
     private var currentIndex = 0
     private var pendingLinkURL: URL?
     private var pendingLinkSource: ObjectIdentifier?
+    /// The address Ohm opened, until its page commits.
+    private var openingURL: URL?
     private(set) var backItems: [WKBackForwardListItem] = []
     private(set) var forwardItems: [WKBackForwardListItem] = []
     /// The identity each entry kept takes in the core, made when the entry
@@ -118,6 +120,16 @@ struct BrowserPageNavigationHistory {
         pendingLinkSource = nil
     }
 
+    mutating func recordOpening(of url: URL?) {
+        openingURL = url
+    }
+
+    /// Gives up the address Ohm opened, so that it starts again only once.
+    mutating func takeOpening() -> URL? {
+        defer { openingURL = nil }
+        return openingURL
+    }
+
     private static func matchesPendingLink(_ committed: URL, pending: URL) -> Bool {
         if committed == pending { return true }
         guard let lhs = URLComponents(url: committed, resolvingAgainstBaseURL: false),
@@ -147,6 +159,7 @@ struct BrowserPageNavigationHistory {
     /// the page already showed keeps them, including forward entries.
     mutating func documentDidCommit(in list: WKBackForwardList) {
         synchronize(with: list)
+        openingURL = nil
         defer { arrivals = [] }
         guard let current = list.currentItem, arrivals.contains(ObjectIdentifier(current)) else { return }
         let nativeBack = list.backList
