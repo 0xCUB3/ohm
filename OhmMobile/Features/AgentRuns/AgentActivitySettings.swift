@@ -80,6 +80,7 @@ struct AgentActivitySettings: Codable, Hashable, Sendable {
     static let standard = AgentActivitySettings()
     static let storageKey = "ohm.liveActivity.settings"
     static let engagedChatsKey = "ohm.liveActivity.engagedChats"
+    private static let pairedMacsKey = "ohm.agentNotifications.pairedMacs"
     private static let sharedPreferenceService = "app.ohm.browser.preferences"
 
     // MARK: - Variables
@@ -193,33 +194,40 @@ struct AgentActivitySettings: Codable, Hashable, Sendable {
     }
 
     /// Reads the shared Keychain copy written by OhmMobile so extensions apply the same privacy choices.
-    static func loadShared() -> AgentActivitySettings {
+    static func loadShared() -> AgentActivitySettings { sharedValue(for: storageKey) ?? .standard }
+
+    func writeShared() { Self.writeShared(self, for: Self.storageKey) }
+
+    /// The extension shares the account's CloudKit zone but only this device's pairings can call here.
+    static var sharedMacIDs: Set<UUID>? { sharedValue(for: pairedMacsKey) }
+
+    static func shareMacIDs(_ ids: Set<UUID>) { writeShared(ids, for: pairedMacsKey) }
+
+    private static func sharedValue<Value: Decodable>(for key: String) -> Value? {
         #if os(iOS)
             let query: [CFString: Any] = [
                 kSecClass: kSecClassGenericPassword,
                 kSecAttrService: sharedPreferenceService,
-                kSecAttrAccount: storageKey,
+                kSecAttrAccount: key,
                 kSecReturnData: true,
                 kSecMatchLimit: kSecMatchLimitOne,
             ]
             var item: CFTypeRef?
             let status = SecItemCopyMatching(query as CFDictionary, &item)
-            guard status == errSecSuccess, let data = item as? Data,
-                let decoded = try? JSONDecoder().decode(AgentActivitySettings.self, from: data)
-            else { return .standard }
-            return decoded
+            guard status == errSecSuccess, let data = item as? Data else { return nil }
+            return try? JSONDecoder().decode(Value.self, from: data)
         #else
-            return .standard
+            return nil
         #endif
     }
 
-    func writeShared() {
+    private static func writeShared(_ value: some Encodable, for key: String) {
         #if os(iOS)
-            guard let data = try? JSONEncoder().encode(self) else { return }
+            guard let data = try? JSONEncoder().encode(value) else { return }
             let query: [CFString: Any] = [
                 kSecClass: kSecClassGenericPassword,
                 kSecAttrService: Self.sharedPreferenceService,
-                kSecAttrAccount: Self.storageKey,
+                kSecAttrAccount: key,
             ]
             let attributes: [CFString: Any] = [
                 kSecValueData: data,

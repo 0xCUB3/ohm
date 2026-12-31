@@ -148,6 +148,32 @@ final class AgentBellTests: XCTestCase {
         XCTAssertEqual(ask.preferredPlacement(for: tabChat.id), .sidebar)
     }
 
+    @MainActor
+    func testReadingOnTheHostOrAPeerRetiresTheCallAfterTheReaderLeaves() throws {
+        let intelligence = OhmIntelligence(local: { _, _ in nil }, hosting: { _, _ in nil })
+        let ask = intelligence.ask
+        let turn = BrowserAskTurn(id: UUID(), prompt: "Go", reply: "Done", state: .done, finishedAt: .now)
+        ask.threads = [BrowserAskThread(id: chat, title: "", turns: [turn], hasUnread: true)]
+        func report() throws -> AgentRun {
+            try XCTUnwrap(AgentRun(try XCTUnwrap(ask.threadMetadata(chat)), in: ask, isHidden: false))
+        }
+
+        let surface = UUID()
+        ask.isPersonHere = false
+        ask.setViewedThread(chat, forSurface: surface)
+        XCTAssertTrue(try report().calls)
+        ask.isPersonHere = true
+        ask.setViewedThread(nil, forSurface: surface)
+        XCTAssertFalse(try report().calls)
+
+        ask.markUnread(chat)
+        XCTAssertTrue(try report().calls)
+        let peer = UUID()
+        ask.setViewedThreads([chat], onDevice: peer)
+        ask.setViewedThreads([], onDevice: peer)
+        XCTAssertFalse(try report().calls)
+    }
+
     func testAQuestionAndAnOutcomeEachRingOnce() {
         let (turn, first, second) = (UUID(), UUID(), UUID())
         XCTAssertFalse(rings(.running, turn))
@@ -157,6 +183,26 @@ final class AgentBellTests: XCTestCase {
         XCTAssertTrue(rings(.needsYou, turn, question: second))
         XCTAssertTrue(rings(.finished, turn))
         XCTAssertFalse(rings(.finished, turn))
+    }
+
+    func testOnlyAReportingOrUnlinkedMacCanRetireItsRunningTurn() {
+        let first = UUID()
+        let other = UUID()
+        let running = AgentRun(
+            id: chat, turnID: UUID(), macID: first, state: .running, startedAt: .now, changedAt: .now)
+        var finished = running
+        finished.state = .finished
+        XCTAssertTrue(bell.rings(for: [running], reporting: [first]).isEmpty)
+        XCTAssertTrue(bell.rings(for: [], reporting: [other], linked: [first, other]).isEmpty)
+        XCTAssertEqual(bell.rings(for: [finished], reporting: [first]), [finished])
+
+        XCTAssertTrue(bell.rings(for: [running], reporting: [first]).isEmpty)
+        XCTAssertTrue(bell.rings(for: [], reporting: [first]).isEmpty)
+        XCTAssertTrue(bell.rings(for: [finished], reporting: [first]).isEmpty)
+
+        XCTAssertTrue(bell.rings(for: [running], reporting: [first]).isEmpty)
+        XCTAssertTrue(bell.rings(for: [], reporting: [other], linked: [other]).isEmpty)
+        XCTAssertTrue(bell.rings(for: [finished], reporting: [first]).isEmpty)
     }
 
     func testPrivateInputCallsOnceWithoutAnApprovalID() {

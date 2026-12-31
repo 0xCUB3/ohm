@@ -47,7 +47,7 @@ struct OhmMobileApp: App {
         .onChange(of: OhmAIFeatures.shared.isEnabled) {
             launch.value?.agentRuns.setOnScreen(scenePhase == .active)
         }
-        .backgroundTask(.appRefresh(MobileAgentRuns.refreshTask)) { await MobileAgentRuns.current?.refresh() }
+        .backgroundTask(.appRefresh(MobileAgentRuns.refreshTask)) { _ = await MobileAgentRuns.refreshInBackground() }
         .commands {
             if let application = launch.value {
                 MobileBrowserCommands(shortcuts: application.shortcuts)
