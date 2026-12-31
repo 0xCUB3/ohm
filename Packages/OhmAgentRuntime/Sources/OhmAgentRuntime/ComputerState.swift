@@ -528,13 +528,14 @@ public enum ComputerPaymentWeigher {
         let check = AgentPaymentCheck(url: "", title: windowTitle, text: shownText, hasCardFields: hasCardFields)
         if controls.isEmpty { return check.pays(action: "click", text: nil, control: nil) }
         // AX can put the only label on a child of an otherwise unnamed control.
-        var insideAction = false
+        var actionRole: String?
         for control in controls.reversed() {
-            if ["button", "menuitem", "menubutton", "link"].contains(control.role) { insideAction = true }
+            if ["button", "menuitem", "menubutton", "link"].contains(control.role) { actionRole = control.role }
             guard !control.name.isEmpty else { continue }
-            let target =
-                insideAction && ["statictext", "img", "heading", "group"].contains(control.role)
-                ? AgentPaymentCheck.Control(name: control.name, role: "button", isSubmit: control.isSubmit) : control
+            var target = control
+            if let actionRole, ["statictext", "img", "heading", "group"].contains(control.role) {
+                target = AgentPaymentCheck.Control(name: control.name, role: actionRole, isSubmit: control.isSubmit)
+            }
             if check.pays(action: "click", text: nil, control: target) { return true }
         }
         return false

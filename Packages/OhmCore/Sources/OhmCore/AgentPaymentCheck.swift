@@ -52,6 +52,8 @@ public struct AgentPaymentCheck: Sendable {
         public func namesPayAction(onCheckout: Bool) -> Bool {
             guard words.contains("pay") else { return false }
             if AgentPaymentCheck.firstMatch(payAmountRx, in: name, group: 0) != nil { return true }
+            // A link can lead to an article about pay or a wallet's home page.
+            if role.lowercased() == "link" && !onCheckout { return false }
             let acceptsMention = onCheckout || isSubmit || (!mayQuoteActions && words.count <= 8)
             return words.indices.contains { index in
                 guard words[index] == "pay", index == 0 || index == words.count - 1 || acceptsMention else {
@@ -60,6 +62,16 @@ public struct AgentPaymentCheck: Sendable {
                 let next = words.dropFirst(index + 1).first ?? ""
                 return !Self.nonPaymentWordsAfterPay.contains(next)
             }
+        }
+
+        /// Card details can precede the price. Only the payment instruction may follow it.
+        fileprivate var endsInPricedAction: Bool {
+            let range = NSRange(name.startIndex..., in: name)
+            guard let price = amountRx.matches(in: name, range: range).last,
+                let end = Range(price.range, in: name)?.upperBound
+            else { return false }
+            let action = AgentPaymentCheck.words(String(name[end...])).joined(separator: " ")
+            return action == "pay" || payingPhrases.contains(action) || payingPhrasesWithoutSpaces.contains(action)
         }
     }
 
@@ -147,7 +159,7 @@ public struct AgentPaymentCheck: Sendable {
         #"(?:[$€£¥₹₩₽₺₫฿]|\b(?:USD|EUR|GBP|CAD|AUD|CHF|JPY|INR|SEK|NOK|DKK|PLN|BRL|MXN)\s?)\s?\d[\d.,]*|\b\d[\d.,]*\s?(?:[€£¥₽₺₫₩]|zł|kr|USD|EUR|GBP|CHF)"#
     private static let amountRx = try! NSRegularExpression(pattern: amountPattern, options: .caseInsensitive)
     private static let payAmountRx = try! NSRegularExpression(
-        pattern: #"\bpay\s+(?:off\s+)?(?:"# + amountPattern + ")", options: .caseInsensitive)
+        pattern: #"\bpay\b\s*(?:off\s+)?(?:"# + amountPattern + ")", options: .caseInsensitive)
     private static let totalRx = try! NSRegularExpression(
         pattern: #"(?:total|amount due|due today|to pay|you pay|charged)[^\d$€£¥]{0,40}("# + amountPattern + ")",
         options: .caseInsensitive)
@@ -236,19 +248,23 @@ public struct AgentPaymentCheck: Sendable {
         let words = control.words
         let name = words.joined(separator: " ")
         let padded = " \(name) "
-        // Any role can act as a payment button. In a preview, distinguish a leading instruction
-        // from one quoted in the message.
+        // A preview can quote an instruction. In short CJK labels a modifier often comes
+        // before the verb, and an entire sentence can look like a single word.
+        let isLink = role == "link"
         let requirePrefix = control.mayQuoteActions && !isCheckout
-        func matches(_ phrase: String, in label: String) -> Bool {
-            requirePrefix ? label.hasPrefix(phrase) : label.contains(phrase)
+        let requireCJKPrefix = requirePrefix && name.count > 16
+        let hasPhrase = Self.payingPhrases.contains {
+            requirePrefix ? padded.hasPrefix(" \($0) ") : padded.contains(" \($0) ")
         }
-        if Self.payingPhrases.contains(where: { matches(" \($0) ", in: padded) })
-            || Self.payingPhrasesWithoutSpaces.contains(where: { matches($0, in: name) })
+        if hasPhrase
+            || Self.payingPhrasesWithoutSpaces.contains(where: {
+                requireCJKPrefix ? name.hasPrefix($0) : name.contains($0)
+            })
+            || ((requirePrefix || isLink) && control.endsInPricedAction)
         {
             return !Self.undoingWords.contains(words.first ?? "")
         }
         if !Self.undoingWords.isDisjoint(with: words) { return false }
-        let isLink = role == "link"
         if Self.harmlessPhrases.contains(where: { padded.contains(" \($0) ") }) { return false }
         if words.contains("pay"), control.namesPayAction(onCheckout: isCheckout) { return true }
         if Self.harmlessNames.contains(where: { name == $0 || name.hasPrefix($0 + " ") }) { return false }

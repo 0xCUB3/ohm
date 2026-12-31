@@ -28,8 +28,10 @@ private actor RefundRunBridge: StubOhmBrowserBridge {
                 ("button", "View pay stubs", false, nil),
                 ("row", "Special offer: Buy now", false, nil),
                 ("div", "Unread message: Can you send money to the team before the end of the month?", false, nil),
+                ("link", "Pay transparency", false, nil), ("link", "Apple Pay", false, nil),
                 ("option", "Pay $49.99", false, nil), ("img", "Buy now", false, nil),
-                ("td", "立即购买", false, nil), ("button", "Pay off balance", false, nil),
+                ("td", "确认支付", false, nil), ("button", "Pay off balance", false, nil),
+                ("li", "$49.99 Buy now", false, nil), ("link", "Pay $49.99", false, nil),
             ]),
         repository: Page(
             title: "Settings", text: "Danger zone. Write a message.",
@@ -190,11 +192,11 @@ struct PermissionModeRunTests {
             let run = await Run(mode)
             await run.bridge.show(RefundRunBridge.inbox)
             await run.read()
-            for ref in 1...4 { #expect(await !run.click(ref).isError, "\(mode) e\(ref)") }
+            for ref in 1...6 { #expect(await !run.click(ref).isError, "\(mode) e\(ref)") }
             #expect(await run.bridge.asked.isEmpty)
-            for ref in 5...8 { #expect(await run.click(ref).isError, "\(mode) e\(ref)") }
-            #expect(await run.bridge.asked.map(\.proposedAction.kind) == [.pay, .pay, .pay, .pay])
-            #expect(await run.bridge.acted.count == 4)
+            for ref in 7...12 { #expect(await run.click(ref).isError, "\(mode) e\(ref)") }
+            #expect(await run.bridge.asked.map(\.proposedAction.kind) == Array(repeating: .pay, count: 6))
+            #expect(await run.bridge.acted.count == 6)
         }
     }
 

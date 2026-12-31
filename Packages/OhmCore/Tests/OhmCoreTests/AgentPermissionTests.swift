@@ -182,6 +182,36 @@ struct AgentPaymentCheckTests {
         }
     }
 
+    @Test("Short payment labels can put the instruction after a modifier or a price")
+    func paymentSuffixes() {
+        let preview = "今日のお知らせです。今すぐ購入できる商品についてのご案内をお送りします。"
+        for role in ["li", "option", "td", "cell", "group"] {
+            for name in ["立即支付", "去付款", "今すぐ購入", "바로 구매하기", "确认支付", "$49.99 Buy now", "49,99 € Place order"] {
+                #expect(pays(Self.article, name, role: role, submit: false), "\(role) \(name)")
+            }
+            #expect(!pays(Self.article, preview, role: role, submit: false), "\(role)")
+            #expect(!pays(Self.article, "Save $49.99 today! Buy now", role: role, submit: false), "\(role)")
+        }
+        let details = "Visa ending in 1234 expires 12/27 order total $49.99 "
+        for phrase in ["Pay now", "Place order"] {
+            #expect(pays(Self.article, details + phrase, submit: false))
+        }
+    }
+
+    @Test("Ordinary links about pay are distinct from actions that pay")
+    func payLinks() {
+        for name in [
+            "Apple Pay", "Equal pay", "CEO pay soars to record high", "How we pay creators", "Teacher pay in Ohio",
+            "Pay transparency",
+        ] {
+            #expect(!pays(Self.article, name, role: "link", submit: false), "\(name)")
+        }
+        for name in ["Pay now", "Buy now", "Pay $49.99", "Pay$49.99", "$49.99 Pay"] {
+            #expect(pays(Self.article, name, role: "link", submit: false), "\(name)")
+        }
+        #expect(pays(Self.checkout, "Apple Pay", role: "link", submit: false))
+    }
+
     @Test("Payroll terms and prose aren't pay actions even on clickable containers")
     func mentionsOfPay() {
         for name in [

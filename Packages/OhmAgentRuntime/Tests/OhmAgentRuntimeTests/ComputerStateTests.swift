@@ -207,6 +207,11 @@ struct ComputerStateTests {
             let action = AgentPaymentCheck.Control(name: "", role: role, isSubmit: false)
             #expect(ComputerPaymentWeigher.pays(clicking: [label, group, group, group, action, cell, row]), "\(role)")
         }
+        let link = AgentPaymentCheck.Control(name: "", role: "link", isSubmit: false)
+        let wallet = AgentPaymentCheck.Control(name: "Apple Pay", role: "statictext", isSubmit: false)
+        let amount = AgentPaymentCheck.Control(name: "Pay $49.99", role: "img", isSubmit: false)
+        #expect(!ComputerPaymentWeigher.pays(clicking: [wallet, group, link]))
+        #expect(ComputerPaymentWeigher.pays(clicking: [amount, group, link]))
         for role in ["heading", "statictext", "img", "cell", "group", "menuitem"] {
             let action = AgentPaymentCheck.Control(name: "Buy now", role: role, isSubmit: false)
             #expect(ComputerPaymentWeigher.pays(clicking: [action, group, row]), "\(role)")
