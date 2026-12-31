@@ -1698,7 +1698,7 @@ public enum ProbeScript {
             const origin = originForDocument(el.ownerDocument, 'null'), fingerprint = fingerprintFor(el, role);
             map.set(raw, { el, fingerprint, origin, frameID: 0, frameChain: chain });
             return { raw, generation: gen, frameID: 0, elementIndex: last + 1, role, tag: el.tagName.toLowerCase(), origin, fingerprint,
-            name: clean(el.getAttribute('aria-label') || el.getAttribute('title')).slice(0, 80), rect: { x: r.x, y: r.y, width: r.width, height: r.height } };
+            name: clean(el.getAttribute('aria-label') || el.getAttribute('alt') || el.getAttribute('title')).slice(0, 80), rect: { x: r.x, y: r.y, width: r.width, height: r.height } };
             })()
         """
     }
@@ -1754,6 +1754,7 @@ public enum ProbeScript {
             const tag = node.tagName.toLowerCase();
             if (SKIP_TAGS.has(tag) || tag === 'input' || tag === 'textarea' || tag === 'select') return '';
             if (isSensitiveElement(node)) return REDACTED;
+            if (tag === 'img') return clean(node.getAttribute('alt'));
             let out = '';
             for (const c of node.childNodes) {
             const p = safeLabelText(c);

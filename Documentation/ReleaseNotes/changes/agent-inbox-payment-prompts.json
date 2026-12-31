@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "agent-inbox-payment-prompts",
+      "category": "fixed",
+      "message": "Opening an email about pay periods no longer prompts you to approve a payment in Ohm.",
+      "platforms": ["mac"]
+    }
+  ]
+}

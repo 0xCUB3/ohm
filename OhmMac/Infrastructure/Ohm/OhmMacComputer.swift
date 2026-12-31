@@ -1068,15 +1068,24 @@ final class OhmMacComputer: Sendable {
             let name =
                 Self.string(el, kAXTitleAttribute) ?? Self.string(el, kAXDescriptionAttribute)
                 ?? ((isSec || isField) ? nil : Self.string(el, kAXValueAttribute)) ?? ""
+            let paymentRole =
+                switch role {
+                case _ where isField: "textbox"
+                case kAXPopUpButtonRole: "button"
+                case kAXRadioButtonRole: "radio"
+                case kAXImageRole: "img"
+                default: role.hasPrefix("AX") ? String(role.dropFirst(2)).lowercased() : role.lowercased()
+                }
             return AgentPaymentCheck.Control(
-                name: name, role: isField ? "textbox" : role == "AXLink" ? "link" : "button",
+                name: name, role: paymentRole,
                 isSubmit: defaultBtn.map { CFEqual(el, $0) } ?? false)
         }
 
         func weighClick(on el: AXUIElement?) -> ([String], Bool) {
             var controls: [AgentPaymentCheck.Control] = []
             var cursor = el
-            for _ in 0..<4 {
+            // A button label can be several groups deep. Bound the walk for malformed AX trees.
+            for _ in 0..<12 {
                 guard let current = cursor, let role = Self.string(current, kAXRoleAttribute),
                     role != kAXWindowRole, role != "AXWebArea"
                 else { break }

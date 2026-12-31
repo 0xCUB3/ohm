@@ -518,7 +518,7 @@ public struct ComputerStateStore: Sendable {
 public enum ComputerPaymentWeigher {
     // MARK: - Actions
 
-    /// Checks whether clicking `controls` (target + up to 3 ancestors, leaf first) pays in a window showing `shownText`.
+    /// Checks whether clicking `controls` (target and ancestors, leaf first) pays in a window showing `shownText`.
     public static func pays(
         clicking controls: [AgentPaymentCheck.Control],
         windowTitle: String = "",
@@ -527,7 +527,18 @@ public enum ComputerPaymentWeigher {
     ) -> Bool {
         let check = AgentPaymentCheck(url: "", title: windowTitle, text: shownText, hasCardFields: hasCardFields)
         if controls.isEmpty { return check.pays(action: "click", text: nil, control: nil) }
-        return controls.contains { !$0.name.isEmpty && check.pays(action: "click", text: nil, control: $0) }
+        // AX can put the only label on a child of an otherwise unnamed control.
+        var actionRole: String?
+        for control in controls.reversed() {
+            if ["button", "menuitem", "menubutton", "link"].contains(control.role) { actionRole = control.role }
+            guard !control.name.isEmpty else { continue }
+            var target = control
+            if let actionRole, ["statictext", "img", "heading", "group"].contains(control.role) {
+                target = AgentPaymentCheck.Control(name: control.name, role: actionRole, isSubmit: control.isSubmit)
+            }
+            if check.pays(action: "click", text: nil, control: target) { return true }
+        }
+        return false
     }
 
     /// Checks whether pressing Return/Enter/Space (or typing a newline) pays given focused and default buttons.

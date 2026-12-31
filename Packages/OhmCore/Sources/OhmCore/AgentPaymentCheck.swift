@@ -9,14 +9,66 @@ public struct AgentPaymentCheck: Sendable {
 
     /// The control an action works on, as the page names it.
     public struct Control: Sendable {
+        // MARK: - Static Variables
+
+        /// PageProbe uses the tag name when there's no explicit role.
+        private static let contentRoles: Set<String> = [
+            "option", "listitem", "row", "treeitem", "gridcell", "cell", "tab", "radio", "article", "document",
+            "paragraph", "note", "region", "statictext", "group", "list", "outline", "table", "li", "tr", "td", "th",
+        ]
+        private static let nonPaymentWordsAfterPay: Set<String> = [
+            "period", "periods", "stub", "stubs", "rate", "scale", "scales", "grade", "grades", "date", "dates",
+            "day", "days", "slip", "slips", "check", "checks", "raise", "raises", "cut", "cuts", "gap", "gaps",
+            "equity", "wall", "walls", "attention", "transparency",
+        ]
+
+        // MARK: - Variables
+
         public let name: String
         public let role: String
         public let isSubmit: Bool
+        fileprivate let words: [String]
+
+        /// Message rows can quote a button. A long preview can also be exposed as a button or link.
+        /// Selector results truncate names at 80 characters. Submits include confirmation dialogs,
+        /// whose entire question matters.
+        public var mayQuoteActions: Bool {
+            !isSubmit && (Self.contentRoles.contains(role.lowercased()) || words.count > 12 || name.count >= 80)
+        }
+
+        // MARK: - Initializers
 
         public init(name: String, role: String, isSubmit: Bool) {
             self.name = name
             self.role = role
             self.isSubmit = isSubmit
+            words = AgentPaymentCheck.words(name)
+        }
+
+        // MARK: - Checking Actions
+
+        /// Pay can start an instruction, end a wallet name or follow card details. Payroll terms remain
+        /// descriptive even when the page also shows a receipt.
+        public func namesPayAction(onCheckout: Bool) -> Bool {
+            guard words.contains("pay") else { return false }
+            let acceptsMention = onCheckout || isSubmit || (!mayQuoteActions && words.count <= 8)
+            return words.indices.contains { index in
+                guard words[index] == "pay", index == 0 || index == words.count - 1 || acceptsMention else {
+                    return false
+                }
+                let next = words.dropFirst(index + 1).first ?? ""
+                return !Self.nonPaymentWordsAfterPay.contains(next)
+            }
+        }
+
+        /// Card details can precede the price. Only the payment instruction may follow it.
+        fileprivate var endsInPricedAction: Bool {
+            let range = NSRange(name.startIndex..., in: name)
+            guard let price = actionPriceRx.matches(in: name, range: range).last,
+                let end = Range(price.range, in: name)?.upperBound
+            else { return false }
+            let action = AgentPaymentCheck.words(String(name[end...])).joined(separator: " ")
+            return action == "pay" || payingPhrases.contains(action) || payingPhrasesWithoutSpaces.contains(action)
         }
     }
 
@@ -46,7 +98,7 @@ public struct AgentPaymentCheck: Sendable {
         "購入", "注文を確定", "支払", "お支払", "立即购买", "支付", "付款", "提交订单", "立即購買", "구매하기", "결제",
     ]
     /// Commits money when it starts a button's name, but is a plain word in a link such as "Buy online".
-    private static let payingVerbs = ["pay", "buy", "purchase", "donate", "tip", "checkout with", "kaufen", "bezahlen"]
+    private static let payingVerbs = ["buy", "purchase", "donate", "tip", "checkout with", "kaufen", "bezahlen"]
     /// Starts a paid plan on a page that sells one, and is harmless on a newsletter or a channel.
     private static let subscribingVerbs = [
         "subscribe", "renew", "upgrade", "start trial", "start free trial", "start my free trial", "try free",
@@ -100,9 +152,17 @@ public struct AgentPaymentCheck: Sendable {
         "/month", "/mo", "/year", "/yr", "per month", "per year", "a month", "a year", "billed", "renews", "free trial",
         "cancel anytime", "per user", "/week",
     ]
+    private static let currencyCodePattern = #"(?:USD|EUR|GBP|CAD|AUD|CHF|JPY|INR|SEK|NOK|DKK|PLN|BRL|MXN)"#
     private static let amountPattern =
-        #"(?:[$€£¥₹₩₽₺₫฿]|\b(?:USD|EUR|GBP|CAD|AUD|CHF|JPY|INR|SEK|NOK|DKK|PLN|BRL|MXN)\s?)\s?\d[\d.,]*|\b\d[\d.,]*\s?(?:[€£¥₽₺₫₩]|zł|kr|USD|EUR|GBP|CHF)"#
+        #"(?:[$€£¥₹₩₽₺₫฿]|\b\#(currencyCodePattern)\s?)\s?\d[\d.,]*|\b\d[\d.,]*\s?(?:[€£¥₽₺₫₩]|zł|kr|USD|EUR|GBP|CHF)"#
     private static let amountRx = try! NSRegularExpression(pattern: amountPattern, options: .caseInsensitive)
+    // A control may include the currency and billing unit after its price. Page totals still use the amount alone.
+    private static let actionPriceRx = try! NSRegularExpression(
+        pattern: #"(?:\#(amountPattern))(?:\s*\#(currencyCodePattern)\b)?"#
+            + #"(?:\s*(?:each|(?:/\s*|per\s+)(?:month|mo|year|yr|week|day|user))\b)?"#,
+        options: .caseInsensitive)
+    private static let payAmountRx = try! NSRegularExpression(
+        pattern: #"\bpay\b\s*(?:off\s+)?(?:"# + amountPattern + ")", options: .caseInsensitive)
     private static let totalRx = try! NSRegularExpression(
         pattern: #"(?:total|amount due|due today|to pay|you pay|charged)[^\d$€£¥]{0,40}("# + amountPattern + ")",
         options: .caseInsensitive)
@@ -183,22 +243,38 @@ public struct AgentPaymentCheck: Sendable {
         default: return false
         }
         guard let control else { return isCheckout }
-        let name = Self.words(control.name).joined(separator: " ")
-        let padded = " \(name) "
         let role = control.role.lowercased()
         // Enter in a field submits its form.
         if ["textbox", "searchbox", "combobox", "spinbutton"].contains(role) {
             return action != "click" && role != "searchbox" && isCheckout && !undoes
         }
-        if Self.payingPhrases.contains(where: { padded.contains(" \($0) ") })
-            || Self.payingPhrasesWithoutSpaces.contains(where: { control.name.contains($0) })
-        {
-            return Self.undoingWords.isDisjoint(with: [name.split(separator: " ").first.map(String.init) ?? ""])
-        }
-        if !Self.undoingWords.isDisjoint(with: Self.words(control.name)) { return false }
+        let words = control.words
+        let name = words.joined(separator: " ")
+        let padded = " \(name) "
+        // A preview can quote an instruction. In short CJK labels a modifier often comes
+        // before the verb, and an entire sentence can look like a single word.
         let isLink = role == "link"
+        let requirePrefix = control.mayQuoteActions && !isCheckout
+        let requireCJKPrefix = requirePrefix && name.count > 16
+        let hasPhrase = Self.payingPhrases.contains {
+            requirePrefix ? padded.hasPrefix(" \($0) ") : padded.contains(" \($0) ")
+        }
+        if hasPhrase
+            || Self.payingPhrasesWithoutSpaces.contains(where: {
+                requireCJKPrefix ? name.hasPrefix($0) : name.contains($0)
+            })
+            || ((requirePrefix || isLink) && control.endsInPricedAction)
+        {
+            return !Self.undoingWords.contains(words.first ?? "")
+        }
+        if !Self.undoingWords.isDisjoint(with: words) { return false }
         if Self.harmlessPhrases.contains(where: { padded.contains(" \($0) ") }) { return false }
-        if !isLink, padded.contains(" pay ") { return true }
+        if words.contains("pay") {
+            if Self.firstMatch(Self.payAmountRx, in: control.name, group: 0) != nil { return true }
+            // A link like "Pay invoice" warrants a submit prompt in Ask, but may only open the payment page.
+            let checkout = isCheckout
+            if !isLink || checkout, control.namesPayAction(onCheckout: checkout) { return true }
+        }
         if Self.harmlessNames.contains(where: { name == $0 || name.hasPrefix($0 + " ") }) { return false }
         if Self.payingVerbs.contains(where: { name == $0 || name.hasPrefix($0 + " ") }) {
             return !isLink || isCheckout

@@ -195,6 +195,29 @@ struct ComputerStateTests {
         #expect(ComputerSecrets.secretFrames(in: 999, read: { elements[$0] }, readValue: { _ in nil }) == [])
     }
 
+    @Test("A native payment label belongs to its enclosing button, but a message row only quotes it")
+    func paymentLabelAncestors() {
+        let label = AgentPaymentCheck.Control(name: "Special offer: Buy now", role: "statictext", isSubmit: false)
+        let cell = AgentPaymentCheck.Control(name: "Unread: Pay now", role: "cell", isSubmit: false)
+        let row = AgentPaymentCheck.Control(name: "Please send money", role: "row", isSubmit: false)
+        #expect(!ComputerPaymentWeigher.pays(clicking: [label, cell, row]))
+        #expect(!ComputerPaymentWeigher.paysKey(focused: row, defaultButton: nil))
+        let group = AgentPaymentCheck.Control(name: "", role: "group", isSubmit: false)
+        for role in ["button", "link", "menubutton", "menuitem"] {
+            let action = AgentPaymentCheck.Control(name: "", role: role, isSubmit: false)
+            #expect(ComputerPaymentWeigher.pays(clicking: [label, group, group, group, action, cell, row]), "\(role)")
+        }
+        let link = AgentPaymentCheck.Control(name: "", role: "link", isSubmit: false)
+        let wallet = AgentPaymentCheck.Control(name: "Apple Pay", role: "statictext", isSubmit: false)
+        let amount = AgentPaymentCheck.Control(name: "Pay $49.99", role: "img", isSubmit: false)
+        #expect(!ComputerPaymentWeigher.pays(clicking: [wallet, group, link]))
+        #expect(ComputerPaymentWeigher.pays(clicking: [amount, group, link]))
+        for role in ["heading", "statictext", "img", "cell", "group", "menuitem"] {
+            let action = AgentPaymentCheck.Control(name: "Buy now", role: role, isSubmit: false)
+            #expect(ComputerPaymentWeigher.pays(clicking: [action, group, row]), "\(role)")
+        }
+    }
+
     @Test("A press pays when its words say so, on a checkout, or via Return/default button")
     func paymentWeighing() {
         let save = AgentPaymentCheck.Control(name: "Save", role: "button", isSubmit: false)

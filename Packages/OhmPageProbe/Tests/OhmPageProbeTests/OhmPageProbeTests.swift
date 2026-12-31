@@ -2104,6 +2104,8 @@ struct OhmPageProbeTests {
             let page = await LiveProbePage(
                 html: """
                     <button id="save-btn">Save Changes</button>
+                    <button id="order"><img alt="Buy now"></button>
+                    <a id="pay" href="#pay"><img alt="Pay $49.99"></a>
                     <button class="dup">Delete Item</button>
                     <button class="dup">Delete Item</button>
                     <button id="hidden-btn" style="display:none">Hidden Action</button>
@@ -2120,6 +2122,13 @@ struct OhmPageProbeTests {
                 await page.run(ProbeScript.refForSelectorScript("#save-btn", role: nil, name: nil))
                 as? [String: Any]
             #expect(bySelector?["known"] as? String == saveRef.raw, "\(String(describing: bySelector))")
+
+            // Resolving a payment control by selector must retain its image's accessible name.
+            for (selector, label) in [("#order", "Buy now"), ("#pay", "Pay $49.99")] {
+                let ref = ProbeScript.decodeRef(
+                    await page.run(ProbeScript.refForSelectorScript(selector, role: nil, name: nil)))
+                #expect(ref?.name == label)
+            }
 
             // Invalid CSS selector fails cleanly.
             let invalid =
