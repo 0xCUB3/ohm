@@ -11,6 +11,12 @@
       "category": "fixed",
       "message": "Stopping a chat no longer also stops the message you send right after, and a follow-up that was still on its way when you stopped no longer reaches the agent.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "ask-approvals-after-follow-up",
+      "category": "fixed",
+      "message": "After you send a follow-up, an agent that needs your approval asks you again instead of being turned down without a question.",
+      "platforms": ["mac"]
     }
   ]
 }

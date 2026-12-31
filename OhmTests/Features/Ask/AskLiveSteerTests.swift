@@ -44,6 +44,8 @@ private actor SteeredAgent: HarnessTransport {
     private var steerAnswers: [Bool]
     /// A call it makes the moment a message joins its turn.
     private let callAfterSteer: Int?
+    /// Whether it asks for an approval the moment a message joins its turn.
+    private let asksAfterSteer: Bool
     private var awaitsApproval = false
     private var events: AsyncStream<HarnessEvent>.Continuation?
     private var socket: Int32?
@@ -54,9 +56,10 @@ private actor SteeredAgent: HarnessTransport {
 
     // MARK: - Initializers
 
-    init(steerAnswers: [Bool] = [], callAfterSteer: Int? = nil) {
+    init(steerAnswers: [Bool] = [], callAfterSteer: Int? = nil, asksAfterSteer: Bool = false) {
         self.steerAnswers = steerAnswers
         self.callAfterSteer = callAfterSteer
+        self.asksAfterSteer = asksAfterSteer
     }
 
     // MARK: - Actions - Turns
@@ -76,6 +79,7 @@ private actor SteeredAgent: HarnessTransport {
         else { return nil }
         steers.append(prompt)
         if let callAfterSteer { try? call(callAfterSteer, code: Self.stuckCode) }
+        if asksAfterSteer { try? askForApproval() }
         return nextStream()
     }
 
@@ -101,6 +105,7 @@ private actor SteeredAgent: HarnessTransport {
     func askForApproval() throws {
         let ask = try XCTUnwrap(requests.last?.policyContext.approvalHandler)
         awaitsApproval = true
+        approval = nil
         Task {
             approval = await ask(
                 AgentApprovalRequest(
@@ -336,8 +341,43 @@ final class AskLiveSteerTests: XCTestCase {
         }
     }
 
+    /// The agent still asks through the turn it began with.
+    func testAnApprovalAfterAMessageIsPutToThePersonInTheTurnThatJoined() async throws {
+        let agent = SteeredAgent(asksAfterSteer: true)
+        try await withStuckTurn(of: agent) { store, chatID in
+            for prompt in ["Leave the drafts", "And the photos"] {
+                XCTAssertTrue(store.send(prompt, in: chatID))
+                try await waitUntil("the question") { store.thread(chatID)?.turns.last?.pendingApprovals.count == 1 }
+                let approval = try XCTUnwrap(store.thread(chatID)?.turns.last?.pendingApprovals.first)
+                store.answer(approval.id, allowed: true)
+                try await waitUntil("the answer") { await agent.approval != nil }
+                let isAllowed = await agent.approval
+                XCTAssertEqual(isAllowed, true)
+            }
+            await assertOneTurn(of: agent)
+            try await finish(agent, in: chatID, of: store)
+        }
+    }
+
+    func testARestartLeavesTheStepsOfTheTurnBeforeItInterrupted() async throws {
+        let agent = SteeredAgent(steerAnswers: [true, false])
+        try await withStuckTurn(of: agent) { store, chatID in
+            @MainActor func step() -> BrowserAskStep? { store.thread(chatID)?.turns.first?.steps.first }
+            await agent.emit(.toolCallStarted(name: "shell", callID: "search"))
+            try await waitUntil("the step") { step() != nil }
+            XCTAssertTrue(store.send("With a balcony", in: chatID))
+            try await waitUntil("the step to go on") { step()?.isActive == true }
+            XCTAssertTrue(store.send("And a garden", in: chatID))
+            try await waitUntil("the next turn") { await agent.requests.count == 2 }
+            XCTAssertEqual(step()?.isFinished, true)
+            XCTAssertEqual(step()?.wasInterrupted, true)
+            try await finish(agent, in: chatID, of: store)
+            XCTAssertEqual(step()?.wasInterrupted, true)
+        }
+    }
+
     func testAStopEndsTheMessagesOnTheirWayAndNothingOfTheNextTurn() async throws {
-        for takesOver in [false, true] {
+        for (takesOver, sendsAtOnce) in [(false, true), (true, true), (false, false), (true, false)] {
             let agent = SteeredAgent()
             try await withStuckTurn(of: agent) { store, chatID in
                 await agent.steering.close()
@@ -346,10 +386,11 @@ final class AskLiveSteerTests: XCTestCase {
                 try await waitUntil("the message to be on its way") { await agent.steering.arrivals == 1 }
                 XCTAssertTrue(store.send("And a garden", in: chatID))
                 if takesOver { store.takeOver(chatID) } else { store.stop(chatID) }
+                if sendsAtOnce { XCTAssertTrue(store.send("Look for a house", in: chatID)) }
                 try await waitUntil("the stop") { await agent.stopping.arrivals == 1 }
                 try await assertAnswer(to: 1, of: agent, says: "stopped_by_user")
                 await agent.steering.open()
-                XCTAssertTrue(store.send("Look for a house", in: chatID))
+                if !sendsAtOnce { XCTAssertTrue(store.send("Look for a house", in: chatID)) }
                 // Long enough for a turn that doesn't wait for the stop to begin.
                 try await Task.sleep(for: .milliseconds(300))
                 let early = await agent.requests.count
