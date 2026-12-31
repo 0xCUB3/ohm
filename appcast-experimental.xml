@@ -3,9 +3,18 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
 --><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/" version="2.0">
   <channel>
     <title>Ohm Experimental Updates</title>
-    <link>https://github.com/0xCUB3/ohm/releases/tag/v0.11.222-build192</link>
+    <link>https://github.com/0xCUB3/ohm/releases/tag/v0.11.236-build193</link>
     <description>Signed experimental builds of Ohm for macOS.</description>
     <language>en</language>
+    <item>
+      <title>Ohm 0.11.236 (Build 193)</title>
+      <pubDate>Thu, 31 Dec 2026 02:29:59 +0000</pubDate>
+      <sparkle:version>193</sparkle:version>
+      <sparkle:shortVersionString>0.11.236</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<ul><li>Rebuilt screen sharing with a live dynamic privacy shield, single-RTT clicks, session-tap keyboard shortcuts, verified single-window activation, idle QUIC keepalive with TCP fallback, steady high-RTT bitrate, and in-place Take Control upgrade.</li><li>Switched macOS Picture in Picture to Apple's native Liquid Glass player on both WebKit and Chromium, restoring native side-edge stashing.</li><li>Moved Sidebar layout onto macOS's native customizable toolbar with its own saved layout, fixed the sidebar button on new empty tabs, and unified inline Command-L across all layouts.</li><li>Added contextual Tab site search (type a site shortcut like youtube or github and press Tab) while keeping Tab-to-Ask working mid-sentence.</li><li>Matched Safari's desktop translucency on macOS Dark and Light Start Pages and sidebars, fixed WebKit reporting zero window outerWidth/outerHeight, and made Settings → What's New update automatically from release notes.</li><li>Added the Mini Window links toggle to macOS onboarding, merged Experimental into Development updates, and aligned Ask chat list provider icons beside timestamps.</li></ul>]]></description>
+      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/v0.11.236-build193/Ohm-0.11.236-b193-ae1afc87-arm64.dmg" sparkle:edSignature="EC11RtZA/Wbbj7kVkT0QYoms7ulq7+pereD7gPK//QR4E8n7D2pUEA0ScqCQzWWK4osc8qh1YiaYcpqtojagDQ==" length="241203338" type="application/octet-stream"></enclosure>
+    </item>
     <item>
       <title>Ohm 0.11.222 (Build 192)</title>
       <pubDate>Wed, 30 Dec 2026 22:45:41 +0000</pubDate>
@@ -96,6 +105,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: Y43iNSjygpdzWK7kJH9V1GaD7grghei8LV0Dpg8aS33eRhK9PEASQz+3KJBXu3Jy/fhzICcypaTd40ReI7hBAQ==
-length: 11416
+edSignature: Iwh/kO5qnhWH3IBfmA9hmVwGhkq0MqOcvjx443elXZFxk8BsUaQuGbw4nEGacVbQ0TeeYfYjK3LEKm2dqEWDDQ==
+length: 13223
 -->
