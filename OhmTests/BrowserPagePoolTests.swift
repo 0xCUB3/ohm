@@ -809,7 +809,7 @@ private final class StubPopupWindowFeatures: WKWindowFeatures {
 
 /// A second engine that runs nothing, for the core to move pages to.
 @MainActor
-private final class IdleChromiumBinding: EngineBinding {
+final class IdleChromiumBinding: EngineBinding {
     let integration = BrowserEngineRegistration.chromium
     func attach(to engines: Engines) {}
     func run(_ command: EngineCommand) {}

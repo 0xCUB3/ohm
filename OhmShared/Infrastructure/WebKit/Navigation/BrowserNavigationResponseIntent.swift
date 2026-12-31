@@ -90,7 +90,7 @@ struct BrowserNavigationResponseIntent: Equatable, Sendable {
 }
 
 struct BrowserDirectMediaNavigation: Equatable {
-    enum Kind: String, Equatable {
+    enum Kind: String, CaseIterable {
         case audio
         case video
     }
@@ -178,7 +178,7 @@ struct BrowserDirectMediaNavigation: Equatable {
             ) == .display,
             let url = response?.url, url.webScheme != nil,
             let mimeType = response?.mimeType?.lowercased(),
-            let kind = Kind(rawValue: String(mimeType.prefix { $0 != "/" }))
+            let kind = Kind.allCases.first(where: { mimeType.hasPrefix("\($0.rawValue)/") })
         else {
             return nil
         }

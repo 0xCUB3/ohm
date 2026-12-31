@@ -105,10 +105,10 @@ extension BrowserPlatformPage {
             if navigationAction.navigationType == .linkActivated {
                 navigationHistory.recordLink(to: navigationAction.request.url, in: webView.backForwardList)
             }
-            if let request = requestToReopen(for: navigationAction) {
+            if losesCookies(navigationAction) {
                 decisionHandler(.cancel)
                 // The cancelled navigation fails late, and must not end this one.
-                activeNavigation = webView.load(request)
+                activeNavigation = webKitEngine?.reopen()
                 return
             }
             let url = navigationAction.request.url
@@ -138,25 +138,20 @@ extension BrowserPlatformPage {
         decisionHandler(.allow)
     }
 
-    /// The request to start again when `navigationAction` follows a redirect
-    /// without cookies, or nil to let it go on. WebKit caches a redirect
-    /// together with the request that met it, so one a script fetched without
-    /// cookies, as YouTube's does youtube.com, later sends a visit on without
-    /// them too, and the site opens signed out. WebKit fixed this in
+    /// Whether `navigationAction` takes the address Ohm opened through a
+    /// redirect without its cookies, so it has to start again. WebKit caches a
+    /// redirect together with the request that met it, so one a script fetched
+    /// without cookies, as YouTube's does youtube.com, later sends a visit on
+    /// without them too, and the site opens signed out. WebKit fixed this in
     /// 326614@main, though redirects cached before then stay until they expire.
     ///
     /// Only a request Ohm opened starts again, as it was, and only once: what
     /// starts is a navigation of its own. A page's own navigation goes on as it
     /// is. Started again, a link on another site would reach its destination as
     /// an address the person typed.
-    private func requestToReopen(for navigationAction: WKNavigationAction) -> URLRequest? {
-        guard !navigationAction.request.httpShouldHandleCookies, let opening = webKitEngine?.opening,
-            opening.navigation === activeNavigation, opening.request.httpMethod == "GET"
-        else { return nil }
-        var request = opening.request
-        // The network's answer replaces the redirect WebKit kept.
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        return request
+    private func losesCookies(_ navigationAction: WKNavigationAction) -> Bool {
+        guard let opening = webKitEngine?.opening, navigationAction.navigationType == .other else { return false }
+        return !navigationAction.request.httpShouldHandleCookies && opening.navigation === activeNavigation
     }
 
     /// Opens a link's request in a new tab of the Space the page belongs to.
@@ -276,6 +271,14 @@ extension BrowserPlatformPage {
         consumeAppInitiatedURL()
         pendingServerTrustIdentity = nil
         credentialState.didStartNavigation()
+    }
+
+    /// Tells the core `navigation` began. An address started again goes on with
+    /// the navigation the core knows, which it would otherwise take for a
+    /// return to the page's history.
+    func reportStart(of navigation: WKNavigation?, in webView: WKWebView) {
+        if let navigation, navigation === webKitEngine?.reopened { return }
+        navigationReporter?.started(webView.url)
     }
 
     /// Applies shared commit bookkeeping and returns `false` if a reload replaced this commit.

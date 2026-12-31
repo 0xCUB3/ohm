@@ -121,12 +121,47 @@ final class BrowserPageNavigationMarkerTests: XCTestCase {
         XCTAssertNotEqual(site, "none")
     }
 
+    /// A request made without cookies on purpose goes through its redirect once.
+    func testARequestOpenedWithoutCookiesIsNotSentAgain() async throws {
+        let (server, page) = try await makePageWithARedirectCachedWithoutCookies()
+        defer { server.stop() }
+        var request = URLRequest(url: server.url(host: "127.0.0.1", path: "/first"))
+        request.httpShouldHandleCookies = false
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        page.load(request)
+        try await waitUntil(timeout: .seconds(5)) { page.webView.url?.path == "/home" && !page.webView.isLoading }
+        XCTAssertEqual(server.requests.map(\.path).filter { $0 != "/favicon.ico" }, ["/first", "/", "/home"])
+    }
+
+    /// An address the page visited before is as new to the core started again
+    /// as it was the first time, so its redirect still reaches the engine
+    /// chosen for the site it leads to.
+    func testAnAddressStartedAgainFollowsItsRedirectToTheSitesEngine() async throws {
+        let (server, page) = try await makePageWithARedirectCachedWithoutCookies()
+        defer { server.stop() }
+        let core = try XCTUnwrap(pool).browser.core
+        core.engines.register(IdleChromiumBinding(), isDefault: false)
+        let site = try XCTUnwrap(SiteOrigin(url: server.url(host: "localhost", path: "/home")))
+        try core.send(EditEngineRule(previousOrigin: nil, origin: site, engine: .chromium))
+        try await cacheRedirectWithoutCookies(at: "/away", in: page)
+        _ = try await page.webView.evaluateJavaScript("history.pushState(null, '', '/away')")
+        let other = server.url(host: "127.0.0.1", path: "/other")
+        page.load(other)
+        try await waitUntil(timeout: .seconds(5)) { page.webView.url == other && !page.webView.isLoading }
+        XCTAssertEqual(page.backHistory.first?.url.path, "/away")
+
+        page.corePage.load(server.url(host: "127.0.0.1", path: "/away"))
+        try await waitUntil(timeout: .seconds(5)) { page.corePage.state?.engine == .chromium }
+        XCTAssertEqual(page.corePage.state?.engine, .chromium)
+    }
+
     /// A signed-in page whose script fetched `/` without cookies, so WebKit
     /// keeps the redirect to `/home`. Only a store on disk keeps one.
     private func makePageWithARedirectCachedWithoutCookies() async throws -> (BrowserPrivacyHTTPServer, BrowserPage) {
         let server = try BrowserPrivacyHTTPServer()
-        server.overrideResponse = { request in
-            let redirects = ["/first": "/", "/": "/home"]
+        server.overrideResponse = { [unowned server] request in
+            let away = server.url(host: "localhost", path: "/home").absoluteString
+            let redirects = ["/first": "/", "/": "/home", "/away": away]
             guard let location = redirects[request.path] else {
                 let cookie = request.path == "/sign-in" ? "Set-Cookie: login=1; Max-Age=86400\r\n" : ""
                 return (
@@ -157,14 +192,16 @@ final class BrowserPageNavigationMarkerTests: XCTestCase {
         return (server, page)
     }
 
-    /// Has the page's script fetch `path` with cookies, then `/` without them,
-    /// so WebKit keeps the redirect each met.
-    private func cacheRedirectWithoutCookies(after path: String = "/home", in page: BrowserPage) async throws {
+    /// Has the page's script fetch `path` with cookies, then `anonymous`
+    /// without them, so WebKit keeps the redirect each met.
+    private func cacheRedirectWithoutCookies(
+        after path: String = "/home", at anonymous: String = "/", in page: BrowserPage
+    ) async throws {
         _ = try await page.webView.callAsyncJavaScript(
             """
             await (await fetch(path)).text();
-            await (await fetch('/', { credentials: 'omit', cache: 'reload' })).text();
-            """, arguments: ["path": path], contentWorld: .page)
+            await (await fetch(anonymous, { credentials: 'omit', cache: 'reload', mode: 'no-cors' })).text();
+            """, arguments: ["path": path, "anonymous": anonymous], contentWorld: .page)
     }
 
     private func waitUntil(timeout: Duration, condition: @escaping @MainActor () -> Bool) async throws {
