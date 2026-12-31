@@ -41,6 +41,28 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
         }
     }
 
+    /// Asks for whole pictures while the encoder drops frames, and goes down to 60 fps once it keeps doing that.
+    fileprivate struct Pace {
+        private(set) var fps: Int
+        private var drops = 0
+
+        init(fps: Int) { self.fps = fps }
+
+        /// Takes note of whether a frame came out, and answers whether that lowered the frame rate.
+        mutating func note(isEncoded: Bool, forceKey: OhmTakeoverCapture.ForceKeyFlag) -> Bool {
+            drops = isEncoded ? 0 : drops + 1
+            guard drops > 0 else { return false }
+            let stepsDown = drops == 5 && fps > 60
+            if drops < 5 || stepsDown { forceKey.set() }
+            if drops == 5 {
+                let fps = fps
+                OhmTakeoverCapture.logger.warning("Hardware encoder dropped 5 consecutive frames at \(fps) fps")
+            }
+            if stepsDown { (fps, drops) = (60, 0) }
+            return stepsDown
+        }
+    }
+
     // MARK: - Variables
 
     private let lock = NSLock()
@@ -129,17 +151,12 @@ final class OhmTakeoverEncoder: @unchecked Sendable {
         }
     }
 
-    /// Encodes a `CGImage` (used for redacted browser tabs and Android emulators).
-    func encodeImage(
-        _ image: CGImage, fps: Int = 60, forceKeyFrame: Bool, paintover: Bool = false,
-        captureHostTimeNs: UInt64 = DispatchTime.now().uptimeNanoseconds
-    ) async -> EncodedFrame? {
-        let width = max(2, image.width / 2 * 2)
-        let height = max(2, image.height / 2 * 2)
-        guard let buffer = makePixelBuffer(from: image, width: width, height: height) else { return nil }
-        return await encode(
-            DesktopSample(buffer: buffer, captureHostTimeNs: captureHostTimeNs),
-            fps: fps, forceKeyFrame: forceKeyFrame, paintover: paintover)
+    /// Draws `image` into a buffer to encode, as for redacted browser tabs and Android emulators.
+    func sample(
+        of image: CGImage, captureHostTimeNs: UInt64 = DispatchTime.now().uptimeNanoseconds
+    ) async -> DesktopSample? {
+        makePixelBuffer(from: image, width: max(2, image.width / 2 * 2), height: max(2, image.height / 2 * 2))
+            .map { DesktopSample(buffer: $0, captureHostTimeNs: captureHostTimeNs) }
     }
 
     // MARK: - Actions - Session Setup
@@ -329,14 +346,6 @@ struct OhmTakeoverDevice: Sendable {
     }
 }
 
-/// Decides which pictures of a shared display may leave this Mac, off the main actor.
-protocol OhmPictureGuard: AnyObject, Sendable {
-    /// Lets a picture just taken be encoded, or answers nil when it may not be, or not yet.
-    nonisolated func admit() -> UInt64?
-    /// Runs `send` if what `admit` answered still holds, and answers whether that sent it.
-    nonisolated func send(admittedAt ticket: UInt64, _ send: () -> Bool) -> Bool
-}
-
 /// Captures frames from displays, windows, browser tabs, and simulators over one low-latency VideoToolbox pipeline.
 /// Holds zero resources when stopped.
 @MainActor
@@ -353,10 +362,6 @@ final class OhmTakeoverCapture {
     private struct DeviceFrame: Equatable {
         let surface: IOSurfaceID
         let seed: UInt32
-    }
-
-    private struct DeviceSurface: @unchecked Sendable {
-        let surface: IOSurfaceRef
     }
 
     /// Where encoded frames go, and whether there is room for another.
@@ -378,8 +383,37 @@ final class OhmTakeoverCapture {
         deinit { IOPMAssertionRelease(id) }
     }
 
+    /// Whether the next frame has to be a whole picture.
+    fileprivate final class ForceKeyFlag: Sendable {
+        private let state = Mutex(true)
+        var value: Bool { state.withLock { $0 } }
+        func set() { state.withLock { $0 = true } }
+        func take() -> Bool {
+            state.withLock { isSet in
+                defer { isSet = false }
+                return isSet
+            }
+        }
+    }
+
+    /// What each frame is sent with, which the host changes on the main actor and the capture reads off it.
+    final class FastMediaState: Sendable {
+        private let state = Mutex((authorized: true, generation: UInt32(1), sequence: UInt32(0), focused: false))
+        var isAuthorized: Bool { state.withLock { $0.authorized } }
+        func revoke() { state.withLock { $0.authorized = false } }
+        func setFocused(_ focused: Bool) { state.withLock { $0.focused = focused } }
+        /// Frames go on being counted from where they were, so no acknowledgment of one from before fits one after.
+        func setGeneration(_ generation: Int) { state.withLock { $0.generation = UInt32(max(1, generation)) } }
+        func nextMeta() -> (UInt32, UInt32, Bool)? {
+            state.withLock { s in
+                guard s.authorized else { return nil }
+                s.sequence = max(1, s.sequence &+ 1)
+                return (s.generation, s.sequence, s.focused)
+            }
+        }
+    }
+
     private enum Capture {
-        case picture(CGImage)
         case sample(OhmTakeoverEncoder.DesktopSample)
         case unchanged
         case unavailable
@@ -526,26 +560,14 @@ final class OhmTakeoverCapture {
     private var shownDeviceFrame: DeviceFrame?
     private(set) var deviceIsWide: Bool?
     private var isChanging = true
-    private final class ForceKeyFlag: Sendable {
-        private let state = Mutex(true)
-        var value: Bool { state.withLock { $0 } }
-        func set() { state.withLock { $0 = true } }
-        func take() -> Bool {
-            state.withLock {
-                let current = $0
-                $0 = false
-                return current
-            }
-        }
-    }
-
     private let forceKey = ForceKeyFlag()
+    let mediaState = FastMediaState()
     private var delivery: Delivery?
     private var awakeHold: AwakeHold?
     /// Starts since the last picture.
     private var restarts = 0
     /// Asked about each picture of a display once it is taken, and again once it is encoded.
-    private var pictureGuard: (any OhmPictureGuard)?
+    private var pictureGuard: OhmDesktopShield?
     private var media: MediaHostSession?
     private var awaitsCapacity = false
     var onFailure: (@MainActor () -> Void)?
@@ -597,11 +619,17 @@ final class OhmTakeoverCapture {
 
     // MARK: - Actions - Lifecycle
 
+    /// The size `page` is laid out at, or one that will do while it has none.
+    static func viewport(of page: BrowserPage) -> CGSize {
+        let size = page.viewportSize
+        return size.width >= 320 && size.height >= 240 ? size : fallbackViewport
+    }
+
     /// Starts the low-latency H.264 capture loop off the main actor. A display asks `pictureGuard` about each picture,
     /// and holds one back until `retryPicture` when it may not go out yet.
     func startFast(
         targetFPS: Int,
-        pictureGuard: (any OhmPictureGuard)? = nil,
+        pictureGuard: OhmDesktopShield? = nil,
         hasCapacity: @escaping @Sendable () -> Bool,
         onFrame: @escaping @Sendable (OhmTakeoverEncoder.EncodedFrame) -> Bool
     ) {
@@ -624,10 +652,7 @@ final class OhmTakeoverCapture {
             usedApp?.setRemoteStreamActive(true)
             startWindowStream(window)
         case .browserPage(let page):
-            let size =
-                page.viewportSize.width >= 320 && page.viewportSize.height >= 240
-                ? page.viewportSize : Self.fallbackViewport
-            rendering = page.enginePage.acquireRenderingHold(size: size)
+            rendering = page.enginePage.acquireRenderingHold(size: Self.viewport(of: page))
             OhmPagePreviewCoordinator.shared.registerLiveDirtyListener(id: liveDirtyID, page: page) { [weak self] in
                 self?.nudge()
             }
@@ -682,8 +707,7 @@ final class OhmTakeoverCapture {
         let pictureGuard = self.pictureGuard
         captureTask = Task.detached(priority: .userInteractive) { [weak self, weak output] in
             guard let output else { return }
-            var currentFPS = fps
-            var drops = 0
+            var pace = OhmTakeoverEncoder.Pace(fps: fps)
             var isFirst = true
             for await _ in output.wake.stream {
                 guard !Task.isCancelled, output.isValid else { return }
@@ -697,33 +721,20 @@ final class OhmTakeoverCapture {
                 isFirst = false
                 let force = forceKey.take()
                 let frame = await encoder.encode(
-                    taken.sample, fps: currentFPS, forceKeyFrame: force, paintover: taken.paintover && !force)
+                    taken.sample, fps: pace.fps, forceKeyFrame: force, paintover: taken.paintover && !force)
                 guard !Task.isCancelled, output.isValid else { return }
-                if let frame {
-                    drops = 0
-                    let isSent =
-                        if let pictureGuard, let ticket {
-                            pictureGuard.send(admittedAt: ticket) { delivery.emit(frame) }
-                        } else { delivery.emit(frame) }
-                    // The next one can't build on what never went out.
-                    if !isSent {
-                        forceKey.set()
-                        output.putBack()
-                    }
-                } else {
-                    drops += 1
-                    if drops < 5 {
-                        forceKey.set()
-                    } else if currentFPS > 60 {
-                        currentFPS = 60
-                        drops = 0
-                        forceKey.set()
-                        Self.logger.warning(
-                            "Hardware encoder dropped consecutive frames at \(fps) fps; stepping down to 60 fps")
-                        Task { @MainActor [weak self] in self?.stepDownSCStreamFrameRate(to: 60) }
-                    } else if drops == 5 {
-                        Self.logger.warning("Hardware encoder dropped \(drops) consecutive frames at \(currentFPS) fps")
-                    }
+                if pace.note(isEncoded: frame != nil, forceKey: forceKey) {
+                    Task { @MainActor [weak self] in self?.stepDownSCStreamFrameRate(to: 60) }
+                }
+                guard let frame else { continue }
+                let isSent =
+                    if let pictureGuard, let ticket {
+                        pictureGuard.send(admittedAt: ticket) { delivery.emit(frame) }
+                    } else { delivery.emit(frame) }
+                // The next one can't build on what never went out.
+                if !isSent {
+                    forceKey.set()
+                    output.putBack()
                 }
             }
         }
@@ -862,51 +873,31 @@ final class OhmTakeoverCapture {
         nudge()
     }
 
-    /// Thread-safe per-stream frame state shared off the main actor between host and capture.
-    final class FastMediaState: Sendable {
-        private let state = Mutex((authorized: true, generation: UInt32(1), sequence: UInt32(0), focused: false))
-        var isAuthorized: Bool { state.withLock { $0.authorized } }
-        func revoke() { state.withLock { $0.authorized = false } }
-        func setFocused(_ focused: Bool) { state.withLock { $0.focused = focused } }
-        /// Frames go on being counted from where they were, so no acknowledgment of one from before fits one after.
-        func setGeneration(_ generation: Int) { state.withLock { $0.generation = UInt32(max(1, generation)) } }
-        func nextMeta() -> (UInt32, UInt32, Bool)? {
-            state.withLock { s in
-                guard s.authorized else { return nil }
-                s.sequence &+= 1
-                if s.sequence == 0 { s.sequence = 1 }
-                return (s.generation, s.sequence, s.focused)
-            }
-        }
-    }
-
     /// Opens a media session of its own for `peer` and feeds it off the main actor. Only this capture can send into it.
-    func startMediaSession(
-        for peer: PeerContext, purpose: MediaPurpose, requestedMaxFPS: Int?, fastState: FastMediaState,
-        pictureGuard: (any OhmPictureGuard)? = nil,
-        onClosed: @escaping @Sendable () -> Void
+    func startMedia(
+        for peer: PeerContext, purpose: MediaPurpose, requestedMaxFPS: Int?, pictureGuard: OhmDesktopShield? = nil,
+        onClosed: @escaping @MainActor () -> Void
     ) async -> MediaSessionOffer? {
         let hostMaxFPS = NSScreen.screens.map(\.maximumFramesPerSecond).max() ?? 60
         let targetFPS = min(requestedMaxFPS ?? 60, hostMaxFPS) >= 120 ? 120 : 60
-        let opened = await MediaHost.shared.open(
+        let session = await MediaHost.shared.open(
             for: peer, purpose: purpose, maxFPS: targetFPS, codec: .h264,
             onConnected: { [weak self] in
                 self?.forceKey.set()
                 self?.signalCapacity()
             },
             onFeedback: { [weak self] feedback in self?.recordFeedback(feedback) },
-            onClosed: onClosed)
-        guard let session = opened else { return nil }
-        guard !isStopped else {
-            session.close()
+            onClosed: { Task { @MainActor in onClosed() } })
+        guard let session, !isStopped else {
+            session?.close()
             return nil
         }
         media = session
         startFast(
             targetFPS: targetFPS, pictureGuard: pictureGuard,
-            hasCapacity: { fastState.isAuthorized && session.hasCapacity },
-            onFrame: { encoded in
-                guard let (gen, seq, focused) = fastState.nextMeta() else { return false }
+            hasCapacity: { [mediaState] in mediaState.isAuthorized && session.hasCapacity },
+            onFrame: { [mediaState] encoded in
+                guard let (gen, seq, focused) = mediaState.nextMeta() else { return false }
                 return session.send(
                     MediaFrame(
                         codec: .h264, isKeyFrame: encoded.isKeyFrame, textInputFocused: focused,
@@ -919,6 +910,7 @@ final class OhmTakeoverCapture {
 
     /// Ends the media session at once, so nothing more leaves this Mac even before the capture stops.
     func closeMedia() {
+        mediaState.revoke()
         media?.close()
         media = nil
     }
@@ -954,35 +946,38 @@ final class OhmTakeoverCapture {
 
     // MARK: - Actions - Static Previews
 
-    static func snapshotPreview(for source: Source, width: CGFloat = 640) async -> Data? {
-        let clamped = max(64, Int(width.rounded()))
-        guard let cgImage = await snapshotPreviewImage(for: source, pixelWidth: clamped, pixelHeight: nil) else {
-            return nil
-        }
-        return await Task.detached(priority: .utility) { encodePreview(cgImage, format: .jpeg) }.value
+    static func snapshotPreview(for source: Source) async -> Data? {
+        guard let image = await snapshotPreviewImage(for: source, pixelWidth: 640, pixelHeight: nil) else { return nil }
+        return await Task.detached(priority: .utility) { encodePreview(image, format: .jpeg) }.value
     }
 
-    static func snapshotPreviewImage(
-        for source: Source, pixelWidth: Int, pixelHeight: Int?
-    ) async -> CGImage? {
-        let clampedWidth = max(64, min(1024, pixelWidth))
-        let clampedHeight = pixelHeight.map { max(64, min(1024, $0)) }
-        let pointWidth: CGFloat
+    static func snapshotPreviewImage(for source: Source, pixelWidth: Int, pixelHeight: Int?) async -> CGImage? {
+        let width = max(64, min(1024, pixelWidth))
+        let captured: CGImage?
         switch source {
         case .browserPage(let page):
-            let hostScale = max(1, page.nativeView.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
-            let desired = CGFloat(clampedWidth) / hostScale
+            let wanted = max(1, CGFloat(width) / hostScale(of: page))
             let viewportWidth = page.viewportSize.width
-            pointWidth = viewportWidth > 0 ? min(viewportWidth, max(1, desired)) : max(1, desired)
-        case .appWindow: pointWidth = CGFloat(clampedWidth)
-        case .device: pointWidth = min(CGFloat(clampedWidth), devicePreviewWidth)
+            ensureDetachedBounds(for: page)
+            captured = await page.coveredPicture(
+                width: viewportWidth > 0 ? min(viewportWidth, wanted) : wanted, for: .anyone)?.image
+        case .appWindow(_, let window):
+            guard CGPreflightScreenCaptureAccess(),
+                var pictures = try? await OhmWindowPictures(window, side: CGFloat(width))
+            else { return nil }
+            captured = try? await pictures.next()
+        case .device(let device):
+            captured = await devicePicture(of: device, width: min(CGFloat(width), devicePreviewWidth))
         case .desktop: return nil
         }
-        guard let captured = await captureOnce(for: source, width: pointWidth) else { return nil }
-        guard let targetHeight = clampedHeight else { return captured }
+        guard let captured, let pixelHeight else { return captured }
         return await Task.detached(priority: .utility) {
-            exactPreviewFit(captured, targetWidth: clampedWidth, targetHeight: targetHeight)
+            exactPreviewFit(captured, targetWidth: width, targetHeight: max(64, min(1024, pixelHeight)))
         }.value
+    }
+
+    private static func hostScale(of page: BrowserPage) -> CGFloat {
+        max(1, page.nativeView.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
     }
 
     nonisolated static func encodePreview(
@@ -1042,32 +1037,16 @@ final class OhmTakeoverCapture {
         }
     }
 
-    private static func captureOnce(for source: Source, width: CGFloat) async -> CGImage? {
-        switch source {
-        case .browserPage(let page):
-            ensureDetachedBounds(for: page)
-            return await page.coveredPicture(width: width, for: .anyone)?.image
-        case .desktop: return nil
-        case .appWindow(_, let window):
-            guard CGPreflightScreenCaptureAccess(),
-                var pictures = try? await OhmWindowPictures(window, side: width)
-            else { return nil }
-            return try? await pictures.next()
-        case .device(let device): return await devicePicture(of: device, width: min(width, devicePreviewWidth))
-        }
-    }
-
     private static func devicePicture(of device: OhmTakeoverDevice, width: CGFloat) async -> CGImage? {
         let controller = OhmDeviceController.shared
+        let image: CIImage
         if device.isAppleSimulator, let surface = controller.captureIOSurface(for: device.id) {
-            let source = DeviceSurface(surface: surface)
-            return await Task.detached(priority: .userInitiated) {
-                picture(of: CIImage(ioSurface: source.surface), width: width)
-            }.value
+            image = CIImage(ioSurface: surface)
+        } else {
+            guard let frame = try? await controller.captureFrame(for: device.id) else { return nil }
+            image = CIImage(cgImage: frame)
         }
-        guard let image = try? await controller.captureFrame(for: device.id) else { return nil }
-        return await Task.detached(priority: .userInitiated) { picture(of: CIImage(cgImage: image), width: width) }
-            .value
+        return await Task.detached(priority: .userInitiated) { picture(of: image, width: width) }.value
     }
 
     private nonisolated static func picture(of image: CIImage, width: CGFloat) -> CGImage? {
@@ -1087,10 +1066,9 @@ final class OhmTakeoverCapture {
         /// An acknowledgment ends the wait early.
         let capacityWait: Duration = .milliseconds(100)
         var sentFirst = false
-        var drops = 0
+        var pace = OhmTakeoverEncoder.Pace(fps: targetFPS)
         var paintoverDue: ContinuousClock.Instant?
-        var lastCGImage: CGImage?
-        var lastSample: OhmTakeoverEncoder.DesktopSample?
+        var shown: OhmTakeoverEncoder.DesktopSample?
 
         while !Task.isCancelled && !isStopped {
             if !delivery.hasCapacity() {
@@ -1110,73 +1088,35 @@ final class OhmTakeoverCapture {
             // Sharp text paintover pass when a browser tab comes to rest.
             if !force, let due = paintoverDue, due <= .now {
                 paintoverDue = nil
-                let refined: OhmTakeoverEncoder.EncodedFrame?
-                if let lastSample {
-                    refined = await encoder.encode(lastSample, fps: targetFPS, forceKeyFrame: false, paintover: true)
-                } else if let lastCGImage {
-                    refined = await encoder.encodeImage(
-                        lastCGImage, fps: targetFPS, forceKeyFrame: false, paintover: true,
-                        captureHostTimeNs: captureNs)
-                } else {
-                    refined = nil
-                }
-                if let frame = refined, !isStopped, !Task.isCancelled { _ = delivery.emit(frame) }
+                guard let buffer = shown?.buffer else { continue }
+                let refined = await encoder.encode(
+                    .init(buffer: buffer, captureHostTimeNs: captureNs), fps: pace.fps, forceKeyFrame: false,
+                    paintover: true)
+                if let refined, !isStopped, !Task.isCancelled { _ = delivery.emit(refined) }
                 continue
             }
 
             let capture = await captureTabOrDevice(refresh: force, captureNs: captureNs)
             guard !isStopped, !Task.isCancelled else { return }
-            let encoded: OhmTakeoverEncoder.EncodedFrame?
-            var attemptedEncode = false
             switch capture {
+            case .unchanged: break
+            case .unavailable: if force { requestKeyFrame() }
             case .sample(let sample):
-                lastSample = sample
-                lastCGImage = nil
-                attemptedEncode = true
-                encoded = await encoder.encode(
-                    sample, fps: targetFPS, forceKeyFrame: force || !sentFirst, paintover: false)
-            case .picture(let image):
-                lastCGImage = image
-                lastSample = nil
-                attemptedEncode = true
-                encoded = await encoder.encodeImage(
-                    image, fps: targetFPS, forceKeyFrame: force || !sentFirst, paintover: false,
-                    captureHostTimeNs: captureNs)
-            case .unchanged:
-                encoded = nil
-            case .unavailable:
-                encoded = nil
-                if force { requestKeyFrame() }
-            }
-
-            if let frame = encoded, !isStopped, !Task.isCancelled {
-                drops = 0
+                shown = sample
+                let frame = await encoder.encode(sample, fps: pace.fps, forceKeyFrame: force || !sentFirst)
+                guard !isStopped, !Task.isCancelled else { return }
+                _ = pace.note(isEncoded: frame != nil, forceKey: forceKey)
+                guard let frame else { break }
                 if delivery.emit(frame) {
-                    sentFirst = true
-                    lastActivity = .now
+                    (sentFirst, lastActivity) = (true, .now)
                     paintoverDue = .now + .milliseconds(160)
                 } else {
                     requestKeyFrame()
                 }
-            } else if attemptedEncode, !isStopped, !Task.isCancelled {
-                drops += 1
-                if drops < 5 {
-                    forceKey.set()
-                } else if targetFPS > 60 {
-                    let previousFPS = targetFPS
-                    targetFPS = 60
-                    drops = 0
-                    forceKey.set()
-                    Self.logger.warning(
-                        "Hardware encoder dropped consecutive frames at \(previousFPS) fps; stepping down to 60 fps")
-                } else if drops == 5 {
-                    let currentFPS = targetFPS
-                    Self.logger.warning("Hardware encoder dropped \(drops) consecutive frames at \(currentFPS) fps")
-                }
             }
 
             let quiet = ContinuousClock.now - lastActivity
-            let interval = pace(after: quiet, activeInterval: activeInterval)
+            let interval = restInterval(after: quiet, activeInterval: activeInterval)
             let nextDeadline = started + interval
             if nextDeadline > .now {
                 if interval == activeInterval {
@@ -1196,7 +1136,7 @@ final class OhmTakeoverCapture {
         sleepTask = nil
     }
 
-    private func pace(after quiet: Duration, activeInterval: Duration) -> Duration {
+    private func restInterval(after quiet: Duration, activeInterval: Duration) -> Duration {
         let base: Duration =
             quiet < .milliseconds(500)
             ? activeInterval
@@ -1209,7 +1149,7 @@ final class OhmTakeoverCapture {
     private func captureTabOrDevice(refresh: Bool, captureNs: UInt64) async -> Capture {
         switch source {
         case .browserPage(let page):
-            let hostScale = max(1, page.nativeView.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
+            let hostScale = Self.hostScale(of: page)
             let viewport = page.viewportSize
             let width: CGFloat
             if let maxHeight, viewport.width > 0, viewport.height > 0 {
@@ -1236,31 +1176,36 @@ final class OhmTakeoverCapture {
                 return .unchanged
             }
             isChanging = covered.fingerprint == nil || covered.fingerprint != previous
-            return .picture(covered.image)
+            return await sample(of: covered.image, captureNs: captureNs)
 
         case .device(let device):
-            if device.isAppleSimulator, let surface = OhmDeviceController.shared.captureIOSurface(for: device.id) {
-                let frame = DeviceFrame(surface: IOSurfaceGetID(surface), seed: IOSurfaceGetSeed(surface))
-                if !refresh, frame == shownDeviceFrame { return .unchanged }
-                // Wrap the simulator's live IOSurface directly in a CVPixelBuffer (zero CPU copy!).
-                var unmanaged: Unmanaged<CVPixelBuffer>?
-                let status = CVPixelBufferCreateWithIOSurface(nil, surface, nil, &unmanaged)
-                if status == kCVReturnSuccess, let buffer = unmanaged?.takeRetainedValue() {
-                    shownDeviceFrame = frame
-                    deviceIsWide = CVPixelBufferGetWidth(buffer) > CVPixelBufferGetHeight(buffer)
-                    return .sample(.init(buffer: buffer, captureHostTimeNs: captureNs))
-                }
-                guard let image = await Self.devicePicture(of: device, width: maxWidth) else { return .unavailable }
+            let surface = device.isAppleSimulator ? OhmDeviceController.shared.captureIOSurface(for: device.id) : nil
+            let frame = surface.map { DeviceFrame(surface: IOSurfaceGetID($0), seed: IOSurfaceGetSeed($0)) }
+            if !refresh, let frame, frame == shownDeviceFrame { return .unchanged }
+            // Wrap the simulator's live IOSurface directly in a CVPixelBuffer (zero CPU copy!).
+            var wrapped: Unmanaged<CVPixelBuffer>?
+            if let surface, CVPixelBufferCreateWithIOSurface(nil, surface, nil, &wrapped) == kCVReturnSuccess,
+                let buffer = wrapped?.takeRetainedValue()
+            {
                 shownDeviceFrame = frame
-                deviceIsWide = image.width > image.height
-                return .picture(image)
+                deviceIsWide = CVPixelBufferGetWidth(buffer) > CVPixelBufferGetHeight(buffer)
+                return .sample(.init(buffer: buffer, captureHostTimeNs: captureNs))
             }
             guard let image = await Self.devicePicture(of: device, width: maxWidth) else { return .unavailable }
-            deviceIsWide = image.width > image.height
-            return .picture(image)
+            (shownDeviceFrame, deviceIsWide) = (frame, image.width > image.height)
+            return await sample(of: image, captureNs: captureNs)
 
         case .desktop, .appWindow:
             return .unavailable
         }
+    }
+
+    /// `image` ready to encode. One that couldn't be drawn passes for shown already, so the next has to be whole.
+    private func sample(of image: CGImage, captureNs: UInt64) async -> Capture {
+        guard let sample = await encoder.sample(of: image, captureHostTimeNs: captureNs) else {
+            forceKey.set()
+            return .unavailable
+        }
+        return .sample(sample)
     }
 }

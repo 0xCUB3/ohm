@@ -710,7 +710,7 @@ public actor DeviceLinkHostServer {
                 else { return false }
                 return true
             }
-            if event.capability == TakeoverWire.capabilityID && event.kind == TakeoverWire.frameKind {
+            if event.capability == TakeoverWire.capabilityID, event.kind == TakeoverWire.legacyFrameKind {
                 return false
             }
             switch self {
@@ -721,21 +721,10 @@ public actor DeviceLinkHostServer {
         }
     }
 
-    /// Compatibility for existing Live Page and notification senders.
     @discardableResult
     public func emitUnicastEvent(
         _ event: LinkStreamEvent, toPeerFingerprint fingerprint: String, sessionID: UUID,
-        requiredScope: DeviceLinkScope = .approve, requiresRemoteTakeover: Bool = true
-    ) async -> Bool {
-        await emitUnicastEvent(
-            event, toPeerFingerprint: fingerprint, sessionID: sessionID,
-            requiredScope: requiredScope, permission: requiresRemoteTakeover ? .takeover : .scopeOnly)
-    }
-
-    @discardableResult
-    public func emitUnicastEvent(
-        _ event: LinkStreamEvent, toPeerFingerprint fingerprint: String, sessionID: UUID,
-        requiredScope: DeviceLinkScope = .approve, permission: UnicastPermission
+        requiredScope: DeviceLinkScope = .approve, permission: UnicastPermission = .takeover
     ) async -> Bool {
         guard
             let (current, peer) = await revalidateSession(

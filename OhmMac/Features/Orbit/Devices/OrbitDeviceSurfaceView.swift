@@ -199,27 +199,11 @@ final class OrbitDeviceSurfaceHostView: NSView {
     }
     override func mouseDragged(with event: NSEvent) {
         noteInteraction()
-        if let remote = remoteContext, remotePressButton == 0 {
-            let local = convert(event.locationInWindow, from: nil)
-            if let point = normalizedDevicePoint(for: local) {
-                remote.controller.sendInput(
-                    AskTakeoverInput(
-                        kind: .pointerMove, u: Double(point.x), v: Double(point.y), button: 0,
-                        clickCount: max(1, min(3, event.clickCount))))
-            }
-        }
+        if remotePressButton == 0 { sendRemote(.pointerMove, event, button: 0) }
     }
     override func rightMouseDragged(with event: NSEvent) {
         noteInteraction()
-        if let remote = remoteContext, remotePressButton == 1 {
-            let local = convert(event.locationInWindow, from: nil)
-            if let point = normalizedDevicePoint(for: local) {
-                remote.controller.sendInput(
-                    AskTakeoverInput(
-                        kind: .pointerMove, u: Double(point.x), v: Double(point.y), button: 1,
-                        clickCount: max(1, min(3, event.clickCount))))
-            }
-        }
+        if remotePressButton == 1 { sendRemote(.pointerMove, event, button: 1) }
     }
     override func resignFirstResponder() -> Bool {
         releaseRemoteInputs()
@@ -476,30 +460,19 @@ final class OrbitDeviceSurfaceHostView: NSView {
         let local = convert(event.locationInWindow, from: nil)
         guard deviceContentRect.contains(local) else { return }
         if let remote = remoteContext {
-            guard remote.controller.acceptsInput, let pt = normalizedDevicePoint(for: local) else { return }
+            guard remote.controller.acceptsInput, normalizedDevicePoint(for: local) != nil else { return }
             remotePressButton = 0
-            remote.controller.sendInput(
-                AskTakeoverInput(
-                    kind: .pointerDown, u: Double(pt.x), v: Double(pt.y), button: 0,
-                    clickCount: max(1, min(3, event.clickCount))))
-            return
+            return sendRemote(.pointerDown, event, button: 0)
         }
         dragStart = (local, .now)
         noteInteraction()
     }
 
     override func mouseUp(with event: NSEvent) {
-        if let remote = remoteContext {
+        if remoteContext != nil {
             guard remotePressButton == 0 else { return }
             remotePressButton = nil
-            let local = convert(event.locationInWindow, from: nil)
-            if let pt = normalizedDevicePoint(for: local) {
-                remote.controller.sendInput(
-                    AskTakeoverInput(
-                        kind: .pointerUp, u: Double(pt.x), v: Double(pt.y), button: 0,
-                        clickCount: max(1, min(3, event.clickCount))))
-            }
-            return
+            return sendRemote(.pointerUp, event, button: 0)
         }
         guard let start = dragStart else { return }
         dragStart = nil
@@ -531,24 +504,25 @@ final class OrbitDeviceSurfaceHostView: NSView {
         }
         window?.makeFirstResponder(self)
         let local = convert(event.locationInWindow, from: nil)
-        guard deviceContentRect.contains(local), let pt = normalizedDevicePoint(for: local) else { return }
+        guard deviceContentRect.contains(local), normalizedDevicePoint(for: local) != nil else { return }
         remotePressButton = 1
-        remote.controller.sendInput(
-            AskTakeoverInput(
-                kind: .pointerDown, u: Double(pt.x), v: Double(pt.y), button: 1,
-                clickCount: max(1, min(3, event.clickCount))))
+        sendRemote(.pointerDown, event, button: 1)
     }
 
     override func rightMouseUp(with event: NSEvent) {
-        guard let remote = remoteContext, remotePressButton == 1 else { return super.rightMouseUp(with: event) }
+        guard remoteContext != nil, remotePressButton == 1 else { return super.rightMouseUp(with: event) }
         remotePressButton = nil
+        sendRemote(.pointerUp, event, button: 1)
+    }
+
+    /// Sends the pointer to a simulator on another Mac, where `event` is on its screen.
+    private func sendRemote(_ kind: AskTakeoverInput.Kind, _ event: NSEvent, button: Int) {
         let local = convert(event.locationInWindow, from: nil)
-        if let pt = normalizedDevicePoint(for: local) {
-            remote.controller.sendInput(
-                AskTakeoverInput(
-                    kind: .pointerUp, u: Double(pt.x), v: Double(pt.y), button: 1,
-                    clickCount: max(1, min(3, event.clickCount))))
-        }
+        guard let remote = remoteContext, let point = normalizedDevicePoint(for: local) else { return }
+        remote.controller.sendInput(
+            AskTakeoverInput(
+                kind: kind, u: Double(point.x), v: Double(point.y), button: button,
+                clickCount: max(1, min(3, event.clickCount))))
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -633,8 +607,7 @@ final class OrbitDeviceSurfaceHostView: NSView {
         if let remote = remoteContext {
             guard remote.controller.acceptsInput else { return }
             if Self.logicalSpecialKeys[event.keyCode] != nil {
-                remote.controller.sendInput(AskTakeoverInput(kind: .keyDown, keyCode: event.keyCode))
-                remote.controller.sendInput(AskTakeoverInput(kind: .keyUp, keyCode: event.keyCode))
+                remote.controller.sendInputs(AskTakeoverInput.press(event.keyCode))
             } else if let characters = event.characters, !characters.isEmpty {
                 remote.controller.sendInput(AskTakeoverInput(kind: .text, text: characters))
             }

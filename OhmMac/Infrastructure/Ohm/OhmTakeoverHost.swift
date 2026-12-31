@@ -7,58 +7,66 @@ import OhmDeviceLink
 import OhmDeviceLinkHost
 import Synchronization
 
-/// Shared live-stream session state for both `OhmTakeoverHost` and `OhmScreenShareHost`.
+/// One live stream and the input that comes back for it, as both `OhmTakeoverHost` and `OhmScreenShareHost` run it.
 /// Owns input serialization, focus tracking, geometry updates, response building, and immediate access-loss halt.
 @MainActor
-final class OhmLiveStream {
+class OhmLiveStream {
     // MARK: - Variables
 
     let id: UUID
     let input = OhmTakeoverInput()
     let target: OhmTakeoverInput.Target
     let capture: OhmTakeoverCapture
-    let fastState = OhmTakeoverCapture.FastMediaState()
-    var generation: Int
-    var lastHeartbeat = ContinuousClock.Instant.now
-    var lastContentSize: CGSize
-    private(set) var isApplying = false
-    private(set) var focus: OhmTakeoverFocus?
+    private(set) var generation: Int
+    private(set) var size = CGSize.zero
+    private(set) var lastHeartbeat = ContinuousClock.Instant.now
+    /// What to call the site of something that isn't a page.
+    private let siteHost: String?
+    private var focus: OhmTakeoverFocus?
+    private var isApplying = false
     private var applyWaiters: [CheckedContinuation<Void, Never>] = []
     private var revocationTask: Task<Void, Never>?
     private var isClosed = false
-    private let resolveSize: @MainActor () -> CGSize
-    private let resolveSite: @MainActor () -> (host: String?, origin: String?, supportsCredentialFill: Bool)
+
+    private var contentSize: CGSize {
+        switch target {
+        case .display(let display): return CGDisplayBounds(display).size
+        case .appWindow(let window):
+            let size = window.boundsNow.size
+            return size.width >= 100 && size.height >= 100 ? size : CGSize(width: 1024, height: 700)
+        case .device(let device): return device.size(isWide: capture.deviceIsWide)
+        case .browserPage(let page): return OhmTakeoverCapture.viewport(of: page)
+        }
+    }
+
+    /// The page it shows, when it shows one. A sign-in often moves on from the address it opened with.
+    private var page: BrowserPage? { if case .browserPage(let page) = target { page } else { nil } }
+    var currentSiteHost: String? { page?.live.documentURL?.host() ?? siteHost }
 
     // MARK: - Initializers
 
     init(
         id: UUID, generation: Int = 1, target: OhmTakeoverInput.Target, capture: OhmTakeoverCapture,
-        resolveSize: (@MainActor () -> CGSize)? = nil,
-        resolveSite: (@MainActor () -> (host: String?, origin: String?, supportsCredentialFill: Bool))? = nil
+        siteHost: String? = nil
     ) {
-        self.id = id
-        self.generation = generation
-        self.target = target
-        self.capture = capture
-        let sizeFn = resolveSize ?? { Self.defaultContentSize(of: target) }
-        self.resolveSize = sizeFn
-        self.resolveSite = resolveSite ?? { Self.defaultSite(of: target) }
-        self.lastContentSize = sizeFn()
-        fastState.setGeneration(generation)
-        guard case .browserPage(let page) = target else { return }
+        (self.id, self.generation, self.target, self.capture) = (id, generation, target, capture)
+        self.siteHost = siteHost
+        size = contentSize
+        capture.mediaState.setGeneration(generation)
+        guard let page else { return }
         let focus = OhmTakeoverFocus(
             document: { page.committedNavigationCount },
             look: { [input] in await input.focusedField(on: .browserPage(page)) })
         // The viewer opens its keyboard for a field, so the news doesn't wait for the page to look different.
         focus.onChange = { [weak self, weak capture] in
-            guard let self else { return }
-            self.fastState.setFocused(self.focus?.current != nil)
-            capture?.requestKeyFrame()
+            guard let self, let capture else { return }
+            capture.mediaState.setFocused(self.focus?.current != nil)
+            capture.requestKeyFrame()
         }
         self.focus = focus
     }
 
-    // MARK: - Actions - Shared Helpers
+    // MARK: - Actions - Updates
 
     static func unlockedShareableSpaces(
         in core: OhmKernel, spaceAccess: BrowserSpaceAccessController
@@ -69,49 +77,35 @@ final class OhmLiveStream {
             .filter { !spaceAccess.isLocked($0) }
     }
 
-    static func defaultContentSize(of target: OhmTakeoverInput.Target) -> CGSize {
-        switch target {
-        case .display(let display): return CGDisplayBounds(display).size
-        case .appWindow(let window):
-            let s = window.boundsNow.size
-            return s.width >= 100 && s.height >= 100 ? s : CGSize(width: 1024, height: 700)
-        case .device(let device): return device.size
-        case .browserPage(let page):
-            let s = page.viewportSize
-            return s.width >= 320 && s.height >= 240 ? s : CGSize(width: 1280, height: 800)
-        }
-    }
-
-    static func defaultSite(of target: OhmTakeoverInput.Target) -> (
-        host: String?, origin: String?, supportsCredentialFill: Bool
-    ) {
-        guard case .browserPage(let page) = target else { return (nil, nil, false) }
-        let url = page.live.documentURL
-        return (url?.host(), url.flatMap(CredentialOrigin.init(url:))?.description, true)
-    }
-
-    // MARK: - Actions - State
-
     func checkSize() {
-        let size = resolveSize()
-        guard size != lastContentSize else { return }
-        lastContentSize = size
+        guard size != contentSize else { return }
+        size = contentSize
         generation += 1
-        fastState.setGeneration(generation)
+        capture.mediaState.setGeneration(generation)
         capture.requestKeyFrame()
     }
 
-    /// What an update that was taken answers, without asking the page anything.
-    func accepted() -> TakeoverUpdateResponse {
+    /// Takes note that the viewer is there, and of the picture it asks for.
+    func heard(_ request: TakeoverUpdateRequest) {
+        lastHeartbeat = .now
+        if let width = request.viewportWidth {
+            capture.updateViewport(width: CGFloat(width), height: request.viewportHeight.map(CGFloat.init))
+        }
+        if request.requestKeyFrame { capture.requestKeyFrame() }
+    }
+
+    /// What an update whose `events` were acted on answers, without asking the page anything.
+    func accepted(_ events: [TakeoverInputEvent] = []) -> TakeoverUpdateResponse {
+        if events.contains(where: OhmTakeoverInput.canMoveFocus) { focus?.inputMovedFocus() }
+        if !events.isEmpty { capture.nudge() }
         let field = focus?.current
-        let blocked = input.isSecureInputBlocked(on: target)
-        let site = resolveSite()
         return TakeoverUpdateResponse(
             accepted: true, geometryGeneration: generation, textInputFocused: field != nil,
             textInputPoint: field?.point, textInputRect: field?.rect, textInputKind: field?.kind,
             textInputHasUsername: field?.hasUsername, textInputHasPassword: field?.hasPassword,
-            textInputBlocked: blocked ? true : nil, siteHost: site.host, siteOrigin: site.origin,
-            supportsCredentialFill: site.supportsCredentialFill ? true : nil)
+            textInputBlocked: input.isSecureInputBlocked(on: target) ? true : nil, siteHost: currentSiteHost,
+            siteOrigin: page?.live.documentURL.flatMap(CredentialOrigin.init(url:))?.description,
+            supportsCredentialFill: page == nil ? nil : true)
     }
 
     /// Serializes concurrent input batches strictly in arrival order (baton passing) instead of dropping events.
@@ -131,17 +125,7 @@ final class OhmLiveStream {
         return await body()
     }
 
-    // MARK: - Actions - Video & Revocation
-
-    /// Starts this stream's own media session. Nil when it couldn't start or the stream closed meanwhile.
-    func startMedia(
-        for peer: PeerContext, purpose: MediaPurpose, requestedMaxFPS: Int?,
-        pictureGuard: (any OhmPictureGuard)? = nil, onClosed: @escaping @Sendable () -> Void
-    ) async -> MediaSessionOffer? {
-        await capture.startMediaSession(
-            for: peer, purpose: purpose, requestedMaxFPS: requestedMaxFPS, fastState: fastState,
-            pictureGuard: pictureGuard, onClosed: onClosed)
-    }
+    // MARK: - Actions - Revocation
 
     /// Immediately halts the video when any observed authorization condition flips (e.g. Space lock).
     func observeAccess(
@@ -159,7 +143,7 @@ final class OhmLiveStream {
                     continuation.finish()
                 }
                 guard ok else {
-                    self.haltMedia()
+                    self.capture.closeMedia()
                     onRevoked()
                     return
                 }
@@ -168,23 +152,17 @@ final class OhmLiveStream {
         }
     }
 
-    private func haltMedia() {
-        fastState.revoke()
-        capture.closeMedia()
-    }
-
     func close() {
         guard !isClosed else { return }
         isClosed = true
         revocationTask?.cancel()
         revocationTask = nil
-        haltMedia()
+        capture.closeMedia()
         focus?.stop()
         input.releaseHeldInputs(on: target)
         capture.stop()
-        let waiters = applyWaiters
+        for waiter in applyWaiters { waiter.resume() }
         applyWaiters.removeAll()
-        for waiter in waiters { waiter.resume() }
     }
 }
 
@@ -192,7 +170,7 @@ final class OhmLiveStream {
 /// Enforces `LinkedTakeoverGate` on every open, input batch, disconnect, lock, and completion,
 /// and streams video strictly over a media session of its own.
 @MainActor
-final class OhmTakeoverHost {
+final class OhmTakeoverHost: TakeoverHosting {
     // MARK: - Actions - Authorization
 
     // gdp: law Replaced sessions cannot act: result implies sameSession
@@ -203,7 +181,6 @@ final class OhmTakeoverHost {
 
     // MARK: - Types
 
-    @MainActor
     private struct ResolvedTarget {
         enum Source {
             case tab(tabID: UUID, spaceID: UUID, page: BrowserPage)
@@ -215,100 +192,61 @@ final class OhmTakeoverHost {
         let siteHost: String
         let title: String
 
-        var kind: RemoteAgentSurface.Kind {
+        /// What it is to the viewer, to the capture and to the input.
+        var parts: (kind: RemoteAgentSurface.Kind, capture: OhmTakeoverCapture.Source, input: OhmTakeoverInput.Target) {
             switch source {
-            case .tab: .tab
-            case .app: .app
-            case .device: .device
-            }
-        }
-        var contentSize: CGSize {
-            switch source {
-            case .tab(_, _, let page):
-                let s = page.viewportSize
-                return s.width >= 320 && s.height >= 240 ? s : CGSize(width: 1280, height: 800)
-            case .app(_, let window):
-                let s = window.boundsNow.size
-                return s.width >= 100 && s.height >= 100 ? s : CGSize(width: 1024, height: 700)
-            case .device(let device): return device.size
-            }
-        }
-        /// The site shown now. A sign-in often moves on from the one it opened with.
-        var currentSiteHost: String {
-            guard case .tab(_, _, let page) = source else { return siteHost }
-            return page.live.documentURL?.host() ?? siteHost
-        }
-        var currentSiteOrigin: String? {
-            guard case .tab(_, _, let page) = source else { return nil }
-            return page.live.documentURL.flatMap(CredentialOrigin.init(url:))?.description
-        }
-        var supportsCredentialFill: Bool {
-            if case .tab = source { return true }
-            return false
-        }
-        var captureSource: OhmTakeoverCapture.Source {
-            switch source {
-            case .tab(_, _, let page): .browserPage(page)
-            case .app(let usedApp, let window): .appWindow(usedApp, window)
-            case .device(let device): .device(device)
-            }
-        }
-        var inputTarget: OhmTakeoverInput.Target {
-            switch source {
-            case .tab(_, _, let page): .browserPage(page)
-            case .app(_, let window): .appWindow(window)
-            case .device(let device): .device(device)
+            case .tab(_, _, let page): (.tab, .browserPage(page), .browserPage(page))
+            case .app(let usedApp, let window): (.app, .appWindow(usedApp, window), .appWindow(window))
+            case .device(let device): (.device, .device(device), .device(device))
             }
         }
     }
 
+    /// Something a chat works in, as its viewers may see it.
     @MainActor
-    private final class ActiveSession {
+    private enum Surface {
+        case device(OhmDeviceInfo)
+        case tab(TabStateModel, SpaceModel)
+        case app(OhmUsedApp, OhmMacComputerWindow)
+
+        var url: String? { if case .tab(let tab, _) = self { tab.url } else { nil } }
+    }
+
+    /// The page a tab showed and the Space it was in. A tab keeps its ID as it moves to another Space.
+    private struct TabPlace: Equatable {
+        let spaceID: UUID
+        let pageID: UUID?
+    }
+
+    private struct ChatSurfaces {
+        let store: AskSessionStore
+        let thread: BrowserAskThread
+        let items: [(id: UUID, surface: Surface)]
+
+        subscript(id: UUID) -> Surface? { items.first { $0.id == id }?.surface }
+    }
+
+    private final class ActiveSession: OhmLiveStream {
         let chatID: UUID
         let turnID: UUID?
         let approvalID: UUID?
         let isWaitingApproval: Bool
         let peer: PeerContext
         var gate: LinkedTakeoverGate
-        let target: ResolvedTarget
-        let stream: OhmLiveStream
+        let shown: ResolvedTarget
         /// Whether the chat still had its simulator when last asked. Only the device controller knows.
         var holdsDevice = true
         var watchdogTask: Task<Void, Never>?
 
-        var takeoverID: UUID { stream.id }
-        var geometryGeneration: Int { stream.generation }
-        var capture: OhmTakeoverCapture { stream.capture }
-        var input: OhmTakeoverInput { stream.input }
-        var lastHeartbeat: ContinuousClock.Instant {
-            get { stream.lastHeartbeat }
-            set { stream.lastHeartbeat = newValue }
-        }
-
         init(
-            takeoverID: UUID, chatID: UUID, turnID: UUID?, approvalID: UUID?, isWaitingApproval: Bool,
-            peer: PeerContext, gate: LinkedTakeoverGate, target: ResolvedTarget, capture: OhmTakeoverCapture
+            thread: BrowserAskThread, approval: BrowserAskApproval?, peer: PeerContext, gate: LinkedTakeoverGate,
+            shown: ResolvedTarget, capture: OhmTakeoverCapture
         ) {
-            self.chatID = chatID
-            self.turnID = turnID
-            self.approvalID = approvalID
-            self.isWaitingApproval = isWaitingApproval
-            self.peer = peer
-            self.gate = gate
-            self.target = target
-            self.stream = OhmLiveStream(
-                id: takeoverID, target: target.inputTarget, capture: capture,
-                resolveSize: { [weak capture] in
-                    if case .device(let device) = target.source { return device.size(isWide: capture?.deviceIsWide) }
-                    return target.contentSize
-                },
-                resolveSite: {
-                    (target.currentSiteHost, target.currentSiteOrigin, target.supportsCredentialFill)
-                })
+            (chatID, turnID, approvalID) = (thread.id, thread.turns.last?.id, approval?.id)
+            isWaitingApproval = shown.parts.kind == .tab && approval?.waitsForPerson == true
+            (self.peer, self.gate, self.shown) = (peer, gate, shown)
+            super.init(id: UUID(), target: shown.parts.input, capture: capture, siteHost: shown.siteHost)
         }
-
-        func checkSize() { stream.checkSize() }
-        func accepted() -> TakeoverUpdateResponse { stream.accepted() }
     }
 
     // MARK: - Variables
@@ -321,6 +259,7 @@ final class OhmTakeoverHost {
     private var active: ActiveSession?
     /// Stable opaque UUID tokens for used apps and simulators so raw PIDs, CGWindowIDs and UDIDs never leave the Mac.
     private var surfaceTokens: [String: UUID] = [:]
+    var takePreview: @MainActor (OhmTakeoverCapture.Source) async -> Data? = OhmTakeoverCapture.snapshotPreview
 
     // MARK: - Initializers
 
@@ -338,308 +277,164 @@ final class OhmTakeoverHost {
 
     func attach(server: DeviceLinkHostServer) -> TakeoverLinkCapability {
         self.server = server
-        return TakeoverLinkCapability(
-            onListSurfaces: { [weak self] request, peer in
-                await self?.listSurfaces(request, peer: peer) ?? RemoteAgentSurfacesResponse(surfaces: [])
-            },
-            onCloseSurface: { [weak self] request, peer in
-                await self?.closeSurface(request, peer: peer) ?? false
-            },
-            onWatchPreviews: { [weak self] request, peer in
-                await self?.watchPreviews(request, peer: peer) ?? false
-            },
-            onOpen: { [weak self] request, peer in
-                guard let self else { throw DeviceLinkError.transportClosed }
-                return try await self.open(request, peer: peer)
-            },
-            onUpdate: { [weak self] request, peer in
-                await self?.update(request, peer: peer)
-                    ?? TakeoverUpdateResponse(accepted: false, geometryGeneration: 0)
-            },
-            onSubmitCode: { [weak self] request, peer in
-                await self?.submitCode(request, peer: peer)
-                    ?? TakeoverSubmitCodeResponse(accepted: false, errorMessage: "Host unavailable.")
-            },
-            onStop: { [weak self] request, peer in await self?.stop(request, peer: peer) ?? false })
+        return TakeoverLinkCapability(host: self)
     }
 
     // MARK: - Actions - Remote Agent Surfaces
 
-    private func listSurfaces(
-        _ request: RemoteAgentSurfacesRequest, peer: PeerContext
-    ) async -> RemoteAgentSurfacesResponse {
-        guard await isSessionCurrent(for: peer), let (store, thread) = shareableThread(request.chatID, for: peer) else {
-            return RemoteAgentSurfacesResponse(surfaces: [])
-        }
-        let workedTabIDs = Set(store.previewTabIDs[thread.id] ?? [])
-        let usedApps = OhmUsedApps.shared.apps(of: thread.id)
-        let core = application.browser.core
-
-        func preview(_ source: OhmTakeoverCapture.Source?) async -> Data? {
-            guard request.includePreviews, let source else { return nil }
-            return await OhmTakeoverCapture.snapshotPreview(for: source)
-        }
-        struct CapturedTab {
-            let spaceID: UUID
-            let tabID: UUID
-            let url: String?
-            let previewJPEG: Data?
-        }
-        struct CapturedApp {
-            let appID: String
-            let surface: RemoteAgentSurface
-        }
-
-        var capturedTabs: [CapturedTab] = []
-        var capturedApps: [CapturedApp] = []
+    /// What chat `chatID` works in now, or nil when `peer` may not see it. Its simulators come first, since it keeps
+    /// one for as long as it works in it, and the tabs beside it are often only looked up.
+    private func surfaces(of chatID: UUID, for peer: PeerContext, withDevices: Bool = true) async -> ChatSurfaces? {
+        let devices = withDevices ? await Self.devices(of: chatID) : []
+        guard await isSessionCurrent(for: peer), permitted(peer), let store = ask(), let thread = store.thread(chatID),
+            isShareable(thread)
+        else { return nil }
+        let worked = Set(store.previewTabIDs[thread.id] ?? [])
+        var items = devices.map { (id: token(forDevice: $0.id), surface: Surface.device($0)) }
         for space in unlockedShareableSpaces() {
             for tab in space.tabs.models
-            where OhmOhmBrowserBridge.showsWebPage(tab)
-                && (tab.agentID == thread.id || workedTabIDs.contains(tab.id))
-            {
-                let capturedURL = tab.url
-                let page =
-                    request.includePreviews
-                    ? application.pages.residentPage(
-                        matching: .init(tabID: tab.id, spaceID: space.id, profileID: space.profileID)) : nil
-                let previewJPEG = await preview(page.map { .browserPage($0) })
-                // Revalidate authorization, Space lock, Private Browsing, and tab ownership after async capture.
-                guard await isSessionCurrent(for: peer),
-                    let (liveStore, liveThread) = shareableThread(request.chatID, for: peer)
-                else {
-                    return RemoteAgentSurfacesResponse(surfaces: [])
+            where OhmOhmBrowserBridge.showsWebPage(tab) && (tab.agentID == thread.id || worked.contains(tab.id)) {
+                items.append((tab.id, .tab(tab, space)))
+            }
+        }
+        // One that failed to launch, or closed its windows, has nothing to open.
+        items += OhmUsedApps.shared.apps(of: thread.id).compactMap { app in
+            app.window.map { (token(for: app.id), .app(app, $0)) }
+        }
+        return ChatSurfaces(store: store, thread: thread, items: items)
+    }
+
+    private func captureSource(of surface: Surface) -> OhmTakeoverCapture.Source? {
+        switch surface {
+        case .device(let device): .device(OhmTakeoverDevice(device, viewer: ""))
+        case .tab(let tab, let space): residentPage(of: tab, in: space).map { .browserPage($0) }
+        case .app(let app, let window): .appWindow(app, window)
+        }
+    }
+
+    private func residentPage(of tab: TabStateModel, in space: SpaceModel) -> BrowserPage? {
+        application.pages.residentPage(matching: .init(tabID: tab.id, spaceID: space.id, profileID: space.profileID))
+    }
+
+    private func place(of surface: Surface) -> TabPlace? {
+        guard case .tab(let tab, let space) = surface else { return nil }
+        return TabPlace(spaceID: space.id, pageID: residentPage(of: tab, in: space)?.enginePage.id)
+    }
+
+    /// Whether a picture taken of surface `id` at `place` still is one of what `chat` has there now.
+    private func isStill(_ id: UUID, at place: TabPlace?, in chat: ChatSurfaces?) -> Bool {
+        chat?[id].map { self.place(of: $0) == place } == true
+    }
+
+    func listSurfaces(_ request: RemoteAgentSurfacesRequest, peer: PeerContext) async -> RemoteAgentSurfacesResponse {
+        let withDevices = request.acceptsDevices == true
+        guard var now = await surfaces(of: request.chatID, for: peer, withDevices: withDevices) else {
+            return .init(surfaces: [])
+        }
+        var previews: [UUID: (place: TabPlace?, url: String?, jpeg: Data)] = [:]
+        for (id, surface) in request.includePreviews ? now.items : [] {
+            guard now[id] != nil, let source = captureSource(of: surface) else { continue }
+            let (place, url) = (self.place(of: surface), surface.url)
+            let jpeg = await takePreview(source)
+            // The peer's access, Space locks, Private Browsing and what the chat owns are all looked at again after each
+            // capture. A picture goes along only while its surface shows the same page at the same address in the same Space.
+            guard let next = await surfaces(of: request.chatID, for: peer, withDevices: withDevices) else {
+                return .init(surfaces: [])
+            }
+            now = next
+            if let jpeg, isStill(id, at: place, in: now) { previews[id] = (place, url, jpeg) }
+        }
+        return .init(
+            surfaces: now.items.map { id, surface in
+                let preview = previews[id].flatMap {
+                    $0.url == surface.url && isStill(id, at: $0.place, in: now) ? $0.jpeg : nil
                 }
-                let liveWorkedTabIDs = Set(liveStore.previewTabIDs[liveThread.id] ?? [])
-                guard let liveSpace = unlockedShareableSpaces().first(where: { $0.id == space.id }),
-                    let liveTab = liveSpace.tabs.models.first(where: {
-                        $0.id == tab.id && OhmOhmBrowserBridge.showsWebPage($0) && $0.url == capturedURL
-                            && ($0.agentID == liveThread.id || liveWorkedTabIDs.contains($0.id))
-                    })
-                else { continue }
-                capturedTabs.append(
-                    CapturedTab(spaceID: space.id, tabID: liveTab.id, url: capturedURL, previewJPEG: previewJPEG))
-            }
-        }
-        for app in usedApps {
-            // One that failed to launch, or closed its windows, has nothing to open.
-            guard let window = app.window else { continue }
-            let previewJPEG = await preview(.appWindow(app, window))
-            // Revalidate authorization, Space lock, Private Browsing, and app association after async capture.
-            guard await isSessionCurrent(for: peer),
-                let (_, liveThread) = shareableThread(request.chatID, for: peer)
-            else {
-                return RemoteAgentSurfacesResponse(surfaces: [])
-            }
-            guard
-                let liveApp = OhmUsedApps.shared.apps(of: liveThread.id).first(where: { $0.id == app.id }),
-                liveApp.window != nil
-            else { continue }
-            let surface = RemoteAgentSurface(
-                id: tokenForApp(liveApp), kind: .app, title: liveApp.app.name, siteHost: nil, urlString: nil,
-                bundleID: liveApp.app.bundleID, isWorking: liveApp.phase == .working, isAgentTab: false,
-                previewJPEG: previewJPEG)
-            capturedApps.append(CapturedApp(appID: liveApp.id, surface: surface))
-        }
-        struct CapturedDevice {
-            let deviceID: String
-            let surface: RemoteAgentSurface
-        }
-        var capturedDevices: [CapturedDevice] = []
-        let devices = request.acceptsDevices == true ? await Self.devices(of: thread.id) : []
-        for device in devices {
-            let previewJPEG = await preview(.device(OhmTakeoverDevice(device, viewer: "")))
-            // Revalidate authorization, Space lock and Private Browsing after async capture.
-            guard await isSessionCurrent(for: peer),
-                let (_, liveThread) = shareableThread(request.chatID, for: peer)
-            else {
-                return RemoteAgentSurfacesResponse(surfaces: [])
-            }
-            let surface = RemoteAgentSurface(
-                id: token(forDevice: device.id), kind: .device, title: device.name,
+                return describe(surface, as: id, in: now, preview: preview)
+            })
+    }
+
+    private func describe(
+        _ surface: Surface, as id: UUID, in chat: ChatSurfaces, preview: Data?
+    ) -> RemoteAgentSurface {
+        switch surface {
+        case .device(let device):
+            return RemoteAgentSurface(
+                id: id, kind: .device, title: device.name,
                 siteHost: [device.platform.systemName, device.osVersion].compactMap(\.self).joined(separator: " "),
-                bundleID: device.platform.rawValue, isWorking: liveThread.isRunning, previewJPEG: previewJPEG)
-            capturedDevices.append(CapturedDevice(deviceID: device.id, surface: surface))
-        }
-        let finalDeviceIDs = devices.isEmpty ? [] : Set(await Self.devices(of: thread.id).map(\.id))
-        // Final batch revalidation so earlier previews are dropped if their Space locked, URL changed, or ownership changed during later captures.
-        guard await isSessionCurrent(for: peer),
-            let (finalStore, finalThread) = shareableThread(request.chatID, for: peer)
-        else {
-            return RemoteAgentSurfacesResponse(surfaces: [])
-        }
-        let finalSpaces = Dictionary(uniqueKeysWithValues: unlockedShareableSpaces().map { ($0.id, $0) })
-        let finalWorkedTabIDs = Set(finalStore.previewTabIDs[finalThread.id] ?? [])
-        let finalAppIDs = Set(OhmUsedApps.shared.apps(of: finalThread.id).filter { $0.window != nil }.map(\.id))
-        var surfaces: [RemoteAgentSurface] = []
-        surfaces.reserveCapacity(capturedDevices.count + capturedTabs.count + capturedApps.count)
-        // A chat keeps its simulator for as long as it works in it, and the tabs beside it are often only looked up.
-        surfaces += capturedDevices.filter { finalDeviceIDs.contains($0.deviceID) }.map(\.surface)
-        for item in capturedTabs {
-            guard let space = finalSpaces[item.spaceID],
-                let tab = space.tabs.models.first(where: {
-                    $0.id == item.tabID && OhmOhmBrowserBridge.showsWebPage($0) && $0.url == item.url
-                        && ($0.agentID == finalThread.id || finalWorkedTabIDs.contains($0.id))
-                })
-            else { continue }
-            // A call may have finished while the other previews were captured.
+                bundleID: device.platform.rawValue, isWorking: chat.thread.isRunning, previewJPEG: preview)
+        case .app(let app, _):
+            return RemoteAgentSurface(
+                id: id, kind: .app, title: app.app.name, bundleID: app.app.bundleID,
+                isWorking: app.phase == .working, previewJPEG: preview)
+        case .tab(let tab, _):
             let rawURL = tab.url.flatMap(URL.init(string:))
-            let copiedURL = rawURL.flatMap { core.linkToCopy($0, title: tab.displayTitle).url }
-            let host = copiedURL?.host() ?? rawURL?.host() ?? ""
-            surfaces.append(
-                RemoteAgentSurface(
-                    id: tab.id, kind: .tab,
-                    title: tab.displayTitle.isEmpty ? (host.isEmpty ? "Page" : host) : tab.displayTitle,
-                    siteHost: host.isEmpty ? nil : host, urlString: copiedURL?.absoluteString,
-                    isWorking: finalStore.isWorking(on: tab.id, in: finalThread),
-                    isAgentTab: tab.placement == .agent, previewJPEG: item.previewJPEG))
+            let copiedURL = rawURL.flatMap { application.browser.core.linkToCopy($0, title: tab.displayTitle).url }
+            let host = (copiedURL?.host() ?? rawURL?.host())?.nilIfEmpty
+            return RemoteAgentSurface(
+                id: id, kind: .tab, title: tab.displayTitle.nilIfEmpty ?? host ?? "Page", siteHost: host,
+                urlString: copiedURL?.absoluteString, isWorking: chat.store.isWorking(on: tab.id, in: chat.thread),
+                isAgentTab: tab.placement == .agent, previewJPEG: preview)
         }
-        for item in capturedApps where finalAppIDs.contains(item.appID) {
-            surfaces.append(item.surface)
-        }
-        return RemoteAgentSurfacesResponse(surfaces: surfaces)
     }
 
-    private func watchPreviews(_ request: PreviewWatchRequest, peer: PeerContext) async -> Bool {
-        if request.entries.isEmpty {
-            OhmPagePreviewCoordinator.shared.updateRemoteChat(
-                peerFingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID, chatID: request.chatID,
-                entries: [], resolve: { _ in nil })
-            return true
-        }
-        guard await isSessionCurrent(for: peer), shareableThread(request.chatID, for: peer) != nil else {
-            OhmPagePreviewCoordinator.shared.updateRemoteChat(
-                peerFingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID, chatID: request.chatID,
-                entries: [], resolve: { _ in nil })
-            return false
-        }
-        let devices = await Self.devices(of: request.chatID)
-        guard await isSessionCurrent(for: peer), let (store, thread) = shareableThread(request.chatID, for: peer) else {
-            return false
-        }
-        let workedTabIDs = Set(store.previewTabIDs[thread.id] ?? [])
-        let usedApps = OhmUsedApps.shared.apps(of: thread.id)
-        let spaces = unlockedShareableSpaces()
-        let deviceMap = Dictionary(devices.map { (token(forDevice: $0.id), $0) }) { first, _ in first }
-
-        let emitPreview: @MainActor (PreviewImageEvent) async -> Bool = { [weak self] preview in
-            guard let self, let server = self.server,
-                let wire = try? TakeoverWire.encodePreview(preview)
-            else { return false }
-            return await server.emitUnicastEvent(
-                wire, toPeerFingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID,
-                requiredScope: .approve, requiresRemoteTakeover: true)
-        }
-
+    func watchPreviews(_ request: PreviewWatchRequest, peer: PeerContext) async -> Bool {
+        let chatID = request.chatID
+        let now = request.entries.isEmpty ? nil : await surfaces(of: chatID, for: peer)
         OhmPagePreviewCoordinator.shared.updateRemoteChat(
-            peerFingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID, chatID: request.chatID,
-            entries: request.entries
-        ) { [weak self] surfaceID in
-            guard let self else { return nil }
-            for space in spaces {
-                if let tab = space.tabs.models.first(where: {
-                    $0.id == surfaceID && OhmOhmBrowserBridge.showsWebPage($0)
-                        && ($0.agentID == thread.id || workedTabIDs.contains($0.id))
-                }),
-                    let page = self.application.pages.residentPage(
-                        matching: .init(tabID: tab.id, spaceID: space.id, profileID: space.profileID))
-                {
-                    let tabID = tab.id
-                    let spaceID = space.id
-                    return (
-                        pageID: page.enginePage.id,
-                        target: .init(
-                            source: .browserPage(page),
-                            validate: { [weak self] in
-                                guard let self, await self.isSessionCurrent(for: peer),
-                                    let (liveStore, liveThread) = self.shareableThread(request.chatID, for: peer)
-                                else { return false }
-                                let liveWorked = Set(liveStore.previewTabIDs[liveThread.id] ?? [])
-                                return self.unlockedShareableSpaces().first(where: { $0.id == spaceID })?.tabs.models
-                                    .contains(where: {
-                                        $0.id == tabID && OhmOhmBrowserBridge.showsWebPage($0)
-                                            && ($0.agentID == liveThread.id || liveWorked.contains($0.id))
-                                    }) == true
-                            },
-                            emit: emitPreview)
-                    )
-                }
-            }
-            if let app = usedApps.first(where: { self.tokenForApp($0) == surfaceID }), let window = app.window {
-                let appID = app.id
-                return (
-                    pageID: nil,
-                    target: .init(
-                        source: .appWindow(app, window),
-                        validate: { [weak self] in
-                            guard let self, await self.isSessionCurrent(for: peer),
-                                let (_, liveThread) = self.shareableThread(request.chatID, for: peer)
-                            else { return false }
-                            return OhmUsedApps.shared.apps(of: liveThread.id).contains {
-                                $0.id == appID && $0.window != nil
-                            }
-                        },
-                        emit: emitPreview)
-                )
-            }
-            if let device = deviceMap[surfaceID] {
-                let deviceID = device.id
-                return (
-                    pageID: nil,
-                    target: .init(
-                        source: .device(OhmTakeoverDevice(device, viewer: "")),
-                        validate: { [weak self] in
-                            guard let self, await self.isSessionCurrent(for: peer),
-                                self.shareableThread(request.chatID, for: peer) != nil
-                            else { return false }
-                            return await Self.devices(of: request.chatID).contains { $0.id == deviceID }
-                        },
-                        emit: emitPreview)
-                )
-            }
-            return nil
+            peerFingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID, chatID: chatID,
+            entries: now == nil ? [] : request.entries
+        ) { id in
+            guard let surface = now?[id], let source = captureSource(of: surface) else { return nil }
+            let place = self.place(of: surface)
+            var pageID: UUID?
+            if case .browserPage(let page) = source { pageID = page.enginePage.id }
+            return (
+                pageID: pageID,
+                target: .init(
+                    source: source,
+                    validate: { [weak self] in
+                        guard let self else { return false }
+                        return isStill(id, at: place, in: await surfaces(of: chatID, for: peer))
+                    },
+                    emit: { [weak self] preview in
+                        guard let self, let wire = try? TakeoverWire.encodePreview(preview) else { return false }
+                        return await unicast(wire, to: peer, permission: .takeover)
+                    })
+            )
+        }
+        return request.entries.isEmpty || now != nil
+    }
+
+    func closeSurface(_ request: RemoteCloseSurfaceRequest, peer: PeerContext) async -> Bool {
+        guard let now = await surfaces(of: request.chatID, for: peer), let surface = now[request.surfaceID] else {
+            return false
+        }
+        if case .tab(let tab, _) = surface, tab.placement != .agent || tab.agentID != now.thread.id { return false }
+        if let active, surfaceID(of: active.shown) == request.surfaceID {
+            Task { await endSession(active, reason: .targetClosed) }
+        }
+        switch surface {
+        case .tab(let tab, let space): application.browser.closeSessionTab(tab.id, in: space.id)
+        case .app(let app, _): OhmUsedApps.shared.remove(app)
+        case .device(let device):
+            // It only stops being the chat's. One Ohm started shuts down later, unless the chat goes back to it.
+            await OhmDeviceController.shared.releaseLease(deviceID: device.id, owner: Self.deviceOwner(now.thread.id))
         }
         return true
     }
 
-    private func closeSurface(_ request: RemoteCloseSurfaceRequest, peer: PeerContext) async -> Bool {
-        let devices = await Self.devices(of: request.chatID)
-        guard await isSessionCurrent(for: peer) else { return false }
-        guard let (_, thread) = shareableThread(request.chatID, for: peer) else { return false }
-        for space in unlockedShareableSpaces() {
-            if let tab = space.tabs.models.first(where: {
-                $0.id == request.surfaceID && $0.placement == .agent && $0.agentID == thread.id
-            }) {
-                endActiveIf {
-                    if case .tab(let id, _, _) = $0.source { return id == tab.id }
-                    return false
-                }
-                application.browser.closeSessionTab(tab.id, in: space.id)
-                return true
-            }
+    private func surfaceID(of target: ResolvedTarget) -> UUID {
+        switch target.source {
+        case .tab(let tabID, _, _): tabID
+        case .app(let usedApp, _): token(for: usedApp.id)
+        case .device(let device): token(forDevice: device.id)
         }
-        if let device = devices.first(where: { token(forDevice: $0.id) == request.surfaceID }) {
-            endActiveIf {
-                if case .device(let shown) = $0.source { return shown.id == device.id }
-                return false
-            }
-            // It only stops being the chat's. One Ohm started shuts down later, unless the chat goes back to it.
-            await OhmDeviceController.shared.releaseLease(deviceID: device.id, owner: Self.deviceOwner(thread.id))
-            return true
-        }
-        guard let app = OhmUsedApps.shared.apps(of: thread.id).first(where: { tokenForApp($0) == request.surfaceID })
-        else { return false }
-        endActiveIf {
-            if case .app(let activeApp, _) = $0.source { return activeApp.id == app.id }
-            return false
-        }
-        OhmUsedApps.shared.remove(app)
-        return true
     }
 
     // MARK: - Actions - Takeover Lifecycle
 
-    private func open(_ request: TakeoverOpenRequest, peer: PeerContext) async throws -> TakeoverOpenResponse {
-        guard let server else { throw DeviceLinkError.transportClosed }
+    func open(_ request: TakeoverOpenRequest, peer: PeerContext) async throws -> TakeoverOpenResponse {
+        guard server != nil else { throw DeviceLinkError.transportClosed }
         guard (request.mediaVersion ?? 0) >= MediaWire.version else {
             throw DeviceLinkError.requestFailed("Update Ohm on this device to open Live Page.")
         }
@@ -651,53 +446,41 @@ final class OhmTakeoverHost {
         let isPrivateOrLocked = !isShareable(thread)
         let resolved = resolveTarget(request.target, in: thread, store: store, devices: devices)
         let gate = await openGate(
-            for: peer, on: server, isPrivate: application.browser.isPrivateBrowsing || isPrivateOrLocked,
+            for: peer, isPrivate: application.browser.isPrivateBrowsing || isPrivateOrLocked,
             isLocked: isPrivateOrLocked, owned: resolved != nil)
-        guard let gate, let resolved, active === previous, shareableThread(thread.id, for: peer) != nil else {
+        guard let gate, let (target, approval) = resolved, active === previous, isShareable(thread.id, for: peer) else {
             throw DeviceLinkError.requestFailed("This page or app window isn’t available for remote Live Page.")
         }
-        let takeoverID = UUID()
-        let capture = OhmTakeoverCapture(
-            source: resolved.target.captureSource, maxWidth: CGFloat(request.viewportWidth),
-            maxHeight: CGFloat(request.viewportHeight), audience: .personSigningIn)
-        if let previous { await endSession(previous, reason: .sessionReplaced) }
-        guard await holdDevice(of: resolved.target, for: thread.id), await isSessionCurrent(for: peer), active == nil,
-            shareableThread(thread.id, for: peer) != nil
-        else {
-            capture.stop()
-            await releaseDevice(of: resolved.target)
-            throw DeviceLinkError.transportClosed
-        }
         let session = ActiveSession(
-            takeoverID: takeoverID, chatID: thread.id, turnID: thread.turns.last?.id,
-            approvalID: resolved.approvalID, isWaitingApproval: resolved.isWaitingApproval,
-            peer: peer, gate: gate, target: resolved.target, capture: capture)
-        guard capture.isActive, isTargetStillValid(session) else {
-            capture.stop()
-            await releaseDevice(of: resolved.target)
+            thread: thread, approval: approval, peer: peer, gate: gate, shown: target,
+            capture: OhmTakeoverCapture(
+                source: target.parts.capture, maxWidth: CGFloat(request.viewportWidth),
+                maxHeight: CGFloat(request.viewportHeight), audience: .personSigningIn))
+        if let previous { await endSession(previous, reason: .sessionReplaced) }
+        guard await holdDevice(of: target, for: thread.id), await isSessionCurrent(for: peer), active == nil,
+            isShareable(thread.id, for: peer), session.capture.isActive, isTargetStillValid(session)
+        else {
+            session.close()
+            await releaseDevice(of: target)
             throw DeviceLinkError.transportClosed
         }
-        if case .tab(_, _, let page) = session.target.source { page.isWatchedRemotely = true }
+        if case .tab(_, _, let page) = target.source { page.isWatchedRemotely = true }
         active = session
-        sessions.begin(takeoverID) { [weak self, weak session] in
+        sessions.begin(session.id) { [weak self, weak session] in
             Task { @MainActor in if let session { await self?.endSession(session, reason: .sessionReplaced) } }
         }
-        if case .app = session.target.source { session.input.watchLocalInput() }
+        if case .app = target.source { session.input.watchLocalInput() }
 
         showHostNotice(for: session)
         startWatchdog(for: session)
-        capture.onFailure = { [weak self, weak session] in
-            Task { @MainActor in
-                guard let self, let session, self.active === session else { return }
-                await self.endSession(session, reason: .hostStopped)
-            }
+        session.capture.onFailure = { [weak self, weak session] in
+            Task { @MainActor in if let session { await self?.endSession(session, reason: .hostStopped) } }
         }
-        let offer = await session.stream.startMedia(
+        let offer = await session.capture.startMedia(
             for: peer, purpose: .livePage, requestedMaxFPS: request.maxFPS,
             onClosed: { [weak self, weak session] in
                 Task { @MainActor in
-                    guard let self, let session, self.active === session else { return }
-                    await self.endSession(session, reason: .disconnected, notifyPeer: false)
+                    if let session { await self?.endSession(session, reason: .disconnected, notifyPeer: false) }
                 }
             })
         guard let offer, active === session else {
@@ -705,64 +488,53 @@ final class OhmTakeoverHost {
             throw DeviceLinkError.requestFailed("Could not start the Live Page video stream.")
         }
         // Immediately halt the video when a Space locks, Private Browsing starts, or the thread stops being shareable.
-        session.stream.observeAccess(
+        session.observeAccess(
             allowed: { [weak self, weak session] in
                 guard let self, let session, self.active === session else { return false }
                 return self.allowsAccess(session, peer: session.peer)
             },
             onRevoked: { [weak self, weak session] in
                 Task { @MainActor in
-                    guard let self, let session, self.active === session else { return }
+                    guard let self, let session else { return }
                     let shareable = self.ask()?.thread(session.chatID).map(self.isShareable) == true
                     await self.endSession(session, reason: shareable ? .permissionRevoked : .spaceLocked)
                 }
             })
-        let size = resolved.target.contentSize
         return TakeoverOpenResponse(
-            takeoverID: takeoverID, geometryGeneration: session.geometryGeneration,
-            contentWidth: Int(size.width.rounded()), contentHeight: Int(size.height.rounded()),
-            siteHost: resolved.target.siteHost, title: resolved.target.title,
-            hostName: await bridge.identity().name, isWaitingApproval: resolved.isWaitingApproval,
-            signInNeed: resolved.signInNeed, targetKind: resolved.target.kind, media: offer)
+            takeoverID: session.id, geometryGeneration: session.generation,
+            contentWidth: Int(session.size.width.rounded()), contentHeight: Int(session.size.height.rounded()),
+            siteHost: target.siteHost, title: target.title, hostName: await bridge.identity().name,
+            isWaitingApproval: session.isWaitingApproval, targetKind: target.parts.kind, media: offer)
     }
 
-    private func update(_ request: TakeoverUpdateRequest, peer: PeerContext) async -> TakeoverUpdateResponse {
+    func update(_ request: TakeoverUpdateRequest, peer: PeerContext) async -> TakeoverUpdateResponse {
         guard let session = ownedSession(request.takeoverID, peer: peer) else {
             return TakeoverUpdateResponse(accepted: false, geometryGeneration: 0)
         }
-        let denied = TakeoverUpdateResponse(accepted: false, geometryGeneration: session.geometryGeneration)
+        let denied = TakeoverUpdateResponse(accepted: false, geometryGeneration: session.generation)
         guard await authorize(session, peer: peer) else { return denied }
-        session.lastHeartbeat = .now
-        if let width = request.viewportWidth {
-            session.capture.updateViewport(width: CGFloat(width), height: request.viewportHeight.map(CGFloat.init))
-        }
+        session.heard(request)
         session.checkSize()
-        if request.requestKeyFrame { session.capture.requestKeyFrame() }
         // A device has no pointer to move, so hovering over it neither asks for permission nor for new pictures.
         let events =
-            session.target.kind == .device ? request.events.filter { $0.kind != .pointerMove } : request.events
-        if !events.isEmpty {
-            return await session.stream.withSerializedInput {
-                guard active === session, await authorize(session, peer: peer) else { return denied }
-                let rejection = await session.input.apply(events, to: session.target.inputTarget) {
-                    await self.checkDevice(of: session)
-                    guard await self.authorize(session, peer: peer) else { return false }
-                    session.checkSize()
-                    return session.gate.authorizeInput(
-                        sameTarget: true, sameGeneration: request.geometryGeneration == session.geometryGeneration)
-                }
-                if let rejection {
-                    let isStale = request.geometryGeneration != session.geometryGeneration
-                    return .rejected(
-                        isStale ? .staleGeometry : rejection, geometryGeneration: session.geometryGeneration)
-                }
-                if events.contains(where: OhmTakeoverInput.canMoveFocus) { session.stream.focus?.inputMovedFocus() }
-                session.capture.nudge()
-                guard await authorize(session, peer: peer) else { return denied }
-                return session.accepted()
+            session.shown.parts.kind == .device ? request.events.filter { $0.kind != .pointerMove } : request.events
+        guard !events.isEmpty else { return session.accepted() }
+        return await session.withSerializedInput {
+            guard active === session, await authorize(session, peer: peer) else { return denied }
+            let rejection = await session.input.apply(events, to: session.target) {
+                await self.checkDevice(of: session)
+                guard await self.authorize(session, peer: peer) else { return false }
+                session.checkSize()
+                return session.gate.authorizeInput(
+                    sameTarget: true, sameGeneration: request.geometryGeneration == session.generation)
             }
+            if let rejection {
+                let isStale = request.geometryGeneration != session.generation
+                return .rejected(isStale ? .staleGeometry : rejection, geometryGeneration: session.generation)
+            }
+            guard await authorize(session, peer: peer) else { return denied }
+            return session.accepted(events)
         }
-        return session.accepted()
     }
 
     private func authorize(_ session: ActiveSession, peer: PeerContext) async -> Bool {
@@ -788,24 +560,24 @@ final class OhmTakeoverHost {
         return livePeer.grantedScope >= .approve && livePeer.allowsRemoteTakeover
     }
 
-    private func submitCode(
+    func submitCode(
         _ request: TakeoverSubmitCodeRequest, peer: PeerContext
     ) async -> TakeoverSubmitCodeResponse {
         func fail(_ message: String) -> TakeoverSubmitCodeResponse {
             TakeoverSubmitCodeResponse(accepted: false, errorMessage: message)
         }
-        guard let server else { return fail("Host unavailable.") }
+        guard server != nil else { return fail("Host unavailable.") }
         guard let store = ask(), let thread = store.thread(request.chatID), thread.hostDeviceID == nil,
             isShareable(thread), let turn = thread.turns.last,
             let approval = turn.pendingApprovals.first(where: { $0.id == request.approvalID && $0.asksToSignIn })
         else { return fail("That sign-in request is no longer active.") }
         var gate = await openGate(
-            for: peer, on: server, isPrivate: application.browser.isPrivateBrowsing,
+            for: peer, isPrivate: application.browser.isPrivateBrowsing,
             isLocked: !isShareable(thread), owned: true)
         guard gate != nil,
-            let resolved = resolveTarget(
+            let (target, _) = resolveTarget(
                 .approval(chatID: thread.id, approvalID: approval.id), in: thread, store: store),
-            case .tab(_, _, let page) = resolved.target.source
+            case .tab(_, _, let page) = target.source
         else { return fail("Could not reach that sign-in page.") }
         let initialDocument = page.committedNavigationCount
         let initialURL = page.live.documentURL
@@ -815,9 +587,9 @@ final class OhmTakeoverHost {
                 liveThread.hostDeviceID == nil, isShareable(liveThread),
                 let liveTurn = liveThread.turns.last, liveTurn.id == turn.id,
                 liveTurn.pendingApprovals.contains(where: { $0.id == approval.id && $0.asksToSignIn }),
-                let liveResolved = resolveTarget(
+                let (liveTarget, _) = resolveTarget(
                     .approval(chatID: liveThread.id, approvalID: approval.id), in: liveThread, store: liveStore),
-                case .tab(_, _, let livePage) = liveResolved.target.source, livePage === page
+                case .tab(_, _, let livePage) = liveTarget.source, livePage === page
             else { return false }
             if requireSameDocument {
                 guard livePage.committedNavigationCount == initialDocument,
@@ -846,7 +618,7 @@ final class OhmTakeoverHost {
             resumeApproval(
                 approval.id, in: thread.id,
                 summary: String(localized: "Entered verification code from \(peer.peerName)"),
-                detail: resolved.target.siteHost, store: store)
+                detail: target.siteHost, store: store)
         }
         return TakeoverSubmitCodeResponse(accepted: true)
     }
@@ -862,14 +634,14 @@ final class OhmTakeoverHost {
         }?.id
     }
 
-    private func stop(_ request: TakeoverStopRequest, peer: PeerContext) async -> Bool {
+    func stop(_ request: TakeoverStopRequest, peer: PeerContext) async -> Bool {
         guard let session = ownedSession(request.takeoverID, peer: peer) else { return false }
         let store = ask()
         let liveThread = store?.thread(session.chatID)
         let sameTurn = session.turnID != nil && session.turnID == liveThread?.turns.last?.id
         let shouldResume = session.gate.complete(personDone: request.personDone, sameTurn: sameTurn)
         await endSession(session, reason: request.personDone ? .userDone : .userClosed, notifyPeer: false)
-        if shouldResume, case .tab(let tabID, _, _) = session.target.source,
+        if shouldResume, case .tab(let tabID, _, _) = session.shown.source,
             session.approvalID == nil || session.isWaitingApproval,
             let store, let thread = store.thread(session.chatID), thread.turns.last?.id == session.turnID,
             isShareable(thread), isTargetStillValid(session),
@@ -879,7 +651,7 @@ final class OhmTakeoverHost {
             resumeApproval(
                 approvalID, in: session.chatID,
                 summary: String(localized: "Completed handoff on \(session.peer.peerName)"),
-                detail: session.target.currentSiteHost, store: store)
+                detail: session.currentSiteHost ?? "", store: store)
         }
         return true
     }
@@ -887,9 +659,8 @@ final class OhmTakeoverHost {
     /// Terminates any active session owned by `(fingerprint, sessionID)` immediately without auto-resuming agents.
     func handleSessionEnded(fingerprint: String, sessionID: UUID, peerID: UUID) async {
         OhmPagePreviewCoordinator.shared.clearPeer(fingerprint: fingerprint, sessionID: sessionID)
-        guard let session = active,
-            session.peer.publicKeyFingerprint == fingerprint
-                && session.peer.sessionID == sessionID && session.peer.peerID == peerID
+        guard let session = active, session.peer.publicKeyFingerprint == fingerprint,
+            session.peer.sessionID == sessionID, session.peer.peerID == peerID
         else { return }
         session.gate.disconnect()
         await endSession(session, reason: .disconnected, notifyPeer: false)
@@ -933,32 +704,30 @@ final class OhmTakeoverHost {
     private func endSession(_ session: ActiveSession, reason: TakeoverEndReason, notifyPeer: Bool = true) async {
         guard active === session else { return }
         active = nil
-        sessions.finish(session.takeoverID)
-        if case .tab(_, _, let page) = session.target.source { page.isWatchedRemotely = false }
+        sessions.finish(session.id)
+        if case .tab(_, _, let page) = session.shown.source { page.isWatchedRemotely = false }
         session.watchdogTask?.cancel()
-        session.watchdogTask = nil
-        session.stream.close()
-        if case .device = session.target.source {
+        session.close()
+        if case .device = session.shown.source {
             // An action under way can take seconds, and neither the viewer nor a new session waits for it.
             Task {
                 await session.input.finishDeviceActions()
-                await releaseDevice(of: session.target)
+                await releaseDevice(of: session.shown)
             }
         }
-        if notifyPeer,
-            let wire = try? TakeoverWire.encodeEnded(TakeoverEndedEvent(takeoverID: session.takeoverID, reason: reason))
-        {
+        if notifyPeer, let wire = try? TakeoverWire.encodeEnded(.init(takeoverID: session.id, reason: reason)) {
             // The watchdog and the capture end sessions too, and both were just canceled. The link sends nothing for a
             // canceled task, so this goes out in one of its own.
-            await Task { _ = await unicast(wire, to: session, requiresTakeover: false) }.value
+            await Task { _ = await unicast(wire, to: session.peer, permission: .scopeOnly) }.value
         }
     }
 
-    private func unicast(_ wire: LinkStreamEvent, to session: ActiveSession, requiresTakeover: Bool) async -> Bool {
-        guard let server else { return false }
-        return await server.emitUnicastEvent(
-            wire, toPeerFingerprint: session.peer.publicKeyFingerprint, sessionID: session.peer.sessionID,
-            requiredScope: .approve, requiresRemoteTakeover: requiresTakeover)
+    private func unicast(
+        _ wire: LinkStreamEvent, to peer: PeerContext, permission: DeviceLinkHostServer.UnicastPermission
+    ) async -> Bool {
+        await server?.emitUnicastEvent(
+            wire, toPeerFingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID, permission: permission)
+            == true
     }
 
     private func resumeApproval(
@@ -970,7 +739,7 @@ final class OhmTakeoverHost {
 
     private func showHostNotice(for session: ActiveSession) {
         let message =
-            if case .device(let device) = session.target.source {
+            if case .device(let device) = session.shown.source {
                 String(localized: "\(session.peer.peerName) is using \(device.name)")
             } else {
                 String(localized: "\(session.peer.peerName) is using this page")
@@ -1012,58 +781,44 @@ final class OhmTakeoverHost {
     }
 
     private func checkDevice(of session: ActiveSession) async {
-        guard case .device(let device) = session.target.source else { return }
+        guard case .device(let device) = session.shown.source else { return }
         session.holdsDevice = await Self.devices(of: session.chatID).contains { $0.id == device.id }
     }
 
     // MARK: - Actions - Target Resolution
 
+    /// What `ref` stands for, and the approval of the chat's that opening it is for.
     private func resolveTarget(
         _ ref: TakeoverTargetRef, in thread: BrowserAskThread, store: AskSessionStore, devices: [OhmDeviceInfo] = []
-    ) -> (target: ResolvedTarget, approvalID: UUID?, isWaitingApproval: Bool, signInNeed: SignInNeed?)? {
-        func appTarget(_ app: OhmUsedApp) -> ResolvedTarget? {
-            app.window.map {
-                ResolvedTarget(source: .app(usedApp: app, window: $0), siteHost: app.app.name, title: app.app.name)
-            }
+    ) -> (target: ResolvedTarget, approval: BrowserAskApproval?)? {
+        let pending = thread.turns.last?.pendingApprovals ?? []
+        let apps = OhmUsedApps.shared.apps(of: thread.id)
+        func appTarget(_ app: OhmUsedApp?) -> ResolvedTarget? {
+            guard let app, let window = app.window else { return nil }
+            return .init(source: .app(usedApp: app, window: window), siteHost: app.app.name, title: app.app.name)
         }
-        func firstTarget(tabID: UUID?, approval: UUID?, waits: Bool, need: SignInNeed?)
-            -> (ResolvedTarget, UUID?, Bool, SignInNeed?)?
-        {
-            if let tabID, let resolved = resolveTab(tabID) { return (resolved, approval, waits, need) }
-            return OhmUsedApps.shared.apps(of: thread.id).first.flatMap(appTarget).map { ($0, approval, false, nil) }
+        func signIn(on tabID: UUID?) -> BrowserAskApproval? {
+            tabID.flatMap { id in pending.first { $0.waitsForPerson && $0.tabID == id } }
         }
         let defaultTab = thread.boundTabID ?? store.previewTabIDs[thread.id]?.first
-        func matchingSignInApproval(for tabID: UUID?) -> BrowserAskApproval? {
-            guard let tabID else { return nil }
-            return thread.turns.last?.pendingApprovals.first { $0.waitsForPerson && $0.tabID == tabID }
-        }
+        let (tabID, approval): (UUID?, BrowserAskApproval?)
         switch ref {
         case .approval(_, let approvalID):
-            guard let approval = thread.turns.last?.pendingApprovals.first(where: { $0.id == approvalID }) else {
-                return nil
-            }
-            return firstTarget(
-                tabID: approval.tabID ?? defaultTab, approval: approval.id,
-                waits: approval.waitsForPerson, need: approval.signInNeed)
+            guard let named = pending.first(where: { $0.id == approvalID }) else { return nil }
+            (tabID, approval) = (named.tabID ?? defaultTab, named)
         case .surface(_, let surfaceID):
             let worked = Set(store.previewTabIDs[thread.id] ?? [])
-            if let resolved = resolveTab(surfaceID, ownedBy: thread.id, worked: worked) {
-                let pending = matchingSignInApproval(for: surfaceID)
-                return (resolved, pending?.id, pending != nil, pending?.signInNeed)
+            if let target = resolveTab(surfaceID, ownedBy: thread.id, worked: worked) {
+                return (target, signIn(on: surfaceID))
             }
             if let device = devices.first(where: { token(forDevice: $0.id) == surfaceID }) {
                 let shown = OhmTakeoverDevice(device, viewer: "takeover:\(UUID().uuidString)")
-                return (
-                    ResolvedTarget(source: .device(shown), siteHost: device.name, title: device.name), nil, false, nil
-                )
+                return (.init(source: .device(shown), siteHost: device.name, title: device.name), nil)
             }
-            let app = OhmUsedApps.shared.apps(of: thread.id).first { tokenForApp($0) == surfaceID }
-            return app.flatMap(appTarget).map { ($0, nil, false, nil) }
-        case .chat:
-            let pending = matchingSignInApproval(for: defaultTab)
-            return firstTarget(
-                tabID: defaultTab, approval: pending?.id, waits: pending != nil, need: pending?.signInNeed)
+            return appTarget(apps.first { token(for: $0.id) == surfaceID }).map { ($0, nil) }
+        case .chat: (tabID, approval) = (defaultTab, signIn(on: defaultTab))
         }
+        return (tabID.flatMap { resolveTab($0) } ?? appTarget(apps.first)).map { ($0, approval) }
     }
 
     private func resolveTab(_ tabID: UUID, ownedBy threadID: UUID? = nil, worked: Set<UUID> = []) -> ResolvedTarget? {
@@ -1086,7 +841,7 @@ final class OhmTakeoverHost {
         guard let store = ask(), let thread = store.thread(session.chatID), thread.hostDeviceID == nil else {
             return false
         }
-        switch session.target.source {
+        switch session.shown.source {
         case .tab(let tabID, let spaceID, let page):
             guard let space = unlockedShareableSpaces().first(where: { $0.id == spaceID }),
                 let tab = space.tabs.models.first(where: { $0.id == tabID && OhmOhmBrowserBridge.showsWebPage($0) }),
@@ -1104,10 +859,8 @@ final class OhmTakeoverHost {
         }
     }
 
-    private func shareableThread(_ chatID: UUID, for peer: PeerContext) -> (AskSessionStore, BrowserAskThread)? {
-        guard permitted(peer), let store = ask(), let thread = store.thread(chatID), isShareable(thread)
-        else { return nil }
-        return (store, thread)
+    private func isShareable(_ chatID: UUID, for peer: PeerContext) -> Bool {
+        permitted(peer) && ask()?.thread(chatID).map(isShareable) == true
     }
 
     private func isSessionCurrent(for peer: PeerContext) async -> Bool {
@@ -1116,34 +869,20 @@ final class OhmTakeoverHost {
     }
 
     private func ownedSession(_ takeoverID: UUID, peer: PeerContext) -> ActiveSession? {
-        guard let session = active, session.takeoverID == takeoverID, session.peer.peerID == peer.peerID,
-            session.peer.publicKeyFingerprint == peer.publicKeyFingerprint, session.peer.sessionID == peer.sessionID
-        else { return nil }
-        return session
+        active.flatMap { $0.id == takeoverID && $0.peer.isSameSession(as: peer) ? $0 : nil }
     }
 
     private func openGate(
-        for peer: PeerContext, on server: DeviceLinkHostServer, isPrivate: Bool, isLocked: Bool, owned: Bool
+        for peer: PeerContext, isPrivate: Bool, isLocked: Bool, owned: Bool
     ) async -> LinkedTakeoverGate? {
-        let status = await livePeerStatus(
-            fingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID, on: server)
+        let isCurrent = await isSessionCurrent(for: peer)
+        let device = bridge.device(fingerprint: peer.publicKeyFingerprint)
         var gate = LinkedTakeoverGate()
         return gate.open(
-            linked: status.linked, permitted: status.permitted, currentSession: status.current,
-            isPrivate: isPrivate, isLocked: isLocked, surfaceOwnedByThread: owned) ? gate : nil
-    }
-
-    private func livePeerStatus(
-        fingerprint: String, sessionID: UUID, on server: DeviceLinkHostServer
-    ) async -> (linked: Bool, permitted: Bool, current: Bool) {
-        let current = await server.isSessionCurrent(fingerprint: fingerprint, sessionID: sessionID)
-        let livePeer = bridge.device(fingerprint: fingerprint)
-        let permitted = (livePeer?.grantedScope ?? .tabsOnly) >= .approve && livePeer?.allowsRemoteTakeover == true
-        return (livePeer != nil, permitted, current)
-    }
-
-    private func endActiveIf(_ matches: (ResolvedTarget) -> Bool) {
-        if let active, matches(active.target) { Task { await self.endSession(active, reason: .targetClosed) } }
+            linked: device != nil,
+            permitted: (device?.grantedScope ?? .tabsOnly) >= .approve && device?.allowsRemoteTakeover == true,
+            currentSession: isCurrent, isPrivate: isPrivate, isLocked: isLocked, surfaceOwnedByThread: owned)
+            ? gate : nil
     }
 
     private func isShareable(_ thread: BrowserAskThread) -> Bool {
@@ -1155,7 +894,6 @@ final class OhmTakeoverHost {
         OhmLiveStream.unlockedShareableSpaces(in: application.browser.core, spaceAccess: application.spaceAccess)
     }
 
-    private func tokenForApp(_ app: OhmUsedApp) -> UUID { token(for: app.id) }
     private func token(forDevice id: String) -> UUID { token(for: "device:\(id)") }
 
     private func token(for key: String) -> UUID {

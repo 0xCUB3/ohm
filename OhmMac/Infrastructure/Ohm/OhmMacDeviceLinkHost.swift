@@ -180,7 +180,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting, AgentRelayHosting {
     private var pendingAccessRequests: Set<String> = []
     private let linkRequestPanel = DeviceLinkRequestPanel()
     private let mover: OhmChatMover
-    private let takeover: OhmTakeoverHost
+    let takeover: OhmTakeoverHost
     private let screenShare: OhmScreenShareHost
     let delegation = DelegatedRepoHost()
     private var reports: [UUID: (peer: PeerContext, state: DevicePresenceReport, received: Date)] = [:]
@@ -1084,7 +1084,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting, AgentRelayHosting {
         guard
             await server.emitUnicastEvent(
                 event, toPeerFingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID,
-                requiredScope: AgentNotificationEvent.scope, requiresRemoteTakeover: false)
+                requiredScope: AgentNotificationEvent.scope, permission: .scopeOnly)
         else { return false }
         let timeout = Task {
             try? await Task.sleep(for: .seconds(5))

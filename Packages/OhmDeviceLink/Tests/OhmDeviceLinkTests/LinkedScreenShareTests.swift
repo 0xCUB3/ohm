@@ -284,7 +284,7 @@ struct LinkedScreenShareTests {
         let events = await session.subscribeEvents(capability: ScreenShareWire.capabilityID, sessionID: id)
         let frameWire = LinkStreamEvent(
             capability: ScreenShareWire.capabilityID, sessionID: id,
-            kind: ScreenShareWire.frameKind, payload: Data([1, 2, 3]), sequence: 1)
+            kind: "screenShare.frame", payload: Data([1, 2, 3]), sequence: 1)
         func send(_ permission: DeviceLinkHostServer.UnicastPermission) async -> Bool {
             await server.emitUnicastEvent(
                 frameWire, toPeerFingerprint: remote.fingerprint,

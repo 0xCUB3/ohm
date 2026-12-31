@@ -12,7 +12,7 @@ import Synchronization
 /// opened stays hidden until it is known to be ordinary. A picture goes out only if every window on screen has been
 /// looked at, so an app that opens while the display is shared never shows before it is known to be harmless.
 @MainActor
-final class OhmDesktopShield: OhmPictureGuard {
+final class OhmDesktopShield {
     // MARK: - Types
 
     /// Whether pictures may go out, which any thread may ask.

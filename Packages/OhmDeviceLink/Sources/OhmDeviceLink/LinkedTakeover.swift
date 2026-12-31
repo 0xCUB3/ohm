@@ -99,21 +99,20 @@ public struct TakeoverOpenResponse: Codable, Sendable, Equatable {
     public let title: String
     public let hostName: String
     public let isWaitingApproval: Bool
-    public let signInNeed: SignInNeed?
     public let targetKind: RemoteAgentSurface.Kind
     public let media: MediaSessionOffer?
 
     public init(
         takeoverID: UUID, geometryGeneration: Int, contentWidth: Int, contentHeight: Int, siteHost: String,
-        title: String, hostName: String, isWaitingApproval: Bool, signInNeed: SignInNeed? = nil,
-        targetKind: RemoteAgentSurface.Kind = .tab, media: MediaSessionOffer? = nil
+        title: String, hostName: String, isWaitingApproval: Bool, targetKind: RemoteAgentSurface.Kind = .tab,
+        media: MediaSessionOffer? = nil
     ) {
         (
             self.takeoverID, self.geometryGeneration, self.contentWidth, self.contentHeight, self.siteHost, self.title,
-            self.hostName, self.isWaitingApproval, self.signInNeed, self.targetKind, self.media
+            self.hostName, self.isWaitingApproval, self.targetKind, self.media
         ) = (
             takeoverID, geometryGeneration, contentWidth, contentHeight, siteHost, title, hostName, isWaitingApproval,
-            signInNeed, targetKind, media
+            targetKind, media
         )
     }
 }
@@ -170,15 +169,15 @@ public struct TakeoverInputEvent: Codable, Sendable, Equatable {
     }
 
     public let kind: Kind
-    public let u: Double?
-    public let v: Double?
+    public var u: Double?
+    public var v: Double?
     public let button: Int?
     public let clickCount: Int?
-    public let deltaX: Double?
-    public let deltaY: Double?
+    public var deltaX: Double?
+    public var deltaY: Double?
     public let keyCode: UInt16?
     public let modifiers: UInt64
-    public let text: String?
+    public var text: String?
     /// The origin a saved secret in `text` was chosen for. The host types it only while the page is still there.
     public let secretOrigin: String?
     /// The role inside the focused form that `text` fills. Sent only to hosts that advertise `supportsCredentialFill`.
@@ -244,26 +243,6 @@ public struct TakeoverRect: Codable, Sendable, Equatable {
     }
 }
 
-/// Cursor shape reported by the host for low-latency local cursor rendering.
-public enum TakeoverCursorShape: String, Codable, Sendable, Equatable {
-    case arrow
-    case iBeam
-    case pointingHand
-    case crosshair
-    case resize
-}
-
-/// Optional bidirectional clipboard payload synced only in control mode and never for concealed items.
-public struct TakeoverClipboardPayload: Codable, Sendable, Equatable {
-    public let text: String?
-    public let pngData: Data?
-    public let fileURLs: [String]?
-
-    public init(text: String? = nil, pngData: Data? = nil, fileURLs: [String]? = nil) {
-        (self.text, self.pngData, self.fileURLs) = (text, pngData, fileURLs)
-    }
-}
-
 /// Why the host didn't act on input it was sent. The stream goes on.
 public enum TakeoverInputRejection: String, Codable, Sendable, Equatable, Error {
     /// Someone at the host is using it right now.
@@ -308,10 +287,6 @@ public struct TakeoverUpdateResponse: Codable, Sendable, Equatable {
     public let siteOrigin: String?
     /// True when the host understands `TakeoverInputEvent.secretRole` and re-checks origins at fill time.
     public let supportsCredentialFill: Bool?
-    /// Optional host cursor shape when reported.
-    public let cursorShape: TakeoverCursorShape?
-    /// Optional clipboard update from the host when in control mode.
-    public let clipboard: TakeoverClipboardPayload?
     /// Why `accepted` is false, when input was why.
     public let inputRejection: TakeoverInputRejection?
 
@@ -321,7 +296,6 @@ public struct TakeoverUpdateResponse: Codable, Sendable, Equatable {
         textInputKind: TakeoverFieldKind? = nil, textInputHasUsername: Bool? = nil,
         textInputHasPassword: Bool? = nil, textInputBlocked: Bool? = nil,
         siteHost: String? = nil, siteOrigin: String? = nil, supportsCredentialFill: Bool? = nil,
-        cursorShape: TakeoverCursorShape? = nil, clipboard: TakeoverClipboardPayload? = nil,
         inputRejection: TakeoverInputRejection? = nil
     ) {
         (self.accepted, self.geometryGeneration, self.textInputFocused, self.rejectedStaleGeometry) = (
@@ -332,7 +306,7 @@ public struct TakeoverUpdateResponse: Codable, Sendable, Equatable {
         )
         (self.textInputHasUsername, self.textInputHasPassword) = (textInputHasUsername, textInputHasPassword)
         (self.siteHost, self.siteOrigin, self.supportsCredentialFill) = (siteHost, siteOrigin, supportsCredentialFill)
-        (self.cursorShape, self.clipboard, self.inputRejection) = (cursorShape, clipboard, inputRejection)
+        self.inputRejection = inputRejection
     }
 
     /// The answer to input that wasn't acted on.
@@ -358,8 +332,6 @@ public struct TakeoverUpdateResponse: Codable, Sendable, Equatable {
         siteHost = try container.decodeIfPresent(String.self, forKey: .siteHost)
         siteOrigin = try container.decodeIfPresent(String.self, forKey: .siteOrigin)
         supportsCredentialFill = try container.decodeIfPresent(Bool.self, forKey: .supportsCredentialFill)
-        cursorShape = try? container.decodeIfPresent(TakeoverCursorShape.self, forKey: .cursorShape)
-        clipboard = try? container.decodeIfPresent(TakeoverClipboardPayload.self, forKey: .clipboard)
         inputRejection = try? container.decodeIfPresent(TakeoverInputRejection.self, forKey: .inputRejection)
     }
 }
@@ -407,10 +379,9 @@ public enum TakeoverEndReason: String, Codable, Sendable, Equatable {
 public struct TakeoverEndedEvent: Codable, Sendable, Equatable {
     public let takeoverID: UUID
     public let reason: TakeoverEndReason
-    public let message: String?
 
-    public init(takeoverID: UUID, reason: TakeoverEndReason, message: String? = nil) {
-        (self.takeoverID, self.reason, self.message) = (takeoverID, reason, message)
+    public init(takeoverID: UUID, reason: TakeoverEndReason) {
+        (self.takeoverID, self.reason) = (takeoverID, reason)
     }
 }
 
@@ -473,8 +444,8 @@ public enum TakeoverStreamEvent: Sendable, Equatable {
 
 public enum TakeoverWire {
     public static let capabilityID = "takeover"
-    /// Legacy frame event tag kept solely for rejection tests.
-    public static let frameKind = "takeover.frame"
+    /// What carried video before media sessions did. It is refused, whatever a peer may do.
+    package static let legacyFrameKind = "takeover.frame"
     public static let endedKind = "takeover.ended"
     public static let previewKind = "takeover.preview"
     public static let maxPreviewPayloadBytes = 128 * 1024
@@ -528,8 +499,8 @@ extension DeviceLinkClient {
         try await call(TakeoverWire.capabilityID, "watchPreviews", request, timeout: 8.0)
     }
 
-    public func subscribePreviewEvents(chatID: UUID? = nil) async -> AsyncStream<PreviewImageEvent> {
-        await mapEvents(capability: TakeoverWire.capabilityID, sessionID: chatID) { event in
+    public func subscribePreviewEvents() async -> AsyncStream<PreviewImageEvent> {
+        await mapEvents(capability: TakeoverWire.capabilityID, bufferingPolicy: .bufferingNewest(16)) { event in
             guard case .preview(let preview) = TakeoverWire.decode(event) else { return nil }
             return preview
         }
@@ -551,7 +522,4 @@ extension DeviceLinkClient {
         try await send(TakeoverWire.capabilityID, "stop", request, timeout: 5.0)
     }
 
-    public func subscribeTakeoverEvents(takeoverID: UUID) async -> AsyncStream<TakeoverStreamEvent> {
-        await mapEvents(capability: TakeoverWire.capabilityID, sessionID: takeoverID) { TakeoverWire.decode($0) }
-    }
 }

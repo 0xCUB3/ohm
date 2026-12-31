@@ -464,10 +464,9 @@ struct OrbitMobileAskConversation: View {
             activeRunningChatIDs.insert(pollKey.chatID)
             fetchedSettledSessionKeys.remove(sessionKey)
         }
-        let needsLegacy = !ask.takeover.supportsPreviewStream(on: hostID)
         repeat {
             let refreshed = await ask.takeover.refreshSurfaces(
-                for: pollKey.chatID, remoteSessionID: sessionID, hostDeviceID: hostID, includePreviews: needsLegacy)
+                for: pollKey.chatID, remoteSessionID: sessionID, hostDeviceID: hostID)
             guard !Task.isCancelled else { return }
             if !pollKey.isRunning {
                 if refreshed {
@@ -476,7 +475,7 @@ struct OrbitMobileAskConversation: View {
                 }
                 return
             }
-            try? await Task.sleep(for: .milliseconds(needsLegacy ? 1_500 : 3_000))
+            try? await Task.sleep(for: .seconds(3))
         } while !Task.isCancelled
     }
 }
@@ -518,7 +517,7 @@ private struct OrbitMobileAskPairingPrompt: View {
 
 // MARK: - Remote Surface Slot
 
-/// Isolates remote surface observation so 1.5s preview refreshes do not re-evaluate the transcript body.
+/// Isolates remote surface observation so its refreshes do not re-evaluate the transcript body.
 private struct OrbitMobileRemoteSurfaceSlot: View {
     // MARK: - Variables
 

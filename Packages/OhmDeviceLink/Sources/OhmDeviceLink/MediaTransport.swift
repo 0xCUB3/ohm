@@ -80,16 +80,9 @@ public struct MediaFrame: Sendable, Equatable {
         geometryGeneration: UInt32, sequence: UInt32, captureHostTimeNs: UInt64,
         parameterSets: [Data] = [], payload: Data
     ) {
-        self.codec = codec
-        self.isKeyFrame = isKeyFrame
-        self.textInputFocused = textInputFocused
-        self.width = width
-        self.height = height
-        self.geometryGeneration = geometryGeneration
-        self.sequence = sequence
-        self.captureHostTimeNs = captureHostTimeNs
-        self.parameterSets = parameterSets
-        self.payload = payload
+        (self.codec, self.isKeyFrame, self.textInputFocused, self.width) = (codec, isKeyFrame, textInputFocused, width)
+        (self.height, self.geometryGeneration, self.sequence) = (height, geometryGeneration, sequence)
+        (self.captureHostTimeNs, self.parameterSets, self.payload) = (captureHostTimeNs, parameterSets, payload)
     }
 
     // MARK: - Actions - Wire Codec
@@ -253,9 +246,7 @@ public struct MediaFeedback: Sendable, Equatable {
     // MARK: - Initializers
 
     public init(ackedSequence: UInt32, echoHostTimeNs: UInt64, dropCount: UInt16 = 0, requestKeyFrame: Bool = false) {
-        self.ackedSequence = ackedSequence
-        self.echoHostTimeNs = echoHostTimeNs
-        self.dropCount = dropCount
+        (self.ackedSequence, self.echoHostTimeNs, self.dropCount) = (ackedSequence, echoHostTimeNs, dropCount)
         self.requestKeyFrame = requestKeyFrame
     }
 

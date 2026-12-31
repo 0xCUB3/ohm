@@ -33,11 +33,7 @@ public struct ScreenShareDisplay: Codable, Sendable, Equatable, Identifiable, Ha
     public let pixelHeight: Int
 
     public init(id: UUID, name: String, isBuiltIn: Bool, isMain: Bool, pixelWidth: Int, pixelHeight: Int) {
-        self.id = id
-        self.name = name
-        self.isBuiltIn = isBuiltIn
-        self.isMain = isMain
-        self.pixelWidth = pixelWidth
+        (self.id, self.name, self.isBuiltIn, self.isMain, self.pixelWidth) = (id, name, isBuiltIn, isMain, pixelWidth)
         self.pixelHeight = pixelHeight
     }
 }
@@ -49,10 +45,7 @@ public struct ScreenShareWindow: Codable, Sendable, Equatable, Identifiable, Has
     public let bundleID: String?
 
     public init(id: UUID, title: String, appName: String, bundleID: String? = nil) {
-        self.id = id
-        self.title = title
-        self.appName = appName
-        self.bundleID = bundleID
+        (self.id, self.title, self.appName, self.bundleID) = (id, title, appName, bundleID)
     }
 }
 
@@ -63,10 +56,7 @@ public struct ScreenShareTab: Codable, Sendable, Equatable, Identifiable, Hashab
     public let spaceName: String
 
     public init(id: UUID, title: String, siteHost: String, spaceName: String) {
-        self.id = id
-        self.title = title
-        self.siteHost = siteHost
-        self.spaceName = spaceName
+        (self.id, self.title, self.siteHost, self.spaceName) = (id, title, siteHost, spaceName)
     }
 }
 
@@ -85,11 +75,8 @@ public struct ScreenShareStatusResponse: Codable, Sendable, Equatable {
         availability: ScreenShareAvailability, version: Int = ScreenShareWire.version, canControl: Bool = false,
         controlAllowed: Bool? = nil, hasAccessibility: Bool? = nil, hasScreenRecording: Bool? = nil
     ) {
-        self.availability = availability
-        self.version = version
-        self.canControl = canControl
-        self.controlAllowed = controlAllowed
-        self.hasAccessibility = hasAccessibility
+        (self.availability, self.version, self.canControl) = (availability, version, canControl)
+        (self.controlAllowed, self.hasAccessibility) = (controlAllowed, hasAccessibility)
         self.hasScreenRecording = hasScreenRecording
     }
 }
@@ -99,8 +86,7 @@ public struct ScreenShareRequest: Codable, Sendable, Equatable {
     public let mode: ScreenShareMode
 
     public init(requestID: UUID = UUID(), mode: ScreenShareMode) {
-        self.requestID = requestID
-        self.mode = mode
+        (self.requestID, self.mode) = (requestID, mode)
     }
 }
 
@@ -113,10 +99,7 @@ public struct ScreenShareRequestResponse: Codable, Sendable, Equatable {
     public init(
         requestID: UUID, availability: ScreenShareAvailability, grantID: UUID? = nil, mode: ScreenShareMode? = nil
     ) {
-        self.requestID = requestID
-        self.availability = availability
-        self.grantID = grantID
-        self.mode = mode
+        (self.requestID, self.availability, self.grantID, self.mode) = (requestID, availability, grantID, mode)
     }
 }
 
@@ -140,10 +123,7 @@ public struct ScreenShareSourcesResponse: Codable, Sendable, Equatable {
         catalogID: UUID, displays: [ScreenShareDisplay], windows: [ScreenShareWindow], tabs: [ScreenShareTab],
         screenRecordingMissing: Bool? = nil
     ) {
-        self.catalogID = catalogID
-        self.displays = displays
-        self.windows = windows
-        self.tabs = tabs
+        (self.catalogID, self.displays, self.windows, self.tabs) = (catalogID, displays, windows, tabs)
         self.screenRecordingMissing = screenRecordingMissing
     }
 }
@@ -162,13 +142,8 @@ public struct ScreenShareOpenRequest: Codable, Sendable, Equatable {
         viewportHeight: Int = 1080,
         mediaVersion: Int? = MediaWire.version, maxFPS: Int? = 60
     ) {
-        self.grantID = grantID
-        self.catalogID = catalogID
-        self.target = target
-        self.viewportWidth = viewportWidth
-        self.viewportHeight = viewportHeight
-        self.mediaVersion = mediaVersion
-        self.maxFPS = maxFPS
+        (self.grantID, self.catalogID, self.target, self.viewportWidth) = (grantID, catalogID, target, viewportWidth)
+        (self.viewportHeight, self.mediaVersion, self.maxFPS) = (viewportHeight, mediaVersion, maxFPS)
     }
 }
 
@@ -185,12 +160,8 @@ public struct ScreenShareSwitchRequest: Codable, Sendable, Equatable {
         takeoverID: UUID, geometryGeneration: Int, grantID: UUID, catalogID: UUID, target: ScreenShareTarget,
         viewportWidth: Int = 1920, viewportHeight: Int = 1080
     ) {
-        self.takeoverID = takeoverID
-        self.geometryGeneration = geometryGeneration
-        self.grantID = grantID
-        self.catalogID = catalogID
-        self.target = target
-        self.viewportWidth = viewportWidth
+        (self.takeoverID, self.geometryGeneration, self.grantID) = (takeoverID, geometryGeneration, grantID)
+        (self.catalogID, self.target, self.viewportWidth) = (catalogID, target, viewportWidth)
         self.viewportHeight = viewportHeight
     }
 }
@@ -219,13 +190,8 @@ public struct ScreenShareOpenResponse: Codable, Sendable, Equatable {
         takeoverID: UUID, geometryGeneration: Int, contentWidth: Int, contentHeight: Int, title: String,
         mode: ScreenShareMode, media: MediaSessionOffer? = nil
     ) {
-        self.takeoverID = takeoverID
-        self.geometryGeneration = geometryGeneration
-        self.contentWidth = contentWidth
-        self.contentHeight = contentHeight
-        self.title = title
-        self.mode = mode
-        self.media = media
+        (self.takeoverID, self.geometryGeneration, self.contentWidth) = (takeoverID, geometryGeneration, contentWidth)
+        (self.contentHeight, self.title, self.mode, self.media) = (contentHeight, title, mode, media)
     }
 }
 
@@ -242,8 +208,7 @@ public struct ScreenShareCancelRequest: Codable, Sendable, Equatable {
     public let grantID: UUID?
 
     public init(requestID: UUID?, grantID: UUID?) {
-        self.requestID = requestID
-        self.grantID = grantID
+        (self.requestID, self.grantID) = (requestID, grantID)
     }
 }
 
@@ -257,9 +222,7 @@ public struct ScreenShareCatalog: Sendable {
 
     public init(owner: PeerContext, grantID: UUID, targets: Set<ScreenShareTarget>, now: ContinuousClock.Instant = .now)
     {
-        self.owner = owner
-        self.grantID = grantID
-        self.targets = targets
+        (self.owner, self.grantID, self.targets) = (owner, grantID, targets)
         deadline = now + .seconds(60)
     }
 
@@ -314,8 +277,6 @@ extension Collection<TakeoverInputEvent> {
 public enum ScreenShareWire {
     public static let capabilityID = "screenShare"
     public static let version = 1
-    /// Legacy frame event tag kept solely for rejection tests.
-    public static let frameKind = "screenShare.frame"
     public static let endedKind = "screenShare.ended"
 
     public static func encodeEnded(_ ended: TakeoverEndedEvent) throws -> LinkStreamEvent {

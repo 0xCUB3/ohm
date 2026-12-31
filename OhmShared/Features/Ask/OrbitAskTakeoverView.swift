@@ -82,6 +82,23 @@ struct OrbitLiveCanvas: Equatable {
         )
     }
 
+    /// Where `part` of the picture, from 0 to 1 each way, lies in the view.
+    func place(of part: CGRect) -> CGRect {
+        CGRect(
+            x: rect.minX + part.minX * rect.width, y: rect.minY + part.minY * rect.height,
+            width: part.width * rect.width, height: part.height * rect.height)
+    }
+
+    /// Where a notice of `size` about `point` of the picture goes: just below it, or near the top when there is none.
+    func noticeFrame(of size: CGSize, about point: CGPoint?) -> CGRect {
+        let anchor =
+            point.map { place(of: CGRect(origin: $0, size: .zero)).offsetBy(dx: 0, dy: 24).origin }
+            ?? CGPoint(x: rect.midX, y: rect.minY + 64)
+        let x = min(max(12, anchor.x - size.width / 2), max(12, view.width - size.width - 12))
+        let y = min(max(56, anchor.y), max(56, view.height - size.height - 12))
+        return CGRect(origin: CGPoint(x: x.rounded(), y: y.rounded()), size: size)
+    }
+
     /// Keeps what lies under `location` there while the picture grows or shrinks.
     mutating func zoom(by factor: CGFloat, around location: CGPoint) {
         let next = min(Self.zooms.upperBound, max(Self.zooms.lowerBound, zoom * factor))
@@ -153,18 +170,10 @@ struct OrbitLiveSurfaceState: Equatable {
     /// Whether anything is up to look at.
     let isShown: Bool
     let hasPicture: Bool
-    let showsRemoteCursor: Bool
     let isPillHovered: Bool
     /// Whether it is a page Ask handed over, which a finger scrolls as it would any page once it is zoomed.
     var isHandoff = false
-    /// Where the field being typed in is on the picture, when the other Mac says.
-    var field: CGPoint?
-    /// Normalized `[0, 1]` bounds of the focused field on the picture, when the host reports them.
-    var fieldRect: CGRect? = nil
-    /// What kind of text field has the focus on the host.
-    var fieldKind: TakeoverFieldKind? = nil
-    /// True when macOS secure input blocks typing into a non-page field on the host.
-    var fieldBlocked = false
+    var field = AskTextField()
     /// The host-reported origin of the browser page being viewed or controlled.
     var siteOrigin: String? = nil
     /// How much of the top, below the safe area, the controls that stay take up.
@@ -174,6 +183,45 @@ struct OrbitLiveSurfaceState: Equatable {
     /// The remote simulator or emulator's name, when viewing a `.device` surface on iPhone or iPad.
     var deviceName: String? = nil
     let mac: String
+
+    private var takesTyping: Bool { isShown && hasPicture && acceptsInput }
+    /// Whether macOS there keeps typing out of a field that isn't on a page.
+    var isTypingBlocked: Bool { takesTyping && field.isBlocked && siteOrigin == nil }
+
+    /// The logins to offer for the field with the focus, or nil for none.
+    @MainActor
+    func autofill(from passwords: OrbitLivePasswords?) -> OrbitLiveAutofill? {
+        guard takesTyping, let origin = siteOrigin, let kind = field.kind, kind.isCredentialField,
+            let logins = passwords?.logins(for: kind), !logins.isEmpty
+        else { return nil }
+        return OrbitLiveAutofill(origin: origin, kind: kind, logins: logins)
+    }
+}
+
+struct OrbitLiveAutofill: Equatable {
+    let origin: String
+    let kind: TakeoverFieldKind
+    let logins: [OrbitLivePasswords.Login]
+}
+
+struct OrbitLiveSecureInputNotice: View {
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "lock.fill").font(.caption.weight(.semibold))
+            Text("macOS blocks typing into this password field from Screen Sharing. Type it on that Mac.")
+                .font(.callout)
+        }
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 12).padding(.vertical, 7)
+        #if os(macOS)
+            .orbitFloatingSurface(in: .capsule, prominence: .pill)
+            .fixedSize()
+        #else
+            .glassEffect(.regular, in: .capsule)
+        #endif
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("orbit-live-secure-input-notice")
+    }
 }
 
 // MARK: - Viewer
@@ -241,20 +289,18 @@ struct OrbitAskTakeoverView: View {
         guard let request else { return false }
         if controller.isWaitingApproval { return true }
         guard let thread = ask.thread(request.chatID) else { return false }
-        switch request.target {
-        case .approval(let approvalID):
-            return thread.turns.last?.pendingApprovals.contains { $0.id == approvalID && $0.waitsForPerson } == true
-        case .surface(let id):
-            return thread.turns.last?.pendingApprovals.contains { $0.waitsForPerson && $0.tabID == id } == true
-        case .chat:
-            guard let tabID = thread.boundTabID else { return false }
-            return thread.turns.last?.pendingApprovals.contains { $0.waitsForPerson && $0.tabID == tabID } == true
-        }
+        return thread.turns.last?.pendingApprovals.contains { approval in
+            guard approval.waitsForPerson else { return false }
+            return switch request.target {
+            case .approval(let id): approval.id == id
+            case .surface(let id): approval.tabID == id
+            case .chat: approval.tabID != nil && approval.tabID == thread.boundTabID
+            }
+        } == true
     }
-    #if os(iOS)
-        /// The simulator it shows, when it shows one. On Mac, remote simulators open in `OrbitDeviceDockView`.
-        private var device: AskRemoteSurface? { session.remoteDevice }
-    #endif
+    /// The simulator it shows, when it shows one. On Mac, remote simulators open in `OrbitDeviceDockView`.
+    private var device: AskRemoteSurface? { session.remoteDevice }
+    private var motion: Animation? { OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion) }
     private var offersResume: Bool {
         guard let request, !controller.isWaitingApproval else { return false }
         return request.isManualTakeover || ask.thread(request.chatID)?.leaseHeldByUser == true
@@ -282,14 +328,11 @@ struct OrbitAskTakeoverView: View {
                 state: OrbitLiveSurfaceState(
                     picture: controller.pictureSize, remote: controller.remoteSize,
                     isControlling: controller.isControlling, acceptsInput: controller.acceptsInput, isShown: isLive,
-                    hasPicture: controller.hasPicture && controller.phase == .live,
-                    showsRemoteCursor: controller.source?.kind == .display && !controller.isReconnecting,
-                    isPillHovered: isPillHovered, isHandoff: session.isHandoff, field: controller.textInputPoint,
-                    fieldRect: controller.textInputRect, fieldKind: controller.textInputKind,
-                    fieldBlocked: controller.textInputBlocked, siteOrigin: controller.siteOrigin,
+                    hasPicture: controller.hasPicture && controller.phase == .live, isPillHovered: isPillHovered,
+                    isHandoff: session.isHandoff, field: controller.field, siteOrigin: controller.siteOrigin,
                     controlsHeight: session.isHandoff ? Self.pillInset + Self.pillHeight + Self.pillGap : 0,
-                    touchMode: session.remoteDevice != nil || session.isHandoff ? .direct : touchMode,
-                    deviceName: session.remoteDevice?.title, mac: mac),
+                    touchMode: session.isHandoff ? .direct : touchMode,
+                    deviceName: device?.title, mac: mac),
                 wantsKeyboard: $wantsKeyboard, zoomMode: $zoomMode,
                 fullScreenToggle: fullScreenToggle,
                 onTopEdge: { isAtTopEdge = $0 },
@@ -301,9 +344,7 @@ struct OrbitAskTakeoverView: View {
             // It lays itself out around the keyboard, which it zooms in above.
             .ignoresSafeArea()
             .opacity(controller.isReconnecting ? 0.65 : 1)
-            .animation(
-                OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: controller.isReconnecting
-            )
+            .animation(motion, value: controller.isReconnecting)
             #if os(macOS)
                 .onChange(
                     of: controller.acceptsInput, initial: true
@@ -369,9 +410,7 @@ struct OrbitAskTakeoverView: View {
                     .transition(.opacity)
                 }
             #endif
-            if let notice = controller.isAwaitingControl
-                ? String(localized: "Waiting for someone at \(mac)…") : controller.notice
-            {
+            if let notice {
                 Text(verbatim: notice)
                     .font(.callout)
                     .multilineTextAlignment(.center)
@@ -381,24 +420,13 @@ struct OrbitAskTakeoverView: View {
                     .padding(.horizontal, 16)
                     .allowsHitTesting(false)
                     .transition(reduceMotion ? .opacity : OhmMotion.inPlaceTransition)
-            } else if controller.hostScreenRecordingMissing {
-                Text("Screen Recording is off on \(mac). Turn it on and reopen Ohm there to see displays and windows.")
-                    .font(.callout)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 14).padding(.vertical, 8)
-                    .modifier(OrbitLiveGlass(shape: .rect(cornerRadius: 18, style: .continuous)))
-                    .padding(.top, Self.pillHeight + Self.pillGap)
-                    .padding(.horizontal, 16)
-                    .allowsHitTesting(false)
             }
         }
         .padding(.top, Self.pillInset)
-        .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: isPillShown)
-        .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: controller.notice)
-        .animation(
-            OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: controller.isAwaitingControl
-        )
-        .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: controller.isControlling)
+        .animation(motion, value: isPillShown)
+        .animation(motion, value: controller.notice)
+        .animation(motion, value: controller.isAwaitingControl)
+        .animation(motion, value: controller.isControlling)
         .onAppear(perform: wake)
         .task(
             id: PillRest(
@@ -417,6 +445,16 @@ struct OrbitAskTakeoverView: View {
         }
     }
 
+    /// What to tell the person now.
+    private var notice: String? {
+        if controller.isAwaitingControl { return String(localized: "Waiting for someone at \(mac)…") }
+        if let notice = controller.notice { return notice }
+        guard controller.hostScreenRecordingMissing else { return nil }
+        return String(
+            localized:
+                "Screen Recording is off on \(mac). Turn it on and reopen Ohm there to see displays and windows.")
+    }
+
     private var pill: some View {
         // On an iPhone every point goes to the site's or device's name.
         HStack(spacing: session.isHandoff && horizontalSizeClass == .compact ? 1 : Self.pillGap) {
@@ -425,38 +463,25 @@ struct OrbitAskTakeoverView: View {
                 Text("Reconnecting…").font(.callout).foregroundStyle(.secondary).lineLimit(1).padding(.horizontal, 6)
             } else if !session.isHandoff {
                 sourceMenu
-            } else {
-                #if os(iOS)
-                    if let device {
-                        HStack(spacing: 4) {
-                            Image(systemName: device.symbol).font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                            Text(verbatim: device.title)
-                                .font(.callout.weight(.medium)).lineLimit(1).truncationMode(.tail)
-                            if horizontalSizeClass == .regular {
-                                Text(verbatim: mac)
-                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
-                            }
-                        }
-                        .padding(.horizontal, 4)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityLabel(String(localized: "\(device.title) on \(mac)"))
-                        .accessibilityIdentifier("orbit-live-device-title")
-                    } else if let site = controller.siteHost {
-                        // The end of a site's name says whose it is.
-                        Text(verbatim: site)
-                            .font(.callout.weight(.medium)).lineLimit(1).truncationMode(.head).padding(.horizontal, 4)
-                            .accessibilityLabel("Site").accessibilityValue(Text(verbatim: site))
-                            .accessibilityIdentifier("orbit-live-site")
+            } else if let device {
+                HStack(spacing: 4) {
+                    Image(systemName: device.symbol).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    Text(verbatim: device.title).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.tail)
+                    if horizontalSizeClass == .regular {
+                        Text(verbatim: mac)
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
                     }
-                #else
-                    if let site = controller.siteHost {
-                        // The end of a site's name says whose it is.
-                        Text(verbatim: site)
-                            .font(.callout.weight(.medium)).lineLimit(1).truncationMode(.head).padding(.horizontal, 4)
-                            .accessibilityLabel("Site").accessibilityValue(Text(verbatim: site))
-                            .accessibilityIdentifier("orbit-live-site")
-                    }
-                #endif
+                }
+                .padding(.horizontal, 4)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(String(localized: "\(device.title) on \(mac)"))
+                .accessibilityIdentifier("orbit-live-device-title")
+            } else if let site = controller.siteHost {
+                // The end of a site's name says whose it is.
+                Text(verbatim: site)
+                    .font(.callout.weight(.medium)).lineLimit(1).truncationMode(.head).padding(.horizontal, 4)
+                    .accessibilityLabel("Site").accessibilityValue(Text(verbatim: site))
+                    .accessibilityIdentifier("orbit-live-site")
             }
             #if os(iOS)
                 if let device {
@@ -675,42 +700,24 @@ struct OrbitAskTakeoverView: View {
                 .buttonStyle(.bordered).buttonBorderShape(.capsule)
             }
         case .waitingForApproval:
-            if let deviceName = session.remoteDevice?.title {
-                waiting(
-                    Text("Waiting for approval on \(mac)…"),
-                    detail: Text("Approve access to \(deviceName) in Ohm on \(mac)."),
-                    offersCancel: true)
-            } else {
-                waiting(
-                    Text("Waiting for someone at \(mac)…"),
-                    detail: Text("Approve control in Ohm on \(mac) with Touch ID or its password."),
-                    offersCancel: true)
-            }
+            waiting(
+                Text("Waiting for someone at \(mac)…"),
+                detail: Text("Approve control in Ohm on \(mac) with Touch ID or its password."))
         case .idle, .connecting:
-            if let deviceName = session.remoteDevice?.title {
-                waiting(Text("Opening \(deviceName)…"), offersCancel: true)
-            } else {
-                waiting(Text("Connecting to \(mac)…"), offersCancel: true)
-            }
-        case .live:
-            VStack(spacing: 12) {
-                Text("Choose a source above to continue.").font(.headline)
-            }
-        case .switching:
-            waiting(Text("Switching sources…"), offersCancel: true)
+            waiting(device.map { Text("Opening \($0.title)…") } ?? Text("Connecting to \(mac)…"))
+        case .live: Text("Choose a source above to continue.").font(.headline)
+        case .switching: waiting(Text("Switching sources…"))
         }
     }
 
-    private func waiting(_ title: Text, detail: Text? = nil, offersCancel: Bool) -> some View {
+    private func waiting(_ title: Text, detail: Text? = nil) -> some View {
         VStack(spacing: 12) {
             OrbitQuietProgressRing(size: 20)
             title.font(.headline)
             if let detail {
                 detail.font(.subheadline).foregroundStyle(.secondary)
             }
-            if offersCancel {
-                Button("Cancel", action: close).buttonStyle(.bordered).buttonBorderShape(.capsule)
-            }
+            Button("Cancel", action: close).buttonStyle(.bordered).buttonBorderShape(.capsule)
         }
     }
 
@@ -822,7 +829,6 @@ struct OrbitViewScreensButton: View {
     // MARK: - Variables
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
-    @Environment(\.liveSessionWindowID) private var windowID
 
     private var pairedMacs: [BrowserLinkedDevice] {
         ohm?.intelligence?.deviceLink.pairedMacs ?? []
@@ -832,15 +838,10 @@ struct OrbitViewScreensButton: View {
 
     var body: some View {
         if pairedMacs.count == 1, let mac = pairedMacs.first, mac.isReachable {
-            Button {
-                ohm?.activate().ask.takeover.viewScreen(of: mac.id, named: mac.name, in: windowID)
-            } label: {
-                Label(String(localized: "View \(mac.name)’s Screen"), systemImage: "display")
-            }
-            .labelStyle(.iconOnly)
-            .help(String(localized: "View \(mac.name)’s Screen"))
-            .accessibilityLabel(String(localized: "View \(mac.name)’s Screen"))
-            .accessibilityIdentifier("orbit-view-screen-button")
+            OrbitViewScreenButton(macID: mac.id, macName: mac.name, namesMac: true)
+                .labelStyle(.iconOnly)
+                .help(String(localized: "View \(mac.name)’s Screen"))
+                .accessibilityIdentifier("orbit-view-screen-button")
         } else if pairedMacs.count > 1, pairedMacs.contains(where: \.isReachable) {
             Menu {
                 OrbitViewScreensMenu(macs: pairedMacs)

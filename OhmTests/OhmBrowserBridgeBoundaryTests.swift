@@ -837,6 +837,57 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         await mini.host.stop()
     }
 
+    /// A tab keeps its ID in another Space, where a picture taken of it before has no place.
+    func testAPreviewStaysInTheSpaceItWasTakenIn() async throws {
+        let (book, mini) = (try LinkedMac(), try LinkedMac())
+        defer { for mac in [book, mini] { mac.remove() } }
+        try await LinkedMac.link(book, mini)
+        let server = try await OhmHiddenCopyTests.Server(html: "<title>Report</title>")
+        defer { server.listener.cancel() }
+        let browser = mini.app.browser
+        let home = try XCTUnwrap(browser.shownSpace)
+        let otherID = UUID()
+        try browser.addSpace(otherID, sharingWith: home.id, shows: false)
+        let tabID = try Self.openTab(server.url.absoluteString, in: home, of: browser, selecting: false)
+        let chat = mini.ask.startThread(in: nil)
+        mini.ask.send("Look", in: chat.id)
+        await mini.backend.waitForRun()
+        let hand = OhmOhmBrowserBridge(application: mini.app, agentID: chat.id)
+        defer { hand.release() }
+        _ = try await hand.readPage(tabID: tabID)
+        mini.backend.emit(.previewTabs([tabID]))
+        while mini.ask.previewTabIDs[chat.id] == nil { try await Task.sleep(for: .milliseconds(10)) }
+
+        let jpeg = Data([0xFF, 0xD8, 0xFF, 0xD9])
+        mini.host.takeover.takePreview = { _ in jpeg }
+        let stayed = try await book.bridge.remoteSurfaces(chatID: chat.id, on: mini.id)
+        XCTAssertEqual(stayed.map(\.previewJPEG), [jpeg])
+
+        // One that is watched goes out until its tab moves too.
+        let previews = try await book.bridge.subscribePreviewEvents(on: mini.id)
+        let received = Mutex(0)
+        let reader = Task { for await _ in previews { received.withLock { $0 += 1 } } }
+        defer { reader.cancel() }
+        let isWatching = try await book.bridge.watchPreviews(
+            .init(chatID: chat.id, entries: [.init(surfaceID: tabID, pixelWidth: 256, pixelHeight: 160)]), on: mini.id)
+        XCTAssertTrue(isWatching)
+        try await waitUntil("the first watched picture") { received.withLock { $0 } == 1 }
+
+        let page = try XCTUnwrap(mini.app.pages.residentPage(ofTab: tabID))
+        mini.host.takeover.takePreview = { _ in
+            XCTAssertTrue(browser.moveTab(tabID, from: home.id, into: otherID))
+            return jpeg
+        }
+        let moved = try await book.bridge.remoteSurfaces(chatID: chat.id, on: mini.id)
+        XCTAssertEqual(moved.map(\.id), [tabID])
+        XCTAssertEqual(moved.map(\.previewJPEG), [nil])
+        _ = try? await page.webView.callAsyncJavaScript("document.body.style.background = 'red'", contentWorld: .page)
+        OhmPagePreviewCoordinator.shared.markPageDirty(page.enginePage.id)
+        try await Task.sleep(for: .milliseconds(1_600))
+        XCTAssertEqual(received.withLock { $0 }, 1)
+        await mini.host.stop()
+    }
+
     /// Each `ohm` command is a connection of its own, and the refs one lists stay good for the next ones until the tab
     /// shows another document. A connection that lasts keeps to its own.
     func testOneShotCommandsShareWhatTheyWereShown() async throws {

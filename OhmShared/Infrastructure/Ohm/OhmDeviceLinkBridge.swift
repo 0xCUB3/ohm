@@ -824,7 +824,7 @@ final class OhmDeviceLinkBridge {
 
     func openScreenShare(
         on peerID: UUID, request: ScreenShareOpenRequest,
-        onMediaFrame: MediaClient.FrameHandler? = nil,
+        onMediaFrame: @escaping MediaClient.FrameHandler,
         onEnded: @escaping @MainActor (TakeoverEndedEvent) -> Void
     ) async throws -> ScreenShareOpenResponse {
         let pin = try screenSharePin(peerID, grantID: request.grantID)
@@ -841,19 +841,16 @@ final class OhmDeviceLinkBridge {
             let id = response.takeoverID
             pin.takeoverID = id
             pin.onEnded = onEnded
-            if let offer = response.media, let onMediaFrame {
+            if let offer = response.media {
                 receiveMedia(offer, of: id, from: peerID, for: pin, onMediaFrame: onMediaFrame)
             }
             pin.reader = Task { [weak self, weak pin] in
                 var end = TakeoverEndedEvent(takeoverID: id, reason: .disconnected)
-                events: for await event in stream {
+                for await event in stream {
                     guard !Task.isCancelled, let pin, self?.screenShares[peerID] === pin else { break }
                     guard event.sessionID == id, let decoded = ScreenShareWire.decode(event) else { continue }
-                    switch decoded {
-                    case .ended(let ended):
+                    if case .ended(let ended) = decoded {
                         end = ended
-                        break events
-                    case .preview:
                         break
                     }
                 }
@@ -875,7 +872,7 @@ final class OhmDeviceLinkBridge {
 
     func switchScreenShare(
         on peerID: UUID, request: ScreenShareSwitchRequest,
-        onMediaFrame: MediaClient.FrameHandler? = nil
+        onMediaFrame: @escaping MediaClient.FrameHandler
     ) async throws -> ScreenShareOpenResponse {
         let pin = try screenSharePin(peerID, grantID: request.grantID, takeoverID: request.takeoverID)
         // The host ends the video of the old source as it switches, which doesn't end the share.
@@ -891,7 +888,7 @@ final class OhmDeviceLinkBridge {
             throw error
         }
         guard screenShares[peerID] === pin, response.takeoverID == pin.takeoverID else { throw CancellationError() }
-        if let offer = response.media, let onMediaFrame {
+        if let offer = response.media {
             receiveMedia(offer, of: response.takeoverID, from: peerID, for: pin, onMediaFrame: onMediaFrame)
         }
         return response
@@ -976,17 +973,7 @@ final class OhmDeviceLinkBridge {
 
     func subscribePreviewEvents(on id: UUID) async throws -> AsyncStream<PreviewImageEvent> {
         let link = try await connect(try requireDevice(id))
-        let rawEvents = await link.session.subscribeEvents(capability: TakeoverWire.capabilityID, sessionID: nil)
-        return AsyncStream<PreviewImageEvent>(bufferingPolicy: .bufferingNewest(16)) { continuation in
-            let task = Task {
-                for await wire in rawEvents {
-                    guard case .preview(let preview) = TakeoverWire.decode(wire) else { continue }
-                    continuation.yield(preview)
-                }
-                continuation.finish()
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
+        return await DeviceLinkClient(session: link.session).subscribePreviewEvents()
     }
 
     func closeRemoteSurface(chatID: UUID, surfaceID: UUID, on id: UUID) async throws -> Bool {
@@ -997,7 +984,7 @@ final class OhmDeviceLinkBridge {
     /// on the exact same `LinkSession` before issuing `open`, so the first frame is never missed.
     func openTakeover(
         _ request: TakeoverOpenRequest, on id: UUID,
-        onMediaFrame: MediaClient.FrameHandler? = nil
+        onMediaFrame: @escaping MediaClient.FrameHandler
     ) async throws -> (response: TakeoverOpenResponse, events: AsyncStream<TakeoverStreamEvent>) {
         let link = try await connect(try requireDevice(id))
         let rawEvents = await link.session.subscribeEvents(capability: TakeoverWire.capabilityID, sessionID: nil)
@@ -1007,7 +994,7 @@ final class OhmDeviceLinkBridge {
         takeoverMediaClients.removeValue(forKey: id)?.client.close()
         let filtered = AsyncStream<TakeoverStreamEvent>(bufferingPolicy: .bufferingNewest(2)) { continuation in
             let mediaClient: MediaClient?
-            if let offer = response.media, let onMediaFrame {
+            if let offer = response.media {
                 let client = MediaClient(
                     host: link.session.remoteHost, offer: offer, link: link.session, onFrame: onMediaFrame,
                     onDisconnect: {
