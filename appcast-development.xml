@@ -3,9 +3,18 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
 --><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/" version="2.0">
   <channel>
     <title>Ohm Development Updates</title>
-    <link>https://github.com/0xCUB3/ohm/releases/tag/v0.11.236-build193</link>
+    <link>https://github.com/0xCUB3/ohm/releases/tag/v0.11.242-build194</link>
     <description>Signed development builds of Ohm for macOS.</description>
     <language>en</language>
+    <item>
+      <title>Ohm 0.11.242 (Build 194)</title>
+      <pubDate>Thu, 31 Dec 2026 14:13:31 +0000</pubDate>
+      <sparkle:version>194</sparkle:version>
+      <sparkle:shortVersionString>0.11.242</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<ul><li>Fixed redirects and links opened in new tabs bypassing Always Use Chromium site rules, and carried sign-in cookies cleanly when opening fresh tabs on a rule-selected engine (preventing signed-out YouTube tabs and cookie resurrection after data clearing).</li><li>Kept the Mac screen sharing controls bar and a clear Close button always visible cleanly above the shared screen, with immediate dismissal and safe reopen sequencing.</li><li>Fixed Compact and Separate macOS tab bars leaving an empty gray closed-tab slot stuck after closing tabs or moving the pointer out of the toolbar.</li></ul>]]></description>
+      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/v0.11.242-build194/Ohm-0.11.242-b194-9cb9415a-arm64.dmg" sparkle:edSignature="562qEumM9uGhpHd/b3bFdHXBuD9T/Xl2DbKOfhjFgWxNaOLx9zdRyOcXDzmUSo30jYExVywflgc/6rL/GEHoDA==" length="240795074" type="application/octet-stream"></enclosure>
+    </item>
     <item>
       <title>Ohm 0.11.236 (Build 193)</title>
       <pubDate>Thu, 31 Dec 2026 02:29:59 +0000</pubDate>
@@ -105,6 +114,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: 6CcnE8hvwTcjSBlkgK6ofV2m6ZJJ+7tUW4hOH6BXqhijgHI2d6EHWDUpLXFujsxeIc27AQdf04aiv+0D4Tq0DA==
-length: 13221
+edSignature: 8kXcYC1uxrvmWE5B6T8fOgCOONFyVRuEPCyP4J9WdbH/WzWFKkny0ZSiZfcLj4z2aaEYMTGamtNyV4di8Xk6DA==
+length: 14486
 -->
