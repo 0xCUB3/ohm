@@ -30,6 +30,12 @@ final class MobileBrowserRootModel {
     private(set) var hasPreparedBrowser = false
     private(set) var hasPreparedContentBlocking = false
     var isBrowserPrepared: Bool { hasPreparedBrowser && hasPreparedContentBlocking }
+    /// What the window shows. Until its first move, that is its page, or its tabs when it came from another's.
+    var stage: VersoStage {
+        lastStage ?? VersoStage.tabs(shownSpaceID).after(startsInOverview ? .follow : .page, in: self)
+    }
+    /// Nil until the first move. Reading the browser in `init` would redraw the scene, which makes a model each time.
+    private var lastStage: VersoStage?
     private(set) var presentation = BrowserPresentation()
     private(set) var switcherSide: BrowserPresentation.Side?
     private(set) var isOnAgentsStage = false
@@ -71,6 +77,16 @@ final class MobileBrowserRootModel {
     }
 }
 
+// MARK: - Stage
+
+extension MobileBrowserRootModel {
+    /// Moves the window. A move to another tab or Space changes the core first, and the stage follows it.
+    func go(_ move: VersoStage.Move) {
+        let next = stage.after(move, in: self)
+        if next != lastStage { lastStage = next }
+    }
+}
+
 // MARK: - Presentation
 
 extension MobileBrowserRootModel {
@@ -90,6 +106,7 @@ extension MobileBrowserRootModel {
                     spaceID: spaceID, tabID: browser.shownTab?.id, isLocked: selectedSpaceIsLocked,
                     canAsk: !browser.isPrivateBrowsing && OhmAIFeatures.shared.isEnabled,
                     isAgents: browser.shownTab?.nativeView == .ask)))
+        go(.follow)
     }
 
     var askDraftKey: UUID? {
@@ -257,6 +274,7 @@ extension MobileBrowserRootModel {
         picturePage()
         guard !selectedSpaceIsLocked, browser.openNewTab() != nil else { return }
         pages.select()
+        go(.page)
     }
 
     func openSettings(section: OrbitSettingsView.SectionID = .general) { send(.present(.settings(section))) }
@@ -325,6 +343,7 @@ extension MobileBrowserRootModel {
         if picturing { picturePage() }
         browser.selectTab(id)
         pages.select()
+        go(.page)
     }
 
     private func livePage(for tabID: UUID, in space: SpaceModel) -> MobileBrowserPage? {

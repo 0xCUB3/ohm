@@ -133,6 +133,45 @@ final class MobileBrowserRootModelTests: XCTestCase {
         await host.shutdown()
     }
 
+    /// The stage over the real stores: a run opens over the page without changing the tab, and locking a Space it
+    /// touches takes it away.
+    func testTheStageKeepsThePageUnderARunAndLetsGoOfALockedSpacesRun() async throws {
+        let home = makeSpace(index: 73)
+        var work = makeSpace(index: 74)
+        work.settings.accessPolicy = .deviceOwnerAuthentication
+        let (fixture, host, chats) = makeAsking(in: home, others: [work], chatCount: 1)
+        let model = fixture.model
+        let ask = host.activate().ask
+        ask.isSpaceLocked = { id in fixture.browser.spaceModel(id).map(model.spaceAccess.isLocked) ?? false }
+        let page = try XCTUnwrap(fixture.browser.shownTab?.id)
+        let workRun = UUID()
+        ask.threads.append(BrowserAskThread(id: workRun, title: "", spaceID: work.id))
+        XCTAssertEqual(model.stage, .web(page))
+
+        model.go(.agents)
+        XCTAssertEqual(model.stage, .agents)
+        ask.bindThread(chats[0], toTab: page)
+        model.go(.page)
+        model.go(.agents)
+        XCTAssertEqual(model.stage, .chat(chats[0]), "The page has a run of its own now.")
+        model.go(.drive(chats[0]))
+        XCTAssertEqual(model.stage, .chat(chats[0]), "A run on this device has no screen to drive.")
+
+        model.go(.chat(workRun))
+        XCTAssertEqual(model.stage, .chat(chats[0]), "Its Space is locked.")
+        let unlocked = await model.spaceAccess.unlock(try XCTUnwrap(fixture.browser.spaceModel(work.id)))
+        XCTAssertTrue(unlocked)
+        model.go(.chat(workRun))
+        XCTAssertEqual(model.stage, .chat(workRun))
+        XCTAssertEqual(fixture.browser.shownTab?.id, page, "Another Space's run leaves the page as it is.")
+        model.spaceAccess.lock(work.id)
+        model.followSelection()
+        XCTAssertEqual(model.stage, .agents)
+        model.go(.back)
+        XCTAssertEqual(model.stage, .web(page))
+        await host.shutdown()
+    }
+
     func testAskAboutAPagePrefersItsChatAndLeavingGoesBackToThePage() async throws {
         var space = makeSpace(index: 64)
         let page = TabState.Seed(
