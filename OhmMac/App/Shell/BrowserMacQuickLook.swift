@@ -35,11 +35,7 @@ final class BrowserMacQuickLook: NSObject, QLPreviewPanelDataSource, QLPreviewPa
         let host = window ?? (NSApp.keyWindow as? BrowserMacWindow) ?? (NSApp.mainWindow as? BrowserMacWindow)
         // `NSTextView` (including field editors) accepts Quick Look control with an
         // empty data source, which opens the panel showing "No items selected".
-        if let host, let responder = host.firstResponder, responder !== host,
-            responder.acceptsPreviewPanelControl(panel)
-        {
-            host.makeFirstResponder(nil)
-        }
+        if let host, Self.losesControl(of: panel, in: host) { host.makeFirstResponder(nil) }
         panel.updateController()
         beginControl(of: panel)
         panel.reloadData()
@@ -80,6 +76,18 @@ final class BrowserMacQuickLook: NSObject, QLPreviewPanelDataSource, QLPreviewPa
     }
 
     // MARK: - Actions - Panel control
+
+    /// Whether the panel, which goes to the first taker from the focused responder up, would stop before `host`.
+    /// `NSObject` declares `acceptsPreviewPanelControl(_:)` without implementing it, so most responders, such as a
+    /// page's view, can't be asked.
+    private static func losesControl(of panel: QLPreviewPanel, in host: BrowserMacWindow) -> Bool {
+        sequence(first: host.firstResponder ?? host, next: \.nextResponder)
+            .prefix { $0 !== host }
+            .contains {
+                $0.responds(to: #selector(NSObject.acceptsPreviewPanelControl(_:)))
+                    && $0.acceptsPreviewPanelControl(panel)
+            }
+    }
 
     func beginControl(of panel: QLPreviewPanel) {
         Self.owner = self
