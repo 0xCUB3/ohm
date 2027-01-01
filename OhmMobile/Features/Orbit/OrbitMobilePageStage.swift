@@ -14,8 +14,6 @@ struct OrbitMobilePageStage: View {
     /// above it; WebKit fits a web page to it, so a page's insets stay put.
     let yieldsBottomToKeyboard: Bool
 
-    @Environment(\.orbitPageIsCovered) private var isCovered
-
     private var browser: BrowserStore { model.browser }
     private var drag: OrbitMobilePageDrag { model.overview.drag }
 
@@ -47,44 +45,80 @@ struct OrbitMobilePageStage: View {
     // MARK: - Actions - Pages
 
     private func page(in slot: OrbitMobilePageDrag.Slot) -> some View {
-        let isShown = slot.side == 0
+        OrbitMobileStagePage(
+            model: model, tab: slot.tab, isShown: slot.side == 0, isLeaving: slot.id == drag.outgoingID,
+            isArriving: slot.side == 0 && drag.outgoingID != nil, topInset: safeArea.top + topBarInset,
+            safeArea: safeArea, bottomInset: bottomInset, yieldsBottomToKeyboard: yieldsBottomToKeyboard)
+    }
+
+    private func neighbor(_ direction: Int) -> TabStateModel? {
+        drag.neighbor(direction, of: browser.shownTab, in: tabs)
+    }
+}
+
+/// A tab's page in the window or beside it, or its picture until the page has painted.
+struct OrbitMobileStagePage: View {
+    // MARK: - Variables
+
+    let model: MobileBrowserRootModel
+    let tab: TabStateModel?
+    let isShown: Bool
+    /// Whether the window just left it for the one that is arriving.
+    let isLeaving: Bool
+    let isArriving: Bool
+    let topInset: CGFloat
+    let safeArea: EdgeInsets
+    let bottomInset: CGFloat
+    /// Whether the keyboard took the bar's place. Ohm's own surfaces lay out
+    /// above it; WebKit fits a web page to it, so a page's insets stay put.
+    let yieldsBottomToKeyboard: Bool
+
+    @Environment(\.orbitPageIsCovered) private var isCovered
+
+    private var browser: BrowserStore { model.browser }
+
+    // MARK: - Body
+
+    var body: some View {
         let isLocked = model.selectedSpaceIsLocked
         let page: MobileBrowserPage? =
-            isLocked || slot.tab?.surface != .webPage
-            ? nil : isShown ? model.selectedPage : slot.tab.flatMap { model.pages.swipePreviewPage(for: $0.id) }
+            isLocked || tab?.surface != .webPage
+            ? nil : isShown ? model.selectedPage : tab.flatMap { model.pages.swipePreviewPage(for: $0.id) }
         let isAsk =
-            OhmAIFeatures.shared.isEnabled && slot.tab?.nativeView == .ask && model.presentation.conversation != nil
-        let hasPicture = slot.tab.map { model.tabPictures[$0.id] != nil } == true
+            OhmAIFeatures.shared.isEnabled && tab?.nativeView == .ask && model.presentation.conversation != nil
+        let hasPicture = tab.map { model.tabPictures[$0.id] != nil } == true
         let yieldsBottom = page == nil && yieldsBottomToKeyboard
         let isBlank = (page?.committedNavigationCount ?? 0) == 0 && page?.live.failure == nil
         let hasPaintedPage = page != nil && !isBlank
-        let isWeb = slot.tab?.surface == .webPage && !isLocked && slot.id != drag.outgoingID
-        let isPictured = isWeb && hasPicture && (!isShown || drag.outgoingID != nil)
+        let isWeb = tab?.surface == .webPage && !isLocked && !isLeaving
+        let isPictured = isWeb && hasPicture && (!isShown || isArriving)
         let awaitsPage = isPictured || isWeb && isBlank && (hasPicture || !isShown)
 
         return ZStack {
-            color(of: page, in: slot.tab).ignoresSafeArea()
-            if !isPictured || hasPaintedPage, isShown || page != nil || slot.tab?.surface != .webPage {
+            color(of: page, in: tab).ignoresSafeArea()
+            if !isPictured || hasPaintedPage, isShown || page != nil || tab?.surface != .webPage {
                 OrbitMobilePageCardView(
-                    model: model, tab: slot.tab, page: page, bottomOverlayInset: yieldsBottom ? 0 : bottomInset,
-                    systemSafeAreaTop: safeArea.top + topBarInset,
+                    model: model, tab: tab, page: page, bottomOverlayInset: yieldsBottom ? 0 : bottomInset,
+                    systemSafeAreaTop: topInset,
                     systemSafeAreaBottom: yieldsBottom ? 0 : safeArea.bottom,
                     systemSafeAreaSides: isAsk ? safeArea : EdgeInsets()
                 )
-                .padding(.top, page == nil ? safeArea.top + topBarInset : 0)
+                .padding(.top, page == nil ? topInset : 0)
                 .padding(.leading, isAsk ? 0 : safeArea.leading).padding(.trailing, isAsk ? 0 : safeArea.trailing)
                 .ignoresSafeArea(isAsk ? .container : .all, edges: .bottom)
                 .allowsHitTesting(isShown)
                 .environment(\.orbitPageIsCovered, isCovered || !isShown)
                 .transition(.identity)
             }
-            if awaitsPage, let tab = slot.tab {
+            if awaitsPage, let tab {
                 placeholder(for: tab).zIndex(1).transition(
                     .asymmetric(insertion: .identity, removal: .opacity.animation(OrbitMobileTokens.contentMotion)))
             }
         }
         .animation(OrbitMobileTokens.contentMotion, value: awaitsPage)
     }
+
+    // MARK: - Actions - Subviews
 
     private func placeholder(for tab: TabStateModel) -> some View {
         Color(uiColor: .systemBackground)
@@ -103,10 +137,6 @@ struct OrbitMobilePageStage: View {
         Color(
             uiColor: page.map { $0.underPageColor ?? .systemBackground }
                 ?? ((tab.map(OrbitMobileTokens.isStartSurface) ?? true) ? .systemGroupedBackground : .systemBackground))
-    }
-
-    private func neighbor(_ direction: Int) -> TabStateModel? {
-        drag.neighbor(direction, of: browser.shownTab, in: tabs)
     }
 }
 
@@ -337,7 +367,10 @@ struct OrbitMobilePagePinch: UIGestureRecognizerRepresentable {
     // MARK: - Variables
 
     let page: MobileBrowserPage?
-    let drag: OrbitMobilePageDrag
+    let canOpen: () -> Bool
+    let follow: (_ scale: CGFloat) -> Void
+    let end: (_ speed: CGFloat) -> Void
+    let cancel: () -> Void
 
     // MARK: - Actions
 
@@ -351,14 +384,14 @@ struct OrbitMobilePagePinch: UIGestureRecognizerRepresentable {
 
     func updateUIGestureRecognizer(_ recognizer: UIPinchGestureRecognizer, context: Context) {
         context.coordinator.scrollView = page?.webView.scrollView
-        context.coordinator.canOpenOverview = drag.overview?.canOpen == true
+        context.coordinator.canOpenOverview = canOpen()
     }
 
     func handleUIGestureRecognizerAction(_ recognizer: UIPinchGestureRecognizer, context: Context) {
         switch recognizer.state {
-        case .began, .changed: drag.pinch(to: recognizer.scale)
-        case .ended: drag.endPinch(speed: recognizer.velocity)
-        case .cancelled, .failed: drag.cancel()
+        case .began, .changed: follow(recognizer.scale)
+        case .ended: end(recognizer.velocity)
+        case .cancelled, .failed: cancel()
         default: break
         }
     }
@@ -384,6 +417,14 @@ struct OrbitMobilePagePinch: UIGestureRecognizerRepresentable {
             if let scrollView { return otherGestureRecognizer === scrollView.pinchGestureRecognizer }
             return otherGestureRecognizer is UIPinchGestureRecognizer
         }
+    }
+}
+
+extension OrbitMobilePagePinch {
+    init(page: MobileBrowserPage?, drag: OrbitMobilePageDrag) {
+        self.init(
+            page: page, canOpen: { drag.overview?.canOpen == true }, follow: drag.pinch, end: drag.endPinch,
+            cancel: drag.cancel)
     }
 }
 
