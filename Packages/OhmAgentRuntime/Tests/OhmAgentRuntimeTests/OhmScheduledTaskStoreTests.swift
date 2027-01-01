@@ -143,6 +143,21 @@ struct OhmScheduledTaskStoreTests {
         }
     }
 
+    @Test("An edit that puts another task in its place keeps the task's own ID")
+    func updateKeepsIdentity() async throws {
+        try await withStore({ store, _ in
+            let draft = OhmScheduledTask(title: "First", prompt: "Look", schedule: .interval(everySeconds: 600))
+            let created = try store.create(draft)
+            let updated = try store.update(id: created.id) {
+                $0 = OhmScheduledTask(title: "Second", prompt: "Look again", schedule: draft.schedule)
+            }
+            #expect(updated.id == created.id && updated.title == "Second")
+            #expect(store.allTasks().map(\.id) == [created.id])
+            try store.delete(id: created.id)
+            #expect(store.allTasks().isEmpty)
+        })
+    }
+
     @Test("Ownership metadata isolates tasks across threads and Spaces")
     func ownershipBoundaries() async throws {
         try await withStore { store, _ in

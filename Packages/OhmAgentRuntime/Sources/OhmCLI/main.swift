@@ -389,9 +389,10 @@ struct OhmCLI {
     }
 
     private static func handleAsk(_ args: [String], target: OhmLiveTarget) {
-        let parsed = parseFlags(args, of: "ask", bools: ["--json"], valued: ["--folder"])
-        guard !parsed.positional.isEmpty else { misuse("ask") }
-        handleThread(["launch"] + args, target: target)
+        do {
+            let (launch, asJSON) = try OhmCLIArgParser.parseAsk(args)
+            controlThread(launch, asJSON: asJSON, target: target)
+        } catch { fail("\(error)", code: 2) }
     }
 
     private static func handleThread(_ args: [String], target: OhmLiveTarget) {
@@ -409,10 +410,15 @@ struct OhmCLI {
             strings: ["--query": "query", "--mode": "mode", "--folder": "folder"],
             ints: ["--limit": "limit", "--max-turns": "maxTurns"],
             bools: ["--include-subagents": "includeSubagents"], to: &payload)
+        controlThread(payload, asJSON: parsed.has("--json"), target: target)
+    }
+
+    private static func controlThread(_ request: [String: Any], asJSON: Bool, target: OhmLiveTarget) {
+        let verb = request["verb"] as? String ?? ""
         do {
-            let reply = try appControl(payload, command: "thread", action: sub, target: target)
-            printJSONOr(parsed.has("--json"), reply) {
-                switch sub {
+            let reply = try appControl(request, command: "thread", action: verb, target: target)
+            printJSONOr(asJSON, reply) {
+                switch verb {
                 case "list":
                     let threads = reply["threads"] as? [[String: Any]] ?? []
                     if threads.isEmpty { return print("No Agents threads.") }

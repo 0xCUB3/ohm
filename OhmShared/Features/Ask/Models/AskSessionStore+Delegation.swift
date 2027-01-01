@@ -435,9 +435,10 @@ extension AskSessionStore {
     // MARK: - Actions - Stopping
 
     /// Stops chat `id` and every task it gave away, each chat once, and turns away what would still have woken one of
-    /// them. Returns how many were at work.
+    /// them. With `onlyOpen`, a task that is done is left alone, since its chat may by now work for the person. Returns
+    /// how many were at work.
     @discardableResult
-    func stopDelegatedTasks(from id: UUID, seen: inout Set<UUID>) -> Int {
+    func stopDelegatedTasks(from id: UUID, onlyOpen: Bool = false, seen: inout Set<UUID>) -> Int {
         guard seen.insert(id).inserted, let chat = threadMetadata(id) else { return 0 }
         disposePendingWakes(in: id)
         endRun(of: id)
@@ -461,7 +462,9 @@ extension AskSessionStore {
             }
             sync(task, in: parentID, as: .cancelled())
         }
-        for task in chat.delegatedTasks { stopped += stopDelegatedTasks(from: task.childThreadID, seen: &seen) }
+        for task in chat.delegatedTasks where !onlyOpen || task.isOpen {
+            stopped += stopDelegatedTasks(from: task.childThreadID, onlyOpen: onlyOpen, seen: &seen)
+        }
         return stopped
     }
 

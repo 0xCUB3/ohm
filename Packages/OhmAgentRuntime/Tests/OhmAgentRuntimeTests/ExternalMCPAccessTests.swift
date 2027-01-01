@@ -962,6 +962,22 @@ struct NewMCPToolTests {
             try OhmCLIArgParser.parseSkills(["install", "--target", "claude", "--force"])
                 == .install(target: "claude", force: true))
         #expect(try OhmCLIArgParser.parseSkills(["uninstall", "--target", "codex"]) == .uninstall(target: "codex"))
+        #expect(throws: AgentSessionRegistryError.self) {
+            try OhmCLIArgParser.parseSkills(["uninstall", "--target", "codex", "--target", "claude"])
+        }
+    }
+
+    @Test("ohm ask sends the prompt as it was typed, options of other commands included")
+    func askPrompt() throws {
+        for prompt in ["Explain --mode queue", "Explain --max-turns", "list", "Why --query --limit ?"] {
+            let words = prompt.split(separator: " ").map(String.init)
+            let (launch, asJSON) = try OhmCLIArgParser.parseAsk(["--folder", "/tmp/work"] + words + ["--json"])
+            #expect(launch["message"] as? String == prompt && launch["verb"] as? String == "launch")
+            #expect(launch["folder"] as? String == "/tmp/work" && asJSON && launch.count == 4)
+        }
+        for args in [[], ["--json"], ["hi", "--folder"], ["hi", "--folder", "--json"]] {
+            #expect(throws: AgentSessionRegistryError.self) { try OhmCLIArgParser.parseAsk(args) }
+        }
     }
 
     @Test("resources/read serves tabs, spaces and tab text, and never a Private Space tab")

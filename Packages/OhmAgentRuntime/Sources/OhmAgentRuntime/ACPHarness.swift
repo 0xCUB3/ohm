@@ -776,24 +776,38 @@ public actor ACPHarness: WarmSessionHarness {
         var lastAnswerText = ""
         private var calls: [String: CallState] = [:]
         private let earlierCostUSD: Double?
+        /// What the session has cost, its earlier turns included, once the prompt under way told it.
         private var toldCostUSD: Double?
+        /// The same as of the last prompt that ended, or nil when that one didn't tell.
+        private(set) var sessionCostUSD: Double?
+        private var hasTold = false
         /// What each prompt of the turn used, the one under way last.
         private var prompts: [HarnessUsage] = [[:]]
 
         init(sessionCostUSD: Double? = nil) { earlierCostUSD = sessionCostUSD }
 
-        /// What the session has cost, its earlier turns included, when that is known.
-        var sessionCostUSD: Double? { toldCostUSD ?? earlierCostUSD }
-
         mutating func clearAnswer() { (finalText, lastAnswerText) = ("", "") }
 
         /// The turn's count once a prompt of it ended, with what the agent `said` of that prompt.
         mutating func promptEnded(with said: [String: Any]?) -> HarnessEvent? {
-            defer { prompts.append([:]) }
-            return used(said)
+            _ = note(said)
+            defer {
+                prompts.append([:])
+                (sessionCostUSD, toldCostUSD) = (toldCostUSD, nil)
+            }
+            return hasTold ? used : nil
         }
 
-        private mutating func used(_ counts: [String: Any]?, sessionCost: [String: Any]? = nil) -> HarnessEvent? {
+        private var used: HarnessEvent {
+            var usage = HarnessUsage.total(prompts)
+            usage[.costMicros] = toldCostUSD.flatMap { now in
+                earlierCostUSD.map { Int(((now - $0) * 1_000_000).rounded()) }
+            }
+            return .usage(usage)
+        }
+
+        /// Keeps what the agent says of the prompt under way, and answers whether that was anything.
+        private mutating func note(_ counts: [String: Any]?, sessionCost: [String: Any]? = nil) -> Bool {
             let told = HarnessUsage(
                 counts,
                 named: [
@@ -802,14 +816,11 @@ public actor ACPHarness: WarmSessionHarness {
                     .reasoningTokens: "thoughtTokens",
                 ])
             let cost = sessionCost?["currency"] as? String == "USD" ? sessionCost?["amount"] as? Double : nil
-            guard told != nil || cost != nil else { return nil }
             prompts.append(prompts.removeLast().updated(by: told ?? [:]))
             toldCostUSD = cost ?? toldCostUSD
-            var usage = HarnessUsage.total(prompts)
-            usage[.costMicros] = toldCostUSD.flatMap { now in
-                earlierCostUSD.map { Int(((now - $0) * 1_000_000).rounded()) }
-            }
-            return .usage(usage)
+            let isNews = told != nil || cost != nil
+            hasTold = hasTold || isNews
+            return isNews
         }
 
         private mutating func detailEvent(
@@ -846,9 +857,9 @@ public actor ACPHarness: WarmSessionHarness {
             case "usage_update":
                 // Antigravity counts a prompt as it goes. Others count it once it ended, and tell only the cost here.
                 let meta = (update["_meta"] as? [String: Any])?["antigravity"] as? [String: Any]
-                let event = used(
+                let isNews = note(
                     meta?["turnUsage"] as? [String: Any], sessionCost: update["cost"] as? [String: Any])
-                return event.map { [$0] } ?? []
+                return isNews ? [used] : []
 
             case "tool_call", "tool_call_update":
                 let isStart = kind == "tool_call"

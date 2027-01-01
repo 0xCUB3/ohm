@@ -605,7 +605,8 @@ public actor PiHarness: WarmSessionHarness {
                         .outputTokens: "output",
                     ], costUSD: (counts?["cost"] as? [String: Any])?["total"] as? Double)
                 answers.append(usage ?? [:])
-                let told: [HarnessEvent] = usage == nil ? [] : [.usage(.total(answers))]
+                // One that tells nothing leaves the turn's count unknown, unless none was told to begin with.
+                let told: [HarnessEvent] = answers.allSatisfy { $0 == [:] } ? [] : [.usage(.total(answers))]
                 let blocks = message?["content"] as? [[String: Any]] ?? []
                 let text = blocks.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined()
                 guard let suffix = HarnessEvent.unseenSuffix(of: text, after: finalText) else { return told }

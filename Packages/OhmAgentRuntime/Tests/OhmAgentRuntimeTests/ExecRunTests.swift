@@ -448,6 +448,47 @@ final class ExecRunTests {
                 ])
     }
 
+    @Test(
+        "An answer that tells nothing of its usage leaves the turn's unknown, not that of the answers before it",
+        arguments: [HarnessKind.acp, .pi])
+    func untoldAnswer(kind: HarnessKind) async throws {
+        let harness: any HarnessTransport =
+            kind == .acp
+            ? try acpAgent(
+                onPrompt: """
+                    if prompts == 1:
+                        update({"sessionUpdate": "usage_update", "used": 9, "size": 99, "cost": {"amount": 0.2, "currency": "USD"}})
+                        say({"id": 90, "method": "session/request_permission", "params": {"toolCall": {"name": "run_command", "kind": "execute", "rawInput": {"CommandLine": "git push", "BypassSandbox": True}}, "options": [{"optionId": "no", "kind": "reject_once"}]}})
+                    else:
+                        said("Done")
+                        end(None)
+                    """,
+                onReply: #"end({"inputTokens": 4})"#)
+            : PiHarness(
+                executablePath: try script(
+                    """
+                    def answer(text, **told):
+                        say({"type": "message_start", "message": {"role": "assistant"}})
+                        say({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": text}], "stopReason": "stop", **told}})
+                    for raw in sys.stdin:
+                        command = json.loads(raw)
+                        kind = command["type"]
+                        data = {"model": None, "sessionId": "s", "messageCount": 0} if kind == "get_state" else {}
+                        say({"type": "response", "id": command.get("id"), "command": kind, "success": True, "data": data})
+                        if kind != "prompt": continue
+                        answer("Looking", usage={"input": 4, "cost": {"total": 0.2}})
+                        answer("Done")
+                        say({"type": "agent_settled"})
+                    """))
+        let told = Mutex<[HarnessUsage]>([])
+        let result = await exec(harness) { event in
+            if case .usage(let usage) = event { told.withLock { $0.append(usage) } }
+        }
+        #expect(result.outcome == .completed && result.text == "Done", "\(result.message ?? "")")
+        #expect(told.withLock { $0 }.contains([.inputTokens: 4, .costMicros: 200_000]))
+        #expect(result.usage == [:])
+    }
+
     // MARK: - Actions - Delegation
 
     @Test("An exec run's connection delegates through Ohm's own host, and no other connection can")

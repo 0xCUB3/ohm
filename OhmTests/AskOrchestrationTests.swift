@@ -320,6 +320,36 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertEqual(ended.usage, [.inputTokens: 10])
     }
 
+    /// A task below one still at work may be long done, and its chat the person's since.
+    func testARunsEndStopsOnlyWhatStillWorksForIt() async throws {
+        let backend = makeBackend(defaultProviderID: "codex")
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let run = MCPAgentRun(
+            title: "Run", providerID: "codex", effortID: nil,
+            request: HarnessRequest(prompt: "", policyContext: AgentPolicyContext(trustDialMode: .ask)))
+        let host = store.orchestrationHost(for: run, in: UUID()) { _ in true }
+        let task = try await host.delegateTask(AgentDelegateTaskRequest(task: "Look"))
+        let child = try XCTUnwrap(UUID(uuidString: task.childThreadId))
+        await backend.waitForRun(threadID: child)
+        let turn = try XCTUnwrap(store.thread(child)?.runningTurn?.id)
+        let done = try await give("Done soon", from: child, turn: turn, in: store)
+        let busy = try await give("At work", from: child, turn: turn, in: store)
+        for id in [done.child, busy.child] { await backend.waitForRun(threadID: id) }
+        backend.complete(done.child)
+        try await waitUntil("the task to end") { store.delegatedTask(done.task)?.task.isOpen == false }
+        store.send("Now mine", in: done.child)
+        try await waitUntil("the message") { backend.lastRequest(for: done.child)?.prompt.contains("mine") == true }
+
+        await store.runEnded(run.id).value
+        try await waitUntil("the run's own to stop") {
+            store.thread(child)?.isRunning == false && store.thread(busy.child)?.isRunning == false
+        }
+        XCTAssertEqual(store.delegatedTask(busy.task)?.task.isOpen, false)
+        XCTAssertEqual(store.thread(done.child)?.isRunning, true, "The person's own turn goes on.")
+        XCTAssertEqual(store.delegatedTask(done.task)?.task.result?.status, "done")
+    }
+
     /// The agents of a run are real processes, which nobody would end once the run is forgotten.
     func testNoAgentOfARunOutlivesIt() async throws {
         let folder = dir.appending(path: "work")

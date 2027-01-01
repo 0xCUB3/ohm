@@ -78,7 +78,9 @@ extension AskSessionStore {
         orchestration.runs[id] = nil
         var seen: Set<UUID> = []
         var left = tasks(of: id) { $0 == id }
-        for task in left where task.isOpen { _ = stopDelegatedTasks(from: task.childThreadID, seen: &seen) }
+        for task in left where task.isOpen {
+            stopDelegatedTasks(from: task.childThreadID, onlyOpen: true, seen: &seen)
+        }
         var ends: [Task<Void, Never>] = []
         while let task = left.popLast() {
             left += tasks(givenBy: task)

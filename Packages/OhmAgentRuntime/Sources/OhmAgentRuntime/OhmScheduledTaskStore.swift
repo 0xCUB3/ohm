@@ -117,7 +117,7 @@ public enum OhmTaskSchedule: Sendable, Codable, Equatable {
 
 /// Persisted definition and runtime bookkeeping for one scheduled task.
 public struct OhmScheduledTask: Sendable, Codable, Identifiable, Equatable {
-    public let id: UUID
+    public fileprivate(set) var id: UUID
     public var title: String
     public var prompt: String
     public var schedule: OhmTaskSchedule
@@ -627,6 +627,7 @@ public final class OhmScheduledTaskStore: Sendable {
             var candidate = existing
             try mutate(&candidate)
             candidate = try Self.checked(candidate)
+            candidate.id = id
             (candidate.ownerThreadID, candidate.ownerSpaceID) = (existing.ownerThreadID, existing.ownerSpaceID)
             if !candidate.enabled {
                 candidate.nextRunAt = nil

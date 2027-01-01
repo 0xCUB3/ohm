@@ -495,10 +495,29 @@ public enum OhmCLIArgParser {
         case "install" where flags.isSubset(of: ["--auto", "--force"]):
             return target == nil && !flags.contains("--force")
                 ? .installAuto : .install(target: target, force: flags.contains("--force"))
-        case "uninstall" where flags.isEmpty: return .uninstall(target: target)
+        // One that names several agents is a slip, and removing the wrong one's can't be taken back.
+        case "uninstall" where flags.isEmpty && args.count <= 3: return .uninstall(target: target)
         case "status" where flags.isSubset(of: ["--json"]) && target == nil: return .status(asJSON: !flags.isEmpty)
         default: throw usage
         }
+    }
+
+    /// The chat `ohm ask` has the app start. Whatever isn't an option of its own is the prompt, as it was typed.
+    public static func parseAsk(_ args: [String]) throws -> (launch: [String: Any], asJSON: Bool) {
+        let usage = invalid("Usage: ohm ask <prompt> [--folder <path>] [--json]")
+        var launch: [String: Any] = ["action": "thread", "verb": "launch"]
+        var (rest, words) = (args[...], [String]())
+        while let arg = rest.popFirst() {
+            if arg == "--folder" {
+                guard let folder = rest.popFirst(), !["--folder", "--json"].contains(folder) else { throw usage }
+                launch["folder"] = folder
+            } else if arg != "--json" {
+                words.append(arg)
+            }
+        }
+        guard !words.isEmpty else { throw usage }
+        launch["message"] = words.joined(separator: " ")
+        return (launch, args.contains("--json"))
     }
 
     public static func parseSpace(
