@@ -173,27 +173,10 @@ struct OrbitMobilePromptOptions: View {
     /// The Mac whose models show, while the app is in front.
     private var shownMacID: UUID? { scenePhase == .active ? model.askMac?.id : nil }
     private var isTargetReachable: Bool { model.askTargetIsReachable }
-    private var providers: [BrowserAskProvider] {
-        if let mac = model.askMac { return ask?.providers(for: mac.id) ?? [] }
-        return model.canAskLocally ? (ask?.providers(for: nil) ?? []) : []
-    }
-
-    /// The provider and model the next prompt runs on.
-    private var selection: ModelSelection? {
-        guard let ask, let chat = model.askChat else { return nil }
-        let (id, modelID, effortID) = ask.selection(of: chat)
-        guard
-            let provider = ask.provider(id, for: model.askMac?.id)
-                ?? providers.first(where: \.isReady) ?? providers.first
-        else { return nil }
-        let chosen = provider.models.first { $0.id == modelID } ?? provider.defaultModel
-        return (provider, chosen, effortID ?? chosen?.defaultEffortID)
-    }
-
     // MARK: - Body
 
     var body: some View {
-        let resolvedSelection = selection
+        let resolvedSelection = model.askSelection
         let permissions = model.askMac.flatMap { ask?.settingsSnapshot(for: $0.id)?.permissions }
         let visible = visibleOptions(selection: resolvedSelection, permissions: permissions)
         let macID = model.askMac?.id
@@ -490,7 +473,7 @@ struct OrbitMobilePromptOptions: View {
             .disabled(isRunning || !isTargetReachable)
             .ohmPopover(isPresented: $showsModels, arrowEdge: .bottom) {
                 OrbitAskModelPicker(
-                    providers: providers, selectedProviderID: selection.provider.id,
+                    providers: model.askProviders, selectedProviderID: selection.provider.id,
                     selectedModelID: selection.model?.id,
                     onSelect: { provider, choice in
                         model.chooseModel(

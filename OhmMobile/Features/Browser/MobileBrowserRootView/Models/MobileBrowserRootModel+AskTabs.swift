@@ -13,13 +13,27 @@ extension MobileBrowserRootModel {
 
     /// The tabs the mention being written could mean, best first.
     var mentionedTabs: [TabStateModel] {
-        guard let mention, !browser.isPrivateBrowsing, let space = browser.shownSpace,
-            !spaceAccess.isLocked(space)
+        guard let mention, !browser.isPrivateBrowsing, let space = askSpace, !spaceAccess.isLocked(space)
         else { return [] }
         var taken = Set(attachedTabs.map(\.id))
         if attachesPage, let page = askPageContext?.tabID { taken.insert(page) }
+        guard space.id == browser.shownSpace?.id else {
+            return space.tabs.models.filter { tab in
+                !taken.contains(tab.id) && attachableTab(tab.id) != nil
+                    && (mention.query.isEmpty || tab.displayTitle.localizedStandardContains(mention.query)
+                        || tab.url?.localizedStandardContains(mention.query) == true)
+            }.sorted { $0.lastActivatedAt > $1.lastActivatedAt }
+        }
         return browser.askTabs(matching: mention.query, lockedSpaceIDs: spaceAccess.lockedSpaceIDs)
             .tabs(notAttached: taken).compactMap { attachableTab($0.id) }
+    }
+
+    /// The Space whose tabs a prompt may name: that of the run on the stage, or else the one on screen.
+    var askSpace: SpaceModel? {
+        guard case .chat(let id) = stage, presentation.threadID == id, let askStore,
+            let home = askStore.threadMetadata(id).flatMap(askStore.spaceID), home != browser.shownSpace?.id
+        else { return browser.shownSpace }
+        return browser.spaceModel(home)
     }
 
     /// What is written goes by the chat, or by the Space while it has a new one.
@@ -61,14 +75,14 @@ extension MobileBrowserRootModel {
             guard let tab = attachableTab(id), let address = tab.address.map(browser.core.linkToCopy)?.url
             else { return nil }
             return .init(
-                id: id, address: address.absoluteString, title: tab.displayTitle, spaceID: browser.shownSpace?.id)
+                id: id, address: address.absoluteString, title: tab.displayTitle, spaceID: askSpace?.id)
         }
     }
 
-    /// Tab `id` when a prompt may name its page: a web page of the shown
-    /// Space, and never a private or locked one's.
+    /// Tab `id` when a prompt may name its page: a web page of the Space
+    /// it is asked in, and never a private or locked one's.
     func attachableTab(_ id: UUID) -> TabStateModel? {
-        guard !browser.isPrivateBrowsing, let space = browser.shownSpace, !spaceAccess.isLocked(space),
+        guard !browser.isPrivateBrowsing, let space = askSpace, !spaceAccess.isLocked(space),
             let tab = space.shownTab(id), tab.placement.isPersons, tab.nativeView == nil, !tab.isStartPage,
             tab.address?.webScheme != nil
         else { return nil }

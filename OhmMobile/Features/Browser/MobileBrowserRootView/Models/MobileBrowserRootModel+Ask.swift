@@ -32,7 +32,7 @@ extension MobileBrowserRootModel {
         guard !browser.isPrivateBrowsing, let askStore, let id = presentation.threadID,
             let spaceID = browser.shownSpace?.id,
             let summary = askStore.shellSummary(for: id),
-            !summary.isArchived, askStore.shellSpaceID(of: summary) == spaceID
+            !summary.isArchived, isOnStage(id) || askStore.shellSpaceID(of: summary) == spaceID
         else { return nil }
         let hasLocked = browser.core.state.workspaces.values.contains {
             $0.spaces.models.contains(where: spaceAccess.isLocked)
@@ -49,6 +49,10 @@ extension MobileBrowserRootModel {
         else { return nil }
         return thread
     }
+    /// Whether the stage shows run `id`, which may live in another Space than the page under it.
+    private func isOnStage(_ id: UUID) -> Bool { stage == .chat(id) || stage == .drive(id) }
+    /// Whether Ask shows in a tab or the iPad's side panel rather than on the stage, until those go.
+    private var asksFromTab: Bool { shownAskTab != nil || showsAgentsBeside }
     var canAskLocally: Bool { askStore?.runsLocally == true }
     private var hasChatBackend: Bool {
         OhmAIFeatures.shared.isEnabled && !browser.isPrivateBrowsing && !selectedSpaceIsLocked
@@ -137,7 +141,10 @@ extension MobileBrowserRootModel {
         }
         let conversation = presentation.conversation
         let isNew = conversation?.threadID == nil || conversation?.threadID == conversation?.begunID
-        return ((isNew ? conversation?.pageTabID : nil) ?? shownChatSummary?.boundTabID).flatMap(attachableTab)
+        // On the stage, a new run is about the page it began over.
+        let under = conversation?.threadID == nil && !asksFromTab ? shownWebTabID : nil
+        return (under ?? (isNew ? conversation?.pageTabID : nil) ?? shownChatSummary?.boundTabID)
+            .flatMap(attachableTab)
     }
     var askPageContext: BrowserAskPageContext? {
         guard let tab = askPageTab else { return nil }
@@ -146,7 +153,7 @@ extension MobileBrowserRootModel {
             return nil
         }
         return .init(
-            link: link, title: page?.live.title ?? tab.displayTitle, tabID: tab.id, spaceID: browser.shownSpace?.id)
+            link: link, title: page?.live.title ?? tab.displayTitle, tabID: tab.id, spaceID: askSpace?.id)
     }
     /// Whether that page goes with the next prompt: as the person said here, else as the chat has it, else as Settings
     /// says for a new one.
@@ -321,12 +328,60 @@ extension MobileBrowserRootModel {
         return true
     }
 
+    // MARK: - Actions - Stage
+
+    /// Has the message field speak to run `id`, or begin a new one. The tab and Space under it stay, and a notification
+    /// that waits to show its run goes on waiting.
+    func compose(to id: UUID?) {
+        guard offersAgents, let askStore else { return }
+        ensureLocalProvidersLoaded()
+        guard let id else {
+            askStore.showNew(in: shownSpaceID)
+            send(.goTo(.new))
+            return send(.attachPage(nil))
+        }
+        guard canShow(run: id) else { return }
+        askStore.show(id)
+        send(.goTo(.chat(id)))
+    }
+
+    /// Turns to run `id` as the person asks, which calls off a notification that waits to show another.
+    func open(run id: UUID) {
+        askStore?.clearRequestedChat()
+        go(.chat(id))
+    }
+
+    /// Performs `action` on a run of any Space. A fork opens, and settling the run on the stage steps back from it.
+    func performOnStage(_ action: AskChatAction, on run: BrowserAskThread) {
+        guard let askStore, askStore.isVisible(run) else { return }
+        if action == .fork {
+            if let forked = askStore.forkThread(run.id) { open(run: forked.id) }
+            return
+        }
+        let leaves = action == .settle && !run.isSettled && isOnStage(run.id)
+        perform(action, on: run)
+        if leaves, askStore.threadMetadata(run.id)?.isSettled != false { go(.back) }
+    }
+
+    /// Counts the run whose screen this window drives as seen until that ends, so its Mac notifies nobody of it. The chat
+    /// isn't on screen then to say so itself.
+    func viewDrivenRun() {
+        guard case .drive(let run) = stage, let askStore else { return }
+        let surfaceID = UUID()
+        askStore.setViewedThread(run, forSurface: surfaceID)
+        let stages = Observations { [weak self] in self?.stage }
+        Task {
+            for await stage in stages where stage != .drive(run) { break }
+            askStore.setViewedThread(nil, forSurface: surfaceID)
+        }
+    }
+
     // MARK: - Actions - Chats
 
     func offers(_ thread: BrowserAskThread) -> Bool { askStore.map { offers(thread, in: $0) } ?? false }
     private func offers(_ thread: BrowserAskThread, in askStore: AskSessionStore) -> Bool {
         guard !thread.isArchived, !browser.isPrivateBrowsing, let spaceID = browser.shownSpace?.id,
-            askStore.spaceID(of: thread) == spaceID
+            isOnStage(thread.id) || askStore.spaceID(of: thread) == spaceID
         else { return false }
         let hasLocked = browser.core.state.workspaces.values.contains {
             $0.spaces.models.contains(where: spaceAccess.isLocked)
@@ -507,6 +562,23 @@ extension MobileBrowserRootModel {
         if let shownChatID { return askStore?.threadMetadata(shownChatID) }
         return askStore?.unsavedChat(in: browser.shownSpace?.id, on: newChatHostID)
     }
+    /// The agents of the device that answers, with their models.
+    var askProviders: [BrowserAskProvider] {
+        if let mac = askMac { return askStore?.providers(for: mac.id) ?? [] }
+        return canAskLocally ? askStore?.providers(for: nil) ?? [] : []
+    }
+    /// The provider, model and effort the next prompt runs on.
+    var askSelection: (provider: BrowserAskProvider, model: BrowserAskModel?, effortID: String?)? {
+        guard let askStore, let chat = askChat else { return nil }
+        let (id, modelID, effortID) = askStore.selection(of: chat)
+        let providers = askProviders
+        guard
+            let provider = askStore.provider(id, for: askMac?.id)
+                ?? providers.first(where: \.isReady) ?? providers.first
+        else { return nil }
+        let chosen = provider.models.first { $0.id == modelID } ?? provider.defaultModel
+        return (provider, chosen, effortID ?? chosen?.defaultEffortID)
+    }
     var askFolder: AskFolder { AskFolder(hostID: askChat?.hostDeviceID, path: askChat?.workspacePath) }
     /// Where the Space's new chat starts, as far as the person chose. Nil while a chat shows.
     private var composerDestination: AskComposer.Destination? {
@@ -566,6 +638,7 @@ extension MobileBrowserRootModel {
         }
         let (currentPage, attaches) = (askPageContext, attachesPage)
         let page = attaches ? currentPage : nil
+        let shownID = shownChat?.id
         let thread = shownChat ?? startChat(in: askStore, on: hostID)
         if syncsPageOmission, let currentPage, askStore.omitsPage(for: thread.id) == attaches {
             askStore.setOmitsPage(!attaches, address: currentPage.address, for: thread.id)
@@ -585,6 +658,8 @@ extension MobileBrowserRootModel {
         case .sent(let submittedID):
             afterSubmit(submittedID, thread.id)
             askStore.show(submittedID)
+            // A new run, a side chat and a fork each open.
+            if submittedID != shownID, !asksFromTab { go(.chat(submittedID)) }
             return true
         }
     }
@@ -604,6 +679,93 @@ extension MobileBrowserRootModel {
         MobileAgentRuns.current?.markEngaged(chat.id)
         return chat
     }
+}
+
+/// The runs of every Space that isn't locked or private, by what they need of the person.
+struct AskFeed {
+    // MARK: - Static Variables
+
+    private static let recentCount = 12
+
+    // MARK: - Variables
+
+    /// The questions with a yes or a no, and those answered a moment ago.
+    let requests: [VersoRequest]
+    /// Runs that wait for something else, or for what this device hasn't loaded yet.
+    let reviews: [BrowserAskThread]
+    let active: [BrowserAskThread]
+    let recent: [BrowserAskThread]
+    /// Whether there are chats beyond the recent ones.
+    let hasOlder: Bool
+
+    var ids: [[UUID]] { [requests.map(\.id)] + [reviews, active, recent].map { $0.map(\.id) } }
+
+    // MARK: - Initializers
+
+    @MainActor
+    init(in ask: AskSessionStore, answered: [VersoRequest]) {
+        let runs = Self.runs(in: ask)
+        let waiting = VersoRequest.waiting(in: ask)
+        let receipts = answered.compactMap { request in
+            waiting.contains { $0.id == request.id } ? nil : VersoRequest(request.approval, of: request.run.id, in: ask)
+        }
+        let asking = Set(waiting.map(\.run.id))
+        let needing = runs.filter {
+            !asking.contains($0.id) && ($0.isDelegatedChild ? $0.hasPendingPrompt : $0.lifecycleState == .needsInput)
+        }
+        // A parent doesn't wait as well for what one of its subagents does, which has a row already.
+        let covered = Set((waiting.map(\.run) + needing).compactMap(\.parentThreadID))
+        let taken = asking.union(needing.map(\.id))
+        var (reviews, active, rest) = (needing, [BrowserAskThread](), [BrowserAskThread]())
+        for run in runs where !taken.contains(run.id) && !run.isDelegatedChild {
+            let subagents = ask.subagentSummary(for: run.id)
+            let state = ask.effectiveLifecycleState(of: run, subagents: subagents)
+            if state == .needsInput, !covered.contains(run.id) {
+                reviews.append(run)
+            } else if subagents.activeCount > 0 || run.remoteIsWorking
+                || [.needsInput, .working, .waiting, .unreachable].contains(state)
+            {
+                active.append(run)
+            } else if run.isListedChat, run.hasTurns || run.remoteSessionID != nil {
+                rest.append(run)
+            }
+        }
+        let open = rest.filter { !$0.isSettled }.sorted { ($0.feedRank, $1.updatedAt) < ($1.feedRank, $0.updatedAt) }
+        requests = receipts + waiting
+        self.reviews = reviews
+        // By when each began, so they hold still while they work.
+        self.active = active.sorted { $0.feedStart > $1.feedStart }
+        recent = Array(open.prefix(max(Self.recentCount, open.count { $0.feedRank < 2 })))
+        hasOlder = rest.count > recent.count
+    }
+
+    // MARK: - Actions
+
+    /// Every chat with something in it, the latest first, or those that say `query` somewhere.
+    @MainActor
+    static func chats(in ask: AskSessionStore, matching query: String = "") -> [BrowserAskThread] {
+        let chats = query.isEmpty ? runs(in: ask) : found(query, in: ask)
+        return chats.filter { $0.isListedChat && ($0.hasTurns || $0.remoteSessionID != nil) }
+            .sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    @MainActor
+    private static func found(_ query: String, in ask: AskSessionStore) -> [BrowserAskThread] {
+        let found = ask.triageBuckets(in: nil, workingShelfEnabled: false, query: query)
+        return [found.pinned, found.active, found.working, found.settled, found.elsewhere].flatMap(\.self)
+            .filter { !ask.touchesPrivateSpace($0) }
+    }
+
+    @MainActor
+    private static func runs(in ask: AskSessionStore) -> [BrowserAskThread] {
+        ask.visibleThreads.filter { !ask.touchesPrivateSpace($0) }
+    }
+}
+
+extension BrowserAskThread {
+    /// Pinned chats stand first and then unread ones, until they are read here or on a Mac.
+    fileprivate var feedRank: Int { isPinned ? 0 : hasUnread ? 1 : 2 }
+    fileprivate var feedStart: Date { runningTurn?.startedAt ?? updatedAt }
 }
 
 extension AskSessionStore {

@@ -16,6 +16,22 @@ extension MobileBrowserRootModel {
         return link.webScheme != nil && !selectedSpaceIsLocked && pages.openFromAsk(link)
     }
 
+    /// Opens `link` of run `run` in the run's own Space and turns to the page, whose ✦ leads back to the run.
+    func openLink(_ link: URL, from page: BrowserAskReadPage?, of run: UUID) -> Bool {
+        let isPlace = PageReference(link: link, in: page.flatMap { URL(string: $0.address) }) != nil
+        guard isPlace || link.webScheme != nil, let askStore, let chat = askStore.visibleThreadMetadata(run)
+        else { return false }
+        let (space, home) = (shownSpaceID, askStore.spaceID(of: chat))
+        if let home, home != space { selectSpace(home) }
+        guard openLink(link, from: page) else {
+            if shownSpaceID != space { selectSpace(space) }
+            return false
+        }
+        if let tabID = shownWebTabID { askStore.chatsBesideTabs[tabID] = run }
+        go(.page)
+        return true
+    }
+
     // MARK: - Actions - Places
 
     /// Takes the person to `reference` in this Space's tab showing that page, or opens the page again when the reply is
