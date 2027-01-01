@@ -300,3 +300,168 @@ final class OrbitMobilePromptTextView: UITextView {
         super.paste(sender)
     }
 }
+
+/// Downward pan over the composer dismisses the keyboard without triggering pills underneath.
+struct OrbitMobileKeyboardDismissPan: UIGestureRecognizerRepresentable {
+    // MARK: - Variables
+
+    let isEnabled: Bool
+
+    // MARK: - Actions
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let recognizer = UIPanGestureRecognizer()
+        recognizer.maximumNumberOfTouches = 1
+        recognizer.cancelsTouchesInView = true
+        recognizer.isEnabled = isEnabled
+        recognizer.delegate = context.coordinator
+        context.coordinator.isEnabled = isEnabled
+        return recognizer
+    }
+
+    func updateUIGestureRecognizer(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        recognizer.isEnabled = isEnabled
+        context.coordinator.isEnabled = isEnabled
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        if recognizer.state == .began {
+            UIApplication.shared.dismissKeyboard()
+        }
+    }
+
+    // MARK: - Types
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var isEnabled = false
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard isEnabled, let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = pan.view else {
+                return false
+            }
+            var touched = view.hitTest(pan.location(in: view), with: nil)
+            while let current = touched {
+                if let textView = current as? UITextView, textView.isScrollEnabled,
+                    textView.contentOffset.y > -textView.adjustedContentInset.top + 1
+                {
+                    return false
+                }
+                touched = current.superview
+            }
+            let velocity = pan.velocity(in: view)
+            return velocity.y > 0 && abs(velocity.y) > abs(velocity.x) * 1.3
+        }
+    }
+}
+
+/// Steps back as a finger comes in from the leading edge, as in Messages. Code scrolled sideways under it goes first.
+struct VersoEdgeSwipe: ViewModifier {
+    // MARK: - Variables
+
+    let back: () -> Void
+    @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var offset: CGFloat = 0
+    @State private var width: CGFloat = 0
+
+    // MARK: - Body
+
+    func body(content: Content) -> some View {
+        let isLeftToRight = layoutDirection == .leftToRight
+        content
+            .background(OrbitMobileAskConversation.ground)
+            .offset(x: reduceMotion ? 0 : isLeftToRight ? offset : -offset)
+            .background(OrbitMobileAskConversation.ground.ignoresSafeArea())
+            .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
+            .gesture(
+                OrbitMobileEdgePan(
+                    isLeftToRight: isLeftToRight, onMove: { offset = max(0, $0) }, onEnd: end))
+    }
+
+    // MARK: - Actions
+
+    private func end(at speed: CGFloat) {
+        let goesBack = offset > 24 && offset + speed * 0.2 > width / 2
+        withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) {
+            offset = goesBack ? width : 0
+        } completion: {
+            guard goesBack else { return }
+            offset = 0
+            back()
+        }
+    }
+}
+
+/// A finger that comes in from the view's leading edge, which in an open book isn't the screen's, in points and points a
+/// second away from it.
+private struct OrbitMobileEdgePan: UIGestureRecognizerRepresentable {
+    // MARK: - Variables
+
+    let isLeftToRight: Bool
+    let onMove: (CGFloat) -> Void
+    let onEnd: (CGFloat) -> Void
+
+    private var direction: CGFloat { isLeftToRight ? 1 : -1 }
+
+    // MARK: - Actions
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let recognizer = UIPanGestureRecognizer()
+        recognizer.maximumNumberOfTouches = 1
+        recognizer.delegate = context.coordinator
+        context.coordinator.isLeftToRight = isLeftToRight
+        return recognizer
+    }
+
+    func updateUIGestureRecognizer(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        context.coordinator.isLeftToRight = isLeftToRight
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        switch recognizer.state {
+        case .began, .changed: onMove(recognizer.translation(in: recognizer.view?.window).x * direction)
+        case .ended: onEnd(recognizer.velocity(in: recognizer.view?.window).x * direction)
+        case .cancelled, .failed: onEnd(-.infinity)
+        default: break
+        }
+    }
+
+    // MARK: - Types
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        private static let reach: CGFloat = 20
+        var isLeftToRight = true
+
+        func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard let view = recognizer.view else { return false }
+            let place = touch.location(in: view).x
+            guard (isLeftToRight ? place : view.bounds.width - place) <= Self.reach else { return false }
+            var touched = touch.view
+            while let current = touched {
+                if let scroll = current as? UIScrollView, scroll.contentSize.width > scroll.bounds.width + 1 {
+                    let start = -scroll.adjustedContentInset.left
+                    let end = scroll.contentSize.width + scroll.adjustedContentInset.right - scroll.bounds.width
+                    let offset = scroll.contentOffset.x
+                    guard isLeftToRight ? offset <= start + 1 : offset >= end - 1 else { return false }
+                }
+                touched = current.superview
+            }
+            return true
+        }
+
+        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = recognizer as? UIPanGestureRecognizer else { return false }
+            let speed = pan.velocity(in: pan.view)
+            return speed.x * (isLeftToRight ? 1 : -1) > abs(speed.y)
+        }
+
+        /// A drag that starts at the edge is the way back before it scrolls anything.
+        func gestureRecognizer(
+            _ recognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer
+        ) -> Bool { other.view is UIScrollView }
+    }
+}

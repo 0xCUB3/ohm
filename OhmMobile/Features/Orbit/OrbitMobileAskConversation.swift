@@ -29,6 +29,8 @@ struct OrbitMobileAskConversation: View {
     // MARK: - Static Variables
 
     static let readingWidth: CGFloat = 736
+    /// What the transcript fades into at both ends.
+    static let ground = Color(uiColor: .systemBackground)
 
     // MARK: - Variables
 
