@@ -138,6 +138,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     var renderingHoldIdleTimeout: Duration = OhmOhmBrowserBridge.renderingHoldIdleTimeout
     /// A turn can outlast its rendering timers, including when reading a visible page.
     private var residency: [UUID: CorePage.ResidencyHold] = [:]
+    private let agentHold = UUID()
+    private weak var heldCore: OhmKernel?
     private var held: [UUID: EnginePage.RenderingHold] = [:]
     private var holdIdleTasks: [UUID: Task<Void, Never>] = [:]
     var observed: [UUID: UUID] = [:]
@@ -190,12 +192,15 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         self.agentName = agentName
         self.agentClient = agentClient
         self.agentID = agentID
+        if agentClient != nil { holdAgentPages() }
         if keepsBackgroundAgentTabs { application.agentTabCleanup.cancel(agentID) }
         Self.liveBridges[ObjectIdentifier(self)] = WeakBridge(self)
         hiddenCopies.onEvict = { [weak self] id in
             self?.closeCopy(id)
         }
     }
+
+    isolated deinit { releaseAgentPages() }
 
     /// A bridge of the same kind for the tabs of chat `threadID` alone.
     func hand(for threadID: UUID) -> OhmOhmBrowserBridge {
@@ -212,7 +217,24 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     /// Lets the agent go on with pages in a turn that a new message joins.
-    func goOn() { isReleased = false }
+    func goOn() {
+        isReleased = false
+        holdAgentPages()
+    }
+
+    /// A turn keeps the agent's own pages even between tool calls, when rendering can rest.
+    private func holdAgentPages() {
+        guard heldCore == nil else { return }
+        let core = application.browser.core
+        _ = try? core.send(SetAgentPageResidency(agentID: agentID, token: agentHold, held: true))
+        heldCore = core
+    }
+
+    private func releaseAgentPages() {
+        guard let core = heldCore else { return }
+        heldCore = nil
+        _ = try? core.send(SetAgentPageResidency(agentID: agentID, token: agentHold, held: false))
+    }
 
     /// Closes the agent's tabs that the turn which just ended left alone. Only one the person's message began does,
     /// since that message answers whatever was left open for them. A turn Ohm woke the chat for leaves them be.
@@ -231,7 +253,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         evaluating.removeAll()
         releaseRenderingHolds()
         for (tabID, pageID) in observed {
-            if shouldKeepTelemetryAlive(for: tabID) {
+            if !hasEnded, isAsk, shouldKeepTelemetryAlive(for: tabID) {
                 restingWatches.insert(tabID)
                 continue
             }
@@ -258,6 +280,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         onLeftToPerson = nil
         for hold in residency.values { hold.release() }
         residency.removeAll()
+        releaseAgentPages()
         Self.reapAgentTabOverflow(in: application)
     }
 
@@ -418,10 +441,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         in application: BrowserMacApplication, keeping keepID: UUID? = nil
     ) -> [IdleAgentTab] {
         let shown = shownTabIDs(in: application)
+        let active = Set(bridges.filter { $0.heldCore === application.browser.core }.map(\.agentID))
         let now = ContinuousClock.now
         return spaces(in: application).flatMap { space in
             space.tabs.models.filter {
-                $0.placement == .agent && $0.id != keepID && !shown.contains($0.id) && !isTabInUse($0.id)
+                $0.placement == .agent && $0.id != keepID && !shown.contains($0.id)
+                    && $0.agentID.map(active.contains) != true && !isTabInUse($0.id)
             }.map { IdleAgentTab(space: space, tab: $0, touched: lastTouchedByTab[$0.id], now: now) }
         }.sorted { ($0.touched ?? now) < ($1.touched ?? now) }
     }

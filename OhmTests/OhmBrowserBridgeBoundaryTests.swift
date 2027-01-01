@@ -1107,6 +1107,51 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         }
     }
 
+    func testNeverKeepsDisconnectedTabsWhilePressureUnloadsTheirPages() async throws {
+        let app = try BrowserMacApplication()
+        app.ohm.activate()
+        let defaults = try tabPreferences(for: app)
+        defaults.set(AgentTabLifetime.never.rawValue, forKey: AgentTabLifetime.storageKey)
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let server = try await OhmHiddenCopyTests.Server(html: "<title>Restored</title>")
+        defer { server.listener.cancel() }
+        let active = OhmOhmBrowserBridge(application: app, agentClient: "ohm-cli")
+        defer { active.endConnection() }
+        active.renderingHoldIdleTimeout = .zero
+        let working = try await active.openTab(url: server.url, background: true)
+        try await waitUntil { !active.hasResidencyHold(for: working.id) }
+        let original = try XCTUnwrap(app.pages.residentPage(ofTab: working.id)?.corePage.id)
+
+        var idle: [UUID] = []
+        for _ in 0..<16 {
+            let bridge = OhmOhmBrowserBridge(application: app, agentClient: "ohm-cli")
+            let opened = try await bridge.openTab(url: server.url, background: true)
+            idle.append(opened.id)
+            XCTAssertNotNil(bridge.observed[opened.id])
+            bridge.endConnection()
+            XCTAssertNil(bridge.observed[opened.id])
+        }
+        // The live page budget already reclaimed some of the finished agents' pages.
+        let warm = idle.filter { app.pages.residentPage(ofTab: $0) != nil }
+        XCTAssertLessThan(warm.count, idle.count)
+        XCTAssertFalse(warm.isEmpty)
+        OhmOhmBrowserBridge.reapAgentTabsUnderPressure(in: app)
+        _ = try app.browser.core.send(ReportMemoryPressure(level: .critical))
+        XCTAssertEqual(app.pages.residentPage(ofTab: working.id)?.corePage.id, original)
+        for id in idle {
+            XCTAssertEqual(space.tabs.model(id)?.placement, .agent)
+            XCTAssertNil(app.pages.residentPage(ofTab: id))
+        }
+
+        let first = try XCTUnwrap(idle.first)
+        app.browser.selectTab(first)
+        app.pages.select()
+        try await waitUntil("the unloaded agent tab to reload") {
+            app.pages.activePage?.live.title == "Restored"
+                && app.pages.activePage?.live.url == server.url.absoluteString
+        }
+    }
+
     func testDisconnectedAgentReleasesItsHoldsAndItsTabsKeepTheirOriginalIdleTime() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

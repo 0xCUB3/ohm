@@ -105,22 +105,31 @@ public sealed partial class BrowserContractsTests {
     }
 
     [Fact]
-    public void PressureLeavesAnAgentsOwnPagesUntilThePersonTakesThem() {
+    public void PressureKeepsAnAgentsPagesUntilItsLastConnectionEndsOrThePersonTakesTheTab() {
         var (app, engine, binding, clock, workspace, window, space, _) = ResidentHost();
         using var disposal = app;
-        var (tab, page) = (Guid.NewGuid(), Guid.NewGuid());
-        app.Send(new OpenAgentTab(workspace, space, tab, Guid.NewGuid(), "https://agent.example/"));
-        app.Send(new OpenPage(page, workspace, space, tab, window));
-        app.Report(engine, new PageCreated(page));
-        app.Report(engine, new PageStateChanged(page, Showing("https://agent.example/")));
+        var (owner, first, second) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        app.Send(new SetAgentPageResidency(owner, first, Held: true));
+        app.Send(new SetAgentPageResidency(owner, second, Held: true));
+        (Guid Tab, Guid Page) Open() {
+            var (tab, page) = (Guid.NewGuid(), Guid.NewGuid());
+            app.Send(new OpenAgentTab(workspace, space, tab, owner, "https://agent.example/"));
+            app.Send(new OpenPage(page, workspace, space, tab, window));
+            app.Report(engine, new PageCreated(page));
+            app.Report(engine, new PageStateChanged(page, Showing("https://agent.example/")));
+            return (tab, page);
+        }
+        var (taken, takenPage) = Open();
+        var (left, leftPage) = Open();
         ShowNewTab(app, engine, clock, workspace, window, space, "https://shown.example/");
-        app.Send(new ReportMemoryPressure(MemoryPressureLevel.Critical));
-        Assert.DoesNotContain(page, UnloadedPages(binding));
+        app.Send(new SetAgentPageResidency(owner, first, Held: false));
+        app.Send(new MoveTab(workspace, space, taken, TabPlacement.Current, null, null, LeavesSplit: false));
+        Assert.Equal([takenPage], Unloaded(app.Send(new ReportMemoryPressure(MemoryPressureLevel.Critical))));
+        Assert.DoesNotContain(leftPage, UnloadedPages(binding));
 
-        app.Send(new MoveTab(workspace, space, tab, TabPlacement.Current, null, null, LeavesSplit: false));
-        clock.Now += TimeSpan.FromMinutes(1);
-        app.Send(new ReportMemoryPressure(MemoryPressureLevel.Critical));
-        Assert.Contains(page, UnloadedPages(binding));
+        app.Send(new SetAgentPageResidency(owner, second, Held: false));
+        Assert.Equal([leftPage], Unloaded(app.Send(new ReportMemoryPressure(MemoryPressureLevel.Critical))));
+        Assert.Equal(owner, app.Workspace(workspace).Current.KnownSpace(space).Tabs.Single(tab => tab.Id == left).AgentId);
     }
 
     [Fact]
@@ -345,8 +354,9 @@ public sealed partial class BrowserContractsTests {
         app.Send(new OpenPage(kept, workspace, space, keptTab, window));
         app.Report(engine, new PageCreated(kept));
         app.Report(engine, new PageStateChanged(kept, Showing("https://example.com/article#one")));
-        var (tab, agent) = (Guid.NewGuid(), Guid.NewGuid());
-        app.Send(new OpenAgentTab(workspace, space, tab, Guid.NewGuid(), "https://agent.example/"));
+        var (tab, agent, owner, token) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        app.Send(new SetAgentPageResidency(owner, token, Held: true));
+        app.Send(new OpenAgentTab(workspace, space, tab, owner, "https://agent.example/"));
         app.Send(new OpenPage(agent, workspace, space, tab, window));
         app.Report(engine, new PageCreated(agent));
         app.Report(engine, new PageStateChanged(agent, Showing("https://agent.example/")));
@@ -367,6 +377,7 @@ public sealed partial class BrowserContractsTests {
         clock.Now += TimeSpan.FromMinutes(10);
         Assert.Equal([idle], Unloaded(app.Drain()));
         Assert.Equal([idle], UnloadedPages(binding));
+        Assert.Equal([agent], Unloaded(app.Send(new SetAgentPageResidency(owner, token, Held: false))));
 
         app.Report(engine, new PageStateChanged(playing, Showing("https://playing.example/")));
         Assert.Equal([playing], Unloaded(app.Drain()));
