@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "links-in-default-engine",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Links that you open in new tabs will now use your default web engine (either WebKit or Chromium), unless you have already chosen a particular engine to use for that site."
+    }
+  ]
+}

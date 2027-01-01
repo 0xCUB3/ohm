@@ -71,6 +71,11 @@ final class BrowserAppPreferenceStore {
         set { set { $0.opensExternalLinksInMiniWindow = newValue } }
     }
 
+    var keepsLinksInSameEngine: Bool {
+        get { preferences.keepsLinksInSameEngine }
+        set { set { $0.keepsLinksInSameEngine = newValue } }
+    }
+
     var redocksVideoOnFocus: Bool {
         get { preferences.redocksVideoOnFocus }
         set { set { $0.redocksVideoOnFocus = newValue } }

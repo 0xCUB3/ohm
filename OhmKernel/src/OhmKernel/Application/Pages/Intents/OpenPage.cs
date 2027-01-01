@@ -9,8 +9,9 @@ namespace OhmKernel.Contracts;
 /// it into a new tab, a Peek or a split. A new tab's page remembers the tab
 /// its opener's page belongs to, which going back from its first entry returns
 /// to. A page opens on the engine chosen for the site its tab shows
-/// (`ChooseSiteEngine`) when that engine is registered, and otherwise on its
-/// opener's engine, or the default engine without one. That engine is asked to
+/// (`ChooseSiteEngine`) when that engine is registered, and otherwise on the
+/// default engine unless links keep their source's engine. Sign-in windows
+/// stay on the source's engine. That engine is asked to
 /// create it, once it took the site's sign-in along from the engine the page
 /// would open on without the choice (see `SignInCarries`). `OpenerTabId` names
 /// the tab instead when it has no page, as for a link the person followed from
@@ -47,8 +48,10 @@ public sealed record OpenPage(Guid PageId, Guid WorkspaceId, Guid SpaceId, Guid?
         var engine = (history?.History.Engine is { } shown ? pages.Engines.Registered(shown) : null) ?? pages.Opening(space, tab, opener)
             ?? throw new Rejected(new EngineNotRegistered());
         var page = new Page(PageId, engine, space.ProfileId, WorkspaceId, space.Id, TabId, WindowId, Transient,
-            openedByPage: opener is not null, openerTabId: TabId is null ? null : openerTabId ?? history?.OpenerTabId);
-        if (!page.IsHidden) page.LeaveOpenersEngine();
+            openedByPage: opener is not null, openerTabId: TabId is null ? null : openerTabId ?? history?.OpenerTabId,
+            signIn: TabId is null ? null : opener?.SignIn);
+        if (!page.IsHidden && page.SignIn.Stage == SignInStage.None && Transient?.PresentsOwnPopups != true)
+            page.LeaveOpenersEngine();
         page.QuickWindowFrameId = quickWindowFrameId;
         pages.Add(page);
         var restore = TabId is { } tabId ? pages.Restorable(WorkspaceId, space, tabId, engine.Kind) : null;

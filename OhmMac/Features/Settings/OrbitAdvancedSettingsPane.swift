@@ -8,6 +8,7 @@ struct OrbitAdvancedSettingsPane: View {
     /// Why the running Ohm can't listen for the command line tool, if it can't.
 
     @AppStorage(OrbitSettingsView.SectionID.showsFeatureFlagsKey) private var showsFeatureFlags = false
+    @Bindable private var preferences = BrowserAppPreferenceStore.shared
     @Bindable private var featureFlags = BrowserWebKitFeatureFlagStore.active
     @State private var showsSiteRules = false
     @State private var showsBrowserImport = false
@@ -60,6 +61,9 @@ struct OrbitAdvancedSettingsPane: View {
                     }
                 }
                 OrbitSettingsCaption(Text("Open pages keep their current engine."))
+                OrbitSettingsRow("Links") {
+                    Toggle("Open links in new tabs using the same engine", isOn: $preferences.keepsLinksInSameEngine)
+                }
             } else {
                 OrbitSettingsRow("Default engine") { Text(defaultEngine.title) }
             }

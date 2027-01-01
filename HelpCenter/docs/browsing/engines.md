@@ -29,7 +29,9 @@ Chromium starts the first time a page needs it. Until then it stays unloaded and
 1. Open **Ohm Settings → Advanced**.
 2. Choose **Chromium** or **WebKit** for **Default engine**.
 
-The default applies to pages you open afterwards. Open pages keep their engine, and links a page opens stay on that page's engine. After you choose an engine, select **Use Recommended Engine** to return to WebKit.
+The default applies to pages you open afterwards. Open pages keep their engine. After you choose an engine, select **Use Recommended Engine** to return to WebKit.
+
+Turn on **Open links in new tabs using the same engine** to use the web engine that the original tab is using (either WebKit or Chromium) instead of your default for sites that you don't have a rule for.
 
 ## Reload a page in the other engine
 

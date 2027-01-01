@@ -74,6 +74,9 @@ internal sealed class Page {
     /// has no such tie and follows each site's choice.
     public bool StaysWithOpener { get; private set; }
 
+    /// Only an offered tab with a source outside a sign-in may be detached.
+    public bool MayDetachFromOpener { get; init; }
+
     /// The tab that opened this page's tab, while that tab is an open tab: a
     /// link followed into a new tab or split, from a page or from a chat in
     /// Ask, or a page's own new tab.

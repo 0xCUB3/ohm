@@ -99,7 +99,8 @@ public sealed partial class BrowserContractsTests {
         app.Report(webKit, new NavigationStarted(blank, signIn, SameDocument: false));
         Assert.Equal(EngineKind.Chromium, Hosting(blank));
 
-        // So does a link followed into a new tab, which a site with no choice leaves on the engine it was followed in.
+        // Opting into the source's engine still respects a destination's own choice.
+        app.Send(new SetAppPreferenceSwitch(workspace, AppPreferenceSwitch.KeepsLinksInSameEngine, true));
         Guid Follow(string url) {
             var (tab, page) = (Guid.NewGuid(), Guid.NewGuid());
             app.Send(new OpenTab(workspace, window, space, tab, new TabContent(url, View: null, Title: null), TabPlacement.Current,
@@ -130,6 +131,102 @@ public sealed partial class BrowserContractsTests {
         app.Send(new ReleasePage(peek, KeepsState: false));
         app.Send(new OpenPage(orphaned, workspace, space, null, window, TransientPresentation.Peek, OpenerPageId: peek));
         Assert.All(new[] { typed, orphaned }, page => Assert.Equal(EngineKind.Chromium, CreatedOn(page, chromiumBinding, webKitBinding)));
+    }
+
+    [Fact]
+    public void NewTabLinksFollowTheDestinationRuleThenTheChosenDefaultUnlessTheyInherit() {
+        var (app, chromium, chromiumBinding, webKit, webKitBinding, _, workspace, window, space, _) = ChromiumPage();
+        using var disposal = app;
+        const string discord = "https://discord.com/", video = "https://youtube.com/", reddit = "https://reddit.com/";
+        foreach (var site in new[] { discord, video })
+            app.Send(new ChooseSiteEngine(space, new WebAddress(site).Origin!, EngineKind.Chromium));
+        var (source, opener) = LiveTab(app, chromium, workspace, window, space, discord);
+        app.Report(chromium, new NavigationCommitted(opener, discord, SameDocument: false));
+        app.Send(new SelectDefaultEngine(EngineKind.WebKit));
+
+        Guid Follow(string url) {
+            var (tab, page) = (Guid.NewGuid(), Guid.NewGuid());
+            app.Send(new OpenTab(workspace, window, space, tab, new TabContent(url, View: null, Title: null), TabPlacement.Current,
+                AfterTabId: source, Shows: false));
+            app.Send(new OpenPage(page, workspace, space, tab, window, OpenerPageId: opener));
+            Assert.Equal(source, app.Pages.Hosted(page)!.OpenerTabId);
+            return page;
+        }
+
+        Assert.Equal(EngineKind.WebKit, CreatedOn(Follow(reddit), chromiumBinding, webKitBinding));
+        Assert.Equal(EngineKind.Chromium, CreatedOn(Follow(discord + "channels/123"), chromiumBinding, webKitBinding));
+        var ruled = Follow(video);
+        Assert.Equal(EngineKind.Chromium, CreatedOn(ruled, chromiumBinding, webKitBinding));
+        app.Report(chromium, new PageCreated(ruled));
+        app.Report(chromium, new NavigationStarted(ruled, video, SameDocument: false));
+        app.Report(chromium, new PageStateChanged(ruled, PageSnapshot.Blank with { PendingUrl = reddit }));
+        Assert.Same(webKit, app.Pages.Hosted(ruled)!.Engine);
+
+        app.Send(new SetAppPreferenceSwitch(workspace, AppPreferenceSwitch.KeepsLinksInSameEngine, true));
+        Assert.Equal(EngineKind.Chromium, CreatedOn(Follow(reddit), chromiumBinding, webKitBinding));
+        app.Send(new ChooseSiteEngine(space, new WebAddress(reddit).Origin!, EngineKind.WebKit));
+        Assert.Equal(EngineKind.WebKit, CreatedOn(Follow(reddit), chromiumBinding, webKitBinding));
+
+        // A link that continues a sign-in must keep its source even on the initial address load.
+        app.Send(new SetAppPreferenceSwitch(workspace, AppPreferenceSwitch.KeepsLinksInSameEngine, false));
+        app.Send(new PressSignIn(opener, new CredentialOrigin("https", "discord.com", 443),
+            new SignInSight(Asks: true, OffersWayOut: false, Account: null), "Sign in"));
+        var signingIn = Follow(reddit);
+        Assert.Equal(EngineKind.Chromium, CreatedOn(signingIn, chromiumBinding, webKitBinding));
+        app.Report(chromium, new PageCreated(signingIn));
+        app.Send(new LoadAddress(signingIn, reddit));
+        Assert.Equal(new LoadPage(signingIn, reddit), chromiumBinding.Commands[^1]);
+    }
+
+    [Fact]
+    public void OnlyAnOfferedTabWithoutALiveOpenerOrSignInMovesToTheDefaultEngine() {
+        var (app, chromium, chromiumBinding, webKit, webKitBinding, opener, workspace, _, space, source) = ChromiumPage();
+        using var disposal = app;
+        app.Send(new SelectDefaultEngine(EngineKind.WebKit));
+        var profile = app.Pages.Hosted(opener)!.ProfileId;
+        const string destination = "https://reddit.com/";
+        Guid Offer(bool window = false) {
+            app.Report(chromium, new PageOffered(Guid.NewGuid(), profile, opener, WindowId: null, window ? space : null,
+                destination, Foreground: true));
+            var changes = app.Drain();
+            var page = window ? Assert.Single(changes.OfType<OfferedWindowAdopted>()).PageId
+                : Assert.Single(changes.OfType<OfferedPageAdopted>()).PageId;
+            app.Report(chromium, new PageCreated(page));
+            return page;
+        }
+
+        // Chromium can already have committed the link when the isolated frame answers.
+        var link = Offer();
+        app.Report(chromium, new NavigationCommitted(link, destination, SameDocument: false));
+        Assert.Same(chromium, app.Pages.Hosted(link)!.Engine);
+        app.Send(new DetachPageFromOpener(link));
+        Assert.Same(webKit, app.Pages.Hosted(link)!.Engine);
+        Assert.Equal(source, app.Pages.Hosted(link)!.OpenerTabId);
+        CarryNothing(app, (chromium, chromiumBinding), (webKit, webKitBinding));
+        app.Report(webKit, new PageCreated(link));
+        Assert.Equal(new LoadPage(link, destination), Assert.Single(webKitBinding.Commands.OfType<LoadPage>()));
+
+        // A held navigation may have started before adoption, with no start event for the new page.
+        var early = Offer();
+        app.Send(new DetachPageFromOpener(early));
+        app.Report(chromium, new NavigationCommitted(early, destination, SameDocument: false));
+        Assert.Same(webKit, app.Pages.Hosted(early)!.Engine);
+
+        void Stays(Guid page) {
+            app.Send(new DetachPageFromOpener(page));
+            app.Report(chromium, new NavigationStarted(page, destination, SameDocument: false));
+            Assert.Same(chromium, app.Pages.Hosted(page)!.Engine);
+        }
+        app.Send(new SetAppPreferenceSwitch(workspace, AppPreferenceSwitch.KeepsLinksInSameEngine, true));
+        Stays(Offer());
+        app.Send(new SetAppPreferenceSwitch(workspace, AppPreferenceSwitch.KeepsLinksInSameEngine, false));
+        app.Send(new ChooseSiteEngine(space, new WebAddress(destination).Origin!, EngineKind.WebKit));
+        Stays(Offer(window: true));
+        var origin = new WebAddress(TabUrl(app, workspace, space, source)).Origin!;
+        app.Send(new PressSignIn(opener, new CredentialOrigin(origin.Scheme, origin.Host, origin.Port),
+            new SignInSight(Asks: true, OffersWayOut: false, Account: null), "Sign in"));
+        Assert.Equal(SignInStage.Asked, app.Pages.Hosted(opener)!.SignIn.Stage);
+        Stays(Offer());
     }
 
     /// A server's redirect reaches a site as a link to it does: youtube.com

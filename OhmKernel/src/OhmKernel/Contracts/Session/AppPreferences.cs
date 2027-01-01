@@ -13,7 +13,8 @@ namespace OhmKernel.Contracts;
 /// keyboard or the Quit menu item asks first, how the command palette ranks
 /// and arranges what it offers, whether the sidebar offers Tidy or shows
 /// Now Playing, whether a window closes with its last open tab, and whether a
-/// link another app opens gets a Quick Window of its own. Translation rules are in
+/// link another app opens gets a Quick Window of its own. Links in new tabs
+/// can keep the source tab's engine when the site has no rule. Translation rules are in
 /// ordinal order of their source language. The session keeps them out of its
 /// own sync, and `BehaviorSettings` syncs them.
 public sealed record AppPreferences(StartupBehavior Startup, bool OffersTranslation, bool AutomaticallyTranslates,
@@ -23,7 +24,7 @@ public sealed record AppPreferences(StartupBehavior Startup, bool OffersTranslat
     NewTabPosition NewTabPosition, bool NewTabsJoinFolder, bool ConfirmsQuit,
     PalettePreferences Palette, bool FloatsVideoOnAppSwitch, bool FloatsVideoOnDesktopSwitch,
     bool RedocksVideoOnFocus, bool OffersTabTidying = false, bool FloatsMutedVideo = false, bool HidesNowPlaying = false,
-    bool ClosesWindowWithLastTab = true, bool OpensExternalLinksInMiniWindow = false) {
+    bool ClosesWindowWithLastTab = true, bool OpensExternalLinksInMiniWindow = false, bool KeepsLinksInSameEngine = false) {
     #region Static Variables
 
     /// The documented defaults for a person who never chose, which a platform
@@ -76,11 +77,12 @@ public sealed record AppPreferences(StartupBehavior Startup, bool OffersTranslat
         && FloatsMutedVideo == other.FloatsMutedVideo
         && HidesNowPlaying == other.HidesNowPlaying
         && ClosesWindowWithLastTab == other.ClosesWindowWithLastTab
-        && OpensExternalLinksInMiniWindow == other.OpensExternalLinksInMiniWindow;
+        && OpensExternalLinksInMiniWindow == other.OpensExternalLinksInMiniWindow
+        && KeepsLinksInSameEngine == other.KeepsLinksInSameEngine;
 
     public override int GetHashCode() => HashCode.Combine(Startup, OffersTranslation, AutomaticallyTranslates,
         TranslationRules.Count, ChecksSpelling, AutomaticallyEntersPictureInPicture,
-        HashCode.Combine(PinnedTabClose, SavedTabClose, OffersTabTidying, OpensExternalLinksInMiniWindow),
+        HashCode.Combine(PinnedTabClose, SavedTabClose, OffersTabTidying, OpensExternalLinksInMiniWindow, KeepsLinksInSameEngine),
         HashCode.Combine(SavedTabFaviconReturnsToSavedUrl, UnloadedSavedTabsStay, SplitFocusFollowsMouse,
             AutomaticallyShowsDeveloperToolbar, ShowsRecentTabs, NewTabPosition, NewTabsJoinFolder,
             HashCode.Combine(ConfirmsQuit, Palette, FloatsVideoOnAppSwitch, FloatsVideoOnDesktopSwitch,
