@@ -36,12 +36,13 @@ final class OhmAgentVaultControllerTests: XCTestCase {
 
         func ask(
             from origin: String? = nil, in tabID: UUID = UUID(), _ changes: [String: String] = [:],
-            isPrivate: Bool = false, isLocked: Bool = false, isMainFrame: Bool = true
+            isPrivate: Bool = false, isLocked: Bool = false, frame: PasskeyFrame? = nil, isPersonsOwn: Bool = false
         ) async -> [String: Any] {
             let request = ["kind": "get", "rpId": site, "challenge": VaultBase64URL.encode(Data("challenge".utf8))]
             return await controller.handleWebAuthnMessage(
                 request.merging(changes) { $1 }, tabID: tabID, tabOrigin: origin ?? "https://\(site)/login",
-                spaceID: spaceID, isPrivate: isPrivate, isLocked: isLocked, isMainFrame: isMainFrame)
+                spaceID: spaceID, isPrivate: isPrivate, isLocked: isLocked, frame: frame,
+                isPersonsOwn: isPersonsOwn)
         }
 
         @discardableResult
@@ -85,8 +86,8 @@ final class OhmAgentVaultControllerTests: XCTestCase {
 
     // MARK: - Actions - Pages and agents
 
-    /// A locked Space falls back whether the caller says so or the checker does, and so does a frame.
-    func testALockedSpaceAndASubframeSignNothing() async throws {
+    /// A locked Space falls back whether the caller says so or the checker does, and so does a frame for an agent.
+    func testALockedSpaceAndAnAgentsFrameSignNothing() async throws {
         let fixture = try await Fixture(policy: .whileUnlocked)
         let said = await fixture.ask(isLocked: true)
         XCTAssertEqual(said["fallback"] as? Bool, true)
@@ -95,7 +96,8 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         XCTAssertEqual(checked["fallback"] as? Bool, true)
 
         let framed = try await Fixture(policy: .always)
-        let answer = await framed.ask(isMainFrame: false)
+        let answer = await framed.ask(
+            frame: PasskeyFrame(pageOrigin: "https://github.com", isCrossOrigin: false, isDelegated: true))
         XCTAssertEqual(answer["fallback"] as? Bool, true)
         await assertDenied("Subframe WebAuthn blocked", by: framed.controller)
         for refused in [fixture, framed] {
@@ -103,6 +105,51 @@ final class OhmAgentVaultControllerTests: XCTestCase {
             XCTAssertEqual(count, 2)
             XCTAssertEqual(refused.owner.asked, 0)
         }
+    }
+
+    /// iCloud signs in inside a frame from idmsa.apple.com that it lets use passkeys. The frame is answered as
+    /// itself, and what is signed names the page around it.
+    func testAFrameOfAnotherSiteSignsInAsItself() async throws {
+        let fixture = try await Fixture(site: "apple.com")
+        let origin = "https://idmsa.apple.com"
+        let standing: [String: Any] = ["frame": ["isCrossOrigin": true, "isDelegated": true]]
+        let frame = PasskeyFrame(standing, origin: origin, pageOrigin: "https://www.icloud.com")
+
+        let answer = await fixture.ask(from: origin, frame: frame, isPersonsOwn: true)
+
+        let signed = try XCTUnwrap((answer["clientDataJSON"] as? String).flatMap(VaultBase64URL.decode))
+        let client = try XCTUnwrap(JSONSerialization.jsonObject(with: signed) as? [String: Any])
+        XCTAssertEqual(client["origin"] as? String, origin)
+        XCTAssertEqual(client["crossOrigin"] as? Bool, true)
+        XCTAssertEqual(client["topOrigin"] as? String, "https://www.icloud.com")
+        XCTAssertEqual(fixture.owner.asked, 1)
+    }
+
+    /// Neither a frame nor the page around it borrows the other's origin, and a frame needs its page's leave.
+    func testAFrameGetsNoPasskeyOfAnotherSiteNorWithoutItsPagesLeave() async throws {
+        let fixture = try await Fixture(site: "apple.com")
+        let (apple, icloud) = ("https://idmsa.apple.com", "https://www.icloud.com")
+        func frame(in page: String, isDelegated: Bool = true) -> PasskeyFrame {
+            PasskeyFrame(pageOrigin: page, isCrossOrigin: true, isDelegated: isDelegated)
+        }
+        let asks: [(origin: String, frame: PasskeyFrame?)] = [
+            ("https://evil.example", frame(in: icloud)),
+            ("https://evil.example", frame(in: "https://www.apple.com")),
+            ("https://apple.com.evil.example", frame(in: apple)),
+            ("http://idmsa.apple.com", frame(in: icloud)),
+            (icloud, nil),
+            (apple, frame(in: icloud, isDelegated: false)),
+            (apple, PasskeyFrame([:], origin: apple, pageOrigin: icloud)),
+        ]
+        for ask in asks {
+            let answer = await fixture.ask(from: ask.origin, frame: ask.frame, isPersonsOwn: true)
+            XCTAssertNil(answer["signature"], ask.origin)
+        }
+        let made = await fixture.ask(from: apple, ["kind": "create"], frame: frame(in: icloud), isPersonsOwn: true)
+        XCTAssertEqual(made["fallback"] as? Bool, true)
+        let count = try await fixture.signCount()
+        XCTAssertEqual(count, 2)
+        XCTAssertEqual(fixture.owner.asked, 0)
     }
 
     func testArmedPreAuthorizedPasskeyPromptsOnceAndIncrementsSignCountOnce() async throws {
@@ -580,8 +627,9 @@ final class OhmAgentVaultControllerTests: XCTestCase {
 
     func testPrivateSpaceWebAuthnDenialsDoNotRecordAuditEntries() async throws {
         let fixture = try await Fixture()
-        for isMainFrame in [true, false] {
-            let answer = await fixture.ask(isPrivate: true, isMainFrame: isMainFrame)
+        let frame = PasskeyFrame(pageOrigin: "https://github.com", isCrossOrigin: false, isDelegated: true)
+        for frame in [nil, frame] {
+            let answer = await fixture.ask(isPrivate: true, frame: frame)
             XCTAssertEqual(answer["fallback"] as? Bool, true)
         }
         let context = VirtualAuthenticatorContext(

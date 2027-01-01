@@ -218,6 +218,7 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
     /// tab and credential), `.ask` skips re-prompting while Private Space, Locked Space, `rpId`,
     /// `.never`, and `.whileUnlocked` checks remain enforced. The `UV` flag is set only when real
     /// user verification succeeded during this call or when `preAuthorized && preAuthorizedUserVerified`.
+    /// For a frame inside another site's page, `tabOrigin` is the frame's own origin and `topOrigin` the page's.
     public func assert(
         rpId: String,
         tabOrigin: String,
@@ -227,6 +228,7 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
         preAuthorized: Bool = false,
         preAuthorizedUserVerified: Bool = false,
         userVerification: String? = nil,
+        topOrigin: String? = nil,
         context: VirtualAuthenticatorContext
     ) async throws -> WebAuthnAssertionResponse {
         guard !context.isPrivateSpace else {
@@ -308,7 +310,8 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
             let clientDataJSON = try Self.makeClientDataJSON(
                 type: "webauthn.get",
                 challenge: challenge,
-                origin: Self.canonicalOriginString(tabOrigin)
+                origin: Self.canonicalOriginString(tabOrigin),
+                topOrigin: topOrigin.map(Self.canonicalOriginString)
             )
             let assertion = try record.assertion(
                 clientDataHash: Data(SHA256.hash(data: clientDataJSON)), userVerified: userVerified,
@@ -524,18 +527,22 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
         return "\(scheme)://\(formattedHost)"
     }
 
-    private static func makeClientDataJSON(type: String, challenge: Data, origin: String) throws -> Data {
+    private static func makeClientDataJSON(
+        type: String, challenge: Data, origin: String, topOrigin: String? = nil
+    ) throws -> Data {
         struct ClientData: Encodable {
             let type: String
             let challenge: String
             let origin: String
             let crossOrigin: Bool
+            let topOrigin: String?
         }
         let payload = ClientData(
             type: type,
             challenge: VaultBase64URL.encode(challenge),
             origin: origin,
-            crossOrigin: false
+            crossOrigin: topOrigin != nil,
+            topOrigin: topOrigin
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]

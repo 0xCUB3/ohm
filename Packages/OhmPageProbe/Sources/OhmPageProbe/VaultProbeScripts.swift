@@ -501,7 +501,8 @@ extension ProbeScript {
     /// Shared WebAuthn `CredentialsContainer.prototype.get` / `.create` override that constructs
     /// prototype-linked `PublicKeyCredential` and `AuthenticatorAssertionResponse` /
     /// `AuthenticatorAttestationResponse` objects and delegates transport to `sendPayload`
-    /// without exposing `globalThis.__ohm*` globals. The wrappers are Proxy
+    /// without exposing `globalThis.__ohm*` globals. A frame inside the page only signs in on request:
+    /// making passkeys and field suggestions stay with the page itself. The wrappers are Proxy
     /// functions, so they keep the native `Function.prototype.toString` output
     /// without replacing any standard function on the page.
     private static func webAuthnOverrideBody(
@@ -522,6 +523,7 @@ extension ProbeScript {
             if (typeof getDesc?.value !== 'function' || typeof createDesc?.value !== 'function') return;
             const origGet = getDesc.value;
             const origCreate = createDesc.value;
+            const isFramed = globalThis.top !== globalThis.self;
             const pending = new Map();
             let seq = 0;
             const toBase64URL = (buf) => {
@@ -649,7 +651,7 @@ extension ProbeScript {
             });
             };
             if (typeof PublicKeyCredential === 'function') {
-            override('isConditionalMediationAvailable', () => true);
+            if (!isFramed) override('isConditionalMediationAvailable', () => true);
             override('isUserVerifyingPlatformAuthenticatorAvailable', () => true);
             override('getClientCapabilities', async (support, native) => ({
             ...await native(),
@@ -657,7 +659,7 @@ extension ProbeScript {
             conditionalCreate: false, hybridTransport: false, relatedOrigins: false,
             'extension:prf': false, 'extension:largeBlob': false
             }),
-            conditionalGet: true, passkeyPlatformAuthenticator: true, userVerifyingPlatformAuthenticator: true
+            conditionalGet: !isFramed, passkeyPlatformAuthenticator: true, userVerifyingPlatformAuthenticator: true
             }));
             }
             const buildAttestationCredential = (res) => {
@@ -710,13 +712,15 @@ extension ProbeScript {
             mediation: options.mediation || 'optional',
             userVerification: pk.userVerification || 'preferred'
             };
-            if (payload.mediation === 'conditional') return waitForChoice(this, options, payload);
+            if (payload.mediation === 'conditional') {
+            return isFramed ? origGet.call(this, options) : waitForChoice(this, options, payload);
+            }
             const res = await askNative(payload, { signal: options.signal });
             if (!res || res.fallback) return origGet.call(this, options);
             if (res.refused) throw refusal(res.refused);
             return buildAssertionCredential(res);
             });
-            defineMethod(createOwner, 'create', createDesc, async function create(options) {
+            if (!isFramed) defineMethod(createOwner, 'create', createDesc, async function create(options) {
             const pk = options && options.publicKey;
             if (!pk) return origCreate.call(this, options);
             const res = await askNative({
@@ -902,7 +906,8 @@ extension ProbeScript {
     /// `BrowserPageContentScripting` on Chromium. Performs a symmetric order-independent
     /// handshake keyed by `channelNonce`, binds per-document random-nonce request/response
     /// events, forwards requests to native, and exposes `globalThis.__ohmResolveWebAuthnRelay`
-    /// solely inside the isolated world.
+    /// solely inside the isolated world. A request from a frame carries how the frame stands in its
+    /// page, read here where no page script can change it.
     public static func webAuthnIsolatedRelayScript(channelNonce: String) -> String {
         let handshakeEvent = ProbeScript.encodeJSONString("wa-hs-\(channelNonce)")
         let readyEvent = ProbeScript.encodeJSONString("wa-rdy-\(channelNonce)")
@@ -922,7 +927,17 @@ extension ProbeScript {
             const detailOf = Object.getOwnPropertyDescriptor(CE.prototype, 'detail')?.get;
             let resEvent = null;
             let claimed = false;
+            const isFramed = globalThis.top !== globalThis.self;
             \(postToNative)
+            // WebKit keeps its Permissions Policy from scripts, but WebAuthn checks it before the site a request
+            // names. Asked for a site no frame can be, the system's own `get` fails with NotAllowedError in a frame
+            // that may not use passkeys and with SecurityError in one that may, and shows nothing either way.
+            const standing = async () => ({
+            isCrossOrigin: [...location.ancestorOrigins].some((origin) => origin !== location.origin),
+            isDelegated: await navigator.credentials.get({
+            publicKey: { challenge: new Uint8Array(16), rpId: ' ' }
+            }).then(() => false, (error) => error?.name === 'SecurityError')
+            });
             globalThis.__ohmResolveWebAuthnRelay = (requestId, response) => {
             if (!resEvent) return;
             try {
@@ -952,7 +967,13 @@ extension ProbeScript {
             const raw = detailOf ? detailOf.call(reqEv) : reqEv.detail;
             const payload = typeof raw === 'string' ? parse(raw) : raw;
             if (!payload || !payload.requestId) return;
-            if (!sendToBridge(payload)) globalThis.__ohmResolveWebAuthnRelay(payload.requestId, { fallback: true });
+            const send = (frame) => {
+            if (!sendToBridge({ ...payload, frame })) {
+            globalThis.__ohmResolveWebAuthnRelay(payload.requestId, { fallback: true });
+            }
+            };
+            if (isFramed && payload.kind === 'get') standing().then(send);
+            else send(null);
             } catch (_) {}
             }, { capture: true });
             try {

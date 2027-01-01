@@ -24,6 +24,38 @@ enum VaultAsker: Equatable, Sendable {
     }
 }
 
+/// How a frame that asks for a passkey stands in its page, as the frame's isolated world read it.
+struct PasskeyFrame {
+    // MARK: - Variables
+
+    /// The origin of the page, which the address field shows.
+    let pageOrigin: String
+    /// Whether a document above the frame has another origin.
+    let isCrossOrigin: Bool
+    /// Whether the page lets the frame use passkeys, by the `publickey-credentials-get` Permissions Policy.
+    let isDelegated: Bool
+
+    /// The page's origin for what gets signed, which names it only for a frame of another site.
+    var topOrigin: String? { isCrossOrigin ? pageOrigin : nil }
+
+    // MARK: - Initializers
+
+    init(pageOrigin: String, isCrossOrigin: Bool, isDelegated: Bool) {
+        self.pageOrigin = pageOrigin
+        self.isCrossOrigin = isCrossOrigin
+        self.isDelegated = isDelegated
+    }
+
+    /// The frame `message` came from. One that doesn't say how it stands gets nothing.
+    init(_ message: [String: Any], origin: String, pageOrigin: String) {
+        let standing = message["frame"] as? [String: Any]
+        self.init(
+            pageOrigin: pageOrigin,
+            isCrossOrigin: origin != pageOrigin || standing?["isCrossOrigin"] as? Bool != false,
+            isDelegated: standing?["isDelegated"] as? Bool == true)
+    }
+}
+
 /// Has the person pick among the passkeys a page takes, and says where that page is by the time they did.
 struct PasskeyChooser {
     // MARK: - Variables
@@ -592,14 +624,16 @@ final class OhmAgentVaultController {
     // MARK: - Actions - WebAuthn Page Bridge
 
     /// Handles a forwarded `navigator.credentials.get` or `.create` request, or returns `["fallback": true]`.
+    /// `tabOrigin` is the origin of the document that asks, which for a `frame` in the page is the frame's own.
+    /// A frame only signs in, only for the person, and only where its page lets it.
     func handleWebAuthnMessage(
         _ body: Any, tabID: UUID?, tabOrigin: String?, spaceID: UUID, isPrivate: Bool, isLocked: Bool,
-        isMainFrame: Bool = true, isPersonsOwn: Bool = false, answersAlone: Bool = false,
+        frame: PasskeyFrame? = nil, isPersonsOwn: Bool = false, answersAlone: Bool = false,
         chooser: PasskeyChooser? = nil
     ) async -> [String: Any] {
         let fallback = ["fallback": true]
         let refused = ["refused": "NotAllowedError"]
-        if !isMainFrame {
+        if let frame, !frame.isDelegated || !isPersonsOwn || (body as? [String: Any])?["kind"] as? String != "get" {
             if !isPrivate {
                 let rpId = ((body as? [String: Any])?["rpId"] as? String)?
                     .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -674,7 +708,8 @@ final class OhmAgentVaultController {
                     preAuthorizedUserVerified: armed.map {
                         $0.preAuthorizedUserVerified || standsIn(for: $0.asker, using: $0.credentialID)
                     } ?? false,
-                    userVerification: (dict["userVerification"] as? String)?.lowercased(), context: context)
+                    userVerification: (dict["userVerification"] as? String)?.lowercased(),
+                    topOrigin: frame?.topOrigin, context: context)
                 return [
                     "credentialID": response.credentialIDBase64URL, "signature": response.signatureBase64URL,
                     "authenticatorData": response.authenticatorDataBase64URL,

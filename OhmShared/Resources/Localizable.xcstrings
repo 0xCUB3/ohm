@@ -4965,6 +4965,7 @@
     "For a Mac that isn’t nearby. Copy the link in Ohm Settings > Devices on that Mac.": {},
     "For a device on your local network, turn on Ohm and Ohm Helper in System Settings › Privacy & Security › Local Network.": {},
     "For a device that isn’t nearby.": {},
+    "For a passkey on your phone or a security key, Ohm reloads the page in Chromium, where you sign in again.": {},
     "For an intranet site, confirm that you are on the required network.": {
       "localizations": {
         "ar": {
@@ -11730,6 +11731,7 @@
     "Use Folder Icon": {},
     "Use Ohm Passwords": {},
     "Use Ohm from the command line": {},
+    "Use Phone or Security Key…": {},
     "Use Recommended": {},
     "Use Selection for Find": {},
     "Use Space Colors": {},
