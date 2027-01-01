@@ -252,16 +252,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         resetPageWork()
         evaluating.removeAll()
         releaseRenderingHolds()
-        for (tabID, pageID) in observed {
+        for tabID in observed.keys {
             if !hasEnded, isAsk, shouldKeepTelemetryAlive(for: tabID) {
                 restingWatches.insert(tabID)
                 continue
             }
-            if let page = agentEnginePage(tabID), page.id == pageID { page.observeActivity(false) }
-            observed[tabID] = nil
-            consoleRead[tabID] = nil
-            networkRead[tabID] = nil
-            clearDevToolsCursors(for: tabID)
+            stopObserving(tabID)
         }
         for id in hiddenCopies.ids { Self.lastTouchedByTab[id] = nil }
         for desk in desks.values { desk.close() }
@@ -481,14 +477,19 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         residency[tabID] = nil
         releaseRenderingHold(for: tabID)
         forget(tabID)
+        stopObserving(tabID)
+        lastMoved[tabID] = nil
+    }
+
+    /// Each bridge reads independently, but the engine has one watch per page.
+    private func stopObserving(_ tabID: UUID) {
         clearDevToolsCursors(for: tabID)
-        if let pageID = observed.removeValue(forKey: tabID), let page = agentEnginePage(tabID), page.id == pageID {
-            page.observeActivity(false)
-        }
         consoleRead[tabID] = nil
         networkRead[tabID] = nil
         restingWatches.remove(tabID)
-        lastMoved[tabID] = nil
+        guard let pageID = observed.removeValue(forKey: tabID) else { return }
+        let inUse = Self.bridges.contains { $0.observed[tabID] == pageID && !$0.restingWatches.contains(tabID) }
+        if !inUse { residentPage(tabID)?.endAgentObservation(of: pageID) }
     }
 
     private func isUsing(_ tabID: UUID) -> Bool {
