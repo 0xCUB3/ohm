@@ -860,38 +860,3 @@ private struct OrbitIPhoneReloadButton: View {
             .buttonStyle(.plain).accessibilityLabel(title)
     }
 }
-
-/// How much of `page` has loaded along the bottom of its address, scaled without layout.
-struct OrbitMobileLoadingProgress: View {
-    let page: MobileBrowserPage
-    let height: CGFloat
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.layoutDirection) private var layoutDirection
-
-    var body: some View {
-        if page.live.isLoading {
-            let progress = min(1, max(0.08, page.estimatedProgress))
-            Rectangle().fill(Color(uiColor: .systemBlue)).frame(height: height)
-                .scaleEffect(x: progress, anchor: layoutDirection == .rightToLeft ? .trailing : .leading)
-                .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: progress)
-                .allowsHitTesting(false).accessibilityHidden(true)
-        }
-    }
-}
-
-/// Cross-fades the bar address (`isArrival: false`) and the opening field (`isArrival: true`).
-struct OrbitMobileFieldHandover: ViewModifier, Animatable {
-    var progress: CGFloat
-    var isArrival = false
-    nonisolated var animatableData: CGFloat {
-        get { progress }
-        set { progress = newValue }
-    }
-
-    func body(content: Content) -> some View {
-        let ramp = min(1, max(0, progress) * 8)
-        content
-            .animation(nil) { $0.opacity(Double(isArrival ? ramp : 1 - ramp)) }
-            .accessibilityHidden(isArrival ? ramp <= 0.05 : ramp >= 0.95)
-    }
-}

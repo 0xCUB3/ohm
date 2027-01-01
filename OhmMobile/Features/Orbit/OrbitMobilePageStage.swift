@@ -110,6 +110,24 @@ struct OrbitMobilePageStage: View {
     }
 }
 
+/// How much of `page` has loaded along the bottom of its address, scaled without layout.
+struct OrbitMobileLoadingProgress: View {
+    let page: MobileBrowserPage
+    let height: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var layoutDirection
+
+    var body: some View {
+        if page.live.isLoading {
+            let progress = min(1, max(0.08, page.estimatedProgress))
+            Rectangle().fill(Color(uiColor: .systemBlue)).frame(height: height)
+                .scaleEffect(x: progress, anchor: layoutDirection == .rightToLeft ? .trailing : .leading)
+                .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: progress)
+                .allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+}
+
 /// Two iPad Split View panes separated by a draggable divider gap.
 struct OrbitIPadSplitStage: View {
     // MARK: - Types

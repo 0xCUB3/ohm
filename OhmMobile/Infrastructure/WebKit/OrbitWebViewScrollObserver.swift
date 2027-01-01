@@ -33,10 +33,12 @@ final class OrbitWebViewScrollObserver {
     /// Single source of truth for the bar's tuck (0 = full, 1 = collapsed).
     var effectiveTuck: CGFloat { fraction ?? (isTucked ? 1 : 0) }
 
-    /// Whether the presentation has the bar tucked.
-    @ObservationIgnored var isCollapsed: () -> Bool = { false }
+    /// Whether the presentation has the bar tucked. Without one to ask, the bar rests where the page left it.
+    @ObservationIgnored var isCollapsed: (() -> Bool)?
     /// Tells the presentation where the bar came to rest.
     @ObservationIgnored var settle: (_ isCollapsed: Bool) -> Void = { _ in }
+    /// Keeps the whole bar while something stands on it.
+    @ObservationIgnored var staysFull = false { didSet { if staysFull { rest(isCollapsed: false) } } }
 
     @ObservationIgnored private weak var observedScrollView: UIScrollView?
     @ObservationIgnored private var observation: NSKeyValueObservation?
@@ -56,7 +58,7 @@ final class OrbitWebViewScrollObserver {
         observedScrollView = scrollView
         lastOffsetY = scrollView?.contentOffset.y ?? 0
         fraction = nil
-        isTucked = isCollapsed()
+        isTucked = isCollapsed?() ?? false
         guard let scrollView else { return }
         scrollView.panGestureRecognizer.addTarget(self, action: #selector(fingerMoved))
         observation = scrollView.observe(\.contentOffset, options: [.new]) { [weak self] scrollView, _ in
@@ -91,7 +93,7 @@ final class OrbitWebViewScrollObserver {
         }
         // Past the end the page is only bouncing back.
         let end = scrollView.contentSize.height + scrollView.adjustedContentInset.bottom - scrollView.bounds.height
-        guard scrollView.isDragging || scrollView.isDecelerating, delta != 0, offset < end else { return }
+        guard !staysFull, scrollView.isDragging || scrollView.isDecelerating, delta != 0, offset < end else { return }
         let next = min(1, max(0, effectiveTuck + delta / Self.distance))
         if next == 0 || next == 1 {
             rest(isCollapsed: next == 1)
@@ -124,12 +126,13 @@ final class OrbitWebViewScrollObserver {
     /// child `UIHostingController` bar hosts never observe `fraction == nil`
     /// with a stale `bars` value.
     func rest(isCollapsed: Bool) {
-        guard fraction != nil || isTucked != isCollapsed || self.isCollapsed() != isCollapsed else { return }
+        let presented = self.isCollapsed?() ?? isTucked
+        guard fraction != nil || isTucked != isCollapsed || presented != isCollapsed else { return }
         withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : OrbitMobileTokens.tabMotion) {
             fraction = nil
             isTucked = isCollapsed
             settle(isCollapsed)
-            let resolved = self.isCollapsed()
+            let resolved = self.isCollapsed?() ?? isCollapsed
             if isTucked != resolved { isTucked = resolved }
         }
     }

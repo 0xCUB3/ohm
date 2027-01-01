@@ -45,6 +45,23 @@ struct OrbitMobileAddressPresenter<Field: View>: View {
     }
 }
 
+/// Cross-fades the bar address (`isArrival: false`) and the opening field (`isArrival: true`).
+struct OrbitMobileFieldHandover: ViewModifier, Animatable {
+    var progress: CGFloat
+    var isArrival = false
+    nonisolated var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        let ramp = min(1, max(0, progress) * 8)
+        content
+            .animation(nil) { $0.opacity(Double(isArrival ? ramp : 1 - ramp)) }
+            .accessibilityHidden(isArrival ? ramp <= 0.05 : ramp >= 0.95)
+    }
+}
+
 /// Editing the address and searching, above the keyboard on iPhone or in a card at the top on iPad.
 struct OrbitMobileAddressView: View {
     // MARK: - Types

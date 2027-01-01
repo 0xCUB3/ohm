@@ -82,6 +82,20 @@ extension MobileBrowserRootModel {
         return tabs
     }
 
+    /// The Space's web tabs in order, which the address goes through on `VersoStage.web`.
+    var webTabs: [TabStateModel] {
+        guard let space = browser.shownSpace, !selectedSpaceIsLocked else { return [] }
+        return OrbitUnboxedTabListView.orderedTabs(in: space)
+    }
+
+    /// The tab before (-1) or after (1) the shown one in `tabs`. One that isn't among them lies past both ends.
+    func neighbor(_ direction: Int, in tabs: [TabStateModel]) -> TabStateModel? {
+        guard let shown = browser.shownTab, let index = tabs.firstIndex(where: { $0.id == shown.id }) else {
+            return direction > 0 ? tabs.first : tabs.last
+        }
+        return tabs.indices.contains(index + direction) ? tabs[index + direction] : nil
+    }
+
     /// Whether past the last of `tabs` comes a new one, unless that one is empty or Agents.
     func canAddTab(after tabs: [TabStateModel]) -> Bool {
         guard let shown = browser.shownTab, !selectedSpaceIsLocked else { return false }
@@ -135,10 +149,11 @@ extension MobileBrowserRootModel {
     /// Shows the tab before (-1) or after (1) the shown one, or a new one
     /// after the last, and answers whether the window does. A Settings tab
     /// opens as a sheet over the shown one.
-    func showNeighbor(_ direction: Int) -> Bool {
-        let tabs = neighboringTabs
+    func showNeighbor(_ direction: Int) -> Bool { showNeighbor(direction, in: neighboringTabs) }
+
+    func showNeighbor(_ direction: Int, in tabs: [TabStateModel]) -> Bool {
         let canAddTab = canAddTab(after: tabs)
-        guard let target = OrbitMobilePageDrag.neighbor(direction, of: browser.shownTab, in: tabs) else {
+        guard let target = neighbor(direction, in: tabs) else {
             guard direction > 0, canAddTab else { return false }
             openNewTab()
             // Wherever new tabs go, this one is where the finger went for it.
