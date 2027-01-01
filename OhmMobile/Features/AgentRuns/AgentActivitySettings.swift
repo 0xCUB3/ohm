@@ -80,6 +80,7 @@ struct AgentActivitySettings: Codable, Hashable, Sendable {
     static let standard = AgentActivitySettings()
     static let storageKey = "ohm.liveActivity.settings"
     static let engagedChatsKey = "ohm.liveActivity.engagedChats"
+    private static let clankerModeKey = "ohm.agentNotifications.clankerMode"
     private static let pairedMacsKey = "ohm.agentNotifications.pairedMacs"
     private static let sharedPreferenceService = "app.ohm.browser.preferences"
 
@@ -197,6 +198,11 @@ struct AgentActivitySettings: Codable, Hashable, Sendable {
     static func loadShared() -> AgentActivitySettings { sharedValue(for: storageKey) ?? .standard }
 
     func writeShared() { Self.writeShared(self, for: Self.storageKey) }
+
+    static var sharedClankerMode: Bool {
+        get { sharedValue(for: clankerModeKey) ?? false }
+        set { writeShared(newValue, for: clankerModeKey) }
+    }
 
     /// The extension shares the account's CloudKit zone but only this device's pairings can call here.
     static var sharedMacIDs: Set<UUID>? { sharedValue(for: pairedMacsKey) }

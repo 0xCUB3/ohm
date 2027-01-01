@@ -13,12 +13,17 @@ final class AgentTerminology {
 
     private let defaults: UserDefaults
     var clankerMode: Bool {
-        didSet { defaults.set(clankerMode, forKey: Self.storageKey) }
+        didSet {
+            defaults.set(clankerMode, forKey: Self.storageKey)
+            #if os(iOS)
+                shareWithNoticeExtension()
+            #endif
+        }
     }
 
     var title: String { clankerMode ? String(localized: "Clankers") : String(localized: "Agents") }
     var hide: LocalizedStringResource { clankerMode ? "Hide Clankers" : "Hide Agents" }
-    var show: LocalizedStringResource { clankerMode ? "Show Clankers" : "Show Agents" }
+    var permissions: LocalizedStringKey { clankerMode ? "Clanker permissions" : "Agent permissions" }
     var subagent: String { clankerMode ? String(localized: "Mini-Clanker") : String(localized: "Subagent") }
     var subagents: String { clankerMode ? String(localized: "Mini-Clankers") : String(localized: "Subagents") }
     var stopSubagent: LocalizedStringKey { clankerMode ? "Stop Mini-Clanker" : "Stop Subagent" }
@@ -34,7 +39,19 @@ final class AgentTerminology {
     init(defaults: UserDefaults = BrowserLaunchEnvironment.current.deviceDefaults) {
         self.defaults = defaults
         clankerMode = defaults.bool(forKey: Self.storageKey)
+        #if os(iOS)
+            shareWithNoticeExtension()
+        #endif
     }
+
+    #if os(iOS)
+        private func shareWithNoticeExtension() {
+            guard defaults === UserDefaults.standard, !BrowserLaunchEnvironment.current.requiresIsolation else {
+                return
+            }
+            AgentActivitySettings.sharedClankerMode = clankerMode
+        }
+    #endif
 
     // MARK: - Actions - Subagents
 

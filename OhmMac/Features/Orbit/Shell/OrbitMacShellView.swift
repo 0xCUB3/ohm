@@ -1259,7 +1259,9 @@ struct OrbitMacShellView: View {
         guard canUseAsk, let ask = ohm?.activate().ask else {
             model.chrome.showNotice(
                 BrowserNotice(
-                    message: String(localized: "Agents aren’t available in this Space."),
+                    message: AgentTerminology.shared.clankerMode
+                        ? String(localized: "Clankers aren’t available in this Space.")
+                        : String(localized: "Agents aren’t available in this Space."),
                     systemImage: "exclamationmark.triangle"
                 )
             )

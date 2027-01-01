@@ -128,7 +128,11 @@ struct OrbitAIMemorySettingsPane: View {
                 }
             }
             #if os(macOS)
+                .onAppear { optionDown = NSEvent.modifierFlags.contains(.option) }
                 .onModifierKeysChanged(mask: .option) { _, keys in optionDown = keys.contains(.option) }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+                    optionDown = false
+                }
             #else
                 .toolbar {
                     ToolbarItem(placement: .principal) {
