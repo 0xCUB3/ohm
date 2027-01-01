@@ -35,6 +35,7 @@ struct VersoRequest: Identifiable {
     nonisolated var id: UUID { approval.id }
     /// Whether the lip and the banner leave it to the feed, where it goes on waiting.
     var isAside: Bool { Self.aside.ids.contains(id) }
+    var details: BrowserAskApproval { OrbitAgentInsight.droppingRepeats(in: approval) }
 
     // MARK: - Initializers
 
@@ -70,7 +71,13 @@ struct VersoRequest: Identifiable {
     /// Sends the answer, unless the run's Space locked since this was drawn. A yes goes only to what `takesYesOrNo`;
     /// a payment or a sign-in is answered in its chat.
     func answer(allowed: Bool, in ask: AskSessionStore) {
-        guard VersoRequest(approval, of: run.id, in: ask) != nil, !allowed || approval.takesYesOrNo else { return }
+        guard let current = VersoRequest(approval, of: run.id, in: ask), !allowed || approval.takesYesOrNo,
+            current.run.turns.last?.pendingApprovals.contains(approval) == true
+        else { return }
+        switch current.standing {
+        case .confirmed, .sending: return
+        case .asking, .failed: break
+        }
         ask.answer(approval.id, allowed: allowed)
     }
 

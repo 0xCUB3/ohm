@@ -98,7 +98,7 @@ private struct VersoRequestRow: View {
     private var run: BrowserAskThread { request.run }
     /// The exact command, address or values, all of them.
     private var words: String {
-        let approval = OrbitAgentInsight.droppingRepeats(in: request.approval)
+        let approval = request.details
         let fields = approval.fieldDiffs.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" }
         return ([approval.site, approval.detail ?? ""] + fields).filter { !$0.isEmpty }.joined(separator: "\n")
     }
@@ -126,11 +126,9 @@ private struct VersoRequestRow: View {
                     .font(.footnote.monospaced()).scrollBounceBehavior(.basedOnSize)
                     .frame(maxHeight: 132).fixedSize(horizontal: false, vertical: true)
             }
-            if case .failed(let message) = request.standing {
-                Label(message, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(OhmStatusTone.danger.color)
+            VersoRequestActions(model: model, ask: ask, request: request) {
+                if !answered.contains(where: { $0.id == request.id }) { answered.append(request) }
             }
-            answers
         }
         .font(.subheadline)
         .versoRow()
@@ -143,40 +141,70 @@ private struct VersoRequestRow: View {
         }
     }
 
-    @ViewBuilder
-    private var answers: some View {
+    private func open() { model.open(run: run.id) }
+}
+
+/// A banner can defer a request, but only the feed can decline it. Both wait for the same receipt.
+struct VersoRequestActions: View {
+    // MARK: - Types
+
+    enum Surface {
+        case feed
+        case banner(fits: Bool)
+    }
+
+    // MARK: - Variables
+
+    let model: MobileBrowserRootModel
+    let ask: AskSessionStore
+    let request: VersoRequest
+    var surface: Surface = .feed
+    let remember: () -> Void
+
+    private var approves: Bool {
+        switch surface {
+        case .feed: request.approval.takesYesOrNo
+        case .banner(let fits): fits && request.approval.takesYesOrNo && request.approval.fieldDiffs.isEmpty
+        }
+    }
+
+    // MARK: - Body
+
+    var body: some View {
         switch request.standing {
         case .asking, .failed:
+            if case .failed(let message) = request.standing {
+                Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(OhmStatusTone.danger.color)
+            }
             HStack(spacing: 8) {
+                if case .banner = surface { Button("Not Now", action: request.notNow) }
                 Spacer(minLength: 0)
-                if request.approval.takesYesOrNo {
-                    Button("Don’t Allow") { answer(false) }
-                    Button("Approve") { answer(true) }.buttonStyle(.borderedProminent)
-                } else {
-                    Button("Review", action: open).buttonStyle(.borderedProminent)
+                if case .feed = surface, approves { Button("Don’t Allow") { answer(false) } }
+                Button(approves ? "Approve" : "Review") {
+                    if approves { answer(true) } else { model.open(run: request.run.id) }
                 }
+                .buttonStyle(.borderedProminent)
             }
             .buttonStyle(.bordered)
         case .sending:
             HStack(spacing: 6) {
                 OrbitQuietProgressRing(size: 12)
-                Text("Waiting for \(ask.hostName(for: run.hostDeviceID))…")
+                if let host = request.run.hostDeviceID {
+                    Text("Waiting for \(ask.hostName(for: host))…")
+                } else {
+                    Text("Sending…")
+                }
             }
             .foregroundStyle(.secondary)
         case .confirmed(let allowed):
-            // One that timed out counts as not allowed, so nobody is said to have declined.
             Label(allowed ? "Allowed" : "Not allowed", systemImage: allowed ? "checkmark.circle" : "xmark.circle")
                 .foregroundStyle(.secondary)
         }
     }
 
-    // MARK: - Actions
-
-    private func open() { model.open(run: run.id) }
-
-    private func answer(_ isAllowed: Bool) {
-        if !answered.contains(where: { $0.id == request.id }) { answered.append(request) }
-        request.answer(allowed: isAllowed, in: ask)
+    private func answer(_ allowed: Bool) {
+        remember()
+        request.answer(allowed: allowed, in: ask)
     }
 }
 

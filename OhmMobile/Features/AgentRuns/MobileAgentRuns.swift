@@ -524,8 +524,9 @@ final class MobileAgentRuns {
         }
         let backgroundTask = MobileBackgroundTask(named: "Answer agent question")
         defer { backgroundTask.end() }
-        let bridge = ohm.activate().deviceLink.bridge
-        var isDelivered = await ohm.activate().ask.answer(question.id, isAllowed: isAllowed, on: run.macID)
+        let intelligence = ohm.activate()
+        let bridge = intelligence.deviceLink.bridge
+        var isDelivered = await intelligence.ask.answer(question.id, isAllowed: isAllowed, on: run.macID)
         if !isDelivered, usesCloud(), let cloud, let answer = await bridge.sign(question.id, isAllowed: isAllowed) {
             isDelivered = (try? await cloud.send(answer)) != nil
         }
@@ -547,33 +548,24 @@ final class MobileAgentRuns {
         let backgroundTask = MobileBackgroundTask(named: "Send agent reply")
         defer { backgroundTask.end() }
         let ask = ohm.activate().ask
-        let action = ChatAction.reply
-        let failureID = "\(run.deliveryID)/\(action.failureSuffix)"
-        guard let chat = await prepareChat(for: run, in: ask, action: action) else { return }
+        guard let chat = await prepareChat(for: run, in: ask, action: .reply) else { return }
+        func failed() async {
+            await notifyFailure(
+                for: run, identifier: "\(run.deliveryID)/\(ChatAction.reply.failureSuffix)",
+                body: String(localized: "\(macLabel(for: run)) didn’t get your reply. Open Ohm to try again."))
+        }
         let previousTurnID = chat.turns.last?.id
         ask.send(trimmed, in: chat.id)
         guard let sentTurn = ask.threadMetadata(chat.id)?.turns.last, sentTurn.id != previousTurnID else {
-            await notifyFailure(
-                for: run,
-                identifier: failureID,
-                body: String(localized: "\(macLabel(for: run)) didn’t get your reply. Open Ohm to try again."))
-            return
+            return await failed()
         }
         // Wait briefly so immediate dispatch failures surface instead of marking a dropped reply delivered.
         for _ in 0..<25 {
             guard let state = ask.threadMetadata(chat.id)?.turns.first(where: { $0.id == sentTurn.id })?.state else {
                 break
             }
-            if state != .running {
-                if state.failureMessage != nil || state == .stopped {
-                    await notifyFailure(
-                        for: run,
-                        identifier: failureID,
-                        body: String(localized: "\(macLabel(for: run)) didn’t get your reply. Open Ohm to try again."))
-                    return
-                }
-                break
-            }
+            if state.failureMessage != nil || state == .stopped { return await failed() }
+            if state != .running { break }
             try? await Task.sleep(for: .milliseconds(100))
         }
         replies.answer(run)

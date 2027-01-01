@@ -139,7 +139,7 @@ private struct VersoBanner: View {
     }
 
     private func card(approves: Bool) -> some View {
-        let (shown, lines) = (OrbitAgentInsight.droppingRepeats(in: request.approval), approves ? nil : 3)
+        let (shown, lines) = (request.details, approves ? nil : 3)
         let host = request.run.hostDeviceID.map(ask.hostName)
         return VStack(alignment: .leading, spacing: 10) {
             Button {
@@ -150,37 +150,18 @@ private struct VersoBanner: View {
                     Text(verbatim: shown.summary).lineLimit(lines)
                     if let more = shown.detail { Text(verbatim: more).font(.footnote.monospaced()).lineLimit(lines) }
                     Text(verbatim: [host ?? "", shown.site].filter { !$0.isEmpty }.joined(separator: " · "))
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(approves ? nil : 1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
             }
             .buttonStyle(.plain)
-            switch request.standing {
-            case .sending: Label(host == nil ? "Sending…" : "Waiting for Mac…", systemImage: "ellipsis")
-            case .confirmed(true): Label("Approved", systemImage: "checkmark.circle.fill")
-            case .confirmed(false): Label("Not Approved", systemImage: "xmark.circle.fill")
-            case .failed(let reason):
-                Label(reason, systemImage: "exclamationmark.triangle").foregroundStyle(OhmStatusTone.danger.color)
-                buttons(approves: approves)
-            case .asking: buttons(approves: approves)
+            VersoRequestActions(model: model, ask: ask, request: request, surface: .banner(fits: approves)) {
+                answered = (request.approval, request.run.id)
             }
+            .buttonBorderShape(.capsule)
         }
         .font(.subheadline)
         .padding(14)
         .glassEffect(.regular, in: .rect(cornerRadius: 26, style: .continuous))
-    }
-
-    private func buttons(approves: Bool) -> some View {
-        HStack {
-            Button("Not Now", action: request.notNow).buttonStyle(.bordered)
-            Spacer()
-            Button(approves ? "Approve" : "Review") {
-                guard approves else { return model.open(run: request.run.id) }
-                answered = (request.approval, request.run.id)
-                request.answer(allowed: true, in: ask)
-            }
-            .buttonStyle(.borderedProminent)
-        }
-        .buttonBorderShape(.capsule)
     }
 }
