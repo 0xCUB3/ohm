@@ -168,6 +168,12 @@ enum BrowserWebsiteDataStore {
         await withCheckedContinuation { continuation in keep(missing, in: dataStore) { continuation.resume() } }
     }
 
+    /// Those of `cookies` whose slot `others` leave empty.
+    static func cookies(_ cookies: [SiteCookie], absentFrom others: [SiteCookie]) -> [SiteCookie] {
+        let taken = Set(others.map(SessionCookieKey.init))
+        return cookies.filter { !taken.contains(SessionCookieKey($0)) }
+    }
+
     /// Whether `cookie` belongs to any host in `hosts` for site-data removal.
     nonisolated static func matchesCookieForRemoval(_ cookie: SiteCookie, hosts: [String]) -> Bool {
         let sites = hosts.map(normalizedHost).filter { !$0.isEmpty }

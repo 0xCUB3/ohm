@@ -13,8 +13,8 @@
 // writes when the page still waits, MayCarry still holds and there is something to take (`some`), or else creates the
 // page. `written` is SignInCarries.Written. `clear` is DataDeletionIntent.Route: Abandon, then the erasures, which
 // `cleared` ends. An answer to an abandoned carry finds nothing waiting. `close` is ReleasePage.
-// Model 2: SignInCarries.Replaces. `leftOnly` and `enteredOnly` say an engine keeps a sign-in the other lacks, so
-// SignInSite.SignsInOnlyWith is one of them without the other; `entered` that the engine the page enters keeps any cookie of the site.
+// Model 2: SignInCarries.Replaces. `leftOnly` and `enteredOnly` say SignInSite.SignIns finds an engine a sign-in beside
+// the other; `outlasts` is SignInSite.Outlasts; `entered` that the engine the page enters keeps any cookie of the site.
 //
 // Run: NODE_PATH=~/.bun/install/global/node_modules bun run OhmKernel/proofs/pages/sign-in-carry.proof.ts
 // Exits 0 only when every law is proven and kernel-checked, and every mutant is refused at its law and broken by a
@@ -93,12 +93,12 @@ const carrySteps = (r: Carry) => ({
 // MARK: - Model 2: which engine's cookies win
 
 const choice = (name: string, bug: {leftAlwaysWins?: boolean} = {}) => rule(name)
-  .inputs({leftOnly: bool, enteredOnly: bool, entered: bool, leavesSite: bool})
+  .inputs({leftOnly: bool, enteredOnly: bool, entered: bool, leavesSite: bool, outlasts: bool})
   .state({replaces: bool.from(false)})
-  .step(({leftOnly, enteredOnly, entered, leavesSite}) => ({
+  .step(({leftOnly, enteredOnly, entered, leavesSite, outlasts}) => ({
     replaces: bug.leftAlwaysWins ? leavesSite.or(entered.not())
       : leavesSite.and(enteredOnly.and(leftOnly.not()).not())
-        .or(leavesSite.not().and(entered.not().or(leftOnly.and(enteredOnly.not())))),
+        .or(leavesSite.not().and(entered.not().or(leftOnly.and(enteredOnly.not().or(outlasts))))),
   }))
 type Choice = ReturnType<typeof choice>
 const choiceSteps = (r: Choice) => ({
@@ -142,8 +142,8 @@ const shortestRun = (r: Carry | Choice, requests: St[], breaks: Breaks): string[
 const both = [false, true]
 const carryRequests: St[] = ['begin', 'left', 'entered', 'written', 'lock', 'unlock', 'clear', 'cleared', 'close']
   .flatMap(ev => both.flatMap(some => both.map(hidden => ({ev, some, hidden}))))
-const choiceRequests: St[] = both.flatMap(leftOnly => both.flatMap(enteredOnly => both.flatMap(entered => both.map(leavesSite =>
-  ({leftOnly, enteredOnly, entered, leavesSite})))))
+const choiceRequests: St[] = both.flatMap(leftOnly => both.flatMap(enteredOnly => both.flatMap(entered => both.flatMap(leavesSite =>
+  both.map(outlasts => ({leftOnly, enteredOnly, entered, leavesSite, outlasts}))))))
 const carryBreaks = {
   allowed: (_: St, __: St, s: St) => (s.reads || s.writes) === true && !s.allowed,
   opens: (_: St, __: St, s: St) => s.page === 'waiting' && !s.awaitsLeft && !s.awaitsEntered && !s.awaitsWrite,
