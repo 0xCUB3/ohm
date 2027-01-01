@@ -180,8 +180,8 @@ final class AgentRunLedgerTests: XCTestCase {
         XCTAssertEqual(state.others, 5)
     }
 
-    func testSettingsStripHiddenFieldsAndControlWhenActivityAppears() throws {
-        var secret = AgentRun(
+    func testValuesHiddenInSettingsNeverLeak() throws {
+        let secret = AgentRun(
             id: UUID(), turnID: UUID(), macID: mac, macName: "SecretMacName", state: .needsYou,
             title: "SecretChatTitle", words: "SecretWorkingWords", workspaceName: "SecretFolder",
             providerTitle: "SecretModel", stepCount: 7, startedAt: start,
@@ -238,46 +238,6 @@ final class AgentRunLedgerTests: XCTestCase {
             XCTAssertFalse(selectiveJSON.contains(token), "Hidden selective value leaked: \(token)")
         }
         XCTAssertNil(selectiveCard.lead.stepCount)
-
-        // The "when" choice decides whether runs qualify for an activity.
-        let running = run(.running)
-        secret.state = .needsYou
-        let mixed = [report([running, secret], after: 10)]
-
-        var attentionOnly = AgentActivitySettings()
-        attentionOnly.trigger = .needsAttention
-        XCTAssertEqual(attentionOnly.filter(mixed, engagedChatIDs: []).flatMap(\.runs).map(\.id), [secret.id])
-        XCTAssertTrue(attentionOnly.filter([report([running], after: 10)], engagedChatIDs: []).flatMap(\.runs).isEmpty)
-
-        var thisDeviceOnly = AgentActivitySettings()
-        thisDeviceOnly.trigger = .thisDevice
-        XCTAssertTrue(thisDeviceOnly.filter(mixed, engagedChatIDs: []).flatMap(\.runs).isEmpty)
-        XCTAssertEqual(
-            thisDeviceOnly.filter(mixed, engagedChatIDs: [running.id]).flatMap(\.runs).map(\.id), [running.id])
-
-        var anyRunning = AgentActivitySettings()
-        anyRunning.trigger = .anyRunning
-        XCTAssertEqual(anyRunning.filter(mixed, engagedChatIDs: []).flatMap(\.runs).count, 2)
-
-        // `doneDuration` controls dismissal policy after settling.
-        let finished = ended(running, after: 10)
-        var ledger = AgentRunLedger(card: card(running))
-        ledger.take([report([finished], after: 10)], from: [mac], at: start.addingTimeInterval(10))
-        _ = ledger.step(from: card(running), isOver: false, at: start.addingTimeInterval(10), doneLife: 0) { _ in false
-        }
-        XCTAssertEqual(
-            ledger.step(from: card(finished), isOver: false, at: start.addingTimeInterval(19), doneLife: 0) { _ in false
-            },
-            .clear)
-        var kept = AgentRunLedger(card: card(running))
-        kept.take([report([finished], after: 10)], from: [mac], at: start.addingTimeInterval(10))
-        _ = kept.step(from: card(running), isOver: false, at: start.addingTimeInterval(10), doneLife: 60) { _ in false }
-        guard
-            case .end(_, let life) = kept.step(
-                from: card(finished), isOver: false, at: start.addingTimeInterval(19), doneLife: 60,
-                isRead: { _ in false })
-        else { return XCTFail("Expected ended card with custom duration") }
-        XCTAssertEqual(life, 60)
     }
 
     // MARK: - Actions

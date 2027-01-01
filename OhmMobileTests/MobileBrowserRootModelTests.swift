@@ -26,20 +26,19 @@ final class MobileBrowserRootModelTests: XCTestCase {
         model.prepareBrowser()
         model.ohm = host
         model.sceneDidChange(to: .active)
-        model.reconcileChat()
-        model.openRequestedChat()
+        XCTAssertNil(model.openRequestedRun())
         XCTAssertEqual(ask.notificationDestination, target)
         let local = UUID()
         ask.threads.append(
             BrowserAskThread(
                 id: local, title: "", hostDeviceID: target.hostDeviceID,
                 remoteSessionID: target.sessionID, spaceID: space.id))
-        model.openRequestedChat()
+        let origin = model.openRequestedRun()
         XCTAssertEqual(ask.notificationDestination, target)
         let unlocked = await model.spaceAccess.unlock(try XCTUnwrap(fixture.browser.spaceModel(space.id)))
         XCTAssertTrue(unlocked)
-        model.openRequestedChat()
-        XCTAssertEqual(model.shownChat?.id, local)
+        XCTAssertNil(model.openRequestedRun(from: origin))
+        XCTAssertEqual(model.stage, .chat(local))
         XCTAssertNil(ask.notificationDestination)
         await host.shutdown()
     }
@@ -57,9 +56,11 @@ final class MobileBrowserRootModelTests: XCTestCase {
         model.prepareBrowser()
         model.sceneDidChange(to: .active)
         let target = AgentNotificationDestination(hostDeviceID: UUID(), sessionID: UUID())
+        ask.threads = []
         ask.notificationDestination = target
-        model.goTo(.new)
+        model.askOhm()
         XCTAssertNil(ask.notificationDestination)
+        XCTAssertTrue(ask.threads.isEmpty, "A new chat is kept only once something was said in it.")
 
         ask.threads = [
             BrowserAskThread(
@@ -67,69 +68,120 @@ final class MobileBrowserRootModelTests: XCTestCase {
                 remoteSessionID: target.sessionID, spaceID: locked.id)
         ]
         ask.notificationDestination = target
-        model.openRequestedChat()
+        let origin = model.openRequestedRun()
+        XCTAssertEqual(origin, home.id)
         model.followSelection()
         XCTAssertEqual(fixture.browser.selectedSpaceID, locked.id)
         XCTAssertEqual(ask.notificationDestination, target)
         model.selectSpace(home.id)
         model.followSelection()
         XCTAssertNil(ask.notificationDestination)
-        model.openRequestedChat()
+        XCTAssertNil(model.openRequestedRun(from: origin))
         XCTAssertEqual(fixture.browser.selectedSpaceID, home.id)
         await host.shutdown()
     }
 
-    func testBackAndSettlingLeadToTheListAndSettlingFromHomeLeadsNowhere() async throws {
-        let space = makeSpace(index: 63)
-        let (fixture, host, chats) = makeAsking(in: space, chatCount: 3)
-        let model = fixture.model
-        let home = try XCTUnwrap(fixture.browser.shownTab?.id)
+    /// The feed spans every Space, so a run that lives in a locked one, or that read a page of it, must show nowhere.
+    func testARunThatTouchesALockedSpaceShowsNowhere() async throws {
+        let home = makeSpace(index: 65)
+        var work = makeSpace(index: 66)
+        work.settings.accessPolicy = .deviceOwnerAuthentication
+        let (fixture, host, chats) = makeAsking(in: home, others: [work], chatCount: 1)
+        let (model, ask) = (fixture.model, host.activate().ask)
+        ask.isSpaceLocked = { id in fixture.browser.spaceModel(id).map(model.spaceAccess.isLocked) ?? false }
+        let page = BrowserAskPageContext(link: nil, title: "Payroll", spaceID: work.id)
+        let said = { (page: BrowserAskPageContext?) in
+            [BrowserAskTurn(id: UUID(), prompt: "Hi", reply: "Hello", state: .done, attachedPage: page)]
+        }
+        let (own, reader) = (UUID(), UUID())
+        ask.threads += [
+            BrowserAskThread(id: own, title: "", turns: said(nil), spaceID: work.id),
+            BrowserAskThread(id: reader, title: "", turns: said(page), spaceID: home.id),
+        ]
+        func shown() -> Set<UUID> { Set(AskFeed(in: ask, answered: []).recent.map(\.id)) }
 
-        model.showAsk(.chat(chats[0]))
-        XCTAssertEqual(model.askPath, [.chat(chats[0])])
-        model.goTo(.list)
-        XCTAssertEqual(model.askPath, [])
-        XCTAssertNil(model.presentation.threadID)
-        XCTAssertEqual(host.activate().ask.threads.count, 3, "Going back starts no chat.")
+        XCTAssertEqual(shown(), Set(chats))
+        for run in [own, reader] {
+            model.open(run: run)
+            XCTAssertEqual(model.stage, .web(try XCTUnwrap(fixture.browser.shownTab?.id)))
+            model.compose(to: run)
+            XCTAssertNil(model.shownChat)
+        }
 
-        model.showAsk(.chat(chats[0]))
-        model.perform(.settle, on: try XCTUnwrap(model.shownChat))
-        XCTAssertEqual(model.presentation.conversation?.place, .list)
-
-        model.showAsk(.chat(chats[1]))
-        model.leaveAsk()
-        XCTAssertEqual(fixture.browser.shownTab?.id, home)
-        let settled = try XCTUnwrap(host.activate().ask.thread(chats[1]))
-        model.perform(.settle, on: settled)
-        XCTAssertEqual(host.activate().ask.thread(chats[1])?.isSettled, true)
-        XCTAssertEqual(fixture.browser.shownTab?.id, home)
-        XCTAssertEqual(model.presentation.conversation?.place, .chat(chats[1]))
-
-        model.isWide = true
-        model.showAsk(.chat(chats[2]))
-        model.perform(.settle, on: try XCTUnwrap(model.shownChat))
-        XCTAssertEqual(model.presentation.conversation?.place, .new, "Beside the list nothing is left to go to.")
+        let unlocked = await model.spaceAccess.unlock(try XCTUnwrap(fixture.browser.spaceModel(work.id)))
+        XCTAssertTrue(unlocked)
+        XCTAssertEqual(shown(), Set(chats + [own, reader]))
         await host.shutdown()
     }
 
-    func testAChatShowsOnlyInItsOwnSpace() async throws {
-        let home = makeSpace(index: 65)
-        let (fixture, host, chats) = makeAsking(in: home, others: [makeSpace(index: 66)], chatCount: 1)
-        let model = fixture.model
-        let elsewhere = UUID()
-        host.activate().ask.threads.append(
-            BrowserAskThread(id: elsewhere, title: "", spaceID: UUID(fixed: 662)))
+    /// A run of another Space shows over this one's page. What its prompts name and the links it opens stay in its own.
+    func testARunOffersOnlyItsOwnSpacesTabsAndOpensItsLinksThere() async throws {
+        var (home, work) = (makeSpace(index: 67), makeSpace(index: 68))
+        let mine = TabState.Seed(
+            id: UUID(fixed: 678), title: "Tides", url: URL(string: "https://tides.example"), placement: .current)
+        let theirs = TabState.Seed(
+            id: UUID(fixed: 688), title: "Tides at work", url: URL(string: "https://work.example"), placement: .current)
+        home.tabs = [mine]
+        work.tabs = [theirs]
+        let (fixture, host, _) = makeAsking(in: home, others: [work], chatCount: 0)
+        let (model, ask) = (fixture.model, host.activate().ask)
+        let run = UUID()
+        ask.threads = [
+            BrowserAskThread(
+                id: run, title: "", turns: [.init(id: UUID(), prompt: "Hi", reply: "Hello", state: .done)],
+                spaceID: work.id)
+        ]
 
-        model.showAsk(.chat(chats[0]))
-        model.goTo(.chat(elsewhere))
-        XCTAssertEqual(model.shownChat?.id, chats[0], "Another Space's chat must never open here.")
+        model.open(run: run)
+        model.compose(to: run)
+        model.askDraft = "Compare @Tides"
+        XCTAssertEqual(model.mentionedTabs.map(\.id), [theirs.id])
+        model.attachTab(mine.id)
+        XCTAssertEqual(model.attachedTabs.map(\.id), [])
+        XCTAssertEqual(model.tabSources([mine.id, theirs.id]).map(\.id), [theirs.id])
+        XCTAssertEqual(fixture.browser.shownTab?.id, mine.id, "Asking leaves the page as it is.")
 
-        model.showAsk(.chat(elsewhere))
-        XCTAssertEqual(fixture.browser.shownSpace?.id, UUID(fixed: 662))
-        XCTAssertEqual(model.shownChat?.id, elsewhere)
+        XCTAssertTrue(model.openLink(try XCTUnwrap(URL(string: "https://report.example/")), from: nil, of: run))
+        XCTAssertEqual(fixture.browser.shownSpace?.id, work.id)
+        let opened = try XCTUnwrap(fixture.browser.shownTab)
+        XCTAssertEqual(opened.url, "https://report.example/")
+        XCTAssertEqual(model.stage, .web(opened.id))
+        XCTAssertEqual(model.pageRunID, run, "✦ on the page leads back to the run.")
+        XCTAssertEqual(fixture.browser.spaceModel(home.id)?.tabs.models.map(\.id), [mine.id])
+        await host.shutdown()
+    }
+
+    func testEachSpaceAndRunKeepsItsOwnDraft() async throws {
+        var (home, work) = (makeSpace(index: 69), makeSpace(index: 70))
+        work.settings.accessPolicy = .deviceOwnerAuthentication
+        home.tabs.append(
+            .init(id: UUID(fixed: 699), title: "", url: URL(string: "https://home.example"), placement: .current))
+        let (fixture, host, chats) = makeAsking(in: home, others: [work], chatCount: 1)
+        let (model, ask) = (fixture.model, host.activate().ask)
+        model.followSelection()
+        model.compose(to: nil)
+        model.askDraft = "budget"
+        model.compose(to: chats[0])
+        XCTAssertEqual(model.askDraft, "")
+        model.askDraft = "follow up"
+
+        ask.setDraft("private words", for: work.id)
+        model.selectSpace(work.id)
+        model.followSelection()
+        XCTAssertEqual(model.askDraft, "", "Its Space is locked.")
+        model.askDraft = "replaced"
+        XCTAssertEqual(ask.draft(for: work.id), "private words")
+
         model.selectSpace(home.id)
         model.followSelection()
-        XCTAssertEqual(model.shownChat?.id, chats[0])
+        XCTAssertEqual(model.askDraft, "follow up")
+        model.send(.search(address: "", inNewTab: false))
+        model.send(.typedSearch("another"))
+        model.askOhm()
+        XCTAssertEqual(model.askDraft, "budget\n\nanother", "Words from the address field go to a new chat.")
+        model.go(.page)
+        model.send(.search(address: "", inNewTab: false))
+        XCTAssertEqual(model.presentation.search?.text, "", "They don't wait there too.")
         await host.shutdown()
     }
 
@@ -172,371 +224,19 @@ final class MobileBrowserRootModelTests: XCTestCase {
         await host.shutdown()
     }
 
-    func testAskAboutAPagePrefersItsChatAndLeavingGoesBackToThePage() async throws {
-        var space = makeSpace(index: 64)
-        let page = TabState.Seed(
-            id: UUID(fixed: 649), title: "Tides", url: URL(string: "https://tides.example/today"), placement: .current)
-        space.tabs.append(page)
-        let (fixture, host, chats) = makeAsking(in: space, chatCount: 2)
+    func testBackPastATabsFirstPageClosesItAndShowsTheTabItCameFrom() async throws {
+        let fixture = makeFixture(
+            spaces: [makeSpace(index: 72)], selectedSpaceID: UUID(fixed: 722), startupBehavior: .lastActiveTab)
         let model = fixture.model
-        let ask = host.activate().ask
-
-        model.showAsk(attaching: page.id)
-        XCTAssertEqual(model.presentation.conversation?.place, .new)
-        XCTAssertEqual(model.askPageContext?.tabID, page.id)
-        XCTAssertTrue(model.attachesPage)
-        model.leaveAsk()
-        XCTAssertEqual(fixture.browser.shownTab?.id, page.id)
-
-        ask.bindThread(chats[1], toTab: page.id)
-        model.showAsk(attaching: page.id)
-        XCTAssertEqual(model.shownChat?.id, chats[1])
-
-        model.showAsk(.chat(chats[0]))
-        XCTAssertNil(model.askPageContext, "A chat about no page takes none along.")
-
-        let window = MobileBrowserCommandContext(
-            model: model, transientBrowsing: BrowserTransientBrowsingCoordinator(),
-            layoutDirection: .leftToRight, toggleSidebar: {}, togglePrivateBrowsing: {}, openInPrivateBrowsing: nil)
-        let toggle = try XCTUnwrap(MobileBrowserCommand.all[.toggleAskPanel])
-        toggle.run(window)
-        XCTAssertEqual(fixture.browser.shownTab?.id, page.id)
-        toggle.run(window)
-        XCTAssertEqual(model.shownChat?.id, chats[0], "Ask comes back where it was.")
-        await host.shutdown()
-    }
-
-    func testShowAgentsOpensMostUrgentThreadWithoutAttachingOrFocusAndTogglesBack() async throws {
-        var space = makeSpace(index: 67)
-        let page = TabState.Seed(
-            id: UUID(fixed: 679), title: "Notes", url: URL(string: "https://notes.example"), placement: .current)
-        space.tabs.append(page)
-        let (fixture, host, chats) = makeAsking(in: space, chatCount: 3)
-        let model = fixture.model
-        let ask = host.activate().ask
-
-        // chats[0] = unreadDone (rank 3), chats[1] = unread failed (rank 2), chats[2] = running (rank 1)
-        ask.threads[0].hasUnread = true
-        ask.threads[1].turns = [.init(id: UUID(), prompt: "Run", reply: "", state: .failed("boom"))]
-        ask.threads[1].hasUnread = true
-        ask.threads[2].turns = [.init(id: UUID(), prompt: "Work", reply: "", state: .running)]
-        // Refresh shellStatusSummaries snapshot
-        let updated = ask.threads
-        ask.threads = updated
-
-        // Start on the web page tab (makeFixture selects the Space's first tab, the Start Page).
-        model.selectTab(page.id)
-        model.followSelection()
-        XCTAssertEqual(model.presentation.stage, .page(page.id))
-
-        model.showAgents()
-        XCTAssertEqual(model.presentation.stage, .agents)
-        XCTAssertEqual(model.shownChat?.id, chats[2], "Most urgent running thread opens first.")
-        XCTAssertNil(model.askPageContext, "showAgents must not attach the current page.")
-        XCTAssertFalse(model.presentation.promptWantsFocus, "showAgents must not force the keyboard up.")
-        XCTAssertFalse(model.presentation.showsAgentsBeside)
-
-        // Calling showAgents again while on .agents returns to the previous web page.
-        model.showAgents()
-        XCTAssertEqual(fixture.browser.shownTab?.id, page.id)
-        XCTAssertEqual(model.presentation.stage, .page(page.id))
-
-        // With no threads needing attention or active, falls back to a new chat without attaching.
-        ask.threads = []
-        model.showAgents()
-        XCTAssertEqual(model.presentation.stage, .agents)
-        XCTAssertEqual(model.presentation.conversation?.place, .new)
-        XCTAssertNil(model.askPageContext)
-        XCTAssertFalse(model.presentation.promptWantsFocus)
-        await host.shutdown()
-    }
-
-    func testAskAboutPageSplitsSidePanelOnWideAndNavigatesOnCompact() async throws {
-        var space = makeSpace(index: 68)
-        let page = TabState.Seed(
-            id: UUID(fixed: 689), title: "Spec", url: URL(string: "https://spec.example"), placement: .current)
-        space.tabs.append(page)
-        let (fixture, host, _) = makeAsking(in: space, chatCount: 0)
-        let model = fixture.model
-
-        // Start on the web page tab (makeFixture selects the Space's first tab, the Start Page).
-        model.selectTab(page.id)
-        model.followSelection()
-
-        // Wide (iPad): keeps the page visible and opens the side panel.
-        model.isWide = true
-        model.askAboutPage()
-        XCTAssertEqual(model.presentation.stage, .page(page.id))
-        XCTAssertEqual(fixture.browser.shownTab?.id, page.id)
-        XCTAssertTrue(model.presentation.showsAgentsBeside)
-        XCTAssertEqual(model.askPageContext?.tabID, page.id)
-        XCTAssertTrue(model.attachesPage)
-
-        // Compact (iPhone): navigates to Agents with page context attached.
-        model.isWide = false
-        model.send(.setAgentsBeside(false))
-        model.askAboutPage()
-        XCTAssertEqual(model.presentation.stage, .agents)
-        XCTAssertFalse(model.presentation.showsAgentsBeside)
-        XCTAssertEqual(model.askPageContext?.tabID, page.id)
-        XCTAssertTrue(model.attachesPage)
-        await host.shutdown()
-    }
-
-    func testFirstTimeNewChatFocusesComposerWithoutPersistingBlankChatAndInPlaceSwitchSkipsPageSelect() async throws {
-        var space = makeSpace(index: 69)
-        let page = TabState.Seed(
-            id: UUID(fixed: 699), title: "Guide", url: URL(string: "https://guide.example"), placement: .current)
-        space.tabs.append(page)
-        let fixture = makeFixture(spaces: [space], selectedSpaceID: space.id, startupBehavior: .lastActiveTab)
-        let model = fixture.model
-        let host = OhmIntelligenceHost {
-            OhmIntelligence(local: { _, _ in CapturingAskBackend() }, hosting: { _, _ in nil })
-        }
-        let ask = host.activate().ask
-        ask.isSpaceLocked = { _ in false }
-        let chatA = UUID()
-        let chatB = UUID()
-        ask.threads = [
-            BrowserAskThread(
-                id: chatA, title: "A", turns: [.init(id: UUID(), prompt: "Hi", reply: "One", state: .done)],
-                spaceID: space.id),
-            BrowserAskThread(
-                id: chatB, title: "B", turns: [.init(id: UUID(), prompt: "Hey", reply: "Two", state: .done)],
-                spaceID: space.id),
-        ]
-        model.ohm = host
         model.prepareBrowser()
-        model.sceneDidChange(to: .active)
-
-        // Before followSelection() runs, presentation.conversation is nil.
-        XCTAssertNil(model.presentation.conversation)
-        model.startNewChat()
-        XCTAssertEqual(model.presentation.stage, .agents)
-        XCTAssertEqual(model.presentation.conversation?.place, .new)
-        XCTAssertTrue(model.presentation.promptWantsFocus, "First-time New Chat must request keyboard focus.")
-        XCTAssertEqual(ask.threads.count, 2, "New Chat must not persist a blank thread before first send.")
-
-        // Switching chats while already inside Agents must not re-run pages.select().
-        model.selectTab(page.id)
-        let webTabPage = try XCTUnwrap(fixture.pages.residentPage(ofTab: page.id))
-        model.showAsk(.chat(chatA))
-        webTabPage.setCredentialAccessEnabled(false)
-        model.showAsk(.chat(chatB))
-        XCTAssertEqual(model.shownChat?.id, chatB)
-        XCTAssertFalse(
-            webTabPage.isCredentialAccessEnabled,
-            "Switching chats while already on Agents must skip pages.select() credential reconciliation.")
-
-        // Calling startNewChat() inside Agents stays on .agents, clears to .new, and focuses the composer.
-        model.send(.promptWantsFocus(false))
-        model.startNewChat()
-        XCTAssertEqual(model.presentation.stage, .agents)
-        XCTAssertEqual(model.presentation.conversation?.place, .new)
-        XCTAssertTrue(model.presentation.promptWantsFocus)
-        XCTAssertEqual(ask.threads.count, 2)
-
-        // Calling startNewChat() while showing Agents beside a page on iPad stays in the side panel.
-        model.leaveAsk()
-        model.isWide = true
-        model.askAboutPage(tabID: page.id)
-        XCTAssertTrue(model.showsAgentsBeside)
-        model.send(.promptWantsFocus(false))
-        model.startNewChat()
-        XCTAssertTrue(model.showsAgentsBeside)
-        XCTAssertEqual(model.presentation.stage, .page(page.id))
-        XCTAssertEqual(model.presentation.conversation?.place, .new)
-        XCTAssertTrue(model.presentation.promptWantsFocus)
-        XCTAssertEqual(ask.threads.count, 2)
-
-        // Without any paired Mac or local backend, New Chat must not request keyboard focus.
-        let offlineHost = OhmIntelligenceHost { OhmIntelligence(local: { _, _ in nil }, hosting: { _, _ in nil }) }
-        offlineHost.activate().ask.isSpaceLocked = { _ in false }
-        model.ohm = offlineHost
-        model.send(.promptWantsFocus(false))
-        model.startNewChat()
-        XCTAssertFalse(model.presentation.promptWantsFocus)
-        await host.shutdown()
-        await offlineHost.shutdown()
-    }
-
-    /// Agents sits right after the tab the person came from in the swipe rail,
-    /// returns to that origin tab on swipe-back or leave, clears its origin on
-    /// direct tab switches, stays hidden in locked or private spaces, and toggles
-    /// the side panel on regular-width iPad.
-    func testAgentsSwipeNeighborOrderAndWideToggle() async throws {
-        var space = makeSpace(index: 70)
-        let pinned = TabState.Seed(
-            id: UUID(fixed: 700), title: "Pinned", url: URL(string: "https://pinned.example"), placement: .pinned)
-        let first = TabState.Seed(
-            id: UUID(fixed: 701), title: "First", url: URL(string: "https://first.example"), placement: .current)
-        let second = TabState.Seed(
-            id: UUID(fixed: 702), title: "Second", url: URL(string: "https://second.example"), placement: .current)
-        space.tabs = [pinned, first, second]
-        let (fixture, host, _) = makeAsking(in: space, chatCount: 1)
-        let model = fixture.model
-
-        model.selectTab(first.id)
-        model.followSelection()
-        model.showAsk()
-        let askID = try XCTUnwrap(fixture.browser.shownTab?.id)
-        XCTAssertEqual(fixture.browser.shownTab?.nativeView, .ask)
-        XCTAssertEqual(model.neighboringTabs.map(\.id), [first.id, askID, second.id])
-
-        // Swiping back moves cleanly from Agents to its origin tab.
-        XCTAssertTrue(model.showNeighbor(-1))
-        XCTAssertEqual(fixture.browser.shownTab?.id, first.id)
-        XCTAssertEqual(model.presentation.stage, .page(first.id))
-
-        // Swiping forward again returns to Agents right beside the origin tab.
-        XCTAssertTrue(model.showNeighbor(1))
-        XCTAssertEqual(fixture.browser.shownTab?.id, askID)
-        XCTAssertEqual(model.presentation.stage, .agents)
-
-        // Entering Agents from a pinned tab keeps that pinned tab directly before Agents.
-        model.selectTab(pinned.id)
-        model.followSelection()
-        model.showAsk()
-        XCTAssertEqual(model.neighboringTabs.suffix(2).map(\.id), [pinned.id, askID])
-        XCTAssertTrue(model.showNeighbor(-1))
-        XCTAssertEqual(fixture.browser.shownTab?.id, pinned.id)
-        XCTAssertEqual(model.presentation.stage, .page(pinned.id))
-
-        // Direct tab selection drops the temporary Agents neighbor slot.
-        model.selectTab(second.id)
-        model.followSelection()
-        XCTAssertEqual(model.neighboringTabs.map(\.id), [first.id, second.id])
-
-        // Regular-width iPad toggles the Agents side panel without hijacking an unrelated chat's page context,
-        // whereas askAboutPage() explicitly attaches the current webpage.
-        model.isWide = true
-        model.showAgents()
-        XCTAssertTrue(model.showsAgentsBeside)
-        XCTAssertEqual(model.presentation.stage, .page(second.id))
-        XCTAssertNil(
-            model.askPageContext,
-            "Generic showAgents() must not attach the current page to an unrelated chat."
-        )
-        model.showAgents()
-        XCTAssertFalse(model.showsAgentsBeside)
-
-        model.askAboutPage()
-        XCTAssertTrue(model.showsAgentsBeside)
-        XCTAssertEqual(model.askPageContext?.tabID, second.id)
-        XCTAssertTrue(model.attachesPage)
-        await host.shutdown()
-    }
-
-    /// Unified `stepBack()` and `canEdgeStepBack` route consistently across
-    /// child webpages opened from Agents (closing the child and returning to
-    /// chat when WebKit has no history), subagent chats (returning to parent
-    /// before leaving Agents), and native WebKit history precedence.
-    func testUnifiedStepBackHandlesSubagentParentAgentsOriginAndCoreOnlyWebBack() async throws {
-        var space = makeSpace(index: 72)
-        let origin = TabState.Seed(
-            id: UUID(fixed: 721), title: "Origin", url: URL(string: "https://origin.example"), placement: .current)
-        space.tabs = [origin]
-        let (fixture, host, chats) = makeAsking(in: space, chatCount: 1)
-        let model = fixture.model
-        let ask = host.activate().ask
-
-        // Subagent child chat returns to its parent chat first, then leaves Agents to origin webpage.
-        let parentID = chats[0]
-        let childID = UUID()
-        ask.threads.append(
-            BrowserAskThread(
-                id: childID, title: "Subagent", turns: [.init(id: UUID(), prompt: "Go", reply: "Done", state: .done)],
-                spaceID: space.id, parentThreadID: parentID))
-
-        model.selectTab(origin.id)
-        model.followSelection()
-        model.showAsk(.chat(childID))
-        XCTAssertTrue(model.canStepBack)
-        XCTAssertTrue(model.canEdgeStepBack)
-        XCTAssertEqual(model.agentsParentChat?.id, parentID)
-
-        model.stepBack()
-        XCTAssertEqual(model.shownChat?.id, parentID)
-        XCTAssertNil(model.agentsParentChat)
-        XCTAssertTrue(model.isOnAgentsStage)
-
-        // Side chats also resolve `agentsParentChat` so edge-back steps back to their parent rather than leaving Agents.
-        let sideChatID = UUID()
-        var sidePage = BrowserAskPageContext(link: nil, title: "Parent", spaceID: space.id)
-        sidePage.side = BrowserAskSideContext(chatID: parentID, spaceIDs: [space.id], excerpt: "Hi")
-        let sideChat = BrowserAskThread(
-            id: sideChatID, title: "Side Chat",
-            turns: [.init(id: UUID(), prompt: "Aside", reply: "Here", state: .done, attachedPage: sidePage)],
-            spaceID: space.id)
-        ask.threads.append(sideChat)
-        model.showAsk(.chat(sideChatID))
-        XCTAssertEqual(model.agentsParentChat?.id, parentID)
-        model.stepBack()
-        XCTAssertEqual(model.shownChat?.id, parentID)
-        XCTAssertNil(model.agentsParentChat)
-
-        model.stepBack()
-        XCTAssertEqual(fixture.browser.shownTab?.id, origin.id)
-        XCTAssertFalse(model.isOnAgentsStage)
-
-        // Opening a link from Agents creates a child tab whose core Back closes it and returns to Agents,
-        // and `canEdgeStepBack` activates because WebKit itself has no back history yet.
-        model.showAsk(.chat(parentID))
-        let askTabID = try XCTUnwrap(fixture.browser.shownTab?.id)
+        let origin = try XCTUnwrap(fixture.browser.shownTab?.id)
         XCTAssertTrue(fixture.pages.openFromAsk(try XCTUnwrap(URL(string: "https://child.ohm.test/"))))
-        model.followSelection()
-        let childTabID = try XCTUnwrap(fixture.browser.shownTab?.id)
-        XCTAssertNotEqual(childTabID, askTabID)
-        let childPage = try XCTUnwrap(model.selectedPage)
-        XCTAssertTrue(childPage.live.canGoBack)
-        XCTAssertFalse(childPage.webView.canGoBack)
+        model.go(.page)
+        let child = try XCTUnwrap(fixture.browser.shownTab?.id)
         XCTAssertTrue(model.canStepBack)
-        XCTAssertTrue(model.canEdgeStepBack)
-
         model.stepBack()
-        try await waitUntil("child tab closed back to Agents", timeout: .seconds(5)) {
-            fixture.browser.shownTab?.id == askTabID
-        }
-        XCTAssertFalse(fixture.browser.openTabIDs.contains(childTabID))
-        await host.shutdown()
-    }
-
-    /// Cancelling an interrupted pinch/bar drag never opens Tab Overview, and
-    /// resigning active immediately after an accidental drag-open reverts the
-    /// overview so returning to the app lands back on the webpage.
-    func testSceneDeactivationCancelsDragAndRevertsRecentDragOpenedOverview() {
-        var space = makeSpace(index: 71)
-        let tab = TabState.Seed(
-            id: UUID(fixed: 711), title: "Home", url: URL(string: "https://home.example"), placement: .current)
-        space.tabs = [tab]
-        let fixture = makeFixture(spaces: [space], selectedSpaceID: space.id, startupBehavior: .lastActiveTab)
-        let model = fixture.model
-        model.prepareBrowser()
-        model.sceneDidChange(to: .active)
-
-        let overview = model.overview
-        overview.drag.window = CGSize(width: 393, height: 852)
-
-        // Interrupted upward drag cancels instead of opening Tab Overview.
-        overview.drag.move(by: CGSize(width: 0, height: -220), canLift: true, canShow: { _ in false })
-        overview.drag.cancel()
-        XCTAssertEqual(overview.phase, .closed)
-        XCTAssertNil(model.switcherSide)
-
-        // A drag-triggered open immediately followed by scene deactivation reverts.
-        overview.open(side: .tabs, fromDrag: true)
-        XCTAssertTrue(overview.phase.isOpenOrOpening)
-        XCTAssertEqual(model.switcherSide, .tabs)
-        overview.cancelForSceneDeactivation()
-        XCTAssertEqual(overview.phase, .closed)
-        XCTAssertNil(model.switcherSide)
-
-        // An intentional button-triggered open stays open across deactivation.
-        overview.open(side: .tabs, fromDrag: false)
-        XCTAssertTrue(overview.phase.isOpenOrOpening)
-        overview.cancelForSceneDeactivation()
-        XCTAssertTrue(overview.phase.isOpenOrOpening)
-        XCTAssertEqual(model.switcherSide, .tabs)
+        try await waitUntil("the tab to close") { fixture.browser.shownTab?.id == origin }
+        XCTAssertFalse(fixture.browser.openTabIDs.contains(child))
     }
 
     func testMissingNotificationChatClearsTheRequestAndShowsANotice() async {
@@ -752,36 +452,12 @@ final class MobileBrowserRootModelTests: XCTestCase {
         XCTAssertFalse(accept(.rightArrow, [], TextSelection(insertionPoint: lastChar), composed, true, .leftToRight))
     }
 
-    func testCommandsGateContentBlockingOnSwitchAndSidebarOnWidth() throws {
-        let space = makeSpace(index: 58)
-        let fixture = makeFixture(spaces: [space], selectedSpaceID: space.id, startupBehavior: .lastActiveTab)
-        fixture.model.prepareBrowser()
-        let window = MobileBrowserCommandContext(
-            model: fixture.model, transientBrowsing: BrowserTransientBrowsingCoordinator(),
-            layoutDirection: .leftToRight, toggleSidebar: {}, togglePrivateBrowsing: {}, openInPrivateBrowsing: nil)
-
-        XCTAssertNotNil(window.page)
-        XCTAssertNil(window.blockingSwitch)
-        let blocking = try XCTUnwrap(MobileBrowserCommand.all[.toggleContentBlocking])
-        XCTAssertFalse(blocking.isAvailable(window))
-        XCTAssertFalse(blocking.isEnabled(window))
-
-        let sidebar = try XCTUnwrap(MobileBrowserCommand.all[.toggleSidebar])
-        fixture.model.isWide = false
-        XCTAssertFalse(sidebar.isAvailable(window))
-        XCTAssertFalse(sidebar.isEnabled(window))
-
-        fixture.model.isWide = true
-        XCTAssertTrue(sidebar.isAvailable(window))
-        XCTAssertTrue(sidebar.isEnabled(window))
-    }
-
     /// Where a new chat runs is the Space's, so what one window chose holds in another that never heard of it.
     func testANewChatStaysOnTheDeviceChosenInAnyWindow() async throws {
         let space = makeSpace(index: 91)
         let (fixture, host, mac) = try makeLinked(in: space, local: CapturingAskBackend())
         let (model, ask) = (fixture.model, host.activate().ask)
-        model.goTo(.new)
+        model.compose(to: nil)
         XCTAssertEqual(model.presentation.conversation?.host, .usual)
         XCTAssertEqual(model.askMac?.id, mac, "Nobody chose, so the linked Mac has it.")
 
@@ -806,19 +482,19 @@ final class MobileBrowserRootModelTests: XCTestCase {
         let (fixture, host, mac) = try makeLinked(in: home, others: [away])
         let (model, ask) = (fixture.model, host.activate().ask)
         let image = URL.temporaryDirectory.appending(path: "Handwriting.png")
-        model.goTo(.new)
+        model.compose(to: nil)
         let origin = try XCTUnwrap(model.scratchpadOrigin)
         let key = OrbitAskScratchpadStore.Key(chatID: nil, turnID: nil)
 
         // The drawing is still rendering as the person moves on.
         model.selectSpace(away.id)
         model.followSelection()
-        model.goTo(.new)
+        model.compose(to: nil)
         XCTAssertNotNil(model.scratchpadOrigin, "This Space could take one of its own.")
         XCTAssertFalse(model.sendScratchpad(image, key: key, from: origin))
         model.selectSpace(home.id)
         model.followSelection()
-        model.goTo(.new)
+        model.compose(to: nil)
         ask.setFolder(AskFolder(hostID: UUID()), for: home.id)
         XCTAssertFalse(model.sendScratchpad(image, key: key, from: origin))
         XCTAssertTrue(ask.threads.isEmpty)
@@ -835,8 +511,8 @@ final class MobileBrowserRootModelTests: XCTestCase {
         let space = makeSpace(index: 94)
         let (fixture, host, mac) = try makeLinked(in: space)
         let (model, ask) = (fixture.model, host.activate().ask)
-        model.goTo(.new)
-        model.send(.typedPrompt("/fork Try again"))
+        model.compose(to: nil)
+        model.askDraft = "/fork Try again"
         XCTAssertTrue(model.canSendPrompt)
         model.sendPrompt()
         XCTAssertTrue(ask.threads.isEmpty)

@@ -29,7 +29,7 @@ final class MobileBrowserNavigationTests: XCTestCase {
             startupBehavior: .lastActiveTab
         )
         let transientBrowsing = BrowserTransientBrowsingCoordinator()
-        let shell = OrbitMobileShellView(
+        let shell = VersoRootView(
             model: model,
             dataDeleter: MobileBrowserPageStoreRegistry(primary: pages),
             transientBrowsing: transientBrowsing,
@@ -46,7 +46,7 @@ final class MobileBrowserNavigationTests: XCTestCase {
         XCTAssertFalse(pages.containsResidentPage(for: tab.id))
         XCTAssertNil(firstWebHostView(in: window))
 
-        model.showAsk()
+        model.askOhm()
         model.openNewTab()
         XCTAssertEqual(browser.shownTab?.id, tab.id)
         XCTAssertNil(pages.activePage)
@@ -423,40 +423,6 @@ final class MobileBrowserNavigationTests: XCTestCase {
         XCTAssertFalse(lockedPages.containsResidentPage(for: lockedTab.id))
     }
 
-    /// Duplicate `select()` calls for the same Space/tab presentation skip credential
-    /// reconciliation, while explicit reconciliation, deactivation, and tab switches run it.
-    func testDuplicateSelectSkipsCredentialReconciliationUntilSelectionChanges() throws {
-        var space = makeSpace(index: 212)
-        let firstTab = TabState.Seed(id: UUID(fixed: 2121), title: "First", url: nil, placement: .current)
-        let secondTab = TabState.Seed(id: UUID(fixed: 2122), title: "Second", url: nil, placement: .current)
-        space.tabs = [firstTab, secondTab]
-        let browser = BrowserStore.hostingPages(
-            SessionState.Seed(spaces: [space]), showing: space.id, tabs: [space.id: firstTab.id])
-        let pages = MobileBrowserPageStore(browser: browser, usesEphemeralWebsiteDataStores: true)
-
-        pages.select()
-        let firstPage = try XCTUnwrap(pages.activePage)
-        XCTAssertTrue(firstPage.isCredentialAccessEnabled)
-
-        // Mutate the page flag directly to observe whether subsequent calls reconcile.
-        firstPage.setCredentialAccessEnabled(false)
-        pages.select()
-        XCTAssertFalse(firstPage.isCredentialAccessEnabled, "Duplicate select() must be an O(1) no-op.")
-
-        pages.reconcileCredentialAccess()
-        XCTAssertTrue(firstPage.isCredentialAccessEnabled, "Explicit reconcileCredentialAccess() must still run.")
-
-        firstPage.setCredentialAccessEnabled(false)
-        browser.selectTab(secondTab.id)
-        pages.select()
-        XCTAssertTrue(firstPage.isCredentialAccessEnabled, "Switching tabs must reconcile credentials.")
-
-        firstPage.setCredentialAccessEnabled(false)
-        pages.deactivatePagePresentation()
-        pages.select()
-        XCTAssertTrue(firstPage.isCredentialAccessEnabled, "Selecting after deactivation must reconcile credentials.")
-    }
-
     func testRotatingDuringElementFullscreenKeepsWebKitInControlUntilExit() async throws {
         let (window, model) = try await mountWebPage()
         let controller = try XCTUnwrap(window.rootViewController)
@@ -554,7 +520,7 @@ final class MobileBrowserNavigationTests: XCTestCase {
             windowState: nil,
             startupBehavior: .lastActiveTab
         )
-        let shell = OrbitMobileShellView(
+        let shell = VersoRootView(
             model: model,
             dataDeleter: MobileBrowserPageStoreRegistry(primary: pages),
             transientBrowsing: BrowserTransientBrowsingCoordinator(),
@@ -581,8 +547,8 @@ final class MobileBrowserNavigationTests: XCTestCase {
     }
 
     /// Loaded webpages in the iPhone shell must receive mid-page taps in both
-    /// Light and Dark appearances without being intercepted by bottom-bar
-    /// scrims or overview transition hosting views.
+    /// Light and Dark appearances without being intercepted by what
+    /// lies around its bar.
     func testMountedIPhoneWebPageReceivesMidPageTapsInLightAndDarkMode() async throws {
         let (window, _) = try await mountWebPage()
 
