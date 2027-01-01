@@ -326,7 +326,7 @@ PageMedia::~PageMedia() = default;
 engine::PageMediaActivity PageMedia::Activity() const {
   using engine::PageMediaActivity;
   PageMediaActivity activity = PageMediaActivity::kNone;
-  if (departure_.IsRunning() || !playing_videos_.empty() || last_playing_ || contents_->IsCurrentlyAudible() ||
+  if (Departing() || !playing_videos_.empty() || last_playing_ || contents_->IsCurrentlyAudible() ||
       contents_->GetCurrentlyPlayingVideoCount() > 0) {
     activity = activity | PageMediaActivity::kPlaying;
   }
@@ -459,6 +459,10 @@ void PageMedia::VisibilityChanged(bool visible) {
   }
 }
 
+bool PageMedia::Departing() const {
+  return departure_.IsRunning() && base::TimeTicks::Now() < departure_.desired_run_time();
+}
+
 void PageMedia::Departed() {
   videos_before_hidden_.clear();
   changed_.Run();
@@ -539,7 +543,7 @@ bool PageMedia::EnterPictureInPicture(bool includes_muted) {
   // left the screen float for an entry that follows that departure; one the
   // page paused since stays.
   std::vector<content::MediaPlayerId> videos = PlayingVideos();
-  if (videos.empty() && departure_.IsRunning()) {
+  if (videos.empty() && Departing()) {
     videos = videos_before_hidden_;
   }
   // The first its page allows floats.

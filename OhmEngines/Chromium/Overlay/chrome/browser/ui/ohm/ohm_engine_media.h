@@ -118,6 +118,9 @@ class PageMedia final : public media_session::mojom::MediaSessionObserver {
   void MediaSessionPositionChanged(const std::optional<media_session::MediaPosition>& position) override;
 
  private:
+  // Whether the page left the screen so recently that what played then still
+  // counts, even when a busy thread runs `departure_` late.
+  bool Departing() const;
   // The page left the screen long enough ago that what played then no longer
   // counts.
   void Departed();
