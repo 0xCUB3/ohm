@@ -870,8 +870,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
             continuation.yield(.stepOutput(id: callID, chunk))
         case .approvalRequired(let approval):
             continuation.yield(.approval(OhmAskApprovalRouter.approval(approval)))
-        case .usage:
-            break
+        case .usage(let usage):
+            continuation.yield(.usage(usage))
         case .completed, .failed:
             return false
         }
@@ -1204,7 +1204,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             resumeFallbackPrompt: resumeFallbackPrompt,
             dynamicContextPrompt: turnContext,
             modelID: request.modelID, effortID: request.effortID, compactLimit: request.compactLimit,
-            skillFolders: request.skillFolders,
+            runGrant: request.runGrant,
             policy: approvals.policy(threadID: request.threadID, seat: seat, access: origin.access))
         let readPage =
             contextIsPrivate
@@ -1317,7 +1317,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         modelID: String?,
         effortID: String?,
         compactLimit: AskCompactionLimit?,
-        skillFolders: [String] = [],
+        runGrant: AskRunGrant? = nil,
         policy: AgentPolicyContext
     ) -> HarnessRequest {
         let server = session.host.server
@@ -1334,7 +1334,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             fastMode: transports[threadID]?.transport.kind == .codex,
             compactLimit: compactLimit,
             workingDirectory: isOnDevice ? nil : session.folder,
-            skillFolders: isOnDevice ? [] : skillFolders.map { URL(filePath: $0, directoryHint: .isDirectory) },
+            skillFolders: (runGrant?.skillFolders ?? []).map { URL(filePath: $0, directoryHint: .isDirectory) },
             includeFolderInstructions: !isOnDevice && hasExplicitFolder,
             policyContext: policy,
             permissionMode: isOnDevice ? .guardMode : session.mode,
@@ -1349,6 +1349,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             isWaitingForPerson: { [personWait] in personWait.isWaiting },
             runTool: isOnDevice ? toolRunner(of: threadID, on: session.host.dispatcher) : nil,
             questionHandler: { [weak self] in await self?.askQuestion($0, threadID: threadID) ?? .cancelled })
+        request.sandboxesCommands = runGrant != nil
         request.hasOrchestrationTools =
             !isOnDevice && !policy.isPrivateSpace && !session.host.excludedTools.contains("delegate_task")
         // A locked Space counts as private here.

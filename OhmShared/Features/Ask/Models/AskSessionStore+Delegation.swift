@@ -4,6 +4,14 @@ import OhmDeviceLink
 
 // MARK: - Types
 
+/// What the person lets one `ohm exec` run and its tasks do. It ends with the run, and is never saved.
+struct AskRunGrant: Hashable, Sendable {
+    /// The skills its agents read, and change nothing in.
+    var skillFolders: [String]
+    /// The folders that are approved for the run only.
+    var approvedFolders: [String] = []
+}
+
 /// A task an agent gave another chat, kept with the chat that gave it until long after it is over.
 struct DelegatedTask: Identifiable, Hashable, Sendable, Codable {
     struct Result: Hashable, Sendable, Codable {
@@ -45,6 +53,8 @@ struct DelegatedTask: Identifiable, Hashable, Sendable, Codable {
     var resultRef: String?
     var resultDeliveryNote: String?
     var gitImportPending: Bool?
+    /// What each turn of its chat used, by turn.
+    var usageByTurn: [UUID: HarnessUsage]?
 
     var isOpen: Bool { result == nil }
     var hasPendingGitImport: Bool { gitImportPending == true }
@@ -178,13 +188,13 @@ extension AskSessionStore {
         var pendingWorkProviders: [PendingWorkProvider] = []
         var reservedDelegationsByRoot: [UUID: Int] = [:]
         var reservedLocalDelegations: Int = 0
+        /// The `ohm exec` runs that go on, by their chats.
+        var runs: [UUID: AskRunGrant] = [:]
         #if os(macOS)
             var delegatedGitRecords: [UUID: DelegatedGitRecord] = [:]
             var resultImportTasks: [UUID: Task<Void, Never>] = [:]
             var resultImportTokens: [UUID: UUID] = [:]
             var delegatedResultNotes: [UUID: String] = [:]
-            /// The folders approved only while an `ohm exec` run works in them.
-            var runFolders: [UUID: String] = [:]
         #endif
     }
 
@@ -195,6 +205,26 @@ extension AskSessionStore {
             if let task = parent.delegatedTasks.first(where: { $0.id == id }) { return (parent.id, task) }
         }
         return nil
+    }
+
+    /// What the run that chat `id` has its task from may do, while that goes on. A chat of the person's own has none.
+    func runGrant(of id: UUID) -> AskRunGrant? {
+        guard !orchestration.runs.isEmpty, let parentID = threadMetadata(id)?.parentThreadID else { return nil }
+        return orchestration.runs[parentID] ?? runGrant(of: parentID)
+    }
+
+    /// Keeps what turn `turnID` used with the task its chat was given.
+    func noteUsage(_ usage: HarnessUsage, of turnID: UUID, in id: UUID) {
+        guard let (parentID, task) = delegatedTask(of: id) else { return }
+        changeTask(task.id, in: parentID) {
+            $0.usageByTurn = ($0.usageByTurn ?? [:]).merging([turnID: usage]) { $0.updated(by: $1) }
+        }
+    }
+
+    /// What `task` used, with what its chat gave away in turn.
+    func usage(of task: DelegatedTask) -> HarnessUsage {
+        let given = threadMetadata(task.childThreadID)?.delegatedTasks.map(usage(of:)) ?? []
+        return .total(Array((task.usageByTurn ?? [:]).values) + given)
     }
 
     /// The task chat `childID` was given, when the chat that gave it runs on this Mac.

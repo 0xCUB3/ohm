@@ -38,22 +38,30 @@ extension AskSessionStore {
     private func startChat(
         for run: MCPAgentRun, in spaceID: UUID?, mayStart: @MainActor ([String]) async -> Bool
     ) async throws {
-        guard threadMetadata(run.id) == nil else { return }
-        let skills = run.skillFolders.compactMap { OhmWorkspaceService.skillFolder(at: $0)?.path }
-        var folder: String?
+        guard orchestration.runs[run.id] == nil else { return }
+        var grant = AskRunGrant(
+            skillFolders: run.skillFolders.compactMap { OhmWorkspaceService.skillFolder(at: $0)?.path })
+        // Approvals go by where the folder really is.
+        let folder = run.folder.flatMap { OhmWorkspaceService.validatedWorkspaceDirectory($0) }
+            .map(AgentWorktreeManager.canonicalPath)
         if let asked = run.folder {
-            folder = OhmWorkspaceService.validatedWorkspaceDirectory(asked)
             guard let folder else {
                 throw AgentDelegationError.invalidTarget("Subagents can't work in \(asked). Do the work yourself.")
             }
-            guard await mayStart([folder] + skills) else {
+            guard await mayStart([folder] + grant.skillFolders) else {
                 throw AgentDelegationError.invalidTarget(
                     "Nobody allowed subagents to work in \(folder). Do the work yourself.")
             }
-            if await OhmWorkspaceService().approveTemporaryFolder(folder)?.addedApproval == true {
-                orchestration.runFolders[run.id] = folder
+            // The run may have ended while the person decided.
+            try Task.checkCancellation()
+            let approvals = UserDefaultsWorkspaceApprovalStore()
+            if !approvals.isApproved(folder) || runFolders.contains(folder) {
+                approvals.approve(folder)
+                grant.approvedFolders = [folder]
             }
         }
+        orchestration.runs[run.id] = grant
+        guard threadMetadata(run.id) == nil else { return }
         var chat = BrowserAskThread(
             id: run.id, title: run.title, workspacePath: folder, providerID: run.providerID, modelID: run.modelID,
             effortID: run.effortID,
@@ -62,21 +70,36 @@ extension AskSessionStore {
                     id: run.id, prompt: run.title, state: .done, providerID: run.providerID, modelID: run.modelID,
                     finishedAt: Date(), spaceID: spaceID)
             ], spaceID: spaceID)
-        chat.skillFolders = skills
         chat.delegatedTrustCeiling = run.trustDialMode
         chat.isFolderAgents = true
         threads.insert(chat, at: 0)
     }
 
-    /// Stops what the agent of `run` gave away, once the run is over and nobody waits for it.
-    func runEnded(_ run: MCPAgentRun) {
-        if let folder = orchestration.runFolders.removeValue(forKey: run.id) {
-            Task { await OhmWorkspaceService().revokeTemporaryFolder(folder) }
+    /// The folders that are approved only while some run goes on, which says nothing for another run.
+    var runFolders: Set<String> { Set(orchestration.runs.values.flatMap(\.approvedFolders)) }
+
+    /// Ends what is left of run `id`: the tasks nobody waits for any more, and all it was allowed.
+    func runEnded(_ id: UUID) {
+        let grant = orchestration.runs.removeValue(forKey: id)
+        for folder in grant?.approvedFolders ?? [] where !runFolders.contains(folder) {
+            UserDefaultsWorkspaceApprovalStore().remove(folder)
         }
         var seen: Set<UUID> = []
-        for task in threadMetadata(run.id)?.delegatedTasks ?? [] where task.isOpen {
+        for task in threadMetadata(id)?.delegatedTasks ?? [] where task.isOpen {
             _ = stopDelegatedTasks(from: task.childThreadID, seen: &seen)
         }
+    }
+
+    /// How run `id` stands with every task it gave, once `ohm exec` asks at its end.
+    fileprivate func finishedRun(_ id: UUID) throws -> AgentDelegatedTaskStatus {
+        runEnded(id)
+        guard let chat = threadMetadata(id) else { throw AgentDelegationError.taskNotFound(id) }
+        let tasks = try chat.delegatedTasks.map { try delegatedTaskStatus(taskID: $0.id) }
+        var status = AgentDelegatedTaskStatus(
+            taskId: id.uuidString, childThreadId: id.uuidString, provider: chat.providerID, model: chat.modelID,
+            workState: DelegatedTaskProgress.resultAvailable.rawValue, status: "done")
+        (status.usage, status.tasks) = (.total(tasks.map(\.usage)), tasks)
+        return status
     }
 
     // MARK: - Actions - Capabilities
@@ -467,6 +490,9 @@ extension AskSessionStore {
                     repoPath: repo, taskID: taskID, title: title, for: parent.id,
                     parentWorkspace: parent.workspacePath, requireAuthorizedSource: true, runSetup: false)
                 workspacePath = worktree?.path
+                if worktree?.addedApproval == true, let workspacePath {
+                    orchestration.runs[rootID]?.approvedFolders.append(workspacePath)
+                }
             } else if let hostID = host.id,
                 (remoteList?.delegatedGitVersion ?? 0) >= DelegatedGitWire.version,
                 let localRepo = parent.workspacePath, parent.hostDeviceID == nil,
@@ -523,8 +549,10 @@ extension AskSessionStore {
             ? nil
             : RemoteChatOrigin(
                 deviceID: await deviceLink.bridge.identity().deviceID, threadID: parent.id, title: parent.title)
-        // Those waited for another Mac, and the chat may have been stopped or deleted meanwhile.
-        guard thread(parentThreadID)?.runningTurn?.id == parent.runningTurn?.id else {
+        // Those waited for another Mac, and the chat may have been stopped or deleted meanwhile, or its run ended.
+        guard thread(parentThreadID)?.runningTurn?.id == parent.runningTurn?.id,
+            wakesParent || orchestration.runs[parentThreadID] != nil
+        else {
             if isHere, let worktree, let repo = parent.workspacePath {
                 if worktree.addedApproval { await OhmWorkspaceService().revokeTemporaryFolder(worktree.path) }
                 await AgentWorktreeManager.removeWorktree(at: worktree.path, repoRoot: repo, branch: worktree.branch)
@@ -553,7 +581,6 @@ extension AskSessionStore {
         child.delegatedBranch = worktree?.branch ?? (request.isolation == .worktree ? "origin/HEAD" : nil)
         child.delegatedTrustCeiling = folderDial.map { TrustDialMode.strictest(effectiveDial, $0) } ?? effectiveDial
         child.isFolderAgents = true
-        if isHere { child.skillFolders = parent.skillFolders }
 
         threads.insert(child, at: 0)
         var task = DelegatedTask(
@@ -638,10 +665,12 @@ extension AskSessionStore {
             } else {
                 fullSummary(of: task)
             }
-        return .init(
+        var answer = AgentDelegatedTaskStatus(
             taskId: taskID.uuidString, childThreadId: task.childThreadID.uuidString,
             provider: task.providerID, model: task.modelID, mac: task.macName, workState: progress.rawValue,
             status: status, summary: summary, worktreePath: task.worktreePath)
+        answer.usage = usage(of: task)
+        return answer
     }
 
     /// Cancels a task for the agent that gave it, unless a chat below it may by now do more than the agent's own.
@@ -1181,7 +1210,10 @@ private final class StoreOrchestrationHost: AgentOrchestrationHost, @unchecked S
     }
 
     func taskStatus(taskID: UUID) async throws -> AgentDelegatedTaskStatus {
-        if startChat != nil { await store?.waitForDelegatedTask(taskID) }
+        if startChat != nil {
+            if taskID == parentThreadID { return try await withStore { try $0.finishedRun(taskID) } }
+            await store?.waitForDelegatedTask(taskID)
+        }
         return try await withStore { [parentThreadID] in
             try $0.delegatedTaskStatus(taskID: taskID, readBy: parentThreadID)
         }

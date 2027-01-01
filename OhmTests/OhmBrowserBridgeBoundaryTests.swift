@@ -1264,6 +1264,42 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         }
     }
 
+    /// Stopping the agents takes back at once all that an `ohm exec` run was allowed, and every task it gave.
+    func testStoppingCommandLineAgentsEndsTheirRuns() async throws {
+        let app = try BrowserMacApplication()
+        let (host, socket) = try await commandLine(of: app)
+        defer { host.stop() }
+        let run = MCPAgentRun(
+            title: "Run", providerID: "codex", effortID: nil,
+            request: HarnessRequest(prompt: "", policyContext: AgentPolicyContext(trustDialMode: .ask)))
+        let connection = try XCTUnwrap(OhmMCPStdioBridge.connectUnixSocket(path: socket.path))
+        defer { close(connection) }
+        let key = try XCTUnwrap(
+            OhmUnixMCPServer.readPersistentKey(at: socket.deletingLastPathComponent().appending(path: "mcp.key")))
+        _ = try await rpc(connection, "ohm_auth", ["nonce": key, "clientName": "codex", "run": run.argument])
+        _ = try await rpc(connection, "tools/call", ["name": "orchestrator_capabilities", "arguments": [:]])
+
+        let ask = app.ohm.activate().ask
+        let folder = "/tmp/ohm-run-\(UUID().uuidString)"
+        let approvals = UserDefaultsWorkspaceApprovalStore()
+        approvals.approve(folder)
+        ask.orchestration.runs[run.id] = AskRunGrant(skillFolders: [], approvedFolders: [folder])
+        var chat = BrowserAskThread(id: run.id, title: run.title)
+        let child = BrowserAskThread(id: UUID(), title: "Task")
+        chat.delegatedTasks = [
+            DelegatedTask(
+                id: UUID(), childThreadID: child.id, parentTurnID: run.id, title: "Task", providerID: nil, modelID: nil,
+                hostDeviceID: nil, macName: nil, worktreePath: nil)
+        ]
+        ask.threads = [chat, child]
+        ask.update(child.id) { $0.parentThreadID = run.id }
+
+        host.stopAgents()
+        XCTAssertTrue(ask.orchestration.runs.isEmpty)
+        XCTAssertFalse(approvals.isApproved(folder))
+        XCTAssertEqual(ask.thread(run.id)?.delegatedTasks.map(\.isOpen), [false])
+    }
+
     // MARK: - Actions - Memory
 
     /// A note an agent forgets comes back with the window's Undo, once the notice that offers it is gone too.

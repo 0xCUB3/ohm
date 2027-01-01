@@ -5812,7 +5812,8 @@
       }
     },
     "Lens": {},
-    "Let a command line agent start subagents in folder “%@”": {},
+    "Let a command line agent start subagents in folder “%@” until it ends": {},
+    "Let a command line agent start subagents in folder “%@” until it ends, and read %@": {},
     "Let Agents use %@?": {},
     "Let Agents use other apps": {},
     "Let Ask use %@?": {},

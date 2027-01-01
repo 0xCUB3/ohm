@@ -254,6 +254,10 @@ public struct AgentDelegatedTaskStatus: Codable, Sendable, Equatable {
     public let worktreePath: String?
     /// What to do about a task just given that is still under way.
     public var next: String?
+    /// What the task has used, with what it gave away in turn.
+    public var usage = HarnessUsage()
+    /// The tasks an `ohm exec` run gave, when the run itself is asked about.
+    public var tasks: [AgentDelegatedTaskStatus]?
 
     public init(
         taskId: String,

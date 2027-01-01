@@ -26,7 +26,7 @@ final class OhmMacExternalAgentHost {
             self.run = run
             dispatcher = AgentToolDispatcher(
                 bridge: bridge, memoryVault: memory, artifactsDirectory: artifacts,
-                allowedToolNames: run == nil ? AgentToolCatalog.mcpToolNames : AgentToolCatalog.execToolNames)
+                allowedToolNames: AgentToolCatalog.mcpToolNames(for: run))
         }
 
         func run(
@@ -214,8 +214,7 @@ final class OhmMacExternalAgentHost {
         }
         unlinkStartedSocket()
         removeOwnedArtifacts()
-        for client in clients.values { client.end() }
-        clients.removeAll()
+        for id in clients.keys { release(id) }
     }
 
     private static func statMatching(
@@ -271,14 +270,13 @@ final class OhmMacExternalAgentHost {
         guard let server, !server.isStopped else { return }
         server.stopAllClients()
         approvals.dismissAll()
-        for client in clients.values {
-            client.end()
+        for (id, client) in clients {
             Task {
                 await client.dispatcher.stopComputerUse()
                 await client.dispatcher.endComputerUse()
             }
+            release(id)
         }
-        clients.removeAll()
         application.stackedWindowIDs.lazy.compactMap(application.windowCoordinator.existingModel).first?.chrome
             .showNotice(
                 BrowserNotice(
@@ -353,30 +351,40 @@ final class OhmMacExternalAgentHost {
         return bridge.activeBrowser?.shownSpace.flatMap { visible.contains($0.id) ? $0.id : nil }
     }
 
-    /// Asks once for a folder the person hasn't approved yet, and for skills outside it each time.
+    /// Asks for a folder or skills the person hasn't approved yet. A yes lasts as long as the run.
     private func letsSubagents(workIn folders: [String]) async -> Bool {
         let approved = UserDefaultsWorkspaceApprovalStore().approvedPaths()
+            .subtracting(application.intelligence?.ask.runFolders ?? [])
         guard OhmAskTrust.saved.dial != .handsFree, let folder = folders.first, !approved.isSuperset(of: folders) else {
             return true
         }
-        let isAllowed = await confirmDeviceControl(
-            summary: String(
+        let place = (folder as NSString).abbreviatingWithTildeInPath
+        let skills = folders.dropFirst().joined(separator: ", ")
+        let summary =
+            skills.isEmpty
+            ? String(localized: "Let a command line agent start subagents in folder “\(place)” until it ends")
+            : String(
                 localized:
-                    "Let a command line agent start subagents in folder “\(URL(filePath: folder).lastPathComponent)”"),
-            site: folders.joined(separator: "\n"), opensMac: true)
-        guard isAllowed else { return false }
-        return await OhmWorkspaceService().approveUserSelectedFolder(folder) != nil
+                    "Let a command line agent start subagents in folder “\(place)” until it ends, and read \(skills)")
+        // Without a site there is no "Always allow", which the run's end would break.
+        return await askApproval(
+            BrowserAgentAction(agentName: askingAgent, summary: summary, site: "", isUndoable: true))
+    }
+
+    /// Lets go of a connection, and of its run with the last one of that.
+    private func release(_ id: UUID) {
+        guard let client = clients.removeValue(forKey: id) else { return }
+        client.end()
+        if let run = client.run, !clients.values.contains(where: { $0.run?.id == run.id }) {
+            application.intelligence?.ask.runEnded(run.id)
+        }
     }
 
     private func releaseDisconnectedClients() {
         let connected = Set(server?.connectedClients.map(\.id) ?? [])
         for (id, client) in clients where !connected.contains(id) {
-            client.end()
             Task { await client.dispatcher.endComputerUse() }
-            clients[id] = nil
-            if let run = client.run, !clients.values.contains(where: { $0.run?.id == run.id }) {
-                application.intelligence?.ask.runEnded(run)
-            }
+            release(id)
         }
     }
 

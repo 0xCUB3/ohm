@@ -241,7 +241,7 @@ public actor ACPHarness: WarmSessionHarness {
 
     /// The sandbox that holds the agent's commands in `request`. The older `antigravity-acp` has none.
     private nonisolated func sandbox(for request: HarnessRequest) -> ACPGuard.Sandbox? {
-        request.sandbox == .workspaceWrite && arguments.first == "acp" ? guardSetup?.sandbox : nil
+        request.confinesCommands && arguments.first == "acp" ? guardSetup?.sandbox : nil
     }
 
     public func start(request: HarnessRequest) async -> AsyncStream<HarnessEvent> {
@@ -354,7 +354,8 @@ public actor ACPHarness: WarmSessionHarness {
             outcome = Self.outcome(
                 finalText: updates.finalText, fallbackText: updates.lastAnswerText,
                 stopReason: result["stopReason"] as? String, agentName: displayName,
-                deniedPermission: turn.deniedPermission,
+                // A run with nobody there says what it was refused, which is no failure of its own.
+                deniedPermission: turn.deniedPermission && !request.policyContext.isUnattended,
                 // A folder wouldn't have helped when it was a tool of the person's own server they declined.
                 hasWorkingDirectory: turn.request.workingDirectory != nil || !turn.request.activeMCPServers.isEmpty)
             if request.persistSession, !Task.isCancelled || wasInterrupted, session.isRunning {
@@ -1296,9 +1297,13 @@ public actor ACPHarness: WarmSessionHarness {
         let isAutoFolderEdit =
             isAgentsOwn && request.sandbox == .workspaceWrite && autoEditPermissionKinds.contains(kind)
             && isToolCallInsideFolder(toolCall, folder: request.workingDirectory)
+        // Only the one command that was asked about is known to stay in the sandbox.
+        let isConfined =
+            isAgentsOwn && sandbox?.confines(toolCall) == true
+            && options.contains { $0["kind"] as? String == "allow_once" }
         var allow =
             request.isFullAccess || isAgentsOwn && guardAllowedPermissionKinds.contains(kind)
-            || isAutoFolderEdit || isAgentsOwn && sandbox?.confines(toolCall) == true
+            || isAutoFolderEdit || isConfined
             || isOhmMCPToolCall(
                 toolCall, hasOhmMCP: request.hasOhmMCP, wrapsMCPCalls: wrapsMCPCalls,
                 otherServers: request.activeMCPServers.map(\.name))
@@ -1307,8 +1312,9 @@ public actor ACPHarness: WarmSessionHarness {
             allow = await request.allows(makeApprovalRequest(toolCall: toolCall, kind: kind), clock: clock)
         }
         let answer = allow ? "allow" : "reject"
-        // Keep prompted calls and folder-scoped auto edits single-use so future out-of-folder edits still ask.
-        let preferred = (wasPrompted || isAutoFolderEdit) ? ["\(answer)_once"] : ["\(answer)_once", "\(answer)_always"]
+        // Keep prompted calls, confined commands and folder-scoped auto edits single-use so later ones still ask.
+        let isSingleUse = wasPrompted || isAutoFolderEdit || isConfined
+        let preferred = isSingleUse ? ["\(answer)_once"] : ["\(answer)_once", "\(answer)_always"]
         let optionID = preferred.lazy.compactMap { wanted in
             options.first { ($0["kind"] as? String) == wanted }?["optionId"] as? String
         }.first

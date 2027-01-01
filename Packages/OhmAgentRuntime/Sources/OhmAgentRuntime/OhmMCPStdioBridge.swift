@@ -32,6 +32,8 @@ public struct OhmSocketClient: Sendable {
     public var keyFileURL: URL?
     public var spaceID: UUID?
     public var run: MCPAgentRun?
+    /// Whether a tool may take as long as the person takes to answer.
+    public var waitsForPerson = true
 
     public init(
         target: OhmLiveTarget = OhmLiveTarget(), timeoutSeconds: Int = 3_700,
@@ -130,7 +132,7 @@ public struct OhmSocketClient: Sendable {
                 clientPID: Int(getpid()), spaceID: spaceID, run: run, rejectedError: .rejectedSessionKey)
         }
         // Tool calls may wait on the person; closing Ohm drops the socket.
-        if method == "tools/call" { OhmMCPStdioBridge.setReceiveTimeout(fd: fd, seconds: 0) }
+        if method == "tools/call", waitsForPerson { OhmMCPStdioBridge.setReceiveTimeout(fd: fd, seconds: 0) }
         let body = try JSONSerialization.data(
             withJSONObject: ["jsonrpc": "2.0", "id": 1, "method": method, "params": params])
         let frame = MCPJSONRPCFraming.encodeFrame(payload: body, useContentLength: false)
@@ -401,9 +403,7 @@ private final class StdioSession {
             if (try? ensureConnection(launching: false)) != nil {
                 forward(frame, id: id, method: method)
             } else {
-                ok(
-                    OhmMCPProtocol.toolsListResult(
-                        named: options.run == nil ? AgentToolCatalog.mcpToolNames : AgentToolCatalog.execToolNames))
+                ok(OhmMCPProtocol.toolsListResult(named: AgentToolCatalog.mcpToolNames(for: options.run)))
             }
         case "resources/list": ok(OhmMCPProtocol.resourcesListResult())
         case "resources/templates/list": ok(OhmMCPProtocol.resourceTemplatesListResult())

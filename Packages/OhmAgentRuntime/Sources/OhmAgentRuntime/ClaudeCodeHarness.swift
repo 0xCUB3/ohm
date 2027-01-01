@@ -269,7 +269,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                 let counted = HarnessUsage((message ?? event)?["usage"] as? [String: Any], as: .claude)
             else { return nil }
             answers[id] = answers[id]?.updated(by: counted) ?? counted
-            return answers.values.reduce(HarnessUsage(), +)
+            return .total(answers.values)
         }
     }
 
@@ -481,150 +481,146 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         "\"Manually backgrounded by user\" means Ohm moved it to deliver a message, not the user."
 
     private nonisolated func runTurn(
-        _ original: HarnessRequest, key: WarmKey, resumed: WarmSession?, resumeID savedResumeID: String?,
+        _ request: HarnessRequest, key: WarmKey, resumed: WarmSession?, resumeID: String?,
         generation: Int, continuation: AsyncStream<HarnessEvent>.Continuation
     ) async throws {
-        var request = original
-        var resumeID = savedResumeID
-        var candidate = resumed
         let sink = SteerableEventSink(continuation)
-        if candidate == nil { candidate = try await startSession(for: request, key: key, resumeID: resumeID) }
-
-        while var session = candidate {
-            candidate = nil
-            let pid = session.child.pid
-            let told = await telling(request)
-            var echo = PromptEcho()
-            let message: [String: Any] = [
-                "type": "user", "uuid": echo.id, "message": ["role": "user", "content": Self.content(of: told)],
-            ]
-            guard writePrompt(message, to: session.child) else {
-                let reason = session.child.stderr.annotate("claude exited before it took the prompt")
-                end(session)
-                await clearProcess(pid: pid)
-                return await finishTurn(
-                    generation: generation, with: .failed(message: Self.formatErrorMessage(reason)), on: continuation)
+        var session =
+            if let resumed { resumed } else {
+                try await startSession(for: request, key: key, resumeID: resumeID)
             }
-            let turn = InterruptibleTurn(child: session.child)
-            let foregroundTools = ForegroundToolTracker(writeFD: session.child.inWriteFD)
-            turn.allowInterrupt(Self.controlRequest(["subtype": "interrupt"]))
-            turn.allowClaudeSteer(sink: sink) { [foregroundTools, weak turn] in
-                guard let turn else { return }
-                foregroundTools.scheduleMoves(for: turn)
+        let pid = session.child.pid
+        let told = await telling(request)
+        var echo = PromptEcho()
+        let message: [String: Any] = [
+            "type": "user", "uuid": echo.id, "message": ["role": "user", "content": Self.content(of: told)],
+        ]
+        guard writePrompt(message, to: session.child) else {
+            let reason = session.child.stderr.annotate("claude exited before it took the prompt")
+            end(session)
+            await clearProcess(pid: pid)
+            return await finishTurn(
+                generation: generation, with: .failed(message: Self.formatErrorMessage(reason)), on: continuation)
+        }
+        let turn = InterruptibleTurn(child: session.child)
+        let foregroundTools = ForegroundToolTracker(writeFD: session.child.inWriteFD)
+        turn.allowInterrupt(Self.controlRequest(["subtype": "interrupt"]))
+        turn.allowClaudeSteer(sink: sink) { [foregroundTools, weak turn] in
+            guard let turn else { return }
+            foregroundTools.scheduleMoves(for: turn)
+        }
+        await setTurn(turn, pid: pid)
+        var output = TurnOutput()
+        var sawResult = false
+        var isSaved = false
+        var heldResult: [String: Any]?
+        let clock = ActivityClock()
+        let watchdog = clock.watchTurn(request, pid: pid, timeoutSeconds: idleTimeoutSeconds)
+        while !Task.isCancelled,
+            let line = await session.readBuffer.next(from: session.child.outReadFD, clock: clock)
+        {
+            guard let message = output.decode(line) else { continue }
+            if let isOn = message["sandbox_enabled"] as? Bool {
+                session.isSandboxed = isOn && keepsCommandsSandboxed(for: request)
             }
-            await setTurn(turn, pid: pid)
-            var output = TurnOutput()
-            var sawResult = false
-            var isSaved = false
-            var heldResult: [String: Any]?
-            let clock = ActivityClock()
-            let watchdog = clock.watchTurn(request, pid: pid, timeoutSeconds: idleTimeoutSeconds)
-            while !Task.isCancelled,
-                let line = await session.readBuffer.next(from: session.child.outReadFD, clock: clock)
-            {
-                guard let message = output.decode(line) else { continue }
-                if let isOn = message["sandbox_enabled"] as? Bool {
-                    session.isSandboxed = isOn && keepsCommandsSandboxed(for: request)
-                }
-                if await answersQuestion(in: message, from: session, for: request, clock: clock) { continue }
-                if !isSaved, Self.isRecognizedSessionEvent(message) {
-                    isSaved = true
-                    await markSessionSaved(request.sessionID)
-                }
-                foregroundTools.record(from: message)
-                if message["type"] as? String == "command_lifecycle",
-                    let uuid = message["command_uuid"] as? String,
-                    let lifecycleState = message["state"] as? String
-                {
-                    if lifecycleState == "started", turn.acknowledgeClaudeSteer(uuid) {
-                        heldResult = nil
-                        output.finalText = ""
-                        continue
-                    }
-                    if ["cancelled", "discarded", "refused"].contains(lifecycleState),
-                        turn.acknowledgeClaudeSteer(uuid),
-                        !turn.hasPendingClaudeSteers,
-                        let held = heldResult
-                    {
-                        heldResult = nil
-                        sawResult = output.consume(held, sink: sink)
-                        break
-                    }
-                }
-                if hearsBackgroundTask(in: message)
-                    || hears(message, from: session.child, in: key.process.permissionMode)
-                {
-                    continue
-                }
-                let wasHeard = echo.isHeard
-                for obj in echo.take(message, isKnownSteer: { turn.isSteerUUID($0) }) {
-                    if obj["type"] as? String == "user",
-                        let uuid = obj["uuid"] as? String,
-                        turn.acknowledgeClaudeSteer(uuid)
-                    {
-                        heldResult = nil
-                        output.finalText = ""
-                        continue
-                    }
-                    if obj["type"] as? String == "result" {
-                        let echoed = Self.echoedPromptUUIDs(in: obj)
-                        for uuid in echoed { _ = turn.acknowledgeClaudeSteer(uuid) }
-                        let terminalReason = obj["terminal_reason"] as? String
-                        let isError = (obj["is_error"] as? Bool) == true
-                        if !turn.wasInterrupted, turn.wasSteered,
-                            terminalReason == "aborted_streaming" || terminalReason == "aborted_tools"
-                        {
-                            heldResult = nil
-                            output.finalText = ""
-                            continue
-                        }
-                        if !isError, !turn.wasInterrupted, !echoed.isEmpty, turn.hasPendingClaudeSteers {
-                            heldResult = obj
-                            output.finalText = ""
-                            continue
-                        }
-                        heldResult = nil
-                    }
-                    sawResult = output.consume(obj, sink: sink)
-                }
-                if sawResult || output.failure != nil { break }
-                // An interrupt from before Claude took up the prompt ended another turn, if any.
-                if !wasHeard, echo.isHeard, turn.wasInterrupted { _ = turn.interrupt() }
-            }
-            watchdog.cancel()
-            let wasInterrupted = turn.wasInterrupted
-            turn.settle()
-
-            if resumeID != nil, !wasInterrupted, !Task.isCancelled, !output.sawOutput,
-                let reason = output.failure ?? output.rawTail
-                    ?? (sawResult ? nil : session.child.stderr.annotate("claude exited without a result")),
-                Self.isResumeNotFoundError(reason)
-            {
-                resumeID = nil
-                request = original.withPrompt(original.fallbackPrompt)
-                await forgetSession(request.sessionID)
-                await parkOrEnd(session, turn: turn, canPark: false)
-                candidate = try await startSession(for: request, key: key, resumeID: "")
-                continue
-            }
-
-            await noteTold(request, ifHeard: sawResult && output.failure == nil)
-            let canPark =
-                request.persistSession && sawResult && (output.failure == nil || wasInterrupted) && !Task.isCancelled
-            if canPark, !isSaved { await markSessionSaved(request.sessionID) }
-            if let name = output.nextSessionID { await markSessionSaved(request.sessionID, as: name) }
-            await parkOrEnd(session, turn: turn, canPark: canPark)
-            let outcome = Self.outcome(
-                of: output, sawResult: sawResult, overflowed: session.readBuffer.didExceedLimit, clock: clock,
-                stderr: session.child.stderr)
-            if case .failed(let message) = outcome, message.localizedCaseInsensitiveContains("already in use") {
+            if await answersQuestion(in: message, from: session, for: request, clock: clock) { continue }
+            if !isSaved, Self.isRecognizedSessionEvent(message) {
+                isSaved = true
                 await markSessionSaved(request.sessionID)
             }
-            await clearProcess(pid: nil)
-            await clearStreamTask(generation: generation)
-            if !Task.isCancelled { sink.yield(outcome) }
-            sink.finish()
+            foregroundTools.record(from: message)
+            if message["type"] as? String == "command_lifecycle",
+                let uuid = message["command_uuid"] as? String,
+                let lifecycleState = message["state"] as? String
+            {
+                if lifecycleState == "started", turn.acknowledgeClaudeSteer(uuid) {
+                    heldResult = nil
+                    output.finalText = ""
+                    continue
+                }
+                if ["cancelled", "discarded", "refused"].contains(lifecycleState),
+                    turn.acknowledgeClaudeSteer(uuid),
+                    !turn.hasPendingClaudeSteers,
+                    let held = heldResult
+                {
+                    heldResult = nil
+                    sawResult = output.consume(held, sink: sink)
+                    break
+                }
+            }
+            if hearsBackgroundTask(in: message)
+                || hears(message, from: session.child, in: key.process.permissionMode)
+            {
+                continue
+            }
+            let wasHeard = echo.isHeard
+            for obj in echo.take(message, isKnownSteer: { turn.isSteerUUID($0) }) {
+                if obj["type"] as? String == "user",
+                    let uuid = obj["uuid"] as? String,
+                    turn.acknowledgeClaudeSteer(uuid)
+                {
+                    heldResult = nil
+                    output.finalText = ""
+                    continue
+                }
+                if obj["type"] as? String == "result" {
+                    let echoed = Self.echoedPromptUUIDs(in: obj)
+                    for uuid in echoed { _ = turn.acknowledgeClaudeSteer(uuid) }
+                    let terminalReason = obj["terminal_reason"] as? String
+                    let isError = (obj["is_error"] as? Bool) == true
+                    if !turn.wasInterrupted, turn.wasSteered,
+                        terminalReason == "aborted_streaming" || terminalReason == "aborted_tools"
+                    {
+                        heldResult = nil
+                        output.finalText = ""
+                        continue
+                    }
+                    if !isError, !turn.wasInterrupted, !echoed.isEmpty, turn.hasPendingClaudeSteers {
+                        heldResult = obj
+                        output.finalText = ""
+                        continue
+                    }
+                    heldResult = nil
+                }
+                sawResult = output.consume(obj, sink: sink)
+            }
+            if sawResult || output.failure != nil { break }
+            // An interrupt from before Claude took up the prompt ended another turn, if any.
+            if !wasHeard, echo.isHeard, turn.wasInterrupted { _ = turn.interrupt() }
         }
+        watchdog.cancel()
+        let wasInterrupted = turn.wasInterrupted
+        turn.settle()
+
+        if resumeID != nil, !wasInterrupted, !Task.isCancelled, !output.sawOutput,
+            let reason = output.failure ?? output.rawTail
+                ?? (sawResult ? nil : session.child.stderr.annotate("claude exited without a result")),
+            Self.isResumeNotFoundError(reason)
+        {
+            await forgetSession(request.sessionID)
+            await parkOrEnd(session, turn: turn, canPark: false)
+            let fresh = request.withPrompt(request.fallbackPrompt)
+            return try await runTurn(
+                fresh, key: key, resumed: startSession(for: fresh, key: key, resumeID: ""), resumeID: nil,
+                generation: generation, continuation: continuation)
+        }
+
+        await noteTold(request, ifHeard: sawResult && output.failure == nil)
+        let canPark =
+            request.persistSession && sawResult && (output.failure == nil || wasInterrupted) && !Task.isCancelled
+        if canPark, !isSaved { await markSessionSaved(request.sessionID) }
+        if let name = output.nextSessionID { await markSessionSaved(request.sessionID, as: name) }
+        await parkOrEnd(session, turn: turn, canPark: canPark)
+        let outcome = Self.outcome(
+            of: output, sawResult: sawResult, overflowed: session.readBuffer.didExceedLimit, clock: clock,
+            stderr: session.child.stderr)
+        if case .failed(let message) = outcome, message.localizedCaseInsensitiveContains("already in use") {
+            await markSessionSaved(request.sessionID)
+        }
+        await clearProcess(pid: nil)
+        await clearStreamTask(generation: generation)
+        if !Task.isCancelled { sink.yield(outcome) }
+        sink.finish()
     }
 
     private nonisolated func answersQuestion(
@@ -680,7 +676,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             own.appending(path: "settings.json"), inFolder.appending(path: "settings.json"),
             inFolder.appending(path: "settings.local.json"),
         ]
-        return request.sandbox == .workspaceWrite
+        return request.confinesCommands
             && files.filter { FileManager.default.fileExists(atPath: $0.path) }.allSatisfy { file in
                 guard let settings = (try? Data(contentsOf: file)).flatMap(Self.parseJSONObject) else { return false }
                 return (settings["sandbox"] as? [String: Any])?["excludedCommands"] == nil
@@ -977,7 +973,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             rules["allow"] = ([folder] + request.skillFolders.map(\.path)).map { "Read(/\($0)/**)" }
         }
         if !rules.isEmpty { settings["permissions"] = rules }
-        if request.sandbox == .workspaceWrite {
+        if request.confinesCommands {
             settings["sandbox"] = [
                 "enabled": true, "failIfUnavailable": true, "autoAllowBashIfSandboxed": true,
                 "filesystem": sandboxedFiles(for: request, in: folder),

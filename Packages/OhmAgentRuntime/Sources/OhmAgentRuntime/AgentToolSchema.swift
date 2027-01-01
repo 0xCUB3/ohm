@@ -999,8 +999,11 @@ public enum AgentToolCatalog {
         .subtracting(orchestrationToolNames)
         .subtracting(selfHealToolNames)
         .subtracting([askQuestionToolName, visualsGuideToolName])
-    /// `ohm exec` has a chat to delegate from, which the app makes once its agent does. Nothing could wake the run later.
-    public static let execToolNames = mcpToolNames.union(delegationToolNames)
+    /// What an agent outside Ohm gets. That of an `ohm exec` run has a chat to delegate from, which the app makes once it
+    /// does, but nothing could wake it later.
+    public static func mcpToolNames(for run: MCPAgentRun?) -> Set<String> {
+        run == nil ? mcpToolNames : mcpToolNames.union(delegationToolNames)
+    }
     public static let mcpTools: [AgentToolDefinition] = allTools.filter { mcpToolNames.contains($0.name) }
     /// Accepted keys for strict `browser_*` argument validation (including internal/legacy aliases).
     fileprivate static let validBrowserArguments: [String: Set<String>] = {

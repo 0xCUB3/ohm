@@ -2168,7 +2168,7 @@ final class AskSessionStore {
                 threadID: id, turnID: turn.id,
                 prompt: modelPrompt,
                 steer: replaced != nil, providerID: turnProviderID, modelID: turnModelID, effortID: turnEffortID,
-                workspacePath: thread.workspacePath, skillFolders: thread.skillFolders,
+                workspacePath: thread.workspacePath, runGrant: runGrant(of: id),
                 clearWorkspace: clearsWorkspace,
                 hostDeviceID: thread.hostDeviceID, remoteSessionID: thread.remoteSessionID, page: page,
                 boundTabID: Self.sharedTab(of: thread), spaceID: thread.spaceID, attachments: attachments,
@@ -3373,6 +3373,7 @@ final class AskSessionStore {
                 $0.reply = text
                 $0.remoteMessageID = messageID ?? $0.remoteMessageID
             }
+        case .usage(let usage): noteUsage(usage, of: turnID, in: id)
         case .acknowledged(let messageID):
             setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) { $0.remoteMessageID = messageID }
         case .reasoningDelta(let text):

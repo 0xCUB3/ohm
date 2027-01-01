@@ -67,9 +67,10 @@ final class ExecRunTests {
         #expect(auto.files?["allowWrite"]?.contains { skills.path == $0 || $0.hasPrefix(skills.path) } == false)
         #expect(try settings(request()).allow.isEmpty)
 
-        // Read only reads them too, and Full Access has no sandbox to open.
+        // Read only reads them too. Full Access has no sandbox to open, and the person's own chats have none at all.
         #expect(try settings(request(.look, skills: [skills])).allow.count == 2)
         #expect(try settings(request(.handsFree)).files == nil)
+        #expect(try settings(request(isRun: false)).files == nil)
     }
 
     @Test("A worktree's history is found in its repository, and a made-up one opens nothing")
@@ -95,8 +96,11 @@ final class ExecRunTests {
     @Test("An ACP agent's sandboxed command runs unasked, and one that leaves the sandbox waits")
     func acpCommands() async throws {
         let sandbox = try #require(ACPGuard.byAgent["antigravity"]?.sandbox)
-        func isAllowed(_ input: [String: Any], name: String = "run_command", in box: ACPGuard.Sandbox?) async -> Bool {
-            let options = [["optionId": "yes", "kind": "allow_once"], ["optionId": "no", "kind": "reject_once"]]
+        func isAllowed(
+            _ input: [String: Any], name: String = "run_command", once: String = "allow_once",
+            in box: ACPGuard.Sandbox?
+        ) async -> Bool {
+            let options = [["optionId": "yes", "kind": once], ["optionId": "no", "kind": "reject_once"]]
             return await !ACPHarness.reply(
                 toAgentRequest: "session/request_permission", id: 1,
                 params: ["toolCall": ["name": name, "kind": "execute", "rawInput": input], "options": options],
@@ -111,6 +115,16 @@ final class ExecRunTests {
         #expect(await !isAllowed(plain.merging(["Unheard": 1]) { $1 }, in: sandbox))
         #expect(await !isAllowed(plain, name: "other_tool", in: sandbox))
         #expect(await !isAllowed(plain, in: nil), "An agent without a sandbox asks about every command.")
+        #expect(await !isAllowed(plain, once: "allow_always", in: sandbox), "One command never opens the door to all.")
+    }
+
+    @Test("An ACP agent has its sandbox on in an exec run, and asks as ever in the person's own chats")
+    func acpSandboxIsForRuns() async throws {
+        let agent = try acpAgent(onPrompt: #"said(" ".join(sys.argv[1:])); end(None)"#)
+        #expect(await exec(agent).text == "acp --sandbox")
+        var last: HarnessEvent?
+        for await event in await agent.start(request: request(isRun: false)) { last = event }
+        #expect(last == .completed(finalText: "acp"))
     }
 
     @Test(
@@ -184,7 +198,95 @@ final class ExecRunTests {
         #expect(events.withLock { $0 }.contains { if case .approvalRequired = $0 { true } else { false } })
     }
 
+    @Test("An agent refused again and again that still ends its turn hasn't failed")
+    func refusalsEndCleanly() async throws {
+        let agent = try acpAgent(
+            onPrompt:
+                #"say({"id": 90, "method": "session/request_permission", "params": {"toolCall": {"name": "run_command", "kind": "execute", "rawInput": {"CommandLine": "git push", "BypassSandbox": True}}, "options": [{"optionId": "no", "kind": "reject_once"}]}})"#,
+            onReply: "end(None)")
+        let result = await exec(agent)
+        #expect(result.outcome == .completed && result.approvalsNeeded.count == 3)
+    }
+
+    @Test("What a run's agent waits for goes with the agent, while another app's requests are still answered")
+    func hangingUp() async throws {
+        let (socket, nonce) = (
+            URL(filePath: "/tmp/ohm-exec-\(UUID().uuidString.prefix(8))/mcp.sock"), String(repeating: "a", count: 64)
+        )
+        defer { try? FileManager.default.removeItem(at: socket.deletingLastPathComponent()) }
+        let asked = AsyncStream<Bool>.makeStream()
+        let server = OhmUnixMCPServer(
+            socketURL: socket, sessionNonce: nonce,
+            dispatcherFactory: { _ in
+                let dispatcher = AgentToolDispatcher()
+                await dispatcher.setREPLEvaluator { _, _, _ in
+                    asked.continuation.yield(false)
+                    try? await Task.sleep(for: .seconds(1))
+                    asked.continuation.yield(Task.isCancelled)
+                    return "1"
+                }
+                return dispatcher
+            })
+        try await server.start()
+        for run in [MCPAgentRun(title: "", providerID: "codex", effortID: nil, request: request()), nil] {
+            let input = Pipe()
+            let output = Pipe()
+            var options = OhmMCPStdioBridge.Options(socketPath: socket.path, socketIsExplicit: true, nonce: nonce)
+            options.run = run
+            let bridge = Task.detached { [options] in
+                OhmMCPStdioBridge.run(
+                    options: options, inputFD: input.fileHandleForReading.fileDescriptor,
+                    outputFD: output.fileHandleForWriting.fileDescriptor)
+            }
+            let call: [String: Any] = [
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": ["name": "browser_repl", "arguments": ["code": "1"]],
+            ]
+            input.fileHandleForWriting.write(Data((OhmJSON.string(call) + "\n").utf8))
+            var told = asked.stream.makeAsyncIterator()
+            #expect(await told.next() == false)
+            try input.fileHandleForWriting.close()
+            #expect(await told.next() == (run != nil))
+            _ = await bridge.value
+        }
+        await server.stop()
+    }
+
     // MARK: - Actions - Usage
+
+    @Test("A run cut short before its agent counted anything says that it doesn't know")
+    func interruptedRun() async throws {
+        let claude = try script("for raw in sys.stdin: pass")
+        let run = OhmExecRun { _ in }
+        run.interrupt()
+        let interrupted = await run.run(request(), on: ClaudeCodeHarness(executablePath: claude))
+        let timedOut = await exec(ClaudeCodeHarness(executablePath: claude), timeoutSeconds: 0.3)
+        for (result, outcome) in [(interrupted, "interrupted"), (timedOut, "timedOut")] {
+            let line = try #require(OhmJSON.object(result) as? [String: Any])
+            #expect(line["event"] as? String == "result" && line["outcome"] as? String == outcome)
+            for key in ["usage", "totalUsage"] {
+                let usage = try #require(line[key] as? [String: Any])
+                #expect(usage.count == 6 && usage.values.allSatisfy { $0 is NSNull })
+            }
+        }
+    }
+
+    @Test("A result that tells only the cost keeps the tokens counted before it")
+    func costOnlyResult() async throws {
+        let claude = try script(
+            """
+            for raw in sys.stdin:
+                message = json.loads(raw)
+                if message["type"] != "user": continue
+                say({"type": "user", "uuid": message["uuid"]})
+                say({"type": "stream_event", "event": {"type": "message_start", "message": {"id": "a", "usage": {"input_tokens": 4, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 20, "output_tokens": 9}}}})
+                say({"type": "result", "result": "ok", "total_cost_usd": 0.5})
+            """)
+        #expect(
+            await exec(ClaudeCodeHarness(executablePath: claude)).usage
+                == HarnessUsage(
+                    inputTokens: 124, cacheReadTokens: 100, cacheWriteTokens: 20, outputTokens: 9, costMicros: 500_000))
+    }
 
     @Test("A run that times out keeps what it had used by then")
     func timeoutKeepsUsage() async throws {
@@ -215,6 +317,7 @@ final class ExecRunTests {
     func codexUsage() async throws {
         let codex = try script(
             """
+            turns = 0
             def counts(read, cached, wrote): return {"inputTokens": read, "cachedInputTokens": cached, "cacheWriteInputTokens": 0, "outputTokens": wrote, "reasoningOutputTokens": 1}
             for raw in sys.stdin:
                 message = json.loads(raw)
@@ -222,15 +325,34 @@ final class ExecRunTests {
                 if method == "initialize": say({"id": message["id"], "result": {}})
                 if method == "thread/start": say({"id": message["id"], "result": {"thread": {"id": "t"}}})
                 if method == "turn/start":
-                    say({"id": message["id"], "result": {"turn": {"id": "u"}}})
-                    say({"method": "thread/tokenUsage/updated", "params": {"tokenUsage": {"total": counts(1100, 900, 12), "last": counts(100, 90, 2)}}})
-                    say({"method": "thread/tokenUsage/updated", "params": {"tokenUsage": {"total": counts(1300, 1080, 15), "last": counts(200, 180, 3)}}})
-                    say({"method": "turn/completed", "params": {"turn": {"status": "completed"}}})
+                    turns += 1
+                    def used(turn, total, last): say({"method": "thread/tokenUsage/updated", "params": {"threadId": "t", "turnId": turn, "tokenUsage": {"total": total, "last": last}}})
+                    say({"id": message["id"], "result": {"turn": {"id": "u%d" % turns}}})
+                    if turns == 1:
+                        used("u1", counts(1000, 810, 10), counts(1000, 810, 10))
+                    else:
+                        # The last count of the first turn comes late.
+                        used("u1", counts(1000, 810, 10), counts(1000, 810, 10))
+                        used("u2", counts(1100, 900, 12), counts(100, 90, 2))
+                        used("u2", counts(1300, 1080, 15), counts(200, 180, 3))
+                    say({"method": "turn/completed", "params": {"turn": {"id": "u%d" % turns, "status": "completed"}}})
             """)
-        let result = await exec(CodexHarness(executablePath: codex, mode: .appServer))
-        #expect(result.usage?.inputTokens == 300 && result.usage?.cacheReadTokens == 270)
-        #expect(result.usage?.cacheWriteTokens == 0 && result.usage?.outputTokens == 5)
-        #expect(result.usage?.costMicros == nil)
+        let harness = CodexHarness(executablePath: codex, mode: .appServer)
+        let chat = UUID()
+        var used: [HarnessUsage] = []
+        for _ in 1...2 {
+            var turn = HarnessUsage()
+            let request = HarnessRequest(sessionID: chat, prompt: "go", persistSession: true)
+            for await event in await harness.start(request: request) {
+                if case .usage(let usage) = event { turn = usage }
+            }
+            used.append(turn)
+        }
+        #expect(await harness.warmSessionReuseCount == 1)
+        #expect(used.map(\.inputTokens) == [1000, 300] && used.map(\.cacheReadTokens) == [810, 270])
+        #expect(used.map(\.outputTokens) == [10, 5] && used.map(\.cacheWriteTokens) == [0, 0])
+        #expect(used.allSatisfy { $0.costMicros == nil })
+        await harness.stop()
     }
 
     @Test("An ACP agent's running count and its cost reach the run")
@@ -288,13 +410,15 @@ final class ExecRunTests {
     // MARK: - Helpers
 
     private func request(
-        _ mode: TrustDialMode = .ask, skills: [URL] = [], isPrivate: Bool = false
+        _ mode: TrustDialMode = .ask, skills: [URL] = [], isPrivate: Bool = false, isRun: Bool = true
     ) -> HarnessRequest {
-        HarnessRequest(
+        var request = HarnessRequest(
             prompt: "go", workingDirectory: folder, skillFolders: skills,
             policyContext: AgentPolicyContext(
                 isPrivateSpace: isPrivate, trustDialMode: mode, approvalHandler: { _ in false }),
             permissionMode: .fullAccess)
+        request.sandboxesCommands = isRun
+        return request
     }
 
     private func exec(
@@ -302,11 +426,11 @@ final class ExecRunTests {
         onEvent: @escaping @Sendable (HarnessEvent) -> Void = { _ in }
     ) async -> OhmExecRun.Result {
         let run = OhmExecRun(onEvent: onEvent)
-        return await run.run(
-            HarnessRequest(
-                prompt: "go", workingDirectory: folder,
-                policyContext: run.policy(trustDialMode: .ask, isPrivateSpace: false), permissionMode: .fullAccess),
-            on: harness, timeoutSeconds: timeoutSeconds)
+        var request = HarnessRequest(
+            prompt: "go", workingDirectory: folder,
+            policyContext: run.policy(trustDialMode: .ask, isPrivateSpace: false), permissionMode: .fullAccess)
+        request.sandboxesCommands = true
+        return await run.run(request, on: harness, timeoutSeconds: timeoutSeconds)
     }
 
     private func script(_ body: String) throws -> String {

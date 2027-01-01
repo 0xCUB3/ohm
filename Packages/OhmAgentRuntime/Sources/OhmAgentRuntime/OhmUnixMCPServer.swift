@@ -586,8 +586,11 @@ public actor OhmUnixMCPServer {
                 let n = Darwin.read(clientFD, &chunk, chunk.count)
                 if n == 0 {
                     // A half-close (`OhmMCPStdioBridge` when its stdin ends) still reads replies: let in-flight
-                    // requests answer, cancelling them (in the defer) only once the client hangs up fully.
-                    while inFlight.wait(timeout: .now() + .milliseconds(200)) == .timedOut, !peerHungUp(clientFD) {}
+                    // requests answer, cancelling them (in the defer) only once the client hangs up fully. The agent of an
+                    // `ohm exec` run is gone then, so what still waits for the person goes at once.
+                    while session.identity?.run == nil,
+                        inFlight.wait(timeout: .now() + .milliseconds(200)) == .timedOut, !peerHungUp(clientFD)
+                    {}
                     break
                 }
                 if n < 0 { break }
@@ -848,8 +851,8 @@ private struct ServeContext: Sendable {
 
     /// The tools this socket lists and accepts from `session`.
     func toolNames(for session: ClientSession) -> Set<String> {
-        if allowWorkspaceTools { return AgentToolCatalog.askMCPToolNames }
-        return session.identity?.run == nil ? AgentToolCatalog.mcpToolNames : AgentToolCatalog.execToolNames
+        allowWorkspaceTools
+            ? AgentToolCatalog.askMCPToolNames : AgentToolCatalog.mcpToolNames(for: session.identity?.run)
     }
 
     // MARK: - Actions - Policy & Notifications

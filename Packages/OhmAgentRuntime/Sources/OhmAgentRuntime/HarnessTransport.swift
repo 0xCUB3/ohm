@@ -1268,7 +1268,7 @@ public enum HarnessEvent: Sendable, Equatable {
     case toolCallWork(callID: String, AgentStepWork)
     case toolCallOutput(callID: String, String)
     case approvalRequired(AgentApprovalRequest)
-    /// What the turn has used so far. Each one takes the place of the last, so a turn cut short keeps its count.
+    /// What the turn has used so far, so one cut short keeps its count. What a later one leaves out stays as it was.
     case usage(HarnessUsage)
     case completed(finalText: String)
     case failed(message: String)
@@ -1321,6 +1321,7 @@ public enum HarnessPermissionMode: String, Sendable, Codable, Equatable, CaseIte
 struct HarnessProcessIdentity: Equatable, Sendable {
     let permissionMode: HarnessPermissionMode
     let sandbox: HarnessSandbox
+    let confinesCommands: Bool
     let workingDirectory: String
     let skillFolders: [URL]
     let mcpSocketPath: String?
@@ -1356,6 +1357,9 @@ public struct HarnessRequest: Sendable {
     private let showsSuggestions: Bool
     public let forbidsTools: Bool
     public var hasOrchestrationTools = false
+    /// Whether commands run unasked in the agent's own sandbox, as in `ohm exec` and the tasks it gives away. In the
+    /// person's own chats they ask as each agent does.
+    public var sandboxesCommands = false
     public let pack: AskPack
     public let isToolCallBusy: (@Sendable () -> Bool)?
     public let isWaitingForPerson: (@Sendable () -> Bool)?
@@ -1421,9 +1425,7 @@ public struct HarnessRequest: Sendable {
         return permissionMode == .askInFolder && policyContext.approvalHandler == nil ? .readFolder : permissionMode
     }
 
-    /// The one rule for what every agent runs without asking. Auto (`.ask`) keeps commands in the attached folder with
-    /// the network off, in the sandbox each agent brings, and what would leave it waits for the person. Only Full Access
-    /// (`.handsFree`) lifts that.
+    /// Only Full Access (`.handsFree`) with an attached folder lifts the sandbox. Auto (`.ask`) stays in the folder.
     public var sandbox: HarnessSandbox {
         switch effectivePermissionMode {
         case .fullAccess:
@@ -1432,6 +1434,8 @@ public struct HarnessRequest: Sendable {
             .readOnly
         }
     }
+
+    var confinesCommands: Bool { sandboxesCommands && sandbox == .workspaceWrite }
 
     /// The mode for an agent that only knows to ask or not to. In Auto it asks, and Ohm answers what needs nobody.
     var askingMode: HarnessPermissionMode {
@@ -1519,8 +1523,8 @@ public struct HarnessRequest: Sendable {
     var usesLeanProfile: Bool { isGuardBrowserTurn || forbidsTools }
     var processIdentity: HarnessProcessIdentity {
         HarnessProcessIdentity(
-            permissionMode: effectivePermissionMode, sandbox: sandbox, workingDirectory: spawnDirectory.path,
-            skillFolders: skillFolders,
+            permissionMode: effectivePermissionMode, sandbox: sandbox,
+            confinesCommands: confinesCommands, workingDirectory: spawnDirectory.path, skillFolders: skillFolders,
             mcpSocketPath: mcpSocketPath, mcpNonce: mcpNonce)
     }
 

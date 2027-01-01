@@ -908,6 +908,8 @@ public actor CodexHarness: WarmSessionHarness {
                     sink.yield(event)
                 }
             case "thread/tokenUsage/updated":
+                // The last count of an earlier turn may only come now, and is no part of this one.
+                if let counted = Self.turnID(in: params), counted != turnID { continue }
                 let counts = params?["tokenUsage"] as? [String: Any]
                 let last = HarnessUsage(counts?["last"] as? [String: Any], as: .codex)
                 if let total = HarnessUsage(counts?["total"] as? [String: Any], as: .codex) ?? last {

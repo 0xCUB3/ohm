@@ -273,7 +273,7 @@ struct OhmCLI {
                 - `ohm doctor` inspects your login shell, discovery PATH, harnesses (`claude`, `codex`, `agy`, `opencode`, `gemini`), and MCP configs.
                 - `ohm space "Interview Prep" --symbol book --pin https://leetcode.com --folder Reading --save notes.pdf --cwd . --note "Check STUDY.md first"` sets up a Space in one step, once the person allows it: its look, pinned (`--pin`), saved (`--save`, in the `--folder` before it) and open tabs of sites or local files, an Ask chat that works in `--cwd` (`--message` starts it), and a memory note for that project, or for the Space without one. `--separate` keeps a new Space's sign-ins to itself. Asked to set something up in Ohm, run this instead of describing the steps. Run it again to check or add to it: nothing doubles, a page already there moves, and the reply gives each ID and what changed. `ohm space` lists Spaces.
                 - `ohm exec` runs tasks through Claude Code, Codex, or ACP harnesses with `--effort`, `--timeout`, `--permission`, and `--space`. With `--folder` (or `--cwd`) it works in that folder, follows its AGENTS.md or CLAUDE.md, and reads, edits and runs commands there; with `--permission guard` it only reads it. `--skills <folder>` names a folder elsewhere it may read too, such as shared skills the folder links to. Nobody is there to approve anything: commands run in the agent's sandbox, and what would leave it is refused and told while the run goes on. While Ohm is open its agent can give tasks to subagents.
-                - `ohm exec --json` prints one object a line, each named by `event`. The last is `result`, with `outcome` (`completed`, `failed`, `timedOut`), `text`, `approvalsNeeded` and `usage`, where null is what the agent doesn't tell.
+                - `ohm exec --json` prints one object a line, each named by `event`. The last is `result`, also after a timeout or Control-C, with `outcome` (`completed`, `failed`, `timedOut`, `interrupted`), `text`, `approvalsNeeded`, `usage`, `subagents` with what each used, and `totalUsage`. Null is what an agent doesn't tell.
                 - `ohm session` manages persisted runs: `list`, `resume`, `steer`, `queue`, `stop`, `archive`, `delete --yes`.
                 - `ohm status`, `ohm tabs`, `ohm open <url>`, `ohm snapshot`, `ohm act`, and `ohm screenshot` drive your running Ohm app directly (auto-discovers your local socket and 0600 key).
                 - `ohm repl` executes persistent sandboxed Playwright-style JavaScript against Ohm tabs, memory, and jailed `./artifacts/`.
@@ -1953,21 +1953,52 @@ struct OhmCLI {
             permissionMode: opts.permissionMode, mcpSocketPath: liveSocketPath,
             mcpNonce: liveSocketPath == nil ? nil : live.resolvedNonce())
         request.hasOrchestrationTools = liveSocketPath != nil
+        request.sandboxesCommands = true
         if let warning = folderWarning(for: request) { fputs("ohm exec: \(warning)\n", stderr) }
         let described = MCPAgentRun(
             title: title, providerID: matchedHarness.providerID, effortID: opts.effort.rawValue, request: request)
         let transport = matchedHarness.makeTransport(
             ohmBinaryPath: OhmCLIArgParser.currentExecutablePath(),
             ohmMCPBaseArgs: bridgeArguments + ["--run", described.argument])
-        let result = await run.run(request, on: transport, timeoutSeconds: opts.timeoutSeconds)
+        // Control-C ends the agent and still tells what it came to. A second one doesn't wait.
+        let wasPressed = Mutex(false)
+        let interrupts = [SIGINT, SIGTERM].map { number in
+            signal(number, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
+            source.setEventHandler {
+                if wasPressed.withLock({ was in
+                    defer { was = true }
+                    return was
+                }) {
+                    exit(130)
+                }
+                run.interrupt()
+            }
+            source.resume()
+            return source
+        }
+        defer { for source in interrupts { source.cancel() } }
+        var result = await run.run(request, on: transport, timeoutSeconds: opts.timeoutSeconds)
+        if result.delegates { result.subagents = subagents(of: described, target: target) }
         if opts.asJSON { printJSONLine(result) }
         if let message = result.message { fputs("\nohm exec: \(message)\n", stderr) }
         let summary = result.text.isEmpty ? nil : String(result.text.prefix(240))
         guard result.outcome == .completed else {
             _ = try? await registry.stop(id: sessionID, summary: summary)
-            exit(1)
+            exit(result.outcome == .interrupted ? 130 : 1)
         }
         _ = try? await registry.complete(id: sessionID, summary: summary)
+    }
+
+    /// What became of the tasks `run` gave away. Asking Ohm about the run itself ends what of it still goes on.
+    private static func subagents(of run: MCPAgentRun, target: OhmLiveTarget) -> [AgentDelegatedTaskStatus] {
+        var target = target
+        target.run = run
+        var live = OhmSocketClient(target: target, timeoutSeconds: 10)
+        live.waitsForPerson = false
+        let reply = try? live.callTool("task_status", arguments: ["taskId": run.id.uuidString])
+        let status = reply.flatMap { try? jsonDecoder.decode(AgentDelegatedTaskStatus.self, from: Data($0.utf8)) }
+        return status?.tasks ?? []
     }
 
     // MARK: - Helpers

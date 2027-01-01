@@ -230,7 +230,7 @@ final class AskOrchestrationTests: XCTestCase {
             _ = try await host.delegateTask(AgentDelegateTaskRequest(task: "Look"))
             XCTFail("Nobody allowed it")
         } catch AgentDelegationError.invalidTarget {}
-        XCTAssertTrue(store.threads.isEmpty)
+        XCTAssertTrue(store.threads.isEmpty && store.orchestration.runs.isEmpty)
 
         allows = true
         async let one = host.delegateTask(AgentDelegateTaskRequest(task: "First", callerTrustDial: .handsFree))
@@ -246,14 +246,52 @@ final class AskOrchestrationTests: XCTestCase {
             XCTAssertEqual([child.providerID, child.modelID, child.effortID], ["codex", "gpt-6.2-astra", "high"])
             XCTAssertEqual(child.delegatedTrustCeiling, .look, "A run that only looks gives away no more.")
             await backend.waitForRun(threadID: child.id)
-            XCTAssertEqual(backend.lastRequest(for: child.id)?.skillFolders, run.skillFolders)
+            XCTAssertEqual(backend.lastRequest(for: child.id)?.runGrant?.skillFolders, run.skillFolders)
         }
+        let approvals = UserDefaultsWorkspaceApprovalStore()
+        let path = AgentWorktreeManager.canonicalPath(folder.path)
+        XCTAssertTrue(approvals.isApproved(path))
 
-        store.runEnded(run)
+        // What each task used is told with it, also by what it gave away in turn, and adds up for the run.
+        let (first, second) = (children[0].id, children[1].id)
+        backend.emit(.usage(.init(inputTokens: 100, outputTokens: 5)), threadID: first)
+        backend.emit(.usage(.init(costMicros: 7)), threadID: first)
+        let inner = try await store.delegateTask(
+            AgentDelegateTaskRequest(task: "Deeper"), from: second,
+            turn: XCTUnwrap(store.thread(second)?.turns.last?.id))
+        let grandchild = try XCTUnwrap(UUID(uuidString: inner.childThreadId))
+        await backend.waitForRun(threadID: grandchild)
+        XCTAssertEqual(backend.lastRequest(for: grandchild)?.runGrant?.skillFolders, run.skillFolders)
+        backend.emit(.usage(.init(inputTokens: 20, outputTokens: 1, costMicros: 3)), threadID: grandchild)
+        try await waitUntil("the usage") { store.thread(second)?.delegatedTasks.first?.usageByTurn != nil }
+
+        // Another run in the folder keeps its own yes when this one ends.
+        let other = UUID()
+        store.orchestration.runs[other] = AskRunGrant(skillFolders: [], approvedFolders: [path])
+        defer { approvals.remove(path) }
+        let ended = try await host.taskStatus(taskID: run.id)
+        XCTAssertEqual(Array(store.orchestration.runs.keys), [other])
+        XCTAssertTrue(approvals.isApproved(path))
+        store.runEnded(other)
+        XCTAssertTrue(
+            store.orchestration.runs.isEmpty && !approvals.isApproved(path), "What it was allowed ends first.")
+        let used = Dictionary(uniqueKeysWithValues: (ended.tasks ?? []).map { ($0.childThreadId, $0.usage) })
+        XCTAssertEqual(
+            used,
+            [
+                first.uuidString: .init(inputTokens: 100, outputTokens: 5, costMicros: 7),
+                second.uuidString: .init(inputTokens: 20, outputTokens: 1, costMicros: 3),
+            ])
+        XCTAssertEqual(ended.usage, .init(inputTokens: 120, outputTokens: 6, costMicros: 10))
+
         try await waitUntil("the tasks to stop") { children.allSatisfy { store.thread($0.id)?.isRunning == false } }
         XCTAssertEqual(store.thread(run.id)?.delegatedTasks.filter(\.isOpen).count, 0)
         XCTAssertEqual(store.thread(run.id)?.turns.count, 1, "No result starts a turn in the run's chat.")
         XCTAssertNil(backend.lastRequest(for: run.id))
+
+        store.send("Go on", in: first)
+        try await waitUntil("the next turn") { backend.lastRequest(for: first)?.prompt.contains("Go on") == true }
+        XCTAssertNil(backend.lastRequest(for: first)?.runGrant, "A later message is the person's own, not the run's.")
     }
 
     func testASubagentWorksOnTheChatsOwnModelUnlessAnotherIsNamed() async throws {

@@ -902,7 +902,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting, AgentRelayHosting {
         case .previewTabs, .activePageTabs, .leftToPerson, .reply, .workSynced, .approvalResolved, .approvalExpired,
             .approvalsSynced,
             .questionSynced,
-            .acknowledged, .actionReceiptsSynced, .workspacePathSynced, .spaceSynced, .workspaceBound, .signInUsed,
+            .acknowledged, .usage, .actionReceiptsSynced, .workspacePathSynced, .spaceSynced, .workspaceBound,
+            .signInUsed,
             .memoryUsed, .pageRead,
             .remoteSession, .steeredLive, .offloadUnavailable, .lost:
             return nil

@@ -953,8 +953,6 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var takesUnlocking = false
     var isFolderAgents = false
     var workspacePath: String?
-    /// The folders of skills the person named for the `ohm exec` run this chat belongs to, which its agent reads.
-    var skillFolders: [String] = []
     var providerID: String?
     var modelID: String?
     var effortID: String?
@@ -1238,8 +1236,7 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
 
     enum CodingKeys: String, CodingKey {
         case id, title, hostDeviceID, remoteSessionID, remoteVersion, takesUnlocking, isFolderAgents, workspacePath,
-            skillFolders, providerID, modelID, effortID, turns, updatedAt, boundTabID, spaceID, isArchived,
-            isEphemeralOffload,
+            providerID, modelID, effortID, turns, updatedAt, boundTabID, spaceID, isArchived, isEphemeralOffload,
             isPinned, settledAt, hasUnread, leaseHeldByUser, awaitsTitle, omitsPage, takenOut, queue, isQueuePaused,
             parentThreadID, delegatedFrom, delegatedTaskID, delegatedRole, delegatedDepth, delegatedWorktreePath,
             delegatedBranch, delegatedTrustCeiling, delegatedTasks, wakes, settledOverride, lastVisitedAt,
@@ -1258,7 +1255,6 @@ extension BrowserAskThread {
         takesUnlocking = try c.val(.takesUnlocking, false)
         isFolderAgents = try c.val(.isFolderAgents, false)
         workspacePath = try c.opt(.workspacePath)
-        skillFolders = try c.val(.skillFolders, [])
         providerID = try c.opt(.providerID)
         modelID = try c.opt(.modelID)
         effortID = try c.opt(.effortID)
@@ -1306,7 +1302,6 @@ extension BrowserAskThread {
         try c.encode(takesUnlocking, forKey: .takesUnlocking)
         try c.encode(isFolderAgents, forKey: .isFolderAgents)
         try c.encodeIfPresent(workspacePath, forKey: .workspacePath)
-        if !skillFolders.isEmpty { try c.encode(skillFolders, forKey: .skillFolders) }
         try c.encodeIfPresent(providerID, forKey: .providerID)
         try c.encodeIfPresent(modelID, forKey: .modelID)
         try c.encodeIfPresent(effortID, forKey: .effortID)
@@ -1729,7 +1724,8 @@ struct BrowserAskTurnRequest: Sendable {
     var modelID: String?
     var effortID: String?
     let workspacePath: String?
-    var skillFolders: [String] = []
+    /// What the `ohm exec` run that gave the chat its task may do, while it goes on.
+    var runGrant: AskRunGrant? = nil
     let clearWorkspace: Bool
     var hostDeviceID: UUID?
     var remoteSessionID: UUID?
@@ -1784,6 +1780,8 @@ enum BrowserAskEvent: Sendable {
     case stepFinished(id: String, isError: Bool, failure: String? = nil)
     case stepWork(id: String, AgentStepWork)
     case stepOutput(id: String, String)
+    /// What the turn has used so far. What it leaves out stays as it was.
+    case usage(HarnessUsage)
     case signInUsed(VaultUse)
     case previewTabs(Set<UUID>)
     case activePageTabs(Set<UUID>)
