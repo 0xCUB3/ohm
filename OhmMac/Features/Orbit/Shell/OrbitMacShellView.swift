@@ -281,10 +281,6 @@ struct OrbitMacShellView: View {
             .onChange(of: layout) { _, newLayout in
                 model.chrome.columnVisibility = newLayout.initialColumns
             }
-            .onChange(of: layout.newTabPosition, initial: true) { _, position in
-                let preferences = BrowserAppPreferenceStore.shared
-                if preferences.newTabPosition != position { preferences.newTabPosition = position }
-            }
             .onChange(of: controlActiveState, initial: true) { _, state in
                 model.isWindowFocusedBinding.wrappedValue = (state == .key)
             }

@@ -1,0 +1,6 @@
+{
+  "entries": [
+    { "id": "horizontal-new-tab-position-labels", "category": "fixed", "message": "'New tabs open at' now has options for 'Left' and 'Right' for horizontally tabbed windows.", "platforms": ["mac"] },
+    { "id": "remember-new-tab-position", "category": "fixed", "message": "Your choice of where to open new tabs is now preserved across new windows and restarts.", "platforms": ["mac"] }
+  ]
+}

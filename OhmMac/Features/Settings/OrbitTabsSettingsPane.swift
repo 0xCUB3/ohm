@@ -11,14 +11,16 @@ struct OrbitTabsSettingsPane: View {
 
     var body: some View {
         OrbitSettingsForm {
-            OrbitSettingsPictures(title: "Tab layout", choices: BrowserTabLayout.all, selection: $layout) {
+            OrbitSettingsPictures(
+                title: "Tab layout", choices: BrowserTabLayout.all, selection: BrowserTabLayout.selection(for: $layout)
+            ) {
                 $0.title
             } picture: {
                 preview($0)
             }
 
             OrbitSettingsPopUp("New tabs open at", selection: $preferences.newTabPosition) {
-                ForEach(NewTabPosition.all, id: \.self) { Text($0.title).tag($0) }
+                ForEach(NewTabPosition.all, id: \.self) { Text(layout.title(for: $0)).tag($0) }
             }
             .orbitSettingsGroup()
 
