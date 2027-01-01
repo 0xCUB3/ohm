@@ -798,7 +798,8 @@ private struct OrbitAskTabContent: View, Equatable {
     private func composerBar(presentsCommandListBelow: Bool = false) -> some View {
         OrbitAskComposerView(
             ask: ask, quoting: quoting, model: model, thread: thread, isFullTab: !isDrawer,
-            isVisible: !isDrawer || isDrawerPresented, readingWidth: isDrawer ? .infinity : Self.readingWidth,
+            isVisible: !isDrawer || isDrawerPresented, isWindowHidden: windowHidden || isMacAsleep,
+            showsThreadList: header.showsThreadList, readingWidth: isDrawer ? .infinity : Self.readingWidth,
             presentsCommandListBelow: presentsCommandListBelow, focusRequest: focusRequest,
             isComposerFocused: $isComposerFocused, onEditFolder: { chats.editedFolder = $0 },
             onOpenSettings: onOpenSettings, onCloseDrawer: onCloseDrawer, chatID: thread?.id ?? spaceID,

@@ -68,13 +68,7 @@ final class BrowserMacQuickLookTests: XCTestCase {
             try? FileManager.default.removeItem(at: first)
             try? FileManager.default.removeItem(at: second)
         }
-        let window = BrowserMacWindow(
-            contentRect: NSRect(x: 100, y: 100, width: 320, height: 240),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
-        window.isReleasedWhenClosed = false
+        let window = makeWindow()
         window.makeKeyAndOrderFront(nil)
         defer { window.close() }
 
@@ -91,10 +85,40 @@ final class BrowserMacQuickLookTests: XCTestCase {
         panel.dataSource = nil
         window.quickLook.refresh([], tag: "draft")
         XCTAssertTrue(window.quickLook.items.isEmpty)
-        // The panel fades before it is gone.
-        let closed = XCTNSPredicateExpectation(
-            predicate: NSPredicate { _, _ in MainActor.assumeIsolated { !panel.isVisible } }, object: nil)
-        wait(for: [closed], timeout: 5)
+        waitUntilClosed(panel)
+    }
+
+    func testOlderDraftLeavesAnotherWindowsPreviewOpen() throws {
+        let draft = try makeImageFile(named: "draft.png")
+        let download = try makeImageFile(named: "download.png")
+        defer {
+            try? FileManager.default.removeItem(at: draft)
+            try? FileManager.default.removeItem(at: download)
+        }
+        // One that another test closed would take this one's preview along as it fades.
+        let panel = try XCTUnwrap(QLPreviewPanel.shared())
+        waitUntilClosed(panel)
+        let (older, newer) = (makeWindow(), makeWindow())
+        older.makeKeyAndOrderFront(nil)
+        newer.makeKeyAndOrderFront(nil)
+        defer {
+            older.close()
+            newer.close()
+        }
+
+        older.quickLook.present(draft, from: older, tag: "draft")
+        newer.quickLook.present(download, from: newer, tag: "download")
+        // A popover that takes the keys leaves the open panel without a data source.
+        panel.dataSource = nil
+        older.quickLook.refresh([], tag: "draft")
+        XCTAssertTrue(older.quickLook.items.isEmpty)
+        // A closing panel fades, so give one the time to be gone.
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 1.5))
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertEqual(newer.quickLook.items, [download])
+
+        newer.quickLook.dismiss(tag: "download")
+        waitUntilClosed(panel)
     }
 
     func testAskTextViewsDoNotAcceptPreviewPanelControl() throws {
@@ -104,6 +128,24 @@ final class BrowserMacQuickLookTests: XCTestCase {
 
         XCTAssertFalse(transcript.acceptsPreviewPanelControl(panel))
         XCTAssertFalse(composer.acceptsPreviewPanelControl(panel))
+    }
+
+    private func makeWindow() -> BrowserMacWindow {
+        let window = BrowserMacWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 320, height: 240),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        return window
+    }
+
+    /// The panel fades before it is gone.
+    private func waitUntilClosed(_ panel: QLPreviewPanel) {
+        let closed = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in MainActor.assumeIsolated { !panel.isVisible } }, object: nil)
+        wait(for: [closed], timeout: 5)
     }
 
     private func makeImageFile(named name: String) throws -> URL {

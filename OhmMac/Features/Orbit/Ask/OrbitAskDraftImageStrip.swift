@@ -8,7 +8,8 @@ struct OrbitAskDraftImageStrip: View {
 
     let pictures: [BrowserAskAttachment]
     let selectedID: String?
-    let isVisible: Bool
+    /// Whether someone can see the pictures, which are only kept up with their files while so.
+    let isWatched: Bool
     let onOpen: (BrowserAskAttachment) -> Void
     let onRemove: (BrowserAskAttachment) -> Void
 
@@ -22,7 +23,7 @@ struct OrbitAskDraftImageStrip: View {
             LazyHStack(spacing: 6) {
                 ForEach(pictures) { picture in
                     OrbitAskDraftImageTile(
-                        picture: picture, isSelected: picture.id.uuidString == selectedID, isVisible: isVisible,
+                        picture: picture, isSelected: picture.id.uuidString == selectedID, isWatched: isWatched,
                         onOpen: { onOpen(picture) }, onRemove: { onRemove(picture) }
                     )
                     .id(picture.id.uuidString)
@@ -51,7 +52,7 @@ private struct OrbitAskDraftImageTile: View {
     private struct Watch: Equatable {
         let path: String
         let pixels: Int
-        let isVisible: Bool
+        let isWatched: Bool
     }
 
     /// Which bytes a path leads to, through any link, so a file replaced in place is read again.
@@ -90,7 +91,7 @@ private struct OrbitAskDraftImageTile: View {
 
     let picture: BrowserAskAttachment
     let isSelected: Bool
-    let isVisible: Bool
+    let isWatched: Bool
     let onOpen: () -> Void
     let onRemove: () -> Void
 
@@ -126,7 +127,7 @@ private struct OrbitAskDraftImageTile: View {
             }
             .labelStyle(.titleAndIcon)
         }
-        .task(id: Watch(path: picture.path, pixels: pixels, isVisible: isVisible)) { await follow() }
+        .task(id: Watch(path: picture.path, pixels: pixels, isWatched: isWatched)) { await follow() }
         .onDisappear { load = .waiting }
     }
 
@@ -165,7 +166,7 @@ private struct OrbitAskDraftImageTile: View {
     /// Shows the file as it is now, and again whenever it changes while the tile is in view, since it is read again to
     /// be sent.
     private func follow() async {
-        guard isVisible else { return }
+        guard isWatched else { return }
         var (isFirst, shown) = (true, FileVersion?.none)
         while !Task.isCancelled {
             let version = await FileVersion.read(of: picture.path)

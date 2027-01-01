@@ -45,7 +45,7 @@ struct OrbitAskComposerView: View {
     /// What Quick Look may show of the draft, which it follows.
     private struct PreviewedDraft: Equatable {
         let chatID: UUID?
-        let isVisible: Bool
+        let isShown: Bool
         let files: [BrowserAskAttachment]
     }
 
@@ -187,6 +187,10 @@ struct OrbitAskComposerView: View {
     let thread: BrowserAskThread?
     let isFullTab: Bool
     var isVisible: Bool = true
+    /// Whether the window is out of sight, as when it is minimized, covered or on another desktop.
+    var isWindowHidden = false
+    /// Whether the chat list is open over the chat.
+    var showsThreadList = false
     let readingWidth: CGFloat
     var presentsCommandListBelow: Bool = false
     let focusRequest: Int
@@ -458,8 +462,8 @@ struct OrbitAskComposerView: View {
                 contextChipRow
                 if !pictures.isEmpty {
                     OrbitAskDraftImageStrip(
-                        pictures: pictures, selectedID: selectedChipID, isVisible: isVisible, onOpen: quickLook,
-                        onRemove: detach
+                        pictures: pictures, selectedID: selectedChipID, isWatched: isVisible && !isWindowHidden,
+                        onOpen: quickLook, onRemove: detach
                     )
                     .id(chatID)
                 }
@@ -572,8 +576,10 @@ struct OrbitAskComposerView: View {
         .onChange(of: [folder, resolvedModelSelection.providerID, "\(ask.permissions)"]) { _, _ in
             if isComposerFocused { scheduleComposerPrewarm() }
         }
-        .onChange(of: PreviewedDraft(chatID: chatID, isVisible: isVisible, files: attachments)) { old, new in
-            let isSameDraft = old.chatID == new.chatID && new.isVisible
+        .onChange(
+            of: PreviewedDraft(chatID: chatID, isShown: isVisible && !showsThreadList, files: attachments)
+        ) { old, new in
+            let isSameDraft = old.chatID == new.chatID && new.isShown
             quickLookPreview?.refresh(isSameDraft ? new.files.compactMap(previewURL) : [], tag: quickLookTag)
         }
         .onDisappear {

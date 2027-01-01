@@ -6,6 +6,12 @@ import QuickLookUI
 /// focused text views never hijack the panel with an empty item list.
 @MainActor
 final class BrowserMacQuickLook: NSObject, QLPreviewPanelDataSource, QLPreviewPanelDelegate {
+    // MARK: - Static Variables
+
+    /// Whose files the one panel of the app showed last. The panel forgets its data source when a popover takes the
+    /// keys, so that can't tell.
+    private static weak var owner: BrowserMacQuickLook?
+
     // MARK: - Variables
 
     private(set) var items: [URL] = []
@@ -13,12 +19,9 @@ final class BrowserMacQuickLook: NSObject, QLPreviewPanelDataSource, QLPreviewPa
     private(set) var ownerTag: String?
 
     var acceptsControl: Bool { !items.isEmpty }
-    /// The panel while it shows `items`. It lets go of its data source, yet stays open, when a popover takes the keys.
-    private var shownPanel: QLPreviewPanel? {
-        guard !items.isEmpty, QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(),
-            panel.dataSource === self || panel.dataSource == nil && panel.isVisible
-        else { return nil }
-        return panel
+    /// The panel while it is this window's.
+    private var ownedPanel: QLPreviewPanel? {
+        Self.owner === self && QLPreviewPanel.sharedPreviewPanelExists() ? QLPreviewPanel.shared() : nil
     }
 
     // MARK: - Actions - Presentation
@@ -38,8 +41,7 @@ final class BrowserMacQuickLook: NSObject, QLPreviewPanelDataSource, QLPreviewPa
             host.makeFirstResponder(nil)
         }
         panel.updateController()
-        panel.dataSource = self
-        panel.delegate = self
+        beginControl(of: panel)
         panel.reloadData()
         panel.currentPreviewItemIndex = selectedIndex
         if !panel.isVisible {
@@ -53,7 +55,7 @@ final class BrowserMacQuickLook: NSObject, QLPreviewPanelDataSource, QLPreviewPa
     func refresh(_ list: [URL], tag: String) {
         guard ownerTag == tag, list != items else { return }
         guard !list.isEmpty else { return dismiss(tag: tag) }
-        let panel = shownPanel
+        let panel = ownedPanel
         // The arrow keys move the panel's own index.
         let index = panel?.currentPreviewItemIndex ?? selectedIndex
         let shown = items.indices.contains(index) ? items[index] : nil
@@ -67,19 +69,20 @@ final class BrowserMacQuickLook: NSObject, QLPreviewPanelDataSource, QLPreviewPa
 
     func dismiss(tag: String? = nil) {
         if let tag, ownerTag != tag { return }
-        let panel = shownPanel
+        let panel = ownedPanel
         items = []
         selectedIndex = 0
         ownerTag = nil
         guard let panel else { return }
         panel.orderOut(nil)
-        panel.dataSource = nil
-        panel.delegate = nil
+        endControl(of: panel)
+        Self.owner = nil
     }
 
     // MARK: - Actions - Panel control
 
     func beginControl(of panel: QLPreviewPanel) {
+        Self.owner = self
         panel.dataSource = self
         panel.delegate = self
     }
