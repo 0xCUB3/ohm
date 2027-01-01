@@ -9,7 +9,6 @@ struct VersoDriveView: View {
     let run: UUID
 
     @Environment(\.scenePhase) private var scenePhase
-    @State private var surfaceID = UUID()
     /// The run whose session came up here, so that one which goes away leads back rather than opening again.
     @State private var drivenRun: UUID?
     @State private var isElsewhere = false
@@ -45,7 +44,6 @@ struct VersoDriveView: View {
         .task(id: [run, model.askStore?.liveSession?.id, isInFront ? run : nil]) { await open() }
         .onChange(of: model.askStore?.takeover.phase) { follow($1, after: $0) }
         .onDisappear {
-            model.askStore?.setViewedThread(nil, forSurface: surfaceID)
             if let session { model.askStore?.dismiss(session) }
         }
     }
@@ -54,8 +52,6 @@ struct VersoDriveView: View {
 
     /// Takes the session the person opened, or else opens what the run works in. Another window keeps the one it has.
     private func open() async {
-        // The Mac stays quiet about a run that is being driven.
-        model.askStore?.setViewedThread(isInFront ? run : nil, forSurface: surfaceID)
         guard isInFront, let ask = model.askStore, let chat = ask.visibleThreadMetadata(run) else { return }
         let isOpen = ask.activeTakeover?.chatID == run
         if let live = ask.liveSession {

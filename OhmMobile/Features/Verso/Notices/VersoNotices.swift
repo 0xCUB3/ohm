@@ -16,6 +16,17 @@ struct VersoNotices: View {
     /// Where the person was before the lock of the Space a requested run touches.
     @State private var originSpaceID: UUID?
 
+    /// One surface for the window keeps a run viewed across the transition from chat to Drive.
+    @State private var surfaceID = UUID()
+    private var viewedRun: UUID? {
+        guard model.isSceneActive, model.offersAgents else { return nil }
+        if case .drive(let run) = model.stage { return model.canShow(run: run) ? run : nil }
+        guard model.presentation.sheet == nil, case .chat(let run) = model.isWide ? model.agentsLeaf : model.stage,
+            model.canShow(run: run)
+        else { return nil }
+        return run
+    }
+
     private var isOnPage: Bool { if case .web = model.stage { true } else { false } }
     private var speaks: Bool {
         if case .drive = model.stage { return false }
@@ -64,7 +75,11 @@ struct VersoNotices: View {
         .onChange(of: model.requestedRun, initial: true) { originSpaceID = model.openRequestedRun(from: originSpaceID) }
         .onChange(of: model.hasPreparedBrowser ? model.stage : nil) { last, _ in model.callOffRun(after: last) }
         .onChange(of: speaks && model.isSceneActive, initial: true) { setAsks($1) }
-        .onDisappear { setAsks(false) }
+        .onChange(of: viewedRun, initial: true) { model.askStore?.setViewedThread($1, forSurface: surfaceID) }
+        .onDisappear {
+            model.askStore?.setViewedThread(nil, forSurface: surfaceID)
+            setAsks(false)
+        }
     }
 
     private func setAsks(_ asks: Bool) { MobileAgentRuns.current?.setAsks(asks, in: model.browser.windowID) }

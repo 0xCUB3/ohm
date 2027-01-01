@@ -136,8 +136,11 @@ final class MobileBrowserRootModelTests: XCTestCase {
         model.compose(to: run)
         model.askDraft = "Compare @Tides"
         XCTAssertEqual(model.mentionedTabs.map(\.id), [theirs.id])
-        model.attachTab(mine.id)
-        XCTAssertEqual(model.attachedTabs.map(\.id), [])
+        model.attachMentionedTab(mine.id)
+        XCTAssertTrue(model.attachedTabs.isEmpty)
+        XCTAssertEqual(model.askDraft, "Compare @Tides")
+        model.attachMentionedTab(theirs.id)
+        XCTAssertEqual(model.attachedTabs.map(\.id), [theirs.id])
         XCTAssertEqual(model.tabSources([mine.id, theirs.id]).map(\.id), [theirs.id])
         XCTAssertEqual(fixture.browser.shownTab?.id, mine.id, "Asking leaves the page as it is.")
 

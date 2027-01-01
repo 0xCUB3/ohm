@@ -24,8 +24,8 @@ struct OrbitMobilePromptField: View {
     // MARK: - Body
 
     var body: some View {
-        let mentionSelection = OrbitMobileMentionSelection.state(for: model)
-        let importer = OrbitMobileAskAttachmentImporter.state(for: model)
+        let mentionSelection = model.askWindow.mentions
+        let importer = model.askWindow.attachments
         OrbitMobilePromptEditor(
             text: Binding(get: { model.askDraft }, set: { model.askDraft = $0 }),
             placeholder: prompt,
@@ -35,51 +35,27 @@ struct OrbitMobilePromptField: View {
             onSubmit: { isAlternate in
                 if !isAlternate, let tab = mentionSelection.activeTab(for: model) {
                     model.attachMentionedTab(tab.id)
-                    mentionSelection.reset()
                 } else {
                     model.sendPrompt(steers: isRunning && followUpBehavior.resolved(alternate: isAlternate).steers)
                 }
             },
-            onMoveSelection: { delta in
-                mentionSelection.move(by: delta, in: model)
-            },
-            onEscape: {
-                if mentionSelection.dismiss(for: model) { return true }
-                if isRunning {
-                    model.stopReply()
-                    return true
-                }
-                return false
-            },
-            onStop: {
-                guard isRunning else { return false }
-                model.stopReply()
-                return true
-            },
-            onImportProviders: { providers in
-                importer.importProviders(providers, in: model)
-            }
+            onMoveSelection: { mentionSelection.move(by: $0, in: model) },
+            onEscape: { mentionSelection.dismiss(for: model) || stop() },
+            onStop: stop,
+            onImportProviders: { importer.importProviders($0, in: model) }
         )
-        .onChange(of: model.askDraft) { _, draft in
-            mentionSelection.sync(with: draft)
-        }
-        .onChange(of: model.presentation.promptWantsFocus && !isFocused, initial: true) { _, wants in
-            if wants { isFocused = true }
-        }
-        .onChange(of: model.presentation.promptWantsFocus && isFocused, initial: true) { _, hasIt in
-            if hasIt { model.send(.promptWantsFocus(false)) }
+        .onChange(of: model.askDraft) { mentionSelection.sync(with: $1) }
+        .onChange(of: model.presentation.promptWantsFocus, initial: true) { _, wants in
+            guard wants else { return }
+            isFocused = true
+            model.send(.promptWantsFocus(false))
         }
     }
-}
 
-/// Grows with what it holds.
-struct OrbitMobileGrowingField: ViewModifier {
-    var minHeight: CGFloat = 0
-
-    func body(content: Content) -> some View {
-        content
-            .frame(minHeight: minHeight, alignment: .bottom)
-            .fixedSize(horizontal: false, vertical: true)
+    private func stop() -> Bool {
+        guard isRunning else { return false }
+        model.stopReply()
+        return true
     }
 }
 
@@ -91,14 +67,13 @@ struct OrbitMobilePromptButton: View {
     @AppStorage(AskFollowUpBehavior.storageKey) private var followUpBehavior = AskFollowUpBehavior.standard
 
     private var isRunning: Bool { model.shownChatSummary?.isRunning == true }
-    private var hasDraft: Bool { model.hasPrompt }
 
     // MARK: - Body
 
     var body: some View {
-        if isRunning, !hasDraft {
+        if isRunning, !model.hasPrompt {
             button(String(localized: "Stop"), systemImage: "stop.fill", action: model.stopReply)
-        } else if hasDraft {
+        } else if model.hasPrompt {
             let behavior = followUpBehavior
             let title = isRunning ? Self.menuTitle(behavior) : String(localized: "Send")
             button(title, systemImage: isRunning ? behavior.symbol : "arrow.up", isEnabled: model.canSendPrompt) {
@@ -136,26 +111,22 @@ struct OrbitMobilePromptButton: View {
 struct VersoTargetChip: View {
     // MARK: - Types
 
-    private enum Panel: Identifiable, Hashable {
-        case folders
-        case models
+    private enum PickerPanel { case folders, models }
+    private enum Sheet: Identifiable, Hashable {
         case browser(BrowserAskHost)
         case settings(AskFolder)
         case pairing
         var id: Self { self }
-        var isSheet: Bool { self != .folders && self != .models }
     }
 
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
     @Environment(\.scenePhase) private var scenePhase
-    @State private var panel: Panel?
+    @State private var panel: PickerPanel?
+    @State private var sheet: Sheet?
 
     private var deviceLink: DeviceLinkSessionStore? { model.ohm?.intelligence?.deviceLink }
-    private var sheet: Binding<Panel?> {
-        Binding(get: { panel?.isSheet == true ? panel : nil }, set: { if $0 == nil { close() } })
-    }
 
     // MARK: - Body
 
@@ -163,35 +134,32 @@ struct VersoTargetChip: View {
         if let ask = model.askStore {
             let mac = model.askMac
             let isOffline = mac?.isReachable == false
+            let name = mac?.name ?? String(localized: "On-Device")
             Menu {
                 items(ask, mac: mac).labelStyle(.titleAndIcon)
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: isOffline ? "wifi.slash" : mac?.symbol ?? "iphone").imageScale(.small)
-                    Text(verbatim: mac?.name ?? String(localized: "On-Device")).lineLimit(1)
+                    Text(verbatim: name).lineLimit(1)
                     Image(systemName: "chevron.down").font(.caption2.bold()).foregroundStyle(.secondary)
                 }
-                .font(.subheadline)
-                .padding(.horizontal, 12)
-                .frame(height: 34)
-                .contentShape(.capsule)
+                .font(.subheadline).padding(.horizontal, 12).frame(height: 34).contentShape(.capsule)
             }
-            .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: .capsule)
-            .layoutPriority(1)
-            .accessibilityLabel(Text("Runs On"))
-            .accessibilityValue(Text(verbatim: mac?.name ?? String(localized: "On-Device")))
+            .buttonStyle(.plain).glassEffect(.regular.interactive(), in: .capsule).layoutPriority(1)
+            .accessibilityLabel(Text("Runs On")).accessibilityValue(Text(verbatim: name))
             .ohmPopover(isPresented: shows(.folders), arrowEdge: .bottom) { folders(ask) }
             .ohmPopover(isPresented: shows(.models), arrowEdge: .bottom) { models(ask, mac: mac) }
-            .sheet(item: sheet) { panel in
-                switch panel {
+            .sheet(item: $sheet) { sheet in
+                switch sheet {
                 case .browser(let host): OrbitAskFolderBrowser(ask: ask, mac: host, onChoose: model.chooseFolder)
                 case .settings(let folder): OrbitAskFolderSettings(folder, ask: ask)
                 case .pairing: if let deviceLink { BrowserDeviceLinkingView(deviceLink: deviceLink) }
-                case .folders, .models: EmptyView()
                 }
             }
-            .onChange(of: deviceLink?.linking == .idle) { _, isIdle in if isIdle, panel == .pairing { panel = nil } }
+            .onChange(of: deviceLink?.linking == .idle) { _, isIdle in if isIdle, sheet == .pairing { sheet = nil } }
+            .onChange(of: sheet) { last, next in
+                if last == .pairing, next == nil, deviceLink?.linking != .idle { deviceLink?.stopLinking() }
+            }
             .task(id: scenePhase == .active ? mac?.id : nil) {
                 if scenePhase == .active, let id = mac?.id { await ask.keepRemoteProvidersFresh(for: id) }
             }
@@ -206,7 +174,8 @@ struct VersoTargetChip: View {
         let isFixed = run?.isRunning == true || !model.askTargetIsReachable
         // A run that began stays where it is, and moves from the menu under its title.
         if run?.hasTurns != true, run?.remoteSessionID == nil {
-            Picker("Runs On", selection: Binding(get: { mac?.id }, set: choose)) {
+            Picker("Runs On", selection: Binding(get: { mac?.id }, set: { model.chooseFolder(AskFolder(hostID: $0)) }))
+            {
                 if model.canAskLocally { Label("On-Device", systemImage: "iphone").tag(UUID?.none) }
                 ForEach(model.pairedMacs) { mac in
                     Label(
@@ -219,7 +188,7 @@ struct VersoTargetChip: View {
         }
         if model.pairedMacs.isEmpty, deviceLink != nil {
             Button("Connect to a Mac", systemImage: "desktopcomputer") {
-                panel = .pairing
+                sheet = .pairing
                 deviceLink?.startLinking()
             }
         }
@@ -274,7 +243,7 @@ struct VersoTargetChip: View {
             ask: ask, selected: model.askFolder,
             isRunning: run?.isRunning == true && run?.lifecycleState != .unreachable, onSelect: model.chooseFolder,
             chatID: run?.id, locksLocalHostSwitch: run.map { $0.hasTurns || $0.remoteSessionID != nil } ?? false,
-            showsViewScreen: true, onChooseOther: { panel = .browser($0) }, onEditFolder: { panel = .settings($0) },
+            showsViewScreen: true, onChooseOther: { sheet = .browser($0) }, onEditFolder: { sheet = .settings($0) },
             onDismiss: { if panel == .folders { panel = nil } })
     }
 
@@ -304,15 +273,8 @@ struct VersoTargetChip: View {
 
     // MARK: - Actions
 
-    private func shows(_ popover: Panel) -> Binding<Bool> {
+    private func shows(_ popover: PickerPanel) -> Binding<Bool> {
         Binding(get: { panel == popover }, set: { if !$0, panel == popover { panel = nil } })
-    }
-
-    private func choose(_ macID: UUID?) { model.chooseFolder(AskFolder(hostID: macID)) }
-
-    private func close() {
-        if panel == .pairing { deviceLink?.stopLinking() }
-        panel = nil
     }
 }
 
@@ -362,30 +324,28 @@ struct OrbitMobileAskDraftAttachments: View {
             let files = ask.attachments(for: key)
             let pictures = files.filter(\.isImage)
             let otherFiles = files.filter { !$0.isImage }
-            let loading = OrbitMobileAskAttachmentImporter.state(for: model).loading(for: key)
-            if !pictures.isEmpty || !loading.isEmpty || !elements.isEmpty || !otherFiles.isEmpty {
+            let loading = model.askWindow.attachments.loading(for: key)
+            if !files.isEmpty || !loading.isEmpty || !elements.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     if !pictures.isEmpty || !loading.isEmpty {
                         OrbitMobileDraftImageStrip(
-                            pictures: pictures,
-                            loading: loading,
-                            onRemove: { model.removeDraftAttachment($0) }
-                        )
+                            pictures: pictures, loading: loading, onRemove: model.removeDraftAttachment)
                     }
                     if !elements.isEmpty || !otherFiles.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             GlassEffectContainer(spacing: 8) {
                                 HStack(spacing: 8) {
                                     ForEach(elements) { element in
-                                        chip(
-                                            title: element.title,
-                                            symbol: "chevron.left.forwardslash.chevron.right"
-                                        ) {
+                                        VersoAttachmentChip(title: element.title) {
+                                            Image(systemName: "chevron.left.forwardslash.chevron.right")
+                                        } onRemove: {
                                             ask.setElements(elements.filter { $0.id != element.id }, for: key)
                                         }
                                     }
                                     ForEach(otherFiles) { file in
-                                        chip(title: file.filename, symbol: file.symbolName) {
+                                        VersoAttachmentChip(title: file.filename) {
+                                            Image(systemName: file.symbolName)
+                                        } onRemove: {
                                             model.removeDraftAttachment(file)
                                         }
                                     }
@@ -398,33 +358,6 @@ struct OrbitMobileAskDraftAttachments: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-    }
-
-    // MARK: - Actions - Subviews
-
-    private func chip(title: String, symbol: String, onRemove: @escaping () -> Void) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: symbol)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Text(verbatim: title)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .frame(maxWidth: 160)
-                .fixedSize(horizontal: true, vertical: false)
-            Button("Remove \(title)", systemImage: "xmark", action: onRemove)
-                .labelStyle(.iconOnly)
-                .font(.caption.weight(.semibold))
-                .frame(width: 34, height: 34)
-                .contentShape(.circle)
-                .buttonStyle(.plain)
-        }
-        .font(.subheadline)
-        .padding(.leading, 12)
-        .padding(.trailing, 2)
-        .frame(minHeight: 34)
-        .glassEffect(.regular.interactive(), in: .capsule)
-        .accessibilityElement(children: .contain)
     }
 }
 

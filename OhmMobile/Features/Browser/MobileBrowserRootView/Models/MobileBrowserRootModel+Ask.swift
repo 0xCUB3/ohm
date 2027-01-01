@@ -1,7 +1,27 @@
 import Foundation
+import ObjectiveC
 import OhmCore
 import OhmDeviceLink
 import UIKit
+
+/// State that belongs to one window, even when the composer or transcript goes off screen.
+@MainActor
+final class MobileAskWindow {
+    // MARK: - Variables
+
+    let attachments = OrbitMobileAskAttachmentImporter()
+    let mentions = OrbitMobileMentionSelection()
+    private var steps: [UUID: OrbitAskTurnPlaces] = [:]
+
+    // MARK: - Actions
+
+    func places(of run: UUID) -> OrbitAskTurnPlaces {
+        if let known = steps[run] { return known }
+        let created = OrbitAskTurnPlaces()
+        steps[run] = created
+        return created
+    }
+}
 
 // MARK: - Actions - Ask
 
@@ -20,11 +40,19 @@ extension MobileBrowserRootModel {
 
     // MARK: - Static Variables
 
+    private static var askWindowKey: UInt8 = 0
     private static var prefersAttachingPage: Bool {
         UserDefaults.standard.object(forKey: "ohm.ask.attachesPage") as? Bool ?? true
     }
 
     // MARK: - Variables
+
+    var askWindow: MobileAskWindow {
+        if let state = objc_getAssociatedObject(self, &Self.askWindowKey) as? MobileAskWindow { return state }
+        let state = MobileAskWindow()
+        objc_setAssociatedObject(self, &Self.askWindowKey, state, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        return state
+    }
 
     var askStore: AskSessionStore? { ohm?.intelligence?.ask }
     var pairedMacs: [BrowserLinkedDevice] { ohm?.intelligence?.deviceLink.pairedMacs ?? [] }
@@ -41,10 +69,8 @@ extension MobileBrowserRootModel {
         return askStore?.threadMetadata(id)
     }
     var canAskLocally: Bool { askStore?.runsLocally == true }
-    private var hasChatBackend: Bool {
-        offersAgents && browser.shownSpace != nil && (!pairedMacs.isEmpty || canAskLocally)
-    }
-    var canChat: Bool { presentation.conversation != nil && (!pairedMacs.isEmpty || canAskLocally) }
+    var hasChatBackend: Bool { !pairedMacs.isEmpty || canAskLocally }
+    var canChat: Bool { presentation.conversation != nil && hasChatBackend }
     var askMac: BrowserLinkedDevice? {
         if let summary = shownChatSummary { return pairedMacs.first { $0.id == summary.hostDeviceID } }
         return pairedMacs.first { $0.id == newChatHostID }
@@ -73,19 +99,11 @@ extension MobileBrowserRootModel {
         set { if let askDraftKey { askStore?.setDraft(newValue, for: askDraftKey) } }
     }
     var quotes: [ChatQuote] { askStore?.quotes(for: shownChatID) ?? [] }
-    var draftAttachments: [BrowserAskAttachment] { askStore?.attachments(for: askDraftKey) ?? [] }
-    var hasDraftAttachments: Bool { !draftAttachments.isEmpty }
-    var isImportingAttachments: Bool {
-        OrbitMobileAskAttachmentImporter.state(for: self).isLoading(for: askDraftKey)
-    }
-    var hasPrompt: Bool { !quotes.isEmpty || !trimmedDraft.isEmpty || hasDraftAttachments }
+    private var hasExtras: Bool { !quotes.isEmpty || askStore?.attachments(for: askDraftKey).isEmpty == false }
+    private var isImportingAttachments: Bool { askWindow.attachments.isLoading(for: askDraftKey) }
+    var hasPrompt: Bool { !trimmedDraft.isEmpty || hasExtras }
     /// The question the shown chat waits on, unless its Space is locked.
-    var pendingQuestion: UserQuestionRequest? {
-        guard let askStore, let id = shownChatID,
-            let thread = askStore.threadMetadata(id), askStore.isVisible(thread)
-        else { return nil }
-        return thread.pendingQuestion
-    }
+    var pendingQuestion: UserQuestionRequest? { shownChat?.pendingQuestion }
     var canSendPrompt: Bool {
         presentation.conversation != nil && presentation.conversation?.pending == nil && hasPrompt
             && !isImportingAttachments && askIsReady
@@ -155,11 +173,14 @@ extension MobileBrowserRootModel {
     }
 
     /// Asks about the page of tab `tabID`, or else of the shown one, in the run there is about it or a new one.
-    func askAboutPage() { askAboutPage(tabID: nil) }
-
-    func askAboutPage(tabID: UUID?) {
+    func askAboutPage(tabID: UUID) {
         guard offersAgents else { return }
-        if let tabID, tabID != shownWebTabID { selectTab(tabID) }
+        if tabID != shownWebTabID { selectTab(tabID) }
+        askAboutPage()
+    }
+
+    func askAboutPage() {
+        guard offersAgents else { return }
         turn(to: pageRunID)
         if shownWebTabID.flatMap(attachableTab) != nil { send(.attachPage(true)) }
     }
@@ -173,7 +194,7 @@ extension MobileBrowserRootModel {
         compose(to: run)
         if !typed.isEmpty { askDraft = askDraft.isEmpty ? typed : "\(askDraft)\n\n\(typed)" }
         // Before the field goes, so the keyboard stays up for the next one.
-        send(.promptWantsFocus(hasChatBackend))
+        send(.promptWantsFocus(canChat))
         send(.close)
         if let run { go(.chat(run)) } else if stage != .agents { go(.agents) }
     }
@@ -198,19 +219,6 @@ extension MobileBrowserRootModel {
     func open(run id: UUID) {
         askStore?.clearRequestedChat()
         go(.chat(id))
-    }
-
-    /// Counts the run whose screen this window drives as seen until that ends, so its Mac notifies nobody of it. The chat
-    /// isn't on screen then to say so itself.
-    func viewDrivenRun() {
-        guard case .drive(let run) = stage, let askStore else { return }
-        let surfaceID = UUID()
-        askStore.setViewedThread(run, forSurface: surfaceID)
-        let stages = Observations { [weak self] in self?.stage }
-        Task {
-            for await stage in stages where stage != .drive(run) { break }
-            askStore.setViewedThread(nil, forSurface: surfaceID)
-        }
     }
 
     // MARK: - Actions - Chats
@@ -249,7 +257,7 @@ extension MobileBrowserRootModel {
         send(
             .send(
                 id: UUID(), text: askDraft, isReady: askIsReady, steers: steers,
-                hasMore: !quotes.isEmpty || hasDraftAttachments))
+                hasMore: hasExtras))
     }
 
     /// Why `files` can't go along to the chat's Mac (or on-device Apple Intelligence), or nil when they can.
@@ -317,13 +325,13 @@ extension MobileBrowserRootModel {
         askStore?.stop(chat.id, turn: turn.id)
     }
 
-    var movedChat: BrowserAskThread? {
+    var movedChatID: UUID? {
         guard let id = presentation.threadID, case .done(let moved) = askStore?.moves[id] else { return nil }
-        return askStore?.thread(moved)
+        return canShow(run: moved) ? moved : nil
     }
     /// The chat Ask shows, or the one its first prompt would start.
-    var askChat: BrowserAskThread? {
-        if let shownChatID { return askStore?.threadMetadata(shownChatID) }
+    private var askChat: BrowserAskThread? {
+        if let shownChat { return shownChat }
         return askStore?.unsavedChat(in: browser.shownSpace?.id, on: newChatHostID)
     }
     /// The agents of the device that answers, with their models.
@@ -343,7 +351,10 @@ extension MobileBrowserRootModel {
         let chosen = provider.models.first { $0.id == modelID } ?? provider.defaultModel
         return (provider, chosen, effortID ?? chosen?.defaultEffortID)
     }
-    var askFolder: AskFolder { AskFolder(hostID: askChat?.hostDeviceID, path: askChat?.workspacePath) }
+    var askFolder: AskFolder {
+        let chat = askChat
+        return AskFolder(hostID: chat?.hostDeviceID, path: chat?.workspacePath)
+    }
     /// Where the Space's new chat starts, as far as the person chose. Nil while a chat shows.
     private var composerDestination: AskComposer.Destination? {
         shownChatID == nil ? askStore?.composers[browser.shownSpace?.id]?.destination : nil
@@ -354,7 +365,7 @@ extension MobileBrowserRootModel {
             guard canAskLocally else { return }
             send(.chooseHost(.thisDevice))
             ensureLocalProvidersLoaded()
-            guard let chat = shownChat else { return askStore.setFolder(AskFolder(), for: composerID) }
+            guard let chat = shownChat else { return askStore.setFolder(AskFolder(), for: askDraftKey) }
             if !chat.isRunning, !chat.hasTurns, chat.hostDeviceID != nil { askStore.setHost(nil, for: chat.id) }
             return
         }
@@ -363,7 +374,7 @@ extension MobileBrowserRootModel {
         guard let chat = shownChat else {
             guard isReachable || askMac?.id == mac else { return }
             if isReachable { send(.chooseHost(.mac(mac))) }
-            return askStore.setFolder(folder, for: composerID)
+            return askStore.setFolder(folder, for: askDraftKey)
         }
         if isReachable, mac != chat.hostDeviceID, !chat.isRunning, !chat.hasTurns {
             askStore.setHost(mac, for: chat.id)
@@ -377,8 +388,8 @@ extension MobileBrowserRootModel {
             askStore.provider(providerID, for: askMac?.id)?.isReady == true
         else { return }
         // The model is one of this Mac's, so the new chat stays there.
-        if shownChat == nil, composerDestination?.folder == nil { askStore.setFolder(askFolder, for: composerID) }
-        askStore.setModel(providerID: providerID, modelID: modelID, effortID: effortID, for: composerID)
+        if shownChat == nil, composerDestination?.folder == nil { askStore.setFolder(askFolder, for: askDraftKey) }
+        askStore.setModel(providerID: providerID, modelID: modelID, effortID: effortID, for: askDraftKey)
     }
     func setPermissions(_ dial: TrustDialMode, on mac: BrowserLinkedDevice) {
         guard let askStore, let current = askStore.settingsSnapshot(for: mac.id)?.permissions, current.dial != dial
@@ -394,8 +405,8 @@ extension MobileBrowserRootModel {
         supportsHandwriting: Bool = UIDevice.current.userInterfaceIdiom == .pad,
         on hostID: UUID?, in askStore: AskSessionStore, afterSubmit: (UUID, UUID) -> Void
     ) -> Bool {
-        if let refusal = askStore.refusal(of: prompt, from: composerID)
-            ?? refusal(of: attachments ?? askStore.filesToSend(from: composerID))
+        if let refusal = askStore.refusal(of: prompt, from: askDraftKey)
+            ?? refusal(of: attachments ?? askStore.filesToSend(from: askDraftKey))
         {
             pages.notices.show(.failure(refusal))
             return false
@@ -428,7 +439,7 @@ extension MobileBrowserRootModel {
         }
     }
 
-    func ensureLocalProvidersLoaded() {
+    private func ensureLocalProvidersLoaded() {
         guard offersAgents, let askStore = ohm?.activate().ask, canAskLocally, askStore.providers.isEmpty,
             !askStore.isRefreshingProviders
         else { return }

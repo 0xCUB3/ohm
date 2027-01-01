@@ -19,7 +19,7 @@ struct VersoAgentsView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if let ask = model.askStore, !model.pairedMacs.isEmpty || model.canAskLocally {
+                if let ask = model.askStore, model.hasChatBackend {
                     list(AskFeed(in: ask, answered: answered), in: ask)
                         .safeAreaInset(edge: .bottom, spacing: 0) {
                             if isComposing, model.canChat, model.shownChatID == nil {
@@ -46,7 +46,6 @@ struct VersoAgentsView: View {
             model.compose(to: nil)
             isComposing = true
         }
-        .onDisappear { model.viewDrivenRun() }
     }
 
     // MARK: - Actions - Subviews

@@ -109,7 +109,7 @@ struct VersoComposer: View {
             .padding(.bottom, 9)
         }
         .padding(.horizontal, 9)
-        .modifier(OrbitMobileGrowingField(minHeight: 48))
+        .frame(minHeight: 48, alignment: .bottom).fixedSize(horizontal: false, vertical: true)
         .clipShape(shape)
         .glassEffect(.regular.interactive(), in: shape)
         .overlay {
@@ -119,7 +119,7 @@ struct VersoComposer: View {
             guard OrbitMobileAskAttachmentImporter.shouldImportAsAttachments(providers, forPaste: false) else {
                 return false
             }
-            OrbitMobileAskAttachmentImporter.state(for: model).importProviders(providers, in: model)
+            model.askWindow.attachments.importProviders(providers, in: model)
             return true
         }
     }

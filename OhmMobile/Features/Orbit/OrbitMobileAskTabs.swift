@@ -1,4 +1,3 @@
-import ObjectiveC
 import OhmCore
 import SwiftUI
 
@@ -6,10 +5,6 @@ import SwiftUI
 @MainActor
 @Observable
 final class OrbitMobileMentionSelection {
-    // MARK: - Static Variables
-
-    private static var associationKey: UInt8 = 0
-
     // MARK: - Variables
 
     var selectedID: UUID?
@@ -17,23 +12,13 @@ final class OrbitMobileMentionSelection {
 
     // MARK: - Actions
 
-    static func state(for model: MobileBrowserRootModel) -> OrbitMobileMentionSelection {
-        if let existing = objc_getAssociatedObject(model, &associationKey) as? OrbitMobileMentionSelection {
-            return existing
-        }
-        let created = OrbitMobileMentionSelection()
-        objc_setAssociatedObject(model, &associationKey, created, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-        return created
-    }
-
-    func visibleTabs(for model: MobileBrowserRootModel, limit: Int = OrbitMobileAskTabs.rowLimit) -> [TabStateModel] {
+    func visibleTabs(for model: MobileBrowserRootModel) -> [TabStateModel] {
         guard !isDismissed else { return [] }
-        return Array(model.mentionedTabs.prefix(limit))
+        return Array(model.mentionedTabs.prefix(4))
     }
 
     func activeTab(for model: MobileBrowserRootModel) -> TabStateModel? {
         let tabs = visibleTabs(for: model)
-        guard !tabs.isEmpty else { return nil }
         return tabs.first { $0.id == selectedID } ?? tabs.first
     }
 
@@ -67,10 +52,6 @@ final class OrbitMobileMentionSelection {
 /// The tabs and quotes a prompt goes with, each with a way to take it out, and while the
 /// person writes `@`, the ones they could mean.
 struct OrbitMobileAskTabs: View {
-    // MARK: - Static Variables
-
-    static let rowLimit = 4
-
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
@@ -82,17 +63,15 @@ struct OrbitMobileAskTabs: View {
     // MARK: - Body
 
     var body: some View {
-        let selection = OrbitMobileMentionSelection.state(for: model)
-        let mentioned = selection.visibleTabs(for: model, limit: Self.rowLimit)
-        let activeID = selection.selectedID ?? mentioned.first?.id
+        let selection = model.askWindow.mentions
+        let mentioned = selection.visibleTabs(for: model)
         let attached = model.attachedTabs
         if !mentioned.isEmpty {
             VStack(spacing: 0) {
                 ForEach(mentioned) { tab in
-                    let isSelected = tab.id == activeID && selection.selectedID != nil
+                    let isSelected = tab.id == selection.selectedID
                     Button {
                         model.attachMentionedTab(tab.id)
-                        selection.reset()
                     } label: {
                         HStack(spacing: 12) {
                             OrbitMobileTabFavicon(tab: tab, favicons: favicons, size: 20, cornerRadius: 5)
@@ -126,7 +105,13 @@ struct OrbitMobileAskTabs: View {
         if !attached.isEmpty || !quotes.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    ForEach(attached) { tab in chip(tab) }
+                    ForEach(attached) { tab in
+                        VersoAttachmentChip(title: tab.displayTitle) {
+                            OrbitMobileTabFavicon(tab: tab, favicons: favicons, size: 16, cornerRadius: 4)
+                        } onRemove: {
+                            model.detachTab(tab.id)
+                        }
+                    }
                     ForEach(quotes) { quote in chip(quote) }
                 }
             }
@@ -168,13 +153,19 @@ struct OrbitMobileAskTabs: View {
             OrbitAskQuoteCommentView(quoting: quoting)
         }
     }
+}
 
-    private func chip(_ tab: TabStateModel) -> some View {
+struct VersoAttachmentChip<Icon: View>: View {
+    let title: String
+    @ViewBuilder let icon: () -> Icon
+    let onRemove: () -> Void
+
+    var body: some View {
         HStack(spacing: 6) {
-            OrbitMobileTabFavicon(tab: tab, favicons: favicons, size: 16, cornerRadius: 4)
-            Text(verbatim: tab.displayTitle).lineLimit(1).frame(maxWidth: 140).fixedSize(
-                horizontal: true, vertical: false)
-            Button("Remove \(tab.displayTitle)", systemImage: "xmark") { model.detachTab(tab.id) }
+            icon()
+            Text(verbatim: title).lineLimit(1).truncationMode(.middle)
+                .frame(maxWidth: 160).fixedSize(horizontal: true, vertical: false)
+            Button("Remove \(title)", systemImage: "xmark", action: onRemove)
                 .labelStyle(.iconOnly)
                 .font(.caption.weight(.semibold))
                 .frame(width: 28, height: 34)

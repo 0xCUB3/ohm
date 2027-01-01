@@ -33,9 +33,8 @@ struct VersoChatView: View {
                 if model.presentation.threadID != run { model.compose(to: run) }
                 composing = run
             }
-            .onChange(of: model.movedChat?.id) { _, moved in if let moved { model.go(.chat(moved)) } }
+            .onChange(of: model.movedChatID) { _, moved in if let moved { model.go(.chat(moved)) } }
             .onChange(of: takeoverID) { _, id in if id != nil { model.go(.drive(run)) } }
-            .onDisappear { model.viewDrivenRun() }
     }
 
     // MARK: - Actions
