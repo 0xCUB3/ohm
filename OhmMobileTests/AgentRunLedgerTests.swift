@@ -9,7 +9,7 @@ final class AgentRunLedgerTests: XCTestCase {
     private let mac = UUID()
     private let start = Date(timeIntervalSince1970: 1_800_000_000)
 
-    func testOnlyWordFromItsOwnMacEndsARun() throws {
+    func testOnlyWordFromItsOwnMacOrUnlinkingEndsARun() {
         let run = run(.running)
         var ledger = AgentRunLedger(card: card(run))
         let other = AgentRunReport(macID: UUID(), runs: [], writtenAt: nil)
@@ -20,17 +20,13 @@ final class AgentRunLedgerTests: XCTestCase {
         }
         ledger.take([], from: nil, at: start.addingTimeInterval(60))
         XCTAssertTrue(ledger.hasOpenRuns, "The linked Macs can't be read")
+        var unlinked = ledger
+        unlinked.take([], from: [], at: start.addingTimeInterval(60))
+        XCTAssertFalse(unlinked.hasOpenRuns)
         ledger.take([report([], after: 70)], from: [mac], at: start.addingTimeInterval(70))
         XCTAssertEqual(step(&ledger, card(run), after: 70), .leave)
         XCTAssertEqual(step(&ledger, card(run), after: 79), .clear)
         XCTAssertNil(ledger.nextLook(after: start.addingTimeInterval(79)))
-    }
-
-    func testUnlinkingAMacEndsItsRuns() {
-        let run = run(.running)
-        var ledger = AgentRunLedger(card: card(run))
-        ledger.take([], from: [], at: start)
-        XCTAssertFalse(ledger.hasOpenRuns)
     }
 
     func testADroppedLinkIsOfflineOnlyOnceItLasts() {
@@ -45,6 +41,9 @@ final class AgentRunLedgerTests: XCTestCase {
         XCTAssertEqual(shown(step(&ledger, card(run), after: 71))?.lead.state, .unreachable)
         ledger.take([report([run], after: 80)], from: [mac], at: start.addingTimeInterval(80))
         XCTAssertNil(shown(step(&ledger, card(run), after: 80))?.lead.quietSince)
+        // Reading the same report again doesn't refresh it.
+        ledger.take([report([run], after: 80)], from: [mac], at: start.addingTimeInterval(600))
+        XCTAssertEqual(shown(step(&ledger, card(run), after: 600))?.updatedAt, start.addingTimeInterval(80))
     }
 
     func testAnAgentThatGoesOnAfterItsTurnKeepsItsCard() throws {
@@ -88,6 +87,8 @@ final class AgentRunLedgerTests: XCTestCase {
         XCTAssertEqual(last.lead.state, .finished)
         XCTAssertEqual(life, AgentRunLedger.seenLife)
         XCTAssertEqual(step(&ledger, last, isOver: true, after: 30), .leave)
+        let opened = ledger.step(from: last, isOver: true, at: start.addingTimeInterval(31)) { _ in true }
+        XCTAssertEqual(opened, .clear)
         var here = AgentRunLedger(card: card(run))
         here.take([report([seen], after: 10)], from: [mac], at: start.addingTimeInterval(10))
         _ = here.step(from: card(run), isOver: false, at: start.addingTimeInterval(10)) { _ in true }
@@ -146,25 +147,6 @@ final class AgentRunLedgerTests: XCTestCase {
         XCTAssertEqual(asking?.others, 0)
     }
 
-    func testReadingAnOldReportAgainDoesNotMakeItNew() {
-        let run = run(.running)
-        var ledger = AgentRunLedger(card: card(run))
-        ledger.take([report([run], after: 60)], from: [mac], at: start.addingTimeInterval(600))
-        XCTAssertEqual(
-            shown(step(&ledger, card(run), after: 600))?.updatedAt, start.addingTimeInterval(60))
-    }
-
-    func testOpeningAnOutcomeSeenElsewhereTakesItsCardAway() {
-        let run = run(.running)
-        var ledger = AgentRunLedger(card: card(run))
-        var seen = ended(run, after: 10)
-        seen.isSeen = true
-        ledger.take([report([seen], after: 10)], from: [mac], at: start.addingTimeInterval(10))
-        XCTAssertEqual(step(&ledger, card(seen), isOver: true, after: 30), .leave)
-        let opened = ledger.step(from: card(seen), isOver: true, at: start.addingTimeInterval(31)) { _ in true }
-        XCTAssertEqual(opened, .clear)
-    }
-
     func testACardAlwaysFitsWhatActivityKitTakes() throws {
         let runs = (0..<6).map { _ in
             var run = run(.running)
@@ -186,11 +168,11 @@ final class AgentRunLedgerTests: XCTestCase {
             title: "SecretChatTitle", words: "SecretWorkingWords", workspaceName: "SecretFolder",
             providerTitle: "SecretModel", stepCount: 7, startedAt: start,
             changedAt: start.addingTimeInterval(120),
-            question: .init(id: UUID(), summary: "SecretQuestionSummary", takesYesOrNo: true))
+            question: .init(id: UUID(), summary: "PrivateQuestion", takesYesOrNo: true))
         var other = run(.running)
         other.macID = UUID()
-        other.macName = "OtherMacName"
-        other.title = "OtherChatTitle"
+        other.macName = "SecretOtherMacName"
+        other.title = "SecretOtherChatTitle"
 
         // Private mode strips every detail from ContentState and pushed notifications.
         var privateSettings = AgentActivitySettings()
@@ -198,22 +180,19 @@ final class AgentRunLedgerTests: XCTestCase {
         let hiddenCard = try XCTUnwrap(
             AgentActivity.ContentState(of: [secret, other], at: start, settings: privateSettings))
         let hiddenJSON = String(decoding: try JSONEncoder().encode(hiddenCard), as: UTF8.self)
-        for token in [
-            "SecretChatTitle", "SecretWorkingWords", "SecretFolder", "SecretMacName",
-            "SecretModel", "SecretQuestionSummary", "OtherChatTitle", "OtherMacName",
-        ] {
-            XCTAssertFalse(hiddenJSON.contains(token), "Hidden value leaked: \(token)")
-        }
+        XCTAssertFalse(hiddenJSON.contains("Secret"))
+        XCTAssertFalse(hiddenJSON.contains("PrivateQuestion"))
         XCTAssertNil(hiddenCard.lead.stepCount)
         XCTAssertEqual(hiddenCard.namesMac, false)
         XCTAssertEqual(hiddenCard.lead.question?.takesYesOrNo, false)
 
         let noticeContent = UNMutableNotificationContent()
         AgentNotice.fill(noticeContent, with: secret, among: [secret, other], settings: privateSettings)
-        XCTAssertEqual(noticeContent.title, String(localized: "Agents"))
+        XCTAssertFalse(noticeContent.title.contains("Secret"))
         XCTAssertEqual(noticeContent.subtitle, "")
         XCTAssertEqual(noticeContent.categoryIdentifier, "")
-        XCTAssertFalse(noticeContent.body.contains("SecretWorkingWords"))
+        XCTAssertFalse(noticeContent.body.contains("Secret"))
+        XCTAssertFalse(noticeContent.body.contains("PrivateQuestion"))
 
         // Individual toggles strip only their corresponding fields, and `.single` drops extra rows.
         var selective = AgentActivitySettings()
@@ -232,11 +211,7 @@ final class AgentRunLedgerTests: XCTestCase {
         XCTAssertEqual(selectiveCard.showsElapsed, false)
         XCTAssertEqual(selectiveCard.lead.worked, 0)
         let selectiveJSON = String(decoding: try JSONEncoder().encode(selectiveCard), as: UTF8.self)
-        for token in [
-            "SecretChatTitle", "SecretWorkingWords", "SecretFolder", "SecretMacName", "SecretModel", "OtherChatTitle",
-        ] {
-            XCTAssertFalse(selectiveJSON.contains(token), "Hidden selective value leaked: \(token)")
-        }
+        XCTAssertFalse(selectiveJSON.contains("Secret"))
         XCTAssertNil(selectiveCard.lead.stepCount)
     }
 

@@ -93,7 +93,10 @@ extension MobileBrowserRootModel {
         return AskOrigin(spaceID: spaceID, chatID: shownChatID, hostID: askChat?.hostDeviceID)
     }
     /// Whose draft the message field holds: the run's, or the Space's for a new one.
-    var askDraftKey: UUID? { offersAgents ? presentation.threadID ?? browser.shownSpace?.id : nil }
+    var askDraftKey: UUID? {
+        guard offersAgents else { return nil }
+        return presentation.threadID == nil ? browser.shownSpace?.id : shownChatID
+    }
     var askDraft: String {
         get { askDraftKey.flatMap { askStore?.draft(for: $0) } ?? "" }
         set { if let askDraftKey { askStore?.setDraft(newValue, for: askDraftKey) } }
@@ -130,8 +133,7 @@ extension MobileBrowserRootModel {
     private var trimmedDraft: String { askDraft.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var askUsesLocal: Bool { shownChatSummary.map { $0.hostDeviceID == nil } ?? (newChatHostID == nil) }
     private var askIsReady: Bool {
-        guard let askStore else { return false }
-        guard askTargetIsReachable else { return false }
+        guard let askStore, askDraftKey != nil, askTargetIsReachable else { return false }
         guard let id = shownChatID else { return true }
         return askStore.sendBlocker(in: askStore.threadMetadataSnapshot(id)) == nil
     }
@@ -274,17 +276,15 @@ extension MobileBrowserRootModel {
     }
 
     func removeDraftAttachment(_ attachment: BrowserAskAttachment) {
-        guard let askStore else { return }
-        let key = askDraftKey
+        guard let askStore, let key = askDraftKey else { return }
         let next = askStore.attachments(for: key).filter { $0.id != attachment.id }
         askStore.setAttachments(next, for: key)
         OrbitMobileAskAttachmentImporter.discardStagedFile(at: attachment.path)
     }
     func ask(_ prompt: BrowserPresentation.Prompt) {
-        guard let askStore, prompt.spaceID == browser.shownSpace?.id,
+        guard let askStore, let key = askDraftKey, prompt.spaceID == browser.shownSpace?.id,
             askUsesLocal ? canAskLocally : askMac != nil
         else { return send(.refused(prompt.id)) }
-        let key = askDraftKey
         let isSent = submitAsk(
             prompt.text, steer: prompt.steers, syncsPageOmission: true,
             on: askMac?.id, in: askStore
@@ -360,7 +360,7 @@ extension MobileBrowserRootModel {
         shownChatID == nil ? askStore?.composers[browser.shownSpace?.id]?.destination : nil
     }
     func chooseFolder(_ folder: AskFolder) {
-        guard let askStore else { return }
+        guard let askStore, let askDraftKey else { return }
         guard let mac = folder.hostID else {
             guard canAskLocally else { return }
             send(.chooseHost(.thisDevice))
@@ -383,7 +383,7 @@ extension MobileBrowserRootModel {
         askStore.setFolder(folder, for: chat.id)
     }
     func chooseModel(providerID: String, modelID: String, effortID: String?) {
-        guard let askStore, shownChat?.isRunning != true else { return }
+        guard let askStore, let askDraftKey, shownChat?.isRunning != true else { return }
         guard askTargetIsReachable,
             askStore.provider(providerID, for: askMac?.id)?.isReady == true
         else { return }
@@ -405,6 +405,7 @@ extension MobileBrowserRootModel {
         supportsHandwriting: Bool = UIDevice.current.userInterfaceIdiom == .pad,
         on hostID: UUID?, in askStore: AskSessionStore, afterSubmit: (UUID, UUID) -> Void
     ) -> Bool {
+        guard let askDraftKey else { return false }
         if let refusal = askStore.refusal(of: prompt, from: askDraftKey)
             ?? refusal(of: attachments ?? askStore.filesToSend(from: askDraftKey))
         {
@@ -413,8 +414,8 @@ extension MobileBrowserRootModel {
         }
         let (currentPage, attaches) = (askPageContext, attachesPage)
         let page = attaches ? currentPage : nil
-        let shownID = shownChat?.id
-        let thread = shownChat ?? startChat(in: askStore, on: hostID)
+        let shown = shownChat
+        let thread = shown ?? startChat(in: askStore, on: hostID)
         if syncsPageOmission, let currentPage, askStore.omitsPage(for: thread.id) == attaches {
             askStore.setOmitsPage(!attaches, address: currentPage.address, for: thread.id)
         }
@@ -434,7 +435,7 @@ extension MobileBrowserRootModel {
             afterSubmit(submittedID, thread.id)
             askStore.show(submittedID)
             // A new run, a side chat and a fork each open.
-            if submittedID != shownID { go(.chat(submittedID)) }
+            if submittedID != shown?.id { go(.chat(submittedID)) }
             return true
         }
     }
