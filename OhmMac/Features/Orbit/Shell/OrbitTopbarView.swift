@@ -37,6 +37,8 @@ struct OrbitTopbarView: View {
 
     let model: BrowserRootModel
     let compact: Bool
+    /// The separate strip that stands in for the Compact toolbar while a split is open.
+    var isCompactFallback = false
     var editor: OrbitCommandPaletteOverlay?
     /// Where the page is in the window, for a strip in the toolbar to center on.
     var page: ClosedRange<CGFloat> = 0...0
@@ -146,7 +148,7 @@ struct OrbitTopbarView: View {
         drag.show(
             .init(
                 model: model, windows: windows, coordinator: windows?.coordinator, closeHold: closeHold,
-                direction: layoutDirection, content: content, metrics: metrics,
+                direction: layoutDirection, content: content, isCompactFallback: isCompactFallback, metrics: metrics,
                 scrollTabs: { position.wrappedValue.scrollTo(x: $0) }))
         return
             Group(content: view)

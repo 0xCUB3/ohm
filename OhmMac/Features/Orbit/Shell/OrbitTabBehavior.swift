@@ -33,13 +33,7 @@ struct OrbitTabBehavior<Accessories: View, FieldItems: View>: ViewModifier {
                 if let audio { Button(audio.title, action: audio.action) }
                 Button("Close Tab", action: close)
             }
-            .modifier(
-                OrbitSidebarTabDrag(
-                    item: isInStrip
-                        ? nil
-                        : BrowserTabDragItem(
-                            tabID: tab.id, spaceID: space.id, profileID: space.profileID, windowID: model.windowID))
-            )
+            .modifier(OrbitSidebarTabDrag(tab: isInStrip ? nil : tab, space: space, model: model))
             .overlay { accessories(audio) }
             .contextMenu {
                 Group {
@@ -90,13 +84,45 @@ extension OrbitTabBehavior where FieldItems == EmptyView {
 
 /// Hands a tab of the sidebar to a drag of the system's. A strip's tab follows the pointer itself.
 private struct OrbitSidebarTabDrag: ViewModifier {
-    let item: BrowserTabDragItem?
+    // MARK: - Variables
+
+    let tab: TabStateModel?
+    let space: SpaceModel
+    let model: BrowserRootModel
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var previousTabID: UUID?
+
+    // MARK: - Body
 
     func body(content: Content) -> some View {
-        if let item {
-            content.draggable(OrbitTabDragTracker.shared.beginDrag(item))
+        if let tab, isEnabled {
+            let item = BrowserTabDragItem(
+                tabID: tab.id, spaceID: space.id, profileID: space.profileID, windowID: model.windowID)
+            content
+                .overlay {
+                    OrbitTabPressArea(sidebarRelease: { previousTabID = nil }) { _ in press(tab) }
+                        .accessibilityHidden(true)
+                }
+                .draggable(beginDrag(item))
         } else {
             content
         }
+    }
+
+    // MARK: - Actions
+
+    private func press(_ tab: TabStateModel) {
+        let selectedID = model.browser.shownTab?.id
+        guard !model.selectedSpaceIsLocked, selectedID != tab.id else {
+            previousTabID = nil
+            return
+        }
+        previousTabID = selectedID
+        OrbitTabActions.select(tab: tab, model: model)
+    }
+
+    private func beginDrag(_ item: BrowserTabDragItem) -> BrowserTabDragItem {
+        defer { previousTabID = nil }
+        return OrbitTabDragTracker.shared.beginDrag(item, restoring: previousTabID, in: model)
     }
 }

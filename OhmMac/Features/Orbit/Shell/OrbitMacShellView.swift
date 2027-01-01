@@ -1809,7 +1809,7 @@ private struct OrbitSeparateStripHost: View {
                 OrbitToolbarAccentBackground.accent(in: model, enabled: usesToolbar && layout.inline)?.toolbarScheme
                 ?? colorScheme
             VStack(spacing: 0) {
-                OrbitTopbarView(model: model, compact: false)
+                OrbitTopbarView(model: model, compact: false, isCompactFallback: layout.inline)
                 Divider()
             }
             .environment(\.colorScheme, scheme)

@@ -10,9 +10,10 @@ import UniformTypeIdentifiers
 final class OrbitTabStripDrag: NSObject {
     // MARK: - Types
 
-    /// A tab the pointer went down on, which a release selects and a move lifts.
+    /// A tab the pointer went down on, which a move lifts.
     private struct Press {
         let tab: TabStateModel
+        let previousTabID: UUID?
         let origin: NSPoint
         weak var window: NSWindow?
         /// What a release does, until the pointer has gone too far for a click.
@@ -29,6 +30,7 @@ final class OrbitTabStripDrag: NSObject {
         let direction: LayoutDirection
         /// The strip before anything is lifted from it.
         let content: OrbitTabStripModel
+        let isCompactFallback: Bool
         var metrics: OrbitTabStripMetrics
         /// Scrolls the tabs to an offset.
         let scrollTabs: @MainActor (CGFloat) -> Void
@@ -147,11 +149,20 @@ final class OrbitTabStripDrag: NSObject {
 
     // MARK: - Actions - Pressing
 
-    /// Follows a press on `tab`. Let go where it went down it is a click.
+    /// Only a click that began on the open pill can edit its address on release.
     func press(_ tab: TabStateModel, with event: NSEvent, click: @escaping @MainActor () -> Void) {
         finish()
+        guard let strip, strip.model.browser.shownSpace?.id == strip.content.space.id,
+            !strip.model.selectedSpaceIsLocked
+        else { return }
         let origin = Self.screenLocation(of: event)
-        press = Press(tab: tab, origin: origin, window: event.window, click: click)
+        // Compact replaces the entire strip when entering or leaving a split. Keep the drag source until release.
+        let changesStrip = tab.splitGroupID == nil ? strip.isCompactFallback : strip.metrics.isCompact
+        let selectedID = strip.model.browser.shownTab?.id
+        let selects = !changesStrip && selectedID != tab.id && OrbitTabPress.selectsOnPress(event)
+        press = Press(
+            tab: tab, previousTabID: selects ? selectedID : nil, origin: origin, window: event.window,
+            click: selects ? nil : click)
         // The tab may change its place, and its view with it, while the mouse is down.
         monitor = NSEvent.addLocalMonitorForEvents(
             matching: [.leftMouseDragged, .leftMouseUp, .leftMouseDown, .mouseMoved, .keyDown]
@@ -160,12 +171,13 @@ final class OrbitTabStripDrag: NSObject {
         }
         let center = NotificationCenter.default
         // In Full Screen the toolbar is in a window of its own, which is never key.
-        for window in [event.window, strip.flatMap { $0.windows?.window(for: $0.model.windowID) }].compactMap({ $0 }) {
+        for window in [event.window, strip.windows?.window(for: strip.model.windowID)].compactMap({ $0 }) {
             center.addObserver(
                 self, selector: #selector(cancel), name: NSWindow.didResignKeyNotification, object: window)
         }
         center.addObserver(
             self, selector: #selector(cancel), name: NSApplication.didResignActiveNotification, object: nil)
+        if selects { click() }
     }
 
     /// - Returns: Whether nothing else should hear of the event.
@@ -200,7 +212,7 @@ final class OrbitTabStripDrag: NSObject {
         }
         guard !isFloating || isCurrent else { return finish() }
         if position.y < -Self.tearDistance || position.y > view.bounds.height + Self.tearDistance {
-            if let event { return tearOff(press.tab, with: event) }
+            if let event { return tearOff(press, with: event) }
             let home = home
             lift?.place = home
         } else if isFloating {
@@ -353,8 +365,9 @@ final class OrbitTabStripDrag: NSObject {
     // MARK: - Actions - Leaving
 
     /// Hands the tab to a drag of the system's, which every window, Split View and the sidebar hear.
-    private func tearOff(_ tab: TabStateModel, with event: NSEvent) {
+    private func tearOff(_ press: Press, with event: NSEvent) {
         guard let strip, let view else { return }
+        let tab = press.tab
         let space = strip.content.space
         let item = BrowserTabDragItem(
             tabID: tab.id, spaceID: space.id, profileID: space.profileID, windowID: strip.model.windowID)
@@ -375,7 +388,7 @@ final class OrbitTabStripDrag: NSObject {
         departed = item
         source = self
         lift = .init(entry: .init(id: tab.id, tabs: [tab]), canPin: canPin, place: nil)
-        OrbitTabDragTracker.shared.beginDrag(item)
+        OrbitTabDragTracker.shared.beginDrag(item, restoring: press.previousTabID, in: strip.model)
         let session = view.beginDraggingSession(with: [dragged], event: event, source: self)
         session.animatesToStartingPositionsOnCancelOrFail = false
     }
