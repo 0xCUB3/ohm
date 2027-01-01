@@ -14,8 +14,6 @@ struct MobileBrowserWindowContext {
     let tabPictures: MobileTabPictures
     /// Whether it opens at its tabs, as when it came from another browser's.
     var startsInOverview = false
-    /// Goes up with each page a link from outside the window opens in it.
-    var shownPages = 0
     var showTabs: (MobileTabsPlace) -> Void = { _ in }
 }
 
@@ -47,6 +45,8 @@ final class MobileBrowserRootModel {
     let askFinder = OrbitAskFinder()
     let askQuoting = OrbitAskQuoting()
     var isWide = false
+    /// A hidden leaf cannot display approvals on behalf of the tab overview.
+    var isAgentsPaneCollapsed = false
     @ObservationIgnored weak var barField: UIView?
     var barScheme: ColorScheme?
     var tabStripHeight: CGFloat = 0
@@ -79,6 +79,8 @@ extension MobileBrowserRootModel {
         if next != lastStage { lastStage = next }
     }
 
+    var showsTabs: Bool { if case .tabs = stage { true } else { false } }
+
     /// Whether the page is on screen, alone or beside its agents.
     var showsPage: Bool {
         switch stage {
@@ -90,7 +92,8 @@ extension MobileBrowserRootModel {
 
     /// What the right leaf of an open book shows: the run or the list the person turned to, or else the page's run.
     var agentsLeaf: VersoStage {
-        switch stage {
+        guard !isAgentsPaneCollapsed else { return stage }
+        return switch stage {
         case .agents, .chat: stage
         case .web, .tabs, .drive: pageRunID.map(VersoStage.chat) ?? .agents
         }
@@ -193,10 +196,6 @@ extension MobileBrowserRootModel {
 // MARK: - Navigation
 
 extension MobileBrowserRootModel {
-    func selectTab(_ id: UUID) {
-        openTab(id, picturing: true)
-    }
-
     func tabs(matching query: String) -> [TabStateModel] {
         guard let space = browser.shownSpace, !selectedSpaceIsLocked else { return [] }
         let words = query.split(whereSeparator: \.isWhitespace)
@@ -272,7 +271,7 @@ extension MobileBrowserRootModel {
         synchronizeSelection()
     }
 
-    private func openTab(_ id: UUID, picturing: Bool) {
+    func selectTab(_ id: UUID, picturing: Bool = true) {
         guard let space = browser.shownSpace, !spaceAccess.isLocked(space), let tab = space.shownTab(id) else {
             return
         }
@@ -359,7 +358,7 @@ extension MobileBrowserRootModel {
 
     func showInPlace(_ tabID: UUID) {
         guard tabID != browser.shownTab?.id else { return }
-        openTab(tabID, picturing: false)
+        selectTab(tabID, picturing: false)
     }
 
     func prepareSplitCardPages() {

@@ -110,17 +110,7 @@ struct VersoSheets: ViewModifier {
                     spaceAccess: spaceAccess)
             }
         case .history, .archive:
-            let history = sheet == .history
-            OrbitMobileLibrarySheet(
-                title: history ? "History" : "Archive", prompt: history ? "Search History" : "Search Archive",
-                notices: pages.notices, isLocked: model.selectedSpaceIsLocked, dismiss: dismiss
-            ) { query in
-                if history {
-                    OrbitMobileHistoryList(model: model, query: query)
-                } else {
-                    OrbitMobileArchiveList(model: model, query: query)
-                }
-            }
+            OrbitMobileLibrarySheet(model: model, source: sheet == .history ? .history : .archive, dismiss: dismiss)
         case .adBlocker:
             OrbitMobileAdBlockerSheet(model: model, dismiss: dismiss)
                 .presentationDetents([.medium, .large])

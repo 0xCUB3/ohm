@@ -23,7 +23,7 @@ final class VersoTabsZoom {
     /// The tab whose page is in flight, so its card is not.
     private(set) var hiddenTabID: UUID?
     /// Whether the cards are on their way out.
-    var isLeaving: Bool { if case .tabs = model.stage { false } else { true } }
+    var isLeaving: Bool { !model.showsTabs }
     var isAtRest: Bool { card == nil && !isLeaving }
 
     // MARK: - Initializers
@@ -36,13 +36,12 @@ final class VersoTabsZoom {
     func open(from frame: CGRect? = nil, velocity: CGSize = .zero) {
         guard model.showsPage else { return }
         finish()
-        if let place = pageFrame, !model.selectedSpaceIsLocked {
+        if let place = pageFrame, let id = model.shownWebTabID, !model.selectedSpaceIsLocked {
             let start = frame?.offsetBy(dx: place.minX, dy: place.minY) ?? place
-            fly(from: start, isCard: false, cornerRadius: cornerRadius * start.width / place.width) {
+            fly(id, from: start, isCard: false, cornerRadius: cornerRadius * start.width / place.width) {
                 showPage(at: start, on: $0)
             }
             self.velocity = CGVector(dx: velocity.width / place.width, dy: velocity.height / place.height)
-            hiddenTabID = model.shownWebTabID
         }
         model.selectedPage.map(model.tabPictures.capture)
         // A lifted page already has the ground of the tabs behind it.
@@ -75,21 +74,26 @@ final class VersoTabsZoom {
         }
         // A Settings tab opens as a sheet over the tabs.
         guard isLeaving, let start, let place = pageFrame, let picture = model.tabPictures[id] else { return }
-        hiddenTabID = id
-        let card = fly(from: start, isCard: true) { $0.show(picture, band: model.tabPictures.band(of: id)) }
+        guard
+            let card = fly(
+                id, from: start, isCard: true,
+                picture: {
+                    $0.show(picture, band: model.tabPictures.band(of: id))
+                })
+        else { return }
         move { [self] in
             placeGrid(isBack: true)
-            card?.closeButton.alpha = 0
-            card?.land(in: place, isCard: false, cornerRadius: cornerRadius)
+            card.closeButton.alpha = 0
+            card.land(in: place, isCard: false, cornerRadius: cornerRadius)
         }
         // The bar comes back as the last of the page goes.
-        animator?.addAnimations({ card?.alpha = 0 }, delayFactor: 0.7)
+        animator?.addAnimations({ card.alpha = 0 }, delayFactor: 0.7)
     }
 
     // MARK: - Actions - Flight
 
     @discardableResult private func fly(
-        from frame: CGRect, isCard: Bool, cornerRadius: CGFloat = OrbitMobileTokens.cardCornerRadius,
+        _ id: UUID, from frame: CGRect, isCard: Bool, cornerRadius: CGFloat = OrbitMobileTokens.cardCornerRadius,
         picture: (OrbitMobileCardFace) -> Void
     ) -> OrbitMobileCardFace? {
         guard !UIAccessibility.isReduceMotionEnabled, let window = pageView?.window else { return nil }
@@ -97,6 +101,7 @@ final class VersoTabsZoom {
         picture(card)
         card.land(in: frame, isCard: isCard, cornerRadius: cornerRadius)
         window.addSubview(card)
+        hiddenTabID = id
         self.card = card
         return card
     }

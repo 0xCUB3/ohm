@@ -55,14 +55,6 @@ final class OrbitWebViewScrollObserver {
         }
     }
 
-    /// Determines whether the bar collapses or expands when the finger lifts.
-    private static func shouldCollapse(velocityY: CGFloat, fraction: CGFloat) -> Bool {
-        if abs(velocityY) > settleVelocityThreshold {
-            return velocityY < 0
-        }
-        return fraction >= 0.5
-    }
-
     private func follow(_ scrollView: UIScrollView) {
         let offset = scrollView.contentOffset.y
         let delta = offset - lastOffsetY
@@ -83,24 +75,20 @@ final class OrbitWebViewScrollObserver {
             var transaction = Transaction()
             transaction.tracksVelocity = true
             withTransaction(transaction) { fraction = next }
-        } else if let current = fraction {
-            settleFromScroll(scrollView, currentFraction: current)
+        } else {
+            settle(scrollView.panGestureRecognizer)
         }
     }
 
     /// Sends the bar the rest of the way once the finger lifts.
     @objc private func fingerMoved(_ recognizer: UIPanGestureRecognizer) {
-        guard let current = fraction, recognizer.state == .ended || recognizer.state == .cancelled else { return }
-        guard let scrollView = observedScrollView else {
-            rest(isCollapsed: Self.shouldCollapse(velocityY: 0, fraction: current))
-            return
-        }
-        settleFromScroll(scrollView, currentFraction: current)
+        if recognizer.state == .ended || recognizer.state == .cancelled { settle(recognizer) }
     }
 
-    private func settleFromScroll(_ scrollView: UIScrollView, currentFraction: CGFloat) {
-        let velocityY = scrollView.panGestureRecognizer.velocity(in: scrollView).y
-        rest(isCollapsed: Self.shouldCollapse(velocityY: velocityY, fraction: currentFraction))
+    private func settle(_ recognizer: UIPanGestureRecognizer) {
+        guard let fraction else { return }
+        let velocity = recognizer.velocity(in: observedScrollView).y
+        rest(isCollapsed: abs(velocity) > Self.settleVelocityThreshold ? velocity < 0 : fraction >= 0.5)
     }
 
     /// Goes the rest of the way, or to where something outside the page wants it.

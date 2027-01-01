@@ -144,10 +144,7 @@ struct VersoTabsView: View {
     private var moreMenu: some View {
         Menu {
             Group {
-                Button("History", systemImage: "clock") { model.send(.present(.history)) }
-                Button("Archive", systemImage: "archivebox") { model.send(.present(.archive)) }
-                Button("Downloads", systemImage: "arrow.down.circle", action: model.presentDownloads)
-                Button("Passwords", systemImage: "key") { model.openSettings(section: .passwords) }
+                OrbitMobileLibraryMenu(model: model).disabled(isLocked)
                 ForEach(model.pairedMacs.filter { $0.isReachable && model.offersAgents }) { mac in
                     OrbitViewScreenButton(macID: mac.id, macName: mac.name, namesMac: true)
                 }

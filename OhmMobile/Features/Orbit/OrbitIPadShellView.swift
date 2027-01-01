@@ -12,7 +12,6 @@ struct OrbitIPadShellView: View {
 
     let model: MobileBrowserRootModel
     let transientBrowsing: BrowserTransientBrowsingCoordinator
-    let hasActiveDownloads: Bool
     /// Whether the address field is up over the bar.
     let isComposing: Bool
     let privateBrowsing: MobilePrivateBrowsingSwitch
@@ -29,9 +28,8 @@ struct OrbitIPadShellView: View {
     private var browser: BrowserStore { model.browser }
     private var zoom: VersoTabsZoom { model.zoom }
     private var isIPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    private var hasActiveDownloads: Bool { !model.selectedUtilityDownloads.isEmpty }
     private var isSpaceLocked: Bool { model.selectedSpaceIsLocked }
-    /// Whether the tabs lie over the page, which have a bar of their own and take the sidebar's room.
-    private var showsTabs: Bool { if case .tabs = model.stage { true } else { false } }
     private var openSpace: SpaceModel? { isSpaceLocked ? nil : browser.shownSpace }
     /// The page's color and toolbar appearance; dark pages keep a dark toolbar and dark mode dims light ones.
     private var ground: (color: Color, scheme: ColorScheme) {
@@ -51,9 +49,9 @@ struct OrbitIPadShellView: View {
     }
     private var columns: Binding<NavigationSplitViewVisibility> {
         Binding(
-            get: { model.showsSidebar && !showsTabs ? .all : .detailOnly },
+            get: { model.showsSidebar && !model.showsTabs ? .all : .detailOnly },
             set: { next in
-                guard !showsTabs else { return }
+                guard !model.showsTabs else { return }
                 if (next != .detailOnly) != model.showsSidebar { model.toggleSidebar() }
             })
     }
@@ -63,7 +61,7 @@ struct OrbitIPadShellView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: columns) {
             sidebar
-                .accessibilityHidden(showsTabs || isComposing)
+                .accessibilityHidden(model.showsTabs || isComposing)
                 .navigationTitle(isSpaceLocked ? String(localized: "Locked") : "")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -85,19 +83,15 @@ struct OrbitIPadShellView: View {
                 }
                 .navigationSplitViewColumnWidth(min: 220, ideal: 280, max: 380)
                 // The tabs have a sidebar button of their own in the same place.
-                .toolbar(removing: showsTabs ? .sidebarToggle : nil)
+                .toolbar(removing: model.showsTabs ? .sidebarToggle : nil)
         } detail: {
             detailContent
         }
         .navigationSplitViewStyle(.balanced)
         .onGeometryChange(for: CGFloat.self, of: \.safeAreaInsets.top) { windowTopInset = $0 }
-        .ignoresSafeArea(showsTabs ? [] : .keyboard)
+        .ignoresSafeArea(model.showsTabs ? [] : .keyboard)
         .overlay {
-            OrbitMobilePeekOverlay(
-                browser: browser, pages: model.pages, coordinator: transientBrowsing,
-                spaceAccess: model.spaceAccess, supportsSplit: true, onPromoted: { model.pages.select() },
-                onAsk: model.askAboutPage
-            ).zIndex(20)
+            OrbitMobilePeekOverlay(model: model, coordinator: transientBrowsing).zIndex(20)
         }
         .onChange(of: model.presentedSplitMembers.map(\.id), initial: true) { _, ids in
             if ids.count > 1 { model.prepareSplitCardPages() }
@@ -126,10 +120,10 @@ struct OrbitIPadShellView: View {
                 }
                 .gesture(OrbitMobilePagePinch(model: model))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .allowsHitTesting(!showsTabs).accessibilityHidden(showsTabs || isComposing)
+                .allowsHitTesting(!model.showsTabs).accessibilityHidden(model.showsTabs || isComposing)
                 .environment(\.orbitPageIsCovered, !model.showsPage || isComposing)
             ZStack {
-                if stripHeight > 0, !showsTabs {
+                if stripHeight > 0, !model.showsTabs {
                     OrbitIPadTabStrip(model: model, entries: entries, pins: pins)
                         .environment(\.colorScheme, ground.scheme)
                         .transition(.opacity.combined(with: .move(edge: .top)))
@@ -138,7 +132,7 @@ struct OrbitIPadShellView: View {
             .animation(
                 OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion),
                 value: OrbitIPadStripState(entries: entries, pins: pins, shownID: browser.shownTab?.id))
-            if showsTabs {
+            if model.showsTabs {
                 VersoTabsView(model: model, privateBrowsing: privateBrowsing)
                     .safeAreaPadding(.top, windowTopInset).ignoresSafeArea(.container, edges: .top)
             }
@@ -146,7 +140,7 @@ struct OrbitIPadShellView: View {
         .onChange(of: stripHeight, initial: true) { _, h in model.tabStripHeight = h }
         .onChange(of: ground.scheme, initial: true) { _, s in model.barScheme = s }
         .background {
-            ground.color.ignoresSafeArea(edges: model.showsSidebar && !showsTabs ? .vertical : .all)
+            ground.color.ignoresSafeArea(edges: model.showsSidebar && !model.showsTabs ? .vertical : .all)
             let extensionSpace = browser.isPrivateBrowsing ? nil : openSpace
             OrbitIPadToolbarExtensionsObserver(
                 browser: browser, space: extensionSpace, profileID: extensionSpace?.profileID,
@@ -163,17 +157,17 @@ struct OrbitIPadShellView: View {
         .toolbarColorScheme(ground.scheme == colorScheme ? nil : ground.scheme, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if !showsTabs {
+            if !model.showsTabs {
                 browserToolbar(entries, pins: pins, isInline: tabLayout.inline && hasSeveralTabs)
             }
         }
-        .toolbar(showsTabs ? .hidden : .visible, for: .navigationBar)
+        .toolbar(model.showsTabs ? .hidden : .visible, for: .navigationBar)
     }
 
     private var sidebar: some View {
         VStack(spacing: 0) {
             if let openSpace {
-                OrbitIPadSpaceList(model: model, space: openSpace)
+                OrbitUnboxedTabListView(model: model, space: openSpace)
                     .frame(maxHeight: .infinity)
             } else if let space = browser.shownSpace {
                 OrbitMobileLockedSpaceView(space: space, spaceAccess: model.spaceAccess)
@@ -308,7 +302,7 @@ struct OrbitIPadShellView: View {
 extension OrbitIPadShellView: Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.model === rhs.model && lhs.transientBrowsing === rhs.transientBrowsing
-            && lhs.privateBrowsing === rhs.privateBrowsing && lhs.hasActiveDownloads == rhs.hasActiveDownloads
+            && lhs.privateBrowsing === rhs.privateBrowsing
             && lhs.isComposing == rhs.isComposing && lhs.showsAgents == rhs.showsAgents
     }
 }
@@ -426,6 +420,24 @@ private struct OrbitIPadTabEntry: Identifiable {
         return shown.isEmpty ? open : shown + open
     }
 
+    @ViewBuilder func item(
+        in model: MobileBrowserRootModel, held: Binding<UUID?>,
+        compactWidth: CGFloat? = nil, isComposing: Bool = false
+    ) -> some View {
+        let compact = compactWidth != nil
+        if let folder {
+            OrbitIPadFolderTab(folder: folder, tabs: tabs, model: model, standsAlone: compact)
+        } else if let tab = tabs.first {
+            let button = OrbitIPadTab(
+                tab: tab, model: model, isActive: tab.id == model.browser.shownTab?.id,
+                showsTitle: compactWidth.map { $0 > 76 } ?? true, standsAlone: compact
+            )
+            .equatable()
+            .modifier(OrbitMobileTabReorder(tab: tab, browser: model.browser, heldID: held))
+            if compact { button.modifier(OrbitMobileFieldHandover(progress: isComposing ? 1 : 0)) } else { button }
+        }
+    }
+
     static func scroll(
         _ scroll: ScrollViewProxy, to id: UUID?, from old: UUID?, in entries: [Self], reduceMotion: Bool
     ) {
@@ -463,7 +475,7 @@ private struct OrbitIPadTabStrip: View {
                                 index < entries.count - 1
                                 && !entry.contains(shownID)
                                 && !entries[index + 1].contains(shownID)
-                            entryView(entry, shownID: shownID)
+                            entry.item(in: model, held: $heldTabID)
                                 .overlay(alignment: .trailing) {
                                     if showsDivider {
                                         Rectangle()
@@ -491,15 +503,7 @@ private struct OrbitIPadTabStrip: View {
         }
         .padding(.horizontal, 10).frame(height: OrbitMobileTokens.ipadTabStripHeight, alignment: .top)
     }
-    @ViewBuilder private func entryView(_ entry: OrbitIPadTabEntry, shownID: UUID?) -> some View {
-        if let folder = entry.folder {
-            OrbitIPadFolderTab(folder: folder, tabs: entry.tabs, model: model)
-        } else if let tab = entry.tabs.first {
-            OrbitIPadTab(tab: tab, model: model, isActive: tab.id == shownID)
-                .equatable()
-                .modifier(OrbitMobileTabReorder(tab: tab, browser: model.browser, heldID: $heldTabID))
-        }
-    }
+
 }
 
 /// Safari's compact tabs: the shown one is the address field, and the others stand beside it in the toolbar.
@@ -535,15 +539,8 @@ private struct OrbitIPadCompactTabs: View {
                         Group {
                             if isShown {
                                 field.frame(width: fieldWidth)
-                            } else if let folder = entry.folder {
-                                OrbitIPadFolderTab(folder: folder, tabs: entry.tabs, model: model, standsAlone: true)
-                            } else if let tab = entry.tabs.first {
-                                OrbitIPadTab(tab: tab, model: model, showsTitle: width > 76, standsAlone: true)
-                                    .equatable()
-                                    .modifier(
-                                        OrbitMobileTabReorder(tab: tab, browser: model.browser, heldID: $heldTabID)
-                                    )
-                                    .modifier(OrbitMobileFieldHandover(progress: isComposing ? 1 : 0))
+                            } else {
+                                entry.item(in: model, held: $heldTabID, compactWidth: width, isComposing: isComposing)
                             }
                         }
                         .frame(width: isShown ? nil : width).id(entry.id).transition(.opacity)

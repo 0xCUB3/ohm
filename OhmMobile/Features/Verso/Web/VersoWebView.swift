@@ -50,10 +50,7 @@ struct VersoWebView: View {
                     .frame(maxHeight: .infinity, alignment: .bottom)
                     .animation(OrbitMobileTokens.contentMotion) { $0.opacity(drag.phase == .lifted ? 0 : 1) }
             }
-            OrbitMobilePeekOverlay(
-                browser: model.browser, pages: model.pages, coordinator: transientBrowsing,
-                spaceAccess: model.spaceAccess, supportsSplit: false, onPromoted: { model.pages.select() },
-                onAsk: model.askAboutPage)
+            OrbitMobilePeekOverlay(model: model, coordinator: transientBrowsing)
         }
         .onGeometryChange(for: CGFloat.self, of: \.containerCornerInsets.topLeading.height) { controlsHeight = $0 }
         .background {

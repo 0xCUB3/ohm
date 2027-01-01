@@ -21,7 +21,6 @@ final class OrbitMobileOverviewGridController: UIViewController {
 
     private struct Listing: Equatable {
         let place: MobileTabsPlace
-        let isLocked: Bool
         let query: String
     }
 
@@ -37,19 +36,12 @@ final class OrbitMobileOverviewGridController: UIViewController {
     private(set) lazy var collectionView = UICollectionView(frame: .zero, collectionViewLayout: makeLayout())
     private(set) lazy var dataSource = makeDataSource()
     private(set) var openTabs: [TabStateModel] = [] {
-        didSet {
-            var byID: [UUID: TabStateModel] = [:]
-            byID.reserveCapacity(openTabs.count)
-            for tab in openTabs where byID[tab.id] == nil { byID[tab.id] = tab }
-            openTabsByID = byID
-        }
+        didSet { openTabsByID = Dictionary(openTabs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) }
     }
     private var openTabsByID: [UUID: TabStateModel] = [:]
     private var savedEntries: [UUID: OrbitMobileTabListRow.Entry] = [:]
     private var devices: [UUID: DeviceTabs] = [:]
     private var listing: Listing?
-    private var lastVisibilityLeaving: Bool?
-    private var lastVisibilityLocked: Bool?
     private var hasLaidOut = false
     private lazy var backgroundTap = UITapGestureRecognizer(target: self, action: #selector(closeOverview))
     private lazy var spaceSwipe = UIPanGestureRecognizer(target: self, action: #selector(stepSpace))
@@ -106,21 +98,20 @@ final class OrbitMobileOverviewGridController: UIViewController {
     /// A hidden view stays in the accessibility tree that automation reads, so a locked Space's tabs leave the window.
     func applyVisibility() {
         guard isViewLoaded else { return }
-        let isLocked = model.selectedSpaceIsLocked
-        let hidesAX = host.isLeaving
-        if lastVisibilityLeaving == hidesAX, lastVisibilityLocked == isLocked { return }
-        lastVisibilityLeaving = hidesAX
-        lastVisibilityLocked = isLocked
-        if isLocked {
+        if model.selectedSpaceIsLocked {
+            guard collectionView.superview != nil else { return }
             clearSnapshot()
             collectionView.removeFromSuperview()
             return
         }
+        let hidesAX = host.isLeaving
         if collectionView.superview == nil {
             // Placed by bounds and centre, as the zoom may have it scaled.
             collectionView.bounds.size = view.bounds.size
             collectionView.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
             view.addSubview(collectionView)
+        } else if view.accessibilityElementsHidden == hidesAX {
+            return
         }
         view.isUserInteractionEnabled = !hidesAX
         view.accessibilityElementsHidden = hidesAX
@@ -139,9 +130,7 @@ final class OrbitMobileOverviewGridController: UIViewController {
         openTabs = []
         savedEntries = [:]
         devices = [:]
-        if dataSource.snapshot().numberOfItems > 0 || dataSource.snapshot().numberOfSections > 0 {
-            dataSource.apply(NSDiffableDataSourceSnapshot<Section, Item>(), animatingDifferences: false)
-        }
+        dataSource.apply(.init(), animatingDifferences: false)
     }
 
     override func updateProperties() {
@@ -149,7 +138,7 @@ final class OrbitMobileOverviewGridController: UIViewController {
         applyVisibility()
         guard !model.selectedSpaceIsLocked, !isDragging else { return }
         let next = Listing(
-            place: model.place, isLocked: model.selectedSpaceIsLocked,
+            place: model.place,
             query: query.trimmingCharacters(in: .whitespacesAndNewlines))
         let previous = listing
         listing = next
@@ -187,7 +176,7 @@ final class OrbitMobileOverviewGridController: UIViewController {
             snapshot.appendSections([section])
             snapshot.appendItems(items)
         }
-        guard let space = model.browser.shownSpace, !listing.isLocked else {
+        guard let space = model.browser.shownSpace else {
             openTabs = []
             return snapshot
         }
@@ -216,8 +205,7 @@ final class OrbitMobileOverviewGridController: UIViewController {
                 cell.setPrivacyHidden(true)
                 return
             }
-            cell.show(tab, in: model, host: host) { [weak self] step in self?.moving(id, by: step) }
-            if host.isLeaving { cell.setPrivacyHidden(true) }
+            cell.show(tab, in: model) { [weak self] step in self?.moving(id, by: step) }
         }
         let row = UICollectionView.CellRegistration<UICollectionViewCell, Item> { [unowned self] cell, path, item in
             let hidesContent = model.selectedSpaceIsLocked
@@ -257,12 +245,13 @@ final class OrbitMobileOverviewGridController: UIViewController {
     }
 
     @ViewBuilder private func row(for item: Item, in section: Section?) -> some View {
-        let show = { [host] (id: UUID) in host.close(to: id) }
         switch item {
-        case .favorites: OrbitFavoritesGridView(model: model, onSelect: show)
+        case .favorites: OrbitFavoritesGridView(model: model, onSelect: { [host] in host.close(to: $0) })
         case .saved(let id):
             if let entry = savedEntries[id], let space = model.browser.shownSpace {
-                OrbitMobileTabListRow(entry: entry, model: model, space: space, onSelectTab: show)
+                OrbitMobileTabListRow(entry: entry, model: model, space: space, placement: .overview)
+                    .frame(maxWidth: OrbitMobileAskConversation.readingWidth, alignment: .leading)
+                    .frame(maxWidth: .infinity)
             }
         case .deviceTab(let id):
             if let sync, let device = section.flatMap(device(in:)), let tab = device.tabs.first(where: { $0.id == id })
@@ -308,9 +297,7 @@ final class OrbitMobileOverviewGridController: UIViewController {
     }
 
     private func slideIn(forward: Bool) {
-        guard !UIAccessibility.isReduceMotionEnabled,
-            host.isAtRest
-        else { return }
+        guard !UIAccessibility.isReduceMotionEnabled, host.isAtRest else { return }
         let sign: CGFloat = view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? -1 : 1
         collectionView.transform = CGAffineTransform(
             translationX: view.bounds.width * (forward ? 0.3 : -0.3) * sign, y: 0)

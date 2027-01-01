@@ -35,13 +35,11 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
     private let swipe = UIPanGestureRecognizer()
     private var tab: TabStateModel?
     private weak var model: MobileBrowserRootModel?
-    private weak var host: VersoTabsZoom?
     /// Moves the card by so many places, or answers nil where there is none.
     private var move: (Int) -> (() -> Void)? = { _ in nil }
 
     private var isPrivacyHidden = false
 
-    private var isOutOfSight: Bool { host?.isLeaving != false }
     private var canClose: Bool { tab?.placement.isDurable == false }
 
     // MARK: - Initializers
@@ -85,7 +83,6 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
         labelFavicon.cancelPendingFetch()
         tab = nil
         model = nil
-        host = nil
         move = { _ in nil }
         isPrivacyHidden = false
         clearPrivacyContent()
@@ -105,17 +102,21 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
         titleLabel.isHidden = true
         titleLabel.text = nil
         speaker.isHidden = true
+        if model?.selectedSpaceIsLocked == true { face.show(nil) }
+        clearAccessibility()
+    }
+
+    private func clearAccessibility() {
         isAccessibilityElement = false
         accessibilityElementsHidden = true
         accessibilityLabel = nil
         accessibilityValue = nil
         accessibilityTraits = .none
         accessibilityCustomActions = nil
-        if model?.selectedSpaceIsLocked == true { face.show(nil) }
     }
 
     func show(
-        _ tab: TabStateModel, in model: MobileBrowserRootModel, host: VersoTabsZoom,
+        _ tab: TabStateModel, in model: MobileBrowserRootModel,
         move: @escaping (Int) -> (() -> Void)?
     ) {
         if self.tab?.id != tab.id {
@@ -124,9 +125,8 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
             card.layer.removeAllAnimations()
             slide(to: 0)
         }
-        (self.tab, self.model, self.host, self.move) = (tab, model, host, move)
-        isPrivacyHidden = model.selectedSpaceIsLocked || isOutOfSight
-        setNeedsUpdateProperties()
+        (self.tab, self.model, self.move) = (tab, model, move)
+        setPrivacyHidden(model.selectedSpaceIsLocked || model.zoom.isLeaving)
     }
 
     override func updateProperties() {
@@ -136,7 +136,6 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
             return
         }
         let isLocked = model.selectedSpaceIsLocked
-        let hidesAX = isPrivacyHidden || isLocked || isOutOfSight
         if isLocked {
             clearPrivacyContent()
             face.closeButton.isHidden = true
@@ -156,7 +155,7 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
         }
         let isShown = tab.id == model.browser.shownTab?.id
         face.isSelected = isShown
-        face.isHidden = tab.id == host?.hiddenTabID
+        face.isHidden = tab.id == model.zoom.hiddenTabID
         face.closeButton.isHidden = !canClose
         swipe.isEnabled = canClose
 
@@ -177,13 +176,8 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
             speaker.image = UIImage(systemName: audio.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
         }
 
-        if hidesAX {
-            isAccessibilityElement = false
-            accessibilityElementsHidden = true
-            accessibilityLabel = nil
-            accessibilityValue = nil
-            accessibilityTraits = .none
-            accessibilityCustomActions = nil
+        if isPrivacyHidden || model.zoom.isLeaving {
+            clearAccessibility()
             return
         }
         isAccessibilityElement = true

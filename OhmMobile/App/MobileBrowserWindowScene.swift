@@ -160,40 +160,24 @@ struct MobileBrowserWindowScene: View {
             }
     }
 
-    @ViewBuilder
     private var browserSurface: some View {
-        if workspaceKind.isPrivate {
-            MobileBrowserRootView(
-                browser: model.privateBrowser,
-                pages: model.privatePages,
-                dataDeleter: model.privatePages,
-                transientBrowsing: model.privateTransientBrowsing,
-                spaceAccess: model.spaceAccess,
-                windowState: model.windowState,
-                startupBehavior: .lastActiveTab,
-                window: windowContext,
-                togglePrivateBrowsing: togglePrivateBrowsing
-            )
-        } else {
-            MobileBrowserRootView(
-                browser: model.browser,
-                pages: model.pages,
-                dataDeleter: model.pageStoreRegistry,
-                transientBrowsing: model.transientBrowsing,
-                spaceAccess: model.spaceAccess,
-                windowState: model.windowState,
-                startupBehavior: model.startupBehavior,
-                window: windowContext,
-                togglePrivateBrowsing: togglePrivateBrowsing,
-                openInPrivateBrowsing: openInPrivateBrowsing
-            )
-        }
-    }
-
-    private var windowContext: MobileBrowserWindowContext {
-        MobileBrowserWindowContext(
-            spaces: model.browser, tabPictures: model.tabPictures, startsInOverview: startsInOverview,
-            shownPages: shownPages, showTabs: showTabs)
+        let isPrivate = workspaceKind.isPrivate
+        return MobileBrowserRootView(
+            model: MobileBrowserRootModel(
+                browser: isPrivate ? model.privateBrowser : model.browser,
+                pages: isPrivate ? model.privatePages : model.pages,
+                spaceAccess: model.spaceAccess, windowState: model.windowState,
+                startupBehavior: isPrivate ? .lastActiveTab : model.startupBehavior,
+                window: MobileBrowserWindowContext(
+                    spaces: model.browser, tabPictures: model.tabPictures, startsInOverview: startsInOverview,
+                    showTabs: showTabs)),
+            dataDeleter: isPrivate ? model.privatePages : model.pageStoreRegistry,
+            transientBrowsing: isPrivate ? model.privateTransientBrowsing : model.transientBrowsing,
+            shownPages: shownPages, togglePrivateBrowsing: togglePrivateBrowsing,
+            openInPrivateBrowsing: isPrivate ? nil : { openInPrivateBrowsing($0) }
+        )
+        // Each workspace owns a separate root model, including its presentation and page selection.
+        .id(isPrivate)
     }
 
     /// Goes from one workspace's tabs to the other's. The tab overview is the

@@ -90,18 +90,16 @@ extension MobileBrowserRootModel {
     /// opens as a sheet over the shown one.
     func showNeighbor(_ direction: Int) -> Bool {
         let tabs = webTabs
-        let canAddTab = canAddTab(after: tabs)
-        guard let target = neighbor(direction, in: tabs) else {
-            guard direction > 0, canAddTab else { return false }
-            openNewTab()
-            // Wherever new tabs go, this one is where the finger went for it.
-            let moved = browser.shownTab.map { browser.moveTab($0.id, to: .current) } == true
-            followSelection()
-            return moved
+        let target = neighbor(direction, in: tabs)
+        guard target != nil || direction > 0 && canAddTab(after: tabs) else { return false }
+        defer { followSelection() }
+        if let target {
+            showInPlace(target.id)
+            return browser.shownTab?.id == target.id
         }
-        showInPlace(target.id)
-        followSelection()
-        return browser.shownTab?.id == target.id
+        openNewTab()
+        // Wherever new tabs go, this one is where the finger went for it.
+        return browser.shownTab.map { browser.moveTab($0.id, to: .current) } == true
     }
 
     /// Brings up the find bar, looking for `text` when given.

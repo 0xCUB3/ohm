@@ -39,17 +39,13 @@ struct OrbitMobileStagePage: View {
         return ZStack {
             color(of: page, in: tab).ignoresSafeArea()
             if !isPictured || hasPaintedPage, isShown || page != nil || tab?.surface != .webPage {
-                OrbitMobilePageCardView(
-                    model: model, tab: tab, page: page, bottomOverlayInset: yieldsBottom ? 0 : bottomInset,
-                    systemSafeAreaTop: topInset,
-                    systemSafeAreaBottom: yieldsBottom ? 0 : safeArea.bottom
-                )
-                .padding(.top, page == nil ? topInset : 0)
-                .padding(.leading, safeArea.leading).padding(.trailing, safeArea.trailing)
-                .ignoresSafeArea(.all, edges: .bottom)
-                .allowsHitTesting(isShown)
-                .environment(\.orbitPageIsCovered, isCovered || !isShown)
-                .transition(.identity)
+                OrbitMobilePageCardView(model: model, tab: tab, page: page, viewport: viewport(yieldsBottom))
+                    .padding(.top, page == nil ? topInset : 0)
+                    .padding(.leading, safeArea.leading).padding(.trailing, safeArea.trailing)
+                    .ignoresSafeArea(.all, edges: .bottom)
+                    .allowsHitTesting(isShown)
+                    .environment(\.orbitPageIsCovered, isCovered || !isShown)
+                    .transition(.identity)
             }
             if awaitsPage, let tab {
                 placeholder(for: tab).zIndex(1).transition(
@@ -60,6 +56,15 @@ struct OrbitMobileStagePage: View {
     }
 
     // MARK: - Actions - Subviews
+
+    private func viewport(_ yieldsBottom: Bool) -> MobileBrowserPageViewport {
+        let bottom = yieldsBottom ? 0 : safeArea.bottom
+        let chrome = yieldsBottom ? 0 : bottomInset
+        guard topInset > 0 || bottom > 0 || chrome > 0 else { return .inline }
+        return .init(
+            obscuresSystemSafeAreas: true,
+            systemSafeAreaInsets: .init(top: topInset, left: 0, bottom: bottom, right: 0), bottomChromeHeight: chrome)
+    }
 
     private func placeholder(for tab: TabStateModel) -> some View {
         Color(uiColor: .systemBackground)
@@ -130,20 +135,14 @@ struct OrbitIPadSplitStage: View {
     var body: some View {
         GeometryReader { proxy in
             let totalWidth = max(1, proxy.size.width - OrbitMobileTokens.ipadSplitGap)
-            let minPane = min(200, totalWidth / 2)
-            let range =
-                totalWidth > minPane * 2
-                ? max(0.28, minPane / totalWidth)...min(0.72, (totalWidth - minPane) / totalWidth) : 0.5...0.5
+            let least = min(0.5, max(0.28, 200 / totalWidth))
+            let range = least...(1 - least)
             let storedRatio = clamp(CGFloat(splitRatio), to: range)
             let isDragging = drag?.isLockedHorizontal == true
             let canUnsplit = groupCount(containing: members[0].id) == 2 && !model.selectedSpaceIsLocked
-            let activeRatio =
-                drag.flatMap { $0.isLockedHorizontal ? ($0.isSnappedToCenter ? 0.5 : $0.displayedFraction) : nil }
-                .map { clamp($0, to: range) } ?? storedRatio
-            let leadingWidth = max(minPane, min(totalWidth - minPane, totalWidth * activeRatio))
-            let trailingWidth = max(minPane, totalWidth - leadingWidth)
-            let effectiveRatio = leadingWidth / (leadingWidth + trailingWidth)
-            let armedEdge = isDragging ? drag?.armedEdge : nil
+            let ratio = clamp(drag?.displayedFraction ?? storedRatio, to: range)
+            let leadingWidth = totalWidth * ratio
+            let armedEdge = drag?.armedEdge
 
             HStack(spacing: 0) {
                 paneCard(members[0], width: leadingWidth, dimmed: armedEdge == .leading)
@@ -159,7 +158,7 @@ struct OrbitIPadSplitStage: View {
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isDragging)
                     .contentShape(Rectangle().inset(by: -8)).hoverEffect(.highlight).zIndex(5)
                     .accessibilityElement().accessibilityLabel(Text("Resize Split Panes"))
-                    .accessibilityValue(Text("\(Int((effectiveRatio * 100).rounded()))%"))
+                    .accessibilityValue(Text("\(Int((ratio * 100).rounded()))%"))
                     .accessibilityAdjustableAction { direction in
                         let delta: Double =
                             switch direction {
@@ -168,7 +167,7 @@ struct OrbitIPadSplitStage: View {
                             @unknown default: 0
                             }
                         guard delta != 0 else { return }
-                        let current = Double(effectiveRatio)
+                        let current = Double(ratio)
                         let next = Double(clamp(CGFloat(current + delta), to: range))
                         guard abs(next - current) > 0.001 else { return }
                         withAnimation(reduceMotion ? nil : OrbitMobileTokens.tabMotion) { splitRatio = next }
@@ -184,7 +183,7 @@ struct OrbitIPadSplitStage: View {
                     .sensoryFeedback(.alignment, trigger: equalizeCount)
                     .sensoryFeedback(.selection, trigger: isDragging && drag?.isSnappedToCenter == true) { $1 && !$0 }
                     .sensoryFeedback(.selection, trigger: armedEdge) { $1 != nil && $1 != $0 }
-                paneCard(members[1], width: trailingWidth, dimmed: armedEdge == .trailing)
+                paneCard(members[1], width: totalWidth - leadingWidth, dimmed: armedEdge == .trailing)
             }
         }
     }
@@ -284,11 +283,7 @@ private struct OrbitIPadSplitCard: View {
 struct OrbitMobilePagePinch: UIGestureRecognizerRepresentable {
     // MARK: - Variables
 
-    let page: MobileBrowserPage?
-    let canOpen: () -> Bool
-    let follow: (_ scale: CGFloat) -> Void
-    let end: (_ speed: CGFloat) -> Void
-    let cancel: () -> Void
+    let model: MobileBrowserRootModel
 
     // MARK: - Actions
 
@@ -301,15 +296,20 @@ struct OrbitMobilePagePinch: UIGestureRecognizerRepresentable {
     }
 
     func updateUIGestureRecognizer(_ recognizer: UIPinchGestureRecognizer, context: Context) {
-        context.coordinator.scrollView = page?.webView.scrollView
-        context.coordinator.canOpenOverview = canOpen()
+        context.coordinator.scrollView = model.selectedPage?.webView.scrollView
+        context.coordinator.canOpenOverview = model.showsPage && !model.selectedSpaceIsLocked
     }
 
     func handleUIGestureRecognizerAction(_ recognizer: UIPinchGestureRecognizer, context: Context) {
+        let drag = model.zoom.drag
         switch recognizer.state {
-        case .began, .changed: follow(recognizer.scale)
-        case .ended: end(recognizer.velocity)
-        case .cancelled, .failed: cancel()
+        case .began, .changed: drag.pinch(to: recognizer.scale, in: model)
+        case .ended:
+            let speed = recognizer.velocity * drag.window.height * VersoPagePlacement.shrinkHeights
+            if let frame = drag.end(velocity: CGSize(width: 0, height: speed), in: model) {
+                model.zoom.open(from: frame)
+            }
+        case .cancelled, .failed: drag.cancel()
         default: break
         }
     }
@@ -335,19 +335,5 @@ struct OrbitMobilePagePinch: UIGestureRecognizerRepresentable {
             if let scrollView { return otherGestureRecognizer === scrollView.pinchGestureRecognizer }
             return otherGestureRecognizer is UIPinchGestureRecognizer
         }
-    }
-}
-
-extension OrbitMobilePagePinch {
-    /// Pinches the window's page into its tabs.
-    init(model: MobileBrowserRootModel) {
-        let (zoom, drag) = (model.zoom, model.zoom.drag)
-        self.init(
-            page: model.selectedPage, canOpen: { model.showsPage && !model.selectedSpaceIsLocked },
-            follow: { drag.pinch(to: $0, in: model) },
-            end: { speed in
-                let velocity = CGSize(width: 0, height: speed * drag.window.height * VersoPagePlacement.shrinkHeights)
-                if let frame = drag.end(velocity: velocity, in: model) { zoom.open(from: frame) }
-            }, cancel: { drag.cancel() })
     }
 }

@@ -44,7 +44,7 @@ struct VersoBook: View {
         HStack(spacing: 0) {
             OrbitIPadShellView(
                 model: model, transientBrowsing: transientBrowsing,
-                hasActiveDownloads: !model.selectedUtilityDownloads.isEmpty, isComposing: isComposing,
+                isComposing: isComposing,
                 privateBrowsing: privateBrowsing, showsAgents: isOpen, toggleAgents: toggleAgents
             )
             .equatable()
@@ -59,6 +59,7 @@ struct VersoBook: View {
         }
         .background(Color(uiColor: OrbitMobileTokens.canvas).ignoresSafeArea())
         .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
+        .onChange(of: showsAgents, initial: true) { _, shown in model.isAgentsPaneCollapsed = !shown }
         // A request from the address field, a notification or a compact window must reveal its destination.
         .onChange(of: model.isAtAgents, initial: true) { _, requested in
             if requested { showsAgents = true }

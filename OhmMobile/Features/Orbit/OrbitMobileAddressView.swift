@@ -172,8 +172,8 @@ struct OrbitMobileAddressView: View {
     @ViewBuilder private var libraryContent: some View {
         switch library {
         case .startPage: OrbitMobileEmptyView(model: model) { model.send(.close) }
-        case .history: OrbitMobileHistoryList(model: model, showsClearInToolbar: false)
-        case .archive: OrbitMobileArchiveList(model: model)
+        case .history: OrbitMobileLibraryList(model: model, source: .history, showsClearInToolbar: false)
+        case .archive: OrbitMobileLibraryList(model: model, source: .archive)
         }
     }
 
