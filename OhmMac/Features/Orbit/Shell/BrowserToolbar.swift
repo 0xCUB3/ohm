@@ -836,7 +836,7 @@ struct BrowserToolbarMenuItems: View {
 
     var body: some View {
         Group {
-            BrowserLayoutPicker(layout: $layout)
+            BrowserLayoutPicker(layout: BrowserTabLayout.selection(for: $layout))
             Button("Customize Toolbar…", systemImage: "rectangle.topthird.inset.filled") {
                 NSApp.keyWindow?.runToolbarCustomizationPalette(nil)
             }

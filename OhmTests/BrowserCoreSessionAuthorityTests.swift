@@ -1,10 +1,43 @@
 import Foundation
+import SwiftUI
 import XCTest
 
 @testable import Ohm
 
 @MainActor
 final class BrowserCoreSessionAuthorityTests: XCTestCase {
+
+    func testNewTabPositionSurvivesRelaunchUntilTheTabOrientationChanges() async throws {
+        let first = try BrowserStoredSessionHarness(seed: nil)
+        let preferences = BrowserAppPreferenceStore()
+        var layout = BrowserTabLayout.standard
+        let selection = BrowserTabLayout.selection(
+            for: Binding(get: { layout }, set: { layout = $0 }), preferences: preferences)
+        preferences.bind(to: first.store, initialNewTabPosition: layout.defaultNewTabPosition)
+        XCTAssertEqual(preferences.newTabPosition, .bottom)
+
+        preferences.newTabPosition = .top
+        selection.wrappedValue = .compact
+        XCTAssertEqual(first.store.makeWindowStore().workspaceModel?.appPreferences?.newTabPosition, .top)
+        let second = try await first.relaunch()
+        preferences.bind(to: second.store, initialNewTabPosition: layout.defaultNewTabPosition)
+        XCTAssertEqual(preferences.newTabPosition, .top)
+        XCTAssertEqual(
+            layout.title(for: preferences.newTabPosition, layoutDirection: .rightToLeft),
+            layout.title(for: .bottom, layoutDirection: .leftToRight))
+
+        preferences.newTabPosition = .bottom
+        selection.wrappedValue = .vertical
+        XCTAssertEqual(preferences.newTabPosition, .top)
+        preferences.newTabPosition = .bottom
+        let third = try await second.relaunch()
+        preferences.bind(to: third.store, initialNewTabPosition: layout.defaultNewTabPosition)
+        XCTAssertEqual(preferences.newTabPosition, .bottom)
+
+        preferences.newTabPosition = .top
+        selection.wrappedValue = .standard
+        XCTAssertEqual(preferences.newTabPosition, .bottom)
+    }
 
     func testDeletionIntentSurvivesAdapterFailureAndRestartThenCommitsItsTombstoneWithTheSession() async throws {
         let target = SessionState.Seed.preview.spaces[0]

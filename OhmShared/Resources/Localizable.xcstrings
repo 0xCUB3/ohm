@@ -5801,6 +5801,7 @@
       }
     },
     "Leave this page?": {},
+    "Left": {},
     "Left out: %@ (%lld)": {
       "localizations": {
         "en": {
@@ -8937,6 +8938,7 @@
     },
     "Rewound to Earlier Message": {},
     "Ribbon": {},
+    "Right": {},
     "Ring": {
       "extractionState": "manual"
     },

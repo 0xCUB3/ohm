@@ -133,7 +133,8 @@ final class BrowserMacApplication {
         BrowserPlatformDownloadPreferences.configure(core: core)
         let browser = try BrowserStore.production(core: core, launchEnvironment: launchEnvironment)
         BrowserSearchCatalog.restore(into: core)
-        BrowserAppPreferenceStore.shared.bind(to: browser)
+        BrowserAppPreferenceStore.shared.bind(
+            to: browser, initialNewTabPosition: BrowserTabLayout.preferred.defaultNewTabPosition)
         BrowserAppPreferenceStore.shared.reconcileWebKitSpellChecking()
         let privateBrowser = BrowserStore.privateBrowsing(core: core)
         let passkeyAccess = BrowserPasskeyAccessController(core: core)

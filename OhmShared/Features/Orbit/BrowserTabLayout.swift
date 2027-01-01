@@ -21,8 +21,8 @@ struct BrowserTabLayout: RawRepresentable, Hashable, Identifiable {
     let inline: Bool
     let showsSidebar: Bool
     var id: String { rawValue }
-    /// New tabs go to the right end of a tab bar, as in Safari, and to the top of the sidebar.
-    var newTabPosition: NewTabPosition { showsSidebar ? .top : .bottom }
+    /// New tabs go to the trailing end of a tab bar and to the top of the sidebar.
+    var defaultNewTabPosition: NewTabPosition { showsSidebar ? .top : .bottom }
     var initialColumns: NavigationSplitViewVisibility { showsSidebar ? .all : .detailOnly }
 
     // MARK: - Initializers
@@ -42,7 +42,29 @@ struct BrowserTabLayout: RawRepresentable, Hashable, Identifiable {
 
     // MARK: - Actions - Presentation
 
+    func title(for position: NewTabPosition, layoutDirection: LayoutDirection = .leftToRight) -> String {
+        if showsSidebar { return String(localized: position.title) }
+        let leftPosition: NewTabPosition = layoutDirection == .rightToLeft ? .bottom : .top
+        return position == leftPosition ? String(localized: "Left") : String(localized: "Right")
+    }
+
     func hasSeparateStrip(supportsInlineEditing: Bool) -> Bool {
         !(inline && supportsInlineEditing) && !showsSidebar
+    }
+
+    // MARK: - Actions - Selection
+
+    /// Apply the new orientation's default once at the picker, even when only Settings is open.
+    @MainActor
+    static func selection(for layout: Binding<Self>, preferences: BrowserAppPreferenceStore = .shared) -> Binding<Self>
+    {
+        Binding(
+            get: { layout.wrappedValue },
+            set: { choice in
+                if choice.showsSidebar != layout.wrappedValue.showsSidebar {
+                    preferences.newTabPosition = choice.defaultNewTabPosition
+                }
+                layout.wrappedValue = choice
+            })
     }
 }
