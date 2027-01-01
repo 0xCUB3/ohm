@@ -73,7 +73,7 @@ struct OrbitAskChatRow: View {
                     }
                 }
                 if let task, !task.state.hasEnded, let ask = actions.ask, let chat {
-                    Button("Stop Subagent", systemImage: "stop.circle") {
+                    Button(AgentTerminology.shared.stopSubagent, systemImage: "stop.circle") {
                         ask.cancelSubagent(childThreadID: chat.id)
                     }
                 }

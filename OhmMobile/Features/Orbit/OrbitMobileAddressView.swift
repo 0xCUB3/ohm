@@ -372,7 +372,7 @@ struct OrbitMobileAddressView: View {
                 submit: submitSelection, tab: handleTab(isAtEnd:), deleteWhenEmpty: suggestions.leaveSite
             )
             if canAsk {
-                Button("Switch to Agents", systemImage: "sparkles", action: ask)
+                Button(AgentTerminology.shared.switchToAgents, systemImage: "sparkles", action: ask)
                     .labelStyle(.iconOnly).frame(width: 44, height: fieldHeight).contentShape(.rect).buttonStyle(.plain)
             }
         }

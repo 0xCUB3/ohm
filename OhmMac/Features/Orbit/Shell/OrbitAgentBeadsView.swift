@@ -27,9 +27,9 @@ final class OrbitAgentBeadsController {
 
     /// Consistent thread title used uniformly across status popovers and approvals.
     static func taskTag(for thread: BrowserAskThread) -> String {
-        let raw = (thread.title.isEmpty ? (thread.turns.last?.prompt ?? "Agents") : thread.title)
+        let raw = (thread.title.isEmpty ? (thread.turns.last?.prompt ?? "") : thread.title)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw.isEmpty ? "Agents" : raw
+        return raw.isEmpty ? AgentTerminology.shared.title : raw
     }
 }
 
@@ -129,7 +129,7 @@ private struct OrbitAgentBeadsPopover: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Text("Agents")
+            Text(AgentTerminology.shared.title)
                 .fontWeight(.semibold)
                 .frame(maxWidth: .infinity)
                 .frame(height: 36)
@@ -146,9 +146,12 @@ private struct OrbitAgentBeadsPopover: View {
             Divider()
 
             if summaries.isEmpty {
-                ContentUnavailableView("No Active Agents", systemImage: "sparkles")
-                    .controlSize(.small)
-                    .padding(.vertical, 12)
+                ContentUnavailableView(
+                    AgentTerminology.shared.clankerMode ? "No Active Clankers" : "No Active Agents",
+                    systemImage: "sparkles"
+                )
+                .controlSize(.small)
+                .padding(.vertical, 12)
             } else {
                 ScrollView {
                     VStack(spacing: 0) {
@@ -286,7 +289,7 @@ private struct OrbitAgentBeadRow: View {
         .help("Open Chat")
         .overlay(alignment: .trailing) {
             if child != nil || ask.thread(threadID)?.hostDeviceID == nil {
-                PopoverRowButton(title: "Stop Subagent", symbol: "stop.circle.fill") {
+                PopoverRowButton(title: AgentTerminology.shared.stopSubagent, symbol: "stop.circle.fill") {
                     ask.cancelSubagent(childThreadID: item.childThreadID)
                 }
                 .imageScale(.small)
@@ -300,7 +303,7 @@ private struct OrbitAgentBeadRow: View {
             Group {
                 if let child { sidebarButton(child.id) }
                 if child != nil || ask.thread(threadID)?.hostDeviceID == nil {
-                    Button("Stop Subagent", systemImage: "stop.circle") {
+                    Button(AgentTerminology.shared.stopSubagent, systemImage: "stop.circle") {
                         ask.cancelSubagent(childThreadID: item.childThreadID)
                     }
                 }

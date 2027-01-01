@@ -70,7 +70,7 @@ struct OrbitMobileAgentsButton: View {
             .contextMenu {
                 contextMenuContent(currentSummaries: summaries)
             }
-            .accessibilityLabel(Text("Agents"))
+            .accessibilityLabel(Text(AgentTerminology.shared.title))
             .accessibilityValue(accessibilityValue(for: state, in: summaries))
             .accessibilityAddTraits(isSelected ? .isSelected : [])
         }

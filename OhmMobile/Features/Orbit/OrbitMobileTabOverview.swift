@@ -330,7 +330,7 @@ private struct OrbitMobileSwitcherSideToggle: View {
     var body: some View {
         HStack(spacing: 0) {
             segment(.tabs, title: "Tabs", symbol: "square.on.square")
-            segment(.agents, title: "Agents", symbol: "sparkles")
+            segment(.agents, title: AgentTerminology.shared.clankerMode ? "Clankers" : "Agents", symbol: "sparkles")
         }
         .padding(.horizontal, 4)
         .frame(height: height)

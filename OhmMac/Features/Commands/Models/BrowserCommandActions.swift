@@ -62,6 +62,14 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
         return windowAllows(action, command) && action.isAvailable(self, command)
     }
 
+    /// Keep the titles that agents can invoke independent of display preferences.
+    func displayMenuTitle(of command: ShortcutCommand) -> LocalizedStringResource? {
+        if let title = BrowserMacCommand.of(command)?.clankerTitle, AgentTerminology.shared.clankerMode {
+            return title(self)
+        }
+        return menuTitle(of: command)
+    }
+
     func menuTitle(of command: ShortcutCommand) -> LocalizedStringResource? {
         BrowserMacCommand.of(command)?.title(self)
     }

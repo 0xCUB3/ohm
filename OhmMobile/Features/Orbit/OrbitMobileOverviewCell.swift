@@ -507,7 +507,6 @@ private final class OrbitMobileAskCardPreview: UIView {
         headerIcon.contentMode = .scaleAspectFit
         headerBackdrop.addSubview(headerIcon)
 
-        headerLabel.text = String(localized: "Agents")
         headerLabel.font = .preferredFont(forTextStyle: .caption2).withWeight(.semibold)
         headerLabel.textColor = .secondaryLabel
         headerBackdrop.addSubview(headerLabel)
@@ -548,7 +547,8 @@ private final class OrbitMobileAskCardPreview: UIView {
     // MARK: - Actions
 
     func configure(title: String) {
-        let generic = String(localized: "Agents")
+        let generic = AgentTerminology.shared.title
+        headerLabel.text = generic
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         titleLabel.text = trimmed.isEmpty || trimmed == generic ? String(localized: "Ask Ohm") : trimmed
         setNeedsLayout()

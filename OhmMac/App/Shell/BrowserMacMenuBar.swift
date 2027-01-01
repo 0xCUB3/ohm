@@ -568,7 +568,8 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
 
     private func refreshTitles(in menu: NSMenu) {
         for (command, item, title) in commandItems where item.menu === menu {
-            item.title = shell.actions(for: command)?.menuTitle(of: command).map { String(localized: $0) } ?? title
+            item.title =
+                shell.actions(for: command)?.displayMenuTitle(of: command).map { String(localized: $0) } ?? title
         }
     }
 

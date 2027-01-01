@@ -78,7 +78,7 @@ enum OrbitMobileTokens {
     /// Reads `chat` only for Ask tabs so unrelated tabs skip streaming observation updates.
     @MainActor static func title(for tab: TabStateModel, chat: @autoclosure () -> BrowserAskThread?) -> String {
         if isStartSurface(tab) { return String(localized: "Start Page") }
-        if tab.nativeView == .ask { return chat()?.title ?? String(localized: "Agents") }
+        if tab.nativeView == .ask { return chat()?.title ?? AgentTerminology.shared.title }
         if tab.nativeView == .settings { return String(localized: "Settings") }
         if !tab.displayTitle.isEmpty { return tab.displayTitle }
         return displayHost(for: tab.url.flatMap(URL.init(string:))) ?? String(localized: "New Tab")

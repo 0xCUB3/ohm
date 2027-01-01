@@ -88,6 +88,10 @@ struct BrowserToolbarItem {
         perform: { $0.commandActions.perform(.sharePage) })
     static let activity = BrowserToolbarItem(
         name: "activity", title: String(localized: "Agent Activity"), symbol: "circle.dotted",
+        liveTitle: {
+            AgentTerminology.shared.clankerMode
+                ? String(localized: "Clanker Activity") : String(localized: "Agent Activity")
+        },
         isShown: { $0.canShowAsk && $0.activityButton.isShown },
         view: { $0.host(BrowserToolbarActivity(state: $0)) },
         popover: Popover(
@@ -100,12 +104,13 @@ struct BrowserToolbarItem {
     )
     static let askTab = BrowserToolbarItem(
         name: "askTab", title: String(localized: "Open Agents in Tab"), symbol: askExpand.symbol,
-        help: String(localized: "Open Agents in Tab"),
+        liveTitle: { AgentTerminology.shared.openInTab }, help: String(localized: "Open Agents in Tab"),
         isShown: { $0.hasAsk && !$0.model.isShowingAskSurface }, isEnabled: { $0.canShowAsk },
         perform: { $0.actions?.askTab() })
     static let ask = BrowserToolbarItem(
         name: BrowserToolbarArrangement.askToggle, title: String(localized: "Agents"), symbol: "sparkles",
-        showsViewInPalette: true, isShown: { $0.hasAsk }, isEnabled: { $0.canUseAsk },
+        liveTitle: { AgentTerminology.shared.title }, showsViewInPalette: true, isShown: { $0.hasAsk },
+        isEnabled: { $0.canUseAsk },
         view: { $0.host(BrowserToolbarAsk(state: $0)) },
         menu: { $0.menu(BrowserAskCommands(state: $0).labelStyle(.titleAndIcon)) })
     static let newTab = BrowserToolbarItem(
@@ -140,6 +145,7 @@ struct BrowserToolbarItem {
     let name: String
     let title: String
     let symbol: String
+    var liveTitle: (@MainActor () -> String)?
     var icon: (@MainActor (BrowserToolbarState) -> NSImage?)?
     var help: String?
     /// Whether the customization palette draws the item as the toolbar does, rather than its symbol.
@@ -198,12 +204,25 @@ struct BrowserToolbarItem {
         item.label = title
         item.paletteLabel = title
         item.menuFormRepresentation = overflowItem(for: toolbar)
+        refreshTitle(of: item)
         if name == BrowserToolbarArrangement.location || BrowserToolbarArrangement.askItems.contains(name) {
             item.visibilityPriority = .high
         }
         // Last in line, it would be the first in the overflow menu, and it stays as Ask's pane moves.
         if name == BrowserToolbarArrangement.askToggle { item.visibilityPriority = .init(rawValue: 500) }
         return item
+    }
+
+    func refreshTitle(of item: NSToolbarItem) {
+        guard let label = liveTitle?(), item.label != label else { return }
+        item.label = label
+        item.paletteLabel = label
+        if help != nil { item.toolTip = label }
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+        if item.view == nil { item.image = image }
+        item.menuFormRepresentation?.title = label
+        item.menuFormRepresentation?.image = image
+        item.menuFormRepresentation?.submenu = nil
     }
 
     private func overflowItem(for toolbar: BrowserWindowToolbar) -> NSMenuItem {

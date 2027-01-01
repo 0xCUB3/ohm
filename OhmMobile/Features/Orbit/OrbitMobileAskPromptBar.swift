@@ -384,7 +384,7 @@ struct OrbitMobilePromptOptions: View {
         HStack(spacing: 8) {
             Menu {
                 Picker(
-                    "Agent permissions",
+                    AgentTerminology.shared.permissions,
                     selection: Binding(get: { permissions.dial }, set: { model.setPermissions($0, on: mac) })
                 ) {
                     ForEach(TrustDialMode.allCases, id: \.self) {
@@ -421,9 +421,9 @@ struct OrbitMobilePromptOptions: View {
     ) -> some View {
         Group {
             if isCompact, let mac, let permissions {
-                Menu("Agent permissions", systemImage: permissions.dial.symbolName) {
+                Menu(AgentTerminology.shared.permissions, systemImage: permissions.dial.symbolName) {
                     Picker(
-                        "Agent permissions",
+                        AgentTerminology.shared.permissions,
                         selection: Binding(get: { permissions.dial }, set: { model.setPermissions($0, on: mac) })
                     ) {
                         ForEach(TrustDialMode.allCases, id: \.self) {
@@ -450,7 +450,7 @@ struct OrbitMobilePromptOptions: View {
         Menu {
             Section(mac.name) {
                 Picker(
-                    "Agent permissions",
+                    AgentTerminology.shared.permissions,
                     selection: Binding(get: { permissions.dial }, set: { model.setPermissions($0, on: mac) })
                 ) {
                     ForEach(TrustDialMode.allCases, id: \.self) {
@@ -464,7 +464,7 @@ struct OrbitMobilePromptOptions: View {
             Label(permissions.dial.title, systemImage: permissions.dial.symbolName)
         }
         .disabled(!mac.isReachable || ask?.silence(of: mac.id) != nil)
-        .accessibilityLabel(Text("Agent permissions"))
+        .accessibilityLabel(Text(AgentTerminology.shared.permissions))
         .accessibilityValue(Text(verbatim: permissions.dial.title))
     }
 

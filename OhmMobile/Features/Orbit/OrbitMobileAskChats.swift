@@ -407,7 +407,7 @@ private struct OrbitMobileAskLiveRow: View {
         .disabled(child == nil)
         .contextMenu {
             if child != nil || thread.hostDeviceID == nil {
-                Button("Stop Subagent", systemImage: "stop.circle") {
+                Button(AgentTerminology.shared.stopSubagent, systemImage: "stop.circle") {
                     ask.cancelSubagent(childThreadID: item.childThreadID)
                 }
                 .labelStyle(.titleAndIcon)

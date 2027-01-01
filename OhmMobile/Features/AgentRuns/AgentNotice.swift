@@ -83,7 +83,7 @@ struct AgentNotice: Sendable {
     /// for one that is over, and stays passive and silent.
     static func word(
         _ content: UNMutableNotificationContent, for runs: [AgentRun], told: Set<String>,
-        settings: AgentActivitySettings = .standard
+        settings: AgentActivitySettings = .standard, clankerMode: Bool = false
     ) -> Set<String> {
         // A zone push names no chat. Never substitute an older host's unrelated call for a routed one.
         let legacy = runs.allSatisfy { $0.routedCallIDs == nil }
@@ -92,7 +92,7 @@ struct AgentNotice: Sendable {
         }
         let next = calls.filter { !told.contains($0.deliveryID) }.max { $0.changedAt < $1.changedAt }
         if let next {
-            fill(content, with: next, among: runs, settings: settings)
+            fill(content, with: next, among: runs, settings: settings, clankerMode: clankerMode)
         } else {
             content.body = String(localized: "Nothing needs you now.")
             content.sound = nil
@@ -106,10 +106,12 @@ struct AgentNotice: Sendable {
     /// Puts what `run` says into `content`, including workspace, Mac (when several are linked), and duration.
     static func fill(
         _ content: UNMutableNotificationContent, with run: AgentRun, among runs: [AgentRun],
-        settings: AgentActivitySettings = .standard
+        settings: AgentActivitySettings = .standard, clankerMode: Bool = false
     ) {
         let visible = settings.redacted(run)
-        content.title = visible.title.isEmpty ? String(localized: "Agents") : visible.title
+        content.title =
+            visible.title.isEmpty
+            ? (clankerMode ? String(localized: "Clankers") : String(localized: "Agents")) : visible.title
         content.subtitle = subtitle(for: visible, among: runs)
         content.body = visible.words.isEmpty ? words(for: visible.state) : visible.words
         content.threadIdentifier = run.macID.uuidString + "/" + run.id.uuidString

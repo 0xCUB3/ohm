@@ -142,7 +142,7 @@ enum OrbitPaletteBrowserCommands {
                 actions.canPerform(command)
             else { continue }
 
-            let title = String(localized: actions.menuTitle(of: command) ?? command.menuTitle ?? command.title)
+            let title = String(localized: actions.displayMenuTitle(of: command) ?? command.menuTitle ?? command.title)
             let shortcut = model.browser.core.state.shortcuts[command]?.keys
                 .flatMap(BrowserShortcut.init(boundKeys:))?
                 .displayString

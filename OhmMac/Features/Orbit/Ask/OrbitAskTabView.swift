@@ -94,8 +94,11 @@ struct OrbitAskTabView: View {
                     onOpenSettings: onOpenSettings, onCloseDrawer: onCloseDrawer)
             } else {
                 ContentUnavailableView(
-                    "Agents Unavailable", systemImage: "sparkles",
-                    description: Text("Agents aren’t available in a private window."))
+                    AgentTerminology.shared.unavailable, systemImage: "sparkles",
+                    description: Text(
+                        AgentTerminology.shared.clankerMode
+                            ? "Clankers aren’t available in a private window."
+                            : "Agents aren’t available in a private window."))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

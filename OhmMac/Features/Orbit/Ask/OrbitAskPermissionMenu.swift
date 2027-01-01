@@ -34,7 +34,7 @@ struct OrbitAskPermissionMenu: View {
         Button {
             showsModes.toggle()
         } label: {
-            Label("Agent permissions", systemImage: dial.wrappedValue.symbolName).labelStyle(.iconOnly)
+            Label(AgentTerminology.shared.permissions, systemImage: dial.wrappedValue.symbolName).labelStyle(.iconOnly)
         }
         .buttonStyle(.borderless)
         .fixedSize()

@@ -134,8 +134,11 @@ struct BrowserMacCommand {
         .toggleAskPanel,
         { $0.offersAsk && $0.browser.shownTab?.nativeView != .ask && !$0.chrome.isCommandPalettePresented },
         title: { $0.chrome.isAskDrawerPresented ? "Hide Agents" : "Show Agents" },
+        clankerTitle: { $0.chrome.isAskDrawerPresented ? "Hide Clankers" : "Show Clankers" },
         { $0.chrome.askDrawerRequest = .toggle })
-    static let openAsk = cmd(.openAsk, { $0.offersAsk }, { $0.browser.openAsk() })
+    static let openAsk = cmd(
+        .openAsk, { $0.offersAsk }, clankerTitle: { _ in "Open Clankers" },
+        { $0.browser.openAsk() })
     static let askAboutPage = page(
         .askAboutPage, { $0.offersAsk && BrowserAskPageContext(page: $0.commandPage) != nil }, palette: true,
         { $0.chrome.openAsk(attachingPage: true) })
@@ -165,6 +168,7 @@ struct BrowserMacCommand {
     let kind: ShortcutCommand.Kinds
     let isAvailable: @MainActor (BrowserCommandActions, ShortcutCommand) -> Bool
     let title: @MainActor (BrowserCommandActions) -> LocalizedStringResource?
+    var clankerTitle: (@MainActor (BrowserCommandActions) -> LocalizedStringResource)?
     let isOn: @MainActor (BrowserCommandActions) -> Bool?
     let run: @MainActor (BrowserCommandActions, ShortcutCommand) -> Void
     let withoutWindow: BrowserMacWindowlessCommand?
@@ -181,13 +185,14 @@ struct BrowserMacCommand {
         _ kind: ShortcutCommand.Kinds, _ when: @escaping @MainActor (BrowserCommandActions) -> Bool = { _ in true },
         actsOnPage: Bool = false,
         title: @escaping @MainActor (BrowserCommandActions) -> LocalizedStringResource? = { _ in nil },
+        clankerTitle: (@MainActor (BrowserCommandActions) -> LocalizedStringResource)? = nil,
         isOn: @escaping @MainActor (BrowserCommandActions) -> Bool? = { _ in nil },
         withoutWindow: BrowserMacWindowlessCommand? = nil, palette: Bool = false, offered: Bool = true,
         _ run: @escaping @MainActor (BrowserCommandActions) -> Void
     ) -> Self {
         Self(
-            kind: kind, isAvailable: { actions, _ in when(actions) }, title: title, isOn: isOn,
-            run: { actions, _ in run(actions) }, withoutWindow: withoutWindow, actsOnPage: actsOnPage,
+            kind: kind, isAvailable: { actions, _ in when(actions) }, title: title, clankerTitle: clankerTitle,
+            isOn: isOn, run: { actions, _ in run(actions) }, withoutWindow: withoutWindow, actsOnPage: actsOnPage,
             managesPalette: palette, isOfferedInMenuBar: offered)
     }
     private static func page(

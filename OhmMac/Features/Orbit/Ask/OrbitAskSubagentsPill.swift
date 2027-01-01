@@ -42,8 +42,8 @@ struct OrbitAskSubagentsPill: View {
                     Capsule().fill(.quaternary)
                 }
             }
-            .help(String(localized: "Subagents"))
-            .accessibilityLabel(String(localized: "Subagents"))
+            .help(AgentTerminology.shared.subagents)
+            .accessibilityLabel(AgentTerminology.shared.subagents)
             .accessibilityValue(
                 summary.hasChildPendingApproval
                     ? String(localized: "\(active) of \(total) active, needs input")
@@ -71,7 +71,7 @@ private struct OrbitAskSubagentsPopover: View {
     var body: some View {
         let items = ask.visibleSubagents(of: threadID)
         VStack(spacing: 0) {
-            Text(String(localized: "Subagents")).fontWeight(.semibold).frame(height: 36)
+            Text(AgentTerminology.shared.subagents).fontWeight(.semibold).frame(height: 36)
             Divider()
             ScrollView {
                 VStack(spacing: 2) {

@@ -757,13 +757,13 @@ extension MobileBrowserRootModel {
     func shellTabTitle(for tab: TabStateModel) -> String {
         guard tab.nativeView == .ask else { return OrbitMobileTokens.title(for: tab, chat: nil) }
         guard !browser.isPrivateBrowsing, let askStore, let id = presentation.threadID else {
-            return String(localized: "Agents")
+            return AgentTerminology.shared.title
         }
         let hasLocked = browser.core.state.workspaces.values.contains {
             $0.spaces.models.contains(where: spaceAccess.isLocked)
         }
         return askStore.shellOfferedTitle(for: id, in: browser.shownSpace?.id, hasLockedSpace: hasLocked)
-            ?? String(localized: "Agents")
+            ?? AgentTerminology.shared.title
     }
 }
 
