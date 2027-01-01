@@ -150,7 +150,7 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
         report.Apply(this, engine, turn);
         // An overdue blank page may just have received its first document.
         if (page?.HiddenSince is { } hidden && !page.RunsMedia && ReferenceEquals(page.Engine, engine)
-            && engine.Supports(EngineCapability.PageResidency) && device.Platform.Tabs.IdleUnloadAfter is { } idle
+            && engine.Supports(EngineCapability.PageResidency) && device.Platform.Tabs.IdleUnloadAfter?.Invoke(engine.Kind) is { } idle
             && (ranMedia || clock.Now - hidden >= idle && CanUnload(page)))
             KeepWithinLiveBudget(turn);
     }
@@ -522,8 +522,8 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
         }
     }
 
-    /// The tab pages the core may unload to give memory back, off screen
-    /// longest first: off screen, live on an engine that can bring them back,
+    /// The tab pages the core may unload to give memory back: off screen,
+    /// live on an engine that can bring them back,
     /// showing a document, owned by a tab that does not keep its page
     /// loaded, and running no media. An agent's own tabs stay until it is done
     /// with them, since what it did in one is not in the state its engine
@@ -531,8 +531,16 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
     /// document yet stays: nothing of it could come back, and a popup waiting
     /// for its first document would lose the page that opened it. The caller
     /// stamps the pages first.
-    internal Page[] ReleasableCandidates() =>
-        [.. open.Values.Where(CanUnload).OrderBy(page => page.HiddenSince).ThenBy(page => page.Id)];
+    internal Page[] ReleasableCandidates(bool underPressure) {
+        // Reclaim heavier engines first under pressure. In ordinary browsing
+        // keep recent pages warm and use the engine only to break ties.
+        TimeSpan? IdleLimit(Page page) => device.Platform.Tabs.IdleUnloadAfter?.Invoke(page.Engine.Kind);
+        var eligible = open.Values.Where(CanUnload);
+        var ordered = underPressure
+            ? eligible.OrderBy(IdleLimit).ThenBy(page => page.HiddenSince)
+            : eligible.OrderBy(page => page.HiddenSince).ThenBy(IdleLimit);
+        return [.. ordered.ThenBy(page => page.Id)];
+    }
 
     private bool CanUnload(Page page) => MayUnload(page) && page.Live.Url is not null;
 
@@ -559,20 +567,19 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
         Close(page, keepsState: true, turn.Issue);
     }
 
-    /// Keeps the loaded tab pages within the platform's budget: unloads, as
-    /// memory pressure would, the pages off screen longest beyond it and any
-    /// off screen longer than the platform keeps one idle. A page memory
-    /// pressure may not take stays, even past the budget.
+    /// Expire overdue pages before counting the excess so a shorter engine
+    /// deadline never costs another tab its page. Protected pages stay even
+    /// past the budget.
     internal void KeepWithinLiveBudget(PageTurn turn) {
         var rules = device.Platform.Tabs;
         if (rules.LivePageBudget is not { } budget) return;
         var now = clock.Now;
         Stamp(now, turn.Issue);
+        ExpireIdlePages(now, turn);
         int excess = open.Values.Count(page => page.TabId is not null && page.Phase.HoldsEnginePage) - budget;
         if (excess > 0) {
-            foreach (var page in ReleasableCandidates().Take(excess)) Unload(page, turn);
+            foreach (var page in ReleasableCandidates(underPressure: false).Take(excess)) Unload(page, turn);
         }
-        ExpireIdlePages(now, turn);
     }
 
     /// Use the visibility stamp already taken this turn. Recheck every
@@ -582,7 +589,7 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
         DateTimeOffset? next = null;
         foreach (var page in open.Values) {
             if (page.HiddenSince is not { } hidden) continue;
-            var deadline = hidden + idle;
+            var deadline = hidden + idle(page.Engine.Kind);
             if (deadline <= now) {
                 if (CanUnload(page)) Unload(page, turn);
             } else if ((next is null || deadline < next) && MayUnload(page)) {

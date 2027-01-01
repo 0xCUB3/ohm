@@ -21,9 +21,11 @@ public sealed class EngineKind {
     #region Static Variables
 
     public static readonly EngineKind Chromium = new(name: "chromium", title: "Chromium", mark: EngineMark.Globe,
-        pageDescription: "Runs in Chromium", supportsPagePerformanceSettings: false, runsInApp: false);
+        pageDescription: "Runs in Chromium", supportsPagePerformanceSettings: false, runsInApp: false,
+        desktopIdleUnloadAfter: TimeSpan.FromMinutes(10));
     public static readonly EngineKind WebKit = new(name: "webkit", title: "WebKit", mark: EngineMark.StackedTile,
-        pageDescription: "Runs in WebKit", supportsPagePerformanceSettings: true, runsInApp: true);
+        pageDescription: "Runs in WebKit", supportsPagePerformanceSettings: true, runsInApp: true,
+        desktopIdleUnloadAfter: TimeSpan.FromMinutes(20));
 
     public static IReadOnlyList<EngineKind> All { get; } = [Chromium, WebKit];
 
@@ -63,18 +65,23 @@ public sealed class EngineKind {
     /// rule, which no platform reads.
     internal bool RunsInApp { get; }
 
+    /// How long the Mac keeps a hidden page of this engine idle. Heavier
+    /// engines give back their pages sooner, including under pressure.
+    internal TimeSpan DesktopIdleUnloadAfter { get; }
+
     #endregion
 
     #region Constructors
 
     private EngineKind(string name, string title, EngineMark? mark, string pageDescription,
-        bool supportsPagePerformanceSettings, bool runsInApp) {
+        bool supportsPagePerformanceSettings, bool runsInApp, TimeSpan desktopIdleUnloadAfter) {
         Name = name;
         Title = title;
         Mark = mark;
         PageDescription = pageDescription;
         SupportsPagePerformanceSettings = supportsPagePerformanceSettings;
         RunsInApp = runsInApp;
+        DesktopIdleUnloadAfter = desktopIdleUnloadAfter;
     }
 
     #endregion

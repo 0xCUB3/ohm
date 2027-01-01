@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "mac-idle-tab-memory",
+      "category": "improved",
+      "message": "Ohm now uses less memory when you have many tabs open.",
+      "platforms": ["mac"]
+    }
+  ]
+}

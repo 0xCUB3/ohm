@@ -6,8 +6,8 @@ using Xunit;
 
 namespace OhmKernel.Tests;
 
-/// Memory pressure and the device's live page budget unload the pages off
-/// screen longest, never one a window shows, one running media, one showing no
+/// Memory pressure and the device's live page budget unload hidden pages,
+/// never one a window shows, one running media, one showing no
 /// document yet or one whose tab keeps its page loaded, cleanup never archives a tab whose page runs media,
 /// and a tab whose page was unloaded restores it only while the tab is still
 /// open.
@@ -62,7 +62,7 @@ public sealed partial class BrowserContractsTests {
         app.Send(new AcquirePageResidency(page, share));
         ShowNewTab(app, engine, clock, workspace, window, space, "https://shown.example/");
         app.Send(new AcquirePageResidency(page, agent));
-        clock.Now += TimeSpan.FromMinutes(30);
+        clock.Now += TimeSpan.FromMinutes(10);
         Assert.Empty(Unloaded(app.Drain()));
         app.Send(new ReleasePageResidency(page, share));
         app.Send(new ReleasePageResidency(page, share));
@@ -81,7 +81,7 @@ public sealed partial class BrowserContractsTests {
         app.Send(new AcquirePageResidency(first, token));
         int budget = DevicePlatform.Desktop.Tabs.LivePageBudget!.Value;
         for (int index = 0; index < budget; index++) {
-            var (_, page) = ShowNewTab(app, engine, clock, workspace, window, space, $"https://page{index}.example/");
+            var (_, page) = LiveTab(app, engine, workspace, window, space, $"https://page{index}.example/");
             app.Send(new AcquirePageResidency(page, Guid.NewGuid()));
         }
         Assert.Empty(UnloadedPages(binding));
@@ -149,9 +149,7 @@ public sealed partial class BrowserContractsTests {
         // Eight pages fit every computer's budget.
         Assert.Empty(UnloadedPages(binding));
 
-        // A warning takes back a quarter of the eligible pages on the desktop,
-        // at least one: the one off screen longest that shows a document and
-        // whose tab does not keep it loaded.
+        // A warning takes at least one page when only one qualifies.
         Assert.Equal([second], Unloaded(app.Send(new ReportMemoryPressure(MemoryPressureLevel.Warning))));
         Assert.Equal(new ClosePage(second, KeepsState: true), binding.Commands[^1]);
 
@@ -161,6 +159,43 @@ public sealed partial class BrowserContractsTests {
         Assert.DoesNotContain(binding.Commands, command => command is ClosePage closing
             && (closing.PageId == kept || closing.PageId == blank || closing.PageId == playing || closing.PageId == floating
                 || closing.PageId == sharing || closing.PageId == leftPage || closing.PageId == rightPage));
+    }
+
+    private static Engine RegisterResidentWebKit(OhmApp app, Guid space) {
+        var engine = app.RegisterEngine(new EngineRegistration(EngineKind.WebKit,
+            [.. EngineCapability.Required, EngineCapability.PageResidency], IsDefault: false), _ => { });
+        app.Send(new ChooseSiteEngine(space, new WebAddress("https://webkit.example/").Origin!, EngineKind.WebKit));
+        return engine;
+    }
+
+    [Fact]
+    public void MacWarningUnloadsHalfTheEligiblePagesChromiumFirstThenOldestWithinTheEngine() {
+        var (app, chromium, _, clock, workspace, window, space, _) = ResidentHost();
+        using var disposal = app;
+        var webKit = RegisterResidentWebKit(app, space);
+        var (_, oldest) = ShowNewTab(app, webKit, clock, workspace, window, space, "https://webkit.example/");
+        var (_, first) = ShowNewTab(app, chromium, clock, workspace, window, space, "https://first.example/");
+        var (_, second) = ShowNewTab(app, chromium, clock, workspace, window, space, "https://second.example/");
+        var (_, third) = ShowNewTab(app, chromium, clock, workspace, window, space, "https://third.example/");
+        ShowNewTab(app, chromium, clock, workspace, window, space, "https://shown.example/");
+
+        Assert.Equal([first, second], Unloaded(app.Send(new ReportMemoryPressure(MemoryPressureLevel.Warning))));
+        Assert.Equal([third, oldest], Unloaded(app.Send(new ReportMemoryPressure(MemoryPressureLevel.Critical))));
+    }
+
+    [Fact]
+    public void MacBudgetPrefersChromiumWhenPagesHaveBeenHiddenEquallyLong() {
+        var (app, chromium, binding, clock, workspace, window, space, _) = ResidentHost();
+        using var disposal = app;
+        var webKit = RegisterResidentWebKit(app, space);
+        var (_, light) = ShowNewTab(app, webKit, clock, workspace, window, space, "https://webkit.example/");
+        var (_, heavy) = ShowNewTab(app, chromium, clock, workspace, window, space, "https://heavy.example/");
+        int budget = DevicePlatform.Desktop.Tabs.LivePageBudget!.Value;
+        for (int index = 2; index <= budget; index++)
+            LiveTab(app, chromium, workspace, window, space, $"https://page{index}.example/");
+
+        Assert.Equal([heavy], UnloadedPages(binding));
+        Assert.NotNull(app.Pages.Hosted(light));
     }
 
     [Fact]
@@ -250,21 +285,23 @@ public sealed partial class BrowserContractsTests {
     [Theory]
     [InlineData(4, 8)]
     [InlineData(16, 8)]
-    [InlineData(24, 12)]
-    [InlineData(128, 64)]
-    public void AComputerWithMoreMemoryKeepsMorePagesLoaded(long gigabytes, int pages) =>
+    [InlineData(24, 8)]
+    [InlineData(32, 10)]
+    [InlineData(36, 12)]
+    [InlineData(64, 12)]
+    public void TheMacPageBudgetScalesWithMemoryUpToTwelvePages(long gigabytes, int pages) =>
         Assert.Equal(pages, TabRules.LivePagesFor(gigabytes << 30));
 
     [Theory]
-    [InlineData(false, 30)]
-    [InlineData(true, 10)]
-    public void IdlePagesExpireInOrderWithoutOpeningAnotherPage(bool mobile, int minutes) {
+    [InlineData(false)]
+    [InlineData(true)]
+    public void IdlePagesExpireInOrderWithoutOpeningAnotherPage(bool mobile) {
         var (app, engine, binding, clock, workspace, window, space, _) = ResidentHost(mobile ? DevicePlatform.Mobile : DevicePlatform.Desktop);
         using var disposal = app;
         var (_, first) = ShowNewTab(app, engine, clock, workspace, window, space, "https://first.example/");
         var (_, second) = ShowNewTab(app, engine, clock, workspace, window, space, "https://second.example/");
         ShowNewTab(app, engine, clock, workspace, window, space, "https://shown.example/");
-        clock.Now += TimeSpan.FromMinutes(minutes - 1) - TimeSpan.FromTicks(1);
+        clock.Now += TimeSpan.FromMinutes(9) - TimeSpan.FromTicks(1);
         Assert.Empty(Unloaded(app.Drain()));
         clock.Now += TimeSpan.FromTicks(1);
         Assert.Equal([first], Unloaded(app.Drain()));
@@ -287,7 +324,7 @@ public sealed partial class BrowserContractsTests {
         else app.Report(engine, new PageStateChanged(playing, snapshot with { Media = PageMediaActivity.Playing }));
         ShowNewTab(app, engine, clock, workspace, window, space, "https://shown.example/");
         var remaining = TimeSpan.FromMilliseconds(50);
-        clock.Now += TimeSpan.FromMinutes(30) - remaining;
+        clock.Now += TimeSpan.FromMinutes(10) - remaining;
         if (held) app.Send(new ReleasePageResidency(playing, token));
         else app.Report(engine, new PageStateChanged(playing, snapshot));
         app.Drain();
@@ -327,7 +364,7 @@ public sealed partial class BrowserContractsTests {
         var (left, _) = ShowNewTab(app, engine, clock, workspace, window, space, "https://left.example/");
         var (right, _) = ShowNewTab(app, engine, clock, workspace, window, space, "https://right.example/");
         app.Send(new JoinSplit(workspace, window, space, right, left, null));
-        clock.Now += TimeSpan.FromMinutes(30);
+        clock.Now += TimeSpan.FromMinutes(10);
         Assert.Equal([idle], Unloaded(app.Drain()));
         Assert.Equal([idle], UnloadedPages(binding));
 
@@ -340,17 +377,26 @@ public sealed partial class BrowserContractsTests {
     public void APageOffScreenPastTheIdleLimitUnloadsWhenAnotherBecomesLive() {
         var (app, engine, binding, clock, workspace, window, space, _) = ResidentHost();
         using var disposal = app;
+        var webKit = RegisterResidentWebKit(app, space);
+        var (_, older) = ShowNewTab(app, webKit, clock, workspace, window, space, "https://webkit.example/");
         var (_, idle) = ShowNewTab(app, engine, clock, workspace, window, space, "https://idle.example/");
         var (_, recent) = ShowNewTab(app, engine, clock, workspace, window, space, "https://recent.example/");
-        // Each new tab comes a minute after the last: the next one 29 minutes
-        // after the first left the screen, and the one after it 30.
-        clock.Now += TimeSpan.FromMinutes(28);
+        // The next two tabs open nine and ten minutes after Chromium hid.
+        clock.Now += TimeSpan.FromMinutes(8);
         ShowNewTab(app, engine, clock, workspace, window, space, "https://next.example/");
         Assert.Empty(UnloadedPages(binding));
 
         ShowNewTab(app, engine, clock, workspace, window, space, "https://after.example/");
         Assert.Equal([idle], UnloadedPages(binding));
         Assert.DoesNotContain(recent, UnloadedPages(binding));
+        Assert.NotNull(app.Pages.Hosted(older));
+
+        // Nine minutes later the WebKit page reaches twenty minutes just
+        // as the more recent Chromium page reaches ten.
+        clock.Now += TimeSpan.FromMinutes(9) - TimeSpan.FromTicks(1);
+        Assert.Empty(Unloaded(app.Drain()));
+        clock.Now += TimeSpan.FromTicks(1);
+        Assert.Equivalent(new[] { older, recent }, Unloaded(app.Drain()), strict: true);
     }
 
     [Fact]

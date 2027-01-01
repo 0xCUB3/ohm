@@ -32,14 +32,14 @@ internal sealed class TabRules {
     internal bool ManagesTabPageResidency { get; }
 
     /// How many tab pages stay loaded at once before the core unloads those
-    /// off screen longest, as memory pressure would, whenever a page becomes
-    /// live; null keeps every page. Pages memory pressure may not take, such
+    /// off screen longest whenever a page becomes live. Null keeps every
+    /// page. Pages memory pressure may not take, such
     /// as those a window shows or that run media, stay beyond it.
     internal int? LivePageBudget { get; }
 
-    /// How long a tab page may stay off screen before the core unloads it the
-    /// next time a page becomes live; null keeps it however long.
-    internal TimeSpan? IdleUnloadAfter { get; }
+    /// How long a hidden tab may stay idle on each engine before the core
+    /// wakes the host to unload it. Null leaves pages loaded indefinitely.
+    internal Func<EngineKind, TimeSpan>? IdleUnloadAfter { get; }
 
     #endregion
 
@@ -55,7 +55,7 @@ internal sealed class TabRules {
         bool preparesTabDismissal,
         bool managesTabPageResidency,
         int? livePageBudget = null,
-        TimeSpan? idleUnloadAfter = null) {
+        Func<EngineKind, TimeSpan>? idleUnloadAfter = null) {
         SupportsSeparatePinnedTabClose = supportsSeparatePinnedTabClose;
         SupportsFaviconReturnToSavedUrl = supportsFaviconReturnToSavedUrl;
         SupportsSplitFocusFollowingPointer = supportsSplitFocusFollowingPointer;
@@ -71,9 +71,9 @@ internal sealed class TabRules {
 
     #region Actions
 
-    /// How many tab pages a computer with `memory` bytes keeps loaded: one for
-    /// every 2 GB, and never fewer than eight.
-    internal static int LivePagesFor(long memory) => (int)Math.Clamp(memory >> 31, 8, int.MaxValue);
+    /// Allow one live page per 3 GiB, with room for eight on smaller Macs
+    /// and a ceiling of twelve even on machines with ample memory.
+    internal static int LivePagesFor(long memory) => (int)Math.Clamp(memory / (3L << 30), 8, 12);
 
     #endregion
 }
