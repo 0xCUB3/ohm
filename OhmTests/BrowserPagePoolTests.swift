@@ -665,6 +665,32 @@ final class BrowserPagePoolTests: XCTestCase {
         XCTAssertEqual(pool.activeTabID, reading.id)
     }
 
+    func testRefocusingTheSourceWindowAllowsAutomaticPictureInPictureAgain() throws {
+        let video = makeTab("Video")
+        let space = makeSpace(tabs: [video], selectedTabID: video.id)
+        let pool = BrowserPagePool(browser: hosting(space))
+        present(pool, tab: video.id, in: space.id)
+        let controller = try XCTUnwrap(pool.presentedPage(for: video.id)?.pictureInPicture)
+        controller.nativePresentationDidChange(isActive: true)
+        controller.exitPictureInPicture()
+        controller.nativePresentationDidChange(isActive: false)
+        XCTAssertFalse(controller.protectsPageResidency)
+
+        // Stop at the site's permission check so the test never opens a system player.
+        var requests = 0
+        func leaveTab() {
+            controller.requestAutomaticEntry(for: .tabSwitch) {
+                requests += 1
+                return false
+            }
+        }
+        leaveTab()
+        XCTAssertEqual(requests, 0)
+        pool.returnPictureInPictureToVisibleSources()
+        leaveTab()
+        XCTAssertEqual(requests, 1)
+    }
+
     func testHidingPictureInPictureDropsQueuedDeparturesUntilTheSourceReturns() {
         let coordinator = BrowserAutomaticPictureInPictureCoordinator(
             isEnabled: { _ in true }, floatsMutedVideo: { false }, isSystemOccupied: { false })
