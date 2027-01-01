@@ -70,6 +70,7 @@ final class OrbitTabStripDragTests: XCTestCase {
                 backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             drag.attach(to: try XCTUnwrap(window.contentView))
+            drag.isButtonDown = { true }
             try show(model)
         }
 
@@ -344,6 +345,38 @@ final class OrbitTabStripDragTests: XCTestCase {
         XCTAssertEqual(try strip(of: model).pins.count, pins.count)
     }
 
+    /// A strip so narrow that every pin is in the menu still has them.
+    func testFullPinsInTheirMenuSendATabBackToo() throws {
+        let pins = (1...Ohm.TabPlacement.pinnedCapacity).map { tab("p\($0)", .pinned) }
+        let model = makeModel(pins + [tab("a"), tab("b")])
+        let hand = try Hand(on: model, width: 180)
+        defer { hand.drag.finish() }
+        try hand.press("b", at: 160)
+        try hand.send(.leftMouseDragged, x: 20)
+        XCTAssertEqual(hand.drag.lift?.place, OrbitTabStripPlace(isPinned: false, index: 1))
+        try hand.send(.leftMouseUp, x: 20)
+        XCTAssertEqual(try tabs(of: model), ["a", "b"])
+    }
+
+    /// Nothing says the mouse went up, so the frames that scroll the tabs have to notice.
+    func testADragWhoseReleaseWasMissedEndsByItself() throws {
+        let model = makeModel([tab("a"), tab("b"), tab("c")])
+        let hand = try Hand(on: model)
+        defer { hand.drag.finish() }
+        try hand.press("a", at: 100)
+        try hand.send(.leftMouseDragged, x: 320)
+        for _ in 0..<10 { hand.drag.followFrame() }
+        XCTAssertEqual(hand.drag.lift?.place?.index, 1, "It lasts as long as the button is down")
+
+        hand.drag.isButtonDown = { false }
+        hand.drag.followFrame()
+        XCTAssertTrue(hand.drag.isTracking, "The release may be on its way to the app")
+        for _ in 0..<5 { hand.drag.followFrame() }
+        XCTAssertFalse(hand.drag.isTracking)
+        try hand.send(.leftMouseUp, x: 320)
+        XCTAssertEqual(try tabs(of: model), ["a", "b", "c"])
+    }
+
     func testADragNobodyFinishesMovesNothing() async throws {
         let model = makeModel([tab("a"), tab("b"), tab("c")], locks: true)
         let space = try XCTUnwrap(model.browser.shownSpace)
@@ -423,6 +456,69 @@ final class OrbitTabStripDragTests: XCTestCase {
         hand.window.pointer = NSPoint(x: 400, y: 16)
         XCTAssertTrue(hand.drag.drop(try item("y")))
         XCTAssertEqual(try tabs(of: model), ["a", "x", "b", "y", "c", "d"], "Between a folder's tabs it goes into it")
+    }
+
+    /// A folder that goes as the tab is dropped before it leaves the tab where it came from, rather than somewhere else
+    /// in the Space it was dropped in.
+    func testATabDroppedBeforeAFolderThatIsGoneStaysInItsSpace() throws {
+        let folder = FolderState.Seed(title: "Work", location: .current)
+        let model = makeModel(
+            [tab("a"), tab("b", folder: folder.id), tab("c", folder: folder.id), tab("d")], folders: [folder],
+            beside: [tab("x")])
+        let hand = try Hand(on: model, width: 800)
+        defer { hand.drag.finish() }
+        let other = try XCTUnwrap(model.browser.spaceModels.last)
+        let moved = try XCTUnwrap(id("x", in: other))
+        hand.window.pointer = NSPoint(x: 240, y: 16)
+        let space = BrowserSpaceRuntimeAssignment(space: try strip(of: model).space)
+        XCTAssertTrue(model.browser.deleteFolderAndContents(folder.id, matching: space))
+
+        let item = BrowserTabDragItem(tabID: moved, spaceID: other.id, profileID: other.profileID)
+        XCTAssertFalse(hand.drag.drop(item))
+        let gap = SidebarListGap(section: .current, folderID: nil, beforeRowID: folder.id)
+        XCTAssertFalse(model.browser.moveTab(item, into: space, at: gap))
+        XCTAssertEqual(try tabs(of: model), ["a", "d"])
+        XCTAssertNotNil(other.shownTab(moved))
+    }
+
+    /// A window with a workspace of its own has the Space's tabs apart, so its pin is one more here.
+    func testAPinFromAnotherWindowNeedsRoomAmongThePins() throws {
+        let capacity = Ohm.TabPlacement.pinnedCapacity
+        for count in [capacity, capacity - 1] {
+            let source = makeModel((1...count).map { tab("p\($0)", .pinned) } + [tab("a"), tab("b")])
+            let coordinator = BrowserMacWindowCoordinator(
+                browser: source.browser, pages: source.pages, spaceAccess: source.spaceAccess,
+                windowLayouts: BrowserWindowLayouts(defaults: nil), utilityDefaults: nil)
+            let to = try XCTUnwrap(coordinator.model(for: .normal(sourceWindowID: nil)))
+            let space = try XCTUnwrap(to.browser.shownSpace)
+            let assignment = BrowserSpaceRuntimeAssignment(space: space)
+            let from = try XCTUnwrap(
+                coordinator.model(for: .temporary(sourceWindowID: to.id, assignment: assignment)))
+            let moved = try XCTUnwrap(
+                from.browser.openNewTab(url: try XCTUnwrap(URL(string: "https://moved.test"))))
+            XCTAssertTrue(try from.browser.togglePin(moved))
+            let model = BrowserRootModel(
+                browser: to.browser, pages: to.pages, chrome: to.chrome, spaceAccess: source.spaceAccess,
+                windowState: to.windowState, startupBehavior: .lastActiveTab)
+            let hand = try Hand(on: model, width: 1_200, coordinator: coordinator)
+            defer { hand.drag.finish() }
+            let item = BrowserTabDragItem(
+                tabID: moved, spaceID: space.id, profileID: space.profileID, windowID: from.id)
+            let hasRoom = count < capacity
+
+            hand.window.pointer = NSPoint(x: 60, y: 16)
+            XCTAssertEqual(hand.drag.hover(item), hasRoom)
+            XCTAssertEqual(hand.drag.drop(item), hasRoom)
+            XCTAssertEqual(from.browser.shownSpace?.shownTab(moved)?.placement, hasRoom ? nil : .pinned)
+            XCTAssertEqual(space.shownTab(moved)?.placement, hasRoom ? .pinned : nil)
+            XCTAssertEqual(try strip(of: model).pins.count, capacity)
+            guard !hasRoom else { continue }
+
+            hand.window.pointer = NSPoint(x: 1_100, y: 16)
+            XCTAssertTrue(hand.drag.drop(item), "Among the tabs it is unpinned, as the strip shows")
+            XCTAssertEqual(space.shownTab(moved)?.placement, .current)
+            XCTAssertNil(from.browser.shownSpace?.shownTab(moved))
+        }
     }
 
     /// Two windows show the same Space, so its order alone wouldn't tell where the tab went.

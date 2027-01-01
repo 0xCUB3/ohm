@@ -60,6 +60,9 @@ final class OrbitTabStripDrag: NSObject {
     private static let escapeKey: UInt16 = 53
     /// How often a tab takes another place as the strip makes room for it, before it keeps the one it has.
     private static let maximumSteps = 4
+    /// How many frames in a row the button is up before its release counts as missed. The system knows of a release a
+    /// moment before the app hears of it, and the first frame alone would cancel a drag that is just being dropped.
+    private static let releaseFrames = 3
 
     // MARK: - Variables
 
@@ -72,6 +75,9 @@ final class OrbitTabStripDrag: NSObject {
     private(set) var pointer: CGFloat = 0
     /// Where in the tab the pointer holds it, as a part of its length.
     @ObservationIgnored private(set) var fraction: CGFloat = 0.5
+    /// Whether the main button is down now, whatever the app has heard.
+    @ObservationIgnored var isButtonDown: @MainActor () -> Bool = { NSEvent.pressedMouseButtons & 1 != 0 }
+    @ObservationIgnored private var framesReleased = 0
     /// How far the tabs are scrolled. Nothing is drawn again for it.
     @ObservationIgnored var scrollOffset: CGFloat = 0
     @ObservationIgnored private var strip: Strip?
@@ -220,8 +226,9 @@ final class OrbitTabStripDrag: NSObject {
         self.strip?.metrics.heldCount = nil
         self.lift = lift
         isFloating = true
+        framesReleased = 0
         if let view {
-            let scrolling = view.displayLink(target: self, selector: #selector(scrollPastEdge))
+            let scrolling = view.displayLink(target: self, selector: #selector(followFrame))
             scrolling.add(to: .main, forMode: .common)
             self.scrolling = scrolling
         }
@@ -277,8 +284,16 @@ final class OrbitTabStripDrag: NSObject {
         }
     }
 
-    @objc private func scrollPastEdge(_ link: CADisplayLink) {
-        guard let strip, let lift, isFloating, !isSettling, lift.place?.isPinned == false else { return }
+    /// Scrolls the tabs while the dragged one reaches past them, and gives the drag up once its release was missed.
+    @objc func followFrame() {
+        guard let strip, let lift, isFloating, !isSettling else { return stopTracking() }
+        guard isButtonDown() else {
+            framesReleased += 1
+            if framesReleased >= Self.releaseFrames { cancel() }
+            return
+        }
+        framesReleased = 0
+        guard lift.place?.isPinned == false else { return }
         let geometry = strip.metrics.layout(of: strip.content, holding: lift).geometry
         guard geometry.tabsOverflow else { return }
         let step = geometry.scrollStep(at: pointer, holding: fraction)
@@ -297,13 +312,15 @@ final class OrbitTabStripDrag: NSObject {
 
     // MARK: - Actions - Committing
 
-    /// Whether the core would pin `tab` here. Of a tab from another Space it only knows whether there is room.
+    /// Whether the core would pin `tab` here. A tab the Space doesn't have yet needs room among its own pins, even one
+    /// that is pinned where it comes from.
     private func canPin(_ tab: TabStateModel) -> Bool {
         guard let strip, !tab.isStartPage else { return false }
         let space = strip.content.space
-        guard tab.placement != .pinned, space.shownTab(tab.id) != nil else {
-            return strip.content.pins.count < TabPlacement.pinnedCapacity || tab.placement == .pinned
+        guard let own = space.shownTab(tab.id) else {
+            return space.pinSource === space && space.shownPins.count < TabPlacement.pinnedCapacity
         }
+        if own.placement == .pinned { return true }
         return strip.model.browser.canPlaceTabs(
             [tab.id], at: SidebarListGap(section: .pinned, folderID: nil, beforeRowID: nil),
             matching: BrowserSpaceRuntimeAssignment(space: space))
@@ -383,7 +400,8 @@ final class OrbitTabStripDrag: NSObject {
         var held = OrbitTabStripModel.Lift(
             entry: .init(id: tab.id, tabs: [tab]), canPin: canPin(tab), place: nil)
         if let lift, lift.entry.tabs.map(\.id) == [tab.id] {
-            held = lift
+            // The pins may have filled since.
+            held.place = held.canPin || lift.place?.isPinned != true ? lift.place : nil
         } else {
             finish()
             fraction = 0.5
@@ -420,7 +438,11 @@ final class OrbitTabStripDrag: NSObject {
         }
         guard hover(item), let lift, let strip else { return false }
         let space = BrowserSpaceRuntimeAssignment(space: strip.content.space)
-        if item.spaceAssignment != space { return bring(item, as: lift, into: space, in: strip) }
+        if item.spaceAssignment != space {
+            return strip.content.holding(lift).gap(for: lift).map {
+                strip.model.browser.moveTab(item, into: space, at: $0)
+            } ?? false
+        }
         if let source = item.windowID, source != strip.model.windowID {
             return transfer(item, as: lift, from: source, in: strip)
         }
@@ -428,40 +450,24 @@ final class OrbitTabStripDrag: NSObject {
         return lift.place == home || commit(lift)
     }
 
-    /// Takes a tab from another window that shows the same Space, then puts it in its place here.
+    /// Takes a tab from another window that shows the same Space and puts it in its place here. What can be refused is
+    /// asked before the tab leaves the other window.
     private func transfer(
         _ item: BrowserTabDragItem, as lift: OrbitTabStripModel.Lift, from source: UUID, in strip: Strip
     ) -> Bool {
         let space = strip.content.space
         let moves = lift.place != home
-        // Of a tab that isn't in this workspace yet the core can't be asked where it may go.
-        if moves, space.shownTab(item.tabID) != nil {
-            guard let gap = strip.content.holding(lift).gap(for: lift),
-                strip.model.browser.canPlaceTabs(
-                    [item.tabID], at: gap, matching: BrowserSpaceRuntimeAssignment(space: space))
+        if moves {
+            guard let gap = strip.content.holding(lift).gap(for: lift) else { return false }
+            // Of a tab this workspace doesn't have yet the core can't be asked. `hover` knows whether the pins have room.
+            guard
+                space.shownTab(item.tabID) == nil
+                    || strip.model.browser.canPlaceTabs(
+                        [item.tabID], at: gap, matching: BrowserSpaceRuntimeAssignment(space: space))
             else { return false }
         }
-        guard strip.coordinator?.move(item, from: source, to: strip.model.windowID) == true else { return false }
-        if moves { _ = commit(lift) }
-        return true
-    }
-
-    /// Takes a tab from another Space.
-    private func bring(
-        _ item: BrowserTabDragItem, as lift: OrbitTabStripModel.Lift, into space: BrowserSpaceRuntimeAssignment,
-        in strip: Strip
-    ) -> Bool {
-        guard let gap = strip.content.holding(lift).gap(for: lift) else { return false }
-        let next = gap.beforeRowID.flatMap(strip.content.firstTab)
-        guard
-            strip.model.browser.moveTab(
-                item, to: gap.section, folderID: gap.folderID, before: next, matching: space)
-        else { return false }
-        // A tab comes from another Space before a tab or at the end. Once it is here it can go before a folder.
-        if gap.beforeRowID != nil, next == nil {
-            strip.model.browser.placeTabs([item.tabID], at: gap, matching: space)
-        }
-        return true
+        return strip.coordinator?.move(item, from: source, to: strip.model.windowID) == true
+            && (!moves || commit(lift))
     }
 
     // MARK: - Actions - Locations

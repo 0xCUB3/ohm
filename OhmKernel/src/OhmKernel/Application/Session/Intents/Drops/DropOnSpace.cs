@@ -15,7 +15,7 @@ public sealed record DropOnSpace(Guid WorkspaceId, Guid WindowId, Guid SpaceId, 
     internal override SessionIntent Committed(NativeSessionAuthority.Lift lift, IIdSource ids) {
         if (lift.Alone is { } tab)
             return new MoveTabToSpace(WorkspaceId, WindowId, SpaceId, tab.Id, DestinationSpaceId, Placement: null, FolderId: null,
-                BeforeTabId: null);
+                BeforeTabId: null, BeforeFolderId: null);
         return lift.PinsOnly
             ? throw new Rejected(new PinnedTabsStayPut())
             : new MoveTabsToSpace(WorkspaceId, WindowId, SpaceId, Selection, DestinationSpaceId);

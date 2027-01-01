@@ -92,7 +92,7 @@ internal static class RecordedIntents {
             "tab.transfer" => [new SetLinkBehavior(LinkBehavior.FollowsMovedTabs, arguments["select"]?.GetValue<bool>() == true),
                 new MoveTabToSpace(workspace, window ?? Guid.Empty, Id("spaceId"), Argument("tabId"), Id("destinationSpaceId"),
                     arguments["placement"] is { } placement ? TabPlacement.Named(placement.GetValue<string>()) : null, Optional("folderId"),
-                    Optional("before"))],
+                    Optional("before"), BeforeFolderId: null)],
             "archive.restore" => [new RestoreArchivedTab(workspace, window ?? Guid.Empty, Id("spaceId"), Argument("tabId"))],
             "records.sweep" => [new SweepExpiredRecords(workspace)],
             "folder.create" => [new CreateFolder(workspace, Id("spaceId"), Argument("folderId"),

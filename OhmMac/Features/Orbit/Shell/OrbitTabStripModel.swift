@@ -88,11 +88,6 @@ struct OrbitTabStripModel {
         tabID.flatMap { listing.idByTabID[$0] }
     }
 
-    /// The first tab of the row `id`, or nil for a folder's.
-    func firstTab(ofRow id: UUID) -> UUID? {
-        pins.contains { $0.id == id } ? id : listing.indexByID[id].flatMap { entries[$0].tabs.first?.id }
-    }
-
     func structuralIdentity(compact: Bool, heldCount: Int?) -> StructuralIdentity {
         let showsSelection = compact && (entries.count + (pins.isEmpty ? 0 : 1) + (agents.isEmpty ? 0 : 1) > 1)
         return StructuralIdentity(
@@ -151,7 +146,7 @@ struct OrbitTabStripModel {
     }
 
     /// Where the core puts `lift` for it to lie where this strip, which holds it, shows it. Between a folder's tabs it
-    /// goes into the folder, and at the folder's edge only a tab of its own stays in it.
+    /// goes into the folder, and at the folder's edge only a tab of its own stays in it. Nil once that place is gone.
     func gap(for lift: Lift) -> SidebarListGap? {
         guard let place = lift.place else { return nil }
         if place.isPinned {
@@ -160,6 +155,10 @@ struct OrbitTabStripModel {
         }
         let previous = place.index > 0 ? entries.prefix(place.index).last : nil
         let next = entries.dropFirst(place.index + 1).first
+        // What it was to lie beside may have closed since the strip was drawn.
+        guard [previous, next].allSatisfy({ $0?.tabs.contains { space.shownTab($0.id) != nil } != false }) else {
+            return nil
+        }
         var folderID = lift.entry.tabs.first?.folderID
         var rows: [SidebarRow]
         if let folder = folderID, [previous, next].contains(where: { $0?.tabs.first?.folderID == folder }) {

@@ -541,7 +541,7 @@ public sealed partial class BrowserContractsTests {
             device.Send(new ReopenClosedTab(device.Workspace, window, fixture.Space)).OfType<TabsOpened>().Single().Tabs);
 
         // A tab that only moves to another Space did not open.
-        Assert.Empty(device.Send(new MoveTabToSpace(device.Workspace, window, fixture.Space, opened, fixture.Other, null, null, null))
+        Assert.Empty(device.Send(new MoveTabToSpace(device.Workspace, window, fixture.Space, opened, fixture.Other, null, null, null, null))
             .OfType<TabsOpened>());
 
         // An imported Space's tabs are the import's, not the window's.

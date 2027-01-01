@@ -27,7 +27,8 @@ public sealed record TabToSpaceChoice(Guid WorkspaceId, Guid SpaceId, Guid TabId
     }
 
     private static MoveTabToSpace Moving(TabMenuSubject subject, Guid destinationId) => new(subject.WorkspaceId, subject.WindowId,
-        subject.SpaceId, subject.Tab.Id, destinationId, Placement: null, FolderId: null, BeforeTabId: null);
+        subject.SpaceId, subject.Tab.Id, destinationId, Placement: null, FolderId: null, BeforeTabId: null,
+        BeforeFolderId: null);
 
     #endregion
 }

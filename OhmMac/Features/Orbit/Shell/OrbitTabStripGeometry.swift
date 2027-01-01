@@ -38,6 +38,8 @@ struct OrbitTabStripGeometry: Equatable {
 
     /// Where the pins end without the dragged one.
     private var pinsEnd: CGFloat { pins.endOfOthers + menuLength }
+    /// Whether there are pins besides the dragged tab, if only in their menu.
+    private var hasOtherPins: Bool { !pins.isEmptyOfOthers || menuLength > 0 }
     var tabsOverflow: Bool {
         tabs.start(of: tabs.lengths.count) - tabs.spacing > viewport.upperBound + 1
     }
@@ -51,7 +53,7 @@ struct OrbitTabStripGeometry: Equatable {
         at pointer: CGFloat, holding fraction: CGFloat, from current: OrbitTabStripPlace?,
         home: OrbitTabStripPlace?, scroll: CGFloat
     ) -> OrbitTabStripPlace? {
-        if refusesPins, !pins.isEmptyOfOthers, reachesPins(at: pointer, holding: fraction) { return home }
+        if refusesPins, hasOtherPins, reachesPins(at: pointer, holding: fraction) { return home }
         let isPinned = isAmongPins(at: pointer, holding: fraction, from: current)
         let row = isPinned ? pins : tabs
         let leading = pointer - fraction * length(isPinned: isPinned) + (isPinned ? 0 : scroll)
@@ -74,7 +76,7 @@ struct OrbitTabStripGeometry: Equatable {
     /// Whether a tab that isn't a pin is held over the pins. The first pin has no others to show where pins are, so it
     /// takes a whole tile's reach to make it.
     private func reachesPins(at pointer: CGFloat, holding fraction: CGFloat) -> Bool {
-        let reach = pins.isEmptyOfOthers && menuLength == 0 ? Self.tile : Self.tile / 2
+        let reach = hasOtherPins ? Self.tile / 2 : Self.tile
         return pointer < pinsEnd + reach && pointer - fraction * tabLength < pinsEnd - Self.slop
     }
 

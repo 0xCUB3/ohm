@@ -115,7 +115,7 @@ public sealed partial class BrowserContractsTests {
         var window = device.Open(f.Space, (f.Space, f.Open));
         device.Send(new ShowTab(window, f.Space, f.Left));
         MoveTabToSpace Moving(Guid tab, Guid destination, TabPlacement? placement = null) =>
-            new(device.Workspace, window, f.Space, tab, destination, placement, null, null);
+            new(device.Workspace, window, f.Space, tab, destination, placement, null, null, null);
         var before = core.Current;
 
         Assert.Equal(f.Space, Assert.IsType<AlreadyInSpace>(Assert.Throws<Rejected>(() =>
@@ -137,6 +137,33 @@ public sealed partial class BrowserContractsTests {
         Assert.Equal((f.Other, (Guid?)f.Last), (device.Space(window), device.Tab(window, f.Other)));
         Assert.Equal([f.Resident, f.Left, f.Last], core.Current.Spaces[1].Tabs.Where(tab => tab.Placement == TabPlacement.Current)
             .Select(tab => tab.Id));
+    }
+
+    /// The tab lands before the folder in the same turn that moves it, and a folder it can't lie before moves nothing.
+    [Fact]
+    public void AMoveToAnotherSpaceBeforeAFolderLandsThereOrChangesNeitherSpace() {
+        var f = new BatchSpace();
+        using var device = new TestDevice(f.Session);
+        var core = device.Authority;
+        var window = device.Open(f.Space, (f.Space, f.Open));
+        Guid folder = Guid.NewGuid(), inside = Guid.NewGuid();
+        CreateFolder Creating(Guid id, Guid? parent, params Guid[] tabs) => new(device.Workspace, f.Other, id, TabPlacement.Current,
+            parent, "Work", FolderState.DefaultColor, FolderState.DefaultSymbol, tabs, LeavesSplits: false);
+        device.Send(Creating(folder, null, f.Resident));
+        device.Send(Creating(inside, folder));
+        MoveTabToSpace Moving(Guid before, TabPlacement placement) =>
+            new(device.Workspace, window, f.Space, f.Left, f.Other, placement, null, null, before);
+        var before = core.Current;
+
+        Assert.IsType<UnknownFolder>(Assert.Throws<Rejected>(() => device.Send(Moving(Guid.NewGuid(), TabPlacement.Current))).Rejection);
+        Assert.IsType<InvalidFolderPlacement>(Assert.Throws<Rejected>(() => device.Send(Moving(inside, TabPlacement.Current))).Rejection);
+        Assert.IsType<InvalidFolderPlacement>(Assert.Throws<Rejected>(() => device.Send(Moving(folder, TabPlacement.Saved))).Rejection);
+        Assert.Same(before, core.Current);
+
+        device.Send(Moving(folder, TabPlacement.Current));
+        Assert.DoesNotContain(core.Current.Spaces[0].Tabs, tab => tab.Id == f.Left);
+        var list = core.Current.Spaces[1].Sidebar.Lists.Single(list => list.Section == TabPlacement.Current && list.FolderId is null);
+        Assert.Equal([f.Left, folder], list.Rows.Select(row => row.Id));
     }
 
     [Fact]

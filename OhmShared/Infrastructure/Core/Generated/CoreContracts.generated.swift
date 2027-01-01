@@ -7111,6 +7111,7 @@ struct MoveTabToSpace: Intent, SessionIntent, Equatable, Sendable {
     let placement: TabPlacement?
     let folderID: UUID?
     let beforeTabID: UUID?
+    let beforeFolderID: UUID?
 }
 
 struct MoveTabToWindow: Intent, SessionIntent, Equatable, Sendable {
