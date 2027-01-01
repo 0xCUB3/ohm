@@ -14,7 +14,7 @@ struct VersoTabsView: View {
     @State private var isSearching = false
     @State private var query = ""
     @FocusState private var isFieldFocused: Bool
-    private var zoom: VersoTabsZoom { .of(model) }
+    private var zoom: VersoTabsZoom { model.zoom }
     private var isLocked: Bool { model.selectedSpaceIsLocked }
     /// Whether one bar along the top holds everything.
     private var hasOneBar: Bool { model.isWide || verticalSizeClass == .compact }
@@ -171,13 +171,13 @@ private struct VersoTabsGrid: UIViewControllerRepresentable {
     let insets: EdgeInsets
 
     func makeUIViewController(context: Context) -> OrbitMobileOverviewGridController {
-        OrbitMobileOverviewGridController(model: model, host: VersoTabsZoom.of(model))
+        OrbitMobileOverviewGridController(model: model, host: model.zoom)
     }
 
     func updateUIViewController(_ grid: OrbitMobileOverviewGridController, context: Context) {
         (grid.sync, grid.query, grid.insets) = (sync, query, insets)
         grid.applyVisibility()
-        VersoTabsZoom.of(model).grid = grid
+        model.zoom.grid = grid
     }
 }
 

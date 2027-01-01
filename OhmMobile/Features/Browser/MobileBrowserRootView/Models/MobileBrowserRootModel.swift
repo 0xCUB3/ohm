@@ -42,6 +42,7 @@ final class MobileBrowserRootModel {
     private(set) var showsAgentsBeside = false
     private(set) var isLockedStage = false
     @ObservationIgnored private let window: MobileBrowserWindowContext
+    @ObservationIgnored private(set) lazy var zoom = VersoTabsZoom(model: self)
     @ObservationIgnored private(set) lazy var overview = OrbitMobileOverviewTransition(model: self)
     var tabPictures: MobileTabPictures { window.tabPictures }
     var startsInOverview: Bool { window.startsInOverview }
@@ -85,6 +86,23 @@ extension MobileBrowserRootModel {
         let next = stage.after(move, in: self)
         if next != lastStage { lastStage = next }
     }
+
+    /// Whether the page is on screen, alone or beside its agents.
+    var showsPage: Bool {
+        switch stage {
+        case .web: true
+        case .agents, .chat: isWide
+        case .tabs, .drive: false
+        }
+    }
+
+    /// Whether the window turned from the page to its agents.
+    var isAtAgents: Bool {
+        switch stage {
+        case .agents, .chat, .drive: true
+        case .web, .tabs: false
+        }
+    }
 }
 
 // MARK: - Presentation
@@ -95,17 +113,19 @@ extension MobileBrowserRootModel {
         apply(event)
     }
 
+    /// What the field, the find bar and the sheets lie over.
+    var presentationPlace: BrowserPresentation.Place {
+        .init(
+            spaceID: shownSpaceID, tabID: shownWebTabID, isLocked: selectedSpaceIsLocked,
+            canAsk: !browser.isPrivateBrowsing && OhmAIFeatures.shared.isEnabled)
+    }
+
     func followSelection() {
-        let spaceID = browser.shownSpace?.id ?? browser.selectedSpaceID
-        if let left = presentation.place.spaceID, left != spaceID, !browser.isPrivateBrowsing {
-            askStore?.clearRequestedChatIfLeaving(to: spaceID)
+        let place = presentationPlace
+        if let left = presentation.place.spaceID, left != place.spaceID, !browser.isPrivateBrowsing {
+            askStore?.clearRequestedChatIfLeaving(to: place.spaceID)
         }
-        apply(
-            .moved(
-                to: .init(
-                    spaceID: spaceID, tabID: browser.shownTab?.id, isLocked: selectedSpaceIsLocked,
-                    canAsk: !browser.isPrivateBrowsing && OhmAIFeatures.shared.isEnabled,
-                    isAgents: browser.shownTab?.nativeView == .ask)))
+        apply(.moved(to: place))
         go(.follow)
     }
 

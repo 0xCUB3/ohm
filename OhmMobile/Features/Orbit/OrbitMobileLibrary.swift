@@ -305,18 +305,60 @@ struct OrbitMobileLibrarySheet<Content: View>: View {
                     }
                 }
         }
-        .overlay(alignment: .top) {
-            Group {
-                if !isLocked, let notice = notices.shown {
-                    OrbitMobileNoticeToastView(notice: notice)
-                        .padding(.horizontal, 16)
-                        .padding(.top, 10)
-                        .allowsHitTesting(notice.action != nil)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
-                }
+        .overlay(alignment: .top) { OrbitMobileNoticeToasts(notices: notices, isLocked: isLocked) }
+    }
+}
+
+/// What the window or the sheet over it has to say, for a moment along its top.
+struct OrbitMobileNoticeToasts: View {
+    // MARK: - Variables
+
+    let notices: BrowserNotices
+    let isLocked: Bool
+    var inset: CGFloat = 10
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    // MARK: - Body
+
+    var body: some View {
+        ZStack {
+            if !isLocked, let notice = notices.shown {
+                OrbitMobileNoticeToast(notice: notice)
+                    .padding(.horizontal, 16).padding(.top, inset)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .allowsHitTesting(notice.action != nil)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
             }
-            .animation(reduceMotion ? nil : OrbitMobileTokens.contentMotion, value: notices.shown)
         }
+        .animation(reduceMotion ? nil : OrbitMobileTokens.contentMotion, value: notices.shown)
+    }
+}
+
+private struct OrbitMobileNoticeToast: View {
+    let notice: BrowserNotice
+    @Environment(\.ohmAccent) private var ohmAccent
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: notice.systemImage)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(.primary)
+            Text(verbatim: notice.message)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .accessibilityLabel(notice.accessibilityLabel ?? notice.message)
+            if let action = notice.action {
+                Button(action.title, action: action.perform)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(ohmAccent)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .glassEffect(.regular, in: .capsule)
+        .accessibilityElement(children: notice.action == nil ? .combine : .contain)
     }
 }
 

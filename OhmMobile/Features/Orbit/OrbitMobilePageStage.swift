@@ -421,6 +421,18 @@ struct OrbitMobilePagePinch: UIGestureRecognizerRepresentable {
 }
 
 extension OrbitMobilePagePinch {
+    /// Pinches the window's page into its tabs.
+    init(model: MobileBrowserRootModel) {
+        let (zoom, drag) = (model.zoom, model.zoom.drag)
+        self.init(
+            page: model.selectedPage, canOpen: { model.showsPage && !model.selectedSpaceIsLocked },
+            follow: { drag.pinch(to: $0, in: model) },
+            end: { speed in
+                let velocity = CGSize(width: 0, height: speed * drag.window.height * VersoPagePlacement.shrinkHeights)
+                if let frame = drag.end(velocity: velocity, in: model) { zoom.open(from: frame) }
+            }, cancel: { drag.cancel() })
+    }
+
     init(page: MobileBrowserPage?, drag: OrbitMobilePageDrag) {
         self.init(
             page: page, canOpen: { drag.overview?.canOpen == true }, follow: drag.pinch, end: drag.endPinch,

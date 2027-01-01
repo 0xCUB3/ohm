@@ -351,32 +351,20 @@ private struct OrbitMobileFolderIcon: View {
     }
 }
 
-/// The regular-width sidebar keeps the tab list and chats independently scrollable.
+/// A Space's tabs in the sidebar of a wide window.
 struct OrbitIPadSpaceList: View {
-    // MARK: - Variables
-
     let model: MobileBrowserRootModel
     let space: SpaceModel
-    @Binding var filteringChats: Bool
-
-    // MARK: - Body
 
     var body: some View {
-        OrbitSidebarStream(space: space, offersAgents: model.offersSidebarAgents, newTab: model.openNewTabAndSearch) {
+        OrbitSidebarStream(space: space, offersAgents: false, newTab: model.openNewTabAndSearch) {
             OrbitMobileRecentlyClosedMenu(model: model)
         } tabs: {
             OrbitUnboxedTabListView(model: model, space: space)
         } agents: {
-            if let ask = model.askStore {
-                OrbitSidebarAgents(
-                    ask: ask, browser: model.browser, spaceID: space.id, filtering: $filteringChats,
-                    selectedID: model.showsAgents ? model.shownChatID : nil,
-                    open: { model.showAsk(.chat($0), focus: false) },
-                    start: { model.showAsk(.new, focus: true) }, perform: model.perform)
-            }
+            EmptyView()
         }
         .id(space.id)
-        .task(id: model.offersSidebarAgents) { if model.offersSidebarAgents { _ = model.ohm?.activate() } }
     }
 }
 

@@ -27,7 +27,7 @@ struct VersoBar: View {
     @State private var width: CGFloat = 357
     @GestureState private var isHeld = false
 
-    private var zoom: VersoTabsZoom { .of(model) }
+    private var zoom: VersoTabsZoom { model.zoom }
     private var glass: Glass { OrbitMobileTokens.barGlass(for: colorScheme) }
     private var height: CGFloat {
         isOnTop ? OrbitMobileTokens.ipadFieldHeight : OrbitMobileTokens.iphoneCapsuleHeight

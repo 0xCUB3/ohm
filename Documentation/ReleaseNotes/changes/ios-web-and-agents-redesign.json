@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "ios-web-and-agents-redesign",
+      "category": "new",
+      "message": "On iPhone and iPad, pages get more of the screen, and one tap turns from a page to your agents across every Space and Mac. Approve requests right over the page, and on iPad see both side by side.",
+      "platforms": ["ios"]
+    }
+  ]
+}

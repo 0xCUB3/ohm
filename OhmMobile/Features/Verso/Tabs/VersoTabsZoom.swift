@@ -1,4 +1,3 @@
-import ObjectiveC
 import SwiftUI
 
 /// Flies the shown page into its card as the tabs come up, and a card out to the page as they go. Only the stage says
@@ -10,7 +9,6 @@ final class VersoTabsZoom: OrbitMobileOverviewHost {
 
     private static let duration: TimeInterval = 0.36
     private static let backScale: CGFloat = 0.93
-    private static var key: UInt8 = 0
 
     // MARK: - Variables
 
@@ -29,21 +27,13 @@ final class VersoTabsZoom: OrbitMobileOverviewHost {
 
     // MARK: - Initializers
 
-    private init(model: MobileBrowserRootModel) { self.model = model }
-
-    /// The one that the window's page and its tabs share.
-    static func of(_ model: MobileBrowserRootModel) -> VersoTabsZoom {
-        if let zoom = objc_getAssociatedObject(model, &key) as? VersoTabsZoom { return zoom }
-        let zoom = VersoTabsZoom(model: model)
-        objc_setAssociatedObject(model, &key, zoom, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-        return zoom
-    }
+    init(model: MobileBrowserRootModel) { self.model = model }
 
     // MARK: - Actions - Moves
 
     /// Goes to the tabs, from where a finger left the page if one had it.
     func open(from frame: CGRect? = nil, velocity: CGSize = .zero) {
-        guard case .web = model.stage else { return }
+        guard model.showsPage else { return }
         finish()
         if let place = pageFrame, !model.selectedSpaceIsLocked {
             let start = frame?.offsetBy(dx: place.minX, dy: place.minY) ?? place

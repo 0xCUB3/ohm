@@ -17,7 +17,7 @@ struct VersoWebView: View {
     @State private var safeArea = EdgeInsets()
     @State private var controlsHeight: CGFloat = 0
 
-    private var zoom: VersoTabsZoom { .of(model) }
+    private var zoom: VersoTabsZoom { model.zoom }
     private var drag: VersoPillDrag { zoom.drag }
     private var isInFront: Bool { if case .web = model.stage { true } else { false } }
     private var isEditing: Bool { model.presentation.bars == .field }
@@ -76,7 +76,7 @@ struct VersoWebView: View {
         .modifier(VersoDraggedPage(drag: drag, side: nil))
         .background { VersoAnchor { zoom.pageView = $0 } }
         .onGeometryChange(for: CGSize.self, of: \.size) { drag.window = $0 }
-        .gesture(pinch).ignoresSafeArea(.container)
+        .gesture(OrbitMobilePagePinch(model: model)).ignoresSafeArea(.container)
         .opacity(makesRoomForField ? 0 : 1)
         .animation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion), value: isEditing)
         .environment(\.orbitPageIsCovered, !isInFront || isEditing)
@@ -88,16 +88,6 @@ struct VersoWebView: View {
             model: model, tab: slot.tab, isShown: slot.side == 0, isLeaving: slot.id == drag.leftID,
             isArriving: slot.side == 0 && drag.leftID != nil, topInset: safeArea.top + topBarInset, safeArea: safeArea,
             bottomInset: pageBottomInset, yieldsBottomToKeyboard: model.presentation.isKeyboardShown && !isEditing)
-    }
-
-    private var pinch: OrbitMobilePagePinch {
-        OrbitMobilePagePinch(
-            page: model.selectedPage, canOpen: { isInFront && !model.selectedSpaceIsLocked },
-            follow: { drag.pinch(to: $0, in: model) },
-            end: { speed in
-                let velocity = CGSize(width: 0, height: speed * drag.window.height * VersoPagePlacement.shrinkHeights)
-                if let frame = drag.end(velocity: velocity, in: model) { zoom.open(from: frame) }
-            }, cancel: { drag.cancel() })
     }
 
     // MARK: - Actions - Bar
@@ -128,7 +118,7 @@ struct VersoWebView: View {
 
 /// Moves a page with the drag without making it again. Without a side it moves them all, which step back a little while
 /// they slide past each other.
-private struct VersoDraggedPage: ViewModifier {
+struct VersoDraggedPage: ViewModifier {
     let drag: VersoPillDrag
     let side: CGFloat?
 

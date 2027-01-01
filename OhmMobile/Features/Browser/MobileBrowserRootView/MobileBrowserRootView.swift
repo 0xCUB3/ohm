@@ -1,5 +1,22 @@
 import SwiftUI
 
+/// A window's way into Private Browsing and out of it, which its scene owns.
+///
+/// It stays one object while the window shows its browser, so views it is
+/// handed to compare equal, as ones with a closure never do, and aren't made
+/// again whenever the window is.
+@MainActor
+final class MobilePrivateBrowsingSwitch {
+    let toggle: () -> Void
+    /// Opens an address there, or nil inside Private Browsing itself.
+    let open: ((URL) -> Void)?
+
+    init(toggle: @escaping () -> Void, open: ((URL) -> Void)?) {
+        self.toggle = toggle
+        self.open = open
+    }
+}
+
 /// One window's browser, whose model lives as long as the window shows it.
 struct MobileBrowserRootView: View {
     private let dataDeleter: any BrowserSpaceDataDeleting
@@ -33,7 +50,7 @@ struct MobileBrowserRootView: View {
     }
 
     var body: some View {
-        OrbitMobileShellView(
+        VersoRootView(
             model: model, dataDeleter: dataDeleter, transientBrowsing: transientBrowsing,
             togglePrivateBrowsing: togglePrivateBrowsing, openInPrivateBrowsing: openInPrivateBrowsing
         )

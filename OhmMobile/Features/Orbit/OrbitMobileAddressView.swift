@@ -4,7 +4,8 @@ import SwiftUI
 /// The address field while presented and until back in its bar, driven by one animation.
 struct OrbitMobileAddressPresenter<Field: View>: View {
     let isPresented: Bool
-    var skipsClosingMorph = false
+    /// Whether the bar it closes into is on screen. Without one it goes at once.
+    let returnsToBar: Bool
     @ViewBuilder let field: (_ isOpen: Bool) -> Field
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isOnScreen = false
@@ -13,7 +14,7 @@ struct OrbitMobileAddressPresenter<Field: View>: View {
 
     var body: some View {
         ZStack {
-            if isPresented || isOnScreen {
+            if isPresented || isOnScreen && returnsToBar {
                 field(isOpen)
                     .allowsHitTesting(isPresented)
                     .accessibilityHidden(!isPresented)
@@ -22,16 +23,12 @@ struct OrbitMobileAddressPresenter<Field: View>: View {
             }
         }
         // Keeps the field riding down with the keyboard as it leaves.
-        .animation(skipsClosingMorph && !isPresented ? nil : motion, value: isPresented)
+        .animation(returnsToBar || isPresented ? motion : nil, value: isPresented)
         .onChange(of: isPresented) { _, isPresented in follow(isPresented) }
     }
 
     private func follow(_ isPresented: Bool) {
-        if !isPresented, skipsClosingMorph {
-            isOpen = false
-            isOnScreen = false
-            return
-        }
+        if !isPresented, !returnsToBar { return (isOpen, isOnScreen) = (false, false) }
         guard isPresented != isOpen else {
             if !isPresented { isOnScreen = false }
             return
@@ -109,9 +106,6 @@ struct OrbitMobileAddressView: View {
     private var compactBarHeight: CGFloat {
         OrbitMobileTokens.iphoneCapsuleHeight + 8 + (presentation.isKeyboardShown && isOpen ? 8 : 0)
     }
-    private var isHandingOffToAsk: Bool {
-        !presentation.isComposing && (presentation.promptWantsFocus || presentation.stage == .agents)
-    }
     private var canAsk: Bool { OhmAIFeatures.shared.isEnabled && presentation.conversation != nil }
     private var isExpanded: Bool { isOpen || reduceMotion }
     private var fieldHeight: CGFloat {
@@ -135,8 +129,6 @@ struct OrbitMobileAddressView: View {
     var body: some View {
         let offer = offer
         Group { if isCompact { compactBody(offer) } else { regularBody(offer) } }
-            .opacity(isHandingOffToAsk ? 0 : 1)
-            .transaction(value: isHandingOffToAsk) { if isHandingOffToAsk { $0.animation = nil } }
             .accessibilityElement(children: .contain)
             .accessibilityAddTraits(isOpen ? .isModal : [])
             .accessibilityHidden(!isOpen && !presentation.isComposing)
@@ -288,7 +280,7 @@ struct OrbitMobileAddressView: View {
         let globalFrame = proxy.frame(in: .global)
         guard keyboardOverlap > 0 else { return proxy.size.height }
         let windowMaxY =
-            model.overview.hostView?.window?.bounds.maxY
+            model.zoom.pageView?.window?.bounds.maxY
             ?? model.barField?.window?.bounds.maxY
             ?? globalFrame.maxY
         return max(0, windowMaxY - keyboardOverlap - globalFrame.minY)

@@ -1,23 +1,6 @@
 import SwiftUI
 import UIKit
 
-/// A window's way into Private Browsing and out of it, which its scene owns.
-///
-/// It stays one object while the window shows its browser, so views it is
-/// handed to compare equal, as ones with a closure never do, and aren't made
-/// again whenever the window is.
-@MainActor
-final class MobilePrivateBrowsingSwitch {
-    let toggle: () -> Void
-    /// Opens an address there, or nil inside Private Browsing itself.
-    let open: ((URL) -> Void)?
-
-    init(toggle: @escaping () -> Void, open: ((URL) -> Void)?) {
-        self.toggle = toggle
-        self.open = open
-    }
-}
-
 /// Top-level Orbit Browser mobile shell switching cleanly between `OrbitIPadShellView`
 /// (`.regular` width) and `OrbitIPhoneShellView` (`.compact` width) while preserving
 /// all Core lifecycle, content blocking, downloads, Settings, private browsing,
@@ -158,7 +141,7 @@ private struct OrbitMobileShellStack: View {
 
             OrbitMobileAddressPresenter(
                 isPresented: isComposing,
-                skipsClosingMorph: model.presentation.promptWantsFocus || model.presentation.stage == .agents
+                returnsToBar: model.showsPage
             ) { isOpen in
                 OrbitMobileAddressView(
                     model: model,
