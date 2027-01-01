@@ -244,7 +244,9 @@ final class OrbitTabStripDrag: NSObject {
         }
         guard isCurrent else { return finish() }
         let home = home
-        if let lift, lift.place != home, !commit(lift) { self.lift?.place = home }
+        if let lift, lift.place != home, gap(for: lift).map({ commit(lift, into: $0) }) != true {
+            self.lift?.place = home
+        }
         settle()
     }
 
@@ -326,10 +328,19 @@ final class OrbitTabStripDrag: NSObject {
             matching: BrowserSpaceRuntimeAssignment(space: space))
     }
 
-    /// Has the core put `lift` where the strip shows it.
-    private func commit(_ lift: OrbitTabStripModel.Lift) -> Bool {
-        guard let strip, let first = lift.entry.tabs.first, let gap = strip.content.holding(lift).gap(for: lift)
-        else { return false }
+    /// Where the core puts `lift` for it to lie where the strip shows it, or nil once that place is gone. The strip may
+    /// not have been drawn since the core changed, so it asks the Space as it is now.
+    private func gap(for lift: OrbitTabStripModel.Lift) -> SidebarListGap? {
+        guard let strip,
+            let now = OrbitTabStripModel.make(in: strip.model, ask: nil, cache: OrbitTabStripCache()),
+            now.space.id == strip.content.space.id, let carried = strip.content.carrying(lift, into: now)
+        else { return nil }
+        return now.holding(carried).gap(for: carried)
+    }
+
+    /// Has the core put `lift` into `gap`.
+    private func commit(_ lift: OrbitTabStripModel.Lift, into gap: SidebarListGap) -> Bool {
+        guard let strip, let first = lift.entry.tabs.first else { return false }
         let assignment = BrowserSpaceRuntimeAssignment(space: strip.content.space)
         let wasPinned = first.placement == .pinned
         guard strip.model.browser.placeTabs(lift.entry.tabs.map(\.id), at: gap, matching: assignment) else {
@@ -438,36 +449,34 @@ final class OrbitTabStripDrag: NSObject {
         }
         guard hover(item), let lift, let strip else { return false }
         let space = BrowserSpaceRuntimeAssignment(space: strip.content.space)
-        if item.spaceAssignment != space {
-            return strip.content.holding(lift).gap(for: lift).map {
-                strip.model.browser.moveTab(item, into: space, at: $0)
-            } ?? false
-        }
+        // Dropped where it is, it has nothing to tell the core of its place.
+        let keepsPlace = item.spaceAssignment == space && lift.place == home
+        let gap = keepsPlace ? nil : gap(for: lift)
+        guard keepsPlace || gap != nil else { return false }
+        if let gap, item.spaceAssignment != space { return strip.model.browser.moveTab(item, into: space, at: gap) }
         if let source = item.windowID, source != strip.model.windowID {
-            return transfer(item, as: lift, from: source, in: strip)
+            return transfer(item, as: lift, into: gap, from: source, in: strip)
         }
-        // Dropped back where it was, it has nothing to tell the core.
-        return lift.place == home || commit(lift)
+        return gap.map { commit(lift, into: $0) } ?? true
     }
 
-    /// Takes a tab from another window that shows the same Space and puts it in its place here. What can be refused is
-    /// asked before the tab leaves the other window.
+    /// Takes a tab from another window that shows the same Space and puts it into `gap`, or leaves its place alone.
+    /// What can be refused is asked before the tab leaves the other window.
     private func transfer(
-        _ item: BrowserTabDragItem, as lift: OrbitTabStripModel.Lift, from source: UUID, in strip: Strip
+        _ item: BrowserTabDragItem, as lift: OrbitTabStripModel.Lift, into gap: SidebarListGap?, from source: UUID,
+        in strip: Strip
     ) -> Bool {
         let space = strip.content.space
-        let moves = lift.place != home
-        if moves {
-            guard let gap = strip.content.holding(lift).gap(for: lift) else { return false }
-            // Of a tab this workspace doesn't have yet the core can't be asked. `hover` knows whether the pins have room.
-            guard
-                space.shownTab(item.tabID) == nil
-                    || strip.model.browser.canPlaceTabs(
-                        [item.tabID], at: gap, matching: BrowserSpaceRuntimeAssignment(space: space))
-            else { return false }
+        // Of a tab this workspace doesn't have yet the core can't be asked. `hover` knows whether the pins have room,
+        // and `gap` is between what the Space lists now.
+        if let gap, space.shownTab(item.tabID) != nil,
+            !strip.model.browser.canPlaceTabs(
+                [item.tabID], at: gap, matching: BrowserSpaceRuntimeAssignment(space: space))
+        {
+            return false
         }
-        return strip.coordinator?.move(item, from: source, to: strip.model.windowID) == true
-            && (!moves || commit(lift))
+        guard strip.coordinator?.move(item, from: source, to: strip.model.windowID) == true else { return false }
+        return gap.map { commit(lift, into: $0) } ?? true
     }
 
     // MARK: - Actions - Locations

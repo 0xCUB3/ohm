@@ -134,6 +134,25 @@ struct OrbitTabStripModel {
             isAgentTabSelected: isAgentTabSelected)
     }
 
+    /// `lift` in the place it has here, among what `now` lists: between the same two neighbors, or at the same end. Nil
+    /// once they no longer lie side by side, as when one has been pinned, moved or closed since this strip was drawn.
+    func carrying(_ lift: Lift, into now: OrbitTabStripModel) -> Lift? {
+        guard let place = lift.place else { return nil }
+        var carried = lift
+        carried.place = nil
+        let drawn = holding(carried).ids(pinned: place.isPinned)
+        let listed = now.holding(carried).ids(pinned: place.isPinned)
+        let index = min(place.index, drawn.count)
+        let next = drawn.dropFirst(index).first
+        guard let found = next == nil ? listed.count : listed.firstIndex(where: { $0 == next }),
+            listed.prefix(found).last == drawn.prefix(index).last
+        else { return nil }
+        carried.place = OrbitTabStripPlace(isPinned: place.isPinned, index: found)
+        return carried
+    }
+
+    private func ids(pinned: Bool) -> [UUID] { pinned ? pins.map(\.id) : listing.ids }
+
     /// The places among the tabs that `lift` can take. A saved tab on show stays before the open ones and a Start Page
     /// after them, and a Start Page itself goes nowhere.
     func places(for lift: Lift) -> ClosedRange<Int>? {
@@ -146,7 +165,7 @@ struct OrbitTabStripModel {
     }
 
     /// Where the core puts `lift` for it to lie where this strip, which holds it, shows it. Between a folder's tabs it
-    /// goes into the folder, and at the folder's edge only a tab of its own stays in it. Nil once that place is gone.
+    /// goes into the folder, and at the folder's edge only a tab of its own stays in it.
     func gap(for lift: Lift) -> SidebarListGap? {
         guard let place = lift.place else { return nil }
         if place.isPinned {
@@ -155,10 +174,6 @@ struct OrbitTabStripModel {
         }
         let previous = place.index > 0 ? entries.prefix(place.index).last : nil
         let next = entries.dropFirst(place.index + 1).first
-        // What it was to lie beside may have closed since the strip was drawn.
-        guard [previous, next].allSatisfy({ $0?.tabs.contains { space.shownTab($0.id) != nil } != false }) else {
-            return nil
-        }
         var folderID = lift.entry.tabs.first?.folderID
         var rows: [SidebarRow]
         if let folder = folderID, [previous, next].contains(where: { $0?.tabs.first?.folderID == folder }) {

@@ -481,25 +481,96 @@ final class OrbitTabStripDragTests: XCTestCase {
         XCTAssertNotNil(other.shownTab(moved))
     }
 
+    /// The strip isn't drawn between the hover and the drop, so what the tab was to lie before may have gone elsewhere.
+    func testATabDroppedBesideOneThatWasPinnedOrMovedStaysInItsSpace() throws {
+        for moves in [true, false] {
+            let model = makeModel([tab("a"), tab("b"), tab("c")], beside: [tab("x")])
+            let hand = try Hand(on: model, width: 800)
+            defer { hand.drag.finish() }
+            let space = try strip(of: model).space
+            let other = try XCTUnwrap(model.browser.spaceModels.last)
+            let moved = try XCTUnwrap(id("x", in: other))
+            let item = BrowserTabDragItem(tabID: moved, spaceID: other.id, profileID: other.profileID)
+            hand.window.pointer = NSPoint(x: 240, y: 16)
+            XCTAssertTrue(hand.drag.hover(item))
+            XCTAssertEqual(hand.drag.lift?.place, OrbitTabStripPlace(isPinned: false, index: 1))
+            let next = try XCTUnwrap(id("b", in: space))
+            if moves {
+                let end = SidebarListGap(section: .current, folderID: nil, beforeRowID: nil)
+                XCTAssertTrue(model.browser.placeTabs([next], at: end, matching: .init(space: space)))
+            } else {
+                XCTAssertTrue(try model.browser.togglePin(next))
+            }
+            let before = names(try strip(of: model))
+
+            XCTAssertFalse(hand.drag.drop(item))
+            XCTAssertEqual(names(try strip(of: model)), before)
+            XCTAssertNotNil(other.shownTab(moved))
+
+            try hand.show(model)
+            XCTAssertTrue(hand.drag.drop(item), "Drawn again, the strip has a place for it")
+        }
+    }
+
+    /// A folder that ends the strip is before the tab that is dropped after it.
+    func testATabDroppedAfterTheLastFolderLandsThere() throws {
+        let folder = FolderState.Seed(title: "Work", location: .current)
+        let model = makeModel(
+            [tab("a"), tab("b", folder: folder.id), tab("c", folder: folder.id)], folders: [folder],
+            beside: [tab("x")])
+        let hand = try Hand(on: model, width: 800)
+        defer { hand.drag.finish() }
+        let other = try XCTUnwrap(model.browser.spaceModels.last)
+        hand.window.pointer = NSPoint(x: 780, y: 16)
+        XCTAssertTrue(
+            hand.drag.drop(
+                BrowserTabDragItem(
+                    tabID: try XCTUnwrap(id("x", in: other)), spaceID: other.id, profileID: other.profileID)))
+        XCTAssertEqual(try tabs(of: model), ["a", "b", "c", "x"])
+        let space = try strip(of: model).space
+        XCTAssertNil(space.shownTab(try XCTUnwrap(id("x", in: space)))?.folderID)
+    }
+
+    /// A refused drop leaves the tab, pin and all, in the window it came from.
+    func testAPinDroppedBeforeOneThatWasUnpinnedStaysInItsWindow() throws {
+        let source = makeModel([tab("p1", .pinned), tab("p2", .pinned), tab("p3", .pinned), tab("a"), tab("b")])
+        let (to, from, coordinator) = try windows(of: source)
+        let space = try XCTUnwrap(to.browser.shownSpace)
+        let moved = try XCTUnwrap(
+            from.browser.openNewTab(url: try XCTUnwrap(URL(string: "https://moved.test"))))
+        XCTAssertTrue(try from.browser.togglePin(moved))
+        let model = root(of: to, spaceAccess: source.spaceAccess)
+        let hand = try Hand(on: model, width: 1_200, coordinator: coordinator)
+        defer { hand.drag.finish() }
+        let item = BrowserTabDragItem(
+            tabID: moved, spaceID: space.id, profileID: space.profileID, windowID: from.id)
+        hand.window.pointer = NSPoint(x: 50, y: 16)
+        XCTAssertTrue(hand.drag.hover(item))
+        XCTAssertEqual(hand.drag.lift?.place, OrbitTabStripPlace(isPinned: true, index: 1))
+
+        XCTAssertTrue(try to.browser.togglePin(try XCTUnwrap(id("p2", in: space))))
+        let before = names(try strip(of: model))
+        XCTAssertFalse(hand.drag.drop(item))
+        XCTAssertEqual(from.browser.shownSpace?.shownTab(moved)?.placement, .pinned)
+        XCTAssertEqual(names(try strip(of: model)), before)
+
+        try hand.show(model)
+        XCTAssertTrue(hand.drag.drop(item))
+        XCTAssertEqual(space.shownTab(moved)?.placement, .pinned)
+        XCTAssertNil(from.browser.shownSpace?.shownTab(moved))
+    }
+
     /// A window with a workspace of its own has the Space's tabs apart, so its pin is one more here.
     func testAPinFromAnotherWindowNeedsRoomAmongThePins() throws {
         let capacity = Ohm.TabPlacement.pinnedCapacity
         for count in [capacity, capacity - 1] {
             let source = makeModel((1...count).map { tab("p\($0)", .pinned) } + [tab("a"), tab("b")])
-            let coordinator = BrowserMacWindowCoordinator(
-                browser: source.browser, pages: source.pages, spaceAccess: source.spaceAccess,
-                windowLayouts: BrowserWindowLayouts(defaults: nil), utilityDefaults: nil)
-            let to = try XCTUnwrap(coordinator.model(for: .normal(sourceWindowID: nil)))
+            let (to, from, coordinator) = try windows(of: source)
             let space = try XCTUnwrap(to.browser.shownSpace)
-            let assignment = BrowserSpaceRuntimeAssignment(space: space)
-            let from = try XCTUnwrap(
-                coordinator.model(for: .temporary(sourceWindowID: to.id, assignment: assignment)))
             let moved = try XCTUnwrap(
                 from.browser.openNewTab(url: try XCTUnwrap(URL(string: "https://moved.test"))))
             XCTAssertTrue(try from.browser.togglePin(moved))
-            let model = BrowserRootModel(
-                browser: to.browser, pages: to.pages, chrome: to.chrome, spaceAccess: source.spaceAccess,
-                windowState: to.windowState, startupBehavior: .lastActiveTab)
+            let model = root(of: to, spaceAccess: source.spaceAccess)
             let hand = try Hand(on: model, width: 1_200, coordinator: coordinator)
             defer { hand.drag.finish() }
             let item = BrowserTabDragItem(
@@ -529,9 +600,7 @@ final class OrbitTabStripDragTests: XCTestCase {
             windowLayouts: BrowserWindowLayouts(defaults: nil), utilityDefaults: nil)
         let from = try XCTUnwrap(coordinator.model(for: .normal(sourceWindowID: nil)))
         let to = try XCTUnwrap(coordinator.model(for: .normal(sourceWindowID: from.id)))
-        let model = BrowserRootModel(
-            browser: to.browser, pages: to.pages, chrome: to.chrome, spaceAccess: source.spaceAccess,
-            windowState: to.windowState, startupBehavior: .lastActiveTab)
+        let model = root(of: to, spaceAccess: source.spaceAccess)
         let space = try strip(of: model).space
         let moved = try XCTUnwrap(id("c", in: space))
         to.browser.selectTab(try XCTUnwrap(id("a", in: space)))
@@ -584,6 +653,28 @@ final class OrbitTabStripDragTests: XCTestCase {
             browser: browser, pages: BrowserPagePool(browser: browser), chrome: BrowserChromeState(),
             spaceAccess: BrowserSpaceAccessController(core: browser.core, authenticator: DeviceOwner()),
             windowState: nil, startupBehavior: .lastActiveTab)
+    }
+
+    /// A window of `source`'s workspace, and one that borrows its Space for a workspace of its own.
+    private func windows(
+        of source: BrowserRootModel
+    ) throws -> (BrowserMacWindowModel, BrowserMacWindowModel, BrowserMacWindowCoordinator) {
+        let coordinator = BrowserMacWindowCoordinator(
+            browser: source.browser, pages: source.pages, spaceAccess: source.spaceAccess,
+            windowLayouts: BrowserWindowLayouts(defaults: nil), utilityDefaults: nil)
+        let window = try XCTUnwrap(coordinator.model(for: .normal(sourceWindowID: nil)))
+        let assignment = BrowserSpaceRuntimeAssignment(space: try XCTUnwrap(window.browser.shownSpace))
+        let borrowing = try XCTUnwrap(
+            coordinator.model(for: .temporary(sourceWindowID: window.id, assignment: assignment)))
+        return (window, borrowing, coordinator)
+    }
+
+    private func root(
+        of window: BrowserMacWindowModel, spaceAccess: BrowserSpaceAccessController
+    ) -> BrowserRootModel {
+        BrowserRootModel(
+            browser: window.browser, pages: window.pages, chrome: window.chrome, spaceAccess: spaceAccess,
+            windowState: window.windowState, startupBehavior: .lastActiveTab)
     }
 
     private func strip(of model: BrowserRootModel) throws -> OrbitTabStripModel {
