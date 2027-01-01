@@ -146,6 +146,8 @@ final class MobileAgentRuns {
     /// Tracks runs seen over DeviceLink so transitions fire local notifications even without an iCloud push.
     private var bell = AgentBell()
     private var isOnScreen = false
+    /// The windows in front that say themselves what a run asks.
+    private var askingWindows: Set<UUID> = []
     private var following: Task<Void, Never>?
     private var showing: Task<Void, Never>?
     /// What is on screen now, in whichever of its places.
@@ -459,6 +461,18 @@ final class MobileAgentRuns {
             return false
         }
         return ask.isViewedOnScreen(chat.id)
+    }
+
+    /// Whether a window asks what the run asks, in its lip or banner, so that iOS needn't as well.
+    func isAsking(_ run: AgentRun) -> Bool {
+        guard isOnScreen, !askingWindows.isEmpty, let question = run.question, let ask,
+            let chat = ask.chat(for: run.destination, allowingParent: false), let approval = chat.pendingApproval
+        else { return false }
+        return approval.id == question.id && VersoRequest(approval, of: chat.id, in: ask) != nil
+    }
+
+    func setAsks(_ asks: Bool, in windowID: UUID) {
+        if asks { askingWindows.insert(windowID) } else { askingWindows.remove(windowID) }
     }
 
     func open(_ target: AgentNotificationDestination) async {
