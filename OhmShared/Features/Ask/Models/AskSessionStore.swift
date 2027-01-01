@@ -4219,11 +4219,7 @@ final class AskSessionStore {
         return found
     }
 
-    func keep(_ arrived: [UUID: AgentStepWork]) {
-        Task { [works] in
-            for (id, work) in arrived { await works.write(work, as: id) }
-        }
-    }
+    func keep(_ arrived: [UUID: AgentStepWork]) async throws { try await works.keep(arrived) }
 
     private var picturesRootURL: URL {
         archive.url.deletingLastPathComponent().appending(path: "Pictures", directoryHint: .isDirectory)
@@ -4424,6 +4420,11 @@ final class AskSessionStore {
                 if savesAgain { save() }
             }
         }
+    }
+
+    /// Whether all of chat `id` is on the disk, where the list of chats names it.
+    func isSaved(_ id: UUID) -> Bool {
+        persistedThreadIDs.contains(id) && !dirtyThreadIDs.contains(id) && !indexDirty
     }
 
     /// Writes all that changed before it returns, after a save that is on its way.

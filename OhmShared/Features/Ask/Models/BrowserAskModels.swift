@@ -952,6 +952,8 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
         var folder: String?
         /// Whether the work in the folder came along.
         var bringsFolder: Bool
+        /// The move that brought the chat, which the other Mac may ask about again. A fork of the chat has none.
+        var moveID: UUID?
     }
 
     let id: UUID

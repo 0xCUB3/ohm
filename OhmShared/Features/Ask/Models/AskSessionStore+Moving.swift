@@ -170,6 +170,7 @@ extension AskSessionStore {
             remoteSessionID: session, workspacePath: moved.path, providerID: chat.providerID, modelID: chat.modelID,
             effortID: chat.effortID, turns: turns, updatedAt: .now, spaceID: chat.spaceID, isPinned: chat.isPinned)
         arrived.takenOut.pages = chat.takenOut.pages
+        arrived.keepLimits(of: chat)
         mutateThreads { $0.insert(arrived, at: 0) }
         markDirty(arrived.id, content: true)
         touchHydrated(arrived.id)
@@ -198,11 +199,21 @@ extension AskSessionStore {
         }
     }
 
-    /// Makes a chat that came from another Mac this one's, as `id`, and writes it down before the other lets go.
+    /// This Mac's own chat that move `id` brought, if it is still here.
+    func movedChat(by id: UUID) -> BrowserAskThread? {
+        threadsSnapshot.first { $0.movedFrom?.moveID == id && $0.hostDeviceID == nil && !$0.isArchived }
+            .flatMap { thread($0.id) }.flatMap { $0.isCold ? nil : $0 }
+    }
+
+    /// Makes a chat that came from another Mac this one's, as `id`, with what its steps did. False when it couldn't all
+    /// be written down, and then nothing of it stays, as the other Mac lets go of a chat that is here.
     func receive(
         _ chat: BrowserAskThread, as id: UUID, in folder: String?, works: [UUID: AgentStepWork] = [:]
-    ) {
-        keep(works)
+    ) async -> Bool {
+        do { try await keep(works) } catch {
+            forgetWorks(of: chat.turns)
+            return false
+        }
         var own = BrowserAskThread(
             id: id, title: chat.title, workspacePath: folder, providerID: chat.providerID, modelID: chat.modelID,
             effortID: chat.effortID, turns: chat.turns.map { $0.copied() }, updatedAt: .now, spaceID: chat.spaceID,
@@ -213,11 +224,22 @@ extension AskSessionStore {
         }
         own.takenOut.pages = chat.takenOut.pages
         own.movedFrom = chat.movedFrom
-        // It may do no more here than where it was.
-        own.isFolderAgents = chat.isFolderAgents
-        own.hold(to: chat.delegatedTrustCeiling, depth: chat.delegatedDepth)
+        own.keepLimits(of: chat)
         threads.insert(own, at: 0)
         markDirty(own.id, content: true)
         saveNow()
+        guard isSaved(id) else {
+            deleteThread(id)
+            return false
+        }
+        return true
+    }
+}
+
+extension BrowserAskThread {
+    /// Has the chat do no more on its new Mac than `chat` could where it was.
+    fileprivate mutating func keepLimits(of chat: BrowserAskThread) {
+        isFolderAgents = chat.isFolderAgents
+        hold(to: chat.delegatedTrustCeiling, depth: chat.delegatedDepth)
     }
 }

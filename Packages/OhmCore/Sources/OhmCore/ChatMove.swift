@@ -108,6 +108,7 @@ public struct ChatMoveOffer: Codable, Sendable, Equatable {
         }
     }
 
+    /// Stays the same for as long as a chat is on its way to one Mac, however often it is tried.
     public var moveID: UUID
     public var spaceID: UUID?
     /// Nil for a chat that leaves its folder behind, and for a folder without Git.
@@ -123,14 +124,31 @@ public struct ChatMoveOffer: Codable, Sendable, Equatable {
 /// What the Mac a chat goes to has already. One that answers at all takes pieces in any order, compressed and as plain
 /// bytes, keeps them when it asks for more history, and takes a folder without a bundle.
 public struct ChatMoveTerms: Codable, Sendable, Equatable {
+    /// A chat that came before, whose sender never heard so.
+    public struct Arrived: Codable, Sendable, Equatable {
+        public var sessionID: UUID
+        public var chat: MovedChat
+
+        public init(sessionID: UUID, chat: MovedChat) {
+            self.sessionID = sessionID
+            self.chat = chat
+        }
+    }
+
     /// Why the chat can't come, which saves sending it.
     public var refusal: String?
     public var hasRepository: Bool
     public var hasTip: Bool
     /// The newest commits of its branches, which needn't be sent.
     public var commits: [String]
+    /// The chat of the move that is offered, when it is there already.
+    public var arrived: Arrived?
 
-    public init(refusal: String? = nil, hasRepository: Bool = false, hasTip: Bool = false, commits: [String] = []) {
+    public init(
+        refusal: String? = nil, hasRepository: Bool = false, hasTip: Bool = false, commits: [String] = [],
+        arrived: Arrived? = nil
+    ) {
+        self.arrived = arrived
         self.refusal = refusal
         self.hasRepository = hasRepository
         self.hasTip = hasTip

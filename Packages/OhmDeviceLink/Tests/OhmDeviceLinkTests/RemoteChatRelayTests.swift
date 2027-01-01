@@ -277,13 +277,34 @@ struct RemoteChatRelayTests {
         await #expect(throws: (any Error).self) { try await onlooker.moveChat(request) }
         await #expect(throws: (any Error).self) { try await onlooker.sendPiece(piece) }
         await #expect(throws: (any Error).self) { try await onlooker.sendPiece(piece, asBytes: true) }
-        await #expect(throws: (any Error).self) { try await onlooker.offerChat(offer) }
+        #expect(try await onlooker.offerChat(offer) == nil)
         await #expect(throws: (any Error).self) { try await onlooker.dropMove(UUID()) }
         await #expect(throws: (any Error).self) { try await onlooker.stopMove(of: UUID()) }
         await #expect(throws: (any Error).self) { try await onlooker.takeChat(.init(moveID: UUID(), folder: nil)) }
         #expect(asked.value.count == 1 && pieces.value.count == 3)
         await readerSession.close()
         await reader.close()
+    }
+
+    @Test("A Mac that turns an offer down or never answers it is taken for an older one, and a lost link is not")
+    func offeringToOlderMacs() async throws {
+        let offer = ChatMoveOffer(moveID: UUID(), spaceID: nil)
+        let (older, olderSession, _) = try await connect(scope: .approve, RelayStub().capability)
+        #expect(try await DeviceLinkClient(session: olderSession).offerChat(offer) == nil)
+        let silent = RelayStub(onWeighChat: { _ in
+            try? await Task.sleep(for: .seconds(60))
+            return ChatMoveTerms()
+        })
+        let (host, session, _) = try await connect(scope: .approve, silent.capability)
+        let client = DeviceLinkClient(session: session)
+        let start = ContinuousClock.now
+        #expect(try await client.offerChat(offer, within: 0.2) == nil)
+        #expect(ContinuousClock.now - start < .seconds(5))
+        await session.close()
+        await #expect(throws: DeviceLinkError.self) { try await client.offerChat(offer) }
+        await host.close()
+        await olderSession.close()
+        await older.close()
     }
 
     @Test("list, read, send, steer and stop round-trip through DeviceLinkClient")

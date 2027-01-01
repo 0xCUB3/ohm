@@ -81,7 +81,8 @@ private struct TwoMacs {
         for isWhole in [false, true] {
             let id = UUID()
             try? FileManager.default.removeItem(at: bundle)
-            let moved = try await mover(from).pack(folder, withWholeHistory: isWhole, for: terms, id: id, to: bundle)
+            let moved = try await mover(from).pack(
+                folder, withWholeHistory: isWhole, for: terms, offered: offer.tip, id: id, to: bundle)
             #expect(FileManager.default.fileExists(atPath: bundle.path) == (moved.hasBundle != false))
             if moved.hasBundle != false { bundles += 1 }
             do {
@@ -287,7 +288,7 @@ struct FolderMoverTests {
         #expect(try await macs.sh("git log -1 --format=%s", in: own) == "three\n")
     }
 
-    @Test("A Mac behind the remote gets only what it lacks, from the remote or else from the other Mac")
+    @Test("A Mac behind the remote gets what it lacks from there, or else from the other Mac")
     func behindTheRemote() async throws {
         let macs = try TwoMacs()
         defer { macs.remove() }
@@ -295,10 +296,10 @@ struct FolderMoverTests {
         let other = try await macs.clone()
         try await macs.sh("echo b >> a.txt && git commit -qam two && git push -q ../../../remote.git main", in: own)
         try await macs.sh("git update-ref refs/remotes/origin/main main", in: own)
-        // Nobody answers at the address both have, so only the newer commit comes along.
+        // Nobody answers at the address both have, so all of it comes along after all.
         try await macs.sh("git config http.proxy http://127.0.0.1:1", in: other)
         let sent = try await macs.negotiate(own, from: macs.first, to: macs.second)
-        #expect(sent.path == other && sent.bundles == 1 && sent.moved.checkout?.isPartial == true)
+        #expect(sent.path == other && sent.bundles == 1 && sent.moved.checkout?.isPartial == false)
         #expect(try await macs.state(other) == macs.state(own))
 
         // With the remote in reach, the next one comes from there.
@@ -342,6 +343,87 @@ struct FolderMoverTests {
         let home = try await macs.negotiate(away.path, from: macs.second, to: macs.first, checkouts: [own])
         #expect(home.path == own)
         #expect(try String(contentsOfFile: own + "/a.txt", encoding: .utf8) == "detached\n")
+    }
+
+    @Test("What was staged since a chat left is never written over when it comes back", arguments: [false, true])
+    func stagedSince(leavesChanged: Bool) async throws {
+        let macs = try TwoMacs()
+        defer { macs.remove() }
+        let own = try await macs.project()
+        let other = try await macs.clone()
+        if leavesChanged { try await macs.work(in: own) }
+        let there = try await macs.negotiate(own, from: macs.first, to: macs.second)
+        #expect(there.path == other)
+        // Only the index holds the edit, as the file is put back as it was.
+        try await macs.sh(
+            "cp App/b.txt ../kept && echo precious > App/b.txt && git add App/b.txt && cp ../kept App/b.txt", in: own)
+        let before = try await macs.state(own)
+        try macs.write(["later.txt": "later\n"], in: other)
+        let back = try await macs.negotiate(other, from: macs.second, to: macs.first, checkouts: [own])
+        #expect(back.path != own)
+        #expect(try await macs.state(own) == before)
+        #expect(try await macs.sh("git show :App/b.txt", in: own) == "precious\n")
+        #expect(try String(contentsOfFile: back.path + "/later.txt", encoding: .utf8) == "later\n")
+    }
+
+    @Test("A commit made after the Macs compared what they have comes along, at once or with everything")
+    func commitSinceTheOffer() async throws {
+        let macs = try TwoMacs()
+        defer { macs.remove() }
+        let own = try await macs.project()
+        let other = try await macs.clone()
+        let mover = macs.mover(macs.first)
+        let offer = try #require(await mover.offer(own))
+        let terms = await macs.mover(macs.second).terms(for: offer, checkouts: [])
+        #expect(terms.hasTip)
+        try await macs.sh("echo b >> a.txt && git commit -qam two", in: own)
+        for isWhole in [true, false] {
+            let id = UUID()
+            try? FileManager.default.removeItem(at: macs.bundle)
+            let moved = try await mover.pack(
+                own, withWholeHistory: isWhole, for: terms, offered: offer.tip, id: id, to: macs.bundle)
+            #expect(moved.hasBundle != false && moved.checkout?.isPartial == !isWhole)
+            #expect(FileManager.default.fileExists(atPath: macs.bundle.path))
+            let path = try await macs.mover(macs.second).unpack(moved, id: id, from: macs.bundle, checkouts: [])
+            #expect(path == other)
+            #expect(try await macs.state(other) == macs.state(own))
+            try await macs.sh("git reset -q --hard origin/main", in: other)
+        }
+        // Terms that are right about the commit still give way to a Mac that turned out to lack it.
+        let now = try #require(await mover.offer(own))
+        let whole = try await mover.pack(
+            own, withWholeHistory: true, for: .init(hasRepository: true, hasTip: true), offered: now.tip, id: UUID(),
+            to: macs.bundle)
+        #expect(whole.hasBundle != false && whole.checkout?.isPartial == false)
+    }
+
+    @Test("A folder whose chat couldn't be kept goes again, and one that was there stays and can be used next time")
+    func undone() async throws {
+        let macs = try TwoMacs()
+        defer { macs.remove() }
+        let own = try await macs.project()
+        try await macs.work(in: own)
+        let mover = macs.mover(macs.second)
+        func move(isBusy: Bool = false) async throws -> (String, MovedFolder) {
+            let id = UUID()
+            try? FileManager.default.removeItem(at: macs.bundle)
+            let moved = try await macs.mover(macs.first).pack(own, withWholeHistory: true, id: id, to: macs.bundle)
+            let path = try await mover.unpack(
+                moved, id: id, from: macs.bundle, checkouts: [], isBusy: { _ in isBusy })
+            return (path, moved)
+        }
+        let (fresh, first) = try await move()
+        await mover.undo(first)
+        #expect(!FileManager.default.fileExists(atPath: fresh))
+
+        let other = try await macs.clone()
+        let (beside, second) = try await move(isBusy: true)
+        await mover.undo(second)
+        #expect(beside != other && !FileManager.default.fileExists(atPath: beside))
+        let (reused, third) = try await move()
+        await mover.undo(third)
+        #expect(reused == other)
+        #expect(try await move().0 == other)
     }
 
     @Test("An ignored file in the way of the work that comes is never written over")

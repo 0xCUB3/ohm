@@ -49,8 +49,18 @@ struct OhmLocalArchive<Value: Codable & Sendable>: Sendable {
         OhmLocalArchiveQueue.cancelPendingWrite(for: url)
         OhmLocalArchiveQueue.queue.sync {
             let turn = OhmLocalArchiveQueue.nextTurn(for: url)
-            save(value)
+            try? save(value)
             OhmLocalArchiveQueue.markCompleted(url, turn: turn)
+        }
+    }
+
+    /// Writes `value` as `write(_:)` does, for a caller that must know whether it is on the disk.
+    func commit(_ value: Value) throws {
+        OhmLocalArchiveQueue.cancelPendingWrite(for: url)
+        try OhmLocalArchiveQueue.queue.sync {
+            let turn = OhmLocalArchiveQueue.nextTurn(for: url)
+            defer { OhmLocalArchiveQueue.markCompleted(url, turn: turn) }
+            try save(value)
         }
     }
 
@@ -60,7 +70,7 @@ struct OhmLocalArchive<Value: Codable & Sendable>: Sendable {
         let url = self.url
         OhmLocalArchiveQueue.scheduleWrite(for: url) {
             guard OhmLocalArchiveQueue.isLatest(url, turn: turn) else { return }
-            save(value)
+            try? save(value)
             OhmLocalArchiveQueue.markCompleted(url, turn: turn)
         }
     }
@@ -79,11 +89,10 @@ struct OhmLocalArchive<Value: Codable & Sendable>: Sendable {
     /// Waits until everything asked for so far is written.
     func flush() { OhmLocalArchiveQueue.flushPendingWrite(for: url) }
 
-    private func save(_ value: Value) {
-        guard let encoded = try? OhmLocalArchiveQueue.encoder.encode(value) else { return }
-        let data = OhmLocalArchiveQueue.redactJSONStrings(encoded)
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: url, options: .atomic)
+    private func save(_ value: Value) throws {
+        let data = OhmLocalArchiveQueue.redactJSONStrings(try OhmLocalArchiveQueue.encoder.encode(value))
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url, options: .atomic)
     }
 }
 

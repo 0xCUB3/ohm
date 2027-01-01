@@ -1320,9 +1320,15 @@ public struct DeviceLinkClient: Sendable {
     public func stopMove(of sessionID: UUID) async throws -> Bool {
         try await callBool(ChatMoveWire.stopMethod, sessionID: sessionID)
     }
-    /// What the Mac has of what is about to come. One that knows only the first way of moving turns the call down.
-    public func offerChat(_ offer: ChatMoveOffer) async throws -> ChatMoveTerms {
-        try await call("agents", ChatMoveWire.offerMethod, offer, timeout: 30)
+    /// What the Mac has of what is about to come. Nil from one that turns the call down or doesn't answer `within` some
+    /// seconds, as an older Ohm may, which still takes a chat the first way.
+    public func offerChat(_ offer: ChatMoveOffer, within seconds: Double = 8) async throws -> ChatMoveTerms? {
+        do { return try await call("agents", ChatMoveWire.offerMethod, offer, timeout: seconds) } catch {
+            switch error as? DeviceLinkError {
+            case .requestFailed, .timeout: return nil
+            default: throw error
+            }
+        }
     }
     public func takeChat(_ arrival: ChatMoveArrival) async throws -> ChatMoveAnswer {
         try await call("agents", "takeChat", arrival, timeout: 3_600)

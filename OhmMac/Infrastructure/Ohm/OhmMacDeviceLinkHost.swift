@@ -218,18 +218,14 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting, AgentRelayHosting {
             application: application,
             link: .init(
                 offerChat: { offer, mac in
-                    do {
-                        return try await bridge.call(mac, retryOnTransportError: true) { try await $0.offerChat(offer) }
-                    } catch  where OhmDeviceLinkBridge.wasRefused(error) { return nil }
+                    try await bridge.call(mac, retryOnTransportError: true) { try await $0.offerChat(offer) }
                 },
                 sendPiece: { piece, asBytes, mac in
                     try await bridge.call(mac, retryOnTransportError: true) {
                         try await $0.sendPiece(piece, asBytes: asBytes)
                     }
                 },
-                takeChat: { arrival, isAskedAgain, mac in
-                    try await bridge.call(mac, retryOnTransportError: isAskedAgain) { try await $0.takeChat(arrival) }
-                },
+                takeChat: { arrival, mac in try await bridge.call(mac) { try await $0.takeChat(arrival) } },
                 dropMove: { id, mac in try? await bridge.call(mac) { try await $0.dropMove(id) } },
                 deviceID: { await bridge.identity().deviceID }),
             ask: ask)

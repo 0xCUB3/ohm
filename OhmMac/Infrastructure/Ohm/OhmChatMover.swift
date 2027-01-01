@@ -2,6 +2,7 @@ import Foundation
 import OhmAgentRuntime
 import OhmCore
 import OhmDeviceLink
+import Synchronization
 
 /// Moves this Mac's chats to other Macs, and takes theirs: what was said, the files it shows, and the work in its
 /// folder. The Mac a chat leaves sends all of it, and lets go of the chat once the other one has it.
@@ -24,8 +25,7 @@ final class OhmChatMover {
         let offerChat: @MainActor (ChatMoveOffer, UUID) async throws -> ChatMoveTerms?
         /// Sends a part of a file, as plain bytes to a Mac that gave terms.
         let sendPiece: @MainActor (_ piece: ChatMovePiece, _ asBytes: Bool, UUID) async throws -> Void
-        /// Asks again after a lost connection where the Mac takes each chat once.
-        let takeChat: @MainActor (_ arrival: ChatMoveArrival, _ isAskedAgain: Bool, UUID) async throws -> ChatMoveAnswer
+        let takeChat: @MainActor (ChatMoveArrival, UUID) async throws -> ChatMoveAnswer
         let dropMove: @MainActor (UUID, UUID) async -> Void
         /// This Mac as others know it.
         let deviceID: @MainActor () async -> UUID
@@ -35,6 +35,16 @@ final class OhmChatMover {
     struct Origin {
         let id: UUID
         let name: String
+    }
+
+    /// A chat another Mac was told to take. Until that Mac says how it went, it may have it.
+    struct Attempt: Codable, Sendable {
+        let moveID: UUID
+        let chat: UUID
+        let destination: UUID
+        /// What the chat was made of. One that went on since is another.
+        let turns: [UUID]
+        let folder: MovedFolder?
     }
 
     /// A chat on its way out, and how much of it arrived.
@@ -85,6 +95,11 @@ final class OhmChatMover {
 
     // MARK: - Static Variables
 
+    static let attemptsArchive = OhmLocalArchive<[Attempt]>("Ask", "moves.json")
+    /// Spread over about a minute, in which a Mac that lost its connection is usually back.
+    static let retryDelays: [Duration] = [.seconds(1), .seconds(3), .seconds(8), .seconds(20), .seconds(30)]
+    /// The moves whose files are in use, which nothing may write over.
+    nonisolated private static let opening = Mutex<Set<UUID>>([])
     nonisolated private static let bundleName = "folder.bundle"
     nonisolated private static let chatName = "chat.json"
 
@@ -93,6 +108,9 @@ final class OhmChatMover {
     private unowned let application: BrowserMacApplication
     private let link: Link
     private let ask: @MainActor () -> AskSessionStore?
+    private let archive: OhmLocalArchive<[Attempt]>
+    private let retryDelays: [Duration]
+    private lazy var attempts = archive.read() ?? []
     private var departures: [UUID: Departure] = [:]
     /// Chats that left, for a device that lost the answer and asks again.
     private var departed: [UUID: ChatMoveAnswer] = [:]
@@ -106,8 +124,11 @@ final class OhmChatMover {
 
     init(
         application: BrowserMacApplication, link: Link,
+        attempts: OhmLocalArchive<[Attempt]> = attemptsArchive, retryDelays: [Duration] = retryDelays,
         ask: @escaping @MainActor () -> AskSessionStore?
     ) {
+        archive = attempts
+        self.retryDelays = retryDelays
         self.application = application
         self.link = link
         self.ask = ask
@@ -146,8 +167,13 @@ final class OhmChatMover {
         guard let ask = ask(), let mac = request.destination, let chat = ask.thread(request.sessionID),
             chat.hostDeviceID == nil, !chat.isRunning
         else { return .refused(String(localized: "The chat can’t move while its agent works.")) }
-        var id = UUID()
+        let turns = chat.turns.map(\.id)
+        let earlier = attempts.first { $0.chat == chat.id && $0.destination == mac && $0.turns == turns }
+        let id = earlier?.moveID ?? UUID()
         var terms: ChatMoveTerms?
+        /// Whether a no is the end of it. One that comes after a lost answer may be from a Mac that has the chat and
+        /// can't look, and the move keeps its name until that Mac says more.
+        var isSure = earlier == nil
         defer { ChatMoveScratch.leaving.drop(id) }
         Task.detached(priority: .utility) { ChatMoveScratch.leaving.sweep() }
         do {
@@ -155,24 +181,28 @@ final class OhmChatMover {
             let mover = await FolderMover(elsewhere: OhmWorkspaceService().projectsRoot)
             let repository = if let folder { await mover.offer(folder) } else { ChatMoveOffer.Repository?.none }
             terms = try await link.offerChat(.init(moveID: id, spaceID: chat.spaceID, repository: repository), mac)
+            if let arrived = terms?.arrived {
+                if let moved = earlier?.folder, let left = chat.workspacePath { await mover.keep(moved, in: left) }
+                return .moved(
+                    sessionID: arrived.sessionID, leftBehind: earlier?.folder?.leftBehind ?? [], chat: arrived.chat)
+            }
             if let refusal = terms?.refusal { return .refused(refusal) }
+            // What is left there of the last try could be longer than what comes now.
+            if earlier != nil { await link.dropMove(id, mac) }
             let works = terms == nil ? nil : await ask.works(of: chat)
             var sent: [ChatMoveFile] = []
             for isWhole in [false, true] {
                 // A Mac that gave terms still has what was said, and only the folder goes again.
                 let sendsChat = !isWhole || terms == nil
-                if isWhole, terms == nil {
-                    ChatMoveScratch.leaving.drop(id)
-                    id = UUID()
-                }
-                let (moveID, agreed) = (id, terms)
+                let agreed = terms
                 let bundle = try ChatMoveScratch.leaving.folder(for: id).appending(path: Self.bundleName)
                 try? FileManager.default.removeItem(at: bundle)
                 meter.isPacking = folder != nil
-                async let words = sendsChat ? send(chat, works, as: moveID, to: mac, agreed, meter) : []
+                async let words = sendsChat ? send(chat, works, as: id, to: mac, agreed, meter) : []
                 var moved: MovedFolder?
                 if let folder {
-                    moved = try await mover.pack(folder, withWholeHistory: isWhole, for: terms, id: id, to: bundle)
+                    moved = try await mover.pack(
+                        folder, withWholeHistory: isWhole, for: terms, offered: repository?.tip, id: id, to: bundle)
                 }
                 if let moved, moved.hasBundle != false { meter.expect([bundle]) }
                 meter.isPacking = false
@@ -190,23 +220,78 @@ final class OhmChatMover {
                 let arrival = ChatMoveArrival(
                     moveID: id, folder: moved, path: request.path, files: terms == nil ? nil : sent)
                 // From here on only the other Mac says how it ends.
-                let isAskedAgain = terms != nil
-                let answer = try await Task { [link] in try await link.takeChat(arrival, isAskedAgain, mac) }.value
+                note(.init(moveID: id, chat: chat.id, destination: mac, turns: turns, folder: moved))
+                guard let (answer, isFirst) = try await open(arrival, on: mac, asksAgain: terms != nil) else {
+                    return .refused(
+                        String(
+                            localized:
+                                "The other Mac stopped answering before it said whether it has the chat. Move it again once it’s back."
+                        ))
+                }
+                isSure = isSure && isFirst
                 if answer == .needsWholeHistory, !isWhole {
                     departures[chat.id]?.isOpening = false
                     sent.removeAll { $0.name == Self.bundleName }
                     continue
                 }
-                if case .moved = answer, let moved, let folder { await mover.keep(moved, in: folder) }
                 if answer == .needsWholeHistory { break }
+                if case .moved = answer {
+                    // Without terms it may have been an earlier try that arrived, with the folder as it was then.
+                    if let moved, let folder, terms != nil || earlier == nil { await mover.keep(moved, in: folder) }
+                } else if isSure {
+                    forget(id)
+                }
                 return answer
             }
+            if isSure { forget(id) }
             drop(id, on: mac, terms)
             return .refused(FolderMover.Failure.needsWholeHistory.localizedDescription)
         } catch {
+            if isSure { forget(id) }
             drop(id, on: mac, terms)
             return .refused(Self.reason(for: error))
         }
+    }
+
+    /// Has the other Mac take the chat, and asks again when its answer is lost, unless it would take the chat twice. Nil
+    /// when it never says, and not sure when a yes may have been lost before. It goes on in a cancelled task.
+    private func open(
+        _ arrival: ChatMoveArrival, on mac: UUID, asksAgain: Bool
+    ) async throws -> (answer: ChatMoveAnswer, isSure: Bool)? {
+        try await Task { [link, retryDelays] in
+            do { return (try await link.takeChat(arrival, mac), true) } catch  where Self.saysNo(error) {
+                throw error
+            } catch {
+            }
+            for delay in asksAgain ? retryDelays : [] {
+                try? await Task.sleep(for: delay)
+                if let answer = try? await link.takeChat(arrival, mac) { return (answer, false) }
+            }
+            return nil
+        }.value
+    }
+
+    /// Whether `error` means the other Mac has nothing of what it was asked to take.
+    private static func saysNo(_ error: any Error) -> Bool {
+        if case OhmDeviceLinkBridge.Failure.unknownDevice = error { return true }
+        return OhmDeviceLinkBridge.wasRefused(error)
+    }
+
+    /// Writes down that the other Mac may have the chat from now on, for when Ohm quits before it hears. Chats that are
+    /// gone from here need no answer.
+    private func note(_ attempt: Attempt) {
+        attempts.removeAll { other in
+            other.chat == attempt.chat && other.destination == attempt.destination
+                || ask()?.threadMetadata(other.chat) == nil
+        }
+        attempts.append(attempt)
+        archive.write(attempts)
+    }
+
+    private func forget(_ moveID: UUID) {
+        guard attempts.contains(where: { $0.moveID == moveID }) else { return }
+        attempts.removeAll { $0.moveID == moveID }
+        archive.write(attempts)
     }
 
     private static func reason(for error: any Error) -> String {
@@ -232,7 +317,8 @@ final class OhmChatMover {
         _ meter: Meter
     ) async throws -> [ChatMoveFile] {
         let scratch = try ChatMoveScratch.leaving.folder(for: id)
-        let files = try await Self.parcel(chat, works, pictures: Self.pictures(of: chat.id), in: scratch)
+        guard let pictures = ask()?.picturesDirectory(for: chat.id) else { throw CancellationError() }
+        let files = try await Self.parcel(chat, works, pictures: pictures, in: scratch)
         meter.expect(files.values)
         return try await upload(files, as: id, to: mac, terms, meter)
     }
@@ -274,13 +360,21 @@ final class OhmChatMover {
     /// What this Mac has of a chat that is about to come, or why it can't.
     func weigh(_ offer: ChatMoveOffer) async -> ChatMoveTerms {
         Task.detached(priority: .utility) { ChatMoveScratch.arriving.sweep() }
+        if arrivals[offer.moveID] != nil {
+            return ChatMoveTerms(refusal: String(localized: "The chat is still opening there."))
+        }
+        if let (session, chat) = arrived(as: offer.moveID) {
+            return ChatMoveTerms(arrived: .init(sessionID: session, chat: chat))
+        }
         if let refusal = refusal(of: offer.spaceID) { return ChatMoveTerms(refusal: refusal) }
         guard let repository = offer.repository else { return ChatMoveTerms() }
         let workspaces = OhmWorkspaceService()
         let mover = await FolderMover(elsewhere: workspaces.projectsRoot)
-        found[offer.moveID] = []
         let terms = await mover.terms(for: repository, checkouts: knownCheckouts)
-        guard !terms.hasRepository, repository.remote != nil else { return terms }
+        guard !terms.hasRepository, repository.remote != nil else {
+            found[offer.moveID] = []
+            return terms
+        }
         // Looking through the home folder takes long, and may have the person asked for access.
         let checkouts = await workspaces.checkouts(of: repository.remote)
         found[offer.moveID] = checkouts
@@ -302,7 +396,9 @@ final class OhmChatMover {
     }
 
     /// Keeps a part of a file until its chat arrives. A part that comes again changes nothing.
-    nonisolated static func take(_ piece: ChatMovePiece) -> Bool { ChatMoveScratch.arriving.take(piece) }
+    nonisolated static func take(_ piece: ChatMovePiece) -> Bool {
+        opening.withLock { !$0.contains(piece.moveID) } && ChatMoveScratch.arriving.take(piece)
+    }
 
     /// Lets go of what came of a chat that won't. One that is being taken stays.
     func drop(_ id: UUID) {
@@ -314,12 +410,25 @@ final class OhmChatMover {
     /// Makes the chat that came one of this Mac's, once however often it is asked to. It runs to its end even if the
     /// connection goes away.
     func take(_ arrival: ChatMoveArrival, from origin: Origin?) async -> ChatMoveAnswer {
-        if let underway = arrivals[arrival.moveID] { return await underway.value }
+        let id = arrival.moveID
+        if let underway = arrivals[id] { return await underway.value }
+        // The chat itself tells that it came, so one that was deleted here since never costs the other Mac its own.
+        if let (session, chat) = arrived(as: id) {
+            drop(id)
+            return .moved(sessionID: session, leftBehind: arrival.folder?.leftBehind ?? [], chat: chat)
+        }
+        Self.opening.withLock { _ = $0.insert(id) }
         let task = Task { await self.receive(arrival, from: origin) }
-        arrivals[arrival.moveID] = task
+        arrivals[id] = task
         let answer = await task.value
-        if case .moved = answer {} else { arrivals[arrival.moveID] = nil }
+        arrivals[id] = nil
+        Self.opening.withLock { _ = $0.remove(id) }
         return answer
+    }
+
+    /// The chat that move `id` brought before, while this Mac still has it.
+    private func arrived(as id: UUID) -> (session: UUID, chat: MovedChat)? {
+        ask()?.movedChat(by: id).map { ($0.id, MovedChat(path: $0.workspacePath, turnIDs: $0.turns.map(\.id))) }
     }
 
     private func receive(_ arrival: ChatMoveArrival, from origin: Origin?) async -> ChatMoveAnswer {
@@ -336,10 +445,12 @@ final class OhmChatMover {
         }
         if let refusal = refusal(of: parcel.chat.spaceID) { return .refused(refusal) }
         let workspaces = OhmWorkspaceService()
+        let mover = await FolderMover(elsewhere: workspaces.projectsRoot)
         var path = arrival.path
         if let moved = arrival.folder {
             do {
-                path = try await unpack(moved, id: id, from: folder.appending(path: Self.bundleName), workspaces)
+                let bundle = folder.appending(path: Self.bundleName)
+                path = try await unpack(moved, id: id, from: bundle, with: mover, workspaces)
             } catch FolderMover.Failure.needsWholeHistory {
                 // Only the bundle comes again from a Mac that says what it sent.
                 keepsFiles = arrival.files != nil
@@ -349,16 +460,32 @@ final class OhmChatMover {
                 return .refused(error.localizedDescription)
             }
         }
+        /// Leaves nothing here of a chat that stays where it was.
+        func undo() async {
+            if let moved = arrival.folder { await mover.undo(moved) }
+        }
         if let wanted = path {
             guard let approved = await workspaces.approveUserSelectedFolder(wanted) else {
+                await undo()
                 return .refused(String(localized: "Agents can’t work in that folder."))
             }
             path = approved
         }
-        guard let ask = ask() else { return .refused(String(localized: "Agents aren’t in use there.")) }
+        guard let ask = ask() else {
+            await undo()
+            return .refused(String(localized: "Agents aren’t in use there."))
+        }
+        let unsaved = String(localized: "The chat couldn’t be saved there. Check that the Mac has free space.")
         let session = UUID()
-        var chat = await Self.settle(
-            parcel, files: arrival.files?.map(\.name), from: folder, to: Self.pictures(of: session))
+        let pictures = ask.picturesDirectory(for: session)
+        var chat: BrowserAskThread
+        do {
+            chat = try await Self.settle(parcel, files: arrival.files?.map(\.name), from: folder, to: pictures)
+        } catch {
+            try? FileManager.default.removeItem(at: pictures)
+            await undo()
+            return .refused(unsaved)
+        }
         let own = await link.deviceID()
         for turn in chat.turns.indices {
             // Here, no device means this Mac. What ran on the one it came from says so from now on.
@@ -367,15 +494,19 @@ final class OhmChatMover {
         }
         chat.movedFrom = .init(
             macName: origin.map { AuthenticatedPeer.displayName($0.name) } ?? "", folder: parcel.chat.workspacePath,
-            bringsFolder: arrival.folder != nil)
-        ask.receive(chat, as: session, in: path, works: parcel.works ?? [:])
+            bringsFolder: arrival.folder != nil, moveID: id)
+        guard await ask.receive(chat, as: session, in: path, works: parcel.works ?? [:]) else {
+            try? FileManager.default.removeItem(at: pictures)
+            await undo()
+            return .refused(unsaved)
+        }
         return .moved(
             sessionID: session, leftBehind: arrival.folder?.leftBehind ?? [],
             chat: .init(path: path, turnIDs: ask.thread(session)?.turns.map(\.id) ?? []))
     }
 
     private func unpack(
-        _ folder: MovedFolder, id: UUID, from bundle: URL, _ workspaces: OhmWorkspaceService
+        _ folder: MovedFolder, id: UUID, from bundle: URL, with mover: FolderMover, _ workspaces: OhmWorkspaceService
     ) async throws -> String {
         let earlier = unpacking
         let task = Task {
@@ -386,7 +517,7 @@ final class OhmChatMover {
             } else {
                 checkouts += await workspaces.checkouts(of: folder.checkout?.remote)
             }
-            return try await FolderMover(elsewhere: workspaces.projectsRoot).unpack(
+            return try await mover.unpack(
                 folder, id: id, from: bundle, checkouts: checkouts,
                 isBusy: { [weak self] top in await self?.ask()?.works(in: top) ?? true })
         }
@@ -403,18 +534,18 @@ final class OhmChatMover {
         }
     }
 
-    /// The chat with its files in this Mac's keeping, and what names them naming them here.
+    /// The chat with its files in this Mac's keeping, and what names them naming them here. Throws when any file isn't.
     @concurrent
     private static func settle(
         _ parcel: Parcel, files: [String]?, from scratch: URL, to pictures: URL
-    ) async -> BrowserAskThread {
+    ) async throws -> BrowserAskThread {
         let manager = FileManager.default
-        let names = (files ?? (try? manager.contentsOfDirectory(atPath: scratch.path)) ?? []).filter {
+        let names = try (files ?? manager.contentsOfDirectory(atPath: scratch.path)).filter {
             $0 != chatName && $0 != bundleName
         }
-        if !names.isEmpty { try? manager.createDirectory(at: pictures, withIntermediateDirectories: true) }
+        if !names.isEmpty { try manager.createDirectory(at: pictures, withIntermediateDirectories: true) }
         for name in names {
-            try? manager.moveItem(at: scratch.appending(path: name), to: pictures.appending(path: name))
+            try manager.moveItem(at: scratch.appending(path: name), to: pictures.appending(path: name))
         }
         let nameByPath = Dictionary(parcel.files.map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
         let places = [parcel.pictures, URL(filePath: parcel.pictures).path(percentEncoded: true)]
@@ -441,8 +572,4 @@ final class OhmChatMover {
         }
         return chat
     }
-
-    // MARK: - Actions - Places
-
-    private static func pictures(of id: UUID) -> URL { OhmLocalArchive<Data>("Ask", "Pictures", id.uuidString).url }
 }

@@ -6188,7 +6188,10 @@
     "Sending to %@… %@": {},
     "Skipped concealed clipboard item.": {},
     "Stop Dictating": {},
+    "The chat couldn’t be saved there. Check that the Mac has free space.": {},
+    "The chat is still opening there.": {},
     "The move was canceled.": {},
+    "The other Mac stopped answering before it said whether it has the chat. Move it again once it’s back.": {},
     "Touchpad": {},
     "Up to %lld pictures can go along to %@.": {
       "localizations": {

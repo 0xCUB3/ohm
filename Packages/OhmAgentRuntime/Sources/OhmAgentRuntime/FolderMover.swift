@@ -22,6 +22,8 @@ public actor FolderMover {
     private struct Snapshot {
         let commit: String
         let tree: String
+        /// The tree of what is staged, whether or not it differs from the last commit.
+        let index: String
         let staged: String?
         let inner: [String]
     }
@@ -34,6 +36,13 @@ public actor FolderMover {
         /// Submodules with files of their own that no commit has, which don't come along.
         var untidySubmodules: [String] = []
         var ignored: [String] = []
+    }
+
+    /// Where a folder that came was put.
+    private enum Landing {
+        case new(URL)
+        case worktree(Git, String)
+        case reused(String)
     }
 
     // MARK: - Static Variables
@@ -51,6 +60,7 @@ public actor FolderMover {
 
     private let home: String
     private let elsewhere: URL
+    private var landing: Landing?
     private let queue = DispatchSerialQueue(label: "app.ohm.folder-mover", qos: .userInitiated)
     public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 
@@ -90,9 +100,11 @@ public actor FolderMover {
     // MARK: - Actions - Packing
 
     /// Packs `folder` to `bundle`, unless the Mac that gave `terms` needs none. Without terms it may be one that knows
-    /// only bundles with a snapshot. `isWhole` is for a Mac that couldn't get from the remote what was left out before.
+    /// only bundles with a snapshot. The terms tell of `offered`, which a commit made since has left behind. `isWhole` is
+    /// for a Mac that turned out to lack what was left out before, whatever it said, and leaves out nothing.
     public func pack(
-        _ folder: String, withWholeHistory isWhole: Bool, for terms: ChatMoveTerms? = nil, id: UUID, to bundle: URL
+        _ folder: String, withWholeHistory isWhole: Bool, for terms: ChatMoveTerms? = nil, offered: String? = nil,
+        id: UUID, to bundle: URL
     ) async throws -> MovedFolder {
         guard let folder = OhmWorkspaceService.canonicalPath(folder), OhmWorkspaceService.isDirectory(folder) else {
             throw Failure.refused("The chat’s folder is gone.")
@@ -113,11 +125,11 @@ public actor FolderMover {
             if !status.isClean {
                 try await snapshot(git, tip: tip, id: id)
             } else if terms != nil {
-                Snapshot(commit: tip, tree: "", staged: nil, inner: [])
+                Snapshot(commit: tip, tree: "", index: "", staged: nil, inner: [])
             } else {
                 Snapshot(
                     commit: try await git("commit-tree", tip + "^{tree}", "-p", tip, "-m", "Moved by Ohm"), tree: "",
-                    staged: nil, inner: [])
+                    index: "", staged: nil, inner: [])
             }
         let unpushed =
             remote == nil ? tip : try await git("rev-list", "-n", "1", tip, "--not", "--remotes=origin")
@@ -131,11 +143,14 @@ public actor FolderMover {
                 root: remote == nil ? try await root(of: git) : nil, isPartial: true),
             leftBehind: Array(
                 (secrets(among: status.ignored) + taken.inner + status.untidySubmodules).prefix(Self.mostLeftBehind)))
-        if let terms, taken.commit == tip, terms.hasTip || terms.hasRepository && isPushed && !isWhole {
+        let left = isWhole ? [] : await basis(of: git, offered: offered, hasRemote: remote != nil, terms)
+        // Nothing is left to send when all of it is there or on the remote.
+        if terms != nil, taken.commit == tip, !left.isEmpty,
+            try await git(["rev-list", "-n", "1", tip, "--not"] + left).isEmpty
+        {
             moved.hasBundle = false
             return moved
         }
-        let left = await basis(of: git, tip: tip, isWhole: isWhole, hasRemote: remote != nil, terms)
         moved.checkout?.isPartial = !left.isEmpty
         try await write(
             [("snapshot", taken.commit)] + (taken.staged.map { [("staged", $0)] } ?? []), without: left, of: git,
@@ -145,11 +160,11 @@ public actor FolderMover {
 
     /// The commits a bundle leaves out, as `git rev-list` takes them after `--not`.
     private func basis(
-        of git: Git, tip: String, isWhole: Bool, hasRemote: Bool, _ terms: ChatMoveTerms?
+        of git: Git, offered: String?, hasRemote: Bool, _ terms: ChatMoveTerms?
     ) async -> [String] {
-        let remotes = hasRemote && !isWhole ? ["--remotes=origin"] : []
+        let remotes = hasRemote ? ["--remotes=origin"] : []
         guard let terms else { return remotes }
-        if terms.hasTip { return [tip] }
+        if terms.hasTip, let offered { return [offered] }
         guard terms.hasRepository else { return [] }
         let told = terms.commits.prefix(Self.mostCommitsTold).filter(Self.isCommit)
         guard !told.isEmpty else { return remotes }
@@ -225,8 +240,8 @@ public actor FolderMover {
             try await stagedTree == git("rev-parse", tip + "^{tree}")
             ? nil : own("commit-tree", stagedTree, "-p", tip, "-m", "Staged when Ohm moved the chat")
         return Snapshot(
-            commit: try await own("commit-tree", tree, "-p", tip, "-m", "Moved by Ohm"), tree: tree, staged: staged,
-            inner: inner)
+            commit: try await own("commit-tree", tree, "-p", tip, "-m", "Moved by Ohm"), tree: tree,
+            index: stagedTree, staged: staged, inner: inner)
     }
 
     /// The repositories inside that only `tree` has and that aren't submodules.
@@ -285,6 +300,7 @@ public actor FolderMover {
         _ moved: MovedFolder, id: UUID, bundle: URL, _ body: (Git, URL) async throws -> Void
     ) async throws -> String {
         let folder = try newFolder(at: moved.place)
+        landing = .new(folder)
         do {
             let git = Git(folder.path)
             try await git("init", "--quiet")
@@ -346,6 +362,7 @@ public actor FolderMover {
         for own in worktrees where own.branch == checkout.branch {
             let git = Git(own.folder)
             guard await !isBusy(own.folder), let now = try await takes(git, moved, checkout) else { continue }
+            landing = .reused(own.folder)
             if now.isClean, now.head == moved.snapshot { return own.folder }
             if !now.isClean { try await git("add", "--all", "--", ":/") }
             try await fill(git, with: moved, checkout)
@@ -366,6 +383,7 @@ public actor FolderMover {
             if let branch, let wanted = checkout.branch, branch != wanted {
                 try await repository("config", Self.ownNameKey(branch), wanted)
             }
+            landing = .worktree(repository, folder.path)
         } catch {
             _ = try? await repository("worktree", "remove", "--force", folder.path)
             throw error
@@ -392,8 +410,11 @@ public actor FolderMover {
             }
             now = head
         } else {
+            // What is staged may be nowhere else, even where the files are as they were.
             guard let snapshot = try? await snapshot(git, tip: head, id: UUID()),
-                let left = try? await git("rev-parse", "--verify", "--quiet", kept + "^{tree}"), snapshot.tree == left
+                let left = try? await git(
+                    "rev-parse", kept + "^{tree}", Self.keptIndexRef(checkout.branch) + "^{tree}"),
+                left == snapshot.tree + "\n" + snapshot.index
             else { return nil }
             now = snapshot.commit
         }
@@ -470,9 +491,28 @@ public actor FolderMover {
 
     // MARK: - Actions - After
 
+    /// Notes that what is in `folder` now, its files and what is staged, is also on the other Mac.
     public func keep(_ moved: MovedFolder, in folder: String) async {
         guard let checkout = moved.checkout else { return }
-        _ = try? await Git(folder)("update-ref", Self.keptRef(checkout.branch), moved.snapshot)
+        _ = try? await Git(folder)(
+            ["update-ref", "--stdin"],
+            input: """
+                update \(Self.keptRef(checkout.branch)) \(moved.snapshot)
+                update \(Self.keptIndexRef(checkout.branch)) \(checkout.staged ?? checkout.tip)
+
+                """)
+    }
+
+    /// Takes back what `unpack` put on this Mac, for a chat that couldn't be kept here. The Mac it came from has it all.
+    public func undo(_ moved: MovedFolder) async {
+        switch landing {
+        case .new(let folder): try? FileManager.default.removeItem(at: folder)
+        case .worktree(let repository, let folder):
+            _ = try? await repository("worktree", "remove", "--force", folder)
+        case .reused(let folder): await keep(moved, in: folder)
+        case nil: break
+        }
+        landing = nil
     }
 
     // MARK: - Actions - Worktrees
@@ -697,6 +737,7 @@ public actor FolderMover {
 
     private static func ref(_ id: UUID, _ name: String) -> String { "refs/ohm/move/\(id)/\(name)" }
     private static func keptRef(_ branch: String?) -> String { "refs/ohm/moved/" + (branch ?? "detached") }
+    private static func keptIndexRef(_ branch: String?) -> String { "refs/ohm/moved-index/" + (branch ?? "detached") }
     private static func ownNameKey(_ branch: String) -> String { "branch.\(branch).ohmMovedFrom" }
 }
 

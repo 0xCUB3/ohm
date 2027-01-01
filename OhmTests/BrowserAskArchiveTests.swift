@@ -2336,6 +2336,33 @@ final class BrowserAskArchiveTests: XCTestCase {
                 from: arrived.turns[1], to: arrived.turns[2], fallbackProviderID: nil, ask: store))
     }
 
+    /// A fork made before the other Mac is heard from again is held to what the chat was held to.
+    func testAForkOfAJustMovedChatIsHeldToItsLimits() async throws {
+        let (mac, session) = (UUID(), UUID())
+        let backend = TestBrowserAskBackend(takesAnswers: true)
+        backend.hosted = [mac: []]
+        let store = pairedStore(backend)
+        var chat = BrowserAskThread(id: UUID(), title: "Trip", workspacePath: "/here", turns: [makeTurn("One")])
+        chat.isFolderAgents = true
+        chat.delegatedTrustCeiling = .look
+        chat.delegatedDepth = 2
+        store.threads = [chat]
+        store.sendChat = { _, _ in
+            .moved(sessionID: session, leftBehind: [], chat: .init(path: "/there", turnIDs: [UUID()]))
+        }
+        backend.delayList = true
+        store.move(chat.id, to: .init(id: mac, name: "Mini", symbol: "macmini", isReachable: true))
+        await waitUntil { backend.pendingList != nil }
+        let arrived = try XCTUnwrap(store.thread(session))
+        let fork = try XCTUnwrap(store.forkThread(session))
+        for held in [arrived, fork] {
+            XCTAssertTrue(held.isFolderAgents)
+            XCTAssertEqual(held.delegatedTrustCeiling, .look)
+            XCTAssertEqual(held.delegatedDepth, 2)
+        }
+        backend.pendingList?.resume()
+    }
+
     func testAChatNobodyWroteInChangesItsMacAtOnce() throws {
         let store = makeStore()
         let chat = BrowserAskThread(id: UUID(), title: "New", workspacePath: "/here")
