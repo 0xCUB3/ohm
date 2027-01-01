@@ -129,7 +129,8 @@ struct OrbitIPadShellView: View {
             ZStack {
                 if stripHeight > 0, !showsTabs {
                     OrbitIPadTabStrip(model: model, entries: entries, pins: pins)
-                        .environment(\.colorScheme, ground.scheme).transition(.opacity.combined(with: .move(edge: .top)))
+                        .environment(\.colorScheme, ground.scheme)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
             .animation(

@@ -7,6 +7,7 @@ struct BrowserPageNavigationStarted: BrowserPageEngineEvent {
         page.hasCommittedNavigationAwaitingCompletion = false
         page.translation.reset()
         page.readerModeSession?.invalidate()
+        page.pictureInPicture?.invalidate()
         page.linkDrag?.beginNavigation()
         page.linkHover?.beginNavigation()
         page.credentialState.didStartNavigation()

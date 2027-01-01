@@ -244,7 +244,7 @@ final class MobileAgentRuns {
         let content = UNMutableNotificationContent()
         AgentNotice.fill(
             content, with: hidden ? run.redacted : run, among: news.runs,
-            settings: activityPreferences.settings)
+            settings: activityPreferences.settings, clankerMode: AgentTerminology.shared.clankerMode)
         do {
             try await center.add(.init(identifier: run.deliveryID, content: content, trigger: nil))
             if isShowing(run) { await AgentNotice.dismiss(run, among: news.runs) }
@@ -411,7 +411,9 @@ final class MobileAgentRuns {
         for run in due where !isShowing(run) && !alreadyShown.contains(run.deliveryID) {
             guard !Task.isCancelled, OhmAIFeatures.shared.isEnabled else { return }
             let content = UNMutableNotificationContent()
-            AgentNotice.fill(content, with: run, among: runs, settings: activityPreferences.settings)
+            AgentNotice.fill(
+                content, with: run, among: runs, settings: activityPreferences.settings,
+                clankerMode: AgentTerminology.shared.clankerMode)
             try? await center.add(UNNotificationRequest(identifier: run.deliveryID, content: content, trigger: nil))
         }
     }

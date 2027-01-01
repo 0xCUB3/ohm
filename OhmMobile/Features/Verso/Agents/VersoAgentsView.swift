@@ -30,7 +30,7 @@ struct VersoAgentsView: View {
                     OrbitMobileAskPairingPrompt(deviceLink: deviceLink)
                 }
             }
-            .navigationTitle("Agents").toolbarTitleDisplayMode(.inlineLarge)
+            .navigationTitle(AgentTerminology.shared.title).toolbarTitleDisplayMode(.inlineLarge)
             .toolbar {
                 if horizontalSizeClass != .regular {
                     ToolbarItem(placement: .topBarTrailing) { VersoPageButton(model: model) }
@@ -79,7 +79,8 @@ struct VersoAgentsView: View {
         .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: feed.ids)
         .overlay {
             if feed.ids.allSatisfy(\.isEmpty), !feed.hasOlder {
-                ContentUnavailableView("No Agents", systemImage: "sparkles")
+                ContentUnavailableView(
+                    AgentTerminology.shared.clankerMode ? "No Clankers" : "No Agents", systemImage: "sparkles")
             }
         }
     }

@@ -246,6 +246,7 @@ final class BrowserWindowToolbar: NSObject {
             return
         }
         guard let kind = BrowserToolbarItem.named(item.itemIdentifier.rawValue, in: state) else { return }
+        kind.refreshTitle(of: item)
         // Observe action artwork here. The deferred overflow callback runs outside observation tracking.
         if kind.icon != nil, let row = item.menuFormRepresentation {
             row.image = kind.overflowImage(in: state)

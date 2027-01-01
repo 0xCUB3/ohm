@@ -30,10 +30,10 @@ public sealed record ClosePage(Guid PageId, bool KeepsState) : EngineCommand;
 public sealed record CreatePage(Guid PageId, Guid ProfileId, bool IsPrivate, Guid WindowId, PageRestoreState? RestoreState)
     : EngineCommand;
 
-/// Ends the Picture in Picture of a page a window shows again, or of one whose
-/// Space this process may not show, returning its video to its place in the
-/// page, where it keeps playing. The binding ends only a Picture in Picture
-/// the page holds, never another page's.
+/// Returns only this page's video inline without pausing it or selecting its
+/// tab. Used when the page returns to view, its Space can no longer be shown,
+/// or the person hides the player even while its tab is in the background.
+/// After a hide, the Mac shell suppresses automatic entry for that source.
 public sealed record ExitPictureInPicture(Guid PageId) : EngineCommand;
 
 /// Shows the entry `EntryId` names in the page's back and forward history,

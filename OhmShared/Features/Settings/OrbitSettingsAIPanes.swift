@@ -28,6 +28,8 @@ struct OrbitAIMemorySettingsPane: View {
     let ohm: OhmIntelligenceHost?
     #if os(macOS)
         @Binding var focusedProviderID: String?
+        @Environment(\.revealsClankerMode) private var revealsClankerMode
+        @State private var optionDown = false
         @State private var showsChats = false
         @State private var showsSchedules = false
         @State private var showsVoice = false
@@ -47,6 +49,7 @@ struct OrbitAIMemorySettingsPane: View {
         @State private var chosenScope = ProviderSettingsScope.thisMac
     #else
         let onOpenDevices: () -> Void
+        @State private var revealsClankerMode = false
         @State private var chosenScope: ProviderSettingsScope?
         @AppStorage("ohm.ask.attachesPage") private var attachesPageByDefault = true
         @AppStorage(OrbitGeneralSettingsPane.workingShelfKey) private var workingShelfEnabled = true
@@ -109,6 +112,10 @@ struct OrbitAIMemorySettingsPane: View {
         }
     }
 
+    private var clankerToggle: some View {
+        Toggle("Clanker Mode", isOn: Bindable(AgentTerminology.shared).clankerMode)
+    }
+
     // MARK: - Body
 
     var body: some View {
@@ -120,6 +127,20 @@ struct OrbitAIMemorySettingsPane: View {
                     ProgressView()
                 }
             }
+            #if os(macOS)
+                .onAppear { optionDown = NSEvent.modifierFlags.contains(.option) }
+                .onModifierKeysChanged(mask: .option) { _, keys in optionDown = keys.contains(.option) }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+                    optionDown = false
+                }
+            #else
+                .toolbar {
+                    ToolbarItem(placement: .principal) {
+                        Text(AgentTerminology.shared.title).font(.headline).accessibilityAddTraits(.isHeader)
+                        .onTapGesture(count: 5) { revealsClankerMode = true }
+                    }
+                }
+            #endif
             .onChange(of: memoryTarget) { showsMemory = false }
             .onChange(of: memoryAccess.isPrivate) { if memoryAccess.isPrivate { showsMemory = false } }
             .task(id: memoryTarget) {
@@ -142,6 +163,9 @@ struct OrbitAIMemorySettingsPane: View {
                     ask, macs: ohm?.intelligence?.deviceLink.pairedMacs ?? [], chosen: chosenScope,
                     fallback: .thisMac, baseID: nil)
                 VStack(spacing: 0) {
+                    if revealsClankerMode || optionDown || AgentTerminology.shared.clankerMode {
+                        clankerToggle.padding(.top, OrbitSettingsMetrics.margin)
+                    }
                     if !macs.macs.isEmpty { scopeRows(macs) }
                     OrbitProviderSettingsPane(
                         ask: ask, settingsScope: macs.scope, focusedProviderID: $focusedProviderID
@@ -207,7 +231,8 @@ struct OrbitAIMemorySettingsPane: View {
         private func permissionRows(_ macs: OrbitAskMacScope) -> some View {
             if let permissions = macs.snapshot?.permissions {
                 OrbitSettingsPictures(
-                    title: "Agent permissions", choices: TrustDialMode.allCases,
+                    title: AgentTerminology.shared.clankerMode ? "Clanker permissions" : "Agent permissions",
+                    choices: TrustDialMode.allCases,
                     selection: patchBinding({ permissions.dial }, macs, { .init(trustDial: $0) })
                 ) {
                     $0.title.prefix(1) + $0.title.dropFirst().lowercased()
@@ -922,6 +947,7 @@ struct OrbitAIMemorySettingsPane: View {
     #else
         private var content: some View {
             Form {
+                if revealsClankerMode || AgentTerminology.shared.clankerMode { clankerToggle }
                 if let deviceLink = ohm?.intelligence?.deviceLink {
                     mobileAskSection(deviceLink)
                     AskChatSwipeSettings()
@@ -932,7 +958,7 @@ struct OrbitAIMemorySettingsPane: View {
                                 fallback: .linkedMac(mac.id), baseID: mac.id))
                     }
                 } else {
-                    Section("Agents") { OrbitSettingsProgressRow("Starting Ohm intelligence…") }
+                    Section(AgentTerminology.shared.title) { OrbitSettingsProgressRow("Starting Ohm intelligence…") }
                 }
                 if let memory = displayedMemory {
                     Section("Memory") {
@@ -1184,7 +1210,14 @@ struct OrbitAIMemorySettingsPane: View {
                 }
                 if deviceLink.pairedMacs.isEmpty { Button("Open Devices Settings", action: onOpenDevices) }
             } header: {
-                Text(runsOnDevice ? "Agents on This Device" : "Agents on Your Mac")
+                Group {
+                    if AgentTerminology.shared.clankerMode {
+                        Text(runsOnDevice ? "Clankers on This Device" : "Clankers on Your Mac")
+                    } else {
+                        Text(runsOnDevice ? "Agents on This Device" : "Agents on Your Mac")
+                    }
+                }
+                .onTapGesture(count: 5) { revealsClankerMode = true }
             } footer: {
                 if runsOnDevice {
                     Text(
@@ -1225,7 +1258,7 @@ struct OrbitAIMemorySettingsPane: View {
                 Section {
                     if let permissions = snapshot.permissions {
                         Picker(
-                            "Agent Permissions",
+                            AgentTerminology.shared.clankerMode ? "Clanker Permissions" : "Agent Permissions",
                             selection: patchBinding({ permissions.dial }, macs, { .init(trustDial: $0) })
                         ) { ForEach(TrustDialMode.allCases, id: \.self) { Text($0.title).tag($0) } }
                     }

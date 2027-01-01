@@ -62,6 +62,14 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
         return windowAllows(action, command) && action.isAvailable(self, command)
     }
 
+    /// Keep the titles that agents can invoke independent of display preferences.
+    func displayMenuTitle(of command: ShortcutCommand) -> LocalizedStringResource? {
+        if let title = BrowserMacCommand.of(command)?.clankerTitle, AgentTerminology.shared.clankerMode {
+            return title(self)
+        }
+        return menuTitle(of: command)
+    }
+
     func menuTitle(of command: ShortcutCommand) -> LocalizedStringResource? {
         BrowserMacCommand.of(command)?.title(self)
     }
@@ -89,12 +97,19 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
         else {
             return nil
         }
+        // A floating player owns the toggle even while another tab has focus.
+        // Check the live snapshot before asking an engine about its player.
+        for page in pages.livePages where page.live.media.contains(.pictureInPicture) {
+            guard let source = browser.spaceModel(page.spaceID), !spaceAccess.isLocked(source),
+                let controller = page.pictureInPicture, controller.isPictureInPictureActive
+            else { continue }
+            return controller
+        }
         return shownPage?.pictureInPicture
     }
 
     func togglePictureInPicture() {
         guard let controller = pictureInPicture, controller.canTogglePictureInPicture else { return }
-        chrome.dismissCommandPalette()
         if controller.isPictureInPictureActive {
             controller.exitPictureInPicture()
         } else {

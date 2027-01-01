@@ -183,7 +183,7 @@ private struct VersoAgentsButton: View {
                 OrbitViewScreenButton(macID: mac.id, macName: mac.name, namesMac: true).labelStyle(.titleAndIcon)
             }
         }
-        .accessibilityLabel(isFilled ? Text("Chat About This Page") : Text("Agents"))
+        .accessibilityLabel(isFilled ? Text("Chat About This Page") : Text(AgentTerminology.shared.title))
         .accessibilityValue(Text(verbatim: state?.title ?? ""))
     }
 

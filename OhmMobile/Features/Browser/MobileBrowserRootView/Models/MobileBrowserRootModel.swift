@@ -143,7 +143,9 @@ extension MobileBrowserRootModel {
         guard !hasPreparedBrowser else { return }
         hasPreparedBrowser = true
         // The Agents tab a Mac left open here is no page. It stays open, as the Mac may be showing it.
-        if let tab = browser.shownTab, tab.nativeView == .ask { browser.selectDismissalFallback(afterDismissing: tab.id) }
+        if let tab = browser.shownTab, tab.nativeView == .ask {
+            browser.selectDismissalFallback(afterDismissing: tab.id)
+        }
         pages.openPasswords = { [weak self] in self?.openSettings(section: .passwords) }
         if browser.shownTab?.surface.showsPage == true { Task { await prepareContentBlockingIfNeeded() } }
         if startsInOverview || startupBehavior.activatesRestoredTab && !startupBehavior.opensNewTab {

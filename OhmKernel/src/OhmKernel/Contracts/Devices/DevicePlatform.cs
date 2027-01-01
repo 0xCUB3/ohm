@@ -7,14 +7,14 @@ namespace OhmKernel.Contracts;
 public sealed class DevicePlatform {
     #region Static Variables
 
-    /// The Mac gives back a quarter of the eligible pages, at least one, under
-    /// warning pressure and every eligible page under critical pressure, and
-    /// keeps at most eight tab pages loaded, none off screen past half an
-    /// hour. A page on screen is never taken. A manual setup left unfinished starts over at the next
+    /// The Mac gives back half the eligible pages, at least one, under
+    /// warning pressure and every eligible page under critical pressure.
+    /// Its live page budget scales with memory and each engine sets its idle
+    /// limit. A manual setup left unfinished starts over at the next
     /// launch, setup asks which look its Spaces wear, and it imports from the
     /// browsers installed on it. First-run setup opens in a window of its own
     /// before any browser window. Agents the person runs on the Mac may use it.
-    public static readonly DevicePlatform Desktop = new(name: "desktop", warningReleaseLimit: eligible => Math.Max(1, eligible / 4),
+    public static readonly DevicePlatform Desktop = new(name: "desktop", warningReleaseLimit: eligible => Math.Max(1, eligible / 2),
         criticalReleaseLimit: eligible => eligible, keepsSetupDraft: false,
         importsBrowsers: true,
         sharesPagesAcrossWindows: true,
@@ -129,7 +129,7 @@ public sealed class DevicePlatform {
             preparesTabDismissal: false,
             managesTabPageResidency: false,
             livePageBudget: TabRules.LivePagesFor(GC.GetGCMemoryInfo().TotalAvailableMemoryBytes),
-            idleUnloadAfter: TimeSpan.FromMinutes(30)),
+            idleUnloadAfter: engine => engine.DesktopIdleUnloadAfter),
         peek: new PeekRules(
             supportsDraggingLinks: true,
             supportsBackgroundDimming: true,
@@ -277,7 +277,7 @@ public sealed class DevicePlatform {
             preparesTabDismissal: false,
             managesTabPageResidency: false,
             livePageBudget: 4,
-            idleUnloadAfter: TimeSpan.FromMinutes(10)),
+            idleUnloadAfter: _ => TimeSpan.FromMinutes(10)),
         peek: new PeekRules(
             supportsDraggingLinks: false,
             supportsBackgroundDimming: false,

@@ -179,7 +179,8 @@ struct OrbitMobilePageCardView: View {
             } else {
                 OrbitMobileEmptyView(
                     model: model, bottomOverlayInset: bottomOverlayInset + systemSafeAreaBottom,
-                    onTap: onFocusTap ?? { if tab?.nativeView == .settings { model.openSettings() } else { model.editAddress() } }
+                    onTap: onFocusTap
+                        ?? { if tab?.nativeView == .settings { model.openSettings() } else { model.editAddress() } }
                 )
                 .simultaneousGesture(focusTap, including: onFocusTap == nil ? .subviews : .all)
             }

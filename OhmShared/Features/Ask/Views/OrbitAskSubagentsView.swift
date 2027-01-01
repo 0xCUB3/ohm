@@ -7,6 +7,7 @@ struct OrbitAskWaitingForBackgroundRow: View {
     // MARK: - Types
 
     /// What the bar tells of, taken once for each time it is drawn.
+    @MainActor
     private struct Waiting {
         let subagents: [AskSessionStore.AskSubagentItem]
         let tasks: [AskPendingBackgroundTask]
@@ -53,9 +54,7 @@ struct OrbitAskWaitingForBackgroundRow: View {
         var title: String {
             let asking = subagents.count(where: \.needsApproval)
             if asking > 0 {
-                return asking == 1
-                    ? String(localized: "Subagent needs approval")
-                    : String(localized: "\(asking) subagents need approval")
+                return AgentTerminology.approval(asking, clankerMode: AgentTerminology.shared.clankerMode)
             }
             // A paired Mac may say that a chat waits without saying what for.
             guard count > 0 else { return BrowserAskLifecycleState.waiting.title }
@@ -67,7 +66,7 @@ struct OrbitAskWaitingForBackgroundRow: View {
                 return String(localized: "Waiting · \(onlyTask.title)")
             }
             if tasks.isEmpty {
-                return String(localized: "Waiting on \(count) subagents")
+                return AgentTerminology.waiting(on: count, clankerMode: AgentTerminology.shared.clankerMode)
             }
             let source = tasks[0].source
             guard subagents.isEmpty, tasks.allSatisfy({ $0.source == source }) else {
@@ -190,7 +189,11 @@ struct OrbitAskWaitingForBackgroundRow: View {
                 if stopsAll {
                     Button("Stop") { ask.cancelAllPendingWork(in: thread.id) }
                         .buttonStyle(OrbitAskWaitingActionStyle())
-                        .help("Stop waiting subagents and background work")
+                        .help(
+                            AgentTerminology.shared.clankerMode
+                                ? "Stop waiting mini-clankers and background work"
+                                : "Stop waiting subagents and background work"
+                        )
                         .accessibilityIdentifier("orbit-ask-cancel-background")
                 }
             }

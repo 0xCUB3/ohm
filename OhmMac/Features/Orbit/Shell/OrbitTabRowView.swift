@@ -891,6 +891,14 @@ struct OrbitTabContextMenuContent: View {
                     }
                 }
                 if let residentPage { BrowserEngineMenuRows(page: residentPage) }
+                if let controller = residentPage?.pictureInPicture, controller.isPictureInPictureActive {
+                    item("Hide Picture in Picture", symbol: "pip.exit") {
+                        guard model.pages.residentPage(matching: tabAssignment)?.pictureInPicture === controller,
+                            controller.isPictureInPictureActive
+                        else { return }
+                        controller.exitPictureInPicture()
+                    }
+                }
                 OrbitTabMenuItems([shared.mute].compactMap { $0 })
                 if let link = copiedLink {
                     item("Copy Link", symbol: "link") {

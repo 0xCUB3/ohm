@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "ask-clanker-mode",
+      "category": "internal",
+      "message": "Added a hidden option to rename Agents in the Mac and iOS apps.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

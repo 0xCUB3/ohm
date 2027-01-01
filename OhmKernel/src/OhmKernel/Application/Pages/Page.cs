@@ -235,8 +235,7 @@ internal sealed class Page {
     /// tell whether that document is still the one it shows.
     public long Documents { get; private set; }
 
-    /// When the page left the screen, or null while a window shows it. Memory
-    /// pressure unloads the pages off screen longest first.
+    /// When the page left the screen, or null while a window shows it.
     public DateTimeOffset? HiddenSince { get; private set; }
 
     /// Whether the page's engine last said a video of the page floats in

@@ -21,6 +21,7 @@ extension TabStateModel {
     /// page's title.
     var shownTitle: String {
         guard let nativeView, BrowserShownTitle.resolve(customTitle) == nil else { return displayTitle }
+        if nativeView == .ask { return AgentTerminology.shared.title }
         return String(localized: nativeView.title)
     }
 

@@ -24,7 +24,8 @@ extension MobileBrowserRootModel {
     /// What the address bar calls `tab` before its page is the shown one.
     func addressTitle(for tab: TabStateModel) -> String {
         if OrbitMobileTokens.isStartSurface(tab) { return String(localized: "Search or enter website") }
-        return OrbitMobileTokens.displayHost(for: tab.url.flatMap(URL.init(string:))) ?? OrbitMobileTokens.title(for: tab)
+        let host = OrbitMobileTokens.displayHost(for: tab.url.flatMap(URL.init(string:)))
+        return host ?? OrbitMobileTokens.title(for: tab)
     }
 
     /// Whether what the person types opens in the shown tab: a page or the

@@ -31,6 +31,31 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
 
     // MARK: - Actions - Targets
 
+    /// The menu tool accepts the command title as well as its ID, even when the person uses different labels.
+    func testAgentMenuCommandsKeepTheirNamesInClankerMode() async throws {
+        let app = try BrowserMacApplication()
+        let bridge = OhmOhmBrowserBridge(application: app)
+        let names = AgentTerminology.shared
+        let original = names.clankerMode
+        defer {
+            names.clankerMode = original
+            bridge.release()
+        }
+        try await withNormalWindow(in: app) { model in
+            names.clankerMode = true
+            for presented in [false, true] {
+                model.chrome.isAskDrawerPresented = presented
+                let commands = try await bridge.menuCommands(tabID: nil)
+                XCTAssertEqual(
+                    commands.first { $0.name == ShortcutCommand.toggleAskPanel.name }?.title,
+                    presented ? String(localized: "Hide Agents") : String(localized: "Show Agents"))
+                XCTAssertEqual(
+                    commands.first { $0.name == ShortcutCommand.openAsk.name }?.title,
+                    String(localized: ShortcutCommand.openAsk.title))
+            }
+        }
+    }
+
     func testAFrameThatNeverAnswersDoesNotHoldTheAgent() async throws {
         struct SilentFrame: EnginePageFrame {
             let origin = "https://ad.example"

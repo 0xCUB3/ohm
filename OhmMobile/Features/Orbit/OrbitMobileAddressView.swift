@@ -28,7 +28,10 @@ struct OrbitMobileAddressPresenter<Field: View>: View {
     }
 
     private func follow(_ isPresented: Bool) {
-        if !isPresented, !returnsToBar { return (isOpen, isOnScreen) = (false, false) }
+        if !isPresented, !returnsToBar {
+            (isOpen, isOnScreen) = (false, false)
+            return
+        }
         guard isPresented != isOpen else {
             if !isPresented { isOnScreen = false }
             return
@@ -381,7 +384,7 @@ struct OrbitMobileAddressView: View {
                 submit: submitSelection, tab: handleTab(isAtEnd:), deleteWhenEmpty: suggestions.leaveSite
             )
             if canAsk {
-                Button("Switch to Agents", systemImage: "sparkles", action: ask)
+                Button(AgentTerminology.shared.switchToAgents, systemImage: "sparkles", action: ask)
                     .labelStyle(.iconOnly).frame(width: 44, height: fieldHeight).contentShape(.rect).buttonStyle(.plain)
             }
         }

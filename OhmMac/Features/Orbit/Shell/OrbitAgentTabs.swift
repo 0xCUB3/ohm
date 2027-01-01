@@ -16,7 +16,10 @@ extension BrowserRootModel {
                 indicesByID[agentID] = groups.count
                 groups.append(
                     OrbitAgentTabGroup(
-                        id: agentID, title: summary?.title ?? String(localized: "Agent"),
+                        id: agentID,
+                        title: summary?.title
+                            ?? (AgentTerminology.shared.clankerMode
+                                ? String(localized: "Clanker") : String(localized: "Agent")),
                         isRunning: summary?.isRunning == true, tabs: [tab]))
             }
         }
@@ -239,8 +242,8 @@ struct OrbitAgentTabsButton: View {
         }
         .buttonStyle(SidebarActionStyle())
         .foregroundStyle(isRunning ? .primary : .secondary)
-        .help("Agent Tabs")
-        .accessibilityLabel("Agent Tabs")
+        .help(AgentTerminology.shared.agentTabs)
+        .accessibilityLabel(AgentTerminology.shared.agentTabs)
         .accessibilityValue(Text(verbatim: "\(count)"))
         .accessibilityIdentifier("orbit-agent-tabs-button")
         .ohmPopover(isPresented: $isPresented, arrowEdge: .bottom) {
@@ -283,7 +286,7 @@ struct OrbitAgentTabsSection: View {
                     Image(systemName: TabPlacement.agent.symbol)
                         .symbolEffect(.pulse, isActive: groups.contains(where: \.isRunning))
                         .frame(width: OrbitSidebarMetrics.iconSize, height: OrbitSidebarMetrics.iconSize)
-                    Text("Agent Tabs")
+                    Text(AgentTerminology.shared.agentTabs)
                     Spacer(minLength: 4)
                     Text(verbatim: "\(count)").monospacedDigit().foregroundStyle(.tertiary)
                     Image(systemName: "chevron.right")
@@ -516,8 +519,8 @@ struct OrbitAgentPreviewsButton: View {
                 .frame(height: OrbitTokens.titlebarControlSize)
         }
         .buttonStyle(OrbitPressButtonStyle(cornerRadius: OrbitTokens.titlebarControlSize / 2, showsHoverFill: true))
-        .help("Agent Tabs")
-        .accessibilityLabel("Agent Tabs")
+        .help(AgentTerminology.shared.agentTabs)
+        .accessibilityLabel(AgentTerminology.shared.agentTabs)
         .accessibilityValue(Text(verbatim: "\(items.count)"))
         .accessibilityIdentifier("orbit-ask-pages-button")
         .ohmPopover(isPresented: $isPresented, arrowEdge: .bottom) {

@@ -45,7 +45,7 @@ struct OrbitSidebarAgents: View {
             if filtering {
                 filterField(buckets)
             } else {
-                OrbitSidebarHeading(title: String(localized: "Agents"), expanded: $expanded) {
+                OrbitSidebarHeading(title: AgentTerminology.shared.title, expanded: $expanded) {
                     if let undo {
                         Button(String(localized: "Undo"), systemImage: "arrow.uturn.backward", action: undo)
                             .help(String(localized: "Undo"))

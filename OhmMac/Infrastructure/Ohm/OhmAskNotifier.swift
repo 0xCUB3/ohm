@@ -284,7 +284,7 @@ final class OhmAskNotifier {
             run.state == .finished && UserDefaults.standard.bool(forKey: Self.completionSoundKey)
             && settings.soundSetting == .enabled && !isLocked && !isAsleep
         content.sound = chime ? nil : .default
-        content.title = hidden || run.title.isEmpty ? String(localized: "Agents") : run.title
+        content.title = hidden || run.title.isEmpty ? AgentTerminology.shared.title : run.title
         content.body =
             switch run.state {
             case .needsYou:

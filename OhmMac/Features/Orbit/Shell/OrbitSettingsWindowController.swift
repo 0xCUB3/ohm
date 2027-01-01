@@ -13,6 +13,7 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate, NSToolbar
     final class SectionStore {
         var section: OrbitSettingsView.SectionID = .general
         var focusedProviderID: String?
+        var revealsClankerMode = false
     }
 
     // MARK: - Static Variables
@@ -172,6 +173,7 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate, NSToolbar
             return
         }
         let section = offered(section)
+        if section != .aiAndMemory { sectionStore.revealsClankerMode = false }
         sectionStore.section = section
         window.title = section.title
         window.toolbar?.selectedItemIdentifier = section.toolbarItemIdentifier
@@ -181,8 +183,12 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate, NSToolbar
     private func syncPanes() {
         guard let toolbar = window?.toolbar else { return }
         let identifiers = panes.map(\.toolbarItemIdentifier)
-        guard toolbar.itemIdentifiers != identifiers else { return }
-        toolbar.itemIdentifiers = identifiers
+        if toolbar.itemIdentifiers != identifiers { toolbar.itemIdentifiers = identifiers }
+        if let item = toolbarItems[.aiAndMemory] {
+            let section = OrbitSettingsView.SectionID.aiAndMemory
+            item.label = section.title
+            item.image = NSImage(systemSymbolName: section.symbol, accessibilityDescription: section.title)
+        }
         applySelection(sectionStore.section)
     }
 
@@ -201,6 +207,11 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate, NSToolbar
 
     @objc private func selectToolbarItem(_ sender: NSToolbarItem) {
         guard let section = OrbitSettingsView.SectionID(toolbarItemIdentifier: sender.itemIdentifier) else { return }
+        if section == .aiAndMemory, let event = NSApp.currentEvent,
+            event.type == .leftMouseUp || event.type == .leftMouseDown, event.clickCount == 5
+        {
+            sectionStore.revealsClankerMode = true
+        }
         applySelection(section)
     }
 
@@ -251,6 +262,7 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate, NSToolbar
         saveTopLeft(from: notification)
         let closing = window
         window = nil
+        sectionStore.revealsClankerMode = false
         awaitsContextAwareness = false
         (OhmMenuBarWatcher.shared.showsSettings, OhmMenuBarWatcher.shared.episodeToShow) = (false, nil)
         toolbarItems.removeAll()
@@ -288,6 +300,8 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate, NSToolbar
                 focusedProviderID: $sectionStore.focusedProviderID,
                 onHeightChange: onHeightChange
             )
+            .environment(\.revealsClankerMode, sectionStore.revealsClankerMode)
+            .onChange(of: AgentTerminology.shared.clankerMode) { onPanesChange() }
             .onChange(of: showsFeatureFlags) { onPanesChange() }
             .onChange(of: OhmAIFeatures.shared.isEnabled) { onPanesChange() }
             .onChange(of: browser.core.state.offers(.extensions)) { onPanesChange() }

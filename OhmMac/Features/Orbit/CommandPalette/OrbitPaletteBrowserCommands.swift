@@ -142,7 +142,7 @@ enum OrbitPaletteBrowserCommands {
                 actions.canPerform(command)
             else { continue }
 
-            let title = String(localized: actions.menuTitle(of: command) ?? command.menuTitle ?? command.title)
+            let title = String(localized: actions.displayMenuTitle(of: command) ?? command.menuTitle ?? command.title)
             let shortcut = model.browser.core.state.shortcuts[command]?.keys
                 .flatMap(BrowserShortcut.init(boundKeys:))?
                 .displayString
@@ -173,13 +173,6 @@ enum OrbitPaletteBrowserCommands {
                     }
                 )
             )
-        }
-
-        if let controller = actions.pictureInPicture, controller.canTogglePictureInPicture {
-            appendUnique(
-                OrbitPaletteBrowserCommand(
-                    id: "cmd-picture-in-picture", title: controller.commandTitle, symbol: controller.commandSymbol,
-                    keywords: ["pip", "float video"], action: actions.togglePictureInPicture))
         }
 
         if let assignment = model.browser.shownTabAssignment,

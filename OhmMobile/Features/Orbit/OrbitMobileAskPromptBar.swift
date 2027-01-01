@@ -248,7 +248,7 @@ struct VersoTargetChip: View {
             if let mac, let dial = ask.settingsSnapshot(for: mac.id)?.permissions?.dial {
                 Menu(dial.title, systemImage: dial.symbolName) {
                     let selection = Binding(get: { dial }, set: { model.setPermissions($0, on: mac) })
-                    Picker("Agent permissions", selection: selection) {
+                    Picker(AgentTerminology.shared.permissions, selection: selection) {
                         ForEach(TrustDialMode.allCases, id: \.self) {
                             Label($0.title, systemImage: $0.symbolName).tag($0)
                         }

@@ -411,9 +411,9 @@ Development CloudKit environment.
 The engine contract is a set of contract records like intents and changes:
 
 - **Engine commands** the core issues to one binding: `CreatePage`,
-  `LoadPage`, `ClosePage`, `RecoverPage`, `ExitPictureInPicture` for a page a
-  window shows again or one of a locked Space, `CheckBeforeUnload`, the prompt
-  settlements, the download commands, the erasures (`EraseProfileData`,
+  `LoadPage`, `ClosePage`, `RecoverPage`, `ExitPictureInPicture` to hide a player,
+  return a video on focus or close a locked Space's player, `CheckBeforeUnload`,
+  the prompt settlements, the download commands, the erasures (`EraseProfileData`,
   `EraseSiteData`), `AdoptOfferedPage` and `RejectOfferedPage` for a page the
   engine offered, `StageNavigation` and `DropStagedLink` for a staged link,
   and the extension commands (`ListEngineExtensions`,
@@ -811,14 +811,19 @@ core no longer hosts, or that another engine hosts, changes nothing.
   quit is allowed, the windows still open stay the ones the next launch
   reopens.
 - **Picture in Picture.** Each page reports its Picture in Picture activity
-  in its snapshot. When a window shows a page again, or the page's Space locks,
-  is being deleted or is gone, the core sends the page's engine
-  `ExitPictureInPicture`, and it asks again at once if a page of a locked Space
-  reports Picture in Picture. The Picture in Picture window's return control
-  reports `PictureInPictureReturned`, and the core shows the page's tab in the
-  window that hosts it (`WindowBroughtForward`); the return never opens a
-  window. Automatic entry is the platform's, through each engine's own path
-  (see [Desktop Picture in Picture](DesktopPictureInPicture.md)).
+  in its snapshot. With return on focus enabled, the core sends the page's
+  engine `ExitPictureInPicture` when a window shows the page again. The core
+  always sends it when the page's Space locks, is being deleted or is gone.
+  It asks again at once if a page of a locked Space reports Picture in Picture.
+  On Mac, hiding a player keeps playback and tab selection unchanged.
+  An explicit `FocusPictureInPictureSource` can issue
+  `ExitPictureInPicture` for a background page. The Mac coordinator suppresses
+  automatic entry for that page until the source returns to view or focus,
+  navigation starts or the person requests manual entry.
+  The player's return control reports `PictureInPictureReturned`, and the
+  core shows the page's tab in the window that hosts it (`WindowBroughtForward`).
+  Returning never opens a window. The platform handles automatic entry through
+  each engine's own path (see [Desktop Picture in Picture](DesktopPictureInPicture.md)).
 - **Web notifications.** A document's notifications on either engine show
   through Ohm's own delivery on the Mac. Chromium presents
   `WebNotificationPosted` and `WebNotificationClosed`, and WebKit pages post

@@ -101,11 +101,11 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
     var busySince: Date? { status == .waiting ? waitingSince : status == .working ? workingSince : nil }
 
     /// The subagents at work for it, or all it has while it waits on them.
-    var subagents: String? {
+    @MainActor var subagents: String? {
         let (active, total) = (activeSubagentCount, totalSubagentCount)
         guard total > 0, active > 0 || hasChildPendingApproval || status == .waiting else { return nil }
         if active > 0, active < total { return String(localized: "\(active) of \(total) running") }
-        return total == 1 ? String(localized: "1 subagent") : String(localized: "\(total) subagents")
+        return AgentTerminology.shared.subagentCount(total)
     }
 
     // MARK: - Initializers

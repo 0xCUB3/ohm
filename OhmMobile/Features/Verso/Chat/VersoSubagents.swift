@@ -48,9 +48,13 @@ struct OrbitMobileSubagentsPill: View {
             .buttonStyle(.plain)
             .glassEffect(.regular.interactive(), in: .capsule)
             .accessibilityLabel(
-                active > 0
-                    ? Text("Subagents, \(completed) of \(items.count) complete, \(active) active")
-                    : Text("Subagents, \(items.count) complete")
+                AgentTerminology.shared.clankerMode
+                    ? (active > 0
+                        ? Text("Mini-Clankers, \(completed) of \(items.count) complete, \(active) active")
+                        : Text("Mini-Clankers, \(items.count) complete"))
+                    : (active > 0
+                        ? Text("Subagents, \(completed) of \(items.count) complete, \(active) active")
+                        : Text("Subagents, \(items.count) complete"))
             )
             .sheet(isPresented: $isPresented) {
                 OrbitMobileSubagentsSheet(ask: ask, chatID: chatID) { childID in
@@ -88,13 +92,13 @@ private struct OrbitMobileSubagentsSheet: View {
                     }
                 }
                 if !finished.isEmpty {
-                    Section(active.isEmpty ? "Subagents" : "Completed") {
+                    Section(active.isEmpty ? AgentTerminology.shared.subagents : String(localized: "Completed")) {
                         ForEach(finished) { row($0) }
                     }
                 }
             }
             .listStyle(.insetGrouped)
-            .navigationTitle("Subagents")
+            .navigationTitle(AgentTerminology.shared.subagents)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

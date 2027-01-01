@@ -9,6 +9,34 @@ import XCTest
 final class BrowserSharedPageRuntimeTests: XCTestCase {
     // MARK: - Actions - Residency
 
+    func testPressureAcrossWindowsReachesTheCoreOnceAndEscalatesImmediately() async throws {
+        let tabs = (0..<6).map { _ in TabState.Seed.startPage() }
+        let space = makeSpace(tabs: tabs)
+        let browser = hosting(space)
+        let store = BrowserPageRuntimeStore()
+        let first = BrowserPagePool(browser: browser, runtimeStore: store)
+        let second = BrowserPagePool(browser: browser.makeWindowStore(), runtimeStore: store)
+        let monitor = BrowserMemoryPressureMonitor(core: browser.core) { [first, second] }
+        defer { first.reconcile(validTabIDs: []) }
+
+        for (index, tab) in tabs.enumerated() {
+            let pool = index == 0 ? first : second
+            pool.present(tab: tab.id, in: space.id)
+            let page = try XCTUnwrap(pool.activePage)
+            let url = try XCTUnwrap(URL(string: "https://pressure.ohm.test/\(index)"))
+            page.webView.loadSimulatedRequest(URLRequest(url: url), responseHTML: "<title>Ready</title>")
+            try await waitUntil { page.corePage.live.url == url.absoluteString && !page.webView.isLoading }
+        }
+
+        let time = Date()
+        monitor.handle(.warning, at: time)
+        XCTAssertEqual(first.retainedTabIDs.count, 4)
+        monitor.handle(.warning, at: time)
+        XCTAssertEqual(first.retainedTabIDs.count, 4)
+        monitor.handle(.critical, at: time)
+        XCTAssertEqual(first.retainedTabIDs, [tabs[0].id, tabs[5].id])
+    }
+
     func testOnlyTheMovingTabsObserversFollowItsPageBetweenHosts() async throws {
         let tab = TabState.Seed.startPage()
         let other = TabState.Seed.startPage()
