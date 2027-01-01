@@ -285,7 +285,7 @@ final class OrbitMobileOverviewCell: UICollectionViewCell {
         switch swipe.state {
         case .began, .changed:
             // The other way there is nothing to do, so the card holds on.
-            let offset = distance < 0 ? distance : OrbitMobilePageDrag.band(distance, limit: 42)
+            let offset = distance < 0 ? distance : VersoPillDrag.band(distance, limit: 42)
             slide(to: offset * sign)
         case .ended where distance < 0 && distance + velocity * Self.lookahead < -bounds.width * Self.closeShare:
             // The card itself goes on out of the window while the others take its place.

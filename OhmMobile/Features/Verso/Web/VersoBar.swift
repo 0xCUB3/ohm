@@ -14,6 +14,7 @@ struct VersoBar: View {
 
     let model: MobileBrowserRootModel
     let scroll: OrbitWebViewScrollObserver
+    let drag: VersoPillDrag
     /// On its side a phone has the bar along the top, where it never tucks.
     let isOnTop: Bool
     let isEditing: Bool
@@ -24,6 +25,7 @@ struct VersoBar: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var width: CGFloat = 357
+    @GestureState private var isHeld = false
 
     private var glass: Glass { OrbitMobileTokens.barGlass(for: colorScheme) }
     private var height: CGFloat {
@@ -47,18 +49,25 @@ struct VersoBar: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             HStack(spacing: 0) {
-                back.modifier(VersoBarSide(scroll: scroll, isOnTop: isOnTop))
+                back.modifier(VersoBarSide(scroll: scroll, drag: drag, isOnTop: isOnTop))
                 Spacer(minLength: 0)
-                trailing.modifier(VersoBarSide(scroll: scroll, isOnTop: isOnTop))
+                trailing.modifier(VersoBarSide(scroll: scroll, drag: drag, isOnTop: isOnTop))
             }
-            pill
+            pills
                 .modifier(OrbitMobileFieldHandover(progress: isEditing ? 1 : 0))
                 .animation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion), value: isEditing)
         }
         .frame(height: height, alignment: .bottom)
         .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
+        .animation(OrbitMobileTokens.contentMotion) { $0.opacity(drag.phase == .lifted ? 0 : 1) }
         .dynamicTypeSize(OrbitMobileTokens.barTextLimit).allowsHitTesting(!isEditing)
         .accessibilityElement(children: .contain).accessibilityHidden(isEditing)
+        .sensoryFeedback(.selection, trigger: model.browser.shownTab?.id) { _, _ in drag.phase == .settling }
+        .onChange(of: isHeld) { if !isHeld { drag.cancel() } }.onChange(of: isOnTop) { drag.cancel() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            drag.cancel()
+        }
+        .onDisappear { drag.cancel() }
     }
 
     // MARK: - Actions - Capsules
@@ -87,10 +96,35 @@ struct VersoBar: View {
         .glassEffect(glass, in: .capsule).accessibilityElement(children: .contain)
     }
 
-    private var pill: some View {
-        VersoPill(
-            model: model, tab: model.shownWebTabID == nil ? nil : model.browser.shownTab, scroll: scroll,
-            isOnTop: isOnTop, width: pillWidth, height: height, center: pillCenter, roomBelow: roomBelow)
+    private var pills: some View {
+        ZStack(alignment: .bottom) {
+            ForEach(drag.slots(in: model)) { slot in
+                VersoPill(
+                    model: model, slot: slot, scroll: scroll, drag: drag, isOnTop: isOnTop, width: pillWidth,
+                    height: height, center: pillCenter, roomBelow: roomBelow
+                )
+                .transition(.identity)
+            }
+        }
+        .highPriorityGesture(swipe).accessibilityElement(children: .contain)
+    }
+
+    // MARK: - Actions - Drag
+
+    /// Measured from the window, as the address moves with the finger.
+    private var swipe: some Gesture {
+        DragGesture(minimumDistance: 10, coordinateSpace: .global)
+            .updating($isHeld) { _, isHeld, _ in isHeld = true }
+            .onChanged { if canDrag { drag.move(by: $0.translation, canLift: !isOnTop, in: model) } }
+            .onEnded { value in
+                guard canDrag else { return drag.cancel() }
+                if drag.end(velocity: value.velocity, in: model) != nil { model.go(.tabs) }
+            }
+    }
+
+    private var canDrag: Bool {
+        model.isSceneActive && UIApplication.shared.applicationState == .active && !model.selectedSpaceIsLocked
+            && (isOnTop || scroll.effectiveTuck < 0.5)
     }
 }
 
@@ -109,16 +143,19 @@ private struct VersoBarButtonStyle: ButtonStyle {
     }
 }
 
-/// What lies beside the address, and makes way as it tucks.
+/// What lies beside the address, and makes way as it tucks or slides.
 private struct VersoBarSide: ViewModifier {
     let scroll: OrbitWebViewScrollObserver
+    let drag: VersoPillDrag
     let isOnTop: Bool
 
     func body(content: Content) -> some View {
         let tuck = isOnTop ? 0 : scroll.effectiveTuck
+        let isSliding = drag.phase == .sliding
         content
             .scaleEffect(1 - 0.4 * tuck).offset(y: 20 * tuck).opacity(Double(1 - min(1, tuck * 1.5)))
-            .allowsHitTesting(tuck < 0.5).accessibilityHidden(tuck >= 0.5)
+            .animation(OhmMotion.tabs) { $0.scaleEffect(isSliding ? 0.8 : 1).opacity(isSliding ? 0 : 1) }
+            .allowsHitTesting(tuck < 0.5 && !isSliding).accessibilityHidden(tuck >= 0.5)
     }
 }
 
@@ -169,11 +206,12 @@ private struct VersoStar: Shape {
     }
 }
 
-/// The shown tab's address, which tucks, and opens the field and the page's menu.
+/// One tab's address. The shown one's tucks, and opens the field and the page's menu.
 private struct VersoPill: View {
     let model: MobileBrowserRootModel
-    let tab: TabStateModel?
+    let slot: VersoPillDrag.Slot
     let scroll: OrbitWebViewScrollObserver
+    let drag: VersoPillDrag
     let isOnTop: Bool
     let width: CGFloat
     let height: CGFloat
@@ -181,12 +219,13 @@ private struct VersoPill: View {
     let roomBelow: CGFloat
     @Environment(\.colorScheme) private var colorScheme
     @State private var nameWidth: CGFloat = 90
+    private var isShown: Bool { slot.side == 0 }
 
     var body: some View {
         let tuck = isOnTop ? 0 : scroll.effectiveTuck
         let tuckedWidth = nameWidth * VersoBar.tuckedLabelScale + 2 * VersoBar.labelInset
         Button(action: act) {
-            VersoAddress(model: model, tab: tab)
+            VersoAddress(model: model, slot: slot)
                 .onGeometryChange(for: CGFloat.self, of: \.size.width) { nameWidth = $0 }
                 // The name keeps its room as the bar tucks, so it is never cut short on the way.
                 .frame(width: max(0, width - 2 * VersoBar.labelInset))
@@ -197,21 +236,23 @@ private struct VersoPill: View {
                 )
                 .contentShape(.capsule.inset(by: -8 * tuck))
         }
-        .buttonStyle(.plain).contextMenu { if tuck < 0.5 { VersoPageMenu(model: model) } }
+        .buttonStyle(.plain).contextMenu { if isShown, tuck < 0.5 { VersoPageMenu(model: model) } }
         .accessibilityHint(tuck < 0.5 ? Text("Opens search") : Text("Shows navigation bar"))
         .accessibilityActions {
             Button("Previous Tab") { _ = model.showNeighbor(-1, in: model.webTabs) }
             Button("Next Tab") { _ = model.showNeighbor(1, in: model.webTabs) }
         }
         .overlay(alignment: .bottom) {
-            if tuck == 0, let page = model.selectedPage { OrbitMobileLoadingProgress(page: page, height: 2.5) }
+            if isShown, tuck == 0, let page = model.selectedPage { OrbitMobileLoadingProgress(page: page, height: 2.5) }
         }
         .clipShape(.capsule).glassEffect(OrbitMobileTokens.barGlass(for: colorScheme), in: .capsule)
-        .background { VersoAnchor { model.barField = $0 }.background { MobileExtensionAnchor() } }
+        .background { if isShown { VersoAnchor { model.barField = $0 }.background { MobileExtensionAnchor() } } }
         .offset(
-            x: center * (1 - tuck),
+            x: (slot.side + drag.travel) * (width + VersoBar.spacing) + center * (1 - tuck),
             y: min(OrbitMobileTokens.iphoneTuckedDrop, roomBelow) * tuck
         )
+        .animation(OhmMotion.tabs) { $0.opacity(isShown || drag.phase == .sliding ? 1 : 0) }
+        .accessibilityHidden(!isShown)
     }
 
     private func act() {
@@ -227,17 +268,22 @@ private struct VersoPill: View {
 
 private struct VersoAddress: View {
     let model: MobileBrowserRootModel
-    let tab: TabStateModel?
+    let slot: VersoPillDrag.Slot
+
+    private var title: String {
+        if slot.side == 0 { return model.addressTitle }
+        return slot.tab.map(model.addressTitle(for:)) ?? String(localized: "New Tab")
+    }
 
     var body: some View {
-        let isPlaceholder = tab.map(OrbitMobileTokens.isStartSurface) ?? true
+        let isPlaceholder = slot.tab.map(OrbitMobileTokens.isStartSurface) ?? true
         HStack(spacing: 6) {
             if model.selectedSpaceIsLocked {
                 Image(systemName: "lock.fill").font(.footnote.weight(.medium))
             } else if model.browser.isPrivateBrowsing {
                 Image(systemName: "hand.raised.fill").font(.caption.weight(.medium)).foregroundStyle(.secondary)
             }
-            Text(verbatim: model.addressTitle).font(isPlaceholder ? .subheadline : .body.weight(.medium))
+            Text(verbatim: title).font(isPlaceholder ? .subheadline : .body.weight(.medium))
                 .foregroundStyle(isPlaceholder ? .secondary : .primary)
                 .lineLimit(1).truncationMode(isPlaceholder ? .tail : .middle).minimumScaleFactor(0.84)
         }
