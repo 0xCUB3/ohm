@@ -83,14 +83,18 @@ struct VersoBar: View {
     }
 
     private var trailing: some View {
-        HStack(spacing: 0) {
+        let openTabCount = model.browser.shownSpace.map(OrbitUnboxedTabListView.openTabs(in:))?.count ?? 0
+        return HStack(spacing: 0) {
             if showsAgents { VersoAgentsButton(model: model) { model.go(.agents) } }
             if isOnTop {
                 Button("New Tab", systemImage: "plus", action: model.openNewTabAndSearch)
                     .disabled(model.selectedSpaceIsLocked)
             }
             Button("Tab Overview", systemImage: "square.on.square") { zoom.open() }
-                .accessibilityValue(Text(model.webTabs.count, format: .number))
+                .accessibilityValue(
+                    openTabCount > 0 && !model.selectedSpaceIsLocked
+                        ? (openTabCount == 1 ? Text("1 tab") : Text("\(openTabCount) tabs")) : Text("")
+                )
                 .contextMenu { VersoTabsMenu(model: model, privateBrowsing: privateBrowsing) }
         }
         .buttonStyle(VersoBarButtonStyle(width: buttonWidth, height: height))

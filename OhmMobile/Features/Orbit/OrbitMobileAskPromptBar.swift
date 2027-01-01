@@ -127,6 +127,7 @@ struct VersoTargetChip: View {
     @State private var sheet: Sheet?
 
     private var deviceLink: DeviceLinkSessionStore? { model.ohm?.intelligence?.deviceLink }
+    private var localSymbol: String { UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone" }
 
     // MARK: - Body
 
@@ -139,7 +140,7 @@ struct VersoTargetChip: View {
                 items(ask, mac: mac).labelStyle(.titleAndIcon)
             } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: isOffline ? "wifi.slash" : mac?.symbol ?? "iphone").imageScale(.small)
+                    Image(systemName: isOffline ? "wifi.slash" : mac?.symbol ?? localSymbol).imageScale(.small)
                     Text(verbatim: name).lineLimit(1)
                     Image(systemName: "chevron.down").font(.caption2.bold()).foregroundStyle(.secondary)
                 }
@@ -176,7 +177,7 @@ struct VersoTargetChip: View {
         if run?.hasTurns != true, run?.remoteSessionID == nil {
             Picker("Runs On", selection: Binding(get: { mac?.id }, set: { model.chooseFolder(AskFolder(hostID: $0)) }))
             {
-                if model.canAskLocally { Label("On-Device", systemImage: "iphone").tag(UUID?.none) }
+                if model.canAskLocally { Label("On-Device", systemImage: localSymbol).tag(UUID?.none) }
                 ForEach(model.pairedMacs) { mac in
                     Label(
                         mac.isReachable ? mac.name : String(localized: "\(mac.name) (Offline)"),
