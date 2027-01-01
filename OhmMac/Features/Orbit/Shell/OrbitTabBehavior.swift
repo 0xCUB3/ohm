@@ -100,10 +100,10 @@ private struct OrbitSidebarTabDrag: ViewModifier {
                 tabID: tab.id, spaceID: space.id, profileID: space.profileID, windowID: model.windowID)
             content
                 .overlay {
-                    OrbitTabPressArea(forwardsEvents: true) { press(tab, with: $0) }
+                    OrbitTabPressArea(sidebarRelease: { previousTabID = nil }) { _ in press(tab) }
                         .accessibilityHidden(true)
                 }
-                .draggable(OrbitTabDragTracker.shared.beginDrag(item, restoring: previousTabID, in: model))
+                .draggable(beginDrag(item))
         } else {
             content
         }
@@ -111,13 +111,18 @@ private struct OrbitSidebarTabDrag: ViewModifier {
 
     // MARK: - Actions
 
-    private func press(_ tab: TabStateModel, with event: NSEvent) {
+    private func press(_ tab: TabStateModel) {
         let selectedID = model.browser.shownTab?.id
-        guard OrbitTabPress.selectsOnPress(event), !model.selectedSpaceIsLocked, selectedID != tab.id else {
+        guard !model.selectedSpaceIsLocked, selectedID != tab.id else {
             previousTabID = nil
             return
         }
         previousTabID = selectedID
         OrbitTabActions.select(tab: tab, model: model)
+    }
+
+    private func beginDrag(_ item: BrowserTabDragItem) -> BrowserTabDragItem {
+        defer { previousTabID = nil }
+        return OrbitTabDragTracker.shared.beginDrag(item, restoring: previousTabID, in: model)
     }
 }

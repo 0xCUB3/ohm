@@ -29,12 +29,12 @@ struct OrbitTabPress: ViewModifier {
     }
 }
 
-/// Hears the main button go down on the tab it lies over, and leaves every other event to the tab.
+/// Tracks a strip press on mouse-down. The sidebar also needs the release unless SwiftUI takes over the drag.
 struct OrbitTabPressArea: NSViewRepresentable {
     // MARK: - Types
 
     final class PressView: NSView {
-        var forwardsEvents = false
+        var sidebarRelease: (@MainActor () -> Void)?
         var press: @MainActor (NSEvent) -> Void = { _ in }
 
         /// The toolbar would move the window by it.
@@ -46,27 +46,31 @@ struct OrbitTabPressArea: NSViewRepresentable {
             guard let event = NSApp.currentEvent, event.type == .leftMouseDown,
                 !event.modifierFlags.contains(.control)
             else { return nil }
+            // Modified sidebar clicks must reach the SwiftUI button underneath.
+            if sidebarRelease != nil, !OrbitTabPress.selectsOnPress(event) { return nil }
             return super.hitTest(point)
         }
 
         // Sidebar drags belong to SwiftUI. A gesture competing for the press would prevent them from starting.
         override func mouseDown(with event: NSEvent) {
             press(event)
-            if forwardsEvents { super.mouseDown(with: event) }
+            if sidebarRelease != nil { super.mouseDown(with: event) }
         }
 
         override func mouseDragged(with event: NSEvent) {
-            if forwardsEvents { super.mouseDragged(with: event) }
+            if sidebarRelease != nil { super.mouseDragged(with: event) }
         }
 
         override func mouseUp(with event: NSEvent) {
-            if forwardsEvents { super.mouseUp(with: event) }
+            guard let sidebarRelease else { return }
+            sidebarRelease()
+            super.mouseUp(with: event)
         }
     }
 
     // MARK: - Variables
 
-    var forwardsEvents = false
+    var sidebarRelease: (@MainActor () -> Void)?
     let press: @MainActor (NSEvent) -> Void
 
     // MARK: - Actions
@@ -74,7 +78,7 @@ struct OrbitTabPressArea: NSViewRepresentable {
     func makeNSView(context: Context) -> PressView { PressView() }
 
     func updateNSView(_ view: PressView, context: Context) {
-        view.forwardsEvents = forwardsEvents
+        view.sidebarRelease = sidebarRelease
         view.press = press
     }
 }
