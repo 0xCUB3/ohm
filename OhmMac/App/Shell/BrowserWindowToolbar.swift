@@ -36,6 +36,8 @@ final class BrowserWindowToolbar: NSObject {
     private var visibility: [NSToolbarItem.Identifier: NSKeyValueObservation] = [:]
     private var flips = 0
     private var isArrangedBesideAsk = false
+    /// What the items were made from that a conversation fills in.
+    private var revisions: [NSToolbarItem.Identifier: Int] = [:]
     /// The width Ask's pane slides to. The toolbar takes its place for it at once: AppKit would lay all of it out again
     /// for each frame of the slide, and falls behind it.
     private var askDestination: CGFloat?
@@ -63,12 +65,12 @@ final class BrowserWindowToolbar: NSObject {
     private var coveredWidth: CGFloat { max(askWidth, askPaneWidth).rounded(.up) }
 
     private var page: ClosedRange<CGFloat> {
-        guard let split = sidebarSplit, split.window != nil, let pane = split.arrangedSubviews.first else {
+        guard let split = sidebarSplit, split.window != nil else {
             let width = window?.contentLayoutRect.width ?? BrowserMacWindowKind.browserContentSize.width
             return 0...(width > 0 ? width : BrowserMacWindowKind.browserContentSize.width)
         }
-        let start = pane.isHidden ? 0 : max(0, pane.frame.maxX)
-        return start...max(start, split.bounds.width - askWidth)
+        askEdge.askWidth = askWidth
+        return askEdge.page(in: split)
     }
 
     private var leadingItems: [String] {
@@ -258,7 +260,7 @@ final class BrowserWindowToolbar: NSObject {
         guard let window, let bar = titlebar else { return }
         let width = coveredWidth
         lastDressedAskState = (width: width, appearance: window.effectiveAppearance.name)
-        let edge = page.upperBound + askWidth - width
+        let ask = askEdge.ask(covering: width, beside: page)
         let shouldReset = width == 0
         func dress(_ view: NSView) {
             for part in view.subviews {
@@ -268,10 +270,10 @@ final class BrowserWindowToolbar: NSObject {
                     continue
                 }
                 let place = part.convert(part.bounds, to: nil)
-                let isOverAsk = place.minX >= edge
+                let isOverAsk = place.minX >= ask.lowerBound && place.maxX <= ask.upperBound
                 let own = isOverAsk ? window.effectiveAppearance : nil
                 if part.appearance != own { part.appearance = own }
-                if !isOverAsk, place.maxX > edge { dress(part) }
+                if !isOverAsk, place.maxX > ask.lowerBound, place.minX < ask.upperBound { dress(part) }
             }
         }
         dress(bar)
@@ -290,6 +292,11 @@ final class BrowserWindowToolbar: NSObject {
             return
         }
         guard let kind = BrowserToolbarItem.named(item.itemIdentifier.rawValue, in: state) else { return }
+        let revision = kind.revision(state)
+        if revision != revisions[item.itemIdentifier, default: 0] {
+            revisions[item.itemIdentifier] = revision
+            kind.remake(item, in: state)
+        }
         kind.refreshTitle(of: item)
         // Observe action artwork here. The deferred overflow callback runs outside observation tracking.
         if kind.icon != nil, let row = item.menuFormRepresentation {
@@ -351,7 +358,6 @@ final class BrowserWindowToolbar: NSObject {
     }
 
     private func measure(force: Bool = false) {
-        askEdge.askWidth = askWidth
         let current = page
         let lower = current.lowerBound.rounded()
         let upper = max(lower, current.upperBound.rounded())
@@ -480,6 +486,7 @@ extension BrowserWindowToolbar: NSToolbarDelegate {
         }
         let item = BrowserToolbarItem.named(identifier.rawValue, in: state)?.make(for: self, inPalette: !isInserted)
         guard isInserted, let item else { return item }
+        revisions[identifier] = BrowserToolbarItem.named(identifier.rawValue, in: state)?.revision(state)
         refresh(item)
         visibility[identifier] = item.observe(\.isVisible) { [weak self] item, _ in
             MainActor.assumeIsolated { self?.itemFlipped(item) }

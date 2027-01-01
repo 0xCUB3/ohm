@@ -39,7 +39,8 @@ struct OrbitMacShellView: View {
     @State private var showsAskDrawer = false
     /// Reopening the sidebar before AppKit has hidden the inspector grows a narrow window by a sidebar.
     @State private var waitsForDrawerToHide = false
-    /// Whether the window has made Ask's sidebar, which it does while nothing moves and keeps for each time it opens.
+    /// Whether the window has made Ask's sidebar, which it keeps for each time it opens. With Ask awake, it does that
+    /// while nothing moves.
     @State private var hasAskDrawer = false
     @AppStorage("ohm.ask.drawerWidth") private var askDrawerWidth = 380.0
     @AppStorage(OrbitAskTabView.hidesChatListKey) private var hidesChatList = false
@@ -82,7 +83,11 @@ struct OrbitMacShellView: View {
 
     /// On a narrow split-screen window, opening Ask temporarily borrows the sidebar's space.
     private var drawerNeedsSidebarSpace: Bool {
-        layout.showsSidebar && (isAskDrawerVisible || waitsForDrawerToHide)
+        (isAskDrawerVisible || waitsForDrawerToHide) && lacksRoomForSidebarBesideAsk
+    }
+
+    private var lacksRoomForSidebarBesideAsk: Bool {
+        layout.showsSidebar
             && windowWidth < Self.sidebarWidth + BrowserToolbarState.minimumPageWidth(besideSidebar: true)
                 + Self.minimumAskWidth + 2 * Self.dividerWidth
     }
@@ -154,6 +159,15 @@ struct OrbitMacShellView: View {
 
     private var clampedAskDrawerWidth: CGFloat {
         min(drawerLimit, max(Self.minimumAskWidth, CGFloat(askDrawerWidth)))
+    }
+
+    /// The width Ask's sidebar opens to: the person's, or as much of it as the page's own least leaves in the window.
+    private var openingAskDrawerWidth: CGFloat {
+        let takesSidebar = showsSidebar && lacksRoomForSidebarBesideAsk
+        let page = usesToolbar ? BrowserToolbarState.minimumPageWidth(besideSidebar: showsSidebar && !takesSidebar) : 0
+        let room = (detail.stripWidth ?? detail.frame.width) + (takesSidebar ? clampedSidebarWidth : 0)
+        let wanted = min(Self.maximumAskWidth, CGFloat(askDrawerWidth))
+        return max(Self.minimumAskWidth, min(wanted, room - page - Self.dividerWidth))
     }
 
     private var clampedSidebarWidth: CGFloat {
@@ -709,8 +723,9 @@ struct OrbitMacShellView: View {
         .onChange(of: isAskDrawerVisible, initial: true) { _, isVisible in
             if isVisible { hasAskDrawer = true }
         }
-        .task(id: canShowAskDrawer) {
-            guard canShowAskDrawer, !hasAskDrawer, (try? await Task.sleep(for: Self.askDrawerDelay)) != nil
+        .task(id: canShowAskDrawer && ohm?.intelligence != nil) {
+            guard canShowAskDrawer, ohm?.intelligence != nil, !hasAskDrawer,
+                (try? await Task.sleep(for: Self.askDrawerDelay)) != nil
             else { return }
             hasAskDrawer = true
         }
@@ -971,20 +986,16 @@ struct OrbitMacShellView: View {
     private func moveAskDrawer(toShown shown: Bool) {
         guard showsAskDrawer != shown else { return }
         var change = cardChange(toSidebar: showsSidebar, ask: shown)
-        if shown {
-            change.trailing += min(
-                detail.frame.width - minimumPageWidth, clampedAskDrawerWidth + Self.dividerWidth)
-        } else {
-            let ask = askDrawerAnchor.view.map { Double($0.bounds.width) } ?? Double(clampedAskDrawerWidth)
-            change.trailing -= ask + Self.dividerWidth
-        }
+        let width = shown ? openingAskDrawerWidth : askDrawerAnchor.view?.bounds.width ?? clampedAskDrawerWidth
+        let taken = (width + Self.dividerWidth) * (shown ? 1 : -1)
+        change.trailing += shown ? min(detail.frame.width - minimumPageWidth, taken) : taken
         settlePages(insetBy: change)
         beginSettling(insetBy: change, alignment: .leading)
         if !reduceMotion {
-            detail.stripWidth = (detail.stripWidth ?? detail.frame.width) - change.trailing
+            detail.stripWidth = (detail.stripWidth ?? detail.frame.width) - taken
             scheduleSettleClear()
         }
-        toolbarSplitAnchor.onAskSlide?(shown ? clampedAskDrawerWidth : 0)
+        toolbarSplitAnchor.onAskSlide?(shown ? width : 0)
         showsAskDrawer = shown
     }
 
@@ -2066,7 +2077,7 @@ private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
     }
 
     @MainActor
-    final class AnchorView: NSView {
+    final class AnchorView: OrbitEventMonitorView {
         /// Whether the split draws no line beside this pane. It can still be dragged there.
         var hidesDivider = false { didSet { if hidesDivider != oldValue { dressDivider() } } }
         /// Whether AppKit opens this pane for a pointer that rests at the window's edge, as it does from macOS 27.
@@ -2079,11 +2090,14 @@ private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
         private weak var observedSplit: NSSplitView?
         var wantedWidth: Double?
         private var pendingWidth: Double?
+        /// Whether the mouse last went down on the line beside the pane, rather than anywhere else in the window.
+        private var isDividerPressed = false
+        override var events: NSEvent.EventTypeMask { [.leftMouseDown] }
         /// The width last asked for and the room there was, so that one the window has no room for isn't asked again.
         private var asked: (width: Double, room: CGFloat)?
         private var commitTask: Task<Void, Never>?
 
-        deinit {
+        isolated deinit {
             commitTask?.cancel()
             NotificationCenter.default.removeObserver(self)
         }
@@ -2114,7 +2128,17 @@ private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
             attachSplitObserver()
         }
 
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        /// The split takes a press on its line itself, or has a view of its own there, outside its panes.
+        override func handle(_ event: NSEvent) -> Bool {
+            guard let window, event.window === window else { return false }
+            let pressed = window.contentView?.superview?.hitTest(event.locationInWindow)
+            isDividerPressed =
+                observedSplit.map { split in
+                    pressed?.isDescendant(of: split) == true
+                        && !split.arrangedSubviews.contains { pressed?.isDescendant(of: $0) == true }
+                } ?? false
+            return false
+        }
 
         func attachSplitObserver() {
             let split = onResize == nil ? nil : enclosingSplitView()
@@ -2177,10 +2201,8 @@ private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
         @objc private func splitDidResize() {
             dressDivider()
             guard onResize != nil, let window, !window.inLiveResize, let (_, pane, _) = openPane else { return }
-            // A click elsewhere can have the button down while the pane slides, and only a drag here sets its width.
-            if NSEvent.pressedMouseButtons & 1 != 0, pane.frame.width > 0, let event = NSApp.currentEvent,
-                event.type == .leftMouseDragged, event.window === window
-            {
+            // A drag anywhere else can go on while the pane slides or the window takes its room.
+            if isDividerPressed, pane.frame.width > 0, NSApp.currentEvent?.type == .leftMouseDragged {
                 pendingWidth = Double(pane.frame.width)
             }
             scheduleCommit()
@@ -2210,6 +2232,7 @@ private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
                     self.scheduleCommit()
                     return
                 }
+                self.isDividerPressed = false
                 self.flushPendingWidth()
             }
         }

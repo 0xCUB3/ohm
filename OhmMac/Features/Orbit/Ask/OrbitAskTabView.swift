@@ -104,8 +104,9 @@ struct OrbitAskTabView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // A tab lies on the neutral page ground (#1E1E1E in dark mode), and the inspector on its own.
         .background { if onCloseDrawer == nil { BrowserStartPageCard.ground } }
-        .task {
-            guard let ask = ohm?.activate().ask, ask.providers.isEmpty else { return }
+        // One made ahead of time for a closed sidebar leaves everything asleep.
+        .task(id: isDrawerPresented) {
+            guard isDrawerPresented, let ask = ohm?.activate().ask, ask.providers.isEmpty else { return }
             await ask.refreshProviders()
         }
         .accessibilityIdentifier("orbit-ask-tab")

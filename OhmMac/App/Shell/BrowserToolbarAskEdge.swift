@@ -8,6 +8,11 @@ final class BrowserToolbarAskEdge: NSSplitView {
 
     /// How wide Ask is beside the edge.
     var askWidth: CGFloat = 0 { didSet { if askWidth != oldValue { place() } } }
+    override var userInterfaceLayoutDirection: NSUserInterfaceLayoutDirection {
+        didSet { if userInterfaceLayoutDirection != oldValue { place() } }
+    }
+    /// Whether Ask is at the left, as it is where the window reads from right to left.
+    private var isMirrored: Bool { userInterfaceLayoutDirection == .rightToLeft }
 
     // MARK: - Initializers
 
@@ -17,7 +22,6 @@ final class BrowserToolbarAskEdge: NSSplitView {
         dividerStyle = .thin
         autoresizingMask = [.width, .height]
         for _ in 0..<2 { addArrangedSubview(NSView()) }
-        setHoldingPriority(.defaultHigh, forSubviewAt: 1)
         setAccessibilityHidden(true)
     }
 
@@ -31,9 +35,30 @@ final class BrowserToolbarAskEdge: NSSplitView {
         place()
     }
 
+    /// Where `split`, which has the sidebar of tabs first, leaves the page beside Ask.
+    func page(in split: NSSplitView) -> ClosedRange<CGFloat> {
+        let (width, sidebar) = (split.bounds.width, split.arrangedSubviews.first)
+        let isShown = sidebar?.isHidden == false
+        guard isMirrored else {
+            let start = isShown ? max(0, sidebar?.frame.maxX ?? 0) : 0
+            return start...max(start, width - askWidth)
+        }
+        let end = isShown ? min(width, sidebar?.frame.minX ?? width) : width
+        return min(askWidth, end)...end
+    }
+
+    /// Where Ask is once it is `covered` wide, in a window whose page is `page`.
+    func ask(covering covered: CGFloat, beside page: ClosedRange<CGFloat>) -> ClosedRange<CGFloat> {
+        guard isMirrored else {
+            let end = page.upperBound + askWidth
+            return (end - covered)...end
+        }
+        let start = page.lowerBound - askWidth
+        return start...(start + covered)
+    }
+
     private func place() {
         guard bounds.width > askWidth else { return }
-        let isMirrored = userInterfaceLayoutDirection == .rightToLeft
         setPosition(isMirrored ? askWidth : bounds.width - askWidth - dividerThickness, ofDividerAt: 0)
     }
 

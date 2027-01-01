@@ -212,6 +212,8 @@ struct BrowserToolbarBridge: NSViewRepresentable {
         return anchor
     }
     func updateNSView(_ anchor: Anchor, context: Context) {
+        let isMirrored = context.environment.layoutDirection == .rightToLeft
+        context.coordinator.askEdge.userInterfaceLayoutDirection = isMirrored ? .rightToLeft : .leftToRight
         update(context.coordinator.state, anchor.actions)
     }
 }
@@ -478,7 +480,10 @@ final class BrowserToolbarLocationHost: BrowserToolbarHost<
         let offset = (layer.presentation()?.position.x ?? layer.position.x) - layer.position.x
         let move = CABasicAnimation(keyPath: "position.x")
         move.isAdditive = true
-        move.fromValue = shown.frame.minX + offset - item.frame.minX
+        let isMirrored = userInterfaceLayoutDirection == .rightToLeft
+        let distance =
+            isMirrored ? shown.frame.maxX - item.frame.maxX : shown.frame.minX - item.frame.minX
+        move.fromValue = distance + offset
         move.toValue = 0
         move.duration = duration
         move.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
