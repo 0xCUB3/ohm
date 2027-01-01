@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "mac-quick-look-responder-crash",
+      "category": "fixed",
+      "message": "Opening a picture or file in Quick Look no longer crashes Ohm when a page or another view has the keyboard focus.",
+      "platforms": ["mac"]
+    }
+  ]
+}

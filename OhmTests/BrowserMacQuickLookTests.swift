@@ -6,6 +6,13 @@ import XCTest
 
 @MainActor
 final class BrowserMacQuickLookTests: XCTestCase {
+    /// A view that takes the panel whenever the responder chain offers it.
+    private final class PanelControllingView: NSView {
+        override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { true }
+        override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {}
+        override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {}
+    }
+
     func testPresentReclaimsPanelFromFocusedTextView() throws {
         let first = try makeImageFile(named: "first.png")
         let second = try makeImageFile(named: "second.png")
@@ -34,6 +41,45 @@ final class BrowserMacQuickLookTests: XCTestCase {
         XCTAssertEqual(panel.currentPreviewItemIndex, 1)
         XCTAssertEqual(panel.currentPreviewItem?.previewItemURL, second)
         XCTAssertFalse(window.firstResponder === textView)
+    }
+
+    func testPresentLeavesFocusOnResponderWithoutPanelControl() throws {
+        let image = try makeImageFile(named: "plain.png")
+        defer { try? FileManager.default.removeItem(at: image) }
+        let window = makeWindow()
+        // Like a page's view, it has no `acceptsPreviewPanelControl(_:)`, which `NSObject` only declares.
+        let page = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 80))
+        window.contentView?.addSubview(page)
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+
+        XCTAssertTrue(window.makeFirstResponder(page))
+        window.quickLook.present(image, from: window)
+
+        let panel = try XCTUnwrap(QLPreviewPanel.shared())
+        XCTAssertTrue(panel.dataSource === window.quickLook)
+        XCTAssertEqual(panel.currentPreviewItem?.previewItemURL, image)
+        XCTAssertTrue(window.firstResponder === page)
+    }
+
+    func testPresentReclaimsPanelFromResponderAboveTheFocusedOne() throws {
+        let image = try makeImageFile(named: "nested.png")
+        defer { try? FileManager.default.removeItem(at: image) }
+        let window = makeWindow()
+        let container = PanelControllingView(frame: NSRect(x: 0, y: 0, width: 200, height: 80))
+        let focused = NSView(frame: container.bounds)
+        container.addSubview(focused)
+        window.contentView?.addSubview(container)
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+
+        XCTAssertTrue(window.makeFirstResponder(focused))
+        window.quickLook.present(image, from: window)
+
+        let panel = try XCTUnwrap(QLPreviewPanel.shared())
+        XCTAssertTrue(panel.dataSource === window.quickLook)
+        XCTAssertEqual(panel.currentPreviewItem?.previewItemURL, image)
+        XCTAssertTrue(window.firstResponder === window)
     }
 
     func testDismissOnlyClosesMatchingOwnerTag() throws {
