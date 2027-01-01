@@ -664,9 +664,9 @@ engine.
   - *When both keep some:* the engine with an HttpOnly cookie the other lacks,
     and lacking none of the other's, is the one signed in, and its cookies stand.
     Cookies are compared by name. Those of bot checks and load balancers, of
-    third parties and, in the engine the page enters, of other hosts of the site
-    show no sign-in. Google, YouTube and X give every visitor HttpOnly cookies,
-    so only their known session cookies decide there (`SignInSite`).
+    third parties and of other hosts of the site show no sign-in. Google, YouTube
+    and X give every visitor HttpOnly cookies, so only their known session
+    cookies decide there (`SignInSite`).
     Between equals the engine the person was using the site in wins: the one the
     page leaves when it showed the site there, the one it enters otherwise. The
     one it enters also gives way when each has a cookie the other lacks, and only

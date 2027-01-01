@@ -130,14 +130,13 @@ internal sealed class SignInCarries(Device device, DataDeletions deletions, IIdS
     /// session: the one the page leaves when it showed the site there, and the
     /// one it enters, if it knows the site at all, when not. That one gives way
     /// too when all it has to show for a sign-in is what a visit leaves, unless
-    /// the two hold different sessions of one name. What it keeps for other
-    /// hosts of the site signs nobody in to this one.
+    /// the two hold different sessions of one name.
     private static bool Replaces(SiteCookie[] left, SiteCookie[] entered, SignInSite site, bool leavesSite, DateTimeOffset now) {
         var leftSignIns = site.SignIns(left, entered);
-        SiteCookie[] enteredSignIns = [.. site.SignIns(entered, left).Where(site.Carries)];
-        if (leavesSite) return leftSignIns.Count > 0 || enteredSignIns.Length == 0;
+        var enteredSignIns = site.SignIns(entered, left);
+        if (leavesSite) return leftSignIns.Count > 0 || enteredSignIns.Count == 0;
         return entered.Length == 0
-            || leftSignIns.Count > 0 && (enteredSignIns.Length == 0
+            || leftSignIns.Count > 0 && (enteredSignIns.Count == 0
                 || !site.Conflict(entered, left) && site.Outlasts(leftSignIns, enteredSignIns, now));
     }
 

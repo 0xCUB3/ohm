@@ -275,6 +275,11 @@ public sealed partial class BrowserContractsTests {
             moving.Answer(kept, [Cookie("session", "stale"), Cookie("csrf")]);
             Assert.Equal([Cookie("visitor", expires: month)], moving.Writing!.Cookies);
         }
+        // What the other engine keeps for another host of the site signs nobody in to this one.
+        using (var moving = new MovingPage(document: "https://news.example/", to: SignedInSite)) {
+            moving.Answer([Cookie("session", "stale"), Cookie("cart", domain: "shop.example.com", expires: month)], [Cookie("session", "live")]);
+            Assert.Null(moving.Writing);
+        }
         // An engine with nothing of its own but a visitor's session of that name is not signed in.
         using (var moving = new MovingPage(document: "https://news.example/", to: SignedInSite)) {
             moving.Answer([Cookie("session", "member"), Cookie("remember", expires: month)], [Cookie("session", "visitor")]);

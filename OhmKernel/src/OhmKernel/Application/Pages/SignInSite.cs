@@ -88,13 +88,14 @@ internal sealed class SignInSite {
     /// The cookies of one engine that show someone signed in with them, beside
     /// `others`, the other engine's. Where the site's session cookies are
     /// known, they alone do. Anywhere else a cookie only the server reads does,
-    /// unless the other engine has it too, as a visitor's would be, or it is
-    /// one every visitor gets. An empty one is a session that ended.
+    /// unless the other engine has one of its name too, as a visitor's would
+    /// be, or it is one every visitor gets. An empty one is a session that
+    /// ended, and another host's signs nobody in to this one.
     public IReadOnlyList<SiteCookie> SignIns(IReadOnlyList<SiteCookie> cookies, IReadOnlyList<SiteCookie> others) {
         if (session.Count > 0)
             return [.. cookies.Where(cookie => session.Contains(cookie.Name) && cookie.Value.Length > 0 && Carries(cookie))];
-        var shared = others.Where(IsSecret).Select(Slot).ToHashSet();
-        return [.. cookies.Where(cookie => IsSecret(cookie) && !shared.Contains(Slot(cookie)))];
+        var shared = others.Where(IsSecret).Select(cookie => cookie.Name).ToHashSet();
+        return [.. cookies.Where(cookie => IsSecret(cookie) && !shared.Contains(cookie.Name))];
     }
 
     /// Whether `signIns` outlast `others`, what the other engine has to show
@@ -107,19 +108,13 @@ internal sealed class SignInSite {
     /// reads, and not with one value: each may be a session of its own, and
     /// nothing tells which is newer.
     public bool Conflict(IReadOnlyList<SiteCookie> cookies, IReadOnlyList<SiteCookie> others) =>
-        cookies.Where(cookie => IsSecret(cookie) && Carries(cookie)).Any(cookie =>
-            others.Any(other => IsSecret(other) && Slot(other) == Slot(cookie) && other.Value != cookie.Value));
+        cookies.Where(IsSecret).Any(cookie =>
+            others.Any(other => IsSecret(other) && other.Name == cookie.Name && other.Value != cookie.Value));
 
-    private static bool IsSecret(SiteCookie cookie) =>
-        cookie is { HttpOnly: true, Partition: null, Value.Length: > 0 } && !IsVisitors(cookie);
+    private bool IsSecret(SiteCookie cookie) => cookie is { HttpOnly: true, Value.Length: > 0 } && IsOfSession(cookie);
 
     private static bool IsVisitors(SiteCookie cookie) =>
         VisitorCookies.Any(start => cookie.Name.StartsWith(start, StringComparison.Ordinal));
-
-    /// What the server reads `cookie` as: its name, for any that a request to
-    /// the page carries, whichever domain or path it was set for.
-    private (string Name, string Host) Slot(SiteCookie cookie) =>
-        (cookie.Name, Carries(cookie) ? Host : cookie.Domain.ToLowerInvariant());
 
     private static SiteDomain[] Domains(params string[] names) => [.. names.Select(name => new SiteDomain(name))];
 
