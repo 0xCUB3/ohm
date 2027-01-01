@@ -299,12 +299,14 @@ struct OrbitMobileAskChatList: View {
 }
 
 extension View {
-    /// The sidebar masks its cell background to a capsule. Keep the rim and shadow in the row content.
+    /// The sidebar clips cell backgrounds at the section’s rounded corners. Keep the rim and shadow in the row.
     fileprivate func chatListRow(isShown: Bool) -> some View {
-        padding(.horizontal, 16)
+        let radius: CGFloat = 22
+        return padding(.horizontal, 16)
             .padding(.vertical, 10)
             .frame(minHeight: 44)
-            .background(OrbitRowGround(state: isShown ? .selected : .idle, radius: 22))
+            .background(OrbitRowGround(state: isShown ? .selected : .idle, radius: radius))
+            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: radius, style: .continuous))
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
             .listRowSeparator(.hidden)
