@@ -71,6 +71,29 @@ private struct TwoMacs {
         throw FolderMover.Failure.needsWholeHistory
     }
 
+    /// Moves `folder` between Macs that first tell each other what they have. `bundles` is how many files went over.
+    func negotiate(
+        _ folder: String, from: URL, to: URL, checkouts: [String] = [], isBusy: Bool = false
+    ) async throws -> (path: String, moved: MovedFolder, bundles: Int) {
+        let offer = try #require(await mover(from).offer(folder))
+        let terms = await mover(to).terms(for: offer, checkouts: checkouts)
+        var bundles = 0
+        for isWhole in [false, true] {
+            let id = UUID()
+            try? FileManager.default.removeItem(at: bundle)
+            let moved = try await mover(from).pack(folder, withWholeHistory: isWhole, for: terms, id: id, to: bundle)
+            #expect(FileManager.default.fileExists(atPath: bundle.path) == (moved.hasBundle != false))
+            if moved.hasBundle != false { bundles += 1 }
+            do {
+                let path = try await mover(to).unpack(
+                    moved, id: id, from: bundle, checkouts: checkouts, isBusy: { _ in isBusy })
+                await mover(from).keep(moved, in: folder)
+                return (path, moved, bundles)
+            } catch FolderMover.Failure.needsWholeHistory where !isWhole { continue }
+        }
+        throw FolderMover.Failure.needsWholeHistory
+    }
+
     /// What git says of `folder`: its branch, its last commit, and every change with its contents.
     func state(_ folder: String) async throws -> String {
         try await sh(
@@ -231,6 +254,123 @@ struct FolderMoverTests {
         await #expect(throws: FolderMover.Failure.self) {
             try await macs.move(own, from: macs.first, to: macs.second)
         }
+    }
+
+    @Test("A clean checkout moves without a bundle, a snapshot or a trace, into the checkout or a worktree there")
+    func cleanCheckout() async throws {
+        let macs = try TwoMacs()
+        defer { macs.remove() }
+        let own = try await macs.project()
+        let other = try await macs.clone()
+        let before = try await macs.state(own)
+        let objects = try await macs.sh("git count-objects", in: own)
+
+        let there = try await macs.negotiate(own + "/App", from: macs.first, to: macs.second)
+        #expect(there.path == other + "/App" && there.bundles == 0)
+        #expect(there.moved.snapshot == there.moved.checkout?.tip)
+        #expect(try await macs.state(other) == before)
+        #expect(try await macs.sh("git count-objects", in: own) == objects)
+
+        // A Mac that gives no terms expects a bundle with a snapshot on top.
+        let older = try await macs.move(own, from: macs.first, to: macs.second)
+        #expect(older.path == other && older.moved.hasBundle == nil)
+        #expect(older.moved.snapshot != older.moved.checkout?.tip)
+        #expect(try await macs.state(other) == before)
+
+        let beside = try await macs.negotiate(own, from: macs.first, to: macs.second, isBusy: true)
+        #expect(beside.path == macs.second.path + "/Ohm/Workspaces/trip-main-moved" && beside.bundles == 0)
+        #expect(try await macs.state(beside.path).replacing("main-moved\n", with: "main\n") == before)
+        // It goes home under its own name, into the checkout it left.
+        try await macs.sh("echo b >> a.txt && git commit -qam three", in: beside.path)
+        let back = try await macs.negotiate(beside.path, from: macs.second, to: macs.first, checkouts: [own])
+        #expect(back.path == own && back.bundles == 1)
+        #expect(try await macs.sh("git log -1 --format=%s", in: own) == "three\n")
+    }
+
+    @Test("A Mac behind the remote gets only what it lacks, from the remote or else from the other Mac")
+    func behindTheRemote() async throws {
+        let macs = try TwoMacs()
+        defer { macs.remove() }
+        let own = try await macs.project()
+        let other = try await macs.clone()
+        try await macs.sh("echo b >> a.txt && git commit -qam two && git push -q ../../../remote.git main", in: own)
+        try await macs.sh("git update-ref refs/remotes/origin/main main", in: own)
+        // Nobody answers at the address both have, so only the newer commit comes along.
+        try await macs.sh("git config http.proxy http://127.0.0.1:1", in: other)
+        let sent = try await macs.negotiate(own, from: macs.first, to: macs.second)
+        #expect(sent.path == other && sent.bundles == 1 && sent.moved.checkout?.isPartial == true)
+        #expect(try await macs.state(other) == macs.state(own))
+
+        // With the remote in reach, the next one comes from there.
+        try await macs.sh("echo c >> a.txt && git commit -qam three && git push -q ../../../remote.git main", in: own)
+        try await macs.sh("git update-ref refs/remotes/origin/main main", in: own)
+        let (id, mover) = (UUID(), macs.mover(macs.first))
+        var moved = try await mover.pack(
+            own, withWholeHistory: false, for: .init(hasRepository: true), id: id, to: macs.bundle)
+        #expect(moved.hasBundle == false && moved.snapshot == moved.checkout?.tip)
+        try await macs.sh("git remote set-url origin \(macs.root.path)/remote.git", in: other)
+        moved.checkout?.remote = nil
+        moved.checkout?.root = try await macs.sh("git rev-list --max-parents=0 HEAD", in: other)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let path = try await macs.mover(macs.second).unpack(moved, id: id, from: macs.bundle, checkouts: [other])
+        #expect(path == other)
+        #expect(try await macs.state(other) == macs.state(own))
+    }
+
+    @Test("Changed work goes there and back between Macs that negotiate, with or without a branch")
+    func negotiatedThereAndBack() async throws {
+        let macs = try TwoMacs()
+        defer { macs.remove() }
+        let own = try await macs.project()
+        let other = try await macs.clone()
+        try await macs.work(in: own)
+        let before = try await macs.state(own)
+        let there = try await macs.negotiate(own + "/App", from: macs.first, to: macs.second)
+        #expect(there.path == other + "/App" && there.bundles == 1 && there.moved.leftBehind == [".env"])
+        #expect(try await macs.state(other) == before)
+        try macs.write(["later.txt": "later\n"], in: other)
+        let after = try await macs.state(other)
+        let back = try await macs.negotiate(other, from: macs.second, to: macs.first)
+        #expect(back.path == own)
+        #expect(try await macs.state(own) == after)
+        #expect(try await macs.sh("git for-each-ref refs/ohm/move", in: own).isEmpty)
+
+        try await macs.sh("git stash -qu && git checkout -q --detach", in: own)
+        let away = try await macs.negotiate(own, from: macs.first, to: macs.second)
+        #expect(away.path != other && away.moved.checkout?.branch == nil)
+        try macs.write(["a.txt": "detached\n"], in: away.path)
+        let home = try await macs.negotiate(away.path, from: macs.second, to: macs.first, checkouts: [own])
+        #expect(home.path == own)
+        #expect(try String(contentsOfFile: own + "/a.txt", encoding: .utf8) == "detached\n")
+    }
+
+    @Test("An ignored file in the way of the work that comes is never written over")
+    func ignoredInTheWay() async throws {
+        let macs = try TwoMacs()
+        defer { macs.remove() }
+        let own = try await macs.project()
+        let other = try await macs.clone()
+        try await macs.sh("git add -f .gitignore && echo mine > .env && git add -f .env && git commit -qm env", in: own)
+        try macs.write([".env": "theirs"], in: other)
+        let moved = try await macs.negotiate(own, from: macs.first, to: macs.second)
+        #expect(moved.path != other)
+        #expect(try String(contentsOfFile: other + "/.env", encoding: .utf8) == "theirs")
+    }
+
+    @Test("A cancelled pack ends at once and leaves nothing in the repository")
+    func cancelledPack() async throws {
+        let macs = try TwoMacs()
+        defer { macs.remove() }
+        let own = try await macs.project()
+        try await macs.work(in: own)
+        let before = try await macs.state(own)
+        let pack = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await macs.mover(macs.first).pack(own, withWholeHistory: false, id: UUID(), to: macs.bundle)
+        }
+        await #expect(throws: (any Error).self) { try await pack.value }
+        #expect(try await macs.state(own) == before)
+        #expect(try await macs.sh("git for-each-ref refs/ohm; ls .git | grep ohm || true", in: own).isEmpty)
     }
 
     @Test("Exact-commit worktree creation pins to the commit and leaves the primary checkout untouched")

@@ -1,0 +1,28 @@
+{
+  "entries": [
+    {
+      "id": "fast-device-handoff",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "Moving a chat to another Mac is much faster, sends much less and opens the chat there right away."
+    },
+    {
+      "id": "device-handoff-progress",
+      "category": "new",
+      "platforms": ["mac", "ios"],
+      "message": "See how far a chat is on its way to another Mac, and cancel the move while it is being sent."
+    },
+    {
+      "id": "device-handoff-folder-choice",
+      "category": "new",
+      "platforms": ["mac", "ios"],
+      "message": "Move to Mac lets you bring the chat's folder along or work in a folder that is already there."
+    },
+    {
+      "id": "device-handoff-history",
+      "category": "fixed",
+      "platforms": ["mac", "ios"],
+      "message": "A chat that moved to another Mac shows where it moved, keeps the details of its steps and tells its agent where its folder is now."
+    }
+  ]
+}

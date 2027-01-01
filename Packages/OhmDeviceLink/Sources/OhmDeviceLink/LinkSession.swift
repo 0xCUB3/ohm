@@ -83,7 +83,9 @@ public actor LinkSession {
     private static let maxConcurrentCalls = 16
     private static let maxConcurrentControlCalls = 16
     private static let maxEventBuffer = 256
-    private static let replaceableEventKinds: Set<String> = ["sync.changed", RemoteAgentStreamEvent.chatsChangedKind]
+    private static let replaceableEventKinds: Set<String> = [
+        "sync.changed", RemoteAgentStreamEvent.chatsChangedKind, ChatMoveWire.progressKind,
+    ]
     private static let controlMethods: Set<String> = ["stop", "answerApproval", "answer"]
 
     // MARK: - Variables
@@ -177,9 +179,11 @@ public actor LinkSession {
         guard !isClosed else { throw DeviceLinkError.transportClosed }
     }
 
-    /// Sends a typed RPC call to the remote peer and awaits its authenticated reply.
+    /// Sends a typed RPC call to the remote peer and awaits its authenticated reply. With `sendsBytes`, the payload goes
+    /// over as it is, which only a peer that said so takes.
     public func invoke(
-        capability: String, method: String, payload: Data = Data(), timeoutSeconds: Double = 10.0
+        capability: String, method: String, payload: Data = Data(), timeoutSeconds: Double = 10.0,
+        sendsBytes: Bool = false
     ) async throws -> LinkReply {
         try requireOpen()
         let call = LinkCall(capability: capability, method: method, payload: payload)
@@ -197,7 +201,7 @@ public actor LinkSession {
                     await self?.failPendingCall(id: call.callID, error: DeviceLinkError.timeout)
                 }
                 pendingSends[call.callID] = Task { [weak self] in
-                    do { try await self?.channel.send(.call(call)) } catch {
+                    do { try await self?.channel.send(sendsBytes ? .data(call) : .call(call)) } catch {
                         await self?.failPendingCall(id: call.callID, error: error)
                     }
                 }
@@ -306,7 +310,7 @@ public actor LinkSession {
                     for cont in waiters.values { cont.resume(returning: true) }
                 }
                 switch message {
-                case .call(let call):
+                case .call(let call), .data(let call):
                     await dispatchIncomingCall(call)
                 case .reply(let reply):
                     pendingTimeouts.removeValue(forKey: reply.callID)?.cancel()
@@ -1305,11 +1309,35 @@ public struct DeviceLinkClient: Sendable {
     public func moveChat(_ request: ChatMoveRequest) async throws -> ChatMoveAnswer {
         try await call("agents", "moveChat", request, timeout: 3_600)
     }
+    /// How the move of chat `sessionID` goes on, from a Mac that tells.
+    public func subscribeMove(of sessionID: UUID) async -> AsyncStream<ChatMoveProgress> {
+        await mapEvents(capability: "agents", sessionID: sessionID, bufferingPolicy: .bufferingNewest(1)) {
+            $0.kind == ChatMoveWire.progressKind
+                ? try? DeviceLinkCodec.decode(ChatMoveProgress.self, from: $0.payload) : nil
+        }
+    }
+    /// Ends the move of chat `sessionID` that this device asked for. False once the other Mac takes the chat.
+    public func stopMove(of sessionID: UUID) async throws -> Bool {
+        try await callBool(ChatMoveWire.stopMethod, sessionID: sessionID)
+    }
+    /// What the Mac has of what is about to come. One that knows only the first way of moving turns the call down.
+    public func offerChat(_ offer: ChatMoveOffer) async throws -> ChatMoveTerms {
+        try await call("agents", ChatMoveWire.offerMethod, offer, timeout: 30)
+    }
     public func takeChat(_ arrival: ChatMoveArrival) async throws -> ChatMoveAnswer {
         try await call("agents", "takeChat", arrival, timeout: 3_600)
     }
-    public func sendPiece(_ piece: ChatMovePiece) async throws {
-        try await send("agents", "movePiece", piece, timeout: 60)
+    /// Sends a part of a file. `asBytes` is for a Mac that answered an offer.
+    public func sendPiece(_ piece: ChatMovePiece, asBytes: Bool = false) async throws {
+        guard asBytes else { return try await send("agents", "movePiece", piece, timeout: 60) }
+        let reply = try await session.invoke(
+            capability: "agents", method: ChatMoveWire.bytesMethod, payload: try ChatMoveWire.encode(piece),
+            timeoutSeconds: 120, sendsBytes: true)
+        guard reply.ok else { throw DeviceLinkError.requestFailed(reply.errorMessage ?? "The part wasn’t taken") }
+    }
+    /// Has the Mac let go of what it was sent of a chat that won't come.
+    public func dropMove(_ moveID: UUID) async throws {
+        try await send("agents", ChatMoveWire.dropMethod, moveID)
     }
     public func reportPresence(_ report: DevicePresenceReport) async throws {
         try await send(AgentNotificationEvent.capability, AgentNotificationEvent.presenceMethod, report, timeout: 5)

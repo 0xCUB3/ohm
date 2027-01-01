@@ -51,14 +51,10 @@ public struct WorkspaceFolderFacts: Codable, Sendable, Hashable {
     /// Reads the repository identity (normalized hosted `origin` fingerprint and root commit fallback) of `path`.
     @concurrent
     public static func identity(of path: String) async -> WorkspaceFolderFacts {
-        identity(of: URL(filePath: path, directoryHint: .isDirectory))
-    }
-
-    /// Reads the repository identity (normalized hosted `origin` fingerprint and root commit fallback) of `folder`.
-    public static func identity(of folder: URL) -> WorkspaceFolderFacts {
+        let folder = URL(filePath: path, directoryHint: .isDirectory)
         let origin = origin(of: folder)
         return WorkspaceFolderFacts(
-            repositoryFingerprint: origin.repositoryFingerprint, rootCommitSHA: rootCommit(of: folder),
+            repositoryFingerprint: origin.repositoryFingerprint, rootCommitSHA: await rootCommit(of: folder),
             webRepository: origin.webRepository)
     }
 
@@ -99,9 +95,9 @@ public struct WorkspaceFolderFacts: Codable, Sendable, Hashable {
     }
 
     /// Returns the deterministic root commit SHA (`git rev-list --max-parents=0 HEAD`, sorted) for `folder`.
-    static func rootCommit(of folder: URL) -> String? {
+    static func rootCommit(of folder: URL) async -> String? {
         guard let root = gitRoot(of: folder),
-            let output = try? Git(root.path)("rev-list", "--max-parents=0", "HEAD")
+            let output = try? await Git(root.path)("rev-list", "--max-parents=0", "HEAD")
         else { return nil }
         return output.split(whereSeparator: \.isNewline)
             .map(String.init)

@@ -28,6 +28,7 @@ final class TestBrowserAskBackend: BrowserAskBackend {
     var settingsPatchHandler: (@MainActor (RemoteProviderSettingsPatch) async -> RemoteProviderSettingsSnapshot?)?
     var chatsHandler: (@MainActor (UUID) async throws -> BrowserAskHostedChats)?
     var turnsHandler: (@MainActor (UUID, UUID) async throws -> [BrowserAskTurn])?
+    var moveHandler: (@MainActor (ChatMoveRequest, @MainActor (ChatMoveProgress) -> Void) async -> ChatMoveAnswer)?
 
     private(set) var requests: [BrowserAskTurnRequest] = []
     private(set) var forgottenThreadIDs: [UUID] = []
@@ -129,6 +130,13 @@ final class TestBrowserAskBackend: BrowserAskBackend {
 
     func resetSession(threadID: UUID) {
         resetThreadIDs.append(threadID)
+    }
+
+    func moveChat(
+        _ request: ChatMoveRequest, on _: UUID, onProgress: @escaping @MainActor (ChatMoveProgress) -> Void
+    ) async throws -> ChatMoveAnswer {
+        guard let moveHandler else { throw CancellationError() }
+        return await moveHandler(request, onProgress)
     }
 
     func chats(on macID: UUID) async throws -> BrowserAskHostedChats {

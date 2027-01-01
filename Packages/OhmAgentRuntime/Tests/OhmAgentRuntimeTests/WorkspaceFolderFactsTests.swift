@@ -16,10 +16,10 @@ struct WorkspaceFolderFactsTests {
         let tree = root.appending(path: "tree", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
         let git = Git(repo.path)
-        _ = try git("init", "-q")
-        _ = try git("remote", "add", "origin", "https://user:secret@github.com/Team/Repo.git")
-        _ = try git("commit", "-qm", "root", "--allow-empty")
-        _ = try git("worktree", "add", "-q", "--detach", tree.path)
+        _ = try await git("init", "-q")
+        _ = try await git("remote", "add", "origin", "https://user:secret@github.com/Team/Repo.git")
+        _ = try await git("commit", "-qm", "root", "--allow-empty")
+        _ = try await git("worktree", "add", "-q", "--detach", tree.path)
         let expected = try #require(ChatRepository(remoteURL: "git@github.com:Team/Repo"))
         for path in [repo.path, tree.path] {
             let folder = await WorkspaceFolderFacts.facts(of: path)
@@ -75,8 +75,8 @@ struct WorkspaceFolderFactsTests {
             filePath: "/private/tmp/ohm-facts-root-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: root) }
 
-        func runGit(_ args: [String], in directory: URL) throws -> String {
-            try Git(directory.path)(args)
+        func runGit(_ args: [String], in directory: URL) async throws -> String {
+            try await Git(directory.path)(args)
         }
 
         let originlessA = root.appending(path: "originless-a", directoryHint: .isDirectory)
@@ -88,29 +88,29 @@ struct WorkspaceFolderFactsTests {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         }
 
-        _ = try runGit(["init", "-q", "-b", "main"], in: originlessA)
+        _ = try await runGit(["init", "-q", "-b", "main"], in: originlessA)
         try Data("hello\n".utf8).write(to: originlessA.appending(path: "README.md"))
-        _ = try runGit(["add", "README.md"], in: originlessA)
-        _ = try runGit(["commit", "-qm", "root"], in: originlessA)
-        let expectedRoot = try runGit(["rev-list", "--max-parents=0", "HEAD"], in: originlessA)
+        _ = try await runGit(["add", "README.md"], in: originlessA)
+        _ = try await runGit(["commit", "-qm", "root"], in: originlessA)
+        let expectedRoot = try await runGit(["rev-list", "--max-parents=0", "HEAD"], in: originlessA)
 
         // Second checkout with a different remote/origin name and no origin URL.
-        _ = try runGit(["clone", "-q", originlessA.path, originlessB.path], in: root)
-        _ = try runGit(["remote", "rename", "origin", "upstream"], in: originlessB)
+        _ = try await runGit(["clone", "-q", originlessA.path, originlessB.path], in: root)
+        _ = try await runGit(["remote", "rename", "origin", "upstream"], in: originlessB)
 
         // Mirror checkout pointing at a different hosted origin URL.
-        _ = try runGit(["clone", "-q", originlessA.path, mirror.path], in: root)
-        _ = try runGit(["remote", "set-url", "origin", "https://gitlab.example/team/repo.git"], in: mirror)
+        _ = try await runGit(["clone", "-q", originlessA.path, mirror.path], in: root)
+        _ = try await runGit(["remote", "set-url", "origin", "https://gitlab.example/team/repo.git"], in: mirror)
 
         // Unrelated repo with a different root commit.
         try FileManager.default.createDirectory(at: unrelated, withIntermediateDirectories: true)
-        _ = try runGit(["init", "-q", "-b", "main"], in: unrelated)
+        _ = try await runGit(["init", "-q", "-b", "main"], in: unrelated)
         try Data("other\n".utf8).write(to: unrelated.appending(path: "OTHER.md"))
-        _ = try runGit(["add", "OTHER.md"], in: unrelated)
-        _ = try runGit(["commit", "-qm", "other-root"], in: unrelated)
+        _ = try await runGit(["add", "OTHER.md"], in: unrelated)
+        _ = try await runGit(["commit", "-qm", "other-root"], in: unrelated)
 
         // Give originlessA a hosted origin to verify mirror fallback when both origins differ.
-        _ = try runGit(["remote", "add", "origin", "https://github.com/team/repo.git"], in: originlessA)
+        _ = try await runGit(["remote", "add", "origin", "https://github.com/team/repo.git"], in: originlessA)
 
         let factsA = await WorkspaceFolderFacts.identity(of: originlessA.path)
         let factsB = await WorkspaceFolderFacts.identity(of: originlessB.path)

@@ -131,6 +131,7 @@ extension AskSessionStore {
             awaitsTitle: false)
         forked.omitsPage = source.omitsPage
         forked.takenOut = source.takenOut
+        forked.movedFrom = source.movedFrom
         limit(&forked, asForkOf: source)
         forked.forkedFromTitle = source.title
         forked.forkedFromRemoteSessionID = source.remoteSessionID ?? source.forkedFromRemoteSessionID

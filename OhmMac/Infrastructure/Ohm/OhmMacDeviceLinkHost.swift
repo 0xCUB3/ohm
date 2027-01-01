@@ -217,10 +217,21 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting, AgentRelayHosting {
         mover = OhmChatMover(
             application: application,
             link: .init(
-                sendPiece: { piece, mac in
-                    try await bridge.call(mac, retryOnTransportError: true) { try await $0.sendPiece(piece) }
+                offerChat: { offer, mac in
+                    do {
+                        return try await bridge.call(mac, retryOnTransportError: true) { try await $0.offerChat(offer) }
+                    } catch  where OhmDeviceLinkBridge.wasRefused(error) { return nil }
                 },
-                takeChat: { arrival, mac in try await bridge.call(mac) { try await $0.takeChat(arrival) } }),
+                sendPiece: { piece, asBytes, mac in
+                    try await bridge.call(mac, retryOnTransportError: true) {
+                        try await $0.sendPiece(piece, asBytes: asBytes)
+                    }
+                },
+                takeChat: { arrival, isAskedAgain, mac in
+                    try await bridge.call(mac, retryOnTransportError: isAskedAgain) { try await $0.takeChat(arrival) }
+                },
+                dropMove: { id, mac in try? await bridge.call(mac) { try await $0.dropMove(id) } },
+                deviceID: { await bridge.identity().deviceID }),
             ask: ask)
         let sessions = OhmLiveSessions()
         screenShare = OhmScreenShareHost(application: application, bridge: bridge, sessions: sessions)
@@ -999,9 +1010,19 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting, AgentRelayHosting {
 
     nonisolated func takePiece(_ piece: ChatMovePiece) async -> Bool { OhmChatMover.take(piece) }
 
-    func takeChat(_ arrival: ChatMoveArrival) async -> ChatMoveAnswer? { await mover.take(arrival) }
+    func weighChat(_ offer: ChatMoveOffer) async -> ChatMoveTerms? { await mover.weigh(offer) }
+
+    func takeChat(_ arrival: ChatMoveArrival, from peer: PeerContext) async -> ChatMoveAnswer? {
+        await mover.take(arrival, from: .init(id: peer.peerID, name: peer.peerName))
+    }
+
+    func dropMove(_ moveID: UUID) async -> Bool {
+        mover.drop(moveID)
+        return true
+    }
 
     func moveChat(_ request: ChatMoveRequest, for peer: PeerContext) async -> ChatMoveAnswer? {
+        if let answer = await mover.answer(of: request.sessionID) { return answer }
         guard let (ask, thread) = shareableThread(request.sessionID), ask.moves[thread.id] == nil,
             thread.hostDeviceID == nil, !thread.isDelegatedChild,
             !thread.delegatedTasks.contains(where: \.isOpen)
@@ -1011,15 +1032,25 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting, AgentRelayHosting {
         var request = request
         request.destination = request.destination ?? peer.peerID
         let mac = ask.hosts.first { $0.id == request.destination }?.name
-        ask.moves[thread.id] = .underway(mac ?? String(localized: "another Mac"))
-        let answer = await mover.send(request)
+        ask.moves[thread.id] = .underway(
+            .init(macName: mac ?? String(localized: "another Mac"), progress: .packing))
+        let answer = await mover.send(request) { [weak self, weak ask] progress in
+            ask?.note(progress, of: thread.id)
+            guard let event = try? ChatMoveWire.event(progress, of: thread.id) else { return }
+            self?.eventContinuation?.yield((thread.id, event))
+        }
         ask.moves[thread.id] = nil
         if case .moved = answer { ask.deleteThread(thread.id) }
         return answer
     }
 
     /// Sends one of this Mac's own chats, which the person moves here.
-    func send(_ request: ChatMoveRequest) async -> ChatMoveAnswer { await mover.send(request) }
+    func send(
+        _ request: ChatMoveRequest, onProgress: @escaping @MainActor (ChatMoveProgress) -> Void
+    ) async -> ChatMoveAnswer { await mover.send(request, onProgress: onProgress) }
+
+    /// Keeps a chat that is on its way to another Mac here, whichever device moves it.
+    func stopMove(of id: UUID) -> Bool { mover.stop(id) }
 
     // MARK: - Actions - Notifications
 

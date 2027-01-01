@@ -240,6 +240,7 @@ struct RemoteChatRelayTests {
                     asked.mutate { $0.append((request, peer.peerID)) }
                     return answer
                 },
+                onWeighChat: { ChatMoveTerms(hasTip: $0.repository?.tip == "a") },
                 onTakePiece: { piece in
                     pieces.mutate { $0.append(piece) }
                     return piece.name != "../up"
@@ -256,6 +257,11 @@ struct RemoteChatRelayTests {
         let piece = ChatMovePiece(moveID: UUID(), name: "a", offset: 7, data: Data(repeating: 7, count: 512 * 1024))
         try await client.sendPiece(piece)
         #expect(pieces.value == [piece])
+        try await client.sendPiece(piece, asBytes: true)
+        #expect(pieces.value == [piece, piece])
+        let offer = ChatMoveOffer(
+            moveID: UUID(), spaceID: nil, repository: .init(place: "trip", tip: "a", remote: nil, root: nil))
+        #expect(try await client.offerChat(offer) == ChatMoveTerms(hasTip: true))
         let bad = ChatMovePiece(moveID: UUID(), name: "../up", offset: 0, data: Data())
         await #expect(throws: DeviceLinkError.self) { try await client.sendPiece(bad) }
         let folder = MovedFolder(
@@ -270,8 +276,12 @@ struct RemoteChatRelayTests {
         let onlooker = DeviceLinkClient(session: readerSession)
         await #expect(throws: (any Error).self) { try await onlooker.moveChat(request) }
         await #expect(throws: (any Error).self) { try await onlooker.sendPiece(piece) }
+        await #expect(throws: (any Error).self) { try await onlooker.sendPiece(piece, asBytes: true) }
+        await #expect(throws: (any Error).self) { try await onlooker.offerChat(offer) }
+        await #expect(throws: (any Error).self) { try await onlooker.dropMove(UUID()) }
+        await #expect(throws: (any Error).self) { try await onlooker.stopMove(of: UUID()) }
         await #expect(throws: (any Error).self) { try await onlooker.takeChat(.init(moveID: UUID(), folder: nil)) }
-        #expect(asked.value.count == 1 && pieces.value.count == 2)
+        #expect(asked.value.count == 1 && pieces.value.count == 3)
         await readerSession.close()
         await reader.close()
     }

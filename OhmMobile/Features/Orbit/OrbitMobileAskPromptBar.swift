@@ -381,9 +381,11 @@ struct OrbitMobileAskProblems: View {
                 .foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
                 if let mac = model.askMac, !mac.isReachable {
                     Button("Retry") { retry(mac.id) }.disabled(isRetrying)
+                } else if let id = model.shownChatID, model.askStore?.transit(of: id)?.canStop == true {
+                    Button("Cancel") { model.askStore?.stopMove(of: id) }
                 }
             }
-            .font(.footnote).padding(.horizontal, 4)
+            .font(.footnote).monospacedDigit().padding(.horizontal, 4)
         }
     }
 

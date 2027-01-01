@@ -19,6 +19,7 @@ struct RelayStub: AgentRelayHosting {
     var onChangeFolder: @Sendable (String, ChatFolderSettings) async -> Bool = { _, _ in false }
     var onBrowseFolders: @Sendable (FolderBrowseRequest) async -> FolderListing? = { _ in nil }
     var onMoveChat: @Sendable (ChatMoveRequest, PeerContext) async -> ChatMoveAnswer? = { _, _ in nil }
+    var onWeighChat: @Sendable (ChatMoveOffer) async -> ChatMoveTerms? = { _ in nil }
     var onTakePiece: @Sendable (ChatMovePiece) async -> Bool = { _ in false }
     var onTakeChat: @Sendable (ChatMoveArrival) async -> ChatMoveAnswer? = { _ in nil }
     var onHearRoutes: @Sendable ([LinkRoute]) async -> Void = { _ in }
@@ -58,7 +59,10 @@ struct RelayStub: AgentRelayHosting {
         await onMoveChat(request, peer)
     }
     func takePiece(_ piece: ChatMovePiece) async -> Bool { await onTakePiece(piece) }
-    func takeChat(_ arrival: ChatMoveArrival) async -> ChatMoveAnswer? { await onTakeChat(arrival) }
+    func takeChat(_ arrival: ChatMoveArrival, from _: PeerContext) async -> ChatMoveAnswer? {
+        await onTakeChat(arrival)
+    }
+    func weighChat(_ offer: ChatMoveOffer) async -> ChatMoveTerms? { await onWeighChat(offer) }
     func hearRoutes(_ routes: [LinkRoute], from _: PeerContext) async { await onHearRoutes(routes) }
     func provideRoutes() async -> [LinkRoute] { await onProvideRoutes() }
     func hearPresence(_ report: DevicePresenceReport, from _: PeerContext) async { await onPresence(report) }

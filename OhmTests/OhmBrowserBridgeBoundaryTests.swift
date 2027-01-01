@@ -316,16 +316,19 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         let chat = BrowserAskThread(id: UUID(), title: "Trip", workspacePath: folder.path, turns: [turn])
         ask.threads = [chat]
         defer { ask.threads.map(\.id).forEach(ask.deleteThread) }
+        let (source, own) = (UUID(), UUID())
         var isReachable = false
         var taking: OhmChatMover?
         let mover = OhmChatMover(
             application: app,
             link: .init(
-                sendPiece: { piece, _ in XCTAssertTrue(OhmChatMover.take(piece)) },
-                takeChat: { arrival, _ in
-                    guard isReachable, let taking else { throw CancellationError() }
-                    return await taking.take(arrival)
-                }), ask: { ask })
+                offerChat: { offer, _ in await taking?.weigh(offer) },
+                sendPiece: { piece, _, _ in XCTAssertTrue(OhmChatMover.take(piece)) },
+                takeChat: { arrival, _, _ in
+                    guard isReachable, let taking else { throw URLError(.timedOut) }
+                    return await taking.take(arrival, from: .init(id: source, name: "Mini"))
+                },
+                dropMove: { id, _ in taking?.drop(id) }, deviceID: { own }), ask: { ask })
         taking = mover
 
         let request = ChatMoveRequest(sessionID: chat.id, destination: UUID(), bringsFolder: true)
@@ -334,8 +337,15 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
 
         isReachable = true
         let answer = await mover.send(request)
-        guard case .moved(let id, _) = answer else { return XCTFail("\(answer)") }
+        guard case .moved(let id, _, let told) = answer else { return XCTFail("\(answer)") }
         let moved = try XCTUnwrap(ask.thread(id))
+        XCTAssertEqual(told, .init(path: landed, turnIDs: moved.turns.map(\.id)))
+        XCTAssertEqual(moved.turns.first?.host, .init(deviceID: source))
+        XCTAssertEqual(moved.movedFrom, .init(macName: "Mini", folder: folder.path, bringsFolder: true))
+        // Asked again, as after a lost connection, it says the same and moves nothing twice.
+        let again = await mover.send(request)
+        XCTAssertEqual(again, answer)
+        XCTAssertEqual(ask.threads.count, 2)
         XCTAssertEqual(moved.turns.map(\.reply), ["Done"])
         XCTAssertNotEqual(moved.turns.first?.id, turn.id)
         XCTAssertEqual(moved.workspacePath, landed)
@@ -346,6 +356,142 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         XCTAssertNotEqual(path, picture.path)
         XCTAssertEqual(try String(contentsOfFile: path, encoding: .utf8), "plan")
         XCTAssertFalse(OhmChatMover.take(ChatMovePiece(moveID: UUID(), name: "../up", offset: 0, data: Data())))
+    }
+
+    /// Another Mac's side of a move, with a list of chats of its own.
+    private func otherMac(in folder: URL) -> AskSessionStore {
+        AskSessionStore(
+            local: nil, remote: TestBrowserAskBackend(),
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
+            archive: .init(url: folder.appending(path: "threads.json")))
+    }
+
+    private func runGit(_ arguments: [String], in folder: URL) throws {
+        let process = Process()
+        process.executableURL = URL(filePath: "/usr/bin/git")
+        process.arguments = ["-C", folder.path, "-c", "user.name=A", "-c", "user.email=a@example.com"] + arguments
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0, arguments.joined(separator: " "))
+    }
+
+    /// A Mac that lacks the history gets that alone, and one with an older Ohm gets everything again, as it expects.
+    func testAskingForMoreHistoryNeverSendsTheChatAgain() async throws {
+        let app = try BrowserMacApplication()
+        let ask = app.ohm.activate().ask
+        let place = "ohm-moved-\(UUID().uuidString.prefix(8))"
+        let folder = FileManager.default.temporaryDirectory.appending(path: place)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (landed, restoreWorkspaces) = try Self.isolateWorkspaces(landing: place)
+        defer { restoreWorkspaces() }
+        try runGit(["init", "-q", "-b", "main"], in: folder)
+        try Data("plan".utf8).write(to: folder.appending(path: "plan.txt"))
+        try runGit(["add", "-A"], in: folder)
+        try runGit(["commit", "-qm", "one"], in: folder)
+        // Without a remote, as with one this Mac's home folder would be searched for other checkouts.
+        var turn = BrowserAskTurn(
+            id: UUID(), prompt: "Plan", reply: String(repeating: "Done. ", count: 9_000), state: .done)
+        turn.attachments = [BrowserAskAttachment(fileURL: folder.appending(path: "plan.txt"))]
+        let attached = "\(turn.attachments[0].id.uuidString) plan.txt"
+
+        for isOlder in [false, true] {
+            try? FileManager.default.removeItem(atPath: landed)
+            let chat = BrowserAskThread(id: UUID(), title: "Trip", workspacePath: folder.path, turns: [turn])
+            ask.threads = [chat]
+            defer { ask.threads.map(\.id).forEach(ask.deleteThread) }
+            let store = folder.deletingLastPathComponent().appending(path: place + "-store")
+            let there = otherMac(in: store)
+            defer {
+                there.saveNow()
+                try? FileManager.default.removeItem(at: store)
+            }
+            var pieces: [ChatMovePiece] = []
+            var arrivals: [ChatMoveArrival] = []
+            var taking: OhmChatMover?
+            let link = OhmChatMover.Link(
+                offerChat: { _, _ in isOlder ? nil : ChatMoveTerms() },
+                sendPiece: { piece, asBytes, _ in
+                    XCTAssertEqual(asBytes, !isOlder)
+                    pieces.append(piece)
+                    XCTAssertTrue(OhmChatMover.take(piece))
+                },
+                takeChat: { arrival, _, _ in
+                    arrivals.append(arrival)
+                    var arrival = arrival
+                    // As if the first bundle left out what this Mac turned out not to have.
+                    if arrivals.count == 1 { arrival.folder?.checkout?.isPartial = true }
+                    return await taking?.take(arrival, from: nil) ?? .refused("Gone")
+                },
+                dropMove: { _, _ in }, deviceID: { UUID() })
+            taking = OhmChatMover(application: app, link: link, ask: { there })
+            let mover = OhmChatMover(application: app, link: link, ask: { ask })
+            let answer = await mover.send(
+                .init(sessionID: chat.id, destination: UUID(), bringsFolder: true))
+            guard case .moved(let id, _, _) = answer else { return XCTFail("\(answer)") }
+            XCTAssertEqual(there.thread(id)?.workspacePath, landed)
+            XCTAssertEqual(there.thread(id)?.turns.first?.reply, turn.reply)
+            let path = try XCTUnwrap(there.thread(id)?.turns.first?.attachments.first?.path)
+            XCTAssertEqual(try String(contentsOfFile: path, encoding: .utf8), "plan")
+            there.deleteThread(id)
+
+            XCTAssertEqual(arrivals.map(\.folder?.checkout?.isPartial), [false, false])
+            let names = pieces.map(\.name).sorted()
+            if isOlder {
+                XCTAssertEqual(
+                    names, [attached, attached, "chat.json", "chat.json", "folder.bundle", "folder.bundle"].sorted())
+                XCTAssertTrue(pieces.allSatisfy { $0.isCompressed == nil } && arrivals.allSatisfy { $0.files == nil })
+                XCTAssertEqual(Set(pieces.map(\.moveID)).count, 2)
+            } else {
+                XCTAssertEqual(names, [attached, "chat.json", "folder.bundle", "folder.bundle"].sorted())
+                let words = try XCTUnwrap(pieces.first { $0.name == "chat.json" })
+                XCTAssertEqual(words.isCompressed, true)
+                XCTAssertLessThan(words.data.count, 10_000)
+                XCTAssertEqual(Set(pieces.map(\.moveID)).count, 1)
+            }
+        }
+    }
+
+    /// A move that is called off while it is sent leaves the chat here and nothing on either Mac.
+    func testACanceledMoveLeavesTheChatWhereItIs() async throws {
+        let app = try BrowserMacApplication()
+        let ask = app.ohm.activate().ask
+        let chat = BrowserAskThread(
+            id: UUID(), title: "Trip", turns: [BrowserAskTurn(id: UUID(), prompt: "Plan", reply: "Done", state: .done)])
+        ask.threads = [chat]
+        defer { ask.threads.map(\.id).forEach(ask.deleteThread) }
+        var (isSending, dropped, offered) = (false, UUID?.none, UUID?.none)
+        let mover = OhmChatMover(
+            application: app,
+            link: .init(
+                offerChat: { offer, _ in
+                    offered = offer.moveID
+                    return ChatMoveTerms()
+                },
+                sendPiece: { _, _, _ in
+                    isSending = true
+                    try await Task.sleep(for: .seconds(60))
+                },
+                takeChat: { _, _, _ in
+                    XCTFail("Nothing may arrive.")
+                    return .refused("")
+                },
+                dropMove: { id, _ in dropped = id }, deviceID: { UUID() }), ask: { ask })
+        XCTAssertFalse(mover.stop(chat.id))
+        var steps: [ChatMoveProgress] = []
+        let move = Task {
+            await mover.send(.init(sessionID: chat.id, destination: UUID(), bringsFolder: true)) { steps.append($0) }
+        }
+        try await waitUntil("it to be sent") { isSending }
+        XCTAssertTrue(mover.stop(chat.id))
+        guard case .refused = await move.value else { return XCTFail("It went on") }
+        try await waitUntil("the other Mac to hear") { dropped != nil }
+        XCTAssertEqual(dropped, offered)
+        XCTAssertEqual(steps.first, .packing)
+        XCTAssertFalse(steps.contains(.opening))
+        XCTAssertEqual(ask.threads.map(\.id), [chat.id])
+        let sent = FileManager.default.temporaryDirectory.appending(path: "Ohm Moves Sent/\(try XCTUnwrap(offered))")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sent.path))
     }
 
     /// An agent's setup makes a Space once, moves the person nowhere, never reaches a locked Space, and goes with Undo.

@@ -722,9 +722,9 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
         end.timeIntervalSince(startedAt) - waited - (waitingSince.map { end.timeIntervalSince($0) } ?? 0)
     }
 
-    func copied() -> BrowserAskTurn {
+    func copied(as id: UUID = UUID()) -> BrowserAskTurn {
         var copy = self
-        copy.id = UUID()
+        copy.id = id
         return copy
     }
 
@@ -945,6 +945,15 @@ struct AskThreadSummary: Hashable, Sendable, Codable {
 
 /// A conversation: the Mac that runs it, the project folder it works in, the model it asks, and its turns.
 struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
+    /// Where the chat was before it moved here, which its agent needs to make sense of what was said there.
+    struct Origin: Hashable, Sendable, Codable {
+        /// Empty when the Mac didn't say.
+        var macName: String
+        var folder: String?
+        /// Whether the work in the folder came along.
+        var bringsFolder: Bool
+    }
+
     let id: UUID
     var title: String
     var hostDeviceID: UUID?
@@ -994,6 +1003,7 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var forkedFromRemoteSessionID: UUID? = nil
     /// The turns a rewind took out of this chat, which devices that keep a copy of it drop as well.
     var rewoundTurnIDs: [UUID] = []
+    var movedFrom: Origin? = nil
     struct ColdSummary: Hashable, Sendable, Codable {
         struct AttachedPlace: Hashable, Sendable, Codable {
             let tabID: UUID
@@ -1240,7 +1250,8 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
             isPinned, settledAt, hasUnread, leaseHeldByUser, awaitsTitle, omitsPage, takenOut, queue, isQueuePaused,
             parentThreadID, delegatedFrom, delegatedTaskID, delegatedRole, delegatedDepth, delegatedWorktreePath,
             delegatedBranch, delegatedTrustCeiling, delegatedTasks, wakes, settledOverride, lastVisitedAt,
-            forkedFromThreadID, forkedFromTitle, forkedFromRemoteSessionID, rewoundTurnIDs, hasPendingSecretPrompt
+            forkedFromThreadID, forkedFromTitle, forkedFromRemoteSessionID, rewoundTurnIDs, hasPendingSecretPrompt,
+            movedFrom
     }
 }
 
@@ -1289,6 +1300,7 @@ extension BrowserAskThread {
         forkedFromTitle = try c.opt(.forkedFromTitle)
         forkedFromRemoteSessionID = try c.opt(.forkedFromRemoteSessionID)
         rewoundTurnIDs = try c.val(.rewoundTurnIDs, [])
+        movedFrom = try c.opt(.movedFrom)
         hasPendingSecretPrompt = try c.val(.hasPendingSecretPrompt, false)
     }
 
@@ -1336,6 +1348,7 @@ extension BrowserAskThread {
         try c.encodeIfPresent(forkedFromTitle, forKey: .forkedFromTitle)
         try c.encodeIfPresent(forkedFromRemoteSessionID, forKey: .forkedFromRemoteSessionID)
         if !rewoundTurnIDs.isEmpty { try c.encode(rewoundTurnIDs, forKey: .rewoundTurnIDs) }
+        try c.encodeIfPresent(movedFrom, forKey: .movedFrom)
         if hasPendingSecretPrompt { try c.encode(true, forKey: .hasPendingSecretPrompt) }
     }
 }
@@ -1745,6 +1758,8 @@ struct BrowserAskTurnRequest: Sendable {
     var delegation: RemoteChatDelegation? = nil
     var isOffloaded = false
     var compactLimit: AskCompactionLimit? = nil
+    /// Where the chat was before it moved here.
+    var movedFrom: BrowserAskThread.Origin? = nil
     /// Out-of-band prior-conversation history delivered to the harness without polluting `turn.prompt`.
     var handoffContext: String? = nil
     /// The chat of the same Mac that a chat it hasn't heard of yet was forked from.
@@ -1842,7 +1857,11 @@ protocol BrowserAskBackend: AnyObject {
     func change(_ sessionID: UUID, _ change: ChatChange, on hostDeviceID: UUID) async -> Bool
     func changeFolder(_ path: String, _ settings: ChatFolderSettings, on hostDeviceID: UUID) async -> Bool
     func browseFolders(_ request: FolderBrowseRequest, on hostDeviceID: UUID) async throws -> FolderListing?
-    func moveChat(_ request: ChatMoveRequest, on hostDeviceID: UUID) async throws -> ChatMoveAnswer
+    /// Has a Mac move a chat of its own, and tells how that goes on where the Mac says so.
+    func moveChat(
+        _ request: ChatMoveRequest, on hostDeviceID: UUID, onProgress: @escaping @MainActor (ChatMoveProgress) -> Void
+    ) async throws -> ChatMoveAnswer
+    func stopMove(of sessionID: UUID, on hostDeviceID: UUID) async -> Bool
     func view(_ sessionID: UUID?, on hostDeviceID: UUID) async
     func shutdown() async
     func forget(threadID: UUID)
@@ -1897,7 +1916,10 @@ extension BrowserAskBackend {
     func change(_: UUID, _: ChatChange, on _: UUID) async -> Bool { false }
     func changeFolder(_: String, _: ChatFolderSettings, on _: UUID) async -> Bool { false }
     func browseFolders(_: FolderBrowseRequest, on _: UUID) async throws -> FolderListing? { nil }
-    func moveChat(_: ChatMoveRequest, on _: UUID) async throws -> ChatMoveAnswer { throw CancellationError() }
+    func moveChat(
+        _: ChatMoveRequest, on _: UUID, onProgress _: @escaping @MainActor (ChatMoveProgress) -> Void
+    ) async throws -> ChatMoveAnswer { throw CancellationError() }
+    func stopMove(of _: UUID, on _: UUID) async -> Bool { false }
     func view(_: UUID?, on _: UUID) async {}
     func keepAnswer(approvalID _: UUID, always _: Bool) {}
     func forget(threadID _: UUID) {}

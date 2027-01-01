@@ -80,7 +80,8 @@ struct OrbitAskFolderPicker: View {
         let footerHost = shownHost ?? hosts.first { $0.id == current.hostID } ?? hosts.first
         let choices = visibleChoices(in: hosts, current: current, activeShelf: activeShelf)
         let highlighted = highlighted(in: choices, current: current)
-        let movable = chatID.map { ask.macs(toMove: $0) } ?? []
+        // A chat nobody wrote in yet has nothing to bring, and only starts there.
+        let movable = chatID.flatMap { ask.threadMetadata($0)?.hasTurns == true ? ask.macs(toMove: $0) : nil } ?? []
         let canMoveHere =
             trimmedQuery.isEmpty
             && shownHost.map {

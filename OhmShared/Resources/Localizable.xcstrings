@@ -2796,6 +2796,7 @@
     "Bring Tabs": {},
     "Bring Your Stuff": {},
     "Bring your tabs over, then set up your Spaces.": {},
+    "Bring “%@”": {},
     "Browse Extensions": {},
     "Browse all emblems (%lld)": {},
     "Browse symbols": {},
@@ -2842,6 +2843,8 @@
     "Built-in on-device model": {},
     "Butter": {},
     "Button": {},
+    "Cancel Move to %@": {},
+    "Canceling the move…": {},
     "CLI path": {},
     "Cache": {},
     "Cache Cleared": {},
@@ -6176,12 +6179,16 @@
     "Not Approved": {},
     "Not allowed": {},
     "Only pictures can go along to %@.": {},
+    "Packing for %@…": {},
     "Paste Image": {},
     "Photos": {},
     "Runs On": {},
     "Screen Recording is off on %@. Turn it on and reopen Ohm there to see displays and windows.": {},
+    "Sending to %@…": {},
+    "Sending to %@… %@": {},
     "Skipped concealed clipboard item.": {},
     "Stop Dictating": {},
+    "The move was canceled.": {},
     "Touchpad": {},
     "Up to %lld pictures can go along to %@.": {
       "localizations": {
@@ -7517,6 +7524,7 @@
       "comment": "Initial page loading status; the value is the destination host."
     },
     "Opening hidden copy": {},
+    "Opening on %@…": {},
     "Opening page…": {
       "comment": "Initial status while a web page begins navigating."
     },
@@ -12162,6 +12170,7 @@
         }
       }
     },
+    "Work In": {},
     "Work in testing before it reaches Development.": {},
     "Worked for %@": {},
     "Working": {},

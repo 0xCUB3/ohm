@@ -1080,7 +1080,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 let targetName = harnesses[providerID]?.displayName ?? providerID
                 wrap = await Self.handoff(
                     from: request.priorTurns, to: targetName, activeURLs: [request.page?.address].compactMap { $0 },
-                    isPrivateSpace: origin.access.isPrivateSpace, includeProviderNames: !isOnDevice
+                    isPrivateSpace: origin.access.isPrivateSpace, includeProviderNames: !isOnDevice,
+                    move: Self.move(from: request.movedFrom, to: request.workspacePath)
                 ).map { packet in { packet.wrapping($0) } }
                 guard canContinue(threadID: request.threadID, turnID: request.turnID) else { return }
             } else {
@@ -1790,11 +1791,15 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     @concurrent nonisolated private static func handoff(
         from priorTurns: [BrowserAskTurn], to harness: String, activeURLs: [String], isPrivateSpace: Bool,
-        includeProviderNames: Bool = true
+        includeProviderNames: Bool = true, move: HarnessHandoffMove? = nil
     ) async -> HarnessHandoffPacket? {
         OhmContextLayer.buildHandoffContext(
             messages: handoffTurns(from: priorTurns, includeProviderNames: includeProviderNames),
-            targetHarness: harness, activeURLs: activeURLs, isPrivateSpace: isPrivateSpace)
+            targetHarness: harness, activeURLs: activeURLs, isPrivateSpace: isPrivateSpace, move: move)
+    }
+
+    nonisolated static func move(from origin: BrowserAskThread.Origin?, to folder: String?) -> HarnessHandoffMove? {
+        origin.map { .init(from: $0.macName, formerFolder: $0.folder, folder: folder, bringsWork: $0.bringsFolder) }
     }
 
     nonisolated static func handoffTurns(

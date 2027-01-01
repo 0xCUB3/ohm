@@ -195,7 +195,10 @@ final class AskSessionStore {
 
     /// Lets what runs outside of a turn know that the app quits, before its processes end.
     @ObservationIgnored var onQuit: (() -> Void)?
-    @ObservationIgnored var sendChat: ((ChatMoveRequest) async -> ChatMoveAnswer)?
+    @ObservationIgnored var sendChat:
+        ((ChatMoveRequest, @escaping @MainActor (ChatMoveProgress) -> Void) async -> ChatMoveAnswer)?
+    /// Ends the move of one of this Mac's own chats. False once it can't be.
+    @ObservationIgnored var stopSendingChat: ((UUID) -> Bool)?
     var moves: [UUID: Move] = [:]
     @ObservationIgnored var onTurnEvent: ((UUID, UUID, BrowserAskEvent) -> Void)?
     @ObservationIgnored var isPrivateSpace: ((UUID) -> Bool)?
@@ -1182,7 +1185,7 @@ final class AskSessionStore {
     }
 
     func sendBlocker(in thread: BrowserAskThread?) -> String? {
-        if let id = thread?.id, case .underway(let mac) = moves[id] { return String(localized: "Moving to \(mac)…") }
+        if let id = thread?.id, case .underway(let transit) = moves[id] { return transit.label }
         if let thread, thread.isCold, isThreadHydrating(thread.id) {
             return String(localized: "Loading chat history…")
         }
@@ -2181,7 +2184,7 @@ final class AskSessionStore {
                     .joined(separator: "\n"),
                 takenOutPages: thread.takenOut.pages, supportsHandwriting: supportsHandwriting,
                 trustDial: forwardedTrustDial, delegatedDepth: forwardedDepth, delegation: delegation,
-                compactLimit: compactLimit(of: id), handoffContext: handoffContext,
+                compactLimit: compactLimit(of: id), movedFrom: thread.movedFrom, handoffContext: handoffContext,
                 forkedFromSessionID: thread.remoteSessionID == nil ? thread.forkedFromRemoteSessionID : nil),
             allowOffload: allowOffload, allowsProviderFallback: allowsProviderFallback)
         return true
@@ -4207,6 +4210,19 @@ final class AskSessionStore {
         else { return nil }
         await works.write(work, as: id)
         return isCurrent(mac, generation) ? work : nil
+    }
+
+    /// What the steps of `chat` did, for one that goes to another Mac.
+    func works(of chat: BrowserAskThread) async -> [UUID: AgentStepWork] {
+        var found: [UUID: AgentStepWork] = [:]
+        for id in Set(chat.turns.flatMap(\.steps).compactMap(\.workID)) { found[id] = await works.read(id) }
+        return found
+    }
+
+    func keep(_ arrived: [UUID: AgentStepWork]) {
+        Task { [works] in
+            for (id, work) in arrived { await works.write(work, as: id) }
+        }
     }
 
     private var picturesRootURL: URL {
