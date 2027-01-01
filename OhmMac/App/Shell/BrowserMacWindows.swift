@@ -64,6 +64,8 @@ final class BrowserMacWindows {
     }
 
     var keyChildParentPageActions: BrowserCommandActions? { NSApp.keyWindow?.parent.flatMap(actions(showing:)) }
+    /// The browser windows, which a tab moves between.
+    var coordinator: BrowserMacWindowCoordinator { application.windowCoordinator }
     var isQuickWindowKey: Bool { quickWindow(showing: NSApp.keyWindow) != nil }
 
     var windowToBringForward: BrowserMacWindowController? {

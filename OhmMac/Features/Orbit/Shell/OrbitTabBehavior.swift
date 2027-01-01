@@ -36,7 +36,9 @@ struct OrbitTabBehavior<Accessories: View, FieldItems: View>: ViewModifier {
             .modifier(
                 OrbitSidebarTabDrag(
                     item: isInStrip
-                        ? nil : BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID))
+                        ? nil
+                        : BrowserTabDragItem(
+                            tabID: tab.id, spaceID: space.id, profileID: space.profileID, windowID: model.windowID))
             )
             .overlay { accessories(audio) }
             .contextMenu {

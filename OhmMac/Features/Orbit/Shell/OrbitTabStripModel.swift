@@ -37,6 +37,11 @@ struct OrbitTabStripModel {
         let entry: Entry
         let canPin: Bool
         var place: OrbitTabStripPlace?
+
+        /// Whether it is a tab the pins have no room for. A split or a Start Page is no pin to begin with.
+        @MainActor var isRefusedByPins: Bool {
+            !canPin && entry.tabs.count == 1 && entry.tabs.first?.isStartPage == false
+        }
     }
 
     struct StructuralIdentity: Equatable {
@@ -57,6 +62,9 @@ struct OrbitTabStripModel {
     let isAgentTabSelected: Bool
 
     var entries: [Entry] { listing.entries }
+    var isAgentOpen: Bool { isAgentTabSelected && !agents.isEmpty }
+    /// Every tab the strip lists, which tells it when one goes.
+    var tabIDs: [UUID] { pins.map(\.id) + entries.flatMap { $0.tabs.map(\.id) } }
 
     // MARK: - Initializers
 

@@ -1,4 +1,4 @@
-import SwiftUI
+import CoreGraphics
 
 // MARK: - Types
 
@@ -26,6 +26,8 @@ struct OrbitTabStripGeometry: Equatable {
     let width: CGFloat
     let pins: OrbitTabStripRow
     let tabs: OrbitTabStripRow
+    /// Whether the dragged tab finds the pins full. Held over them it goes back to where it was.
+    let refusesPins: Bool
     /// What the menu of more pins takes after the pins.
     let menuLength: CGFloat
     /// Where the tabs show. They scroll under it.
@@ -44,9 +46,12 @@ struct OrbitTabStripGeometry: Equatable {
 
     /// The place a tab takes while the pointer, `fraction` of the tab's length into it, is at `pointer`. A pin gives its
     /// place up only well past the others, so a tab at their edge never goes back and forth.
+    /// - Parameter home: Where the tab came from, or nil for one from elsewhere.
     func place(
-        at pointer: CGFloat, holding fraction: CGFloat, from current: OrbitTabStripPlace?, scroll: CGFloat
+        at pointer: CGFloat, holding fraction: CGFloat, from current: OrbitTabStripPlace?,
+        home: OrbitTabStripPlace?, scroll: CGFloat
     ) -> OrbitTabStripPlace? {
+        if refusesPins, !pins.isEmptyOfOthers, reachesPins(at: pointer, holding: fraction) { return home }
         let isPinned = isAmongPins(at: pointer, holding: fraction, from: current)
         let row = isPinned ? pins : tabs
         let leading = pointer - fraction * length(isPinned: isPinned) + (isPinned ? 0 : scroll)
@@ -63,7 +68,12 @@ struct OrbitTabStripGeometry: Equatable {
         if current?.isPinned == true {
             return pointer <= pinsEnd + Self.tile * 1.5 || pointer - fraction * pinLength <= pinsEnd + Self.slop
         }
-        // The first pin has no others to show where pins are, so it takes a whole tile's reach to make it.
+        return reachesPins(at: pointer, holding: fraction)
+    }
+
+    /// Whether a tab that isn't a pin is held over the pins. The first pin has no others to show where pins are, so it
+    /// takes a whole tile's reach to make it.
+    private func reachesPins(at pointer: CGFloat, holding fraction: CGFloat) -> Bool {
         let reach = pins.isEmptyOfOthers && menuLength == 0 ? Self.tile : Self.tile / 2
         return pointer < pinsEnd + reach && pointer - fraction * tabLength < pinsEnd - Self.slop
     }
@@ -71,11 +81,6 @@ struct OrbitTabStripGeometry: Equatable {
     func length(isPinned: Bool) -> CGFloat { isPinned ? pinLength : tabLength }
 
     // MARK: - Actions - Position
-
-    /// The distance from the leading edge of `x`, which is from the left.
-    func leading(of x: CGFloat, in direction: LayoutDirection) -> CGFloat {
-        direction == .rightToLeft ? width - x : x
-    }
 
     /// Where a tab `length` long starts while the pointer holds it, which keeps it inside the strip.
     func start(at pointer: CGFloat, holding fraction: CGFloat, length: CGFloat) -> CGFloat {

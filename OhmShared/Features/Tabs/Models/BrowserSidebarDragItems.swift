@@ -6,6 +6,8 @@ struct BrowserTabDragItem: Codable, Equatable, Transferable, Sendable {
     let tabID: UUID
     let spaceID: UUID
     let profileID: UUID
+    /// The window it is dragged from, where there can be another to drop it in.
+    var windowID: UUID?
 
     var runtimeAssignment: BrowserTabRuntimeAssignment {
         BrowserTabRuntimeAssignment(
