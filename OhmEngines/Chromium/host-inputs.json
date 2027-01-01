@@ -233,7 +233,7 @@
   },
   "chrome/browser/ui/browser_commands.cc": {
     "before": "57236cc8c06434105b5264c32b170449bd36b1cbde379e0b8acb209b0930de05",
-    "after": "8e701ce5374901b4b2fb286518512603abe7dcab81b925fbee26baba42689743"
+    "after": "e30f85baa14607ea7a63ba108e8200cb9c00a3a2c02085717e2535372fba3ba2"
   },
   "chrome/browser/ui/views/translate/translate_bubble_controller.cc": {
     "before": "215c89a66f9cfe18af34c346df9d904a86fc9ed7c57df8fce87dfa5c3a075f12",

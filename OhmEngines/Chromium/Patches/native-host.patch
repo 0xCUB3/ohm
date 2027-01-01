@@ -2328,6 +2328,19 @@
        toast_controller->GetCurrentToastId() != ToastId::kClosePinnedTab) {
      BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
      CHECK(browser_view);
+@@ -3107,6 +3109,12 @@
+ }
+ 
+ void ExecLensOverlay(BrowserWindowInterface* browser) {
++  // The app menu's action reaches here without its command being enabled, and
++  // Ohm's tabs, where Lens is always off, have no controller.
++  if (!lens::features::IsLensOverlayEnabled()) {
++    return;
++  }
++
+   content::WebContents* web_contents =
+       browser->GetTabStripModel()->GetActiveWebContents();
+   CHECK(web_contents);
 --- a/chrome/browser/ui/views/translate/translate_bubble_controller.cc
 +++ b/chrome/browser/ui/views/translate/translate_bubble_controller.cc
 @@ -3,6 +3,11 @@
