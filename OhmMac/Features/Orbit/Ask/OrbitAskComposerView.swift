@@ -16,7 +16,8 @@ struct OrbitAskComposerView: View {
     /// Pasted text longer than this, in characters or lines, becomes a file.
     private static let longPaste = (characters: 4000, lines: 80)
     private static let composerCornerRadius: CGFloat = 20
-    private static let maxContextChipRowHeight: CGFloat = 22 * 3 + 6 * 2
+    /// Three and a half rows, so a row cut short shows there are more.
+    private static let maxContextChipRowHeight: CGFloat = 22 * 3.5 + 6 * 3
 
     // MARK: - Types
 
@@ -193,6 +194,7 @@ struct OrbitAskComposerView: View {
     let ensureActiveThread: () -> BrowserAskThread
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.orbitQuickLookPreview) private var quickLookPreview
     @State private var pendingImportCount = 0
     /// Whether Stop takes a click yet, a moment after the one that sent.
     @State private var takesStop = false
@@ -209,7 +211,6 @@ struct OrbitAskComposerView: View {
     @State private var caret = 0
     @State private var recalledPrompt: Int?
     @State private var selectedChipID: String?
-    @State private var contextChipRowHeight: CGFloat = 0
     @State private var composerCardHeight: CGFloat = 0
     @State private var isMovingToWorktree = false
     @State private var devErrors: PageDevToolsErrorSummary?
@@ -220,6 +221,8 @@ struct OrbitAskComposerView: View {
     private var isDictatingHere: Bool { dictation.isDictatingIntoComposer && dictation.phase.isLive }
 
     private var attachments: [BrowserAskAttachment] { ask.attachments(for: chatID) }
+    /// The attachments shown as thumbnails. The rest are chips.
+    private var pictures: [BrowserAskAttachment] { attachments.filter(\.isImage) }
     private var quotes: [ChatQuote] { ask.quotes(for: chatID) }
     private var elements: [BrowserAskElement] { ask.elements(for: chatID) }
     private var draftText: String { ask.draft(for: chatID) }
@@ -444,6 +447,12 @@ struct OrbitAskComposerView: View {
             }
             VStack(alignment: .leading, spacing: 8) {
                 contextChipRow
+                if !pictures.isEmpty {
+                    OrbitAskDraftImageStrip(
+                        pictures: pictures, selectedID: selectedChipID, onOpen: quickLook, onRemove: detach
+                    )
+                    .id(chatID)
+                }
                 OrbitAskComposerTextView(
                     composerID: AnyHashable(
                         ComposerIdentity(chatID: chatID, draftRevision: thread == nil ? ask.composerSwaps : 0)),
@@ -452,7 +461,7 @@ struct OrbitAskComposerView: View {
                     isVisible: isVisible,
                     minHeight: Self.minimumComposerTextHeight,
                     onSubmit: { isAlternate in
-                        if let open = contextChips.first(where: { $0.id == selectedChipID })?.open { return open() }
+                        if let open = selectedChip?.open { return open() }
                         if thread?.isRunning == true, hasNothingToSend { return }
                         var row = showsSuggestions || isCommandQuery ? highlightedRow(in: suggestionRows) : nil
                         if case .write(trimmedPrompt) = row?.action { row = nil }
@@ -547,7 +556,6 @@ struct OrbitAskComposerView: View {
         .onChange(of: chatID) { _, _ in
             selectedRowID = nil
             selectedChipID = nil
-            contextChipRowHeight = 0
             if isDictatingHere { dictation.cancel() }
             if isVisible, thread?.hostDeviceID == nil { scheduleComposerPrewarm() }
         }
@@ -823,37 +831,32 @@ struct OrbitAskComposerView: View {
                     icon: .symbol("exclamationmark.triangle"), truncation: .tail,
                     help: errors.details.joined(separator: "\n"), remove: { ask.setPageErrors(nil, for: id) }))
         }
-        chips += attachments.map { file in
-            ContextChip(id: file.id.uuidString, title: file.filename, icon: .symbol(file.symbolName)) {
-                ask.setAttachments(attachments.filter { $0.id != file.id }, for: id)
-            }
-        }
+        chips += attachments.filter { !$0.isImage }.map(chip(for:))
         return chips
+    }
+
+    /// What the arrow keys and Delete go through, in the order shown.
+    private var selectableChips: [ContextChip] { contextChips + pictures.map(chip(for:)) }
+
+    private var selectedChip: ContextChip? { selectableChips.first { $0.id == selectedChipID } }
+
+    private func chip(for file: BrowserAskAttachment) -> ContextChip {
+        ContextChip(
+            id: file.id.uuidString, title: file.filename, icon: .symbol(file.symbolName), open: { quickLook(file) },
+            remove: { detach(file) })
     }
 
     @ViewBuilder
     private var contextChipRow: some View {
         let chips = contextChips
         if !chips.isEmpty {
-            let flow = ContextChipFlowLayout(spacing: 6, lineSpacing: 6) {
-                ForEach(chips) { chipView($0) }
-            }
-            .onGeometryChange(for: CGFloat.self) {
-                $0.size.height
-            } action: {
-                if abs(contextChipRowHeight - $0) > 0.5 { contextChipRowHeight = $0 }
-            }
-            if chips.count > 1, contextChipRowHeight > Self.maxContextChipRowHeight + 0.5 {
-                ScrollViewReader { proxy in
-                    ScrollView(.vertical) {
-                        flow
-                    }
-                    .frame(height: Self.maxContextChipRowHeight)
-                    .onChange(of: selectedChipID) { _, id in if let id { proxy.scrollTo(id) } }
+            OrbitAskDraftScroller(axis: .vertical, ids: chips.map(\.id), selectedID: selectedChipID, fadeLength: 14) {
+                ContextChipFlowLayout(spacing: 6, lineSpacing: 6) {
+                    ForEach(chips) { chipView($0) }
                 }
-            } else {
-                flow
             }
+            .frame(maxHeight: Self.maxContextChipRowHeight)
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -1000,6 +1003,18 @@ struct OrbitAskComposerView: View {
         ask.setAttachments(all, for: threadID)
     }
 
+    private func detach(_ file: BrowserAskAttachment) {
+        ask.setAttachments(attachments.filter { $0.id != file.id }, for: chatID)
+    }
+
+    /// Opens `file` in Quick Look, where the arrow keys go through everything attached.
+    private func quickLook(_ file: BrowserAskAttachment) {
+        let files = attachments.map { URL(filePath: $0.path) }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+        let chosen = URL(filePath: file.path)
+        if files.contains(chosen) { quickLookPreview?(chosen, in: files) }
+    }
+
     /// Why `files` can't go along to the Mac this chat runs on, or nil when they can.
     private func refusal(of files: [BrowserAskAttachment]) -> String? {
         guard let mac = host, !mac.isLocal else { return nil }
@@ -1134,7 +1149,7 @@ struct OrbitAskComposerView: View {
             return true
         case .delete:
             guard caretOffset == 0 else { return false }
-            guard let chip = contextChips.first(where: { $0.id == selectedChipID }) else { return selectChip(by: -1) }
+            guard let chip = selectedChip else { return selectChip(by: -1) }
             selectedChipID = nil
             chip.remove?()
             return true
@@ -1166,7 +1181,7 @@ struct OrbitAskComposerView: View {
     }
 
     private func selectChip(by step: Int) -> Bool {
-        let chips = contextChips
+        let chips = selectableChips
         guard !chips.isEmpty else { return false }
         let next = max(0, (chips.firstIndex { $0.id == selectedChipID } ?? chips.count) + step)
         selectedChipID = chips.indices.contains(next) ? chips[next].id : nil

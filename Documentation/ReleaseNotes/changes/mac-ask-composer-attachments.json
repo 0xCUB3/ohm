@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "mac-ask-composer-image-thumbnails",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Images you attach in Agents now show as thumbnails side by side. Click one for Quick Look or remove it with its × button."
+    },
+    {
+      "id": "mac-ask-composer-attachment-chips",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Clicking a file attached in Agents now opens it in Quick Look instead of removing it, and a new attachment always scrolls into view."
+    }
+  ]
+}
